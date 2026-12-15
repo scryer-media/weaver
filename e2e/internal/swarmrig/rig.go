@@ -135,6 +135,13 @@ func (s *swarm) eventMark() (int, error) {
 	return len(events), err
 }
 
+// since is what Weaver's capture recorded after mark (from eventMark): a
+// leg's verdict reads only what the leg caused.
+func (s *swarm) since(mark int) ([]event, error) {
+	events, err := s.events()
+	return eventsSince(events, mark), err
+}
+
 func setup(ctx context.Context, cfg Config) (*swarm, error) {
 	s := &swarm{cfg: cfg, known: map[string]string{}, ruleIDs: map[string]int{}, dhtNodeIPs: map[string]string{}}
 	ip := func(service string) (string, string, error) {
@@ -481,6 +488,20 @@ func (s *swarm) qbtSeeds(ctx context.Context, q *qbt, fix *Fixture, torrentPath 
 	}
 	_, err := q.wait(ctx, fix.ClientHash(), "seeds "+fix.Spec.Name, complete)
 	return err
+}
+
+// trackerKnows waits until the tracker has recorded, after mark, the
+// `started` with which who (at ip) announced fix. A client added only after
+// it finds who in its first announce's answer; added before it, it finds no
+// one and waits out its announce interval (300 s at least for Weaver).
+func (s *swarm) trackerKnows(ctx context.Context, mark int64, who, ip string, fix *Fixture) error {
+	return waitFor(ctx, "the tracker records "+who+"'s started for "+fix.Spec.Name, func() (bool, string, error) {
+		events, _, err := s.tr.events(ctx, mark)
+		if err != nil {
+			return false, "", err
+		}
+		return StartedFrom(events, fix.AnnounceHashes(), ip), "", nil
+	})
 }
 
 // variant writes a copy of the torrent with only the announce given (none

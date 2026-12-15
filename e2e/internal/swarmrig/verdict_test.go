@@ -133,19 +133,30 @@ func TestUploadCap(t *testing.T) {
 }
 
 func TestPEXLearned(t *testing.T) {
+	const h = "ab"
 	c := ep(cIP, 6881)
+	toA := ep(wIP, 40000) + "<->" + ep(aIP, 6881)
+	toC := ep(wIP, 40001) + "<->" + c
 	events := []event{
-		{Kind: "ut_pex", Src: ep(aIP, 6881), Dst: ep(wIP, 40000), Peers: []string{c}},
+		{Kind: "handshake", Conn: toA, InfoHash: h, Src: ep(wIP, 40000), Dst: ep(aIP, 6881)},
+		{Kind: "ut_pex", Conn: toA, Src: ep(aIP, 6881), Dst: ep(wIP, 40000), Peers: []string{c}},
 		{Kind: "flow", Proto: "tcp", Src: ep(wIP, 40001), Dst: c},
+		{Kind: "handshake", Conn: toC, InfoHash: h, Src: ep(wIP, 40001), Dst: c},
 	}
-	if err := PEXLearned(events, aIP, wIP, c); err != nil {
+	if err := PEXLearned(events, aIP, wIP, c, h); err != nil {
 		t.Fatal(err)
 	}
-	if PEXLearned(events[1:], aIP, wIP, c) == nil {
+	if PEXLearned(events, aIP, wIP, c, "cd") == nil {
+		t.Fatal("another torrent's ut_pex and connection passed")
+	}
+	if PEXLearned([]event{events[0], events[2], events[3]}, aIP, wIP, c, h) == nil {
 		t.Fatal("a connection with no ut_pex before it passed")
 	}
-	if PEXLearned([]event{events[1], events[0]}, aIP, wIP, c) == nil {
+	if PEXLearned([]event{events[0], events[2], events[1], events[3]}, aIP, wIP, c, h) == nil {
 		t.Fatal("a connection opened before the ut_pex passed")
+	}
+	if PEXLearned(events[:3], aIP, wIP, c, h) == nil {
+		t.Fatal("a connection to the learned peer that never named the torrent passed")
 	}
 	if err := NeverAnnounced([]trackerEvent{{Infohash: "AB", IP: aIP}}, "ab", cIP); err != nil {
 		t.Fatal(err)
@@ -231,14 +242,32 @@ func TestWeaverListensOn(t *testing.T) {
 }
 
 func TestStreamVerdicts(t *testing.T) {
+	const h = "ab"
 	enc := []event{{Kind: "opaque", Conn: "x", Src: ep(wIP, 1), Dst: ep(bIP, 6881)}}
-	plain := []event{{Kind: "handshake", Conn: "y", Src: ep(bIP, 6881), Dst: ep(wIP, 1)}}
-	if Encrypted(enc, wIP, bIP) != nil || Encrypted(append(enc, plain...), wIP, bIP) == nil || Encrypted(nil, wIP, bIP) == nil {
+	in := ep(bIP, 2) + "<->" + ep(wIP, 6881)
+	plain := []event{
+		{Kind: "handshake", Conn: in, InfoHash: h, Src: ep(bIP, 2), Dst: ep(wIP, 6881)},
+		{Kind: "handshake", Conn: in, InfoHash: h, Src: ep(wIP, 6881), Dst: ep(bIP, 2)},
+	}
+	// Weaver's PREFER dial in the clear, left unanswered by a peer that
+	// requires encryption (pe_support starts false).
+	out := ep(wIP, 3) + "<->" + ep(bIP, 6881)
+	tried := event{Kind: "handshake", Conn: out, InfoHash: h, Src: ep(wIP, 3), Dst: ep(bIP, 6881)}
+	if err := Encrypted(append([]event{tried}, enc...), wIP, bIP, h); err != nil {
+		t.Fatalf("an unanswered plaintext attempt before the MSE stream: %v", err)
+	}
+	if Encrypted(append(enc, plain...), wIP, bIP, h) == nil || Encrypted(nil, wIP, bIP, h) == nil || Encrypted([]event{tried}, wIP, bIP, h) == nil {
 		t.Fatal("encrypted verdict")
 	}
+	if err := Encrypted(append(enc, plain...), wIP, bIP, "cd"); err != nil {
+		t.Fatalf("another torrent's plaintext connection failed the leg: %v", err)
+	}
 	// A refused MSE attempt before the plaintext handshake is the fallback.
-	if Plaintext(plain, wIP, bIP) != nil || Plaintext(append(enc, plain...), wIP, bIP) != nil || Plaintext(enc, wIP, bIP) == nil {
+	if Plaintext(plain, wIP, bIP, h) != nil || Plaintext(append(enc, plain...), wIP, bIP, h) != nil || Plaintext(enc, wIP, bIP, h) == nil {
 		t.Fatal("plaintext verdict")
+	}
+	if Plaintext([]event{tried}, wIP, bIP, h) == nil || Plaintext(plain, wIP, bIP, "cd") == nil {
+		t.Fatal("an unanswered attempt, or another torrent's connection, passed as plaintext")
 	}
 	hello := event{Kind: "tls", TLS: "client_hello", Conn: "k", Src: ep(cIP, 1), Dst: ep(wIP, 4443)}
 	closed := event{Kind: "tls_close", Conn: "k", Src: ep(wIP, 4443), Dst: ep(cIP, 1)}
@@ -255,9 +284,16 @@ func TestStreamVerdicts(t *testing.T) {
 	if TLSOnly(tls, wIP, aIP) != nil || TLSOnly(append(tls, plain[0]), wIP, bIP) == nil || TLSOnly(append(tls, event{Kind: "handshake", Src: ep(aIP, 4443), Dst: ep(wIP, 1)}), wIP, aIP) == nil {
 		t.Fatal("TLS verdict")
 	}
-	md := []event{{Kind: "ut_metadata", MsgType: i64(1), Src: ep(wIP, 6881), Dst: ep(cIP, 1)}}
-	if MetadataServed(md, wIP, cIP) != nil || MetadataServed([]event{{Kind: "ut_metadata", MsgType: i64(0), Src: ep(wIP, 6881), Dst: ep(cIP, 1)}}, wIP, cIP) == nil {
+	mc := ep(cIP, 1) + "<->" + ep(wIP, 6881)
+	md := []event{
+		{Kind: "handshake", Conn: mc, InfoHash: h, Src: ep(cIP, 1), Dst: ep(wIP, 6881)},
+		{Kind: "ut_metadata", Conn: mc, MsgType: i64(1), Src: ep(wIP, 6881), Dst: ep(cIP, 1)},
+	}
+	if MetadataServed(md, wIP, cIP, h) != nil || MetadataServed([]event{md[0], {Kind: "ut_metadata", Conn: mc, MsgType: i64(0), Src: ep(wIP, 6881), Dst: ep(cIP, 1)}}, wIP, cIP, h) == nil {
 		t.Fatal("metadata verdict")
+	}
+	if MetadataServed(md, wIP, cIP, "cd") == nil || MetadataServed(md[1:], wIP, cIP, h) == nil {
+		t.Fatal("metadata for another torrent, or on a connection that named none, passed")
 	}
 }
 
@@ -295,27 +331,30 @@ func TestTransmissionVerdicts(t *testing.T) {
 	}
 	r := newTransmissionReading()
 	r.observe(&out.Torrents[0])
-	if err := TransmissionTook(r, wIP); err != nil {
+	if err := TransmissionTook(r, 5242880); err != nil {
 		t.Fatalf("a complete take with Weaver sending failed: %v", err)
 	}
-	if err := TransmissionTook(r, "172.30.0.99"); err == nil {
-		t.Fatal("a take with no byte from that address passed")
+	if err := TransmissionTook(r, 0); err == nil {
+		t.Fatal("a take Weaver counts no upload for passed")
 	}
 	bad := r
 	bad.Corrupt = 16384
-	if err := TransmissionTook(bad, wIP); err == nil {
+	if err := TransmissionTook(bad, 5242880); err == nil {
 		t.Fatal("a take with corrupt bytes passed")
 	}
 	bad = r
 	bad.Complete = false
-	if err := TransmissionTook(bad, wIP); err == nil {
+	if err := TransmissionTook(bad, 5242880); err == nil {
 		t.Fatal("an incomplete take passed")
 	}
-	// A later read where Weaver has gone keeps what was seen.
-	r.observe(&trTorrent{PercentDone: 1, UploadedEver: 4096})
-	if err := TransmissionTook(r, wIP); err != nil {
-		t.Fatalf("a reading lost an earlier peer: %v", err)
+	// The connection closed before any reading listed Weaver: Weaver's own
+	// count still judges the take.
+	gone := newTransmissionReading()
+	gone.observe(&trTorrent{PercentDone: 1})
+	if err := TransmissionTook(gone, 5242880); err != nil {
+		t.Fatalf("a take no reading caught in flight failed: %v", err)
 	}
+	r.observe(&trTorrent{PercentDone: 1, UploadedEver: 4096})
 	if err := TransmissionSent(r); err != nil {
 		t.Fatalf("a seed that uploaded failed: %v", err)
 	}
@@ -488,32 +527,188 @@ func TestTransmissionDHTVerdicts(t *testing.T) {
 	}
 	r := newTransmissionReading()
 	r.observe(&out.Torrents[0])
-	if err := TransmissionFoundOnDHT(r, wIP); err != nil {
-		t.Fatalf("a DHT-found Weaver failed: %v", err)
+	if err := TransmissionFoundOnDHT(r); err != nil {
+		t.Fatalf("a whole leecher failed: %v", err)
 	}
-	// Flags gather across readings; a later reading without Weaver keeps H.
+	// Flags gather across readings, as evidence.
 	r.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "UI"}}})
 	if r.Flags[wIP] != "DEHUI" {
 		t.Fatalf("flags %q, want DEHUI", r.Flags[wIP])
 	}
-	incoming := newTransmissionReading()
-	incoming.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "DEI"}}})
-	if TransmissionFoundOnDHT(incoming, wIP) == nil {
-		t.Fatal("a Weaver that connected in, never found on the DHT, passed")
-	}
-	pex := newTransmissionReading()
-	pex.observe(&trTorrent{PercentDone: 1, Peers: []trPeer{{Address: wIP, FlagStr: "DX"}}})
-	if TransmissionFoundOnDHT(pex, wIP) == nil {
-		t.Fatal("a Weaver learned by PEX passed")
+	// No reading caught Weaver connected: the reading does not judge how
+	// Transmission found it (DHTDialled does).
+	gone := newTransmissionReading()
+	gone.observe(&trTorrent{PercentDone: 1})
+	if err := TransmissionFoundOnDHT(gone); err != nil {
+		t.Fatalf("a leecher no reading caught connected failed: %v", err)
 	}
 	bad := newTransmissionReading()
 	bad.observe(&out.Torrents[0])
 	bad.Complete = false
-	if TransmissionFoundOnDHT(bad, wIP) == nil {
+	if TransmissionFoundOnDHT(bad) == nil {
 		t.Fatal("an incomplete leecher passed")
 	}
 	bad.Complete, bad.Corrupt = true, 16384
-	if TransmissionFoundOnDHT(bad, wIP) == nil {
+	if TransmissionFoundOnDHT(bad) == nil {
 		t.Fatal("a leecher with corrupt bytes passed")
+	}
+}
+
+func TestDHTDialled(t *testing.T) {
+	h := "0123456789abcdef0123456789abcdef01234567"
+	other := "ff" + h[2:]
+	node := ep("172.30.0.31", 6881)
+	weaver := ep(wIP, 6881)
+	conn := ep(bIP, 40001) + "<->" + weaver
+	ask := event{Kind: "dht", KRPC: "q", Query: "get_peers", Txn: "07", InfoHash: h, Src: ep(bIP, 6881), Dst: node}
+	answer := event{Kind: "dht", KRPC: "r", Txn: "07", Peers: []string{weaver}, Src: node, Dst: ep(bIP, 6881)}
+	dial := event{Kind: "handshake", Conn: conn, Src: ep(bIP, 40001), Dst: weaver, InfoHash: h}
+	reply := event{Kind: "handshake", Conn: conn, Src: weaver, Dst: ep(bIP, 40001), InfoHash: h}
+	if err := DHTDialled(nil, []event{ask, answer, dial, reply}, bIP, weaver, h); err != nil {
+		t.Fatalf("a get_peers answer then a dial failed: %v", err)
+	}
+	if !ConnectedFor([]event{dial}, bIP, wIP, h) || !ConnectedFor([]event{dial}, wIP, bIP, h) || ConnectedFor([]event{dial}, bIP, wIP, other) {
+		t.Fatal("ConnectedFor")
+	}
+	// The answer is in what the capture held before the leg's events.
+	if err := DHTDialled([]event{ask, answer}, []event{dial}, bIP, weaver, h); err != nil {
+		t.Fatalf("an answer before the leg's mark failed: %v", err)
+	}
+	if DHTDialled(nil, []event{ask, dial, answer}, bIP, weaver, h) == nil {
+		t.Fatal("a dial before the answer passed")
+	}
+	if DHTDialled(nil, []event{answer, dial}, bIP, weaver, h) == nil {
+		t.Fatal("an answer to no get_peers of its own passed")
+	}
+	askOther := ask
+	askOther.InfoHash = other
+	if DHTDialled(nil, []event{askOther, answer, dial}, bIP, weaver, h) == nil {
+		t.Fatal("an answer to a get_peers for another hash passed")
+	}
+	if DHTDialled(nil, []event{ask, answer}, bIP, weaver, h) == nil {
+		t.Fatal("no connection passed")
+	}
+	// Weaver dialled qbt-b: qbt-b's own dial is what shows it found Weaver.
+	in := ep(wIP, 50001) + "<->" + ep(bIP, 6881)
+	inbound := []event{ask, answer,
+		{Kind: "handshake", Conn: in, Src: ep(wIP, 50001), Dst: ep(bIP, 6881), InfoHash: h},
+		{Kind: "handshake", Conn: in, Src: ep(bIP, 6881), Dst: ep(wIP, 50001), InfoHash: h},
+	}
+	if DHTDialled(nil, inbound, bIP, weaver, h) == nil {
+		t.Fatal("a connection Weaver opened passed")
+	}
+	if !ConnectedFor(inbound, bIP, wIP, h) {
+		t.Fatal("ConnectedFor missed a connection Weaver opened")
+	}
+	// A dial to another port of Weaver's host is not a dial to the address
+	// the DHT gave.
+	wrong := dial
+	wrong.Conn = ep(bIP, 40001) + "<->" + ep(wIP, 7000)
+	if DHTDialled(nil, []event{ask, answer, wrong}, bIP, weaver, h) == nil {
+		t.Fatal("a dial to another port passed")
+	}
+	// Weaver's announce_peer that bIP's node answered: its own node holds
+	// Weaver for the hash (Transmission's search answers from it).
+	ann := event{Kind: "dht", KRPC: "q", Query: "announce_peer", Txn: "aa", InfoHash: h, Src: weaver, Dst: ep(bIP, 6881)}
+	annOK := event{Kind: "dht", KRPC: "r", Txn: "aa", Src: ep(bIP, 6881), Dst: weaver}
+	if err := DHTDialled([]event{ann, annOK}, []event{dial}, bIP, weaver, h); err != nil {
+		t.Fatalf("a stored announce then a dial failed: %v", err)
+	}
+	if DHTDialled([]event{ann}, []event{dial}, bIP, weaver, h) == nil {
+		t.Fatal("an unanswered announce passed")
+	}
+	annOther := ann
+	annOther.InfoHash = other
+	if DHTDialled([]event{annOther, annOK}, []event{dial}, bIP, weaver, h) == nil {
+		t.Fatal("an announce for another hash passed")
+	}
+}
+
+func TestStartedFrom(t *testing.T) {
+	hashes := []string{"v1hash", "v2trunc"}
+	if !StartedFrom([]trackerEvent{{Infohash: "V2TRUNC", IP: aIP, Event: "started"}}, hashes, aIP) {
+		t.Fatal("a started for the hybrid's v2 hash failed")
+	}
+	if StartedFrom([]trackerEvent{{Infohash: "v1hash", IP: aIP, Event: ""}}, hashes, aIP) {
+		t.Fatal("a regular announce passed as started")
+	}
+	if StartedFrom([]trackerEvent{{Infohash: "v1hash", IP: bIP, Event: "started"}}, hashes, aIP) {
+		t.Fatal("another peer's started passed")
+	}
+	if StartedFrom([]trackerEvent{{Infohash: "other", IP: aIP, Event: "started"}}, hashes, aIP) {
+		t.Fatal("a started for another torrent passed")
+	}
+}
+
+func TestCompletedBeforeReannounce(t *testing.T) {
+	seeder := trackerEvent{Sequence: 2, Infohash: "ab", IP: aIP, Event: "started"}
+	started := trackerEvent{Sequence: 1, Infohash: "AB", IP: wIP, Event: "started"}
+	if final, err := CompletedBeforeReannounce([]trackerEvent{seeder}, "ab", wIP); final || err == nil {
+		t.Fatalf("no announce from Weaver: final %v, err %v", final, err)
+	}
+	if final, err := CompletedBeforeReannounce([]trackerEvent{started, seeder}, "ab", wIP); final || err == nil {
+		t.Fatalf("only the started: final %v, err %v; the wait must go on", final, err)
+	}
+	completed := trackerEvent{Sequence: 3, Infohash: "ab", IP: wIP, Event: "completed"}
+	again := trackerEvent{Sequence: 4, Infohash: "ab", IP: wIP}
+	if final, err := CompletedBeforeReannounce([]trackerEvent{again, completed, seeder, started}, "ab", wIP); !final || err != nil {
+		t.Fatalf("completed straight after the started: final %v, err %v", final, err)
+	}
+	again.Sequence = 3
+	completed.Sequence = 4
+	if final, err := CompletedBeforeReannounce([]trackerEvent{started, seeder, again, completed}, "ab", wIP); !final || err == nil {
+		t.Fatalf("a regular announce before the completed: final %v, err %v", final, err)
+	}
+	if final, err := CompletedBeforeReannounce([]trackerEvent{{Sequence: 1, Infohash: "ab", IP: wIP}}, "ab", wIP); !final || err == nil {
+		t.Fatalf("no started first: final %v, err %v", final, err)
+	}
+	other := trackerEvent{Sequence: 3, Infohash: "cd", IP: wIP}
+	if final, _ := CompletedBeforeReannounce([]trackerEvent{started, other}, "ab", wIP); final {
+		t.Fatal("an announce for another torrent ended the wait")
+	}
+}
+
+func TestIncomingTake(t *testing.T) {
+	const h = "ab"
+	in := ep(aIP, 40000) + "<->" + ep(wIP, 6881)
+	served := []event{
+		{Kind: "handshake", Conn: in, InfoHash: h, Src: ep(aIP, 40000), Dst: ep(wIP, 6881)},
+		{Kind: "handshake", Conn: in, InfoHash: h, Src: ep(wIP, 6881), Dst: ep(aIP, 40000)},
+		{Kind: "ut_metadata", Conn: in, MsgType: i64(1), Src: ep(aIP, 40000), Dst: ep(wIP, 6881)},
+	}
+	if err := IncomingTake(served, h, aIP, wIP); err != nil {
+		t.Fatal(err)
+	}
+	// Weaver found qbt-a itself (the DHT) and dialled it.
+	out := ep(wIP, 50000) + "<->" + ep(aIP, 6881)
+	found := []event{
+		{Kind: "handshake", Conn: out, InfoHash: h, Src: ep(wIP, 50000), Dst: ep(aIP, 6881)},
+		{Kind: "handshake", Conn: out, InfoHash: h, Src: ep(aIP, 6881), Dst: ep(wIP, 50000)},
+		{Kind: "ut_metadata", Conn: out, MsgType: i64(1), Src: ep(aIP, 6881), Dst: ep(wIP, 50000)},
+	}
+	if IncomingTake(found, h, aIP, wIP) == nil {
+		t.Fatal("metadata over a connection Weaver opened passed")
+	}
+	if IncomingTake(append(served, found...), h, aIP, wIP) == nil {
+		t.Fatal("an answered dial of Weaver's own beside the incoming one passed")
+	}
+	if err := IncomingTake(append(served, found[0]), h, aIP, wIP); err != nil {
+		t.Fatalf("an unanswered dial of Weaver's own failed: %v", err)
+	}
+	if IncomingTake(served, "cd", aIP, wIP) == nil {
+		t.Fatal("another torrent's connection passed")
+	}
+}
+
+func TestAnnouncesAndWebSeedWait(t *testing.T) {
+	ev := []trackerEvent{{Infohash: "AB", IP: wIP, Event: "started"}, {Infohash: "ab", IP: aIP}, {Infohash: "cd", IP: wIP}}
+	if n := AnnouncesFrom(ev, "ab", wIP); n != 1 {
+		t.Fatalf("counted %d announces, want 1", n)
+	}
+	if WebSeedWaitOver(false, 1) {
+		t.Fatal("the wait ended before Weaver held the torrent or announced again")
+	}
+	if !WebSeedWaitOver(true, 1) || !WebSeedWaitOver(false, 2) {
+		t.Fatal("the wait went on past completion or a second announce")
 	}
 }

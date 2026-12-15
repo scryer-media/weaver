@@ -18,7 +18,10 @@ import (
 
 // check is one stage of the gate. known, when set, names the Weaver source
 // that keeps the check from passing today; the check still runs whole and
-// its failure still fails the gate.
+// its failure still fails the gate. Every wait in such a check also ends on
+// something observable that says Weaver will not get there (web-seed and
+// magnet-incoming: Weaver's second announce of the torrent), so it never
+// stalls the run.
 type check struct {
 	name  string
 	known string
@@ -33,6 +36,11 @@ func checks() []check {
 		{name: "pex", run: checkPEX},
 		{name: "dht", run: checkDHT},
 		{name: "magnet", run: checkMagnet},
+		{name: "magnet-incoming", run: checkMagnetIncoming,
+			// libtorrent takes an incoming connection for a magnet still
+			// fetching its metadata (the torrent is in the session from the
+			// add); Weaver's is not.
+			known: "engines/weaver-torrent/src/session/add.rs:526,703 (a magnet enters the session's torrent table only after resolve_magnet has its metadata) and session/listeners.rs:152-158 (an incoming handshake for a hash not in that table is answered UnknownTorrent), so the seeder's dial is refused and Weaver finds it only at its next announce"},
 		{name: "encryption", run: checkEncryption},
 		{name: "web-seed", run: checkWebSeed,
 			// A web seed the torrent names is refused at a private address
@@ -166,7 +174,14 @@ func (s *swarm) toWeaver(ctx context.Context, e *evidence, label string, fix *Fi
 	if err != nil {
 		return nil, err
 	}
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.qbtSeeds(ctx, seeder, fix, fix.TorrentPath); err != nil {
+		return nil, err
+	}
+	if err := s.trackerKnows(ctx, mark, seeder.name, seeder.ip, fix); err != nil {
 		return nil, err
 	}
 	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
@@ -281,11 +296,18 @@ func (s *swarm) rqbitSeeds(ctx context.Context, e *evidence) error {
 	if err := place(fix, s.rq.dir); err != nil {
 		return err
 	}
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
 	if err := s.rq.add(ctx, fix, "/payload", nil); err != nil {
 		return err
 	}
 	defer func() { _ = s.rq.forget(ctx, hash) }()
 	if err := s.rq.wait(ctx, hash, "seeds "+fix.Spec.Name); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, "rqbit", s.rq.ip, fix); err != nil {
 		return err
 	}
 	if err := s.qc.addFile(ctx, fix.TorrentPath, false); err != nil {
@@ -388,12 +410,19 @@ func (s *swarm) trSeeds(ctx context.Context, e *evidence, f Format) error {
 	if err := placePads(fix, s.tm.dir); err != nil {
 		return err
 	}
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
 	hash, err := s.tm.add(ctx, fix.TorrentPath, transmissionDownloads)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = s.tm.remove(ctx, hash) }()
 	if _, err := s.tm.wait(ctx, hash, "seeds "+fix.Spec.Name); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, "Transmission", s.tm.ip, fix); err != nil {
 		return err
 	}
 	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
@@ -452,12 +481,16 @@ func (s *swarm) trTakes(ctx context.Context, e *evidence, f Format) error {
 	defer func() { _ = s.tm.remove(ctx, thash) }()
 	r, err := s.tm.wait(ctx, thash, "takes "+back.Spec.Name+" from Weaver")
 	tr := TransferEvidence{Want: back.FileSHA256, Got: hashesIn(back, filepath.Join(s.tm.dir, "from-weaver"))}
-	e.json(string(f)+"-weaver-to-transmission.json", map[string]any{"transfer": tr, "transmission": r})
+	var uploaded int64
+	if wt, werr := s.w.torrent(id2); werr == nil && wt != nil {
+		uploaded = wt.Uploaded
+	}
+	e.json(string(f)+"-weaver-to-transmission.json", map[string]any{"transfer": tr, "transmission": r, "weaver_uploaded": uploaded})
 	if err != nil {
 		return err
 	}
 	bleg.Served = s.tm.ip
-	if err := errors.Join(Transfer(tr), TransmissionTook(r, s.w.ip)); err != nil {
+	if err := errors.Join(Transfer(tr), TransmissionTook(r, uploaded)); err != nil {
 		return fmt.Errorf("Weaver to Transmission: %w", err)
 	}
 	return nil
@@ -500,7 +533,14 @@ func checkReciprocity(ctx context.Context, s *swarm, e *evidence) error {
 		return err
 	}
 	hash := fix.V1Hash
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
 	if err := s.qbtSeeds(ctx, s.qc, fix, fix.TorrentPath); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, s.qc.name, s.qc.ip, fix); err != nil {
 		return err
 	}
 	t, err := s.w.submitAs(map[string]any{"metainfoBase64": b64File(fix.TorrentPath)}, true)
@@ -621,6 +661,10 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 	if err != nil {
 		return err
 	}
+	cmark, err := s.eventMark()
+	if err != nil {
+		return err
+	}
 	if err := s.qbtSeeds(ctx, s.qa, fix, fix.TorrentPath); err != nil {
 		return err
 	}
@@ -640,6 +684,9 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 	if err := s.qc.api.AddPeers(ctx, hash, peerAddr(s.qa.ip, peerPort)); err != nil {
 		return err
 	}
+	if err := s.trackerKnows(ctx, mark, s.qa.name, s.qa.ip, fix); err != nil {
+		return err
+	}
 	t, err := s.w.submitAs(map[string]any{"metainfoBase64": b64File(fix.TorrentPath)}, true)
 	if err != nil {
 		return err
@@ -655,11 +702,11 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 	qcAddr := peerAddr(s.qc.ip, peerPort)
 	var peers []wPeer
 	err = waitFor(ctx, "Weaver connects to qbt-c from qbt-a's PEX", func() (bool, string, error) {
-		events, err := s.events()
+		events, err := s.since(cmark)
 		if err != nil {
 			return false, "", err
 		}
-		if PEXLearned(events, s.qa.ip, s.w.ip, qcAddr) != nil {
+		if PEXLearned(events, s.qa.ip, s.w.ip, qcAddr, hash) != nil {
 			return false, "no ut_pex connection yet", nil
 		}
 		peers, err = s.w.peers(t.ID)
@@ -674,10 +721,10 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 		return err
 	}
 	e.json("tracker-events.json", tevents)
-	events, _ := s.events()
+	events, _ := s.since(cmark)
 	e.json("ut_pex.json", filterKinds(events, "ut_pex"))
 	var errs []error
-	if err := PEXLearned(events, s.qa.ip, s.w.ip, qcAddr); err != nil {
+	if err := PEXLearned(events, s.qa.ip, s.w.ip, qcAddr, hash); err != nil {
 		errs = append(errs, err)
 	}
 	if err := NeverAnnounced(tevents, hash, s.qc.ip); err != nil {
@@ -690,8 +737,8 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 // and LSD off for it); Weaver takes it slowly from qbt-a; qbt-b is handed a
 // trackerless copy and qbt-a's address. Weaver is on neither the DHT nor
 // qbt-b's tracker for it, so qbt-b can learn Weaver only from qbt-a's
-// ut_pex, which qbt-b's capture reads; qbt-b's peer view must flag Weaver
-// "X" (from PEX; qBittorrent PeerInfo::flags).
+// ut_pex, which qbt-b's capture reads: qbt-a's ut_pex reaches qbt-b, then
+// qbt-b connects to Weaver for the hash (PEXLearned).
 func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
 	defer startLeg("pex: qbt-b learns Weaver from qbt-a")()
 	fix, err := s.fixture(Spec{Name: "pex-qbt", Format: V1, Piece: 64 << 10, Files: twoFiles(8<<20, 8<<20), Announce: announceURL(trackerNoPEXHost)})
@@ -699,7 +746,19 @@ func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
 		return err
 	}
 	hash := fix.V1Hash
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
+	qbAll, err := readEvents(s.qbCapturePath())
+	if err != nil {
+		return err
+	}
+	qbMark := len(qbAll)
 	if err := s.qbtSeeds(ctx, s.qa, fix, fix.TorrentPath); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, s.qa.name, s.qa.ip, fix); err != nil {
 		return err
 	}
 	t, err := s.w.submitAs(map[string]any{"metainfoBase64": b64File(fix.TorrentPath)}, true)
@@ -730,31 +789,33 @@ func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
 	if err := s.qb.api.AddPeers(ctx, hash, peerAddr(s.qa.ip, peerPort)); err != nil {
 		return err
 	}
+	// The wait ends on qbt-b's capture: qbt-a's ut_pex, then qbt-b's
+	// connection to Weaver for the hash. qbt-b's peer view lists live
+	// connections only, so the entry it shows for Weaver is evidence.
 	var wp *qbtPeer
+	var events []event
 	err = waitFor(ctx, "qbt-b connects to Weaver from PEX", func() (bool, string, error) {
-		peers, err := s.qb.peers(ctx, hash)
+		if peers, err := s.qb.peers(ctx, hash); err == nil {
+			for _, p := range peers {
+				if p.IP == s.w.ip {
+					p := p
+					wp = &p
+				}
+			}
+		}
+		all, err := readEvents(s.qbCapturePath())
 		if err != nil {
 			return false, "", err
 		}
-		for _, p := range peers {
-			if p.IP == s.w.ip {
-				p := p
-				wp = &p
-				return strings.Contains(p.Flags, "X"), "flags " + p.Flags, nil
-			}
+		events = eventsSince(all, qbMark)
+		if err := PEXLearned(events, s.qa.ip, s.qb.ip, peerAddr(s.w.ip, weaverPeer), hash); err != nil {
+			return false, err.Error(), nil
 		}
-		return false, "Weaver not in qbt-b's peers", nil
+		return true, "", nil
 	})
 	e.json("qbt-b-weaver-peer.json", wp)
-	if err != nil {
-		return err
-	}
-	events, err := readEvents(s.qbCapturePath())
-	if err != nil {
-		return err
-	}
 	e.json("qbt-b-ut_pex.json", filterKinds(events, "ut_pex"))
-	return PEXLearned(events, s.qa.ip, s.qb.ip, peerAddr(s.w.ip, weaverPeer))
+	return err
 }
 
 // plaintext sets Weaver and every qBittorrent to refuse encryption, and
@@ -798,7 +859,8 @@ func filterKinds(events []event, kinds ...string) []event {
 // checkDHT: qbt-a seeds a trackerless torrent and announces it on the DHT;
 // Weaver must find qbt-a by get_peers, take it, and announce itself; qbt-a
 // lets go; qbt-b, started later with the same trackerless torrent, must find
-// Weaver on the DHT (flag "H") and take it from Weaver. libtorrent sends
+// Weaver on the DHT (its capture: a get_peers answer carrying Weaver, then a
+// connection it opens to Weaver for the hash) and take it from Weaver. libtorrent sends
 // get_peers for both lookups and table refresh and never find_node
 // (kademlia/refresh.cpp, node.cpp node::send_single_refresh), and pings only
 // a node of a full bucket, which a swarm this small never fills; so the gate
@@ -865,11 +927,22 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 	if err := s.qa.drop(ctx, hash); err != nil {
 		return err
 	}
+	// qbt-b's peer view lists live connections only, and this transfer can
+	// open and close between two readings of it; so qbt-b finding Weaver on
+	// the DHT is judged from qbt-b's capture (DHTDialled), and the flags it
+	// shows are kept as evidence only.
+	qbAll, err := readEvents(s.qbCapturePath())
+	if err != nil {
+		return err
+	}
+	qbMark := len(qbAll)
+	qbBefore := eventsSince(qbAll, qaMarks[1])
 	if err := s.qb.addFile(ctx, fix.TorrentPath, false); err != nil {
 		return err
 	}
 	var flags string
 	var errs []error
+	weaverAt := peerAddr(s.w.ip, weaverPeer)
 	if _, err := s.qb.wait(ctx, hash, "takes the trackerless torrent from Weaver", func(*qbtTorrent) bool {
 		peers, _ := s.qb.peers(ctx, hash)
 		for _, p := range peers {
@@ -881,11 +954,30 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 		return qt != nil && complete(qt)
 	}); err != nil {
 		errs = append(errs, err)
+	} else {
+		// Weaver alone holds the torrent, so qbt-b holding it whole means a
+		// connection between the two carried it.
+		var qbEvents []event
+		werr := waitFor(ctx, "qbt-b's capture shows its connection with Weaver for "+hash, func() (bool, string, error) {
+			all, err := readEvents(s.qbCapturePath())
+			if err != nil {
+				return false, "", err
+			}
+			qbEvents = eventsSince(all, qbMark)
+			return ConnectedFor(qbEvents, s.qb.ip, s.w.ip, hash), "", nil
+		})
+		e.json("qbt-b-dht.json", map[string]any{
+			"before_add": dhtWith(qbBefore, s.w.ip, hash),
+			"dht":        dhtWith(qbEvents, s.w.ip, hash),
+			"handshakes": filterKinds(qbEvents, "handshake"),
+		})
+		if werr != nil {
+			errs = append(errs, werr)
+		} else if err := DHTDialled(qbBefore, qbEvents, s.qb.ip, weaverAt, hash); err != nil {
+			errs = append(errs, fmt.Errorf("qbt-b finding Weaver on the DHT: %w", err))
+		}
 	}
 	e.json("qbt-b-weaver-flags.json", flags)
-	if !strings.Contains(flags, "H") {
-		errs = append(errs, fmt.Errorf("qbt-b's peer view of Weaver has flags %q, want H (from the DHT)", flags))
-	}
 	if err := Transfer(TransferEvidence{Want: fix.FileSHA256, Got: hashesIn(fix, s.qb.dir)}); err != nil {
 		errs = append(errs, err)
 	}
@@ -930,9 +1022,11 @@ func checkDHT(ctx context.Context, s *swarm, e *evidence) error {
 var dhtTransmissionWaits = []string{
 	"Transmission reports no DHT state (no RPC field counts its nodes, and tr-dht.cc logs none), so no wait reads its readiness; each leg waits on its own outcome",
 	"seeding leg: Transmission holds the torrent whole (torrent_get percent_done), then its capture shows it sending announce_peer for the hash, then Weaver holds the torrent whole, then Weaver's capture from its add on shows it sending announce_peer for the hash (the announce that ends the search it starts with)",
-	"leeching leg: Transmission no longer lists the torrent, then Transmission holds the torrent whole; the Weaver announce it finds is the seeding leg's, which the DHT nodes still hold",
+	"leeching leg: Transmission no longer lists the torrent, then Transmission holds the torrent whole, then its capture from the re-add on shows a connection between it and Weaver carrying a handshake for the hash; the Weaver announce it finds is the seeding leg's, which the DHT nodes (Transmission's own included) still hold",
+	"leeching leg: Transmission dials in the clear (session encryption 0), so the connection it opens to Weaver names the hash in its capture; DHTDialled then asks that the DHT gave Transmission Weaver's address (a get_peers answer, or Weaver's announce_peer that Transmission's node answered, from the seeding leg on) before that connection",
 	"each capture is read from the leg's first step on, and a get_peers answer counts only for the query it answers (same node, same transaction id): Weaver's DHT closes with its last torrent, so nothing from an earlier check is evidence",
-	"qbt-b is added to the leeching leg's swarm once Transmission's peer list shows Weaver, so the first source Transmission records for Weaver is not qbt-b's PEX",
+	"qbt-b is added to the leeching leg's swarm once Transmission's capture shows its connection with Weaver for the hash, so Transmission did not learn Weaver from qbt-b's PEX",
+	"Transmission's peer list, flags and peers_from count live connections only, so they are evidence; a short transfer can open and close between two readings",
 }
 
 // dhtTransmission is check 5's Transmission legs, on a trackerless torrent
@@ -940,7 +1034,7 @@ var dhtTransmissionWaits = []string{
 // the DHT; Weaver, given the torrent, must find Transmission by get_peers
 // and take it whole from it. Leeching: Transmission drops it, so Weaver
 // alone holds it; Transmission adds it again and must find Weaver on the
-// DHT (peers_from.from_dht and flag H on Weaver's address) and complete,
+// DHT (its capture: the DHT gives it Weaver, then it dials Weaver) and complete,
 // with qbt-b joining that swarm too. Nothing asks for an announce_peer
 // passing directly between Weaver and Transmission: each announces to its
 // eight closest nodes of a dozen, by random ids.
@@ -1051,6 +1145,19 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 	}); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	// Transmission dials with the plaintext handshake for this leg, so its
+	// capture names the hash on the connection it opens to Weaver; under
+	// its default it opens with MSE, which hides the hash.
+	if err := s.tm.encryption(ctx, trClearPreferred); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	defer func() { _ = s.tm.encryption(ctx, trEncryptionPreferred) }()
+	trAll, err = readEvents(s.trCapturePath())
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	leechMark := len(trAll)
+	trBefore := eventsSince(trAll, trMark)
 	dir := transmissionDownloads + "/from-weaver"
 	if trHash, err = s.tm.add(ctx, fix.TorrentPath, dir); err != nil {
 		return errors.Join(append(errs, err)...)
@@ -1058,25 +1165,49 @@ func (s *swarm) dhtTransmission(ctx context.Context, e *evidence) error {
 	held = true
 	leech := newTransmissionReading()
 	qbtAdded := false
+	var trEvents []event
 	werr := waitFor(ctx, "Transmission takes "+fix.Spec.Name+" from the DHT swarm", func() (bool, string, error) {
 		tt, err := s.tm.get(ctx, trHash)
 		if err != nil || tt == nil {
 			return false, "not listed", err
 		}
 		leech.observe(tt)
-		if !qbtAdded && leech.Flags[s.w.ip] != "" {
-			if err := s.qb.addFile(ctx, fix.TorrentPath, false); err != nil {
+		if !qbtAdded {
+			all, err := readEvents(s.trCapturePath())
+			if err != nil {
 				return false, "", err
 			}
-			qbtAdded = true
+			if ConnectedFor(eventsSince(all, leechMark), s.tm.ip, s.w.ip, hash) {
+				if err := s.qb.addFile(ctx, fix.TorrentPath, false); err != nil {
+					return false, "", err
+				}
+				qbtAdded = true
+			}
 		}
 		return transmissionProgress(tt)
 	})
 	e.json("transmission-leecher.json", leech)
 	if werr != nil {
 		errs = append(errs, werr)
+	} else {
+		// Weaver held the torrent alone until Transmission was whole, so a
+		// connection between the two carried it.
+		werr = waitFor(ctx, "Transmission's capture shows its connection with Weaver for "+hash, func() (bool, string, error) {
+			all, err := readEvents(s.trCapturePath())
+			if err != nil {
+				return false, "", err
+			}
+			trEvents = eventsSince(all, leechMark)
+			return ConnectedFor(trEvents, s.tm.ip, s.w.ip, hash), "", nil
+		})
+		if werr != nil {
+			errs = append(errs, werr)
+		} else if err := DHTDialled(trBefore, trEvents, s.tm.ip, peerAddr(s.w.ip, weaverPeer), hash); err != nil {
+			errs = append(errs, fmt.Errorf("Transmission finding Weaver on the DHT: %w", err))
+		}
 	}
-	if err := TransmissionFoundOnDHT(leech, s.w.ip); err != nil {
+	e.json("transmission-handshakes.json", filterKinds(trEvents, "handshake"))
+	if err := TransmissionFoundOnDHT(leech); err != nil {
 		errs = append(errs, err)
 	}
 	if err := Transfer(TransferEvidence{Want: fix.FileSHA256, Got: hashesIn(fix, filepath.Join(s.tm.dir, "from-weaver"))}); err != nil {
@@ -1143,13 +1274,26 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 		return err
 	}
 	hash := fix.V1Hash
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
 	if err := s.qbtSeeds(ctx, s.qa, fix, fix.TorrentPath); err != nil {
 		return err
 	}
+	if err := s.trackerKnows(ctx, mark, s.qa.name, s.qa.ip, fix); err != nil {
+		return err
+	}
 	// Weaver from a magnet naming the tracker: metadata from qbt-a by
-	// ut_metadata (BEP 9).
+	// ut_metadata (BEP 9). The tracker names qbt-a in its answer to
+	// Weaver's first announce; the case where Weaver announces first is
+	// magnet-incoming.
 	endLeg := startLeg("magnet: Weaver takes a magnet from qbt-a")
 	defer endLeg()
+	cmark, err := s.eventMark()
+	if err != nil {
+		return err
+	}
 	t, err := s.w.submitMagnet(fix.Magnet() + "&tr=" + url.QueryEscape(announceURL(trackerHost)))
 	if err != nil {
 		return err
@@ -1159,11 +1303,11 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 	if _, err := s.w.wait(ctx, t.ID, "takes the magnet", (*wTorrent).complete); err != nil {
 		return err
 	}
-	events, err := s.events()
+	events, err := s.since(cmark)
 	if err != nil {
 		return err
 	}
-	if err := MetadataServed(events, s.qa.ip, s.w.ip); err != nil {
+	if err := MetadataServed(events, s.qa.ip, s.w.ip, hash); err != nil {
 		errs = append(errs, fmt.Errorf("Weaver from qbt-a: %w", err))
 	}
 	wt, _ := s.w.torrent(t.ID)
@@ -1181,6 +1325,9 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 	// only peer: the metadata can come from Weaver alone.
 	endLeg()
 	defer startLeg("magnet: qbt-c takes a magnet from Weaver alone")()
+	if cmark, err = s.eventMark(); err != nil {
+		return err
+	}
 	if err := s.qc.addMagnet(ctx, fix.Magnet()); err != nil {
 		return err
 	}
@@ -1193,15 +1340,96 @@ func checkMagnet(ctx context.Context, s *swarm, e *evidence) error {
 	if _, err := s.qc.wait(ctx, hash, "takes the magnet from Weaver", complete); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	events, _ = s.events()
+	events, _ = s.since(cmark)
 	e.json("ut_metadata.json", filterKinds(events, "ut_metadata"))
-	if err := MetadataServed(events, s.w.ip, s.qc.ip); err != nil {
+	if err := MetadataServed(events, s.w.ip, s.qc.ip, hash); err != nil {
 		errs = append(errs, fmt.Errorf("qbt-c from Weaver: %w", err))
 	}
 	if err := Transfer(TransferEvidence{Want: fix.FileSHA256, Got: hashesIn(fix, s.qc.dir)}); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// checkMagnetIncoming: Weaver takes a magnet whose tracker answer and DHT
+// hold no peer yet; qbt-a then seeds it, finds Weaver at the tracker and
+// dials it. Weaver must take the torrent over that incoming connection, so
+// its next announce is its `completed` (the fetch's tracker task carries on
+// into the download with its started kept, and announces nothing when the
+// metadata arrives: TrackerTask::take_over); finding qbt-a by announcing
+// again fails. The wait ends at Weaver's next announce either way, at most
+// its 300 s interval after the started.
+func checkMagnetIncoming(ctx context.Context, s *swarm, e *evidence) error {
+	restore, err := s.plaintext(ctx)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	defer startLeg("magnet-incoming: Weaver announces a magnet first, qbt-a dials it")()
+	fix, err := s.fixture(Spec{Name: "magnet-incoming", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20), Announce: announceURL(trackerHost)})
+	if err != nil {
+		return err
+	}
+	hash := fix.V1Hash
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
+	cmark, err := s.eventMark()
+	if err != nil {
+		return err
+	}
+	t, err := s.w.submitMagnet(fix.Magnet() + "&tr=" + url.QueryEscape(announceURL(trackerHost)))
+	if err != nil {
+		return err
+	}
+	defer s.clear(ctx, e, hash, t.ID)
+	if err := s.trackerKnows(ctx, mark, "Weaver", s.w.ip, fix); err != nil {
+		return err
+	}
+	if err := s.qbtSeeds(ctx, s.qa, fix, fix.TorrentPath); err != nil {
+		return err
+	}
+	var tevents []trackerEvent
+	var verdict error
+	err = waitFor(ctx, "Weaver announces "+hash+" again (completed, or a regular announce)", func() (bool, string, error) {
+		var err error
+		if tevents, _, err = s.tr.events(ctx, mark); err != nil {
+			return false, "", err
+		}
+		final, v := CompletedBeforeReannounce(tevents, hash, s.w.ip)
+		verdict = v
+		if !final {
+			return false, v.Error(), nil
+		}
+		return true, "", nil
+	})
+	e.json("tracker-events.json", tevents)
+	if err != nil {
+		return err
+	}
+	if verdict != nil {
+		return verdict
+	}
+	// The completed alone could follow a find of Weaver's own (the DHT):
+	// the metadata must have come over the connection qbt-a opened.
+	events, err := s.since(cmark)
+	if err != nil {
+		return err
+	}
+	e.json("streams.json", filterKinds(pairEvents(events, s.w.ip, s.qa.ip), "flow", "handshake", "ut_metadata"))
+	if err := IncomingTake(events, hash, s.qa.ip, s.w.ip); err != nil {
+		return err
+	}
+	wt, err := s.w.torrent(t.ID)
+	if err != nil {
+		return err
+	}
+	got, err := s.weaverFiles(ctx, wt, fix)
+	if err != nil {
+		return err
+	}
+	return Transfer(TransferEvidence{Want: fix.FileSHA256, Got: got})
 }
 
 // ---- 7. encryption ----
@@ -1223,21 +1451,14 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 	for _, c := range []struct {
 		q       *qbt
 		label   string
-		verdict func([]event, string, string) error
-		flags   func(string) error
+		verdict func([]event, string, string, string) error
 	}{
-		{s.qb, "require", Encrypted, func(f string) error {
-			if !strings.ContainsAny(f, "Ee") {
-				return fmt.Errorf("qbt-b's peer view of Weaver has flags %q, want E or e (encrypted)", f)
-			}
-			return nil
-		}},
-		{s.qc, "disable", Plaintext, func(f string) error {
-			if strings.ContainsAny(f, "Ee") {
-				return fmt.Errorf("qbt-c's peer view of Weaver has flags %q: encrypted against a peer that refuses it", f)
-			}
-			return nil
-		}},
+		// The capture judges each leg (Encrypted, Plaintext). The
+		// qBittorrent's peer view lists live connections only, and the
+		// transfer can end between two readings of it, so its flags are
+		// evidence only.
+		{s.qb, "require", Encrypted},
+		{s.qc, "disable", Plaintext},
 	} {
 		endLeg := startLeg("encryption: Weaver takes it from " + c.q.name + " (" + c.label + ")")
 		fix, err := s.fixture(Spec{Name: "enc-" + c.label, Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 2<<20), Announce: announceURL(trackerHost)})
@@ -1245,7 +1466,18 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 			return err
 		}
 		hash := fix.V1Hash
+		mark, err := s.tr.mark(ctx)
+		if err != nil {
+			return err
+		}
+		cmark, err := s.eventMark()
+		if err != nil {
+			return err
+		}
 		if err := s.qbtSeeds(ctx, c.q, fix, fix.TorrentPath); err != nil {
+			return err
+		}
+		if err := s.trackerKnows(ctx, mark, c.q.name, c.q.ip, fix); err != nil {
 			return err
 		}
 		t, err := s.w.submitAs(map[string]any{"metainfoBase64": b64File(fix.TorrentPath)}, true)
@@ -1267,7 +1499,7 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 			}
 			return wt.complete()
 		})
-		events, _ := s.events()
+		events, _ := s.since(cmark)
 		e.json(c.label+".json", map[string]any{"qbt_flags": flags, "streams": filterKinds(pairEvents(events, s.w.ip, c.q.ip), "handshake", "opaque")})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.label, err))
@@ -1275,7 +1507,7 @@ func checkEncryption(ctx context.Context, s *swarm, e *evidence) error {
 			wt, _ := s.w.torrent(t.ID)
 			got, gerr := s.weaverFiles(ctx, wt, fix)
 			errs = append(errs, wrap(c.label, gerr), wrap(c.label, Transfer(TransferEvidence{Want: fix.FileSHA256, Got: got})),
-				wrap(c.label, c.verdict(events, s.w.ip, c.q.ip)), wrap(c.label, c.flags(flags)))
+				wrap(c.label, c.verdict(events, s.w.ip, c.q.ip, hash)))
 		}
 		s.clear(ctx, e, hash, t.ID)
 		endLeg()
@@ -1292,8 +1524,11 @@ func wrap(label string, err error) error {
 
 // ---- 8. web seed ----
 
-// checkWebSeed: a torrent with no tracker whose data only the web seed
-// holds (BEP 19); qbt-c joins empty. Weaver must take it whole.
+// checkWebSeed: a torrent whose data only the web seed holds (BEP 19);
+// qbt-c joins empty with no tracker. Weaver must take it whole. Weaver's copy
+// names the tracker, which knows no peer of it, only so its announces mark
+// time it has spent: the wait ends when Weaver holds the torrent or
+// announces it a second time (WebSeedWaitOver).
 func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
 	defer startLeg("web-seed: Weaver takes it from the web seed")()
 	fix, err := s.fixture(Spec{Name: "webseed", Format: V1, Piece: 64 << 10, Files: twoFiles(2<<20, 3<<20), WebSeeds: []string{"http://" + webSeedHost + "/"}})
@@ -1304,17 +1539,42 @@ func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
 	if err := place(fix, filepath.Join(s.cfg.RunDir, dirWebSeed)); err != nil {
 		return err
 	}
+	tracked, err := variant(fix, "tracked", announceURL(trackerHost))
+	if err != nil {
+		return err
+	}
 	if err := s.qc.addFile(ctx, fix.TorrentPath, false); err != nil {
 		return err
 	}
-	t, err := s.w.submitFile(fix.TorrentPath)
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
+	cmark, err := s.eventMark()
+	if err != nil {
+		return err
+	}
+	t, err := s.w.submitFile(tracked)
 	if err != nil {
 		return err
 	}
 	defer s.clear(ctx, e, hash, t.ID)
 	var errs []error
-	wt, err := s.w.wait(ctx, t.ID, "takes it from the web seed", (*wTorrent).complete)
-	events, _ := s.events()
+	var wt *wTorrent
+	var tevents []trackerEvent
+	err = waitFor(ctx, "Weaver takes it from the web seed, or announces it a second time", func() (bool, string, error) {
+		var err error
+		if wt, err = s.w.torrent(t.ID); err != nil || wt == nil {
+			return false, "not listed", err
+		}
+		if tevents, _, err = s.tr.events(ctx, mark); err != nil {
+			return false, "", err
+		}
+		n := AnnouncesFrom(tevents, hash, s.w.ip)
+		return WebSeedWaitOver(wt.complete(), n), fmt.Sprintf("%s; %d announces", wt.summary(), n), nil
+	})
+	e.json("tracker-events.json", tevents)
+	events, _ := s.since(cmark)
 	var asked []event
 	for _, ev := range filterKinds(events, "http_request") {
 		if hostOf(ev.Src) == s.w.ip && hostOf(ev.Dst) == s.webSeedIP {
@@ -1324,6 +1584,9 @@ func checkWebSeed(ctx context.Context, s *swarm, e *evidence) error {
 	e.json("web-seed-requests.json", asked)
 	if err != nil {
 		return err
+	}
+	if !wt.complete() {
+		return fmt.Errorf("Weaver announced %s a second time holding %d of %d bytes; the capture holds %d requests from it to the web seed", hash, wt.HaveBytes, wt.TotalBytes, len(asked))
 	}
 	got, err := s.weaverFiles(ctx, wt, fix)
 	if err != nil {
@@ -1803,10 +2066,23 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	if err := place(fix, s.qa.dir); err != nil {
 		return err
 	}
+	mark, err := s.tr.mark(ctx)
+	if err != nil {
+		return err
+	}
+	// Each leg judges only the connections it caused: earlier checks left
+	// plaintext handshakes between these peers in the capture.
+	cmark, err := s.eventMark()
+	if err != nil {
+		return err
+	}
 	if err := s.sslAdd(ctx, s.qa, fix.TorrentPath, hash, pki, "seeder", string(dh), true); err != nil {
 		return err
 	}
 	if _, err := s.qa.wait(ctx, hash, "seeds the SSL torrent", complete); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, s.qa.name, s.qa.ip, fix); err != nil {
 		return err
 	}
 	t, err := s.weaverHolds(ctx, fix.TorrentPath, fix)
@@ -1818,7 +2094,7 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	if err != nil {
 		return err
 	}
-	events, _ := s.events()
+	events, _ := s.since(cmark)
 	got, err := s.weaverFiles(ctx, t, fix)
 	if err != nil {
 		return err
@@ -1832,13 +2108,16 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	// b) qbt-b takes it from Weaver over TLS.
 	endLeg()
 	endLeg = startLeg("ssl: qbt-b takes it from Weaver over TLS")
+	if cmark, err = s.eventMark(); err != nil {
+		return err
+	}
 	if err := s.sslAdd(ctx, s.qb, fix.TorrentPath, hash, pki, "leecher", string(dh), false); err != nil {
 		return err
 	}
 	if _, err := s.qb.wait(ctx, hash, "takes the SSL torrent from Weaver", complete); err != nil {
 		errs = append(errs, err)
 	} else {
-		events, _ = s.events()
+		events, _ = s.since(cmark)
 		errs = append(errs, wrap("Weaver to qbt-b", Transfer(TransferEvidence{Want: fix.FileSHA256, Got: hashesIn(fix, s.qb.dir)})),
 			wrap("Weaver to qbt-b", TLSOnly(events, s.w.ip, s.qb.ip)))
 	}
@@ -1850,6 +2129,9 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	// and Weaver must refuse it.
 	endLeg()
 	endLeg = startLeg("ssl: Weaver refuses qbt-c's foreign certificate as leecher")
+	if cmark, err = s.eventMark(); err != nil {
+		return err
+	}
 	if err := s.sslAdd(ctx, s.qc, fix.TorrentPath, hash, pki, "leecher-foreign", string(dh), false); err != nil {
 		return err
 	}
@@ -1857,7 +2139,7 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 		return err
 	}
 	err = waitFor(ctx, "Weaver refuses qbt-c's foreign certificate", func() (bool, string, error) {
-		events, err = s.events()
+		events, err = s.since(cmark)
 		if err != nil {
 			return false, "", err
 		}
@@ -1889,7 +2171,16 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	if err := place(fix2, s.qc.dir); err != nil {
 		return err
 	}
+	if mark, err = s.tr.mark(ctx); err != nil {
+		return err
+	}
+	if cmark, err = s.eventMark(); err != nil {
+		return err
+	}
 	if err := s.sslAdd(ctx, s.qc, fix2.TorrentPath, hash2, pki, "leecher-foreign", string(dh), true); err != nil {
+		return err
+	}
+	if err := s.trackerKnows(ctx, mark, s.qc.name, s.qc.ip, fix2); err != nil {
 		return err
 	}
 	t2, err := s.w.submitFile(fix2.TorrentPath)
@@ -1898,7 +2189,7 @@ func checkSSL(ctx context.Context, s *swarm, e *evidence) error {
 	}
 	defer s.clear(ctx, e, hash2, t2.ID)
 	err = waitFor(ctx, "Weaver refuses qbt-c's foreign seeder certificate", func() (bool, string, error) {
-		events, err = s.events()
+		events, err = s.since(cmark)
 		if err != nil {
 			return false, "", err
 		}

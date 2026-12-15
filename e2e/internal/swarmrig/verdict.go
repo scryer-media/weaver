@@ -267,19 +267,20 @@ func UploadCap(r CapReading) error {
 // ---- PEX ----
 
 // PEXLearned holds when the capture shows `from` sending `to` a ut_pex
-// message that adds `learned` (BEP 11), and `to` then opening a TCP
-// connection to it.
-func PEXLearned(events []event, from, to, learned string) error {
+// message that adds `learned` (BEP 11) on a connection for hash, and `to`
+// then opening a TCP connection to it that carries a handshake for hash.
+func PEXLearned(events []event, from, to, learned, hash string) error {
+	conns := hashConns(events, hash)
 	sawPEX := false
 	for _, ev := range events {
-		if ev.Kind == "ut_pex" && hostOf(ev.Src) == from && hostOf(ev.Dst) == to {
+		if ev.Kind == "ut_pex" && conns[ev.Conn] != nil && hostOf(ev.Src) == from && hostOf(ev.Dst) == to {
 			for _, p := range ev.Peers {
 				if p == learned {
 					sawPEX = true
 				}
 			}
 		}
-		if sawPEX && ev.Kind == "flow" && ev.Proto == "tcp" && hostOf(ev.Src) == to && ev.Dst == learned {
+		if sawPEX && ev.Kind == "flow" && ev.Proto == "tcp" && hostOf(ev.Src) == to && ev.Dst == learned && conns[ev.Src+"<->"+ev.Dst] != nil {
 			return nil
 		}
 	}
@@ -297,6 +298,77 @@ func NeverAnnounced(events []trackerEvent, hash, ip string) error {
 		}
 	}
 	return nil
+}
+
+// StartedFrom holds when the tracker recorded a `started` from ip for one of
+// hashes. From then on the tracker names ip to a peer that asks for it, so
+// a client added after it finds ip in its first announce's answer.
+func StartedFrom(events []trackerEvent, hashes []string, ip string) bool {
+	for _, e := range events {
+		if e.IP != ip || e.Event != "started" {
+			continue
+		}
+		for _, h := range hashes {
+			if strings.EqualFold(e.Infohash, h) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CompletedBeforeReannounce judges a torrent whose `started` from ip for
+// hash found no peer, and that a seeder then dialled: it must take the
+// torrent from that incoming connection, so its next announce for hash is
+// its `completed`, not a regular announce that finds the seeder itself
+// (libtorrent accepts an incoming connection for a torrent still fetching
+// its metadata). final reports that the torrent has made that next
+// announce, so the verdict will not change.
+func CompletedBeforeReannounce(events []trackerEvent, hash, ip string) (final bool, err error) {
+	var own []trackerEvent
+	for _, e := range events {
+		if strings.EqualFold(e.Infohash, hash) && e.IP == ip {
+			own = append(own, e)
+		}
+	}
+	sort.Slice(own, func(i, j int) bool { return own[i].Sequence < own[j].Sequence })
+	switch {
+	case len(own) == 0:
+		return false, fmt.Errorf("the tracker has no announce from %s for %s", ip, hash)
+	case own[0].Event != "started":
+		return true, fmt.Errorf("%s's first announce for %s was %s, not started", ip, hash, announceName(own[0].Event))
+	case len(own) == 1:
+		return false, fmt.Errorf("%s has announced only its started for %s", ip, hash)
+	case own[1].Event != "completed":
+		return true, fmt.Errorf("%s's announce after its started for %s was %s, not completed: it took the torrent only after announcing again", ip, hash, announceName(own[1].Event))
+	}
+	return true, nil
+}
+
+// AnnouncesFrom counts the tracker's events from ip for hash.
+func AnnouncesFrom(events []trackerEvent, hash, ip string) int {
+	n := 0
+	for _, e := range events {
+		if strings.EqualFold(e.Infohash, hash) && e.IP == ip {
+			n++
+		}
+	}
+	return n
+}
+
+// WebSeedWaitOver reports whether the web-seed wait may end: Weaver holds
+// the torrent, or it has announced it a second time (its interval after the
+// started, 300 s at the least), by which time it has asked every web seed it
+// is going to ask.
+func WebSeedWaitOver(complete bool, announces int) bool {
+	return complete || announces >= 2
+}
+
+func announceName(event string) string {
+	if event == "" {
+		return "a regular announce"
+	}
+	return event
 }
 
 // ---- DHT ----
@@ -357,6 +429,76 @@ func getPeersFound(events []event, weaver, hash, peer string) (asked, found bool
 	return asked, found
 }
 
+// DHTDialled holds when `from` learned `to` (an address and port) from the
+// DHT for hash before it opened its first connection to `to` that carries
+// its plaintext handshake for hash. A client's peer view says the same with
+// its source flag (libtorrent peer_info::dht, Transmission "H"), but it
+// lists only live connections, and a short transfer can open and close
+// between two readings of it.
+//
+// Learning is either of:
+//   - an answer to a get_peers `from` sent for hash (same node, same
+//     transaction id) that carries `to`;
+//   - an announce_peer for hash from to's host that `from` answered: the
+//     node stores the peer, and a client's own search hands it the peers
+//     its node stores (Transmission's dht.c dht_search answers from local
+//     storage first).
+//
+// before is what the capture holds ahead of events; it counts for learning
+// only, so a connection made before the leg is never judged.
+func DHTDialled(before, events []event, from, to, hash string) error {
+	queries := map[string]bool{}
+	announces := map[string]bool{}
+	learned := false
+	learn := func(ev event) {
+		if ev.Kind != "dht" {
+			return
+		}
+		switch {
+		case hostOf(ev.Src) == from && ev.KRPC == "q" && ev.Query == "get_peers" && ev.InfoHash == hash:
+			queries[ev.Dst+"|"+ev.Txn] = true
+		case hostOf(ev.Dst) == from && ev.KRPC == "r" && queries[ev.Src+"|"+ev.Txn] && slices.Contains(ev.Peers, to):
+			learned = true
+		case hostOf(ev.Src) == hostOf(to) && hostOf(ev.Dst) == from && ev.KRPC == "q" && ev.Query == "announce_peer" && ev.InfoHash == hash:
+			announces[ev.Src+"|"+ev.Dst+"|"+ev.Txn] = true
+		case hostOf(ev.Src) == from && ev.KRPC == "r" && announces[ev.Dst+"|"+ev.Src+"|"+ev.Txn]:
+			learned = true
+		}
+	}
+	for _, ev := range before {
+		learn(ev)
+	}
+	for _, ev := range events {
+		learn(ev)
+		if ev.Kind != "handshake" || hostOf(ev.Src) != from || !strings.EqualFold(ev.InfoHash, hash) {
+			continue
+		}
+		first, second, _ := strings.Cut(ev.Conn, "<->")
+		if hostOf(first) != from || second != to {
+			continue
+		}
+		if !learned {
+			return fmt.Errorf("%s opened a connection to %s for %s (%s) before the DHT gave it %s", from, to, hash, ev.Time, to)
+		}
+		return nil
+	}
+	return fmt.Errorf("the capture shows no connection %s opened to %s carrying its handshake for %s", from, to, hash)
+}
+
+// ConnectedFor reports whether the capture holds a connection between hosts
+// a and b, in either direction, that carries a plaintext handshake for
+// hash: the observable a DHTDialled wait ends on, whichever side dialled.
+func ConnectedFor(events []event, a, b, hash string) bool {
+	for conn := range hashConns(events, hash) {
+		first, second, _ := strings.Cut(conn, "<->")
+		x, y := hostOf(first), hostOf(second)
+		if (x == a && y == b) || (x == b && y == a) {
+			return true
+		}
+	}
+	return false
+}
+
 // AnnouncedOnDHT reports whether the capture shows src sending announce_peer
 // for hash to any node: src's DHT took the torrent on.
 func AnnouncedOnDHT(events []event, src, hash string) bool {
@@ -414,48 +556,101 @@ func ProbesAnswered(events []event, weaver, asker string, probes []krpcProbe) ma
 
 // ---- metadata, encryption, SSL ----
 
-// MetadataServed holds when the capture shows `from` sending `to` a
-// ut_metadata data message (msg_type 1, BEP 9).
-func MetadataServed(events []event, from, to string) error {
+// openerOf is the host that opened a connection: the sniffer names a
+// connection after its SYN, sender first (ptr-tools stream.go).
+func openerOf(conn string) string {
+	first, _, _ := strings.Cut(conn, "<->")
+	return hostOf(first)
+}
+
+// hashConns is, for each connection that carried a plaintext BitTorrent
+// handshake for hash, the hosts that sent one on it: two hosts is a
+// handshake both sides made, one is an attempt the other side left
+// unanswered.
+func hashConns(events []event, hash string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
 	for _, ev := range events {
-		if ev.Kind == "ut_metadata" && hostOf(ev.Src) == from && hostOf(ev.Dst) == to && ev.MsgType != nil && *ev.MsgType == 1 {
+		if ev.Kind != "handshake" || ev.Conn == "" || !strings.EqualFold(ev.InfoHash, hash) {
+			continue
+		}
+		if out[ev.Conn] == nil {
+			out[ev.Conn] = map[string]bool{}
+		}
+		out[ev.Conn][hostOf(ev.Src)] = true
+	}
+	return out
+}
+
+// MetadataServed holds when the capture shows `from` sending `to` a
+// ut_metadata data message (msg_type 1, BEP 9) on a connection whose
+// handshake named hash.
+func MetadataServed(events []event, from, to, hash string) error {
+	conns := hashConns(events, hash)
+	for _, ev := range events {
+		if ev.Kind == "ut_metadata" && conns[ev.Conn] != nil && hostOf(ev.Src) == from && hostOf(ev.Dst) == to && ev.MsgType != nil && *ev.MsgType == 1 {
 			return nil
 		}
 	}
-	return fmt.Errorf("no ut_metadata data message from %s to %s", from, to)
+	return fmt.Errorf("no ut_metadata data message from %s to %s for %s", from, to, hash)
+}
+
+// IncomingTake holds when `listener` took hash's metadata over a connection
+// `opener` opened, and no connection `listener` opened to `opener` for
+// hash was answered: the listener was found, it did not find.
+func IncomingTake(events []event, hash, opener, listener string) error {
+	conns := hashConns(events, hash)
+	var errs []error
+	for conn, sent := range conns {
+		if openerOf(conn) == listener && sent[listener] && sent[opener] {
+			errs = append(errs, fmt.Errorf("%s opened %s to %s itself, and was answered", listener, conn, opener))
+		}
+	}
+	served := false
+	for _, ev := range events {
+		if ev.Kind == "ut_metadata" && ev.MsgType != nil && *ev.MsgType == 1 && hostOf(ev.Src) == opener && hostOf(ev.Dst) == listener && openerOf(ev.Conn) == opener && conns[ev.Conn] != nil {
+			served = true
+		}
+	}
+	if !served {
+		errs = append(errs, fmt.Errorf("no ut_metadata data message from %s to %s for %s on a connection %s opened", opener, listener, hash, opener))
+	}
+	return errors.Join(errs...)
 }
 
 // Encrypted holds when a and b opened at least one connection with an MSE
-// stream (the sniffer's "opaque") and none with a plaintext BitTorrent
-// handshake: a peer that requires encryption accepts nothing else.
-func Encrypted(events []event, a, b string) error {
-	var opaque int
-	for _, ev := range pairEvents(events, a, b) {
-		switch ev.Kind {
-		case "handshake":
-			return fmt.Errorf("connection %s opened with a plaintext handshake", ev.Conn)
-		case "opaque":
-			opaque++
+// stream (the sniffer's "opaque") and none for hash on which both sent a
+// plaintext BitTorrent handshake: a peer that requires encryption accepts
+// nothing else. A plaintext handshake the other side left unanswered is
+// allowed: a client that prefers encryption tries a peer in the clear
+// first (libtorrent bt_peer_connection::on_connected under pe_enabled, with
+// torrent_peer::pe_support starting false).
+func Encrypted(events []event, a, b, hash string) error {
+	pair := pairEvents(events, a, b)
+	for conn, sent := range hashConns(pair, hash) {
+		if sent[a] && sent[b] {
+			return fmt.Errorf("connection %s carried a plaintext handshake from both sides", conn)
 		}
 	}
-	if opaque == 0 {
-		return fmt.Errorf("no connection between %s and %s opened with an encrypted stream", a, b)
-	}
-	return nil
-}
-
-// Plaintext holds when a and b opened at least one connection with a
-// plaintext BitTorrent handshake. An MSE attempt the peer refused before it
-// is allowed: a client that prefers encryption tries it first and falls back
-// (libtorrent bt_peer_connection, on a failed outgoing MSE handshake with
-// the policy "enabled").
-func Plaintext(events []event, a, b string) error {
-	for _, ev := range pairEvents(events, a, b) {
-		if ev.Kind == "handshake" {
+	for _, ev := range pair {
+		if ev.Kind == "opaque" {
 			return nil
 		}
 	}
-	return fmt.Errorf("no connection between %s and %s opened with a plaintext handshake", a, b)
+	return fmt.Errorf("no connection between %s and %s opened with an encrypted stream", a, b)
+}
+
+// Plaintext holds when a and b both sent a plaintext BitTorrent handshake
+// for hash on one connection. An MSE attempt the peer refused before it is
+// allowed: a client that prefers encryption may try it and fall back
+// (libtorrent bt_peer_connection, on a failed outgoing MSE handshake with
+// the policy "enabled").
+func Plaintext(events []event, a, b, hash string) error {
+	for _, sent := range hashConns(pairEvents(events, a, b), hash) {
+		if sent[a] && sent[b] {
+			return nil
+		}
+	}
+	return fmt.Errorf("no connection between %s and %s carried a plaintext handshake for %s from both sides", a, b, hash)
 }
 
 func pairEvents(events []event, a, b string) []event {

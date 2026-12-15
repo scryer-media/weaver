@@ -297,6 +297,21 @@ func (t *transmission) remove(ctx context.Context, hash string) error {
 	return t.call(ctx, "torrent_remove", map[string]any{"ids": []string{hash}, "delete_local_data": true}, nil)
 }
 
+// Transmission's encryption modes (tr_encryption_mode, libtransmission
+// types.h); session_set takes the number or its name (serializer.cc).
+const (
+	trClearPreferred      = 0
+	trEncryptionPreferred = 1
+)
+
+// encryption sets the session's encryption mode. Under trClearPreferred an
+// outgoing connection opens with the plaintext handshake, which names the
+// info hash in the capture; under the default it opens with MSE
+// (handshake.cc tr_handshake::tr_handshake).
+func (t *transmission) encryption(ctx context.Context, mode int) error {
+	return t.call(ctx, "session_set", map[string]any{"encryption": mode}, nil)
+}
+
 // trTorrent is what torrent_get answers for one torrent, by the fields
 // transmissionFields asks for (rpcimpl.cc).
 type trTorrent struct {
@@ -426,28 +441,27 @@ func (r *TransmissionReading) observe(t *trTorrent) {
 }
 
 // TransmissionFoundOnDHT judges a Transmission leecher that had to find
-// Weaver on the DHT: complete, no corrupt byte, Weaver's address seen with
-// flag "H" (first learned from the DHT), and peers_from counting a DHT peer.
-func TransmissionFoundOnDHT(r TransmissionReading, weaverIP string) error {
+// Weaver on the DHT: complete and no corrupt byte. How it found Weaver is
+// DHTDialled's, from Transmission's capture: its peer list, flags and
+// peers_from count live connections only, and a short transfer can open
+// and close between two readings, so they are evidence, not a verdict.
+func TransmissionFoundOnDHT(r TransmissionReading) error {
 	var errs []error
 	if !r.Complete {
 		errs = append(errs, errors.New("Transmission did not complete"))
 	}
 	if r.Corrupt != 0 {
 		errs = append(errs, fmt.Errorf("Transmission counts %d corrupt bytes", r.Corrupt))
-	}
-	if !strings.Contains(r.Flags[weaverIP], "H") {
-		errs = append(errs, fmt.Errorf("Transmission's peer view of %s has flags %q, want H (from the DHT)", weaverIP, r.Flags[weaverIP]))
-	}
-	if r.FromDHT == 0 {
-		errs = append(errs, errors.New("Transmission's peers_from never counts a peer from the DHT"))
 	}
 	return errors.Join(errs...)
 }
 
-// TransmissionTook judges Transmission's side of a transfer from Weaver:
-// complete, no corrupt byte, and Weaver's address seen sending to it.
-func TransmissionTook(r TransmissionReading, weaverIP string) error {
+// TransmissionTook judges Transmission's side of a transfer from Weaver
+// alone: complete, no corrupt byte, and Weaver's own count of bytes it
+// uploaded for the torrent above zero. Transmission's peer list shows
+// Weaver only while they are connected, which a short transfer can end
+// between two readings; Weaver's count runs from the add and stays.
+func TransmissionTook(r TransmissionReading, weaverUploaded int64) error {
 	var errs []error
 	if !r.Complete {
 		errs = append(errs, errors.New("Transmission did not complete"))
@@ -455,8 +469,8 @@ func TransmissionTook(r TransmissionReading, weaverIP string) error {
 	if r.Corrupt != 0 {
 		errs = append(errs, fmt.Errorf("Transmission counts %d corrupt bytes", r.Corrupt))
 	}
-	if r.FromPeer[weaverIP] == 0 && r.RateFromPeer[weaverIP] == 0 {
-		errs = append(errs, fmt.Errorf("Transmission's peer view never shows %s sending to it", weaverIP))
+	if weaverUploaded == 0 {
+		errs = append(errs, errors.New("Weaver counts no byte uploaded for the torrent"))
 	}
 	return errors.Join(errs...)
 }
