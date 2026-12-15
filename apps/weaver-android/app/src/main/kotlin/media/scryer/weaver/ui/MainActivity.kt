@@ -258,7 +258,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
 
     private fun paintBars() {
         val p = palette
-        root.setBackgroundColor(if (screen == Screen.FIRST_RUN) p.app else p.chrome)
+        root.setBackgroundColor(if (screen == Screen.WEB) p.chrome else p.app)
         WindowCompat.getInsetsController(window, root).apply {
             isAppearanceLightStatusBars = !p.dark
             isAppearanceLightNavigationBars = !p.dark

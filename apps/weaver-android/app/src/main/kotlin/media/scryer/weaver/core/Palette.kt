@@ -26,11 +26,22 @@ data class Palette(
     val warn: Int,
     val error: Int,
 ) {
-    /** Ground of a secondary button: between the list and the section band. */
-    val button: Int get() = mix(section, list, 0.5)
+    /**
+     * Ground of a card, as the web's touch layout draws it: the section's in
+     * the dark, near white in the light, and never the page's own ground.
+     */
+    val card: Int
+        get() = when {
+            !dark -> mix(rgb(0xffffff), list, 0.6)
+            section != app -> section
+            else -> mix(fg, app, 0.07)
+        }
 
-    /** Outline of a secondary button and of an empty switch. */
-    val control: Int get() = mix(muted, app, 0.55)
+    /** The hairline between a card's rows. */
+    val cardLine: Int get() = mix(fg, card, 0.09)
+
+    /** Outline of a secondary button and of a switch that is off. */
+    val control: Int get() = mix(muted, card, 0.6)
 
     fun toMap(): Map<String, Int> = mapOf(
         "app" to app, "rail" to rail, "chrome" to chrome, "list" to list, "section" to section,

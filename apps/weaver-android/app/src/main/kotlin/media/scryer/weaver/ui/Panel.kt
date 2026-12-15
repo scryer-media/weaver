@@ -5,11 +5,12 @@ package media.scryer.weaver.ui
 
 import android.app.Dialog
 import android.graphics.Color
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import androidx.core.graphics.drawable.toDrawable
 
-/** A square dialog in the web's `Dialog` shape: title band, body, actions. */
+/** A dialog in the web's touch shape: one rounded card with a title, body and actions. */
 object Panel {
     fun show(kit: Kit, title: String, body: String, mono: String?, closeLabel: String): Dialog {
         val c = kit.context
@@ -17,21 +18,23 @@ object Panel {
         val dialog = Dialog(c)
         val content = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
-            background = Kit.Box(p.chrome, stroke = p.lineStrong)
-            addView(kit.titleBar(title, null))
+            background = Kit.Box(p.card, radius = kit.dp(28).toFloat())
+            setPadding(kit.dp(24), kit.dp(24), kit.dp(24), kit.dp(20))
+            addView(kit.text(title, 19f, p.fg, weight = 600, title = true))
             addView(kit.text(body, 13f, p.muted).apply {
-                setPadding(kit.gutter, kit.dp(16), kit.gutter, 0)
+                setPadding(0, kit.dp(16), 0, 0)
                 setLineSpacing(0f, 1.4f)
             })
             if (mono != null) {
                 addView(kit.text(mono, 12.5f, p.fg).apply {
-                    setPadding(kit.gutter, kit.dp(12), kit.gutter, 0)
+                    setPadding(0, kit.dp(12), 0, 0)
                     setTextIsSelectable(true)
                 })
             }
             val actions = LinearLayout(c).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(kit.gutter, kit.dp(18), kit.gutter, kit.dp(18))
+                gravity = Gravity.END
+                setPadding(0, kit.dp(20), 0, 0)
                 addView(kit.primaryButton(closeLabel) { dialog.dismiss() }.key("panel-close"))
             }
             addView(actions)
