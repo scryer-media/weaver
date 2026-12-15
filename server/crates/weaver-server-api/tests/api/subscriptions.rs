@@ -474,7 +474,7 @@ async fn upload_presence_is_sent_once_per_change() {
     let activity = weaver_server_core::posting::UploadActivity::default();
     let mut stream = h.schema.execute_stream(
         Request::new(
-            "subscription { systemMetricsUpdates { uploads { enabled jobs running torrentJobs torrentRunning } } }",
+            "subscription { systemMetricsUpdates { uploads { available enabled jobs running torrentJobs torrentRunning } } }",
         )
             .data(CallerScope::Read)
             .data(activity.clone()),
@@ -483,7 +483,7 @@ async fn upload_presence_is_sent_once_per_change() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         response.data.into_json().unwrap()["systemMetricsUpdates"]["uploads"].clone()
     };
-    let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false });
+    let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "available": true, "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false });
 
     assert_eq!(
         presence(stream.next().await.unwrap()),
@@ -516,12 +516,12 @@ async fn upload_presence_is_sent_once_per_change() {
     activity.refresh_torrent_jobs(|| Ok::<_, ()>(true)).unwrap();
     assert_eq!(
         presence(stream.next().await.unwrap()),
-        serde_json::json!({ "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": false })
+        serde_json::json!({ "available": true, "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": false })
     );
     activity.set_torrent_running(true);
     assert_eq!(
         presence(stream.next().await.unwrap()),
-        serde_json::json!({ "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": true })
+        serde_json::json!({ "available": true, "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": true })
     );
 }
 

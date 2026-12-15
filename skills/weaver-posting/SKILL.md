@@ -172,7 +172,9 @@ job (`UploadJob.servers`) and holds after a restart.
    settings are refused; existing jobs can still be read, paused, cancelled
    and removed. Point to `weaver-configure` to turn it on. While torrents
    are off the same holds for torrent jobs, refused with
-   `TORRENTS_DISABLED`.
+   `TORRENTS_DISABLED`. `available: false`: this server, the Android app's,
+   has no uploads of either kind, and nothing turns them on. Jobs a restored
+   backup brought can still be read, cancelled and removed.
 
 2. **Follow jobs**: `UploadJobs` with `{"first": 50}` → `jobs.json`. Show
    one line per job:

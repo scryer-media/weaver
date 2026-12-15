@@ -535,9 +535,13 @@ impl TorrentPresence {
     }
 }
 
-/// Whether posting is on, and the upload jobs there are.
+/// Whether the server has uploads, whether posting is on, and the upload jobs
+/// there are.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct UploadPresence {
+    /// This server has uploads: it can post to Usenet and make torrents. The
+    /// Android app has none, and refuses them with `UPLOADS_UNAVAILABLE`.
+    pub available: bool,
     /// The settings turn posting on. While false nothing of posting runs.
     pub enabled: bool,
     /// There is a usenet upload job, in any state.
@@ -559,6 +563,7 @@ impl UploadPresence {
     ) -> Self {
         let counts = activity.map_or_default(|activity| activity.presence());
         Self {
+            available: activity.is_some_and(|activity| activity.available()),
             enabled,
             jobs: counts.jobs,
             running: counts.running,

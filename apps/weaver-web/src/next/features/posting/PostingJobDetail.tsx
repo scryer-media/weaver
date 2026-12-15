@@ -22,7 +22,11 @@ import { postingIds, testIds } from "@/next/testids";
 import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
-import { useUploadAddsOffered } from "../../data/use-posting-shown";
+import { uploadsAvailable } from "../../data/posting-shown";
+import {
+  useUploadAddsOffered,
+  useUploadPresence,
+} from "../../data/use-posting-shown";
 import { useUploadRefresh } from "./use-upload-refresh";
 import {
   DetailBlock,
@@ -405,6 +409,7 @@ export function PostingJobDetail({ id }: { id: number }) {
   );
   const { control } = usePostingAbilities();
   const torrentsOn = useUploadAddsOffered().torrent;
+  const uploads = uploadsAvailable(useUploadPresence());
   const trackerFile = useRef<HTMLInputElement>(null);
 
   const job = data?.uploadJob ?? null;
@@ -572,7 +577,9 @@ export function PostingJobDetail({ id }: { id: number }) {
       ];
   // A torrent job resumes only while torrents are on: the server refuses it otherwise.
   const resumable =
-    postingResumable(job.status) && (job.kind !== "TORRENT" || torrentsOn);
+    uploads &&
+    postingResumable(job.status) &&
+    (job.kind !== "TORRENT" || torrentsOn);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

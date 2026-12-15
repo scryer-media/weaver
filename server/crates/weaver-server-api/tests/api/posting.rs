@@ -1585,3 +1585,42 @@ async fn a_profiles_servers_are_kept_and_taken_by_its_jobs() {
     assert_eq!(extension(&plan, "reason"), "SERVER_UNKNOWN");
     assert_eq!(extension(&plan, "serverId"), 2);
 }
+
+// On a server without uploads posting cannot be turned on, nothing sent with
+// that is saved, and upload presence says there are none.
+#[tokio::test]
+async fn posting_is_not_turned_on_without_uploads() {
+    let harness = TestHarness::new_with_posting(false).await;
+    let ask = |query: &str| {
+        async_graphql::Request::new(query)
+            .data(CallerScope::Local)
+            .data(weaver_server_core::posting::UploadActivity::new(false))
+    };
+    let refused = harness
+        .schema
+        .execute(ask(
+            "mutation { updateSettings(input: { posting: { enabled: true }, maxRetries: 9 }) { maxRetries } }",
+        ))
+        .await;
+    assert_eq!(code(&refused).as_deref(), Some("UPLOADS_UNAVAILABLE"));
+    let read = harness
+        .schema
+        .execute(ask(
+            "{ settings { maxRetries posting { enabled } } uploadPresence { available enabled } }",
+        ))
+        .await;
+    assert_no_errors(&read);
+    let data = response_data(&read);
+    assert_eq!(data["settings"]["maxRetries"], 3);
+    assert_eq!(data["settings"]["posting"]["enabled"], false);
+    assert_eq!(data["uploadPresence"]["available"], false);
+    // Off is where it already is, and saves.
+    let off = harness
+        .schema
+        .execute(ask(
+            "mutation { updateSettings(input: { posting: { enabled: false }, maxRetries: 9 }) { maxRetries } }",
+        ))
+        .await;
+    assert_no_errors(&off);
+    assert_eq!(response_data(&off)["updateSettings"]["maxRetries"], 9);
+}

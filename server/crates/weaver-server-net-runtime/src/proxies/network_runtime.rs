@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_settings::settings::model::PostingConfig;
 use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
 use weaver_tunnel::{
@@ -135,10 +136,13 @@ impl Configuration {
             .collect();
         // A posting route charges its tunnel only while it can post: posting
         // is on and its server allows it. Off, it holds no socket.
-        let posting_enabled = SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
-            .map_err(|e| e.to_string())?
-            .and_then(|value| value.parse::<bool>().ok())
-            .unwrap_or(false);
+        let posting_enabled = PostingConfig::saved(
+            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
+                .map_err(|e| e.to_string())?
+                .and_then(|value| value.parse::<bool>().ok())
+                .unwrap_or(false),
+        )
+        .enabled;
         let posting: HashSet<u32> = servers
             .iter()
             .filter(|server| posting_enabled && server.posting_allowed)

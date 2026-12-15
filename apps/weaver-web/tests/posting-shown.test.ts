@@ -11,6 +11,7 @@ import {
   postingShown,
   postingStateFrom,
   postingView,
+  uploadsAvailable,
   uploadStateFrom,
   type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
@@ -33,6 +34,7 @@ const presence = (
   jobs: boolean,
   torrentJobs = false,
 ): UploadPresence => ({
+  available: true,
   enabled,
   jobs,
   running: jobs,
@@ -111,6 +113,20 @@ test("the Upload section shows while posting or torrents are on, or a job is lef
     }),
     "off",
   );
+});
+
+test("a server without uploads offers none, and shows the section only for a job left", () => {
+  const none = { ...presence(false, false), available: false };
+  assert.equal(uploadsAvailable(undefined), false);
+  assert.equal(uploadsAvailable(presence(false, false)), true);
+  assert.equal(uploadsAvailable(none), false);
+  // Torrents are on there, and still none is made.
+  assert.equal(uploadStateFrom(none, torrents(true)), "off");
+  assert.equal(
+    uploadStateFrom({ ...none, torrentJobs: true }, torrents(true)),
+    "on",
+  );
+  assert.equal(uploadStateFrom({ ...none, jobs: true }, torrents(true)), "on");
 });
 
 test("the server editor asks for no posting field while posting is hidden", () => {

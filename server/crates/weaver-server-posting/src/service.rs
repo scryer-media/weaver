@@ -35,7 +35,7 @@ use weaver_server_posting_store::{
     UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
-use crate::activity::UploadActivity;
+use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
 use crate::clock::PostingClock;
 use crate::files;
 use crate::retention;
@@ -115,6 +115,9 @@ pub struct PostingEnv {
     // The servers a job may choose.
     pub server_ids: ServerIdSource,
     pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
+    // Whether the server has uploads, and where the counts of its jobs are
+    // kept.
+    pub activity: UploadActivity,
     // A fresh job seed from the system's randomness, or why there is none.
     pub seeds: Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>,
     pub clock: Arc<PostingClock>,
@@ -149,6 +152,7 @@ impl PostingEnv {
             nntp_changes: None,
             server_ids,
             memory: Arc::new(RunMemory::default),
+            activity: UploadActivity::default(),
             seeds: Arc::new(fresh_seed),
             clock: Arc::new(PostingClock::system()),
         }
@@ -167,6 +171,8 @@ fn fresh_seed() -> Result<[u8; 32], String> {
 pub enum PostingError {
     #[error("posting is switched off")]
     Disabled,
+    #[error("this server has no uploads")]
+    Unavailable,
     #[error(transparent)]
     Resolve(#[from] ResolveError),
     #[error("{0}")]
@@ -200,6 +206,7 @@ impl PostingError {
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Disabled => codes::POSTING_DISABLED,
+            Self::Unavailable => UPLOADS_UNAVAILABLE,
             Self::Resolve(ResolveError::NoGroups) => codes::POSTING_NO_GROUPS,
             Self::Resolve(ResolveError::NoFrom) => codes::POSTING_NO_FROM,
             Self::SettingsInvalid(_) => codes::POSTING_SETTINGS_INVALID,
@@ -555,15 +562,18 @@ where
 }
 
 impl PostingService {
-    // The service over `db`, switched on or off. Off, it reads one `EXISTS`
+    // The service over `db`, switched on or off, and off whatever is asked
+    // where the server has no uploads. Off, it reads one `EXISTS`
     // for the presence of jobs and builds nothing else; on, it recovers the
     // jobs a run was under way for and starts its runner.
     pub async fn start(db: Database, env: PostingEnv, enabled: bool) -> Self {
+        let activity = env.activity.clone();
+        let enabled = enabled && activity.available();
         let service = Self {
             inner: Arc::new(Inner {
                 store: PostingStore::new(db),
                 env,
-                activity: UploadActivity::default(),
+                activity,
                 enabled: AtomicBool::new(enabled),
                 stopping: AtomicBool::new(false),
                 wake: Notify::new(),
@@ -617,6 +627,17 @@ impl PostingService {
         self.inner.enabled.load(Ordering::Acquire)
     }
 
+    // Refuses what only a service switched on does.
+    pub fn check_enabled(&self) -> Result<(), PostingError> {
+        if !self.inner.activity.available() {
+            return Err(PostingError::Unavailable);
+        }
+        if !self.enabled() {
+            return Err(PostingError::Disabled);
+        }
+        Ok(())
+    }
+
     // A count that moves at each change of a job's row the service makes.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.inner.changes.subscribe()
@@ -664,6 +685,9 @@ impl PostingService {
     // runner is rung; a run still stopping for a hold sends its job back to
     // the queue when it ends.
     pub async fn set_enabled(&self, on: bool) -> Result<(), PostingError> {
+        if on && !self.inner.activity.available() {
+            return Err(PostingError::Unavailable);
+        }
         let was = self.inner.enabled.swap(on, Ordering::AcqRel);
         if on {
             let inner = Arc::clone(&self.inner);
@@ -757,9 +781,7 @@ impl PostingService {
     // Make a job: its settings resolved and frozen with a fresh seed into
     // its plan, queued. Refused while posting is off.
     pub async fn create(&self, request: CreateRequest) -> Result<UploadJobRow, PostingError> {
-        if !self.enabled() {
-            return Err(PostingError::Disabled);
-        }
+        self.check_enabled()?;
         // Tags are bounded before the inputs are walked; the store checks
         // them again at the write.
         check_tags(&request.tags)?;
@@ -833,9 +855,7 @@ impl PostingService {
 
     // Resume job `id`, paused or held: it goes back to the queue.
     pub async fn resume(&self, id: u64) -> Result<(), PostingError> {
-        if !self.enabled() {
-            return Err(PostingError::Disabled);
-        }
+        self.check_enabled()?;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
             let _control = inner.control();
