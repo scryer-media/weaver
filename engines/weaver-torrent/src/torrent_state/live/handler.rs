@@ -559,11 +559,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             && let Some(ip) = self.addr.ip()
         {
             let listen = SocketAddr::new(ip, port);
-            self.state
-                .peers
-                .with_peer_mut(self.addr, "update outgoing addr", |peer| {
-                    peer.listens_at(listen, &self.state.peers)
-                });
+            self.state.peers.listens_at(self.addr, listen);
         }
 
         Ok(())

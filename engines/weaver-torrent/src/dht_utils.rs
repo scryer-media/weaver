@@ -289,9 +289,7 @@ pub(crate) async fn keep_late_incoming(
             Some((addr, answer)) = answering.next(), if !answering.is_empty() => match answer {
                 Ok(Fetched::Kept(handed) | Fetched::Metadata(_, Some(handed))) => kept.add(handed),
                 Ok(Fetched::Metadata(_, None) | Fetched::Evicted | Fetched::LetGo) => {
-                    peers.with_peer_mut(PeerHandle::from(addr), "metadata_room", |peer| {
-                        peers.connection_closed(peer, Instant::now(), false, false)
-                    });
+                    peers.close(PeerHandle::from(addr), Instant::now(), false);
                 }
                 Err(e) => failed(&peers, addr, &e, &|_| false),
             },
@@ -500,9 +498,7 @@ where
             (_, Ok(Fetched::Kept(handed))) => kept.push(handed),
             // Closed with no failure of the peer's: to make room, or let go.
             (addr, Ok(Fetched::Evicted | Fetched::LetGo)) => {
-                peers.with_peer_mut(addr.into(), "metadata_room", |peer| {
-                    peers.connection_closed(peer, Instant::now(), false, false)
-                });
+                peers.close(addr.into(), Instant::now(), false);
             }
             (addr, Err(e)) => failed(&peers, addr, &e, &found_unable),
         }
@@ -546,9 +542,7 @@ fn failed(
     let failed = e
         .downcast_ref::<crate::Error>()
         .is_none_or(crate::Error::is_failure);
-    peers.with_peer_mut(addr.into(), "metadata_failed", |peer| {
-        peers.connection_closed(peer, Instant::now(), failed, false)
-    });
+    peers.close(addr.into(), Instant::now(), failed);
     found_unable(addr);
 }
 

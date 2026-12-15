@@ -406,11 +406,10 @@ impl FetchHandover {
         self.kept.len()
     }
 
-    /// Whether its peer list holds a peer at `addr`.
+    /// Whether its peer list holds a peer at `addr`: listed there, or one
+    /// that connected to us and listens there.
     pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
-        self.peers
-            .with_peer(crate::type_aliases::PeerHandle::from(addr), |_| ())
-            .is_some()
+        self.peers.lists(addr)
     }
 }
 

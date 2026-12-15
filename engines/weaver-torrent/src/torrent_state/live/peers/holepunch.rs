@@ -21,6 +21,7 @@ impl PeerStates {
             addr,
             Displace::EraseCandidates,
             None,
+            false,
             |peer| peer.holepunch(self),
             || Some(Peer::new_holepunched(addr)),
         );

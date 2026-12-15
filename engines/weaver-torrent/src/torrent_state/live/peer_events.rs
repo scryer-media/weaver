@@ -377,6 +377,8 @@ impl PeerHandler {
         // So does a private torrent's peer no tracker named, asked to close
         // once a tracker answered.
         peers.untracked_closed(handle);
+        // A peer that connected to us is dialled where it said it listens.
+        peers.settle_where_it_listens(handle);
         if rendezvous
             && let Some(at) = handle.addr()
             && let Some(introducer) = peers.introducer(at)

@@ -15,7 +15,9 @@
 //!   order;
 //! - the hosts with a connection, open or opening;
 //! - every peer with no connection, web seeds aside, in the order the list
-//!   forgets them.
+//!   forgets them;
+//! - every peer that connected to us and said where it listens, by that
+//!   address, so a source that names it there finds it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -64,6 +66,8 @@ pub(super) struct ConnectKey {
 pub(crate) struct Indexed {
     pub(super) candidate: bool,
     pub(super) erase: Option<EraseRank>,
+    // Where the peer said it listens, when that is not where it is listed.
+    pub(super) listen: Option<SocketAddr>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -180,6 +184,9 @@ pub(super) struct PeerIndex {
     // aside, by host.
     connected: HashMap<IpAddr, Vec<SocketAddr>>,
     erase: BTreeSet<(EraseRank, SocketAddr)>,
+    // Each peer listed at one address that listens at another, by where it
+    // listens: (listen address, listed address).
+    listening: BTreeSet<(SocketAddr, SocketAddr)>,
 }
 
 // The candidates at `ip` are held back by a connection there, or not when
@@ -210,6 +217,7 @@ impl PeerIndex {
             free: Free::default(),
             connected: HashMap::new(),
             erase: BTreeSet::new(),
+            listening: BTreeSet::new(),
         }
     }
 
@@ -256,6 +264,29 @@ impl PeerIndex {
         if let Some(new) = new {
             self.erase.insert((new, addr));
         }
+    }
+
+    /// Files the peer at `addr` as listening at `new`, out of `old`.
+    pub(super) fn file_listen(
+        &mut self,
+        addr: SocketAddr,
+        old: Option<SocketAddr>,
+        new: Option<SocketAddr>,
+    ) {
+        if let Some(old) = old {
+            self.listening.remove(&(old, addr));
+        }
+        if let Some(new) = new {
+            self.listening.insert((new, addr));
+        }
+    }
+
+    /// Where a peer listed elsewhere that listens at `listen` is listed.
+    pub(super) fn listed_listening_at(&self, listen: SocketAddr) -> Option<SocketAddr> {
+        self.listening
+            .range((listen, LOWEST_ADDR)..=(listen, HIGHEST_ADDR))
+            .next()
+            .map(|(_, addr)| *addr)
     }
 
     /// A connection to the peer at `addr` opened, or began to: the first at
@@ -349,6 +380,7 @@ impl PeerIndex {
             && self.free.promoted == 0
             && self.connected.is_empty()
             && self.erase.is_empty()
+            && self.listening.is_empty()
     }
 
     // The memory one entry of each set takes, its key and value side by

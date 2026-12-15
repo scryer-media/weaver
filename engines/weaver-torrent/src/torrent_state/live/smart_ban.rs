@@ -119,6 +119,23 @@ impl SmartBan {
             !records.blocks.is_empty()
         });
     }
+
+    /// The peer listed at `from` is listed at `to` now: what it sent is
+    /// `to`'s, one record per block and sender, so a block `to` sent
+    /// already keeps that record.
+    pub fn moved(&mut self, from: PeerHandle, to: PeerHandle) {
+        for records in self.failed.values_mut() {
+            let Records { blocks, at } = records;
+            if !blocks.iter().any(|r| r.sender == from) {
+                continue;
+            }
+            blocks.retain(|r| r.sender != from || !at.contains_key(&(r.chunk.chunk_index, to)));
+            for r in blocks.iter_mut().filter(|r| r.sender == from) {
+                r.sender = to;
+            }
+            records.index();
+        }
+    }
 }
 
 fn digest(
