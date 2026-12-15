@@ -251,7 +251,7 @@ func TestWeaverReleaseFlowDatastoreMatrix(t *testing.T) {
 
 		switch spec.Name {
 		case "adaptive-dispatch", "advanced-networking-no-net-raw", "advanced-networking-extended", "scheduling-dst",
-			"tracker-unit3d", "tracker-ocelot", "swarm-public":
+			"tracker-unit3d", "tracker-ocelot", "swarm-public", "torrent-upload":
 			if !reflect.DeepEqual(spec.Datastores, []weaverDatastore{weaverDatastoreSQLite}) {
 				t.Fatalf("%s datastores = %v, want SQLite only", spec.Name, spec.Datastores)
 			}
