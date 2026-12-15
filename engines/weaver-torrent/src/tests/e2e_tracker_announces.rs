@@ -4121,6 +4121,12 @@ impl Padded {
 
     /// v1 with a BEP 47 pad file after the first file.
     fn v1() -> Self {
+        Self::v1_padded(Self::pad(Self::files()[0].1.len() as u64))
+    }
+
+    /// v1 with a BEP 47 pad file of `pad` bytes after the first file,
+    /// ending on a piece boundary.
+    fn v1_padded(pad: u64) -> Self {
         use crate::core::v2_test_torrent::bstr;
         let files: Vec<(String, Vec<u8>)> = Self::files()
             .into_iter()
@@ -4129,7 +4135,8 @@ impl Padded {
         let a = files[0].1.len() as u64;
         let b = files[1].1.len() as u64;
         let mut laid = files[0].1.clone();
-        laid.resize(laid.len().next_multiple_of(PADDED_PIECE_LEN), 0);
+        laid.resize(usize::try_from(a + pad).expect("fits"), 0);
+        assert!(laid.len().is_multiple_of(PADDED_PIECE_LEN));
         laid.extend_from_slice(&files[1].1);
         let pieces: Vec<u8> = laid
             .chunks(PADDED_PIECE_LEN)
@@ -4142,10 +4149,8 @@ impl Padded {
             .collect();
         let mut info = b"d5:filesl".to_vec();
         info.extend_from_slice(format!("d6:lengthi{a}e4:pathl1:aee").as_bytes());
-        info.extend_from_slice(
-            format!("d4:attr1:p6:lengthi{}e4:pathl4:.pad", Self::pad(a)).as_bytes(),
-        );
-        info.extend(bstr(Self::pad(a).to_string().as_bytes()));
+        info.extend_from_slice(format!("d4:attr1:p6:lengthi{pad}e4:pathl4:.pad").as_bytes());
+        info.extend(bstr(pad.to_string().as_bytes()));
         info.extend_from_slice(b"ee");
         info.extend_from_slice(format!("d6:lengthi{b}e4:pathl1:bee").as_bytes());
         info.extend_from_slice(b"e4:name4:test12:piece length");
@@ -4158,7 +4163,7 @@ impl Padded {
         Self {
             torrent,
             total: laid.len() as u64,
-            downloaded: a + b + Self::mixed(Self::pad(a)),
+            downloaded: a + b + Self::mixed(pad),
             files,
         }
     }
@@ -4362,4 +4367,139 @@ async fn test_a_hybrid_download_announces_the_padding_of_the_blocks_files_end_in
 async fn test_a_v1_download_with_pad_files_announces_no_block_of_padding_alone()
 -> anyhow::Result<()> {
     padded_download_announces("padded_v1_announces", Padded::v1(), 1).await
+}
+
+/// A seeder double over `conn`, whose handshake is done: says it has every
+/// piece of `content`, unchokes, and answers each request. Hands on the
+/// first bitfield, have-all or have-none the torrent sends it before its
+/// first request, or `None` when it sends none first.
+async fn seed_noting_their_bitfield(
+    mut conn: TcpStream,
+    content: Vec<u8>,
+    piece_length: u32,
+    told: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
+) -> anyhow::Result<()> {
+    use crate::buffers::ByteBuf;
+    use crate::peer_protocol::{Message, Piece, extended::PeerExtendedMessageIds};
+    let pieces = content.len().div_ceil(piece_length as usize);
+    let mut have = vec![0u8; pieces.div_ceil(8)];
+    for piece in 0..pieces {
+        have[piece / 8] |= 0x80 >> (piece % 8);
+    }
+    let mut out = vec![0u8; 64 * 1024];
+    for message in [Message::Bitfield(ByteBuf(&have)), Message::Unchoke] {
+        let len = message.serialize(&mut out, &PeerExtendedMessageIds::my)?;
+        conn.write_all(&out[..len]).await?;
+    }
+    let mut told = Some(told);
+    loop {
+        let Ok(frame) = conn.read_u32().await else {
+            return Ok(());
+        };
+        let mut message = frame.to_be_bytes().to_vec();
+        message.resize(4 + frame as usize, 0);
+        if conn.read_exact(&mut message[4..]).await.is_err() {
+            return Ok(());
+        }
+        let Ok((message, _)) = Message::deserialize(&message, &[], None) else {
+            continue;
+        };
+        let theirs = match &message {
+            Message::Bitfield(bits) => Some(Some(bits.as_ref().to_vec())),
+            Message::HaveAll => Some(Some(have.clone())),
+            Message::HaveNone => Some(Some(vec![0u8; have.len()])),
+            Message::Request(_) => Some(None),
+            _ => None,
+        };
+        if let Some(theirs) = theirs
+            && let Some(told) = told.take()
+        {
+            let _ = told.send(theirs);
+        }
+        if let Message::Request(request) = message {
+            let start = request.index as usize * piece_length as usize + request.begin as usize;
+            let block = &content[start..start + request.length as usize];
+            let len = Message::Piece(Piece::from_data(request.index, request.begin, block))
+                .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+            if conn.write_all(&out[..len]).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+// A pad file a piece long and more leaves a piece of padding alone, which
+// no peer is asked for. Started from a checkpoint that lacks it, the
+// torrent has it all the same (libtorrent `piece_picker::set_pad_bytes`):
+// a peer is told of it, `left` never counts it, and once the payload is in
+// the torrent is a seed and says `completed` with nothing left.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_piece_of_padding_alone_is_had_from_a_checkpoint_that_lacks_it() -> anyhow::Result<()>
+{
+    setup_test_logging();
+    // a: pieces 0 to 3, padding: the rest of 3 and all of 4, b: 5 and 6.
+    let a = Padded::files()[0].1.len() as u64;
+    let t = Padded::v1_padded(Padded::pad(a) + PADDED_PIECE);
+    let pieces = t.total.div_ceil(PADDED_PIECE) as usize;
+    assert_eq!(pieces, 7);
+    let mut content = t.files[0].1.clone();
+    content.resize((t.total as usize) - t.files[1].1.len(), 0);
+    content.extend_from_slice(&t.files[1].1);
+    let info_hash = info_hash_of(&t.torrent)?;
+
+    // The seeder double: the torrent dials it once the tracker names it.
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer_addr = peer.local_addr()?;
+    let (told, bitfield) = tokio::sync::oneshot::channel();
+    let seeding = tokio::spawn(async move {
+        let conn = accept_handshake(&peer).await?;
+        let mut conn = answer_without_extensions(conn, info_hash).await?;
+        conn.flush().await?;
+        seed_noting_their_bitfield(conn, content, PADDED_PIECE_LEN as u32, told).await
+    });
+
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = answering_tracker(tracker, answer_with_peer(peer_addr)?);
+    let out = TempDir::with_prefix("pad_piece_checkpoint_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let none = BF::from_boxed_slice(vec![0u8; pieces.div_ceil(8)].into_boxed_slice());
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                trackers: Some(vec![url]),
+                checkpoint: Some(crate::Checkpoint::pieces(none)),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+
+    // `started` counts every piece but the one of padding alone.
+    let event = |query: &str| param(query, "event").map(str::to_owned);
+    let started = heard.recv().await.context("the tracker stopped")?;
+    assert_eq!(event(&started).as_deref(), Some("started"), "{started}");
+    let left = (t.total - PADDED_PIECE).to_string();
+    assert_eq!(param(&started, "left"), Some(left.as_str()), "{started}");
+
+    // The peer it connects to is told it has that piece, and only it.
+    let theirs = bitfield.await.context("the seeder double ended")?;
+    let mut only_padding = vec![0u8; pieces.div_ceil(8)];
+    only_padding[0] = 0x80 >> 4;
+    assert_eq!(theirs, Some(only_padding));
+
+    // Once the payload is in, `completed` goes out with nothing left.
+    let queries = heard_until(&mut heard, 1, |query| {
+        event(query).as_deref() == Some("completed")
+    })
+    .await?;
+    let completed = queries.last().context("no announce")?;
+    assert_eq!(param(completed, "left"), Some("0"), "{completed}");
+    handle.wait_until_seed().await?;
+    session.pause(&handle).await?;
+    seeding.abort();
+    Ok(())
 }
