@@ -59,10 +59,12 @@ use weaver_server_core::torrents::service::listing::{
 use weaver_server_core::torrents::service::snapshot::{
     RowSums, Snapshot, TorrentRow, TrackerSummary,
 };
+use weaver_server_core::torrents::service::trackers::web_seed_url;
 use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, ClockFields, ListError, NotReady, Placement,
     RowParts, TorrentService, TorrentSetting, TorrentSettings, TorrentView,
 };
+use weaver_server_core::torrents::web_seed_without_secrets;
 use weaver_server_core::torrents::{
     ContentLayout, Encryption, FilePriority, NamedBy, PeerInfo, PeerSourceFlag, TorrentState,
     TorrentTracker, UnpackedFile, redacted_tracker_url, status, valid_name,
@@ -1197,6 +1199,8 @@ fn torrents_required(action: &str) -> &'static [&'static str] {
     match action {
         "properties" | "trackers" | "webseeds" | "files" | "export" => &["hash"],
         "addTrackers" | "removeTrackers" => &["hash", "urls"],
+        "addWebSeeds" | "removeWebSeeds" => &["hash", "urls"],
+        "editWebSeed" => &["hash", "origUrl", "newUrl"],
         "filePrio" => &["hash", "id", "priority"],
         "stop"
         | "start"
@@ -1252,11 +1256,7 @@ async fn torrents(
         "info" => torrents_info(ctx, params, scope).await,
         "properties" => properties(ctx, params).await,
         "trackers" => trackers(ctx, params, scope).await,
-        // Weaver fetches from no web seed.
-        "webseeds" => match found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) {
-            Some(_) => axum::Json(json!([])).into_response(),
-            None => not_found(),
-        },
+        "webseeds" => web_seeds(ctx, params, scope).await,
         "files" => files(ctx, params).await,
         "export" => export(ctx, params, scope).await,
         "delete" => delete(ctx, params).await,
@@ -1347,7 +1347,13 @@ async fn torrents(
             Ok(tags) => axum::Json(json!(tags)).into_response(),
             Err(error) => internal(error),
         },
-        "addWebSeeds" | "editWebSeed" | "removeWebSeeds" => unavailable("Web seeds"),
+        "addWebSeeds" => ctx
+            .api()
+            .without_result(edit_web_seeds(ctx, params, true).await),
+        "editWebSeed" => ctx.api().without_result(edit_web_seed(ctx, params).await),
+        "removeWebSeeds" => ctx
+            .api()
+            .without_result(edit_web_seeds(ctx, params, false).await),
         "addPeers" => unavailable("Adding peers"),
         "pieceHashes" | "pieceStates" | "pieceAvailability" => unavailable("Piece detail"),
         "rename" => rename(ctx, params).await,
@@ -2997,6 +3003,109 @@ fn percent_decoded(text: &str) -> String {
         }
     }
     String::from_utf8_lossy_owned(out)
+}
+
+// `torrents/webseeds` (qBittorrent `webseedsAction`): each BEP 19 web seed
+// the torrent lists, whole to an Admin key and without its user name,
+// password, query and fragment to any other.
+async fn web_seeds(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope) -> Response {
+    let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
+        return not_found();
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return axum::Json(json!([])).into_response();
+    };
+    let urls = torrents
+        .web_seeds_of(&[view.job_id])
+        .await
+        .remove(&view.job_id)
+        .unwrap_or_default();
+    let listed: Vec<Value> = urls
+        .into_iter()
+        .filter_map(|url| {
+            if scope.is_admin() {
+                Some(url)
+            } else {
+                web_seed_without_secrets(&url)
+            }
+        })
+        .map(|url| json!({ "url": url }))
+        .collect();
+    axum::Json(Value::Array(listed)).into_response()
+}
+
+// Each web seed URL of `urls`, split on `|` with the empty ones left out,
+// as qBittorrent reads it (`validateWebSeedUrl`); the first refused one's
+// refusal, 400, otherwise.
+fn web_seed_urls(urls: &str) -> Result<Vec<String>, Box<Response>> {
+    urls.split('|')
+        .filter(|url| !url.is_empty())
+        .map(|url| {
+            web_seed_url(url).map_err(|refusal| Box::new(text(StatusCode::BAD_REQUEST, refusal)))
+        })
+        .collect()
+}
+
+// A web seed change's answer: as qBittorrent's, an empty body once it is
+// made.
+fn web_seeds_changed(result: Result<(), ActionError>) -> Response {
+    match result {
+        Ok(()) => ok(),
+        Err(ActionError::NotFound(_)) => not_found(),
+        Err(error @ ActionError::Conflict(_)) => text(StatusCode::CONFLICT, error.to_string()),
+        Err(error) => internal(error),
+    }
+}
+
+// `torrents/addWebSeeds` and `torrents/removeWebSeeds` (qBittorrent
+// `addWebSeedsAction`, `removeWebSeedsAction`): `urls` added to the
+// torrent's web seeds, or taken out of them.
+async fn edit_web_seeds(ctx: &TorrentFacadeContext, params: &Params, add: bool) -> Response {
+    let (Some(hash), Some(urls)) = (params.get("hash"), params.get("urls")) else {
+        return text(StatusCode::BAD_REQUEST, "Missing parameter: hash, urls");
+    };
+    let Some(view) = found!(ctx.by_hash(hash).await) else {
+        return not_found();
+    };
+    let urls = match web_seed_urls(urls) {
+        Ok(urls) => urls,
+        Err(response) => return *response,
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return not_found();
+    };
+    web_seeds_changed(if add {
+        torrents.add_web_seeds(view.job_id, urls).await
+    } else {
+        torrents.remove_web_seeds(view.job_id, urls).await
+    })
+}
+
+// `torrents/editWebSeed` (qBittorrent `editWebSeedAction`): `newUrl` in
+// place of `origUrl`; 409 when they differ and the torrent does not list
+// `origUrl`.
+async fn edit_web_seed(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    let (Some(hash), Some(orig), Some(new)) = (
+        params.get("hash"),
+        params.get("origUrl"),
+        params.get("newUrl"),
+    ) else {
+        return text(
+            StatusCode::BAD_REQUEST,
+            "Missing parameter: hash, origUrl, newUrl",
+        );
+    };
+    let Some(view) = found!(ctx.by_hash(hash).await) else {
+        return not_found();
+    };
+    let (orig, new) = match (web_seed_url(orig), web_seed_url(new)) {
+        (Ok(orig), Ok(new)) => (orig, new),
+        (Err(refusal), _) | (_, Err(refusal)) => return text(StatusCode::BAD_REQUEST, refusal),
+    };
+    let Some(torrents) = &ctx.inner.torrents else {
+        return not_found();
+    };
+    web_seeds_changed(torrents.edit_web_seed(view.job_id, orig, new).await)
 }
 
 // `torrents/addTrackers` (qBittorrent `addTrackersAction`): one tracker a

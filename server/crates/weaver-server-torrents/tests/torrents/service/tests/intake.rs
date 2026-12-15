@@ -860,7 +860,7 @@ async fn a_magnets_selection_is_kept_with_its_metainfo() {
 }
 
 // The web seeds a torrent's run has, once the torrent is attached.
-async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> {
+pub(super) async fn attached_seeds(service: &TorrentService, job_id: JobId) -> Vec<String> {
     let mut published = service.inner.published.subscribe();
     loop {
         published.borrow_and_update();
@@ -969,6 +969,57 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
     seeding.stop().await;
 }
 
+// The default scope's route on `db`: one ladder through the SOCKS5 proxy
+// on loopback `port`, which is handed each name to resolve. The proxy
+// runtime and the routes its sessions open on.
+pub(super) fn names_handed_to(
+    db: &Database,
+    port: u16,
+) -> (Arc<crate::proxies::ProxyRuntime>, Arc<dyn Routes>) {
+    use crate::proxies::{DnsProfile, DnsProfileKind, DnsTrust, DnsWho, Rung};
+
+    db.save_proxy_profile(&loopback_proxy(port)).unwrap();
+    // Names resolve at the proxy: the seed's host is handed to it.
+    let handed = db
+        .save_dns_profile(
+            DnsProfile {
+                kind: DnsProfileKind::Route,
+                id: 0,
+                name: "Proxy".into(),
+                who: DnsWho::Proxy,
+                transit: None,
+                trust: DnsTrust::AsSent,
+                server_list_id: None,
+                system_fallback: false,
+            },
+            true,
+        )
+        .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::Default),
+        &RoutingPolicy {
+            legs: vec![RouteLeg {
+                egress_id: SYSTEM_EGRESS_ID,
+                weight: 100,
+                path: LegPath::Ladder {
+                    rungs: vec![Rung::Proxy { id: 1 }],
+                    direct_fallback: false,
+                },
+            }],
+            dns_profile_id: Some(handed.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let proxies =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let routes: Arc<dyn Routes> = Arc::new(crate::torrents::sessions::NetworkRoutes::new(
+        Arc::clone(&proxies),
+        Duration::from_secs(30),
+    ));
+    (proxies, routes)
+}
+
 // A magnet's web seed, named by a public-looking host that the route's
 // exit resolves, is asked for the torrent's data once its metainfo is in
 // hand, and again after a restart reads the seed back from the stored
@@ -977,7 +1028,6 @@ async fn a_magnets_web_seeds_are_stored_with_its_metainfo_and_kept_across_a_rest
 // metainfo and no piece, so only the web seed can serve the data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_restart() {
-    use crate::proxies::{DnsProfile, DnsProfileKind, DnsTrust, DnsWho, Rung};
     use tokio::io::AsyncReadExt;
     use weaver_tunnel::test_support::proxy::ProxyServerDouble;
     use weaver_tunnel::transport::TransportKind;
@@ -1024,46 +1074,7 @@ async fn a_magnets_web_seed_is_asked_once_its_metainfo_is_known_and_after_a_rest
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_in_memory().unwrap();
-    db.save_proxy_profile(&loopback_proxy(proxy.addr.port()))
-        .unwrap();
-    // Names resolve at the proxy: the seed's host is handed to it.
-    let handed = db
-        .save_dns_profile(
-            DnsProfile {
-                kind: DnsProfileKind::Route,
-                id: 0,
-                name: "Proxy".into(),
-                who: DnsWho::Proxy,
-                transit: None,
-                trust: DnsTrust::AsSent,
-                server_list_id: None,
-                system_fallback: false,
-            },
-            true,
-        )
-        .unwrap();
-    db.save_proxy_routing_policy(
-        Consumer::Torrent(TorrentScope::Default),
-        &RoutingPolicy {
-            legs: vec![RouteLeg {
-                egress_id: SYSTEM_EGRESS_ID,
-                weight: 100,
-                path: LegPath::Ladder {
-                    rungs: vec![Rung::Proxy { id: 1 }],
-                    direct_fallback: false,
-                },
-            }],
-            dns_profile_id: Some(handed.id),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let proxies =
-        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
-    let routes: Arc<dyn Routes> = Arc::new(crate::torrents::sessions::NetworkRoutes::new(
-        Arc::clone(&proxies),
-        Duration::from_secs(30),
-    ));
+    let (proxies, routes) = names_handed_to(&db, proxy.addr.port());
     let asked = |head: &str| {
         let lower = head.to_ascii_lowercase();
         assert!(head.starts_with("GET /"), "{head}");

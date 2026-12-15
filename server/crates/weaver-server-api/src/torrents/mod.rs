@@ -62,15 +62,17 @@ struct SharedRows {
     magnets: MagnetShare,
 }
 
-/// The magnet links a list of torrents shares: written in one load for
-/// every torrent of the list, and only when one of them asks for its
-/// `magnetLink`. A torrent read alone has none, and loads its own.
+/// The magnet links and web seeds a list of torrents shares: each read in
+/// one load for every torrent of the list, and only when one of them asks
+/// for its `magnetLink` or its `webSeeds`. A torrent read alone has none,
+/// and loads its own.
 #[derive(Clone, Default)]
 pub struct MagnetShare(Option<Arc<SharedMagnets>>);
 
 struct SharedMagnets {
     ids: Vec<JobId>,
     links: tokio::sync::OnceCell<HashMap<JobId, String>>,
+    web_seeds: tokio::sync::OnceCell<HashMap<JobId, Vec<String>>>,
 }
 
 impl std::fmt::Debug for MagnetShare {
@@ -85,6 +87,7 @@ impl MagnetShare {
         Self(Some(Arc::new(SharedMagnets {
             ids,
             links: tokio::sync::OnceCell::new(),
+            web_seeds: tokio::sync::OnceCell::new(),
         })))
     }
 
@@ -113,6 +116,23 @@ impl MagnetShare {
             None => service.magnet_links(&[job_id], scope).await.remove(&job_id),
         };
         found.ok_or_else(|| not_found(format!("torrent {id} left before its link was read")))
+    }
+
+    /// The web seeds of the torrent `id`, whole: from the share's one load
+    /// when there is a share, else from a load of its own.
+    pub(crate) async fn web_seeds(&self, ctx: &Context<'_>, id: u64) -> Result<Vec<String>> {
+        let service = service(ctx)?;
+        let job_id = JobId(id);
+        let found = match &self.0 {
+            Some(shared) => shared
+                .web_seeds
+                .get_or_init(|| service.web_seeds_of(&shared.ids))
+                .await
+                .get(&job_id)
+                .cloned(),
+            None => service.web_seeds_of(&[job_id]).await.remove(&job_id),
+        };
+        found.ok_or_else(|| not_found(format!("torrent {id} left before its web seeds were read")))
     }
 }
 

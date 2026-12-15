@@ -551,6 +551,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
     match error {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
         ActionError::UnmetGoal(_) => SchedulerError::Conflict(error.to_string()),
+        ActionError::Conflict(reason) => SchedulerError::Conflict(reason),
         ActionError::Invalid(reason) | ActionError::Forbidden(reason) => {
             SchedulerError::InvalidInput(reason)
         }

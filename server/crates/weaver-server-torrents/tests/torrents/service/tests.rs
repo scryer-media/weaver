@@ -73,6 +73,7 @@ mod settings;
 mod trackers;
 mod unpacking;
 mod views;
+mod web_seeds;
 
 const EPOCH_MS: i64 = 1_700_000_000_000;
 

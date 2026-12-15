@@ -3948,6 +3948,119 @@ async fn a_magnet_link_holds_what_the_key_may_read() {
     assert_eq!(link(CallerScope::Read).await, head);
 }
 
+// A torrent's web seeds are added, edited and removed by a key that
+// controls, and listed whole to an Admin key and without their user name,
+// password, query and fragment to any other. A URL that does not parse or
+// whose scheme is not http, https or ftp is refused, an edit of a seed the
+// torrent does not list conflicts, and a Read key changes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_seeds_are_changed_by_control_and_shown_whole_to_admin() {
+    const SECRET: &str = "https://user:pw5ecret@seed.invalid/one.mkv?token=5ecret#part";
+    const PLAIN: &str = "http://a.invalid/one.mkv";
+    const OTHER: &str = "ftp://b.invalid/one.mkv";
+    let rig = rig().await;
+    let response = rig
+        .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    let run = |query: String, scope| {
+        let rig = &rig;
+        async move { rig.execute_as_key(&query, scope).await }
+    };
+    let listed = |scope| {
+        let run = &run;
+        async move {
+            let response = run(format!("{{ torrent(id: {id}) {{ webSeeds }} }}"), scope).await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            serde_json::from_value::<Vec<String>>(
+                response.data.into_json().unwrap()["torrent"]["webSeeds"].clone(),
+            )
+            .unwrap()
+        }
+    };
+    assert!(listed(CallerScope::Admin).await.is_empty());
+
+    let added = run(
+        format!(
+            r#"mutation {{ addTorrentWebSeeds(id: {id}, urls: ["{SECRET}", "{PLAIN}"]) {{ webSeeds }} }}"#
+        ),
+        CallerScope::Control,
+    )
+    .await;
+    assert!(added.errors.is_empty(), "{:?}", added.errors);
+    // The answer is read for the caller: a Control key sees no secret.
+    assert_eq!(
+        added.data.into_json().unwrap()["addTorrentWebSeeds"]["webSeeds"],
+        serde_json::json!(["https://seed.invalid/one.mkv", PLAIN])
+    );
+    assert_eq!(listed(CallerScope::Admin).await, [SECRET, PLAIN]);
+    for scope in [CallerScope::Control, CallerScope::Read] {
+        assert_eq!(
+            listed(scope).await,
+            ["https://seed.invalid/one.mkv", PLAIN],
+            "{scope:?}"
+        );
+    }
+
+    let edited = run(
+        format!(
+            r#"mutation {{ editTorrentWebSeed(id: {id}, origUrl: "{PLAIN}", newUrl: "{OTHER}") {{ id }} }}"#
+        ),
+        CallerScope::Control,
+    )
+    .await;
+    assert!(edited.errors.is_empty(), "{:?}", edited.errors);
+    assert_eq!(listed(CallerScope::Admin).await, [SECRET, OTHER]);
+    let missing = run(
+        format!(
+            r#"mutation {{ editTorrentWebSeed(id: {id}, origUrl: "{PLAIN}", newUrl: "{OTHER}") {{ id }} }}"#
+        ),
+        CallerScope::Control,
+    )
+    .await;
+    assert_eq!(code(&missing).as_deref(), Some("CONFLICT"));
+
+    for urls in [r#"["udp://c.invalid:80"]"#, r#"["not a url"]"#] {
+        let refused = run(
+            format!(r#"mutation {{ addTorrentWebSeeds(id: {id}, urls: {urls}) {{ id }} }}"#),
+            CallerScope::Control,
+        )
+        .await;
+        assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"), "{urls}");
+    }
+    let forbidden = run(
+        format!(r#"mutation {{ removeTorrentWebSeeds(id: {id}, urls: ["{OTHER}"]) {{ id }} }}"#),
+        CallerScope::Read,
+    )
+    .await;
+    assert_eq!(code(&forbidden).as_deref(), Some("FORBIDDEN"));
+    assert_eq!(listed(CallerScope::Admin).await, [SECRET, OTHER]);
+
+    let removed = run(
+        format!(
+            r#"mutation {{ removeTorrentWebSeeds(id: {id}, urls: ["{SECRET}"]) {{ webSeeds }} }}"#
+        ),
+        CallerScope::Admin,
+    )
+    .await;
+    assert!(removed.errors.is_empty(), "{:?}", removed.errors);
+    assert_eq!(
+        removed.data.into_json().unwrap()["removeTorrentWebSeeds"]["webSeeds"],
+        serde_json::json!([OTHER])
+    );
+    for query in [
+        r#"mutation { addTorrentWebSeeds(id: 999999, urls: ["http://a.invalid/"]) { id } }"#,
+        r#"mutation { removeTorrentWebSeeds(id: 999999, urls: []) { id } }"#,
+        r#"mutation { editTorrentWebSeed(id: 999999, origUrl: "http://a.invalid/", newUrl: "http://b.invalid/") { id } }"#,
+    ] {
+        let unknown = rig.execute(query).await;
+        assert_eq!(code(&unknown).as_deref(), Some("NOT_FOUND"), "{query}");
+    }
+}
+
 // The torrents of one page share one load of their links, made only when
 // `magnetLink` is selected; so do the torrents of one queue list. The
 // service counts each load, and the test reads that count around each
@@ -4010,21 +4123,24 @@ async fn a_page_of_magnet_links_is_one_load() {
     assert!(links.iter().any(|link| link.contains("&dn=one.mkv")));
     assert!(links.iter().any(|link| link.contains("&dn=three.mkv")));
 
-    // A list that is pushed again on every change does not write links.
-    let request = Request::new(format!(
-        "subscription {{ torrentRowUpdates(ids: [{}]) {{ torrents {{ magnetLink }} }} }}",
-        ids[0]
-    ))
-    .data(CallerScope::Local)
-    .data(CallerIdentity::Local([7; 32]))
-    .data(rig.torrents.clone());
-    let refused = rig
-        .harness
-        .schema
-        .execute_stream(request)
-        .next()
-        .await
-        .expect("an answer");
-    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
-    assert!(refused.errors[0].message.contains("magnetLink"));
+    // A list that is pushed again on every change does not write links or
+    // read web seeds.
+    for field in ["magnetLink", "webSeeds"] {
+        let request = Request::new(format!(
+            "subscription {{ torrentRowUpdates(ids: [{}]) {{ torrents {{ {field} }} }} }}",
+            ids[0]
+        ))
+        .data(CallerScope::Local)
+        .data(CallerIdentity::Local([7; 32]))
+        .data(rig.torrents.clone());
+        let refused = rig
+            .harness
+            .schema
+            .execute_stream(request)
+            .next()
+            .await
+            .expect("an answer");
+        assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"), "{field}");
+        assert!(refused.errors[0].message.contains(field), "{field}");
+    }
 }
