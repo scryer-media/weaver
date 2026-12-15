@@ -4,6 +4,8 @@
 // The upload store's torrent rows and its kind-scoped statements.
 
 use weaver_server_composition::Database;
+use weaver_server_db::persistence::encryption::EncryptionKey;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_posting_store::{
     MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError,
     TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadKind, UploadStatus,
@@ -404,4 +406,109 @@ fn torrent_options_are_bounded() {
         !store.any_job_of(UploadKind::Torrent).unwrap(),
         "nothing was written"
     );
+}
+
+// The two stored URL lists of every torrent job, as the database holds them.
+fn stored_urls(db: &Database) -> Vec<(String, String)> {
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT trackers, web_seeds FROM upload_torrent_texts ORDER BY job_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((row.text("trackers")?, row.text("web_seeds")?)))
+        .collect()
+    })
+    .unwrap()
+}
+
+// A tracker's passkey and a web seed's login are never in the database in
+// the clear, and both reads give them back. A list written before it was
+// sealed still reads, and an empty list is stored as it is.
+#[test]
+fn tracker_and_web_seed_urls_are_sealed_at_rest() {
+    let db = Database::open_in_memory().unwrap();
+    let store = PostingStore::new(db.clone());
+    let mut secret = texts();
+    secret.trackers = vec![vec![
+        "https://t.example/announce?passkey=0123abcd".to_owned(),
+    ]];
+    secret.web_seeds = vec!["https://user:hunter2@seed.example/".to_owned()];
+    let none = TorrentTexts {
+        trackers: Vec::new(),
+        web_seeds: Vec::new(),
+        ..texts()
+    };
+    let queued = store
+        .create_torrent(job(UploadKind::Torrent), options(), secret.clone())
+        .unwrap();
+    let failed = store
+        .create_failed_torrent(
+            job(UploadKind::Torrent),
+            options(),
+            secret.clone(),
+            1,
+            ("CODE".to_owned(), "text".to_owned()),
+        )
+        .unwrap();
+    let bare = store
+        .create_torrent(job(UploadKind::Torrent), options(), none.clone())
+        .unwrap();
+
+    let stored = stored_urls(&db);
+    for (trackers, web_seeds) in &stored[..2] {
+        for sealed in [trackers, web_seeds] {
+            assert!(sealed.starts_with("enc:v1:"), "{sealed}");
+        }
+    }
+    assert_eq!(stored[2], ("[]".to_owned(), "[]".to_owned()));
+    let page = store.torrent_texts(&[queued, failed, bare]).unwrap();
+    for (id, expected) in [(queued, &secret), (failed, &secret), (bare, &none)] {
+        assert_eq!(store.torrent_texts_of(id).unwrap().as_ref(), Some(expected));
+        assert_eq!(page.get(&id), Some(expected));
+    }
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "test.plain_urls", |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "UPDATE upload_torrent_texts SET trackers = {}, web_seeds = {}",
+                    &[
+                        SqlArg::Text(r#"[["udp://old.example:1"]]"#.to_owned()),
+                        SqlArg::Text(r#"["https://old.example/"]"#.to_owned()),
+                    ],
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+    })
+    .unwrap();
+    let old = store.torrent_texts_of(queued).unwrap().unwrap();
+    assert_eq!(old.trackers, [["udp://old.example:1"]]);
+    assert_eq!(old.web_seeds, ["https://old.example/"]);
+}
+
+// No URL is stored under a key that is gone at the next start, or opened
+// with another key.
+#[test]
+fn tracker_urls_need_the_key_that_is_kept() {
+    let mut db = Database::open_in_memory().unwrap();
+    let kept = PostingStore::new(db.clone());
+    let id = torrent_job(&kept);
+
+    db.set_encryption_key(EncryptionKey::generate().ephemeral());
+    let unkept = PostingStore::new(db.clone());
+    assert!(matches!(
+        unkept.create_torrent(job(UploadKind::Torrent), options(), texts()),
+        Err(StoreError::State(_))
+    ));
+    assert_eq!(stored_urls(&db).len(), 1, "nothing was written");
+    assert!(unkept.torrent_texts_of(id).is_err());
+    assert_eq!(kept.torrent_texts_of(id).unwrap(), Some(texts()));
 }
