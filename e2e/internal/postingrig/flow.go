@@ -83,10 +83,11 @@ type spec struct {
 	errorReason string
 	failStage   string
 	failReply   int
-	// orLost: the job may fail for its lost sends instead, with no reply.
-	orLost  bool
-	refusal bool
-	holds   []string
+	// orCutOff: the job may fail for its lost sends instead, with the same
+	// reply.
+	orCutOff bool
+	refusal  bool
+	holds    []string
 	// notHeld is a hold the job must never show: with redialDecides, the
 	// set-aside a refusal the redial overturns must not bring.
 	notHeld       string
@@ -525,11 +526,8 @@ func judgeStoredOnce(log storeLog, ids []string) error {
 
 func judgeFailure(job uploadJob, s spec) error {
 	var problems []string
-	if s.orLost && deref(job.ErrorReason) == lostSends {
-		s.errorReason, s.failReply = lostSends, 0
-		if ft := job.FailedTry; ft != nil && ft.ReplyCode != nil {
-			problems = append(problems, fmt.Sprintf("failedTry.replyCode %d for a send that read no reply", *ft.ReplyCode))
-		}
+	if s.orCutOff && deref(job.ErrorReason) == serverErrors {
+		s.errorReason = serverErrors
 	}
 	if s.errorCode != "" && deref(job.ErrorCode) != s.errorCode {
 		problems = append(problems, fmt.Sprintf("errorCode %q, want %q", deref(job.ErrorCode), s.errorCode))

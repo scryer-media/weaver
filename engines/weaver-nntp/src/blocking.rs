@@ -2794,6 +2794,28 @@ impl BlockingNntpConnection {
         Ok(())
     }
 
+    // The refusal a server sent while an article was still going to it, when
+    // it has arrived: a server that hangs up behind one breaks the send
+    // before the reply is read. What has not arrived is not waited for.
+    // Anything but a refusal says nothing of an article cut short. The
+    // connection is lost either way.
+    fn refusal_waiting(&mut self) -> Option<(u16, String)> {
+        self.transport.set_read_timeout(ARRIVED).ok()?;
+        for _ in 0..REFUSAL_READS {
+            match self.codec.decode(&mut self.read_buf) {
+                Ok(Some(NntpFrame::Line(line))) => {
+                    let reply = parse_response(&line).ok()?;
+                    let code = reply.code.raw();
+                    return (code >= 400).then_some((code, reply.message));
+                }
+                Ok(None) => {}
+                Ok(Some(NntpFrame::MultiLineData(_))) | Err(_) => return None,
+            }
+            self.read_into_buffer_with_stats_timeout(ARRIVED).ok()?;
+        }
+        None
+    }
+
     fn read_into_buffer(&mut self) -> Result<usize> {
         let (bytes, _) = self.read_into_buffer_with_stats()?;
         Ok(bytes)
@@ -2849,6 +2871,13 @@ impl BlockingNntpConnection {
         Ok((n, stats))
     }
 }
+
+// The shortest wait a socket read takes: long enough only for bytes that
+// are already there.
+const ARRIVED: Duration = Duration::from_millis(1);
+
+// Reads of a broken connection before its refusal is given up.
+const REFUSAL_READS: usize = 8;
 
 // Whether the peer has closed an otherwise idle TCP stream, without
 // blocking and without consuming anything it may have sent.
@@ -2924,6 +2953,16 @@ impl BlockingTransport {
             }
             #[cfg(not(rustls_tls))]
             Self::S2n(inner) => inner.idle_terminal(),
+        }
+    }
+
+    // How long one read of the socket waits, whichever TLS is over it.
+    fn set_read_timeout(&self, timeout: Duration) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.set_read_timeout(Some(timeout)),
+            Self::Rustls(inner) => inner.tcp.set_read_timeout(Some(timeout)),
+            #[cfg(not(rustls_tls))]
+            Self::S2n(inner) => inner.tcp.set_read_timeout(Some(timeout)),
         }
     }
 

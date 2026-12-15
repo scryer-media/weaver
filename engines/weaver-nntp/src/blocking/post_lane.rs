@@ -55,7 +55,9 @@ pub struct PostFailure {
     // nothing of the server.
     pub route_lost: bool,
     // The server's reply line behind the failure, when it answered: its
-    // code and text, the lane's own login hidden in it.
+    // code and text, the lane's own login hidden in it. Of an article cut
+    // short it is the refusal the server sent before its connection went;
+    // `error` is still the connection's, and the verdict with it.
     pub reply: Option<(u16, String)>,
 }
 
@@ -391,6 +393,9 @@ impl BlockingPostLane {
     // does not carry the lane's login.
     fn failed(&mut self, failure: PostFailure) -> PostFailure {
         let mut failure = self.on_route(failure);
+        if failure.point == PostPoint::Sending && failure.reply.is_none() {
+            failure.reply = self.conn.refusal_waiting();
+        }
         let login = self.login();
         failure.error = error_without_login(failure.error, login);
         failure.reply = failure

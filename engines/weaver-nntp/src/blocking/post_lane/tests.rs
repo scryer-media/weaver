@@ -653,36 +653,61 @@ fn every_dropping_reply_drops_the_connection() {
     }
 }
 
-// B with a reply: the server answers 400 part way through the article and
-// hangs up. The write fails first, so the article never went out whole.
+// B with a reply: the server answers part way through the article and hangs
+// up. The write fails first, so the article never went out whole: it goes
+// again under its id whatever the server said, and a refusal is kept as the
+// reason. Anything else the server sent is not one.
 #[test]
 fn a_reply_while_sending_resends_under_the_same_id() {
-    let (config, server) = spawn_server(
-        LISTS_POST,
-        vec![
-            Step::Answer("POST", b"340 send article\r\n"),
-            Step::AnswerMidArticleThenHangUp(4096, b"400 service going down\r\n"),
-        ],
-    );
-    let huge = huge_article();
+    for (sent, kept) in [
+        (
+            &b"400 service going down\r\n"[..],
+            Some((400, "service going down")),
+        ),
+        (b"441 Posting failed\r\n", Some((441, "Posting failed"))),
+        (
+            b"502 too many connections\r\n",
+            Some((502, "too many connections")),
+        ),
+        (b"240 article posted\r\n", None),
+        (b"441 no line end", None),
+        (b"not a reply\r\n", None),
+        (b"", None),
+    ] {
+        let context = String::from_utf8_lossy(sent).into_owned();
+        let (config, server) = spawn_server(
+            LISTS_POST,
+            vec![
+                Step::Answer("POST", b"340 send article\r\n"),
+                Step::AnswerMidArticleThenHangUp(4096, sent),
+            ],
+        );
+        let huge = huge_article();
 
-    let mut lane = BlockingPostLane::connect(&config).unwrap();
-    let failure = lane.post(&huge).unwrap_err();
-    assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
-    assert_eq!(
-        failure.verdict(),
-        PostVerdict {
-            disposition: PostDisposition::ResendSameId,
-            keep_connection: false,
-            route_lost: false,
-        }
-    );
-    assert_eq!(lane.posting(), Posting::Accepted);
-    assert_dropped(&mut lane);
+        let mut lane = BlockingPostLane::connect(&config).unwrap();
+        let failure = lane.post(&huge).unwrap_err();
+        assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
+        assert_eq!(
+            failure.reply,
+            kept.map(|(code, text)| (code, text.to_string())),
+            "{context}"
+        );
+        assert_eq!(
+            failure.verdict(),
+            PostVerdict {
+                disposition: PostDisposition::ResendSameId,
+                keep_connection: false,
+                route_lost: false,
+            },
+            "{context}"
+        );
+        assert_eq!(lane.posting(), Posting::Accepted);
+        assert_dropped(&mut lane);
 
-    let seen = finish(lane, server);
-    assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
-    server_caps::forget(&config.host, config.port);
+        let seen = finish(lane, server);
+        assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
+        server_caps::forget(&config.host, config.port);
+    }
 }
 
 // A connection dropped while the article was sent, on a lane whose route

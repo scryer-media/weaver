@@ -73,25 +73,25 @@ func TestASendBrokenMidArticleMayStandAtEitherStage(t *testing.T) {
 	}
 }
 
-func TestAReplyBehindAHangUpIsReadOrLost(t *testing.T) {
-	code, rejected, lost, other := 441, "REJECTED", lostSends, "SERVER_ERRORS_EXHAUSTED"
+func TestAReplyBehindAHangUpIsReportedEitherWay(t *testing.T) {
+	code, rejected, cutOff, lost := 441, "REJECTED", serverErrors, "LOST_SENDS_EXHAUSTED"
 	job := func(reason *string, reply *int) uploadJob {
 		return uploadJob{ErrorReason: reason, FailedTry: &failedTry{Stage: "SENDING", ReplyCode: reply}}
 	}
 	for _, c := range []struct {
-		name   string
-		job    uploadJob
-		orLost bool
-		ok     bool
+		name     string
+		job      uploadJob
+		orCutOff bool
+		ok       bool
 	}{
-		{"the reply read", job(&rejected, &code), true, true},
-		{"the connection lost", job(&lost, nil), true, true},
+		{"refused", job(&rejected, &code), true, true},
+		{"cut off", job(&cutOff, &code), true, true},
 		{"refused with no reply", job(&rejected, nil), true, false},
-		{"lost with a reply", job(&lost, &code), true, false},
-		{"another reason", job(&other, &code), true, false},
-		{"lost where only the reply will do", job(&lost, nil), false, false},
+		{"cut off with no reply", job(&cutOff, nil), true, false},
+		{"lost with no word of the server", job(&lost, nil), true, false},
+		{"cut off where only a refusal will do", job(&cutOff, &code), false, false},
 	} {
-		s := spec{errorReason: "REJECTED", failStage: midArticle, failReply: 441, orLost: c.orLost}
+		s := spec{errorReason: "REJECTED", failStage: midArticle, failReply: 441, orCutOff: c.orCutOff}
 		if err := judgeFailure(c.job, s); (err == nil) != c.ok {
 			t.Errorf("%s: %v", c.name, err)
 		}
