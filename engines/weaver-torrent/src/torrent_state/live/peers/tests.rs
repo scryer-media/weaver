@@ -7,6 +7,7 @@
 
 mod availability;
 mod connections;
+mod one_entry;
 mod peer_list;
 mod super_seed;
 

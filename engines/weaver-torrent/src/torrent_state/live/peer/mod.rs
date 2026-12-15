@@ -896,6 +896,74 @@ impl Peer {
         }
     }
 
+    /// Where the peer, with no connection, listed where it connected from
+    /// and listening at another port of that address, is to be listed: there
+    /// it is dialled (libtorrent `peer_list::update_peer_port` gives the one
+    /// entry of the address the port the peer said).
+    pub(crate) fn moves_to(&self) -> Option<PeerHandle> {
+        let addr = self.addr.addr().filter(|_| self.addr.is_listed())?;
+        if self.connected_out().is_some() {
+            return None;
+        }
+        self.outgoing_address
+            .filter(|listen| *listen != addr && listen.ip() == addr.ip())
+            .map(PeerHandle::from)
+    }
+
+    /// The peer moved to be listed at `to`, where it listens.
+    pub(crate) fn listed_at(&mut self, to: PeerHandle) {
+        self.addr = to;
+    }
+
+    /// `other`, an entry of the same peer listed at another port, joins this
+    /// one, which stays where it is listed. Every source that named either
+    /// names it, and either speaking the holepunch extension counts. Of
+    /// how a connection to the peer is tried (encryption, uTP), the entry
+    /// listed where the peer listens keeps its own. With a connection, this
+    /// entry's failures, wait, trust and what the connection shows stand,
+    /// as its close sets them. Without one, the stricter of the two stand:
+    /// the more failures, the lower trust, and the later close with what it
+    /// showed of whether the peer only uploads. Counters stay this entry's.
+    pub(crate) fn absorb(&mut self, other: &Peer) {
+        let resumed_found =
+            |p: &Peer| !p.sources.contains(PeerSourceFlag::ResumeData) || p.resumed_found;
+        self.resumed_found = resumed_found(self) && resumed_found(other);
+        for source in other.sources.iter() {
+            self.sources.insert(source);
+        }
+        self.supports_holepunch |= other.supports_holepunch;
+        if other.listens_where_listed() && !self.listens_where_listed() {
+            self.encrypt = other.encrypt;
+            self.fast_reconnects = other.fast_reconnects;
+            self.supports_utp = other.supports_utp;
+            self.confirmed_utp = other.confirmed_utp;
+        }
+        if self.connected_out().is_none() {
+            self.failcount = self.failcount.max(other.failcount);
+            if other.trust.points() < self.trust.points() {
+                self.trust = other.trust;
+            }
+            if other.last_connected > self.last_connected {
+                self.last_connected = other.last_connected;
+                self.upload_only = other.upload_only;
+                self.maybe_upload_only = other.maybe_upload_only;
+            }
+        }
+    }
+
+    /// The peer, with no connection, settles as its fields say now: still
+    /// not needed when it was let go as not needed, else as
+    /// [`Peer::idle_state`] says.
+    pub(crate) fn settle_idle(&mut self, peers: &PeerStates) {
+        match self.state {
+            PeerState::Queued | PeerState::Dead => {
+                self.set_state(self.idle_state(peers), peers);
+            }
+            PeerState::NotNeeded => peers.reindex(self),
+            PeerState::Connecting(_) | PeerState::Live(_) => peers.reindex(self),
+        }
+    }
+
     /// The peer's connection closed at `closed_at`, in an error when
     /// `failed`, while we are `finished` or not (see
     /// [`Peer::connection_closing`]), and the peer settles.

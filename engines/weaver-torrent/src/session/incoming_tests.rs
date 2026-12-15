@@ -2688,3 +2688,321 @@ async fn a_private_fetch_left_for_a_second_add_brings_only_named_and_incoming_co
     drop(handle);
     session.stop().await;
 }
+
+// A torrent from `t` on `session`, downloading into memory, or seeding the
+// data `t` holds when `seed`; its run once it is live.
+async fn running(
+    session: &Arc<Session>,
+    t: &crate::tests::embedder_util::TestTorrent,
+    seed: bool,
+) -> (
+    super::ManagedTorrentHandle,
+    Arc<crate::torrent_state::TorrentStateLive>,
+) {
+    let opts = if seed {
+        AddTorrentOptions {
+            output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+            overwrite: true,
+            ..Default::default()
+        }
+    } else {
+        in_memory()
+    };
+    let handle = session
+        .add_torrent(AddTorrent::from_bytes(t.torrent.clone()), Some(opts))
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    if seed {
+        handle.wait_until_completed().await.unwrap();
+    }
+    let live = loop {
+        let changed = handle.next_state_change();
+        if let Some(live) = handle.live() {
+            break live;
+        }
+        changed.await;
+    };
+    (handle, live)
+}
+
+// A peer connects to `live`'s torrent from `from`, says it listens on
+// `port` when one is given, and sends `bitfield`, which has a piece; its
+// end, once the torrent has heard it.
+async fn connected_from(
+    session: &Session,
+    live: &Arc<crate::torrent_state::TorrentStateLive>,
+    from: std::net::SocketAddr,
+    port: Option<u16>,
+    bitfield: u8,
+) -> crate::peer_info_reader::tests::MockPeer {
+    use crate::{
+        buffers::ByteBuf,
+        peer_info_reader::tests::MockPeer,
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake},
+        },
+    };
+    let v1 = live.info_hash();
+    let (checked, theirs) = incoming(&from.to_string(), v1);
+    let slot = session.connection_slots.try_accept().unwrap();
+    let added = live.add_incoming_peer(checked, slot, None).unwrap();
+    assert!(matches!(
+        added,
+        crate::torrent_state::AddIncomingPeerResult::Added
+    ));
+    let mut peer = MockPeer::answered(theirs).await;
+    let mut handshake = ExtendedHandshake::new();
+    handshake.p = port.map(u32::from);
+    peer.send(Message::Extended(ExtendedMessage::Handshake(handshake)))
+        .await;
+    peer.send(Message::Bitfield(ByteBuf(&[bitfield]))).await;
+    // The bitfield came after the extended handshake: once it is in, so
+    // is where the peer said it listens. A torrent that wants nothing of the
+    // peer may close the connection on it.
+    let peers = live.peer_states();
+    let heard = || {
+        peers
+            .with_peer(from.into(), |peer| {
+                peer.get_live()
+                    .is_none_or(|live| live.bitfield.count_ones() == bitfield.count_ones() as usize)
+            })
+            .unwrap_or(true)
+    };
+    while !heard() {
+        tokio::task::yield_now().await;
+    }
+    peer
+}
+
+// The entries of `live`'s list at `ip`.
+fn entries_at(
+    live: &crate::torrent_state::TorrentStateLive,
+    ip: std::net::IpAddr,
+) -> Vec<std::net::SocketAddr> {
+    use crate::torrent_state::peer::stats::snapshot::{PeerStatsFilter, PeerStatsFilterState};
+    let mut at: Vec<std::net::SocketAddr> = live
+        .per_peer_stats_snapshot(PeerStatsFilter {
+            state: PeerStatsFilterState::All,
+        })
+        .peers
+        .keys()
+        .filter_map(|key| key.parse().ok())
+        .filter(|addr: &std::net::SocketAddr| addr.ip() == ip)
+        .collect();
+    at.sort_unstable();
+    at
+}
+
+// Until the peer at `addr` on `live`'s list is in `state`.
+async fn settles(
+    live: &crate::torrent_state::TorrentStateLive,
+    addr: std::net::SocketAddr,
+    state: &str,
+) {
+    let peers = live.peer_states();
+    while peers.with_peer(addr.into(), |peer| peer.get_state().name()) != Some(state) {
+        tokio::task::yield_now().await;
+    }
+}
+
+// libtorrent's peer list holds one entry per address
+// (`peer_list::add_peer`, `update_peer_port`): a peer that connected to us
+// and said where it listens is the peer a tracker then names there, not a
+// second one to dial. Once its connection closes and we still want it, it
+// is dialled where it listens after the wait the close started
+// (`is_connect_candidate`).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_connected_and_is_then_named_is_one_entry_redialled_where_it_listens() {
+    use crate::{
+        tests::embedder_util::TestTorrent, torrent_state::live::peer::MIN_RECONNECT_TIME,
+        type_aliases::PeerSourceFlag,
+    };
+    let t = TestTorrent::new("one_entry_named", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("one_entry_named").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (_handle, live) = running(&session, &t, false).await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let peer = connected_from(&session, &live, from, Some(6881), 0x80).await;
+
+    live.peer_states().add_peer(listen, PeerSourceFlag::Tracker);
+    assert_eq!(entries_at(&live, from.ip()), [from]);
+    assert_eq!(live.peer_states().connect_candidates(), 0);
+
+    let dropped = tokio::time::Instant::now();
+    drop(peer);
+    let (dialled, _stream) = dials.recv().await.unwrap();
+    assert_eq!(dialled, listen);
+    assert!(tokio::time::Instant::now() >= dropped + MIN_RECONNECT_TIME);
+    assert_eq!(entries_at(&live, from.ip()), [listen]);
+    session.stop().await;
+}
+
+// A peer that connected to us and said where it listens, and that no
+// source ever names, is dialled there once its connection has closed and
+// the wait the close started has passed, while we still want it, as
+// libtorrent's is after `peer_list::update_peer_port`.
+#[tokio::test(start_paused = true)]
+async fn an_incoming_only_peer_is_redialled_where_it_listens() {
+    use crate::{tests::embedder_util::TestTorrent, torrent_state::live::peer::MIN_RECONNECT_TIME};
+    let t = TestTorrent::new("one_entry_incoming", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("one_entry_incoming").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (_handle, live) = running(&session, &t, false).await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let peer = connected_from(&session, &live, from, Some(6881), 0x80).await;
+
+    let dropped = tokio::time::Instant::now();
+    drop(peer);
+    let (dialled, _stream) = dials.recv().await.unwrap();
+    assert_eq!(dialled, listen);
+    assert!(tokio::time::Instant::now() >= dropped + MIN_RECONNECT_TIME);
+    session.stop().await;
+}
+
+// Not dialled again: a peer that only uploads once we are finished
+// (libtorrent `is_connect_candidate`: `(seed || upload_only) &&
+// m_finished`), and a peer that never said where it listens.
+#[tokio::test(start_paused = true)]
+async fn an_incoming_peer_we_do_not_want_or_cannot_dial_is_not_redialled() {
+    use crate::{tests::embedder_util::TestTorrent, torrent_state::live::peer::MIN_RECONNECT_TIME};
+    for (seed, port, bitfield) in [(true, Some(6881), 0xf0), (false, None, 0x80)] {
+        let t = TestTorrent::new("one_entry_unwanted", 3 * 16384 + 100, 16384)
+            .await
+            .unwrap();
+        let dir = TempDir::with_prefix("one_entry_unwanted").unwrap();
+        let (session, mut dials) = dialling(&dir).await;
+        let (_handle, live) = running(&session, &t, seed).await;
+        let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+        let peer = connected_from(&session, &live, from, port, bitfield).await;
+        drop(peer);
+        match port {
+            Some(port) => {
+                settles(
+                    &live,
+                    std::net::SocketAddr::new(from.ip(), port),
+                    "not needed",
+                )
+                .await;
+            }
+            None => settles(&live, from, "dead").await,
+        }
+        tokio::time::advance(MIN_RECONNECT_TIME * 10).await;
+        assert_eq!(live.peer_states().connect_candidates(), 0, "{seed}");
+        assert!(dials.try_recv().is_err(), "{seed}");
+        assert_eq!(entries_at(&live, from.ip()).len(), 1, "{seed}");
+        session.stop().await;
+    }
+}
+
+// A magnet's list-only add whose fetch a seeder dialled, and the run added
+// after it with the fetch's connections and saved peers that name the
+// seeder where it listens, as a server's second add is: the saved peer is
+// the one that connected, listed once, and the downloader never dials it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_dialled_the_fetch_is_one_entry_of_the_run_its_saved_peers_begin()
+-> anyhow::Result<()> {
+    use crate::{
+        core::torrent_metainfo,
+        session_stats::incoming::IncomingEnd,
+        storage::StorageFactory,
+        tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
+    };
+    use anyhow::Context;
+
+    let t = TestTorrent::new("fetch_saved", 3 * 16384 + 100, 16384).await?;
+    let hashes = torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
+    let out = TempDir::with_prefix("fetch_saved_out")?;
+    let downloader = Session::new_with_opts(out.path().into(), isolated_session_opts(true)).await?;
+    let to = downloader
+        .listen_addr()
+        .context("downloader is not listening")?;
+    let add = fetching(
+        &downloader,
+        hashes,
+        AddTorrentOptions {
+            list_only: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let seeder = Session::new_with_opts(
+        t.dir.path().into(),
+        SessionOptions {
+            identity: Some(crate::Identity {
+                peer_id: super::Id20::new([0x5e; 20]),
+                ..Default::default()
+            }),
+            // A listener on loopback tells peers where it listens only
+            // when an announce port is set; it tells them the port it
+            // listens on, whatever the set one is.
+            listen: Some(crate::ListenerOptions {
+                announce_port: Some(1),
+                ..isolated_session_opts(true).listen.unwrap()
+            }),
+            ..isolated_session_opts(true)
+        },
+    )
+    .await?;
+    seeder
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                overwrite: true,
+                initial_peers: Some(vec![to]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?
+        .wait_until_completed()
+        .await?;
+    let seeder_listens = seeder.listen_addr().context("seeder is not listening")?;
+    let AddTorrentResponse::ListOnly(mut listed) = add.await?? else {
+        anyhow::bail!("a list-only add lists");
+    };
+    let fetched = listed.fetched.take().context("the fetch is left")?;
+
+    let storage = MemoryStorageFactory::default();
+    let handle = downloader
+        .add_torrent(
+            AddTorrent::from_bytes(listed.torrent_bytes.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(storage.clone_box()),
+                fetch_handover: Some(fetched),
+                initial_peers: Some(
+                    listed
+                        .peers
+                        .peers
+                        .iter()
+                        .copied()
+                        .chain([seeder_listens])
+                        .collect(),
+                ),
+                found_peers: listed.peers.found.clone(),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    handle.wait_until_completed().await?;
+    let live = handle.live().context("the run is live")?;
+    assert!(storage.log.file_contents(0) == t.content, "content differs");
+    assert_eq!(entries_at(&live, seeder_listens.ip()).len(), 1);
+    assert_eq!(ended(&downloader, IncomingEnd::Accepted), 1);
+    assert_eq!(ended(&seeder, IncomingEnd::Accepted), 0);
+    seeder.stop().await;
+    downloader.stop().await;
+    Ok(())
+}
