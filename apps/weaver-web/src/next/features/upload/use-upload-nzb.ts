@@ -378,6 +378,8 @@ export function useUploadNzb(options: {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const controllerRef = useRef(new Map<string, AbortController>());
   const generationRef = useRef(0);
+  // The entries refused for their file type alone.
+  const refusedTypeRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
   const entriesRef = useRef<UploadNzbEntry[]>([]);
   const [entries, setEntries] = useState<UploadNzbEntry[]>([]);
@@ -466,6 +468,7 @@ export function useUploadNzb(options: {
       try {
         const filename = entry.file.name.toLowerCase();
         if (!fileExtensions.some((extension) => filename.endsWith(extension))) {
+          refusedTypeRef.current.add(entry.localId);
           throw new Error(t("next.addNzb.unsupportedFile"));
         }
         const payload = await stageNzbUpload(entry.file, controller.signal);
@@ -578,11 +581,27 @@ export function useUploadNzb(options: {
     [discardKnownStageIds, fileExtensions, isEntryCurrent, setEntriesState, t],
   );
 
+  // The server's answer that torrents are on can come after a file was added:
+  // what was refused for its type is then taken after all.
+  useEffect(() => {
+    for (const entry of entriesRef.current) {
+      const filename = entry.file.name.toLowerCase();
+      if (
+        refusedTypeRef.current.has(entry.localId) &&
+        fileExtensions.some((extension) => filename.endsWith(extension))
+      ) {
+        refusedTypeRef.current.delete(entry.localId);
+        void stageEntry(entry, generationRef.current);
+      }
+    }
+  }, [fileExtensions, stageEntry]);
+
   const replaceEntries = useCallback(
     (nextFiles: File[]) => {
       const nextGeneration = generationRef.current + 1;
       generationRef.current = nextGeneration;
       cleanupEntries(entriesRef.current);
+      refusedTypeRef.current.clear();
 
       if (nextFiles.length === 0) {
         setEntriesState([]);
@@ -602,8 +621,13 @@ export function useUploadNzb(options: {
     [cleanupEntries, setEntriesState, stageEntry],
   );
 
+  // Once per opening: what staging depends on can change while the dialog is
+  // open, and what has been entered by then stays.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (options?.resetOnOpen && options.open) {
+    const opening = options?.open === true && !wasOpen.current;
+    wasOpen.current = options?.open === true;
+    if (options?.resetOnOpen && opening) {
       replaceEntries([]);
       setPassword("");
       setCategory(NO_CATEGORY_VALUE);

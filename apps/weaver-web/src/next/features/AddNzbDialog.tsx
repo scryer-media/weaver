@@ -75,11 +75,14 @@ export function AddNzbDialog({
   open,
   onClose,
   initialFiles = null,
+  initialLink = null,
 }: {
   open: boolean;
   onClose: () => void;
   /** Files dropped somewhere else that opened the dialog, staged as it opens. */
   initialFiles?: readonly File[] | null;
+  /** A link handed over from elsewhere, put in the link field as it opens. */
+  initialLink?: string | null;
 }) {
   const t = useTranslate();
   // While torrents are off the dialog takes NZB files only, even with torrent jobs left.
@@ -140,6 +143,19 @@ export function AddNzbDialog({
       addFiles([...initialFiles]);
     }
   }, [addFiles, initialFiles, open]);
+
+  const placedLink = useRef<string | null>(null);
+  const { setText } = upload;
+  useEffect(() => {
+    if (!open) {
+      placedLink.current = null;
+      return;
+    }
+    if (initialLink && placedLink.current !== initialLink) {
+      placedLink.current = initialLink;
+      setText(initialLink);
+    }
+  }, [initialLink, open, setText]);
 
   const priorities = [
     { value: "HIGH", label: t("upload.priorityHigh") },

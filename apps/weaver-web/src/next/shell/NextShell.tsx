@@ -6,10 +6,20 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { NavLink, useLocation } from "react-router";
+import { NavLink, useLocation, useNavigate } from "react-router";
+import {
+  androidApp,
+  androidOpenPending,
+  openAndroidDevice,
+  subscribeAndroidOpen,
+} from "@/lib/android-bridge";
+import { useBackDismiss } from "@/lib/android-back";
+import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useLoginEnabled } from "@/lib/login-required";
@@ -153,6 +163,23 @@ export function NextShell({
   useEffect(() => {
     setNavOpen(false);
   }, [pathname]);
+  // In the Android app Back closes the drawer and the actions panel first.
+  useBackDismiss(navOpen, closeNav);
+  useBackDismiss(controlsOpen, closeControls);
+  // A remote's focus goes into the drawer as it opens and back as it shuts.
+  const drawer = useRef<HTMLElement>(null);
+  useRemoteFocusScope(navOpen, drawer);
+
+  // Links and files the Android app hands over open in Downloads' Add dialog.
+  const openPending = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenPending,
+    () => 0,
+  );
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (openPending > 0 && pathname !== "/") void navigate("/");
+  }, [navigate, openPending, pathname]);
 
   useEffect(() => {
     if (!navOpen) {
@@ -248,7 +275,10 @@ export function NextShell({
             className="absolute inset-0 bg-[rgb(0_0_0_/_0.55)]"
             onPointerDown={() => setNavOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail">
+          <aside
+            ref={drawer}
+            className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail"
+          >
             {renderRail(closeNav)}
           </aside>
         </div>
@@ -495,6 +525,11 @@ const RailHead = memo(function RailHead({
     },
     { to: "/settings", label: t("nav.settings"), icon: "settings" },
   ];
+  const linkClass = (isActive: boolean) =>
+    cn(
+      "flex h-8 items-center gap-[10px] px-[10px] text-[13.5px] hover:bg-wv-nav-hover",
+      isActive ? "bg-wv-nav-active font-medium text-wv-strong" : "text-wv-fg",
+    );
 
   return (
     <>
@@ -531,14 +566,7 @@ const RailHead = memo(function RailHead({
                 onSettings();
               }
             }}
-            className={({ isActive }) =>
-              cn(
-                "flex h-8 items-center gap-[10px] px-[10px] text-[13.5px] hover:bg-wv-nav-hover",
-                isActive
-                  ? "bg-wv-nav-active font-medium text-wv-strong"
-                  : "text-wv-fg",
-              )
-            }
+            className={({ isActive }) => linkClass(isActive)}
           >
             {({ isActive }) => (
               <>
@@ -567,6 +595,26 @@ const RailHead = memo(function RailHead({
             )}
           </NavLink>
         ))}
+        {/* Inside the Android app: the app's own screen for the server on this device. */}
+        {androidApp() === null ? null : (
+          <button
+            type="button"
+            data-testid={testIds.navLink("thisDevice")}
+            onClick={() => {
+              onDismiss?.();
+              openAndroidDevice();
+            }}
+            className={cn(linkClass(false), "cursor-pointer text-left")}
+          >
+            <span aria-hidden="true" className="h-[14px] w-[3px] flex-none" />
+            <Icon
+              name="providers"
+              size={16}
+              className="-ml-[1px] flex-none text-wv-faint"
+            />
+            <span className="truncate">{t("next.nav.thisDevice")}</span>
+          </button>
+        )}
       </nav>
     </>
   );

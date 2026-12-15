@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useBackDismiss } from "@/lib/android-back";
+import { useRemoteFocusScope } from "@/lib/android-focus";
 import { cn } from "@/lib/utils";
 
 /**
@@ -65,6 +67,10 @@ export function Menu({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [onDismiss, open]);
+  // In the Android app Back shuts the menu as Escape does, and a remote's
+  // focus starts on its first entry and goes back to its trigger.
+  useBackDismiss(open, onDismiss);
+  useRemoteFocusScope(open, ref);
 
   if (!open) {
     return null;

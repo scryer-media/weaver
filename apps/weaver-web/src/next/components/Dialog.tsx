@@ -3,6 +3,8 @@
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useBackDismiss } from "@/lib/android-back";
+import { useRemoteFocusScope } from "@/lib/android-focus";
 import { cn } from "@/lib/utils";
 
 /**
@@ -72,6 +74,11 @@ export function Dialog({
       openDialogs.splice(openDialogs.indexOf(layer), 1);
     };
   }, [open]);
+  // In the Android app Back closes the dialog as Escape does, and a remote's
+  // focus starts inside it and goes back to its opener.
+  useBackDismiss(open, () => dismissRef.current());
+  const panel = useRef<HTMLDivElement>(null);
+  useRemoteFocusScope(open, panel);
 
   if (!open) {
     return null;
@@ -87,6 +94,7 @@ export function Dialog({
       }}
     >
       <div
+        ref={panel}
         role="dialog"
         data-testid={testId}
         aria-modal="true"

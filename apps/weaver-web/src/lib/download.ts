@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp, saveWithAndroid } from "./android-bridge.ts";
+
 function decodeAttachmentFilename(value: string): string | null {
   try {
     return decodeURIComponent(value);
@@ -25,7 +27,11 @@ export function parseAttachmentFilename(
   return plainMatch?.[1] ?? null;
 }
 
-export function saveBlobAsDownload(blob: Blob, filename: string) {
+export async function saveBlobAsDownload(blob: Blob, filename: string) {
+  if (androidApp() !== null) {
+    await saveWithAndroid(blob, filename);
+    return;
+  }
   const objectUrl = window.URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
@@ -93,7 +99,7 @@ export async function saveResponseAsDownload(
   const filename =
     parseAttachmentFilename(response.headers.get("content-disposition")) ??
     fallbackFilename;
-  saveBlobAsDownload(blob, filename);
+  await saveBlobAsDownload(blob, filename);
   return filename;
 }
 

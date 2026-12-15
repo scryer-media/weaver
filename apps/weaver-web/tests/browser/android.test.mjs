@@ -1,0 +1,774 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { createServer } from "vite";
+const { chromium } = await import(
+  process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
+);
+
+// The WebView of Android TV moves focus with the arrow keys; desktop Chromium
+// does the same behind this switch.
+let server, browser, baseUrl;
+before(async () => {
+  server = await createServer({
+    cacheDir: "node_modules/.vite/browser-android",
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  baseUrl = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch({
+    headless: true,
+    args: ["--enable-spatial-navigation"],
+  });
+});
+after(async () => {
+  await browser?.close();
+  await server?.close();
+});
+
+const WEBVIEW =
+  "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.0.0 Safari/537.36";
+
+async function open({
+  form = "tv",
+  query = "",
+  hash = "",
+  viewport = { width: 960, height: 540 },
+} = {}) {
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: form === "phone",
+    userAgent: form === null ? WEBVIEW : `${WEBVIEW} WeaverAndroid/1 (${form})`,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // Nothing leaves the page: not the daemon, not any other host.
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    return url.origin === baseUrl &&
+      !url.pathname.startsWith("/graphql") &&
+      !url.pathname.startsWith("/api")
+      ? route.continue()
+      : route.abort();
+  });
+  const search = new URLSearchParams(query);
+  if (form === null) search.set("browser", "");
+  await page.goto(`${baseUrl}/tests/browser/android.html?${search}${hash}`);
+  return { page, context, errors };
+}
+
+const posted = (page, type) =>
+  page.evaluate(
+    (type) => window.androidHost.sent.filter((entry) => entry.type === type),
+    type,
+  );
+const postedCount = (page, type, count) =>
+  page.waitForFunction(
+    ([type, count]) =>
+      window.androidHost.sent.filter((entry) => entry.type === type).length >=
+      count,
+    [type, count],
+  );
+const deliver = (page, message) =>
+  page.evaluate(
+    (text) => window.androidHost.deliver(text),
+    JSON.stringify(message),
+  );
+const focused = (page) =>
+  page.evaluate(() => {
+    const element = document.activeElement;
+    return element === null || element === document.body
+      ? null
+      : (element.getAttribute("data-testid") ??
+          element.getAttribute("aria-label") ??
+          element.textContent.trim());
+  });
+const focusedIn = (page, selector) =>
+  page.evaluate(
+    (selector) => document.activeElement?.closest(selector) !== null,
+    selector,
+  );
+const isFocused = (testId) => ({
+  fn: (testId) =>
+    document.activeElement?.getAttribute("data-testid") === testId,
+  arg: testId,
+});
+const focusInside = (selector) => ({
+  fn: (selector) => document.activeElement?.closest(selector) != null,
+  arg: selector,
+});
+
+test("an ordinary browser gets none of the app's additions", async () => {
+  const { page, context, errors } = await open({ form: null });
+  await page.getByTestId("shell-open-navigation").waitFor();
+  assert.equal(
+    await page.evaluate(() => document.documentElement.dataset.weaverAndroid),
+    undefined,
+  );
+  const entries = await page.evaluate(() => history.length);
+  await page.getByTestId("shell-open-navigation").click();
+  await page.getByTestId("nav-settings").filter({ visible: true }).waitFor();
+  assert.equal(await page.getByTestId("nav-thisDevice").count(), 0);
+  // Back in a browser is the browser's own: opening the drawer added no entry.
+  assert.equal(await page.evaluate(() => history.length), entries);
+  // A row's buttons take taps from their drawn box alone.
+  await page.keyboard.press("Escape");
+  const pause = page.getByTestId("queue-entry-pause").first();
+  assert.equal(
+    await pause.evaluate(
+      (element) => getComputedStyle(element, "::after").content,
+    ),
+    "none",
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+// A tap a few pixels off a small control on a phone, as a thumb lands.
+async function tapOff(page, locator, side, by) {
+  const box = await locator.boundingBox();
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const point = {
+    below: { x: middle.x, y: box.y + box.height + by },
+    left: { x: box.x - by, y: middle.y },
+    right: { x: box.x + box.width + by, y: middle.y },
+  }[side];
+  await page.touchscreen.tap(point.x, point.y);
+}
+
+test("on a phone a tap just off a row's pause or remove button reaches that one", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 360, height: 800 },
+  });
+  const pause = page.getByTestId("queue-entry-pause").first();
+  // The button beside pause; the row's region also carries this name.
+  const remove = pause.locator("xpath=following-sibling::button[1]");
+  await pause.waitFor();
+  const pauses = () =>
+    page.evaluate(
+      () =>
+        window.androidFixture.asked.filter((name) => name === "PauseJob")
+          .length,
+    );
+  const asking = page.getByRole("dialog", { name: "Cancel download" });
+
+  // Below the pause button, and on its outer side: a pause, no question.
+  for (const side of ["below", "left"]) {
+    const before = await pauses();
+    await tapOff(page, pause, side, 6);
+    await page.waitForFunction(
+      (before) =>
+        window.androidFixture.asked.filter((name) => name === "PauseJob")
+          .length > before,
+      before,
+    );
+    assert.equal(
+      await asking.count(),
+      0,
+      `a tap ${side} of pause asked to remove`,
+    );
+  }
+
+  // Below the remove button, and on its outer side: the question, no pause.
+  for (const side of ["below", "right"]) {
+    const before = await pauses();
+    await tapOff(page, remove, side, 6);
+    await asking.waitFor();
+    assert.equal(await pauses(), before, `a tap ${side} of remove paused`);
+    await page.keyboard.press("Escape");
+    await asking.waitFor({ state: "detached" });
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the app hears hello and the live colours, again on every change", async () => {
+  const { page, context, errors } = await open();
+  await postedCount(page, "appearance", 1);
+  assert.deepEqual(await posted(page, "hello"), [{ type: "hello" }]);
+  // Hello comes first, before anything else the page tells the app.
+  assert.equal(
+    await page.evaluate(() => window.androidHost.sent[0].type),
+    "hello",
+  );
+  const [dark] = await posted(page, "appearance");
+  assert.equal(dark.dark, true);
+  const names = [
+    "app",
+    "rail",
+    "chrome",
+    "list",
+    "section",
+    "hairline",
+    "lineStrong",
+    "fg",
+    "muted",
+    "accent",
+    "onAccent",
+    "ok",
+    "warn",
+    "error",
+  ];
+  assert.deepEqual(Object.keys(dark.colors).sort(), [...names].sort());
+  for (const name of names) assert.match(dark.colors[name], /^#[0-9a-f]{6}$/);
+  // The app's bars take the page's own ground.
+  assert.equal(
+    dark.colors.app,
+    await page.evaluate(() => {
+      const [r, g, b] = getComputedStyle(document.body)
+        .backgroundColor.match(/\d+/g)
+        .map(Number);
+      return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    }),
+  );
+
+  await page.evaluate(() => window.androidFixture.appearance("LIGHT"));
+  await postedCount(page, "appearance", 2);
+  const light = (await posted(page, "appearance")).at(-1);
+  assert.equal(light.dark, false);
+  assert.notEqual(light.colors.app, dark.colors.app);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a link the app hands over waits in the Add dialog for the person", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("shell-open-navigation").waitFor();
+  await page.evaluate(() => window.androidFixture.navigate("/history"));
+  await page.getByRole("heading", { name: "History", exact: true }).waitFor();
+  // Not a message from the app: ignored whole.
+  await deliver(page, { type: "open", items: [{ kind: "link", uri: "a b" }] });
+  await deliver(page, {
+    type: "open",
+    items: [{ kind: "link", uri: "magnet:?xt=urn:btih:fixture" }],
+  });
+  const link = page.getByTestId("add-link");
+  await link.waitFor();
+  assert.equal(await link.inputValue(), "magnet:?xt=urn:btih:fixture");
+  // It opened over Downloads, where the dialog lives.
+  await page.waitForFunction(
+    () => location.pathname === "/tests/browser/android.html",
+  );
+  assert.deepEqual(
+    await page.evaluate(() => window.androidFixture.sent),
+    [],
+    "nothing is added before the person confirms",
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a file the app hands over is staged in the Add dialog", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("shell-open-navigation").waitFor();
+  const nzb = '<?xml version="1.0"?><nzb></nzb>';
+  await deliver(page, {
+    type: "open",
+    items: [
+      {
+        kind: "file",
+        name: "../Fixture.Release.nzb",
+        base64: Buffer.from(nzb).toString("base64"),
+      },
+    ],
+  });
+  const dialog = page.getByTestId("dialog-add");
+  await dialog.getByText("Fixture.Release.nzb", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.androidFixture.sent), []);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a torrent file handed over before torrents are known to be on is taken once they are", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("shell-open-navigation").waitFor();
+  await deliver(page, {
+    type: "open",
+    items: [
+      {
+        kind: "file",
+        name: "Fixture.torrent",
+        base64: Buffer.from("d4:infod4:name1:aee").toString("base64"),
+      },
+    ],
+  });
+  const dialog = page.getByTestId("dialog-add");
+  const refused = dialog.getByText("Unsupported file extension.");
+  await refused.waitFor();
+  const upload = page.waitForRequest((request) =>
+    (request.postData() ?? "").includes("Fixture.torrent"),
+  );
+  await page.evaluate(() => window.androidFixture.turnTorrentsOn());
+  await upload;
+  await refused.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote opens the drawer, reaches This device, and Back shuts the drawer", async () => {
+  const { page, context, errors } = await open();
+  const menu = page.getByTestId("shell-open-navigation");
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("nav-thisDevice").filter({ visible: true }).waitFor();
+  // Focus is in the drawer, and the arrows walk it down to the app's entry.
+  await page.waitForFunction(
+    () => document.activeElement?.closest("aside") != null,
+  );
+  for (let step = 0; step < 20; step++) {
+    if ((await focused(page)) === "nav-thisDevice") break;
+    await page.keyboard.press("ArrowDown");
+  }
+  assert.equal(await focused(page), "nav-thisDevice");
+  await page.keyboard.press("Enter");
+  await postedCount(page, "openDevice", 1);
+  await page
+    .getByTestId("nav-thisDevice")
+    .filter({ visible: true })
+    .waitFor({ state: "detached" });
+
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("nav-thisDevice").filter({ visible: true }).waitFor();
+  await page.goBack();
+  await page
+    .getByTestId("nav-thisDevice")
+    .filter({ visible: true })
+    .waitFor({ state: "detached" });
+  await page.waitForFunction(
+    isFocused("shell-open-navigation").fn,
+    "shell-open-navigation",
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote keeps to an open dialog, and Back closes it onto its opener", async () => {
+  const { page, context, errors } = await open();
+  const add = page.getByRole("button", { name: "Add", exact: true });
+  await add.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByTestId("dialog-add");
+  await dialog.waitFor();
+  await page.waitForFunction(
+    focusInside('[role="dialog"]').fn,
+    '[role="dialog"]',
+  );
+  for (const key of [
+    "ArrowUp",
+    "ArrowLeft",
+    "ArrowUp",
+    "ArrowRight",
+    "ArrowDown",
+    "ArrowDown",
+    "ArrowDown",
+    "ArrowDown",
+  ]) {
+    await page.keyboard.press(key);
+    assert.equal(await focusedIn(page, '[role="dialog"]'), true, key);
+  }
+  const before = await page.evaluate(() => history.length);
+  await page.goBack();
+  await dialog.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.activeElement?.textContent.trim() === "Add",
+  );
+  assert.equal(
+    await page.evaluate(() => location.pathname),
+    "/tests/browser/android.html",
+  );
+  assert.ok((await page.evaluate(() => history.length)) <= before);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote reaches the rows inside the scrolling list", async () => {
+  const { page, context, errors } = await open();
+  await page.getByText("Fixture Release 1 1080p").waitFor();
+  await page.getByPlaceholder("Search downloads").focus();
+  // The list is one stop; the next press goes on to its first control.
+  for (let step = 0; step < 6; step++) {
+    if (await focusedIn(page, '[data-testid^="queue-row"], [role="row"]'))
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  const row = await page.evaluate(() => document.activeElement.textContent);
+  assert.match(row, /Fixture Release 1|In progress/);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("focus stays near a row the queue drops", async () => {
+  const { page, context, errors } = await open();
+  const row = page.getByRole("button", {
+    name: "Select Fixture Release 2 1080p",
+  });
+  await row.focus();
+  await page.evaluate(() => window.androidFixture.removeJob(2));
+  await row.waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () =>
+      document.activeElement !== document.body &&
+      document.activeElement !== null,
+  );
+  const top = await page.evaluate(
+    () => document.activeElement.getBoundingClientRect().top,
+  );
+  assert.ok(top > 150, `focus went to ${await focused(page)}, not the top`);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("focus follows a row the queue moves", async () => {
+  const { page, context, errors } = await open();
+  const row = page.getByTestId("queue-row-2");
+  await row.getByRole("button", { name: "Pause", exact: true }).focus();
+  await page.evaluate(() => window.androidFixture.pauseJob(2));
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("aria-label") === "Resume" &&
+      document.activeElement.closest('[data-testid="queue-row-2"]') !== null,
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("focus comes back to a control that was disabled while it worked", async () => {
+  const { page, context, errors } = await open();
+  const add = page.getByTestId("add-open");
+  await add.focus();
+  await add.evaluate((button) => {
+    button.disabled = true;
+  });
+  await page.waitForFunction(() => document.activeElement === document.body);
+  await add.evaluate((button) => {
+    button.disabled = false;
+  });
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("data-testid") === "add-open",
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("focus moves on when a control is disabled and then taken away", async () => {
+  const { page, context, errors } = await open();
+  const add = page.getByTestId("add-open");
+  await add.focus();
+  await add.evaluate((button) => {
+    button.disabled = true;
+  });
+  await page.waitForFunction(() => document.activeElement === document.body);
+  await add.evaluate((button) => button.remove());
+  await page.waitForFunction(
+    () =>
+      document.activeElement !== document.body &&
+      document.activeElement?.isConnected,
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a file the page makes goes to the app in parts, each after the last answer", async () => {
+  const { page, context, errors } = await open({ form: "phone" });
+  await page.evaluate(async () => {
+    const { saveBlobAsDownload } = await import("/src/lib/download.ts");
+    const bytes = Uint8Array.from({ length: 400_000 }, (_, at) => at % 251);
+    window.saving = saveBlobAsDownload(
+      new Blob([bytes], { type: "text/csv" }),
+      "list.csv",
+    ).then(
+      () => "saved",
+      (error) => error.message,
+    );
+  });
+  for (const [index, size] of [196608, 196608, 6784].entries()) {
+    await postedCount(page, "save", index + 1);
+    const parts = await posted(page, "save");
+    assert.equal(parts.length, index + 1);
+    const part = parts[index];
+    assert.equal(part.name, index === 0 ? "list.csv" : undefined);
+    assert.equal(part.mime, index === 0 ? "text/csv" : undefined);
+    assert.equal(part.last, index === 2);
+    const bytes = Buffer.from(part.base64, "base64");
+    assert.equal(bytes.length, size);
+    assert.equal(bytes[0], (index * 196608) % 251);
+    await deliver(page, { type: "saved", id: part.id, ok: true, message: "" });
+  }
+  assert.equal(await page.evaluate(() => window.saving), "saved");
+  // The app's reason reaches the page, and nothing more is sent.
+  await page.evaluate(async () => {
+    const { saveBlobAsDownload } = await import("/src/lib/download.ts");
+    window.saving = saveBlobAsDownload(new Blob(["x"]), "x.txt").then(
+      () => "saved",
+      (error) => error.message,
+    );
+  });
+  await postedCount(page, "save", 4);
+  const { id } = (await posted(page, "save"))[3];
+  await deliver(page, { type: "saved", id, ok: false, message: "No room" });
+  assert.equal(await page.evaluate(() => window.saving), "No room");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a press with nothing focused only brings focus back", async () => {
+  const { page, context, errors } = await open();
+  const add = page.getByTestId("add-open");
+  await add.focus();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Enter");
+  assert.equal(await focused(page), "add-open");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote moves on from a number field without changing it", async () => {
+  const { page, context, errors } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  const retries = page.getByLabel("Article retries");
+  await retries.waitFor();
+  await retries.focus();
+  const value = await retries.inputValue();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("aria-label") !== "Article retries",
+  );
+  assert.equal(await retries.inputValue(), value);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote goes down the whole of a settings page, past what is out of sight", async () => {
+  const { page, context, errors } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  await page.getByLabel("Article retries").waitFor();
+  await page.evaluate(() => {
+    window.walked = [];
+    document.addEventListener("focusin", (event) =>
+      window.walked.push(event.target.getAttribute("aria-label")),
+    );
+  });
+  const at = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("*")].indexOf(document.activeElement),
+    );
+  let before;
+  do {
+    before = await at();
+    await page.keyboard.press("ArrowDown");
+  } while ((await at()) !== before);
+  const walked = await page.evaluate(() => window.walked);
+  for (const label of [
+    "Language",
+    "Article retries",
+    "Working directory",
+    "History retention (days)",
+  ])
+    assert.ok(walked.includes(label), `${label}: ${walked.join(", ")}`);
+  assert.ok(walked.includes("Completed directory"), walked.join(", "));
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote goes sideways along a row's buttons and down to the last row", async () => {
+  const { page, context, errors } = await open();
+  const select = (n) =>
+    page.getByRole("checkbox", { name: `Select Fixture Release ${n} 1080p` });
+  await select(1).focus();
+  // Presses one arrow until focus stays put, and names every stop.
+  const walk = async (key) => {
+    const at = () =>
+      page.evaluate(() => {
+        const element = document.activeElement;
+        return {
+          index: [...document.querySelectorAll("*")].indexOf(element),
+          name: element.getAttribute("aria-label") ?? element.textContent,
+        };
+      });
+    const stops = [await at()];
+    for (;;) {
+      await page.keyboard.press(key);
+      const next = await at();
+      if (next.index === stops.at(-1).index) return stops;
+      stops.push(next);
+    }
+  };
+  const along = (await walk("ArrowRight")).map((stop) => stop.name);
+  assert.ok(along.includes("Pause"), along.join(" > "));
+  assert.equal(along.at(-1), "Cancel download");
+  await select(1).focus();
+  const down = (await walk("ArrowDown")).map((stop) => stop.name);
+  assert.ok(
+    down.some((name) => name.includes("Fixture Release 6 1080p")),
+    down.join(" > "),
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a remote passes over a path field without opening the picker", async () => {
+  const { page, context, errors } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  const field = page.getByLabel("Working directory");
+  await field.waitFor();
+  await field.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("aria-label") !==
+      "Working directory",
+  );
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the focus ring is heavier in the TV app than in a browser", async () => {
+  const ring = async (form) => {
+    const { page, context } = await open({ form });
+    const menu = page.getByTestId("shell-open-navigation");
+    await menu.waitFor();
+    await page.keyboard.press("Tab");
+    await menu.focus();
+    const width = await menu.evaluate((element) =>
+      element.matches(":focus-visible")
+        ? getComputedStyle(element).outlineWidth
+        : "none",
+    );
+    await context.close();
+    return width;
+  };
+  assert.equal(await ring("tv"), "3px");
+  assert.equal(await ring(null), "2px");
+});
+
+test("a setup code in the address fills the form and leaves the address", async () => {
+  const { page, context, errors } = await open({
+    query: "screen=setup",
+    hash: "#setup-code=ABCD-2345",
+  });
+  const field = page.locator("#setup-code");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "ABCD-2345");
+  assert.equal(await page.evaluate(() => location.hash), "");
+  // The app pins the address itself; the page says nothing of how.
+  assert.equal(await page.getByText("WEAVER_HTTP_BIND_ADDRESS").count(), 0);
+  // The code is gone from history too: no entry was added that holds it.
+  const plain = await open({ query: "screen=setup" });
+  await plain.page.locator("#setup-code").waitFor();
+  assert.equal(
+    await page.evaluate(() => history.length),
+    await plain.page.evaluate(() => history.length),
+  );
+  assert.equal(await plain.page.locator("#setup-code").inputValue(), "");
+  await plain.context.close();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a phone held sideways keeps two whole rows of Downloads in view", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 800, height: 360 },
+  });
+  const second = page.getByRole("button", {
+    name: "Select Fixture Release 2 1080p",
+  });
+  await second.waitFor();
+  const [list, rows] = await page.evaluate(() => {
+    const first = document.querySelector(
+      '[aria-label="Select Fixture Release 1 1080p"]',
+    );
+    const scroller = first.closest(".overflow-y-auto").getBoundingClientRect();
+    const whole = ["1", "2"].map((n) => {
+      const box = document
+        .querySelector(`[aria-label="Select Fixture Release ${n} 1080p"]`)
+        .closest("[data-testid]")
+        .getBoundingClientRect();
+      return [box.top, box.bottom];
+    });
+    return [[scroller.top, scroller.bottom], whole];
+  });
+  for (const [top, bottom] of rows) {
+    assert.ok(
+      top >= list[0] && bottom <= list[1],
+      `a row at ${top}-${bottom} is cut by the list at ${list[0]}-${list[1]}`,
+    );
+  }
+  // The pager moved to the end of the list rather than going away.
+  await page
+    .getByTestId("pagination-page-size-option-50")
+    .waitFor({ state: "attached" });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a TV a field reached with the arrows calls up the keyboard only on OK", async () => {
+  const { page, context, errors } = await open({ query: "screen=first-run" });
+  const host = page.getByLabel("Host");
+  await host.waitFor();
+  await page.keyboard.press("ArrowRight");
+  const port = page.getByLabel("Port");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Port",
+  );
+  const readOnly = (field) => field.evaluate((element) => element.readOnly);
+  assert.equal(await readOnly(port), true);
+  await page.keyboard.press("Enter");
+  // OK makes the field one to type in and keeps focus there.
+  assert.equal(await readOnly(port), false);
+  assert.equal(
+    await page.evaluate(() =>
+      document.activeElement?.getAttribute("aria-label"),
+    ),
+    "Port",
+  );
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Host",
+  );
+  // Only the field that has focus is held.
+  assert.equal(await readOnly(port), false);
+  assert.equal(await readOnly(host), true);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the TLS switch keeps a port that was typed and swaps only the defaults", async () => {
+  const { page, context, errors } = await open({
+    form: null,
+    query: "screen=first-run",
+  });
+  const port = page.getByLabel("Port");
+  const tls = page.getByRole("switch", { name: "Encrypted connection (TLS)" });
+  await port.waitFor();
+  assert.equal(await port.inputValue(), "563");
+  await tls.click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Port"]').value === "119",
+  );
+  await tls.click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Port"]').value === "563",
+  );
+  await port.fill("11119");
+  await tls.click();
+  assert.equal(await tls.getAttribute("aria-checked"), "false");
+  assert.equal(await port.inputValue(), "11119");
+  assert.deepEqual(errors, []);
+  await context.close();
+});

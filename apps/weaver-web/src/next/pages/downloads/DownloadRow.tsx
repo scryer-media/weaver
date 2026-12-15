@@ -97,6 +97,7 @@ export const DownloadRow = memo(function DownloadRow({
         label={t("next.common.selectItem", { name })}
         checked={picked}
         onChange={() => onPick(job.id)}
+        className="wv-hit"
       />
     ),
     [job.id, name, onPick, picked, t],
@@ -349,7 +350,7 @@ const RowActions = memo(function RowActions({
 }) {
   const t = useTranslate();
   return (
-    <div className="-mx-[6px] flex flex-none items-center gap-0.5">
+    <div className="wv-hit-pack -mx-[6px] flex flex-none items-center gap-0.5 [--wv-hit-gap:1px]">
       <RowIconButton
         icon={paused ? "resume" : "pause"}
         label={paused ? t("action.resume") : t("action.pause")}

@@ -244,8 +244,8 @@ export function AppearancePicker({
           aria-label={label("accent")}
           className={
             compact
-              ? "grid grid-cols-7 gap-x-0.5 gap-y-1 border-t border-wv-hairline pt-2"
-              : "flex flex-wrap items-center gap-1"
+              ? "wv-hit-pack grid grid-cols-7 gap-x-0.5 gap-y-1 border-t border-wv-hairline pt-2 [--wv-hit-gap:1px]"
+              : "wv-hit-pack flex flex-wrap items-center gap-1 [--wv-hit-gap:2px] [--wv-hit-b:2px] [--wv-hit-t:2px]"
           }
         >
           <div
@@ -278,6 +278,7 @@ export function AppearancePicker({
                 variant={compact ? "swatch" : "tile"}
                 label={compact ? accentLabel : undefined}
                 testId={`${idPrefix}-accent-${accentKey}`}
+                className="wv-hit"
               >
                 {(compact || accent) && (
                   <span

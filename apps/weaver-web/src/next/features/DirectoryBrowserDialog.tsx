@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "@/lib/android-bridge";
 import {
   memo,
   useCallback,
@@ -634,6 +635,9 @@ export function PathField({
   };
   const closePicker = () => {
     setBrowsing(false);
+    // On a TV focus goes back to Browse, which opened the picker. Passing
+    // through the field would commit the value it had before the choice.
+    if (androidApp() === "tv") return;
     const field = fieldRef.current;
     if (field && document.activeElement !== field) {
       quietFocus.current = true;
@@ -670,6 +674,9 @@ export function PathField({
             quietFocus.current = false;
             return;
           }
+          // A remote's arrows pass over the field on the way elsewhere; on a
+          // TV the picker opens from Browse beside it instead.
+          if (androidApp() === "tv") return;
           openPicker();
         }}
         className={cn("min-w-0 flex-1", compact && "h-7")}

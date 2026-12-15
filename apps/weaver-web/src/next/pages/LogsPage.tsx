@@ -416,7 +416,7 @@ function LevelBar({
   const { paused, connected } = useLogsPart(LogTailContext);
   return (
     <div className="flex h-10 flex-none items-center border-b border-wv-hairline bg-wv-list px-4 sm:px-6">
-      <div className="wv-xscroll flex min-w-0 items-center gap-4 sm:gap-5">
+      <div className="wv-xscroll wv-hit-pack wv-hit-strip flex min-w-0 items-center gap-4 [--wv-hit-gap:8px] sm:gap-5">
         {FILTERS.map((entry) => {
           const selected = entry === level;
           const color = entry === "all" ? WV.accent : LOG_LEVEL_COLORS[entry]!;
@@ -427,7 +427,7 @@ function LevelBar({
               aria-pressed={selected}
               onClick={() => onLevel(entry)}
               className={cn(
-                "flex flex-none items-center gap-[7px] font-wv-mono text-[11.5px] tracking-[0.1em] uppercase",
+                "wv-hit flex flex-none items-center gap-[7px] font-wv-mono text-[11.5px] tracking-[0.1em] uppercase",
                 selected
                   ? "text-wv-strong"
                   : "text-wv-muted hover:text-wv-secondary",

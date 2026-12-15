@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "@/lib/android-bridge";
 import {
   memo,
   useEffect,
@@ -764,7 +765,9 @@ function UpDownSwitch({
           : ["ArrowLeft", "ArrowUp"].includes(event.key)
             ? false
             : null;
-        if (wantDown === null) {
+        // On a TV the arrows also move between controls: one that would
+        // change nothing here is left to take focus on to the next.
+        if (wantDown === null || (wantDown === down && androidApp() === "tv")) {
           return;
         }
         event.preventDefault();
