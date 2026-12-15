@@ -226,7 +226,7 @@ func (u *uploadRun) trackerStage(super bool, shapePath string) error {
 		}
 		var done qbitTorrent
 		if err := r.within(func(ctx context.Context) (err error) {
-			done, err = q.waitTorrent(ctx, hash, "complete", func(t qbitTorrent) bool { return t.Progress >= 1 })
+			done, err = q.waitTorrent(ctx, hash, "complete", func(t qbitTorrent) bool { return leecherDone(t, size) })
 			return err
 		}); err != nil {
 			return fmt.Errorf("%s: %w", role, err)
@@ -446,4 +446,14 @@ func (u *uploadRun) restartWeaver(log announceLog, job gqlUploadJob, seedID int)
 		u.res.check("after the restart the upload job is listed as before", same, "before %s; after %s", rawJSON(job.Status), rawJSON(after))
 		return nil
 	})
+}
+
+// leecherDone is a leecher that started empty holding the whole payload and
+// counting it: progress 1 and downloaded (all_time_download) at least the
+// payload. libtorrent adds a second's payload to all_time_download only on
+// its next tick (torrent::second_tick), so a transfer that ends inside one
+// tick shows progress 1 with downloaded short, or 0, until then; the
+// seed-goal and leecher stages wait on the same pair.
+func leecherDone(t qbitTorrent, size int64) bool {
+	return t.Progress >= 1 && t.Downloaded >= size
 }

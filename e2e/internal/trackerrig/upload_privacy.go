@@ -70,6 +70,17 @@ func (u *uploadRun) privacyStage(evidence string) error {
 		return err
 	}
 	trackers := []string{uploadTrackerA}
+	// What privacyJob made, and the secrets a CONTROL key may not read: all
+	// but the job's own tracker URL and its passkey (SECURITY.md
+	// "Credentials stay with their scope").
+	madeTrackers := [][]string{{uploadTrackerA}}
+	madeWebSeeds := []string{uploadWebSeed}
+	controlHidden := map[string]string{}
+	for label, secret := range hidden {
+		if label != "e2e-tracker-passkey" && label != "tracker URL with passkey" {
+			controlHidden[label] = secret
+		}
+	}
 
 	for _, scope := range []struct {
 		name string
@@ -105,28 +116,16 @@ func (u *uploadRun) privacyStage(evidence string) error {
 		if err != nil {
 			return err
 		}
-		if scope.name != "ADMIN" {
-			leaks := findLeaks(reply, hidden)
-			u.res.check("uploadJob as "+scope.name+": no secret in the answer", len(leaks) == 0, "found %v", leaks)
+		var job *gqlUploadTorrent
+		if data.Job != nil {
+			job = data.Job.Torrent
 		}
-		if scope.name == "READ" && data.Job != nil && data.Job.Torrent != nil {
-			u.res.check("uploadJob as READ: trackers shown as scheme, host and port", trackersShownBare(data.Job.Torrent.Trackers),
-				"trackers %s", tiersText(data.Job.Torrent.Trackers))
-		}
+		u.rec(judgeJobScope(scope.name, reply, job, madeTrackers, madeWebSeeds, hidden, controlHidden)...)
 		status, err := u.facadeCall(scope.w, "status", url.Values{"taskID": {strconv.Itoa(priv.ID)}})
 		if err != nil {
 			return err
 		}
-		switch scope.name {
-		case "ADMIN":
-		case "CONTROL":
-			// A tracker whole, a web seed without its secrets.
-			leaks := findLeaks(status.Body, map[string]string{"e2e-seed-password": uploadSecrets["e2e-seed-password"], "e2e-seed-token": uploadSecrets["e2e-seed-token"]})
-			u.res.check("facade status as CONTROL: web seeds without their secrets", status.Status == 200 && len(leaks) == 0, "HTTP %d, found %v", status.Status, leaks)
-		default:
-			leaks := findLeaks(status.Body, hidden)
-			u.res.check("facade status as READ: no secret", status.Status != 200 || len(leaks) == 0, "HTTP %d, found %v", status.Status, leaks)
-		}
+		u.rec(judgeFacadeScope(scope.name, status.Status, status.Body, madeTrackers, madeWebSeeds, hidden, controlHidden)...)
 	}
 
 	// Weaver's log.
@@ -223,21 +222,6 @@ func (u *uploadRun) callRaw(w *weaverAPI, label, query string, vars map[string]a
 		return decodeData(label, reply, out)
 	})
 	return body, err
-}
-
-// trackersShownBare: every tracker is scheme://host:port and no more.
-func trackersShownBare(tiers [][]string) bool {
-	n := 0
-	for _, tier := range tiers {
-		for _, t := range tier {
-			n++
-			p, err := url.Parse(t)
-			if err != nil || p.Scheme == "" || p.Host == "" || strings.Trim(p.Path, "/") != "" || p.RawQuery != "" || p.User != nil {
-				return false
-			}
-		}
-	}
-	return n > 0
 }
 
 // bundleSections reads a zstd-compressed tar: each regular entry's bytes by

@@ -497,3 +497,142 @@ func webSeedWithoutSecrets(raw string) string {
 	u.RawFragment = ""
 	return u.String()
 }
+
+// trackerShownToRead is a tracker URL as Weaver shows it to a READ key:
+// scheme, host and port (the scheme's default when the URL names none),
+// then "/…", and nothing else (weaver-torrent tracker_comms.rs
+// redacted_tracker_url; "…" for a URL that does not parse).
+func trackerShownToRead(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "…"
+	}
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443", "ws": "80", "wss": "443", "ftp": "21"}[strings.ToLower(u.Scheme)]
+	}
+	if port == "" {
+		return strings.ToLower(u.Scheme) + "://" + host + "/…"
+	}
+	return strings.ToLower(u.Scheme) + "://" + host + ":" + port + "/…"
+}
+
+// scopeShows is what SECURITY.md ("Credentials stay with their scope")
+// lets each key read of an upload's trackers and web seeds: a tracker URL
+// with its passkey to ADMIN and CONTROL, the redacted form to READ; a web
+// seed's secrets to ADMIN only, the URL without them to CONTROL and READ.
+func scopeShows(scope string, trackers [][]string, webSeeds []string) ([][]string, []string) {
+	tiers := make([][]string, 0, len(trackers))
+	for _, tier := range trackers {
+		shown := make([]string, 0, len(tier))
+		for _, t := range tier {
+			if scope == "READ" {
+				t = trackerShownToRead(t)
+			}
+			shown = append(shown, t)
+		}
+		tiers = append(tiers, shown)
+	}
+	seeds := make([]string, 0, len(webSeeds))
+	for _, s := range webSeeds {
+		if scope != "ADMIN" {
+			s = webSeedWithoutSecrets(s)
+		}
+		seeds = append(seeds, s)
+	}
+	return tiers, seeds
+}
+
+// shownText writes tracker or web seed URLs for a check's detail: READ's
+// redacted forms as they are, any other through redactURL.
+func shownText(scope string, urls []string) string {
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if scope != "READ" {
+			u = redactURL(u)
+		}
+		out = append(out, strconv.Quote(u))
+	}
+	return "[" + strings.Join(out, " ") + "]"
+}
+
+// judgeJobScope: uploadJob's trackers and web seeds are exactly what the
+// scope may read (scopeShows), and the answer holds no secret the scope
+// may not read: none of secrets for READ, none but the tracker URL for CONTROL.
+func judgeJobScope(scope string, reply []byte, got *gqlUploadTorrent, trackers [][]string, webSeeds []string, secrets map[string]string, controlSecrets map[string]string) []smokeCheck {
+	var out []smokeCheck
+	switch scope {
+	case "READ":
+		leaks := findLeaks(reply, secrets)
+		out = append(out, smokeCheck{Name: "uploadJob as READ: no secret in the answer", OK: len(leaks) == 0, Detail: fmt.Sprintf("found %v", leaks)})
+	case "CONTROL":
+		leaks := findLeaks(reply, controlSecrets)
+		out = append(out, smokeCheck{Name: "uploadJob as CONTROL: no secret but its tracker URL in the answer", OK: len(leaks) == 0, Detail: fmt.Sprintf("found %v", leaks)})
+	}
+	wantT, wantS := scopeShows(scope, trackers, webSeeds)
+	if got == nil {
+		return append(out, smokeCheck{Name: "uploadJob as " + scope + ": the torrent's trackers and web seeds", Detail: "no torrent in the answer"})
+	}
+	trackerRule := "trackers whole"
+	if scope == "READ" {
+		trackerRule = "trackers as scheme, host and port"
+	}
+	seedRule := "web seeds whole"
+	if scope != "ADMIN" {
+		seedRule = "web seeds without their secrets"
+	}
+	var gotFlat, wantFlat []string
+	for _, t := range got.Trackers {
+		gotFlat = append(gotFlat, t...)
+	}
+	for _, t := range wantT {
+		wantFlat = append(wantFlat, t...)
+	}
+	return append(out,
+		smokeCheck{Name: "uploadJob as " + scope + ": " + trackerRule, OK: tiersEqual(got.Trackers, wantT),
+			Detail: fmt.Sprintf("trackers %s, want %s", shownText(scope, gotFlat), shownText(scope, wantFlat))},
+		smokeCheck{Name: "uploadJob as " + scope + ": " + seedRule, OK: slices.Equal(nonNil(got.WebSeeds), wantS),
+			Detail: fmt.Sprintf("web seeds %s, want %s", shownText("", got.WebSeeds), shownText("", wantS))})
+}
+
+// judgeFacadeScope: the creator facade's status answer for the task lists
+// its trackers and url seeds as the scope may read them (scopeShows; the
+// facade's one list keeps tiers apart with an empty entry), and holds no
+// secret the scope may not read.
+func judgeFacadeScope(scope string, status int, body []byte, trackers [][]string, webSeeds []string, secrets map[string]string, controlSecrets map[string]string) []smokeCheck {
+	name := "facade status as " + scope
+	if status != 200 {
+		return []smokeCheck{{Name: name + ": answers", Detail: fmt.Sprintf("HTTP %d", status)}}
+	}
+	var out []smokeCheck
+	switch scope {
+	case "READ":
+		leaks := findLeaks(body, secrets)
+		out = append(out, smokeCheck{Name: name + ": no secret", OK: len(leaks) == 0, Detail: fmt.Sprintf("found %v", leaks)})
+	case "CONTROL":
+		leaks := findLeaks(body, controlSecrets)
+		out = append(out, smokeCheck{Name: name + ": no secret but its tracker URL", OK: len(leaks) == 0, Detail: fmt.Sprintf("found %v", leaks)})
+	}
+	var tasks []facadeTask
+	if err := json.Unmarshal(body, &tasks); err != nil || len(tasks) != 1 {
+		return append(out, smokeCheck{Name: name + ": one task", Detail: fmt.Sprintf("%d tasks (%v)", len(tasks), err)})
+	}
+	wantT, wantS := scopeShows(scope, trackers, webSeeds)
+	var flat []string
+	for i, tier := range wantT {
+		if i > 0 {
+			flat = append(flat, "")
+		}
+		flat = append(flat, tier...)
+	}
+	t := tasks[0]
+	return append(out,
+		smokeCheck{Name: name + ": trackers as the scope reads them", OK: slices.Equal(nonNil(t.Trackers), nonNil(flat)),
+			Detail: fmt.Sprintf("trackers %s, want %s", shownText(scope, t.Trackers), shownText(scope, flat))},
+		smokeCheck{Name: name + ": url seeds as the scope reads them", OK: slices.Equal(nonNil(t.URLSeeds), wantS),
+			Detail: fmt.Sprintf("url seeds %s, want %s", shownText("", t.URLSeeds), shownText("", wantS))})
+}

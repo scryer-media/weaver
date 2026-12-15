@@ -4,6 +4,7 @@
 package trackerrig
 
 import (
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -287,13 +288,96 @@ func TestJudgeTorrentRoute(t *testing.T) {
 	}
 }
 
-func TestTrackersShownBare(t *testing.T) {
-	if !trackersShownBare([][]string{{"http://t.invalid:6969"}, {"udp://u.invalid:80/"}}) {
-		t.Fatal("bare trackers fail")
+func TestTrackerShownToRead(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://t.invalid:6969/announce/ptrkey?pk=1": "http://t.invalid:6969/…",
+		"https://user:pw@t.invalid/announce":         "https://t.invalid:443/…",
+		"http://t.invalid/":                          "http://t.invalid:80/…",
+		"udp://u.invalid:80/announce":                "udp://u.invalid:80/…",
+		"udp://u.invalid/announce":                   "udp://u.invalid/…",
+		"http://[::1]:6969/a":                        "http://[::1]:6969/…",
+		"not a url":                                  "…",
+	} {
+		if got := trackerShownToRead(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
-	if trackersShownBare([][]string{{"http://t.invalid:6969/announce/ptrkey"}}) || trackersShownBare(nil) {
-		t.Fatal("a tracker with its path, or none, passes")
+}
+
+// privacyRun3 is the answer each scope read in a real run (uploadJob and
+// the creator facade's status), with the rig's own values.
+func privacyRun3(trackerA, webSeed string) map[string]struct {
+	trackers []string
+	seeds    []string
+} {
+	return map[string]struct {
+		trackers []string
+		seeds    []string
+	}{
+		"ADMIN":   {[]string{trackerA}, []string{webSeed}},
+		"CONTROL": {[]string{trackerA}, []string{"https://webseed.invalid/files/"}},
+		"READ":    {[]string{"http://tracker-a.invalid:6969/…"}, []string{"https://webseed.invalid/files/"}},
 	}
+}
+
+func TestJudgeJobAndFacadeScope(t *testing.T) {
+	trackerA := "http://tracker-a.invalid:6969/announce/e2eprivatepasskey000000000000001"
+	webSeed := "https://seeduser:e2eseedpassword0001@webseed.invalid/files/?token=e2eseedtoken0000000001#part"
+	secrets := map[string]string{
+		"e2e-tracker-passkey":      "e2eprivatepasskey000000000000001",
+		"tracker URL with passkey": trackerA,
+		"e2e-seed-password":        "e2eseedpassword0001",
+		"e2e-seed-token":           "e2eseedtoken0000000001",
+		"web seed with secrets":    webSeed,
+	}
+	control := map[string]string{
+		"e2e-seed-password":     secrets["e2e-seed-password"],
+		"e2e-seed-token":        secrets["e2e-seed-token"],
+		"web seed with secrets": webSeed,
+	}
+	made := [][]string{{trackerA}}
+	seeds := []string{webSeed}
+	allOK := func(t *testing.T, what string, cs []smokeCheck, want bool) {
+		t.Helper()
+		ok := true
+		for _, c := range cs {
+			ok = ok && c.OK
+		}
+		if ok != want {
+			t.Fatalf("%s: passed %t, want %t: %+v", what, ok, want, cs)
+		}
+	}
+	jobOf := func(tr, ws []string) ([]byte, *gqlUploadTorrent) {
+		job := &gqlUploadTorrent{Trackers: [][]string{tr}, WebSeeds: ws}
+		raw, _ := json.Marshal(job)
+		return raw, job
+	}
+	facadeOf := func(tr, ws []string) []byte {
+		raw, _ := json.Marshal([]facadeTask{{TaskID: "1", Trackers: tr, URLSeeds: ws}})
+		return raw
+	}
+	for scope, seen := range privacyRun3(trackerA, webSeed) {
+		raw, job := jobOf(seen.trackers, seen.seeds)
+		allOK(t, scope+" uploadJob as Weaver answers", judgeJobScope(scope, raw, job, made, seeds, secrets, control), true)
+		allOK(t, scope+" facade as Weaver answers", judgeFacadeScope(scope, 200, facadeOf(seen.trackers, seen.seeds), made, seeds, secrets, control), true)
+	}
+	// READ given the tracker as made, or the path behind a marker: fails.
+	for _, tr := range []string{trackerA, "http://tracker-a.invalid:6969/announce/<redacted>", "http://tracker-a.invalid:6969"} {
+		raw, job := jobOf([]string{tr}, []string{"https://webseed.invalid/files/"})
+		allOK(t, "READ uploadJob tracker "+tr, judgeJobScope("READ", raw, job, made, seeds, secrets, control), false)
+		allOK(t, "READ facade tracker "+tr, judgeFacadeScope("READ", 200, facadeOf([]string{tr}, []string{"https://webseed.invalid/files/"}), made, seeds, secrets, control), false)
+	}
+	// CONTROL given the web seed's secrets, or the tracker redacted: fails.
+	raw, job := jobOf([]string{trackerA}, []string{webSeed})
+	allOK(t, "CONTROL web seed whole", judgeJobScope("CONTROL", raw, job, made, seeds, secrets, control), false)
+	allOK(t, "CONTROL facade web seed whole", judgeFacadeScope("CONTROL", 200, facadeOf([]string{trackerA}, []string{webSeed}), made, seeds, secrets, control), false)
+	raw, job = jobOf([]string{"http://tracker-a.invalid:6969/…"}, []string{"https://webseed.invalid/files/"})
+	allOK(t, "CONTROL tracker redacted", judgeJobScope("CONTROL", raw, job, made, seeds, secrets, control), false)
+	// ADMIN given the web seed stripped: fails. No torrent, or a refusal: fails.
+	raw, job = jobOf([]string{trackerA}, []string{"https://webseed.invalid/files/"})
+	allOK(t, "ADMIN web seed stripped", judgeJobScope("ADMIN", raw, job, made, seeds, secrets, control), false)
+	allOK(t, "no torrent", judgeJobScope("READ", []byte(`{}`), nil, made, seeds, secrets, control), false)
+	allOK(t, "facade refused", judgeFacadeScope("READ", 403, nil, made, seeds, secrets, control), false)
 }
 
 func TestUploadCaseForms(t *testing.T) {
@@ -316,5 +400,23 @@ func TestUploadCaseForms(t *testing.T) {
 	a, b := uploadSHA1("x", 100), uploadSHA1("x", 100)
 	if a != b || a == uploadSHA1("y", 100) {
 		t.Fatal("payloads are not a function of their path")
+	}
+}
+
+func TestLeecherDone(t *testing.T) {
+	const size = 5000000
+	// Run 2's reading: whole, but the tick that counts the bytes has not
+	// come yet.
+	if leecherDone(qbitTorrent{Progress: 1, Downloaded: 0}, size) {
+		t.Fatal("a leecher whose downloaded is not yet counted is done")
+	}
+	if leecherDone(qbitTorrent{Progress: 1, Downloaded: size - 16384}, size) {
+		t.Fatal("a leecher counting part of the payload is done")
+	}
+	if leecherDone(qbitTorrent{Progress: 0.99, Downloaded: size}, size) {
+		t.Fatal("a leecher short of the payload is done")
+	}
+	if !leecherDone(qbitTorrent{Progress: 1, Downloaded: size}, size) || !leecherDone(qbitTorrent{Progress: 1, Downloaded: size + 16384}, size) {
+		t.Fatal("a whole leecher counting the payload is not done")
 	}
 }
