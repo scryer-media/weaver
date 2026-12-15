@@ -67,6 +67,21 @@ class BridgeTest {
         assertEquals(192 * 1024, (Bridge.parse("""{"type":"save","id":3,"base64":"$full","last":false}""") as WebMessage.Save).bytes.size)
     }
 
+    @Test fun aFileToOpenNeedsAnIdAndAFullPath() {
+        val path = "/storage/emulated/0/Android/media/x/complete/A \"b\" é.mkv"
+        val data = JSONObject().put("type", "openFile").put("id", 5).put("path", path).toString()
+        assertEquals(WebMessage.OpenFile(5, path), Bridge.parse(data))
+        assertNull(Bridge.parse("""{"type":"openFile","id":5,"path":"complete/a.mkv"}"""))
+        assertNull(Bridge.parse("""{"type":"openFile","id":5,"path":"/a\u0000.mkv"}"""))
+        assertNull(Bridge.parse("""{"type":"openFile","id":"5","path":"/a.mkv"}"""))
+        assertNull(Bridge.parse("""{"type":"openFile","path":"/a.mkv"}"""))
+        val answer = JSONObject(Bridge.openFileAnswer(5, "No app"))
+        assertEquals("opened", answer.getString("type"))
+        assertEquals(5, answer.getInt("id"))
+        assertEquals(false, answer.getBoolean("ok"))
+        assertEquals("No app", answer.getString("message"))
+    }
+
     @Test fun theAnswerSaysWhetherToGoOn() {
         val ok = JSONObject(Bridge.saveAnswer(3, null))
         assertEquals("saved", ok.getString("type"))

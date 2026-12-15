@@ -177,10 +177,13 @@ allow_prompt() {
     fi
 }
 
+# Wait until the on-screen keyboard is open (true) or closed (false).
+wait_keyboard() { until grep -q "mInputShown=$1" <<<"$(sh_s dumpsys input_method)"; do :; done; }
+
 # Type into a web field by id: tap it (phone) or move focus to it (TV).
-# On TV the WebView keyboard takes the D-pad keys while a field is focused,
-# so the field is focused by script there; walking to fields by D-pad alone
-# is a check of its own (dpad_web).
+# On TV the field is focused by script; walking to fields by D-pad alone is a
+# check of its own (dpad_web). The centre key then opens the keyboard, which the
+# WebView needs before it takes text, and Back closes it so the D-pad is free.
 fill_web() {
     if [[ $KIND == tv ]]; then
         # Cleared through the native setter so React sees the change; typed
@@ -192,8 +195,10 @@ fill_web() {
         press_web "#$1"
     fi
     web_wait "document.activeElement?.id === '$1'" >/dev/null
+    if [[ $KIND == tv ]]; then key DPAD_CENTER; wait_keyboard true; fi
     type_text "$2"
     web_wait "document.getElementById('$1').value === $(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")" >/dev/null
+    if [[ $KIND == tv ]]; then key BACK; wait_keyboard false; fi
 }
 
 check_first_run() {

@@ -1266,7 +1266,7 @@ jobs:
       - name: Build app for a pull request
         if: ${{ github.event_name != 'push' }}
         run: |
-          packaging/android/build.sh --skip-web
+          packaging/android/build.sh --skip-web --bundle
           mv target/android/weaver-debug-universal.apk weaver-android.apk
       - name: Build signed app
         if: ${{ github.event_name == 'push' }}
@@ -1285,8 +1285,9 @@ jobs:
           trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
           (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
           unset KEYSTORE_BASE64
-          packaging/android/build.sh --release --skip-web
+          packaging/android/build.sh --release --skip-web --bundle
           mv target/android/weaver-release-universal.apk weaver-android.apk
+          mv target/android/weaver-release.aab weaver-android.aab
       - name: Show package signer
         run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'
       - name: Upload release package
@@ -1296,6 +1297,16 @@ jobs:
           path: weaver-android.apk
           if-no-files-found: error
           retention-days: 14
+      # For the Play Console only; no device installs a bundle. Its name stays
+      # outside the weaver-* pattern the release collects its assets by.
+      - name: Upload Google Play bundle
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: google-play-bundle-${{ github.run_id }}
+          path: weaver-android.aab
+          if-no-files-found: error
+          retention-days: 90
 
   rust-package-darwin-x86_64-portable:
     name: rust-package-darwin-x86_64-portable

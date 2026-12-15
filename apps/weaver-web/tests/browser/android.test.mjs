@@ -550,6 +550,43 @@ test("a file the page makes goes to the app in parts, each after the last answer
   await context.close();
 });
 
+test("a downloaded file to open goes to the app by its path, and the app's refusal comes back", async () => {
+  const { page, context, errors } = await open({ form: "phone" });
+  const ask = (path) =>
+    page.evaluate(async (path) => {
+      const { openWithAndroid } = await import("/src/lib/android-bridge.ts");
+      window.opening = openWithAndroid(path).then(
+        () => "opened",
+        (error) => error.message,
+      );
+    }, path);
+  const film = '/storage/emulated/0/Android/media/app/complete/A "b" é.mkv';
+  await ask(film);
+  await postedCount(page, "openFile", 1);
+  const [first] = await posted(page, "openFile");
+  assert.equal(first.path, film);
+  await deliver(page, {
+    type: "opened",
+    id: first.id,
+    ok: true,
+    message: "",
+  });
+  assert.equal(await page.evaluate(() => window.opening), "opened");
+  await ask("/gone.mkv");
+  await postedCount(page, "openFile", 2);
+  const second = (await posted(page, "openFile"))[1];
+  assert.notEqual(second.id, first.id);
+  await deliver(page, {
+    type: "opened",
+    id: second.id,
+    ok: false,
+    message: "No app",
+  });
+  assert.equal(await page.evaluate(() => window.opening), "No app");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a press with nothing focused only brings focus back", async () => {
   const { page, context, errors } = await open();
   const add = page.getByTestId("add-open");
