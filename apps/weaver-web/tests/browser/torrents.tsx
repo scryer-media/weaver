@@ -16,6 +16,7 @@ import { statusDetail, useStatusLabel } from "@/next/data/status";
 import { AddNzbDialog } from "@/next/features/AddNzbDialog";
 import { TorrentDetail } from "@/next/features/torrents/TorrentDetail";
 import { TorrentRemoveDialog } from "@/next/features/torrents/TorrentRemoveDialog";
+import { DownloadCard } from "@/next/pages/downloads/DownloadCard";
 import { DownloadRow } from "@/next/pages/downloads/DownloadRow";
 import type {
   SeedingPolicyData,
@@ -306,7 +307,8 @@ const TORRENT_STATES = [
  * The queue's rows for each torrent state, labelled by the one status renderer every row uses, and
  * an older job with no protocol, and one whose name is longer than the row. The list is a container, as on the page, so its width lays out the rows.
  */
-function Queue() {
+/** The queue's rows, or with `cards` the cards a touch screen shows. */
+function Queue({ cards = false }: { cards?: boolean }) {
   const statusLabel = useStatusLabel();
   const rows: [string, JobData][] = [
     ...TORRENT_STATES.map((state, index): [string, JobData] => [
@@ -332,6 +334,29 @@ function Queue() {
       }),
     ],
   ];
+  if (cards) {
+    return (
+      <ul className="flex flex-col gap-2 py-3">
+        {rows.map(([label, entry]) => (
+          <li key={label} aria-label={label}>
+            <DownloadCard
+              job={entry}
+              picked={false}
+              selecting={false}
+              onPick={() => {}}
+              onOpen={(id) => {
+                status.textContent = `opened ${id}`;
+              }}
+              onPause={() => {}}
+              statusLabel={statusLabel}
+              held={null}
+              hold={null}
+            />
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
     <ul className="@container">
       {rows.map(([label, entry]) => (
@@ -630,6 +655,7 @@ function Fixture() {
   if (screen === "remove") return <Remove goalLeft="ratio 0.40 of 1.00" />;
   if (screen === "removeMet") return <Remove goalLeft={null} />;
   if (screen === "queue") return <Queue />;
+  if (screen === "queueCards") return <Queue cards />;
   if (screen === "seeding") return <Seeding />;
   if (screen === "seedingRows") return <SeedingRows />;
   if (screen === "trackers" || screen === "privateTrackers") {
