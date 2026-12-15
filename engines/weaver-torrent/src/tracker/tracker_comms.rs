@@ -44,7 +44,7 @@ use crate::tracker::tracker_comms_udp;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 mod protocol;
-use protocol::{AnnounceAsk, TrackerProtocol, Turn};
+use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 
 pub struct TrackerComms {
@@ -54,8 +54,9 @@ pub struct TrackerComms {
     force_tracker_interval: Option<Duration>,
     tx: Sender,
     /// The port peers reach this session on, read when each announce goes
-    /// out (see [`announced_port`]).
-    announce_port: ListenPort,
+    /// out (see [`announced_port`]). Switched only under the list's lock
+    /// (see [`TrackerTask::switch_to`]).
+    announce_port: Mutex<ListenPort>,
     /// Where an accepted announce's `external ip` goes.
     vote: ExternalIpVote,
     // The trackers under this hash and what announcing to them has done.
@@ -1777,6 +1778,20 @@ impl TrackerTask {
         }
         Some(self)
     }
+
+    /// From now on the task's HTTP trackers are asked over `http_clients`,
+    /// and its announces carry the ports `port` holds, as an SSL torrent's
+    /// own task would: a magnet's fetch, taken over by the SSL torrent it
+    /// turned out to be. The switch sends nothing; the next announce due
+    /// carries the new port (libtorrent sets `m_ssl_torrent` as the
+    /// metadata arrives, torrent.cpp:1999-2008, and each later announce
+    /// reads it, torrent.cpp:3471, v2.0.15).
+    pub(crate) fn switch_to(&self, http_clients: Arc<dyn HttpClients>, port: ListenPort) {
+        self.status.0.protocols.switch_http_clients(http_clients);
+        for comms in self.status.runs() {
+            comms.switch_port(port.clone());
+        }
+    }
 }
 
 /// The HTTP announces that may be out at once, across every torrent
@@ -2259,7 +2274,7 @@ impl TrackerComms {
                     stats: stats.clone(),
                     force_tracker_interval: force_interval,
                     tx: tx.clone(),
-                    announce_port: listen_port.clone(),
+                    announce_port: Mutex::new(listen_port.clone()),
                     vote: vote.clone(),
                     list: Mutex::new(
                         TrackerList::new(
@@ -2330,6 +2345,23 @@ impl TrackerComms {
         async move { self.run().await }.instrument(span)
     }
 
+    /// Its announces carry the ports `port` holds from now on. A tracker
+    /// that heard the ports announced until now is not due for it: it hears
+    /// the new ones at its next announce.
+    fn switch_port(&self, port: ListenPort) {
+        let mut list = self.list.lock();
+        let mut shared = self.announce_port.lock();
+        let (before, now) = (*shared.borrow(), *port.borrow());
+        for entry in &mut list.entries {
+            if entry.port == before {
+                entry.port = now;
+            }
+        }
+        *shared = port;
+        drop((shared, list));
+        self.poke.notify_one();
+    }
+
     /// Announces under `info_hash` too, to `tiers`, as one more hash of this
     /// torrent: the same key, identity, counters and peer stream, in the
     /// same task, stopped with it.
@@ -2341,7 +2373,7 @@ impl TrackerComms {
             stats: self.stats.clone(),
             force_tracker_interval: self.force_tracker_interval,
             tx: self.tx.clone(),
-            announce_port: self.announce_port.clone(),
+            announce_port: Mutex::new(self.announce_port.lock().clone()),
             vote: self.vote.clone(),
             list: Mutex::new(
                 TrackerList::new(
@@ -2523,7 +2555,7 @@ impl TrackerComms {
         let mut completion_seen = false;
         // The announces carry the port as they go out; a tracker that heard
         // another is announced to again (see `Entry::port`).
-        let mut port = self.announce_port.clone();
+        let mut port = self.announce_port.lock().clone();
         // Ends the announce to a tracker that has been removed.
         let mut aborts: HashMap<SupportedTracker, futures::future::AbortHandle> = HashMap::new();
         loop {
@@ -2545,8 +2577,18 @@ impl TrackerComms {
                 kept && !abort.is_aborted()
             });
             let stats = self.stats.get();
-            let current = *port.borrow_and_update();
-            let due = self.list.lock().start_due(Instant::now(), current, &stats);
+            // Read under the list's lock, which a switch of the port takes
+            // too: the list and the port it is due by are one.
+            let due = {
+                let mut list = self.list.lock();
+                let shared = self.announce_port.lock();
+                if !shared.same_channel(&port) {
+                    port = shared.clone();
+                }
+                drop(shared);
+                let current = *port.borrow_and_update();
+                list.start_due(Instant::now(), current, &stats)
+            };
             for (tracker, events) in due {
                 // Owned, so that it may outlive the run (see `StopOnDrop`).
                 let comms = self.clone();
@@ -2666,13 +2708,14 @@ impl TrackerComms {
         // limit.
         let _turn = futures::future::OptionFuture::from(protocol.gate(events.any())).await;
         let asked = Instant::now();
+        let ports = self.announce_port.lock().clone();
         let result = within_completion_timeout(protocol.announce(AnnounceAsk {
             tracker,
             info_hash: self.info_hash,
             identity: &self.identity,
             events,
             stats,
-            ports: &self.announce_port,
+            ports: &ports,
             started_at: &self.started_at,
         }))
         .await;
@@ -2689,7 +2732,7 @@ impl TrackerComms {
 
 /// HTTP(S) trackers (BEP 3).
 struct HttpTracker {
-    clients: Arc<dyn HttpClients>,
+    clients: HttpClientsSlot,
     /// The session's UDP tracker client, whose resolver looks up an HTTP
     /// tracker's name too: one path for every tracker name.
     names: UdpTrackerClient,
@@ -2717,9 +2760,9 @@ impl TrackerProtocol for HttpTracker {
 }
 
 impl HttpTracker {
-    fn new(net: &TrackerNet) -> Self {
+    fn new(net: &TrackerNet, clients: HttpClientsSlot) -> Self {
         Self {
-            clients: net.http_clients.clone(),
+            clients,
             names: net.udp_client.clone(),
             reachable: net.reachable.clone(),
             announces: net.http_announces.clone(),
@@ -2737,7 +2780,9 @@ impl HttpTracker {
         } = ask;
         let tracker_url = &tracker.url;
         let trackerid = identity.tracker_ids.get(tracker_url);
-        let routes = self.http_routes(tracker_url).await;
+        // One set of clients for the whole announce, as it began.
+        let clients = self.clients.read().clone();
+        let routes = self.http_routes(&*clients, tracker_url).await;
         // libtorrent lists a private torrent's own public addresses, those
         // its announces leave from; through a proxy it knows none.
         let own_addrs: Vec<IpAddr> = routes
@@ -2792,7 +2837,7 @@ impl HttpTracker {
         let answers =
             futures::future::join_all(legs.iter().zip(&queries).map(|((family, _, _), query)| {
                 tracker_comms_http::get(
-                    &*self.clients,
+                    &*clients,
                     self.names.resolver(),
                     &self.reachable,
                     tracker_url,
@@ -2820,7 +2865,11 @@ impl HttpTracker {
     /// from no known address, when a proxy dials the tracker (libtorrent's
     /// one proxy socket), the name is resolved where the leg exits, or no
     /// family routes, so the GET fails in its own words.
-    async fn http_routes(&self, url: &Url) -> Vec<(Option<Family>, Option<IpAddr>)> {
+    async fn http_routes(
+        &self,
+        clients: &dyn HttpClients,
+        url: &Url,
+    ) -> Vec<(Option<Family>, Option<IpAddr>)> {
         let one = vec![(None, None)];
         // A name the GET refuses is not looked up here either.
         if !self.allow_idna && url.host_str().is_some_and(is_idna) {
@@ -2835,7 +2884,7 @@ impl HttpTracker {
             let Some(ip) = found.iter().find(|ip| Family::of(**ip) == family) else {
                 continue;
             };
-            match self.clients.egress(SocketAddr::new(*ip, port)) {
+            match clients.egress(SocketAddr::new(*ip, port)) {
                 Egress::Proxied => return one,
                 Egress::NoRoute => {}
                 Egress::From(from) => routes.push((Some(family), Some(from))),

@@ -432,6 +432,13 @@ pub struct ManagedTorrentShared {
     /// The connections its metadata fetch handed over, taken by its first
     /// live run; closed when the torrent does not go live once checked.
     pub(crate) fetch_connections: crate::peer_info_reader::KeptWhileChecking,
+
+    /// An SSL magnet's tracker task, from its metadata fetch, held until
+    /// the torrent first goes live and takes it over (see
+    /// `Session::peer_source_managed_torrent`); dropped, which sends
+    /// `stopped`, when the torrent does not go live once checked. A plain
+    /// torrent's is in the peer source it was started with.
+    pub(crate) held_trackers: parking_lot::Mutex<Option<crate::tracker::TrackerTask>>,
 }
 
 /// What one live run of a torrent left as it ended, as its tracker
@@ -444,6 +451,14 @@ pub(crate) struct RunCounters {
 }
 
 impl ManagedTorrentShared {
+    /// The torrent does not go live from its check: the connections its
+    /// fetch kept close, and the tracker task it holds stops, as a plain
+    /// torrent's goes with the peer source it was started with.
+    pub(crate) fn not_going_live(&self) {
+        self.fetch_connections.clear();
+        drop(self.held_trackers.lock().take());
+    }
+
     /// The most peers the torrent connects with at once (libtorrent
     /// `torrent::max_connections`).
     pub(crate) fn peer_limit(&self) -> usize {
@@ -1047,6 +1062,7 @@ impl ManagedTorrent {
                                         debug!(
                                             "no need to start torrent anymore, as it switched state from initializing"
                                         );
+                                        drop(t.shared.held_trackers.lock().take());
                                         return Ok(());
                                     };
 
@@ -1094,7 +1110,7 @@ impl ManagedTorrent {
                                         // torrent it read for, so no
                                         // reader sees it end early.
                                         init.finish_check();
-                                        t.shared.fetch_connections.clear();
+                                        t.shared.not_going_live();
                                         debug!("initial check paused");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
@@ -1125,14 +1141,14 @@ impl ManagedTorrent {
                                             };
                                         }
                                         drop(g);
-                                        t.shared.fetch_connections.clear();
+                                        t.shared.not_going_live();
                                         debug!("check ended: the files were shut under it");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
                                     }
 
                                     let result = anyhow::anyhow!("{:?}", err);
-                                    t.shared.fetch_connections.clear();
+                                    t.shared.not_going_live();
                                     t.locked.write().state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
@@ -1146,14 +1162,14 @@ impl ManagedTorrent {
                     // The connections the metadata fetch kept go live with
                     // the torrent, or close.
                     if start_paused {
-                        t.shared.fetch_connections.clear();
+                        t.shared.not_going_live();
                         return Ok(());
                     }
                     // An SSL torrent goes live only with an identity to
                     // present; until it has one it waits here, asking no
                     // peer and no tracker.
                     if t.needs_certificate() {
-                        t.shared.fetch_connections.clear();
+                        t.shared.not_going_live();
                         return Ok(());
                     }
                     // A run handed no peer source takes the one the session

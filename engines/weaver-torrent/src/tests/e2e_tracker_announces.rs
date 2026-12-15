@@ -30,7 +30,7 @@ use crate::{
 
 /// Tiers of trackers the operator named: the test trackers listen on
 /// loopback.
-fn named<S: AsRef<str>>(tiers: Vec<Vec<S>>) -> Vec<Vec<crate::tracker::Tracker>> {
+pub(super) fn named<S: AsRef<str>>(tiers: Vec<Vec<S>>) -> Vec<Vec<crate::tracker::Tracker>> {
     tiers
         .iter()
         .map(|tier| {
@@ -77,7 +77,7 @@ pub(super) async fn respond(conn: TcpStream, body: &str) -> anyhow::Result<()> {
     respond_bytes(conn, body.as_bytes()).await
 }
 
-async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::Result<()> {
+pub(super) async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::Result<()> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -88,7 +88,7 @@ async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::Result<()> {
 }
 
 /// A tracker answer listing one IPv4 peer, compact (BEP 23).
-fn answer_with_peer(peer: SocketAddr) -> anyhow::Result<Vec<u8>> {
+pub(super) fn answer_with_peer(peer: SocketAddr) -> anyhow::Result<Vec<u8>> {
     let SocketAddr::V4(peer) = peer else {
         anyhow::bail!("{peer} is not IPv4");
     };
@@ -1069,7 +1069,7 @@ async fn test_a_resumed_tracker_keeps_its_last_answer_until_started_answers() ->
 }
 
 /// A magnet for `torrent`'s hashes, naming nothing else.
-fn magnet_of(torrent: &[u8]) -> anyhow::Result<String> {
+pub(super) fn magnet_of(torrent: &[u8]) -> anyhow::Result<String> {
     let hashes = crate::core::torrent_metainfo::torrent_from_bytes(torrent)?.info_hashes;
     Ok(crate::core::magnet::Magnet::of(hashes, None, Vec::new()).to_string())
 }
@@ -1653,7 +1653,7 @@ pub(crate) fn made_private(torrent: &[u8]) -> anyhow::Result<bytes::Bytes> {
 
 /// A peer that serves `torrent`'s metadata to the first peer that connects,
 /// private or not, and does nothing else. Returns its task and its address.
-async fn serve_metadata(
+pub(super) async fn serve_metadata(
     torrent: &[u8],
 ) -> anyhow::Result<(tokio::task::JoinHandle<anyhow::Result<()>>, SocketAddr)> {
     let parsed = crate::core::torrent_metainfo::torrent_from_bytes(torrent)?;
@@ -1807,7 +1807,7 @@ async fn untracked_dropped_past(count: impl Fn() -> u32, watermark: u32) {
 }
 
 /// The torrent's run, once it has one.
-async fn live_run(
+pub(super) async fn live_run(
     handle: &crate::torrent_state::ManagedTorrentHandle,
 ) -> std::sync::Arc<crate::torrent_state::TorrentStateLive> {
     loop {

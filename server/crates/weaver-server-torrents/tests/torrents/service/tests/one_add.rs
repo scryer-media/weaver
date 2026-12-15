@@ -801,12 +801,7 @@ async fn an_ssl_magnet_completes_from_the_peers_saved_at_its_add() {
     assert!(saved.contains(&ssl_seeder), "{saved:?}");
     assert!(joined(service, job_id).await.is_ssl());
     heard_event_named(&mut hearing, "completed").await;
-    let heard = events(&hearing);
-    assert_eq!(heard.first().map(String::as_str), Some("started"));
-    assert_eq!(
-        heard.iter().filter(|event| *event == "completed").count(),
-        1
-    );
+    assert_eq!(events(&hearing), ["started", "completed"]);
     service.stop().await;
     scene.seeding.stop().await;
 }
