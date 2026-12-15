@@ -58,7 +58,7 @@ impl TorrentStateLive {
         let seed_at_start = paused.chunk_tracker.bytes_left() == 0;
         let super_seeding =
             paused.shared.options.super_seeding.load(Ordering::Relaxed) && seed_at_start;
-        let peer_limit = paused.shared.options.peer_limit.unwrap_or(128);
+        let peer_limit = paused.shared.peer_limit();
 
         let (upload_turns, upload_turns_rx) = unbounded_channel::<PeerHandle>();
 

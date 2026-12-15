@@ -42,7 +42,6 @@ use parking_lot::RwLock;
 
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
-use tokio::time::timeout;
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
@@ -445,6 +444,12 @@ pub(crate) struct RunCounters {
 }
 
 impl ManagedTorrentShared {
+    /// The most peers the torrent connects with at once (libtorrent
+    /// `torrent::max_connections`).
+    pub(crate) fn peer_limit(&self) -> usize {
+        self.options.peer_limit.unwrap_or(128)
+    }
+
     pub(crate) fn client_name_and_version(&self) -> &str {
         &self.client_name_and_version
     }
@@ -895,24 +900,51 @@ impl ManagedTorrent {
         }
     }
 
+    /// Keeps `kept`, a connection a peer opened while the torrent checks
+    /// its files, under the torrent's connection limit and one connection
+    /// to an address (its port too when `many_per_ip`).
+    pub(crate) fn keep_while_checking(
+        &self,
+        kept: crate::peer_info_reader::KeptConnection,
+        many_per_ip: bool,
+    ) -> Result<(), crate::peer_info_reader::NotKept> {
+        self.shared.fetch_connections.keep(
+            kept,
+            &self.shared.options.peer_opts,
+            self.shared.peer_limit(),
+            many_per_ip,
+        )
+    }
+
+    /// Why a connection from `addr` would not be kept while the torrent
+    /// checks, if it would not.
+    pub(crate) fn would_not_keep(
+        &self,
+        addr: std::net::SocketAddr,
+        many_per_ip: bool,
+    ) -> Option<crate::session_stats::incoming::IncomingEnd> {
+        self.shared
+            .fetch_connections
+            .would_not_keep(addr, self.shared.peer_limit(), many_per_ip)
+    }
+
+    /// Whether its files are being checked, or wait their turn to be, with
+    /// no pause asked: a peer that connects meanwhile is kept for the run
+    /// that follows ([`crate::peer_info_reader::KeptWhileChecking::keep`]).
+    pub(crate) fn is_checking(&self) -> bool {
+        matches!(
+            &self.locked.read().state,
+            ManagedTorrentState::Initializing(init)
+                if init.is_checking() && !init.is_pause_requested()
+        )
+    }
+
     pub fn live(&self) -> Option<Arc<TorrentStateLive>> {
         let g = self.locked.read();
         match &g.state {
             ManagedTorrentState::Live(live) => Some(live.clone()),
             _ => None,
         }
-    }
-
-    // Get live torrent but wait a bit until it's initialized if it is
-    pub(crate) async fn live_wait_initializing(
-        &self,
-        duration: Duration,
-    ) -> Option<Arc<TorrentStateLive>> {
-        timeout(duration, self.wait_until_initialized())
-            .await
-            .ok()?
-            .ok()?;
-        self.live()
     }
 
     fn stop_with_error(&self, error: anyhow::Error) {
@@ -977,6 +1009,10 @@ impl ManagedTorrent {
                     if !init.try_start_check() {
                         return Ok(());
                     }
+                    // A peer that connects while the files are checked is
+                    // kept for the run (libtorrent keeps a checking
+                    // torrent's connections, `torrent::files_checked`).
+                    t.shared.fetch_connections.open();
 
                     let t = t.clone();
                     let span = t.shared().span.clone();

@@ -42,7 +42,7 @@ use crate::{
     dht::Dht,
     peer_connection::{
         HandOver, HandedOver, PeerConnection, PeerConnectionHandler, PeerConnectionOptions,
-        WriterRequest,
+        Resumed, WriterRequest,
     },
     session::CheckedIncomingConnection,
     session::FetchPhase,
@@ -55,7 +55,7 @@ use crate::{
 };
 
 mod keep_alive;
-pub(crate) use keep_alive::KeptWhileChecking;
+pub(crate) use keep_alive::{KeptWhileChecking, NotKept};
 
 /// Metadata that passed its hash check, decoded as an info dict of at most
 /// [`MAX_TORRENT_TOKENS`] tokens (libtorrent `torrent::set_metadata` reads it
@@ -206,6 +206,40 @@ pub(crate) struct KeptConnection {
 }
 
 impl KeptConnection {
+    /// A connection a peer opened to a torrent that checks its files, its
+    /// handshake answered and counted in `swarm`, on `slot`: held until the
+    /// torrent goes live, which takes it as it takes a fetch's.
+    pub(crate) fn answered(
+        checked: CheckedIncomingConnection,
+        speaks_v2: bool,
+        slot: ConnectionSlot,
+        home: Option<tokio::runtime::Handle>,
+        swarm: Arc<SwarmStats>,
+    ) -> Self {
+        let sent = checked.meter.sent();
+        let transport = Arc::new(AtomicU8::new(checked.kind as u8 + 1));
+        Self {
+            handed: HandedOver {
+                checked,
+                resumed: Resumed {
+                    opened_by_peer: true,
+                    speaks_v2,
+                    replayed: 0,
+                    sent,
+                    keepalives: 0,
+                },
+            },
+            slot: Some(slot),
+            home,
+            closing: Closing {
+                swarm,
+                transport,
+                reason: CloseReason::Closed,
+                kept: false,
+            },
+        }
+    }
+
     /// The connection, and what counts its end.
     pub(crate) fn into_parts(
         self,

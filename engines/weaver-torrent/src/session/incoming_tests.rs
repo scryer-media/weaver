@@ -3376,3 +3376,180 @@ async fn a_check_that_ends_mid_keepalive_goes_live_without_waiting_for_the_write
     );
     session.stop().await;
 }
+
+// A peer at `from` opens a connection to `session` and greets the torrent
+// `info_hash`; the session's checks run and the connection goes where it
+// greets, as one its listener accepted. Returns the peer's end, its
+// handshake sent, or None when the session refused it.
+async fn dials_in(
+    session: &Arc<Session>,
+    from: std::net::SocketAddr,
+    info_hash: super::Id20,
+) -> Option<tokio::io::DuplexStream> {
+    use tokio::io::AsyncWriteExt;
+    let (ours, mut theirs) = tokio::io::duplex(1 << 16);
+    let mut greeting = [0u8; 68];
+    let len = crate::peer_protocol::Handshake::new(info_hash, peer_id_of(from))
+        .serialize_unchecked_len(&mut greeting);
+    theirs.write_all(&greeting[..len]).await.unwrap();
+    let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+    let slot = session.connection_slots.try_accept()?;
+    let (target, checked) = session
+        .clone()
+        .check_incoming_connection(
+            from,
+            crate::stream_connect::ConnectionKind::Tcp,
+            false,
+            reader,
+            writer,
+        )
+        .await
+        .ok()?;
+    session.take_incoming(target, checked, slot, None);
+    Some(theirs)
+}
+
+// A peer that connects while the torrent checks its files is kept: its
+// handshake is answered, it is sent keepalives on the live schedule, and
+// once the files are checked the same connection is the torrent's and is
+// served (libtorrent attaches the connection and keeps it alive,
+// `peer_connection::keep_alive`, and initializes it at
+// `torrent::files_checked`). The torrent's connection limit holds while it
+// checks: a peer past it is turned away.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_connects_while_the_torrent_checks_is_kept_and_served_after() {
+    use crate::{
+        peer_connection::PeerConnectionOptions,
+        peer_info_reader::tests::MockPeer,
+        peer_protocol::{Message, Request},
+        session_stats::incoming::IncomingEnd,
+        tests::embedder_util::TestTorrent,
+    };
+    let t = TestTorrent::new("kept_while_checking", 32768, 32768)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("kept_while_checking").unwrap();
+    let (session, _dials) = dialling(&dir).await;
+    let held = holding_checks(&session).await;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                overwrite: true,
+                peer_limit: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    assert!(handle.is_checking());
+
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let stream = dials_in(&session, from, handle.info_hash()).await.unwrap();
+    assert_eq!(ended(&session, IncomingEnd::Accepted), 1);
+    let mut peer = MockPeer::answered(stream).await;
+    let keepalive = |msg: &Message| matches!(msg, Message::KeepAlive);
+    let interval = PeerConnectionOptions::default().keep_alive_interval();
+    let mut at = Vec::new();
+    for _ in 0..2 {
+        let (sent, came) = peer.read_until(keepalive).await;
+        assert!(came, "{sent:?}");
+        assert_eq!(sent, ["KeepAlive"]);
+        at.push(tokio::time::Instant::now());
+    }
+    assert_eq!(at[1] - at[0], interval);
+    assert!(handle.live().is_none());
+
+    // The torrent may hold one connection: the next peer is turned away.
+    let past: std::net::SocketAddr = "10.0.0.2:50000".parse().unwrap();
+    assert!(dials_in(&session, past, handle.info_hash()).await.is_none());
+    assert_eq!(ended(&session, IncomingEnd::TorrentLimit), 1);
+
+    drop(held);
+    let (live, came) = peer
+        .read_until(|msg| matches!(msg, Message::Extended(_)))
+        .await;
+    assert!(came, "{live:?}");
+    assert!(is_extended_handshake(live.last().unwrap()), "{live:?}");
+    peer.send(Message::Interested).await;
+    let (sent, came) = peer.read_until(|msg| matches!(msg, Message::Unchoke)).await;
+    assert!(came, "{sent:?}");
+    peer.send(Message::Request(Request {
+        index: 0,
+        begin: 0,
+        length: 16384,
+    }))
+    .await;
+    let (sent, came) = peer
+        .read_until(|msg| matches!(msg, Message::Piece(_)))
+        .await;
+    assert!(came, "{sent:?}");
+    assert_eq!(
+        handle
+            .live()
+            .unwrap()
+            .peer_states()
+            .with_live(from.into(), |_| ()),
+        Some(())
+    );
+    session.stop().await;
+}
+
+// A pause, or a remove, during the check closes the connections kept for
+// it, and a torrent paused takes no connection.
+#[tokio::test(start_paused = true)]
+async fn a_peer_kept_while_the_torrent_checks_is_closed_by_a_pause_or_a_remove() {
+    use crate::{
+        peer_info_reader::tests::MockPeer, session_stats::incoming::IncomingEnd,
+        tests::embedder_util::TestTorrent,
+    };
+    for remove in [false, true] {
+        let t = TestTorrent::new("kept_then_paused", 32768, 32768)
+            .await
+            .unwrap();
+        let dir = TempDir::with_prefix("kept_then_paused").unwrap();
+        let (session, _dials) = dialling(&dir).await;
+        let _held = holding_checks(&session).await;
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(t.torrent.clone()),
+                Some(AddTorrentOptions {
+                    output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+        let stream = dials_in(&session, from, handle.info_hash()).await.unwrap();
+        let mut peer = MockPeer::answered(stream).await;
+        if remove {
+            session.delete(handle.id().into(), false).await.unwrap();
+        } else {
+            session.pause(&handle).await.unwrap();
+        }
+        let (sent, came) = peer.read_until(|_| false).await;
+        assert!(!came, "{remove}: {sent:?}");
+        assert!(
+            sent.iter().all(|msg| msg == "KeepAlive"),
+            "{remove}: {sent:?}"
+        );
+        assert_eq!(handle.shared.fetch_connections.len(), 0, "{remove}");
+        if !remove {
+            let again: std::net::SocketAddr = "10.0.0.2:50000".parse().unwrap();
+            assert!(
+                dials_in(&session, again, handle.info_hash())
+                    .await
+                    .is_none()
+            );
+            assert_eq!(ended(&session, IncomingEnd::NotLive), 1);
+        }
+        session.stop().await;
+    }
+}

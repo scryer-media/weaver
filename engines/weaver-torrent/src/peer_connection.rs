@@ -639,6 +639,20 @@ pub(crate) struct Resumed {
     pub keepalives: u64,
 }
 
+/// Our handshake to a peer of the torrent `info_hashes` that `speaks_v2`,
+/// offering v2 when the peer does not and the torrent has it, and the DHT
+/// when `offers_dht`.
+pub(crate) fn greeting(
+    info_hashes: InfoHashes,
+    peer_id: Id20,
+    speaks_v2: bool,
+    offers_dht: bool,
+) -> Handshake {
+    Handshake::new(info_hashes.for_peer(speaks_v2), peer_id)
+        .offering_v2(!speaks_v2 && info_hashes.v2.is_some())
+        .offering_dht(offers_dht)
+}
+
 /// A connection handed from one handler to the next, mid-stream: its
 /// halves, the writing one with its encryption state, its read buffer with
 /// the bytes read and not yet parsed, its meter, and the peer's handshake,
@@ -1239,9 +1253,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
     /// v2 to a peer that does not speak it when the torrent has v2
     /// (libtorrent `bt_peer_connection::write_handshake`).
     fn greeting(&self, speaks_v2: bool) -> Handshake {
-        Handshake::new(self.info_hashes.for_peer(speaks_v2), self.peer_id)
-            .offering_v2(!speaks_v2 && self.info_hashes.v2.is_some())
-            .offering_dht(self.handler.dht_port().is_some())
+        greeting(
+            self.info_hashes,
+            self.peer_id,
+            speaks_v2,
+            self.handler.dht_port().is_some(),
+        )
     }
 
     async fn manage_peer(&self, args: ManagePeerArgs) -> Result<HandOver> {
