@@ -564,6 +564,7 @@ impl Session {
                             stream: peers,
                             order: self.connect_order(),
                             incoming: None,
+                            slots: self.connection_slots.clone(),
                         },
                         &unable_tx,
                         &tracker_tiers,

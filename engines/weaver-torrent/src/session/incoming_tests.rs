@@ -3553,3 +3553,41 @@ async fn a_peer_kept_while_the_torrent_checks_is_closed_by_a_pause_or_a_remove()
         session.stop().await;
     }
 }
+
+// A connection a magnet's fetch opens holds its place under the session's
+// cap from its connect on, as libtorrent counts its metadata connections
+// among the session's (`session_impl::num_connections`): with one place, a
+// second peer is dialled only once the first connection has ended.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_connection_holds_a_session_place_from_its_connect() {
+    use crate::peer_info_reader::tests::metadata;
+
+    let (_, hashes) = metadata(10);
+    let dir = TempDir::with_prefix("fetch_place").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let mut limits = session.limits();
+    limits.connections_limit = 1;
+    session.set_limits(limits);
+    let peers: Vec<std::net::SocketAddr> = vec![
+        "10.0.0.1:6881".parse().unwrap(),
+        "10.0.0.2:6881".parse().unwrap(),
+    ];
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(peers.clone()),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (first, stream) = dials.recv().await.unwrap();
+    assert_eq!(session.connection_slots.in_use(), 1);
+    drop(stream);
+    let (second, _stream) = dials.recv().await.unwrap();
+    assert_ne!(first, second);
+    assert_eq!(session.connection_slots.in_use(), 1);
+    add.abort();
+    let _ = add.await;
+    session.stop().await;
+}

@@ -22,6 +22,15 @@ use crate::{
 };
 
 /// The kernel sockets of a session bound to no device.
+/// Session places for a test's connections, more than any test opens.
+pub(crate) fn slots() -> Arc<crate::connection_slots::ConnectionSlots> {
+    Arc::new(crate::connection_slots::ConnectionSlots::new(
+        1 << 16,
+        0,
+        std::num::NonZeroU32::MAX,
+    ))
+}
+
 pub(crate) fn sockets() -> KernelSockets {
     KernelSockets::new(None).expect("kernel sockets on no device")
 }

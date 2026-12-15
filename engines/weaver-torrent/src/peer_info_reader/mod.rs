@@ -89,6 +89,7 @@ pub(crate) async fn read_metainfo_from_peer(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         addr,
@@ -101,6 +102,7 @@ pub(crate) async fn read_metainfo_from_peer(
         client_name_and_version,
         None,
         false,
+        slot,
     )
     .await
 }
@@ -119,6 +121,7 @@ pub(crate) async fn read_metainfo_from_incoming(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         incoming.addr,
@@ -131,6 +134,7 @@ pub(crate) async fn read_metainfo_from_incoming(
         client_name_and_version,
         Some(incoming),
         false,
+        slot,
     )
     .await
 }
@@ -150,6 +154,7 @@ pub(crate) async fn keep_incoming_after(
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     read_metainfo_over(
         incoming.addr,
@@ -162,6 +167,7 @@ pub(crate) async fn keep_incoming_after(
         client_name_and_version,
         Some(incoming),
         true,
+        slot,
     )
     .await
 }
@@ -194,11 +200,11 @@ impl<T, P> Fetched<T, P> {
 }
 
 /// A connection the fetch hands to the torrent once the metadata is in,
-/// with its place under the session's cap when it holds one, and the
-/// thread its stream runs on.
+/// with its place under the session's cap, and the thread its stream runs
+/// on.
 pub(crate) struct KeptConnection {
     pub handed: HandedOver,
-    pub slot: Option<ConnectionSlot>,
+    pub slot: ConnectionSlot,
     pub home: Option<tokio::runtime::Handle>,
     // Counts the connection's end in the session's counts unless the
     // torrent takes it, which counts its end itself.
@@ -229,7 +235,7 @@ impl KeptConnection {
                     keepalives: 0,
                 },
             },
-            slot: Some(slot),
+            slot,
             home,
             closing: Closing {
                 swarm,
@@ -245,7 +251,7 @@ impl KeptConnection {
         self,
     ) -> (
         HandedOver,
-        Option<ConnectionSlot>,
+        ConnectionSlot,
         Option<tokio::runtime::Handle>,
         KeptEnd,
     ) {
@@ -292,6 +298,8 @@ async fn read_metainfo_over(
     client_name_and_version: String,
     incoming: Option<CheckedIncomingConnection>,
     in_hand: bool,
+    // Its place under the session's cap, held from its first byte.
+    slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
     let (result_tx, mut result_rx) = tokio::sync::oneshot::channel::<
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), crate::bencode::DeserializeError>,
@@ -398,7 +406,7 @@ async fn read_metainfo_over(
     // torrent takes it.
     let kept = handed.map(|handed| KeptConnection {
         handed,
-        slot: None,
+        slot,
         home: None,
         closing: Closing {
             swarm: closing.swarm.clone(),

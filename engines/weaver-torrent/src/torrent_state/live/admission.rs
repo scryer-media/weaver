@@ -59,21 +59,15 @@ impl TorrentStateLive {
     }
 
     /// Takes the connections the torrent's metadata fetch kept, each as an
-    /// incoming connection is taken, under the torrent's caps and its list;
-    /// one the torrent refuses is closed. A connection we opened takes a
-    /// slot under the session's cap now, and is closed when none is free.
-    /// libtorrent's metadata connections are the torrent's own from the
-    /// start, and `torrent::init` initializes each once the metadata is in.
+    /// incoming connection is taken, under the torrent's caps and its list,
+    /// on the place under the session's cap it held from its start; one the
+    /// torrent refuses is closed. libtorrent's metadata connections are the
+    /// torrent's own from the start, counted in the session's connections,
+    /// and `torrent::init` initializes each once the metadata is in.
     pub(crate) fn admit_fetch_connections(self: &Arc<Self>, kept: Vec<KeptConnection>) {
-        let session = self.shared.session.upgrade();
         for kept in kept {
             let (handed, slot, home, end) = kept.into_parts();
             let addr = handed.checked.addr;
-            let Some(slot) = slot.or_else(|| session.as_ref()?.connection_slots.try_accept())
-            else {
-                debug!(%addr, "no connection slot free, closing the fetch's connection");
-                continue;
-            };
             match self.admit_connection(handed.checked, Some(handed.resumed), slot, home) {
                 Ok(AddIncomingPeerResult::Added) => end.taken(),
                 Ok(_) => debug!(%addr, "the torrent refused the fetch's connection, closing it"),

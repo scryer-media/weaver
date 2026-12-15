@@ -668,6 +668,7 @@ async fn fetch_into(
         BlockingSpawner::new(1),
         connector,
         "test".to_owned(),
+        crate::test_support::slots().try_open().unwrap(),
     )
     .await?
     {
@@ -1018,6 +1019,7 @@ async fn two_peers_send_the_metadata_between_them() {
             stream: futures::stream::pending(),
             order: Default::default(),
             incoming: None,
+            slots: crate::test_support::slots(),
         },
         &tokio::sync::watch::Sender::new(Default::default()),
         None,
@@ -1070,6 +1072,7 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
             stream: futures::stream::pending(),
             order: Default::default(),
             incoming: None,
+            slots: crate::test_support::slots(),
         },
         &unable,
         None,
@@ -1620,6 +1623,7 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
             stream: named,
             order: Default::default(),
             incoming: None,
+            slots: crate::test_support::slots(),
         },
         &unable,
         Some(options),
@@ -1704,6 +1708,7 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
             stream: named,
             order: Default::default(),
             incoming: None,
+            slots: crate::test_support::slots(),
         },
         &unable,
         Some(options),

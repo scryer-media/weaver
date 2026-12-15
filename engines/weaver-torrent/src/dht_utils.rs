@@ -16,6 +16,7 @@ use tracing::{Instrument, debug, debug_span};
 
 use crate::core::hash_id::Id20;
 use crate::{
+    connection_slots::ConnectionSlots,
     peer_connection::PeerConnectionOptions,
     peer_info_reader::{self, Fetched, KeptConnection, KeptWhileChecking, MetadataFetch},
     session::IncomingForFetch,
@@ -60,6 +61,8 @@ pub struct MetadataPeers<A> {
     /// The connections peers open to the magnet while its metadata is
     /// fetched, handed over by the session's listeners.
     pub(crate) incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
+    /// The session's places, one held by each connection we open.
+    pub(crate) slots: Arc<ConnectionSlots>,
 }
 
 /// Ask `peers` for the metadata `fetch` gathers; the peers asked fill its
@@ -77,8 +80,10 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
 ) -> ReadMetainfoResult<A> {
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_METADATA_CONNECTIONS));
 
+    let slots = peers.slots.clone();
     let read_info_guarded = |addr, peers: &Arc<PeerStates>| {
         let semaphore = &semaphore;
+        let slots = slots.clone();
         let peers = peers.clone();
         let fetch = fetch.clone();
         let connector = connector.clone();
@@ -95,6 +100,13 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
                 // dials it.
                 () = fetch.finished() => return Ok(Fetched::LetGo),
             };
+            // A connection holds its place under the session's cap from
+            // its connect on, as libtorrent counts a metadata connection
+            // among the session's (`session_impl::num_connections`).
+            let slot = tokio::select! {
+                slot = slots.open() => slot?,
+                () = fetch.finished() => return Ok(Fetched::LetGo),
+            };
             let ret = peer_info_reader::read_metainfo_from_peer(
                 addr,
                 peers,
@@ -106,6 +118,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
                 BlockingSpawner::new(1),
                 connector,
                 client_name_and_version,
+                slot,
             )
             .instrument(debug_span!("read_metainfo_from_peer", ?addr))
             .await
@@ -170,6 +183,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
             BlockingSpawner::new(1),
             connector.clone(),
             client_name_and_version.clone(),
+            slot,
         )
         .instrument(debug_span!("read_metainfo_from_incoming", ?addr));
         let semaphore = semaphore.clone();
@@ -182,7 +196,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
                     () = fetch.finished() => return Ok(Fetched::LetGo),
                 },
             };
-            let ret = on_home(addr, slot, home, read).await;
+            let ret = on_home(addr, home, read).await;
             drop(token);
             ret
         };
@@ -216,11 +230,9 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
 }
 
 // `read`, a connection a peer opened, run on the thread its uTP stream
-// runs on, if another; a connection kept takes its place under the
-// session's cap, `slot`, with it.
+// runs on, if another; a connection kept goes on there.
 async fn on_home(
     addr: SocketAddr,
-    slot: crate::connection_slots::ConnectionSlot,
     home: Option<tokio::runtime::Handle>,
     read: impl Future<Output = anyhow::Result<Fetched>> + Send + 'static,
 ) -> anyhow::Result<Fetched> {
@@ -238,7 +250,6 @@ async fn on_home(
     .with_context(|| format!("error reading metainfo from incoming {addr}"));
     ret.map(|fetched| {
         fetched.map_kept(|mut kept| {
-            kept.slot = Some(slot);
             kept.home = home;
             kept
         })
@@ -330,9 +341,10 @@ pub(crate) async fn keep_late_incoming(
                     BlockingSpawner::new(1),
                     connector.clone(),
                     client_name_and_version.clone(),
+                    slot,
                 )
                 .instrument(debug_span!("keep_incoming_after", ?addr));
-                answering.push(async move { (addr, on_home(addr, slot, home, read).await) });
+                answering.push(async move { (addr, on_home(addr, home, read).await) });
             }
             else => return,
         }
@@ -763,6 +775,7 @@ mod tests {
                 stream: peer_rx,
                 order: Default::default(),
                 incoming: None,
+                slots: crate::test_support::slots(),
             },
             &unable(),
             None,
