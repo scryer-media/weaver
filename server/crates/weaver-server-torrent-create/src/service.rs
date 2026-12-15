@@ -626,6 +626,7 @@ impl TorrentCreateService {
                 now,
                 error,
             )?;
+            inner.count_jobs();
             drop(control);
             inner
                 .store

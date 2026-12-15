@@ -938,6 +938,23 @@ async fn torrent_jobs_are_kept_for_upload_presence() {
     assert_eq!(activity.presence(), Default::default());
 }
 
+// The first job, kept as failed, counts as a torrent job at once: its
+// failure shows though nothing else changes after it.
+#[tokio::test]
+async fn a_job_kept_as_failed_counts_for_upload_presence() {
+    let rig = rig(true).await;
+    let (missing, activity) = (rig.dir.path().join("missing"), rig.activity.clone());
+    assert!(!activity.presence().torrent_jobs);
+    let error = ("SOURCE_MISSING".to_owned(), "it is not there".to_owned());
+    let row = rig
+        .service
+        .create_failed(request(&missing), error)
+        .await
+        .unwrap();
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert!(activity.presence().torrent_jobs);
+}
+
 // A queued job cancelled while another runs and others stay leaves the
 // presence as it was and moves the revision once, so a reader of the list
 // knows to read it again.
