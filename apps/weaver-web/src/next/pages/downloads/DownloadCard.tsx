@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useRef, type PointerEvent } from "react";
+import { memo, useEffect, useRef, type PointerEvent } from "react";
 import { Link } from "react-router";
 import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -95,6 +95,13 @@ export const DownloadCard = memo(function DownloadCard({
     };
     press.current = entry;
   };
+  // A card that leaves the page mid-press picks nothing.
+  useEffect(
+    () => () => {
+      if (press.current !== null) window.clearTimeout(press.current.timer);
+    },
+    [],
+  );
   const movePress = (event: PointerEvent) => {
     const entry = press.current;
     if (
@@ -135,19 +142,6 @@ export const DownloadCard = memo(function DownloadCard({
           : "bg-wv-card",
       )}
     >
-      <span
-        className={cn(
-          "flex flex-none",
-          selecting ? "mr-3" : "sr-only has-[:focus-visible]:not-sr-only",
-        )}
-      >
-        <CheckBox
-          label={t("next.common.selectItem", { name })}
-          checked={picked}
-          onChange={() => onPick(job.id)}
-          className="wv-hit"
-        />
-      </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2 pb-[2px]">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <Link
@@ -240,21 +234,43 @@ export const DownloadCard = memo(function DownloadCard({
           <SeedingBars torrent={seeding} />
         )}
       </div>
-      <button
-        type="button"
-        aria-label={`${isPaused ? t("action.resume") : t("action.pause")} ${name}`}
-        data-testid={
-          isPaused ? torrentIds.queueRowResume : torrentIds.queueRowPause
-        }
+      {/* The right end holds the pause button, or the box while selecting,
+          so nothing moves when a selection starts. Outside a selection the
+          box stays for a keyboard or screen reader. */}
+      <span
         onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation();
-          onPause(job.id, !isPaused);
-        }}
-        className="flex size-12 flex-none cursor-pointer items-center justify-center self-center rounded-wv-control text-wv-muted"
+        onClick={(event) => event.stopPropagation()}
+        className={cn(
+          "flex flex-none items-center justify-center",
+          selecting
+            ? "size-12 self-center"
+            : "sr-only has-[:focus-visible]:not-sr-only has-[:focus-visible]:size-12 has-[:focus-visible]:self-center",
+        )}
       >
-        <Icon name={isPaused ? "resume" : "pause"} size={24} />
-      </button>
+        <CheckBox
+          label={t("next.common.selectItem", { name })}
+          checked={picked}
+          onChange={() => onPick(job.id)}
+          className="wv-hit"
+        />
+      </span>
+      {selecting ? null : (
+        <button
+          type="button"
+          aria-label={`${isPaused ? t("action.resume") : t("action.pause")} ${name}`}
+          data-testid={
+            isPaused ? torrentIds.queueRowResume : torrentIds.queueRowPause
+          }
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onPause(job.id, !isPaused);
+          }}
+          className="flex size-12 flex-none cursor-pointer items-center justify-center self-center rounded-wv-control text-wv-muted"
+        >
+          <Icon name={isPaused ? "resume" : "pause"} size={24} />
+        </button>
+      )}
     </div>
   );
 });

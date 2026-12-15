@@ -2850,6 +2850,8 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.link": "リンク",
   "next.addNzb.paused": "一時停止で追加",
   "next.addNzb.existingDir": "再開元フォルダ",
+  "next.addNzb.chooseFile": "ファイルを選択",
+  "next.addNzb.pasteLink": "リンクを貼り付け",
   "next.networking.egress.quota": "容量",
   "next.networking.egress.enabled": "有効",
   "next.networking.egress.systemHelp":

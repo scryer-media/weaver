@@ -815,6 +815,9 @@ test("on a phone pressing and holding a card selects it, and taps then pick more
 
   // Held until it selects, then let go: the download stays closed.
   const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  const pause = await card(2)
+    .getByRole("button", { name: /^Pause / })
+    .boundingBox();
   await page.mouse.move(name.x + 4, name.y + name.height / 2);
   await page.mouse.down();
   await checked(2);
@@ -823,6 +826,28 @@ test("on a phone pressing and holding a card selects it, and taps then pick more
   await page
     .getByRole("heading", { name: "1 selected", exact: true })
     .waitFor();
+
+  // The box takes the pause button's place, and the name does not move.
+  assert.equal(
+    await card(2)
+      .getByRole("button", { name: /^Pause / })
+      .count(),
+    0,
+    "a selecting card keeps its pause button",
+  );
+  const picked = await box(2).boundingBox();
+  const centre = (rect) => [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const [boxX, boxY] = centre(picked);
+  const [pauseX, pauseY] = centre(pause);
+  assert.ok(
+    Math.abs(boxX - pauseX) <= 2 && Math.abs(boxY - pauseY) <= 2,
+    `the box sits at ${boxX},${boxY}, the pause button sat at ${pauseX},${pauseY}`,
+  );
+  assert.deepEqual(
+    await card(2).getByTestId("queue-entry-name").boundingBox(),
+    name,
+    "the name moved when selection started",
+  );
 
   // While selecting, a tap picks rather than opens.
   await card(3).getByTestId("queue-entry-name").tap();
@@ -839,6 +864,138 @@ test("on a phone pressing and holding a card selects it, and taps then pick more
   await page
     .getByRole("heading", { name: "3 selected", exact: true })
     .waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone the selection count is never cut, and a repeated report shows again", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 320, height: 700 },
+  });
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  await card(2).waitFor();
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await card(2)
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await card(3).getByTestId("queue-entry-name").tap();
+
+  // Too narrow for the words: the number alone, with the words as its name.
+  const heading = page.getByRole("heading", {
+    name: "2 selected",
+    exact: true,
+  });
+  await heading.waitFor();
+  assert.equal((await heading.innerText()).trim(), "2");
+  await page.setViewportSize({ width: 412, height: 700 });
+  await heading.getByText("2 selected", { exact: true }).waitFor();
+
+  // The fixture refuses the pause; the same refusal twice is two reports.
+  const snackbar = page.getByTestId("shell-snackbar");
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await pause.click();
+  await snackbar.waitFor();
+  const first = await snackbar.innerText();
+  await snackbar.getByRole("button", { name: "Close" }).click();
+  await snackbar.waitFor({ state: "detached" });
+  await pause.click();
+  await snackbar.waitFor();
+  assert.equal(await snackbar.innerText(), first);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+/**
+ * The visible controls on the page that a finger cannot hit: under 44px tall,
+ * counting the band a small control takes taps from. A name inside a queue
+ * card is reached by tapping the card, and a field by its frame, so those are
+ * what is measured.
+ */
+const smallTargets = (page) =>
+  page.evaluate(() => {
+    const controls = document.querySelectorAll(
+      'button, a[href], select, input:not([type="hidden"]):not([type="file"]), [role="switch"], [role="radio"], [role="tab"], [role="menuitem"], [role="checkbox"]',
+    );
+    const small = [];
+    for (const control of controls) {
+      if (control.closest(".sr-only")) continue;
+      // A field's frame takes the tap, not only the text inside it.
+      const target =
+        control.closest('[data-testid^="queue-row-"]') ??
+        (control.tagName === "INPUT" ? control.closest("label") : null) ??
+        control;
+      const rect = target.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (getComputedStyle(target).visibility === "hidden") continue;
+      const band = getComputedStyle(target, "::after");
+      const reach =
+        band.content !== "none" && band.position === "absolute"
+          ? -Math.min(0, parseFloat(band.top) || 0) -
+            Math.min(0, parseFloat(band.bottom) || 0)
+          : 0;
+      if (rect.height + reach < 43.5)
+        small.push(
+          `${Math.round(rect.height + reach)}px ${control.dataset.testid ?? ""} "${(control.getAttribute("aria-label") ?? control.textContent ?? "").trim().slice(0, 40)}"`,
+        );
+    }
+    return small;
+  });
+
+test("on a phone every control on the main screens is at least 44px tall", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 360, height: 740 },
+  });
+  const check = async (screen) =>
+    assert.deepEqual(await smallTargets(page), [], `${screen}: too small`);
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  await card(2).waitFor();
+  await check("Downloads");
+
+  await page.getByRole("button", { name: /^Sort by / }).click();
+  await page.getByRole("menu").waitFor();
+  await check("the sort menu");
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
+
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await card(2)
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await check("Downloads while selecting");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await page.getByTestId("add-open").waitFor();
+
+  await page.getByTestId("add-open").click();
+  await page.getByTestId("dialog-add").waitFor();
+  await check("the Add sheet");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("dialog-add").waitFor({ state: "detached" });
+
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.getByTestId("more-general").waitFor();
+  await check("More");
+
+  await page.evaluate(() => window.androidFixture.navigate("/settings"));
+  await page.getByTestId("shell-back").waitFor();
+  await check("Settings");
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  await page.getByTestId("field-row-maxRetries").waitFor();
+  await check("General settings");
+  await page.getByTestId("field-row-maxRetries").click();
+  await page.getByRole("dialog", { name: "Article retries" }).waitFor();
+  await check("a settings sheet");
   assert.deepEqual(errors, []);
   await context.close();
 });

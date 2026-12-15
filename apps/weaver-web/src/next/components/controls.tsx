@@ -944,6 +944,8 @@ export function NumberField({
             : narrow
               ? "w-[42px] flex-none"
               : "w-[86px] flex-none",
+          // A phone's field takes the width it is given, its unit at the end.
+          suffix !== undefined && "max-sm:w-auto max-sm:flex-1",
           disabled && "text-wv-disabled",
         )}
       />

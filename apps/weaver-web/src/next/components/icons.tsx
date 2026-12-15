@@ -75,6 +75,7 @@ import {
   SlidersHorizontal,
   SquarePen,
   SquareTerminal,
+  Tag,
   Trash2,
   Undo2,
   Waypoints,
@@ -154,6 +155,7 @@ export const ICONS = {
 
   // Things.
   file: File,
+  tags: Tag,
 
   // Actions.
   add: Plus,

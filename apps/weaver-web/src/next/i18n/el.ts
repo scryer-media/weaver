@@ -2933,6 +2933,8 @@ export const nextEl: LocaleDictionary = {
   "next.addNzb.link": "Σύνδεσμος",
   "next.addNzb.paused": "Προσθήκη σε παύση",
   "next.addNzb.existingDir": "Συνέχιση από",
+  "next.addNzb.chooseFile": "Επιλογή αρχείου",
+  "next.addNzb.pasteLink": "Επικόλληση συνδέσμου",
   "next.networking.egress.quota": "Ποσόστωση",
   "next.networking.egress.enabled": "Ενεργή",
   "next.networking.egress.systemHelp":

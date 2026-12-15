@@ -2916,6 +2916,8 @@ export const nextDe: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Pausiert hinzufügen",
   "next.addNzb.existingDir": "Fortsetzen aus",
+  "next.addNzb.chooseFile": "Datei wählen",
+  "next.addNzb.pasteLink": "Link einfügen",
   "next.networking.egress.quota": "Kontingent",
   "next.networking.egress.enabled": "Aktiviert",
   "next.networking.egress.systemHelp":

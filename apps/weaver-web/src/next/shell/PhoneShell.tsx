@@ -47,6 +47,8 @@ export interface PhoneShellProps {
   beforeContent?: ReactNode;
   afterContent?: ReactNode;
   statusNote?: ReactNode;
+  /** Told apart reports with the same words: a new one shows again. */
+  statusNoteId?: number;
   statusRight?: ReactNode;
   contentClassName?: string;
   children: ReactNode;
@@ -109,6 +111,7 @@ export function PhoneShell({
   beforeContent,
   afterContent,
   statusNote,
+  statusNoteId,
   contentClassName,
   children,
 }: PhoneShellProps) {
@@ -147,7 +150,7 @@ export function PhoneShell({
         {beforeContent}
         <main className={cn("relative flex min-h-0 flex-1", contentClassName)}>
           {children}
-          <Snackbar note={statusNote} />
+          <Snackbar note={statusNote} noteId={statusNoteId} />
         </main>
         {afterContent}
         {topLevel ? <BottomNav /> : <BottomInset />}
@@ -178,10 +181,23 @@ export function PhoneShell({
  * The screen's last report, such as an action the server refused, floating
  * over the foot of the content until it is dismissed or replaced.
  */
-function Snackbar({ note }: { note: ReactNode }) {
+/**
+ * The page's last report, over the foot of the screen until dismissed. A
+ * dismissal holds for that one report: the same words reported again, told
+ * by a new `noteId` or after a gap with no report, show again.
+ */
+function Snackbar({ note, noteId }: { note: ReactNode; noteId?: number }) {
   const t = useTranslate();
-  const [dismissed, setDismissed] = useState<ReactNode>(null);
-  if (note === undefined || note === null || note === "" || note === dismissed)
+  const [dismissed, setDismissed] = useState<{
+    note: ReactNode;
+    id: number | undefined;
+  } | null>(null);
+  const empty = note === undefined || note === null || note === "";
+  if (empty && dismissed !== null) setDismissed(null);
+  if (
+    empty ||
+    (dismissed !== null && dismissed.note === note && dismissed.id === noteId)
+  )
     return null;
   return (
     <div
@@ -193,7 +209,7 @@ function Snackbar({ note }: { note: ReactNode }) {
       <button
         type="button"
         aria-label={t("next.networking.close")}
-        onClick={() => setDismissed(note)}
+        onClick={() => setDismissed({ note, id: noteId })}
         className="flex size-11 flex-none cursor-pointer items-center justify-center rounded-wv-control"
       >
         <Icon name="close" size={18} />

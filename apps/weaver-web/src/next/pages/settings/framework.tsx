@@ -502,7 +502,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
       )}
       {help}
-      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:items-stretch [&>*]:text-left [&>*>button]:flex-1 [&>*>button]:justify-center">
+      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:items-stretch [&>*]:text-left [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
         <FieldControlView spec={field} />
       </div>
       {under}

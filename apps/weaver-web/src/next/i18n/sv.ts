@@ -2831,6 +2831,8 @@ export const nextSv: LocaleDictionary = {
   "next.addNzb.link": "Länk",
   "next.addNzb.paused": "Lägg till pausad",
   "next.addNzb.existingDir": "Återuppta från",
+  "next.addNzb.chooseFile": "Välj fil",
+  "next.addNzb.pasteLink": "Klistra in länk",
   "next.networking.egress.quota": "Kvot",
   "next.networking.egress.enabled": "Aktiverad",
   "next.networking.egress.systemHelp":

@@ -146,6 +146,8 @@ interface NextShellProps {
   afterContent?: ReactNode;
   /** Sits after the connection chip, behind a separator. */
   statusNote?: ReactNode;
+  /** Tells apart two reports with the same words, so a phone shows the second. */
+  statusNoteId?: number;
   statusRight?: ReactNode;
   contentClassName?: string;
   /**

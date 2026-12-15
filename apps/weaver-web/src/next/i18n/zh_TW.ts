@@ -2667,6 +2667,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.addNzb.link": "連結",
   "next.addNzb.paused": "新增後暫停",
   "next.addNzb.existingDir": "從此目錄續傳",
+  "next.addNzb.chooseFile": "選擇檔案",
+  "next.addNzb.pasteLink": "貼上連結",
   "next.networking.egress.quota": "配額",
   "next.networking.egress.enabled": "已啟用",
   "next.networking.egress.systemHelp":

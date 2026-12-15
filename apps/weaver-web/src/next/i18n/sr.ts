@@ -2870,6 +2870,8 @@ export const nextSr: LocaleDictionary = {
   "next.addNzb.link": "Линк",
   "next.addNzb.paused": "Додај паузирано",
   "next.addNzb.existingDir": "Настави из",
+  "next.addNzb.chooseFile": "Изабери датотеку",
+  "next.addNzb.pasteLink": "Налепи везу",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Укључено",
   "next.networking.egress.systemHelp":

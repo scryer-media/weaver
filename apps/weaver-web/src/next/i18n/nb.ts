@@ -2828,6 +2828,8 @@ export const nextNb: LocaleDictionary = {
   "next.addNzb.link": "Lenke",
   "next.addNzb.paused": "Legg til satt på pause",
   "next.addNzb.existingDir": "Gjenoppta fra",
+  "next.addNzb.chooseFile": "Velg fil",
+  "next.addNzb.pasteLink": "Lim inn lenke",
   "next.networking.egress.quota": "Kvote",
   "next.networking.egress.enabled": "Aktivert",
   "next.networking.egress.systemHelp":

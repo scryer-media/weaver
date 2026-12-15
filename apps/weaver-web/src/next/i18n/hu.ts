@@ -2868,6 +2868,8 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.link": "Hivatkozás",
   "next.addNzb.paused": "Hozzáadás szüneteltetett állapotban",
   "next.addNzb.existingDir": "Folytatás innen",
+  "next.addNzb.chooseFile": "Fájl kiválasztása",
+  "next.addNzb.pasteLink": "Hivatkozás beillesztése",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Engedélyezve",
   "next.networking.egress.systemHelp":

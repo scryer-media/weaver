@@ -6,6 +6,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { Dialog } from "./Dialog";
 import { PrimaryButton } from "./controls";
+import { Icon, type IconName } from "./icons";
 
 /** A small heading over a group of cards, at phone width. */
 export function GroupHeading({
@@ -65,11 +66,17 @@ export function SheetRow({
   value,
   help,
   below,
+  inline = false,
+  icon,
   testId,
   className,
   children,
 }: {
   label: string;
+  /** The value at the row's right end, before a chevron, instead of under the label. */
+  inline?: boolean;
+  /** Drawn before the label of an inline row. */
+  icon?: IconName;
   value: ReactNode;
   help?: ReactNode;
   /** A short line under the value in the row and under the control in the sheet. */
@@ -96,15 +103,34 @@ export function SheetRow({
         aria-expanded={open}
         data-testid={testId}
         onClick={() => setOpen(true)}
-        className="flex min-h-[60px] w-full cursor-pointer flex-col justify-center gap-[2px] px-4 py-[10px] text-left active:bg-wv-row-hover"
+        className={cn(
+          "flex min-h-[60px] w-full cursor-pointer px-4 py-[10px] text-left active:bg-wv-row-hover",
+          inline ? "items-center gap-3" : "flex-col justify-center gap-[2px]",
+        )}
       >
-        <span className="text-[15px] leading-5 text-wv-fg [overflow-wrap:anywhere]">
+        {inline && icon !== undefined ? (
+          <Icon name={icon} size={20} className="flex-none text-wv-muted" />
+        ) : null}
+        <span
+          className={cn(
+            "text-[15px] leading-5 text-wv-fg [overflow-wrap:anywhere]",
+            inline && "min-w-0 flex-1",
+          )}
+        >
           {label}
         </span>
-        <span className="text-[13px] leading-[18px] text-wv-muted [overflow-wrap:anywhere]">
+        <span
+          className={cn(
+            "text-[13px] leading-[18px] text-wv-muted [overflow-wrap:anywhere]",
+            inline && "max-w-[50%] min-w-0 truncate text-right",
+          )}
+        >
           {value === "" ? "—" : value}
         </span>
-        {below === undefined ? null : (
+        {inline ? (
+          <Icon name="open" size={18} className="flex-none text-wv-muted" />
+        ) : null}
+        {below === undefined || inline ? null : (
           <span className="text-[12px] leading-4 text-wv-muted">{below}</span>
         )}
       </button>

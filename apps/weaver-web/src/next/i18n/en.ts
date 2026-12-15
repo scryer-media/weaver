@@ -2790,6 +2790,8 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Add paused",
   "next.addNzb.existingDir": "Resume from",
+  "next.addNzb.chooseFile": "Choose file",
+  "next.addNzb.pasteLink": "Paste link",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Enabled",
   "next.networking.egress.systemHelp":

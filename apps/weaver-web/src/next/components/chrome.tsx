@@ -196,6 +196,8 @@ export function MetricCell({
       <div
         className={cn(
           "truncate font-wv-mono",
+          // A phone keeps no empty line under a value.
+          note === undefined && "max-sm:hidden",
           variant === "stat" || variant === "hero"
             ? "text-[10.5px] text-wv-faint"
             : "text-[11px] text-wv-muted",
@@ -289,7 +291,7 @@ export function DetailBlock({
           <span className="font-wv-mono text-[11px] text-wv-note">{note}</span>
         )}
         {right === undefined ? null : (
-          <span className="ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle">
+          <span className="wv-tap-kids ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle max-sm:text-[12px] max-sm:has-[>button]:overflow-visible">
             {right}
           </span>
         )}

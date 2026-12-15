@@ -2823,6 +2823,8 @@ export const nextDa: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Tilføj på pause",
   "next.addNzb.existingDir": "Genoptag fra",
+  "next.addNzb.chooseFile": "Vælg fil",
+  "next.addNzb.pasteLink": "Indsæt link",
   "next.networking.egress.quota": "Kvote",
   "next.networking.egress.enabled": "Aktiveret",
   "next.networking.egress.systemHelp":

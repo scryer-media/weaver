@@ -122,7 +122,7 @@
   --color-wv-card-picked: color-mix(
     in srgb,
     var(--wv-accent) 10%,
-    var(--color-wv-card)
+    var(--wv-picked-base, var(--color-wv-card))
   );
   --color-wv-chosen: var(--color-wv-ok-bg);
   --color-wv-chosen-line: var(--color-wv-ok-line);
@@ -170,6 +170,8 @@
   --wv-preview-list: light-dark(#faf8f1, #1c1d21);
   --wv-accent: light-dark(#005e4f, #3fb39c);
   --wv-accent-hover: light-dark(#005346, #52c4ad);
+  /* What a picked card's accent tint is laid over: a green ground. */
+  --wv-picked-base: light-dark(#f7fdf5, #1f2422);
 }
 
 [data-palette="WEAVER"][data-mode="LIGHT"] {
@@ -194,6 +196,7 @@
 
 :is([data-palette="PHOSPHOR"], [data-palette="AMBER"]) {
   color-scheme: dark;
+  --wv-picked-base: var(--color-wv-card);
   --color-wv-app: var(--wv-ground);
   --color-wv-list: color-mix(in srgb, var(--wv-ground) 98%, var(--wv-ink));
   --color-wv-rail: color-mix(in srgb, var(--wv-ground) 80%, black);
@@ -225,6 +228,7 @@
 }
 
 [data-palette="TERMINAL"] {
+  --wv-picked-base: var(--color-wv-card);
   color-scheme: dark;
   --wv-ground: #000;
   --wv-ink: #fff;
@@ -646,6 +650,27 @@ html[data-weaver-android="phone"]
 html[data-weaver-android="phone"] .wv-hit-strip {
   align-self: stretch;
   overflow-y: hidden;
+}
+
+/*
+ * At phone width a control drawn shorter than a finger, such as a 36px chip,
+ * takes taps from an invisible band above and below it up to 44px tall. Its
+ * row leaves that room free. `.wv-tap-kids` does the same for the buttons a
+ * container holds.
+ */
+@media (width < 40rem) {
+  .wv-tap,
+  .wv-tap-kids > button {
+    position: relative;
+  }
+  .wv-tap::after,
+  .wv-tap-kids > button::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(50% - 22px));
+    bottom: min(0px, calc(50% - 22px));
+  }
 }
 
 /*

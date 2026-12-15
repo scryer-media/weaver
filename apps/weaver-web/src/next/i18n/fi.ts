@@ -2876,6 +2876,8 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.link": "Linkki",
   "next.addNzb.paused": "Lisää keskeytettynä",
   "next.addNzb.existingDir": "Jatka hakemistosta",
+  "next.addNzb.chooseFile": "Valitse tiedosto",
+  "next.addNzb.pasteLink": "Liitä linkki",
   "next.networking.egress.quota": "Kiintiö",
   "next.networking.egress.enabled": "Käytössä",
   "next.networking.egress.systemHelp":

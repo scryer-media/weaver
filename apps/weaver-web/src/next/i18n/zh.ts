@@ -2636,6 +2636,8 @@ export const nextZh: LocaleDictionary = {
   "next.addNzb.link": "链接",
   "next.addNzb.paused": "添加时暂停",
   "next.addNzb.existingDir": "从此目录续传",
+  "next.addNzb.chooseFile": "选择文件",
+  "next.addNzb.pasteLink": "粘贴链接",
   "next.networking.egress.quota": "配额",
   "next.networking.egress.enabled": "已启用",
   "next.networking.egress.systemHelp":

@@ -2949,6 +2949,8 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adaugă întrerupt",
   "next.addNzb.existingDir": "Reia din",
+  "next.addNzb.chooseFile": "Alege fișierul",
+  "next.addNzb.pasteLink": "Lipește linkul",
   "next.networking.egress.quota": "Cotă",
   "next.networking.egress.enabled": "Activat",
   "next.networking.egress.systemHelp":

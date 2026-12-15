@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { blockFill, blockPeriod } from "./chrome";
 import { Icon } from "./icons";
+import { usePhone } from "./use-phone";
 import { COLS_CLASS, columnStyle } from "./columns";
 import { WV } from "../data/palette";
 
@@ -85,6 +86,10 @@ export function Waterfall({
 }) {
   const t = useTranslate();
   const [membersOpen, setMembersOpen] = useState(false);
+  const axis = useRef<HTMLDivElement>(null);
+  const phone = usePhone();
+  const crowded = useTicksThatFit(axis, ticks, phone);
+  const fits = phone ? crowded : ticks.map(() => true);
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -93,11 +98,15 @@ export function Waterfall({
         style={columnStyle(COLUMNS)}
       >
         <span />
-        <div className="relative h-[13px] min-w-0">
+        <div ref={axis} className="relative h-[13px] min-w-0">
           {ticks.map((tick, index) => (
             <span
               key={TICK_POSITIONS[index]}
-              className="absolute top-0 font-wv-mono text-[10px] whitespace-nowrap text-wv-disabled"
+              aria-hidden={fits[index] ? undefined : true}
+              className={cn(
+                "absolute top-0 font-wv-mono text-[10px] whitespace-nowrap text-wv-disabled",
+                !fits[index] && "invisible",
+              )}
               style={{
                 left: `${TICK_POSITIONS[index]}%`,
                 transform: `translateX(${TICK_SHIFTS[index]})`,
@@ -277,4 +286,56 @@ function StageRow({
       </div>
     </div>
   );
+}
+
+/** The room kept between two axis labels. */
+const TICK_GAP_PX = 8;
+/** Which labels are kept when they crowd: the ends, then the middle, then the quarters. */
+const TICK_ORDER = [0, 4, 2, 1, 3];
+
+/**
+ * Which axis labels are drawn at phone width: the ones that would run into a
+ * label already kept are dropped.
+ */
+function useTicksThatFit(
+  axis: RefObject<HTMLDivElement | null>,
+  ticks: readonly string[],
+  active: boolean,
+): boolean[] {
+  const [fits, setFits] = useState<boolean[]>(() => ticks.map(() => true));
+  const key = ticks.join("\u0000");
+  useLayoutEffect(() => {
+    const element = axis.current;
+    if (element === null || !active) return;
+    const measure = () => {
+      const labels = Array.from(element.children) as HTMLElement[];
+      const boxes = labels.map((label) => label.getBoundingClientRect());
+      const kept: DOMRect[] = [];
+      const next = labels.map(() => false);
+      for (const index of TICK_ORDER) {
+        const box = boxes[index];
+        if (box === undefined) continue;
+        const clear = kept.every(
+          (other) =>
+            box.right + TICK_GAP_PX <= other.left ||
+            other.right + TICK_GAP_PX <= box.left,
+        );
+        if (clear) {
+          kept.push(box);
+          next[index] = true;
+        }
+      }
+      setFits((previous) =>
+        previous.length === next.length &&
+        previous.every((value, index) => value === next[index])
+          ? previous
+          : next,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [axis, key, active]);
+  return fits;
 }

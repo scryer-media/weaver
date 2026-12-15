@@ -64,6 +64,7 @@ import { countLabel } from "../i18n/labels";
 import { useStatusLabel } from "../data/status";
 import { jobIds, testIds } from "@/next/testids";
 import { NextShell, RailBlock } from "../shell/NextShell";
+import { useReport } from "../shell/use-report";
 import {
   CategoryListBlock,
   ProtocolFilterBlock,
@@ -294,7 +295,7 @@ export function HistoryPage() {
   const [retryAction, setRetryAction] = useState<
     "redownload" | "reprocess" | null
   >(null);
-  const [report, setReport] = useState<string | null>(null);
+  const [report, setReport, reportId] = useReport();
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const midnight = useStartOfToday();
@@ -982,6 +983,7 @@ export function HistoryPage() {
         </>
       }
       afterContent={shortPhone ? undefined : pager}
+      statusNoteId={reportId}
       statusNote={
         deletes.active
           ? describeDeleteProgress(t, deletes.progress)

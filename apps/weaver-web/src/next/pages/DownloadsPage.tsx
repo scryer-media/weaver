@@ -137,6 +137,7 @@ import {
 } from "../data/status";
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
+import { useReport } from "../shell/use-report";
 import { Dialog } from "../components/Dialog";
 import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
@@ -492,7 +493,7 @@ export function DownloadsPage() {
     matched: number;
     run: () => void;
   } | null>(null);
-  const [report, setReport] = useState<string | null>(null);
+  const [report, setReport, reportId] = useReport();
 
   const client = useClient();
 
@@ -977,7 +978,7 @@ export function DownloadsPage() {
         },
       );
     },
-    [client, pauseJob, refreshQueue, resumeJob],
+    [client, pauseJob, refreshQueue, resumeJob, setReport],
   );
   const askCancelRow = useCallback(
     (id: number) =>
@@ -1128,7 +1129,10 @@ export function DownloadsPage() {
       ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
       : page.isLoading
         ? t("next.downloads.fetchingQueue")
-        : t("next.downloads.queueClear");
+        : // Jobs with nothing left to run are held, not a clear queue.
+          tabCounts.all > 0
+          ? t("status.paused")
+          : t("next.downloads.queueClear");
   const phoneSpeed = splitSpeed(
     (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
   );
@@ -1200,9 +1204,10 @@ export function DownloadsPage() {
                 label={t("next.common.clear")}
                 onClick={clearPicked}
               />
-              <h1 className="m-0 min-w-0 truncate font-wv-title text-[20px] leading-[26px] font-semibold">
-                {t("bulk.selected", { count: pickedCount })}
-              </h1>
+              <SelectedCount
+                label={t("bulk.selected", { count: pickedCount })}
+                count={pickedCount}
+              />
             </div>
           </PhoneTopBar>
         ) : (
@@ -1505,6 +1510,7 @@ export function DownloadsPage() {
         </>
       }
       afterContent={pagerAtEnd ? undefined : pager}
+      statusNoteId={reportId}
       statusNote={report ?? undefined}
       statusRight={
         pageCount > 1
@@ -1669,7 +1675,9 @@ export function DownloadsPage() {
               ))}
             </QueueEtaContext>
           )}
-          {pagerAtEnd ? (
+          {pagerAtEnd &&
+          // A phone draws the pager only when the list can have pages.
+          !(phone && page.totalCount <= Math.min(...PAGE_SIZES)) ? (
             <div className={cn("mt-auto flex-none", phone && "-mx-3")}>
               {pager}
             </div>
@@ -2037,7 +2045,7 @@ function carriesFiles(event: DragEvent): boolean {
 }
 
 const CHIP =
-  "flex h-9 flex-none cursor-pointer items-center gap-2 rounded-wv-chip border px-[14px] text-[13px] whitespace-nowrap";
+  "wv-tap flex h-9 flex-none cursor-pointer items-center gap-2 rounded-wv-chip border px-[14px] text-[13px] whitespace-nowrap";
 const CHIP_IDLE = `${CHIP} border-wv-control text-wv-secondary`;
 
 /** The queue's tabs as a row of chips, with the sort at its end, for a phone. */
@@ -2084,6 +2092,47 @@ function QueueChips<Id extends string>({
       })}
       <span className="flex-1" />
       {sort}
+    </div>
+  );
+}
+
+/**
+ * The selection bar's title. The count is never cut: where the words do not
+ * fit, the number stands alone, and the heading keeps the words as its name.
+ */
+function SelectedCount({ label, count }: { label: string; count: number }) {
+  const box = useRef<HTMLDivElement>(null);
+  const words = useRef<HTMLSpanElement>(null);
+  const [fits, setFits] = useState(true);
+  useLayoutEffect(() => {
+    const outer = box.current;
+    const inner = words.current;
+    if (outer === null || inner === null) return;
+    const measure = () => setFits(inner.scrollWidth <= outer.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(outer);
+    return () => observer.disconnect();
+  }, [label]);
+  return (
+    <div ref={box} className="relative min-w-0 flex-1 overflow-hidden">
+      <h1
+        aria-label={label}
+        className="m-0 font-wv-title text-[20px] leading-[26px] font-semibold whitespace-nowrap"
+      >
+        <span
+          ref={words}
+          aria-hidden="true"
+          className={cn("inline-block", !fits && "invisible absolute")}
+        >
+          {label}
+        </span>
+        {fits ? null : (
+          <span aria-hidden="true" className="tabular-nums">
+            {count}
+          </span>
+        )}
+      </h1>
     </div>
   );
 }

@@ -2784,6 +2784,8 @@ export const nextKo: LocaleDictionary = {
   "next.addNzb.link": "링크",
   "next.addNzb.paused": "일시 정지 상태로 추가",
   "next.addNzb.existingDir": "이어받기 폴더",
+  "next.addNzb.chooseFile": "파일 선택",
+  "next.addNzb.pasteLink": "링크 붙여넣기",
   "next.networking.egress.quota": "할당량",
   "next.networking.egress.enabled": "사용",
   "next.networking.egress.systemHelp":

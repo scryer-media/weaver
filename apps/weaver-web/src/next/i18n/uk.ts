@@ -2970,6 +2970,8 @@ export const nextUk: LocaleDictionary = {
   "next.addNzb.link": "Посилання",
   "next.addNzb.paused": "Додати призупиненим",
   "next.addNzb.existingDir": "Продовжити з",
+  "next.addNzb.chooseFile": "Вибрати файл",
+  "next.addNzb.pasteLink": "Вставити посилання",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Увімкнено",
   "next.networking.egress.systemHelp":

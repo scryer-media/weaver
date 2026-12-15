@@ -2926,6 +2926,8 @@ export const nextRu: LocaleDictionary = {
   "next.addNzb.link": "Ссылка",
   "next.addNzb.paused": "Добавить приостановленным",
   "next.addNzb.existingDir": "Продолжить из",
+  "next.addNzb.chooseFile": "Выбрать файл",
+  "next.addNzb.pasteLink": "Вставить ссылку",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Включён",
   "next.networking.egress.systemHelp":

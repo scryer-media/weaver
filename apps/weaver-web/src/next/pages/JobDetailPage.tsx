@@ -72,7 +72,11 @@ import {
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { RecordEditor } from "../components/RecordEditor";
 import { ArchivePasswordDialog } from "../components/ArchivePassword";
-import { DangerButton, SecondaryButton } from "../components/controls";
+import {
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+} from "../components/controls";
 import { Icon } from "../components/icons";
 import { Menu } from "../components/Menu";
 import { TagEditor } from "../components/Tags";
@@ -103,6 +107,7 @@ import { useSharedStructure } from "../data/share";
 import { usePageVisible } from "../data/timers";
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
+import { useReport } from "../shell/use-report";
 import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
 import {
@@ -412,7 +417,7 @@ function HeaderMoreMenu({
               action.onSelect();
             }}
             className={cn(
-              "flex items-baseline px-3 py-[9px] text-left text-[12.5px]",
+              "flex items-baseline px-3 py-[9px] text-left text-[12.5px] max-sm:min-h-12 max-sm:items-center max-sm:px-4 max-sm:text-[14px]",
               action.disabled
                 ? "cursor-default text-wv-disabled"
                 : "cursor-pointer text-wv-secondary hover:bg-wv-menu-hover",
@@ -610,7 +615,7 @@ function JobDetailContent() {
     | "filesMissing"
     | null
   >(null);
-  const [report, setReport] = useState<string | null>(null);
+  const [report, setReport, reportId] = useReport();
   const [busy, setBusy] = useState(false);
 
   // Every push carries the whole job again; the parts that did not move keep
@@ -1391,33 +1396,165 @@ function JobDetailContent() {
   );
   const jobTitle = job.displayTitle || job.name;
 
+  // At phone width the foot holds two buttons: the way to end the job,
+  // outlined, and its main action, filled. Every other action is in the
+  // overflow menu.
+  const pauseResume = () => {
+    const wasMissing =
+      isTorrent && token === "paused" && isFilesMissing(torrent?.state);
+    void run(
+      token === "paused"
+        ? t("next.job.report.resumed")
+        : t("next.job.report.paused"),
+      () =>
+        token === "paused"
+          ? resumeJob({ id: job.id })
+          : pauseJob({ id: job.id }),
+    ).then(async () => {
+      if (wasMissing && (await stillFilesMissing(client, job.id)))
+        setConfirm("filesMissing");
+    });
+  };
+  const stopScripts: MoreAction[] =
+    job.status === "POST_PROCESSING"
+      ? [
+          {
+            label: t("next.inspector.stopScripts"),
+            disabled: busy,
+            onSelect: () => {
+              void run(t("next.job.report.stoppedScripts"), () =>
+                cancelPostProcessing({ jobId: job.id }),
+              );
+            },
+          },
+        ]
+      : [];
+  const running = inQueue && (isTorrent || !terminal);
+  // A finished job's main action: fetching it again, or for a torrent,
+  // running its scripts again.
+  const finishedMain: MoreAction = usenet
+    ? {
+        label: t("next.completed.redownload"),
+        disabled: busy,
+        onSelect: () => setRetryAction("redownload"),
+      }
+    : {
+        label: t("next.completed.rerunScripts"),
+        disabled: busy,
+        onSelect: rerunScripts,
+      };
+  const archiveFailedNote =
+    operation === "archiveFailed" && job.deleteOperation
+      ? describeFailedArchive(t, { ...job.deleteOperation, action: "ARCHIVE" })
+      : null;
+  const phoneTrailing: MoreAction[] = running
+    ? [...stopScripts, ...trailingMore]
+    : [
+        ...stopScripts,
+        ...trailingMore.filter((action) => action.label !== finishedMain.label),
+        ...(inQueue || job.archivedAt
+          ? []
+          : [
+              {
+                label:
+                  operation === "archiving"
+                    ? t("next.historyArchive.pending")
+                    : t("next.historyArchive.action"),
+                disabled:
+                  busy || (operation !== null && operation !== "archiveFailed"),
+                testId: jobIds.jobArchive,
+                onSelect: () => setConfirm("archive"),
+              },
+            ]),
+        {
+          label: t("next.job.deleteSaveFiles"),
+          disabled: busy,
+          onSelect: () => setConfirm("delete"),
+        },
+      ];
+  const phoneStrip = (
+    <div className="flex flex-none items-center gap-2 border-t border-wv-hairline bg-wv-chrome px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] [&>*]:h-12 [&>*]:min-w-0 [&>*]:rounded-wv-button">
+      {running ? (
+        <>
+          {isTorrent ? (
+            <DangerButton
+              icon="remove"
+              disabled={busy}
+              className="flex-1"
+              onClick={() => setRemovingTorrent(true)}
+              testId={torrentIds.jobRemove}
+            >
+              {t("next.common.remove")}
+            </DangerButton>
+          ) : (
+            <DangerButton
+              disabled={busy}
+              className="flex-1"
+              onClick={() => setConfirm("cancel")}
+            >
+              {t("action.cancel")}
+            </DangerButton>
+          )}
+          <PrimaryButton
+            icon={token === "paused" ? "resume" : "pause"}
+            disabled={busy}
+            className="flex-[2]"
+            testId={
+              isTorrent
+                ? token === "paused"
+                  ? torrentIds.jobResume
+                  : torrentIds.jobPause
+                : undefined
+            }
+            onClick={pauseResume}
+          >
+            {token === "paused" ? t("action.resume") : t("action.pause")}
+          </PrimaryButton>
+        </>
+      ) : (
+        <>
+          <DangerButton
+            icon="remove"
+            disabled={busy}
+            className="flex-1"
+            onClick={() => setConfirm("deleteAll")}
+          >
+            {t("action.delete")}
+          </DangerButton>
+          <PrimaryButton
+            icon={usenet ? "redownload" : "postProcessing"}
+            disabled={finishedMain.disabled}
+            className="flex-[2]"
+            onClick={finishedMain.onSelect}
+          >
+            {finishedMain.label}
+          </PrimaryButton>
+        </>
+      )}
+    </div>
+  );
+
   return (
     <NextShell
       title={jobTitle}
       phoneBar={
+        // The title is under the bar, whole; the bar holds Back and the menu.
         <PhoneTopBar
           back
-          title={jobTitle}
-          titleTag={stateChip}
           actions={
             <HeaderMoreMenu
               jobId={job.id}
               onReport={setReport}
               leading={leadingMore}
-              trailing={trailingMore}
+              trailing={phoneTrailing}
               inBar
             />
           }
-        />
+        >
+          <div className="min-w-0 flex-1" />
+        </PhoneTopBar>
       }
-      afterContent={
-        phone ? (
-          // The job's actions sit at the foot of the screen, under the thumb.
-          <div className="flex flex-none flex-wrap items-center gap-2 border-t border-wv-hairline bg-wv-chrome px-3 py-3 [&>*]:h-12 [&>*]:min-w-[calc(50%-4px)] [&>*]:flex-1 [&>*]:justify-center [&>*]:rounded-wv-control">
-            {actions}
-          </div>
-        ) : undefined
-      }
+      afterContent={phone ? phoneStrip : undefined}
       header={
         <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 lg:pl-[22px]">
           {/* Below sm the back link and the state share the drawer button's
@@ -1443,6 +1580,7 @@ function JobDetailContent() {
           </div>
         </header>
       }
+      statusNoteId={reportId}
       statusNote={
         phone
           ? (report ?? undefined)
@@ -1467,10 +1605,51 @@ function JobDetailContent() {
       statusRight={t("next.job.statusId", { id: job.id })}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list max-sm:bg-wv-app max-sm:pt-1 max-sm:pb-4">
-        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5 max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4">
-          <div className="font-wv-mono text-[11.5px] leading-[1.5] break-all text-wv-muted">
-            {job.name}
+        {phone ? (
+          <div className="flex flex-none flex-col gap-[6px] px-7 pt-1 pb-4">
+            <h1 className="m-0 font-wv-title text-[24px] leading-[30px] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]">
+              {jobTitle}
+            </h1>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-[7px] font-wv-mono text-[13.5px] leading-5">
+              <Square color={color} size={8} />
+              <span
+                className={cn(
+                  failed || partial ? "text-wv-error-text" : "text-wv-fg",
+                )}
+              >
+                {stateKey
+                  ? t(stateKey)
+                  : partial
+                    ? t("next.job.partial")
+                    : statusLabel(progress.status)}
+              </span>
+              {[
+                t(isTorrent ? "next.protocol.torrent" : "next.protocol.usenet"),
+                job.category,
+                !inQueue && job.archivedAt
+                  ? t("next.historyArchive.mark")
+                  : null,
+              ]
+                .filter((part): part is string => !!part)
+                .map((part) => (
+                  <span key={part} className="text-wv-muted">
+                    {`· ${part}`}
+                  </span>
+                ))}
+            </div>
+            {archiveFailedNote === null ? null : (
+              <span className="text-[13px] text-wv-error-text">
+                {archiveFailedNote}
+              </span>
+            )}
           </div>
+        ) : null}
+        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5 max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4">
+          {phone && job.name === jobTitle ? null : (
+            <div className="font-wv-mono text-[11.5px] leading-[1.5] break-all text-wv-muted">
+              {job.name}
+            </div>
+          )}
           <PhaseBars
             job={job}
             view={progress}
@@ -1480,17 +1659,16 @@ function JobDetailContent() {
             percentClassName="text-[13px] font-medium text-wv-fg"
             percentTestId={jobIds.jobProgress}
           />
-          <div className="font-wv-mono text-[11.5px] text-wv-muted">
+          {/* A failure's reason reads as an error on a phone. */}
+          <div
+            className={cn(
+              "font-wv-mono text-[11.5px] text-wv-muted",
+              phone && "text-[12.5px] leading-[18px] [overflow-wrap:anywhere]",
+              phone && (failed || partial) && "text-wv-error-text",
+            )}
+          >
             {statusSentence}
           </div>
-          {phone ? (
-            <div className="flex min-w-0 items-start gap-[7px] font-wv-mono text-[11.5px] leading-[18px] text-wv-muted">
-              <Square color={color} size={6} className="mt-[6px] self-start" />
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                {outputDir ? `${outcome} · ${outputDir}` : outcome}
-              </span>
-            </div>
-          ) : null}
         </div>
 
         <MetricStrip min={168}>
@@ -1498,9 +1676,20 @@ function JobDetailContent() {
             variant="stat"
             eyebrow={t("next.job.downloaded")}
             value={formatSize(job.downloadedBytes)}
-            note={t(usenet ? "next.job.ofPosted" : "next.job.ofTotal", {
-              size: formatSize(job.totalBytes),
-            })}
+            unit={
+              phone
+                ? t("next.completed.ofTotal", {
+                    total: formatSize(job.totalBytes),
+                  })
+                : undefined
+            }
+            note={
+              phone
+                ? undefined
+                : t(usenet ? "next.job.ofPosted" : "next.job.ofTotal", {
+                    size: formatSize(job.totalBytes),
+                  })
+            }
           />
           {/* PAR2 repair is a usenet job's; a torrent piece that fails its
               hash is fetched again and counted as wasted. */}
@@ -1533,7 +1722,9 @@ function JobDetailContent() {
                         size: formatSize(job.failedBytes),
                       })
                     : t("next.job.noDamage")
-                  : t("next.job.verifiesAfter")
+                  : phone
+                    ? undefined
+                    : t("next.job.verifiesAfter")
               }
             />
           ) : null}
@@ -1589,9 +1780,11 @@ function JobDetailContent() {
                         span: formatSpan(downloadMs),
                       })
                     : undefined
-                  : phase
-                    ? t(`next.job.while.${phase.phase}`)
-                    : t("next.job.thisPhase")
+                  : phone
+                    ? undefined
+                    : phase
+                      ? t(`next.job.while.${phase.phase}`)
+                      : t("next.job.thisPhase")
               }
             />
           )}
@@ -1618,14 +1811,23 @@ function JobDetailContent() {
                     ? undefined
                     : "text-wv-ok"
               }
+              unit={
+                phone && job.optionalRecoveryDownloadedBytes > 0
+                  ? t("next.completed.ofTotal", {
+                      total: formatSize(job.optionalRecoveryBytes),
+                    })
+                  : undefined
+              }
               note={
-                job.optionalRecoveryBytes === 0
-                  ? t("next.job.noSetPosted")
-                  : job.optionalRecoveryDownloadedBytes > 0
-                    ? t("next.job.ofFetched", {
-                        size: formatSize(job.optionalRecoveryBytes),
-                      })
-                    : t("next.job.setSkipped")
+                phone
+                  ? undefined
+                  : job.optionalRecoveryBytes === 0
+                    ? t("next.job.noSetPosted")
+                    : job.optionalRecoveryDownloadedBytes > 0
+                      ? t("next.job.ofFetched", {
+                          size: formatSize(job.optionalRecoveryBytes),
+                        })
+                      : t("next.job.setSkipped")
               }
             />
           )}
@@ -1671,9 +1873,11 @@ function JobDetailContent() {
           right={outputDir ?? undefined}
         >
           {files.length === 0 ? (
-            <span className="text-[12.5px] text-wv-muted">
-              {t("next.job.filesAppear")}
-            </span>
+            phone ? null : (
+              <span className="text-[12.5px] text-wv-muted">
+                {t("next.job.filesAppear")}
+              </span>
+            )
           ) : (
             <>
               {files.map((file) => (

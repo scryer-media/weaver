@@ -2830,6 +2830,8 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.link": "Bağlantı",
   "next.addNzb.paused": "Duraklatılmış ekle",
   "next.addNzb.existingDir": "Şuradan sürdür",
+  "next.addNzb.chooseFile": "Dosya seç",
+  "next.addNzb.pasteLink": "Bağlantı yapıştır",
   "next.networking.egress.quota": "Kota",
   "next.networking.egress.enabled": "Etkin",
   "next.networking.egress.systemHelp":

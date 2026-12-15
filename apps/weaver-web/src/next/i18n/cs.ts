@@ -2866,6 +2866,8 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.link": "Odkaz",
   "next.addNzb.paused": "Přidat pozastavené",
   "next.addNzb.existingDir": "Pokračovat z",
+  "next.addNzb.chooseFile": "Vybrat soubor",
+  "next.addNzb.pasteLink": "Vložit odkaz",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Zapnuto",
   "next.networking.egress.systemHelp":

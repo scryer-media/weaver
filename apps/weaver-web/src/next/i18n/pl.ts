@@ -2983,6 +2983,8 @@ export const nextPl: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Dodaj wstrzymane",
   "next.addNzb.existingDir": "Wznów z",
+  "next.addNzb.chooseFile": "Wybierz plik",
+  "next.addNzb.pasteLink": "Wklej link",
   "next.networking.egress.quota": "Limit danych",
   "next.networking.egress.enabled": "Włączone",
   "next.networking.egress.systemHelp":
