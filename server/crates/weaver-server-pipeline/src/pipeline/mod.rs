@@ -817,7 +817,8 @@ impl DownloadFailure {
             NntpError::AuthenticationFailed
             | NntpError::AuthenticationRejected
             | NntpError::AuthenticationRequired
-            | NntpError::AccessDenied => Some(DownloadFailureKind::Auth),
+            | NntpError::AccessDenied
+            | NntpError::GreetingAccessDenied => Some(DownloadFailureKind::Auth),
             // Incomplete transport framing is not evidence of corrupt article
             // content. Server health and parked retries bound repeated faults.
             NntpError::ServiceUnavailable

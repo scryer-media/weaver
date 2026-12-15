@@ -1490,10 +1490,14 @@ impl BlockingNntpConnection {
             200 | 201 => conn.greeting_allows_posting = greeting.code.raw() == 200,
             400 | 502 => {
                 note_setup_refusal(false, greeting.code.raw(), &greeting.message);
-                return Err(NntpError::from_login_status(
-                    greeting.code,
-                    &greeting.message,
-                ));
+                return Err(
+                    match NntpError::from_login_status(greeting.code, &greeting.message) {
+                        // Said as the greeting, before any command: see
+                        // `NntpError::GreetingAccessDenied`.
+                        NntpError::AccessDenied => NntpError::GreetingAccessDenied,
+                        error => error,
+                    },
+                );
             }
             _ => {
                 note_setup_refusal(false, greeting.code.raw(), &greeting.message);
@@ -3945,6 +3949,7 @@ fn clone_nntp_error(error: &NntpError) -> NntpError {
             until_epoch_ms: *until_epoch_ms,
         },
         NntpError::AccessDenied => NntpError::AccessDenied,
+        NntpError::GreetingAccessDenied => NntpError::GreetingAccessDenied,
         NntpError::TlsRequired => NntpError::TlsRequired,
         NntpError::PostingNotPermitted => NntpError::PostingNotPermitted,
         NntpError::PostingFailed { message } => NntpError::PostingFailed {
@@ -4029,6 +4034,7 @@ fn is_connection_error(err: &NntpError) -> bool {
             | NntpError::MalformedMultilineTerminator
             | NntpError::TooManyConnections
             | NntpError::AccessDenied
+            | NntpError::GreetingAccessDenied
             | NntpError::SoftTimeout(_)
     )
 }

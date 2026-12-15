@@ -154,11 +154,11 @@ fn stat_errors_are_asked_again_and_never_fail_the_job() {
     }
 }
 
-// A greeting of 502, once, refuses the job: the server is set aside for the
-// quiet time, the job held as refused, and it posts once that has passed,
-// each article once.
+// A greeting of 502, once, on a posting dial is a failed dial, not a
+// refusal: the server backs off a second, the job is never held as
+// refused, the pool starts no login wait, and each article posts once.
 #[test]
-fn a_refused_greeting_once_waits_the_quiet_time_then_posts() {
+fn a_502_greeting_once_backs_off_a_second_then_posts() {
     let files = make_files(&[3 * 65_536]);
     let harness = Harness::new(
         Script {
@@ -167,6 +167,86 @@ fn a_refused_greeting_once_waits_the_quiet_time_then_posts() {
         },
         1,
     );
+    let job = job(&files, 1);
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut holds = HoldLog::default();
+    harness
+        .drive_on(&job, &lanes, || holds.note(&harness.progress))
+        .expect("the job is delivered");
+
+    assert_eq!(harness.clock.now(), redial_delay(1));
+    assert_eq!(holds.0, vec![PostHoldCode::ServerBackingOff]);
+    assert!(harness.client.pool().login_refusal_waits().is_empty());
+    let state = harness.server.lock();
+    assert!(state.script.greetings.is_empty());
+    assert_eq!(state.offers(), 3);
+    assert_eq!(state.articles().len(), 3);
+}
+
+// A greeting of 502 on every posting dial for a while paces the dials 1 s,
+// doubling to a minute, shows the job backing off, then unreachable, and
+// never refused or held; once the server greets again the job posts. The
+// pool waits out no refused login, so a lane asked after it dials at once.
+#[test]
+fn a_sticky_502_greeting_paces_dials_and_leaves_no_login_wait() {
+    let refused = 12;
+    let files = make_files(&[2 * 65_536]);
+    let harness = Harness::new(
+        Script {
+            greetings: vec!["502 access denied"; refused],
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut holds = HoldLog::default();
+    let mut dials: Vec<Duration> = Vec::new();
+    harness
+        .drive_on(&job, &lanes, || {
+            holds.note(&harness.progress);
+            let connections = harness.server.lock().connections;
+            let now = harness.clock.now();
+            dials.extend(std::iter::repeat_n(
+                now,
+                connections.saturating_sub(dials.len()),
+            ));
+        })
+        .expect("the job is delivered");
+
+    assert_eq!(dials, dials_after_faults(refused as u32 + 1));
+    let backing_off = holds.seen(PostHoldCode::ServerBackingOff);
+    let unreachable = holds.seen(PostHoldCode::ServerUnreachable);
+    assert!(backing_off.is_some(), "{:?}", holds.0);
+    assert!(unreachable > backing_off, "{:?}", holds.0);
+    assert_eq!(
+        holds.seen(PostHoldCode::ServerRefused),
+        None,
+        "{:?}",
+        holds.0
+    );
+    assert!(harness.client.pool().login_refusal_waits().is_empty());
+    assert_eq!(harness.server.lock().articles().len(), 2);
+
+    // A lane asked now, as a later job's would be, is dialled at once.
+    let stop = StopSignal::new();
+    let connections = harness.server.lock().connections;
+    let lane = lanes.acquire(&stop).expect("a lane at once");
+    lanes.give_back(lane);
+    assert_eq!(harness.server.lock().connections, connections + 1);
+}
+
+// A 502 to AUTHINFO USER on a posting dial is a refused login, as before:
+// the server is set aside for the quiet time, the job held as refused, and
+// it posts once that has passed.
+#[test]
+fn a_502_to_authinfo_user_on_a_posting_dial_is_still_a_refusal() {
+    let files = make_files(&[2 * 65_536]);
+    let harness = with_login(Script {
+        login: login(),
+        user_replies: vec!["502 access denied"],
+        ..Script::default()
+    });
     let job = job(&files, 1);
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     let mut holds = HoldLog::default();
@@ -181,9 +261,8 @@ fn a_refused_greeting_once_waits_the_quiet_time_then_posts() {
     assert_eq!(harness.clock.now(), quiet());
     assert_eq!(holds.0, vec![PostHoldCode::ServerRefused]);
     let state = harness.server.lock();
-    assert!(state.script.greetings.is_empty());
-    assert_eq!(state.offers(), 3);
-    assert_eq!(state.articles().len(), 3);
+    assert_eq!(state.logins, vec![false, true]);
+    assert_eq!(state.articles().len(), 2);
 }
 
 // A login refused once (481) waits the quiet time, held as refused, then
@@ -230,8 +309,8 @@ fn a_refused_login_once_waits_the_quiet_time_then_posts() {
 }
 
 // What a job that stops keeps of the last try: the server's own reply, the
-// stage it came at and the reason, for a greeting and a login refused
-// twice, a POST refused twice, and an article the server answered with an
+// stage it came at and the reason, for a login refused twice, a POST
+// refused twice, and an article the server answered with an
 // error, or never answered, until its sends ran out.
 #[test]
 fn a_stopped_job_keeps_the_servers_reply_and_stage() {
@@ -242,15 +321,6 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
         reply: Option<(u16, &'static str)>,
     }
     let cases = [
-        Case {
-            script: Script {
-                greetings: vec!["502 access denied"; 2],
-                ..Script::default()
-            },
-            reason: "SERVER_REFUSED",
-            stage: PostStage::Dial,
-            reply: Some((502, "access denied")),
-        },
         Case {
             script: Script {
                 login: login(),

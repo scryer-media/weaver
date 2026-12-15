@@ -694,7 +694,7 @@ fn blocking_provider_rejection_parks_fresh_lanes_for_that_server_only() {
 #[test]
 fn blocking_lane_preserves_provider_capacity_rejection() {
     let error = NntpError::from_status(crate::types::StatusCode::new(502), "Too many connections");
-    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), error);
+    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), error, false);
 
     assert!(
         matches!(
@@ -797,7 +797,7 @@ fn a_route_fault_is_not_route_capacity() {
         std::io::Error::other("leg down"),
     )));
     assert!(!fault.is_route_capacity());
-    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), fault);
+    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), fault, false);
     assert!(
         matches!(error, BlockingBodyLaneAcquireError::Other(_)),
         "{error:?}"
@@ -807,7 +807,7 @@ fn a_route_fault_is_not_route_capacity() {
         "leg revoked".into(),
     )));
     assert!(matches!(
-        BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped),
+        BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped, false),
         BlockingBodyLaneAcquireError::Other(_)
     ));
 }

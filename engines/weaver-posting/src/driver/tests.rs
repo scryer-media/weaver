@@ -96,6 +96,9 @@ pub(crate) struct Script {
     pub(crate) login: Option<(String, String)>,
     // Refuse this many logins with 481, the right password included.
     pub(crate) login_refusals: u32,
+    // Answer AUTHINFO USER with the first of these lines, taken, while any
+    // is left; then ask for the password as usual.
+    pub(crate) user_replies: Vec<&'static str>,
     // Greet each new connection with the first of these lines, taken, and
     // hang up; once none is left, greet as usual.
     pub(crate) greetings: Vec<&'static str>,
@@ -341,7 +344,14 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             return;
         } else if upper.starts_with("AUTHINFO USER ") {
             user = Some(line["AUTHINFO USER ".len()..].to_string());
-            b"381 password required\r\n".to_vec()
+            let mut state = shared.lock();
+            if state.script.user_replies.is_empty() {
+                b"381 password required\r\n".to_vec()
+            } else {
+                state.logins.push(false);
+                shared.changed.notify_all();
+                format!("{}\r\n", state.script.user_replies.remove(0)).into_bytes()
+            }
         } else if upper.starts_with("AUTHINFO PASS ") {
             let pass = &line["AUTHINFO PASS ".len()..];
             let accepted = login

@@ -129,6 +129,13 @@ pub enum NntpError {
     #[error("access denied (502)")]
     AccessDenied,
 
+    // The same refusal as `AccessDenied`, answered as the greeting, before
+    // any command was sent. A download dial books it as `AccessDenied`; a
+    // posting dial books it as a failed dial (see
+    // `Self::is_posting_greeting_refusal`).
+    #[error("access denied at the greeting (502)")]
+    GreetingAccessDenied,
+
     // A fresh connect was skipped because this server recently answered one
     // with "too many connections". Nothing was sent, so the server is not
     // implicated: the caller waits and retries after the deadline.
@@ -247,7 +254,22 @@ impl NntpError {
                 | NntpError::AuthenticationRejected
                 | NntpError::AuthenticationRequired
                 | NntpError::AccessDenied
+                | NntpError::GreetingAccessDenied
         )
+    }
+
+    // Whether this refusal, met by a dial for `posting`, is the server
+    // declining the connection rather than the account: a 502 greeting that
+    // names no connection limit, on a posting dial. It is a failed dial: it
+    // neither latches the login admission nor quarantines the server.
+    pub fn is_posting_greeting_refusal(&self, posting: bool) -> bool {
+        posting && matches!(self, NntpError::GreetingAccessDenied)
+    }
+
+    // Whether this is a credentials refusal as a dial for `posting` books
+    // it: see `Self::is_posting_greeting_refusal`.
+    pub fn is_credentials_refusal_for(&self, posting: bool) -> bool {
+        self.is_credentials_refusal() && !self.is_posting_greeting_refusal(posting)
     }
 
     // Whether this is an answer the client has no class for: a code it does

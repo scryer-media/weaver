@@ -143,8 +143,12 @@ impl AuthAdmission {
         Ok(())
     }
 
-    fn finish<T>(&self, result: &Result<T>) {
+    // `posting` says the dial was a posting lane's: a greeting 502 it met is
+    // a failed dial, not a refused login (see
+    // `NntpError::is_posting_greeting_refusal`), and latches nothing.
+    fn finish<T>(&self, result: &Result<T>, posting: bool) {
         match result {
+            Err(error) if error.is_posting_greeting_refusal(posting) => {}
             Ok(_) => {
                 let _ = self
                     .state
@@ -154,7 +158,8 @@ impl AuthAdmission {
                 NntpError::AuthenticationFailed
                 | NntpError::AuthenticationRejected
                 | NntpError::AuthenticationRequired
-                | NntpError::AccessDenied,
+                | NntpError::AccessDenied
+                | NntpError::GreetingAccessDenied,
             ) => {
                 self.state.store(
                     self.elapsed_ms()
@@ -184,15 +189,15 @@ impl AuthAdmission {
     // logs in ends the latch: the login is taken again. Any other dial that
     // connects is turned away still if a sibling's refusal latched the
     // admission meanwhile.
-    fn after_dial<T>(&self, probe: bool, result: &Result<T>) -> Result<()> {
+    fn after_dial<T>(&self, probe: bool, posting: bool, result: &Result<T>) -> Result<()> {
         if probe {
             match result {
                 Ok(_) => self.state.store(1, Ordering::Release),
-                Err(_) => self.finish(result),
+                Err(_) => self.finish(result, posting),
             }
             return Ok(());
         }
-        self.finish(result);
+        self.finish(result, posting);
         if result.is_ok() { self.check() } else { Ok(()) }
     }
 }
@@ -956,6 +961,22 @@ impl NntpPool {
         error: &NntpError,
         side: DialSide,
     ) -> DialFailureBooking {
+        // A posting dial's greeting 502 is a failed dial, never a refused
+        // login: a lane's books nothing here (the job's own backoff paces
+        // the next), and a probe's books the provider's failure as any
+        // failed probe does.
+        if error.is_posting_greeting_refusal(role == RouteRole::Post) {
+            return match side {
+                DialSide::Probe => DialFailureBooking {
+                    health: Some((crate::health::FailureSource::Provider, false)),
+                    hold: Some(HoldScope::Provider),
+                },
+                DialSide::Lane => DialFailureBooking {
+                    health: None,
+                    hold: None,
+                },
+            };
+        }
         dial_failure_booking(error, self.own_post_route(idx, role), side)
     }
 
@@ -2526,7 +2547,7 @@ impl NntpPool {
     ) -> Result<crate::blocking::BlockingNntpConnection> {
         let server = ServerId(idx);
         let config = self.connect_config_for(server, role)?;
-        self.with_blocking_connect_admission(server, false, || {
+        self.with_blocking_connect_admission(server, role, false, || {
             let admission = self.admit_fresh_connect(server)?;
             let result = crate::blocking::BlockingNntpConnection::connect(&config);
             // A refusal here is the provider declining a new socket, not
@@ -2542,6 +2563,7 @@ impl NntpPool {
     pub(crate) fn with_blocking_connect_admission<T>(
         &self,
         server: ServerId,
+        role: RouteRole,
         probe: bool,
         connect: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
@@ -2551,7 +2573,7 @@ impl NntpPool {
             .ok_or(NntpError::PoolExhausted)?;
         admission.before_dial(probe)?;
         let result = connect();
-        admission.after_dial(probe, &result)?;
+        admission.after_dial(probe, role == RouteRole::Post, &result)?;
         result
     }
 
@@ -3258,8 +3280,11 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    let result: Result<()> =
-                        pool.with_blocking_connect_admission(ServerId(0), false, || {
+                    let result: Result<()> = pool.with_blocking_connect_admission(
+                        ServerId(0),
+                        RouteRole::Download,
+                        false,
+                        || {
                             attempts.fetch_add(1, Ordering::Relaxed);
                             started.send(()).unwrap();
                             let (lock, ready) = &release;
@@ -3267,7 +3292,8 @@ mod tests {
                                 .wait_while(lock.lock().unwrap(), |open| !*open)
                                 .unwrap();
                             Err(NntpError::AuthenticationRejected)
-                        });
+                        },
+                    );
                     assert!(matches!(result, Err(NntpError::AuthenticationRejected)));
                 });
             }
@@ -3281,23 +3307,28 @@ mod tests {
         });
         assert_eq!(attempts.load(Ordering::Relaxed), 4);
         assert!(matches!(
-            pool.with_blocking_connect_admission(ServerId(0), false, || {
+            pool.with_blocking_connect_admission(ServerId(0), RouteRole::Download, false, || {
                 panic!("latched authentication failure must prevent another dial")
             }),
             Err::<(), _>(NntpError::AuthenticationRejected)
         ));
         // A late successful sibling must not erase the rejection.
-        pool.auth_admission[0].finish(&Ok(()));
+        pool.auth_admission[0].finish(&Ok(()), false);
         assert!(pool.auth_admission[0].check().is_err());
         pool.auth_admission[0].state.store(2, Ordering::Release);
         assert!(
-            pool.with_blocking_connect_admission(ServerId(0), false, || Ok(()))
-                .is_ok()
+            pool.with_blocking_connect_admission(
+                ServerId(0),
+                RouteRole::Download,
+                false,
+                || Ok(())
+            )
+            .is_ok()
         );
         let rebuilt = NntpPool::new(test_pool_config(4));
         assert!(
             rebuilt
-                .with_blocking_connect_admission(ServerId(0), false, || Ok(()))
+                .with_blocking_connect_admission(ServerId(0), RouteRole::Download, false, || Ok(()))
                 .is_ok()
         );
     }
@@ -3310,18 +3341,19 @@ mod tests {
     fn the_recovery_probe_dials_through_a_latched_login_refusal() {
         let pool = NntpPool::new(test_pool_config(4));
         let refused: Result<()> = Err(NntpError::AuthenticationFailed);
-        pool.auth_admission[0].finish(&refused);
+        pool.auth_admission[0].finish(&refused, false);
         assert!(matches!(
-            pool.with_blocking_connect_admission(ServerId(0), false, || {
+            pool.with_blocking_connect_admission(ServerId(0), RouteRole::Download, false, || {
                 panic!("a latched refusal turns an ordinary dial away")
             }),
             Err::<(), _>(NntpError::AuthenticationRejected)
         ));
         let dials = std::sync::atomic::AtomicUsize::new(0);
-        let refused_again = pool.with_blocking_connect_admission(ServerId(0), true, || {
-            dials.fetch_add(1, Ordering::Relaxed);
-            Err::<(), _>(NntpError::AuthenticationFailed)
-        });
+        let refused_again =
+            pool.with_blocking_connect_admission(ServerId(0), RouteRole::Download, true, || {
+                dials.fetch_add(1, Ordering::Relaxed);
+                Err::<(), _>(NntpError::AuthenticationFailed)
+            });
         assert!(matches!(
             refused_again,
             Err(NntpError::AuthenticationFailed)
@@ -3329,7 +3361,7 @@ mod tests {
         assert_eq!(dials.load(Ordering::Relaxed), 1, "the probe dialed");
         assert!(pool.auth_admission[0].check().is_err(), "still latched");
         assert!(
-            pool.with_blocking_connect_admission(ServerId(0), true, || {
+            pool.with_blocking_connect_admission(ServerId(0), RouteRole::Download, true, || {
                 dials.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             })
@@ -3337,8 +3369,13 @@ mod tests {
         );
         assert_eq!(dials.load(Ordering::Relaxed), 2);
         assert!(
-            pool.with_blocking_connect_admission(ServerId(0), false, || Ok(()))
-                .is_ok(),
+            pool.with_blocking_connect_admission(
+                ServerId(0),
+                RouteRole::Download,
+                false,
+                || Ok(())
+            )
+            .is_ok(),
             "the probe's login ends the latch"
         );
     }

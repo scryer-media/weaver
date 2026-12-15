@@ -109,7 +109,9 @@ pub enum BlockingBodyLaneAcquireError {
 }
 
 impl BlockingBodyLaneAcquireError {
-    fn from_connect_error(server: ServerId, error: NntpError) -> Self {
+    // `posting` says the dial was a posting lane's: see
+    // `NntpError::is_credentials_refusal_for`.
+    fn from_connect_error(server: ServerId, error: NntpError, posting: bool) -> Self {
         if matches!(
             error,
             NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }
@@ -117,7 +119,7 @@ impl BlockingBodyLaneAcquireError {
             Self::ProviderCapacity(error)
         } else if error.is_route_capacity() {
             Self::RouteCapacity(error)
-        } else if error.is_credentials_refusal() {
+        } else if error.is_credentials_refusal_for(posting) {
             Self::CredentialsRefused { server, error }
         } else if matches!(error, NntpError::NoSuchGroup) {
             Self::GroupsNotCarried { server, error }
@@ -1067,8 +1069,9 @@ impl NntpClient {
         let probe = health_lease.0.probing();
         match self
             .pool
-            .with_blocking_connect_admission(server, probe, || connect(&config, permit))
-        {
+            .with_blocking_connect_admission(server, kind.role(), probe, || {
+                connect(&config, permit)
+            }) {
             Ok(lane) => {
                 self.pool.note_provider_admitted(server, admission);
                 Ok(lane)
@@ -1126,7 +1129,11 @@ impl NntpClient {
                     ),
                 }
                 Err(LaneDialRefusal::Connect(
-                    BlockingBodyLaneAcquireError::from_connect_error(server, error),
+                    BlockingBodyLaneAcquireError::from_connect_error(
+                        server,
+                        error,
+                        kind == LaneKind::Post,
+                    ),
                 ))
             }
         }

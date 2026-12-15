@@ -135,7 +135,8 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
         (
             NntpError::AuthenticationFailed
             | NntpError::AuthenticationRejected
-            | NntpError::AccessDenied,
+            | NntpError::AccessDenied
+            | NntpError::GreetingAccessDenied,
             _,
         ) => (PostDisposition::WaitForCredentials, false),
         (NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }, _) => {

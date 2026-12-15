@@ -189,11 +189,14 @@ type refusal struct {
 	id, claimCode, stage, command, hold, heldCode, failStage string
 	reply                                                    int
 	backoff                                                  bool
+	// unreachable: the sticky fault is a failed dial, shown as backing
+	// off and then unreachable before it is cleared.
+	unreachable bool
 }
 
 func refusalCases() []Case {
 	refusals := []refusal{
-		{id: "greeting-502", claimCode: "502 at the greeting", stage: "greeting", command: "FAULT ADD greeting reply=502", hold: "POSTING_HELD_SERVER_REFUSED", heldCode: "POSTING_SERVER_REFUSED", failStage: "DIAL", reply: 502},
+		{id: "greeting-502", claimCode: "502 at the greeting", stage: "greeting", command: "FAULT ADD greeting reply=502", hold: "POSTING_HELD_SERVER_BACKING_OFF", failStage: "DIAL", reply: 502, backoff: true, unreachable: true},
 		{id: "greeting-400", claimCode: "400 at the greeting", stage: "greeting", command: "FAULT ADD greeting reply=400", hold: "POSTING_HELD_SERVER_BACKING_OFF", failStage: "DIAL", reply: 400, backoff: true},
 		{id: "auth-481", claimCode: "481 to AUTHINFO", stage: "auth", command: "FAULT ADD auth reply=481", hold: "POSTING_HELD_SERVER_REFUSED", heldCode: "POSTING_SERVER_REFUSED", failStage: "LOGIN", reply: 481},
 		{id: "auth-482", claimCode: "482 to AUTHINFO", stage: "auth", command: "FAULT ADD auth reply=482", hold: "POSTING_HELD_SERVER_REFUSED", heldCode: "POSTING_SERVER_REFUSED", failStage: "LOGIN", reply: 482},
@@ -217,9 +220,13 @@ func refusalCases() []Case {
 			// for certain; a set-aside lasts the quiet time.
 			oneShot.holds = []string{rf.hold}
 		}
+		onceClaim := fmt.Sprintf("A one-shot %s sets the server aside; after the quiet time the job completes with an exact store and no duplicate.", rf.claimCode)
+		if rf.backoff {
+			onceClaim = fmt.Sprintf("A one-shot %s is a failed dial: the job completes with no quiet time, an exact store and no duplicate.", rf.claimCode)
+		}
 		out = append(out, Case{
 			ID: "refusal-" + rf.id + "-once", Group: "refusals",
-			Claim: fmt.Sprintf("A one-shot %s sets the server aside; after the quiet time the job completes with an exact store and no duplicate.", rf.claimCode),
+			Claim: onceClaim,
 			Spec:  oneShot,
 		})
 		sticky := spec{
@@ -233,9 +240,20 @@ func refusalCases() []Case {
 			sticky.during = func(ctx context.Context, r *caseRun) error {
 				return stickyUncharged(ctx, r, rf.hold)
 			}
+			claim := fmt.Sprintf("A sticky %s backs off and charges no article; once cleared the job completes with no duplicate.", rf.claimCode)
+			if rf.unreachable {
+				sticky.holds = []string{"POSTING_HELD_SERVER_BACKING_OFF", "POSTING_HELD_SERVER_UNREACHABLE"}
+				sticky.during = func(ctx context.Context, r *caseRun) error {
+					if err := r.waitHold(ctx, "POSTING_HELD_SERVER_BACKING_OFF"); err != nil {
+						return err
+					}
+					return stickyUncharged(ctx, r, "POSTING_HELD_SERVER_UNREACHABLE")
+				}
+				claim = fmt.Sprintf("A sticky %s is redialled with backoff: the job shows SERVER_BACKING_OFF, then SERVER_UNREACHABLE, is never set aside or held, charges no article, and completes with no duplicate once cleared.", rf.claimCode)
+			}
 			out = append(out, Case{
 				ID: "refusal-" + rf.id + "-sticky", Group: "refusals",
-				Claim: fmt.Sprintf("A sticky %s backs off and charges no article; once cleared the job completes with no duplicate.", rf.claimCode),
+				Claim: claim,
 				Spec:  sticky,
 			})
 			continue

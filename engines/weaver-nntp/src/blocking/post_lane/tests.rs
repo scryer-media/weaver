@@ -965,6 +965,7 @@ fn every_error() -> Vec<NntpError> {
         NntpError::CommandNotRecognized,
         NntpError::TooManyConnections,
         NntpError::AccessDenied,
+        NntpError::GreetingAccessDenied,
         NntpError::ServerOverLimit { until_epoch_ms: 1 },
         NntpError::TlsRequired,
         NntpError::PostingNotPermitted,
@@ -1016,6 +1017,7 @@ fn name(error: &NntpError) -> &'static str {
         NntpError::CommandNotRecognized => "CommandNotRecognized",
         NntpError::TooManyConnections => "TooManyConnections",
         NntpError::AccessDenied => "AccessDenied",
+        NntpError::GreetingAccessDenied => "GreetingAccessDenied",
         NntpError::ServerOverLimit { .. } => "ServerOverLimit",
         NntpError::TlsRequired => "TlsRequired",
         NntpError::PostingNotPermitted => "PostingNotPermitted",
@@ -1059,9 +1061,10 @@ fn every_error_at_every_point_has_its_verdict() {
                     by_point((Rejected, true), (ResendSameId, false), (Rejected, true))(point)
                 }
                 "TlsRequired" => (ServerConfiguration, false),
-                "AuthenticationFailed" | "AuthenticationRejected" | "AccessDenied" => {
-                    (WaitForCredentials, false)
-                }
+                "AuthenticationFailed"
+                | "AuthenticationRejected"
+                | "AccessDenied"
+                | "GreetingAccessDenied" => (WaitForCredentials, false),
                 "TooManyConnections" | "ServerOverLimit" => (WaitForConnectionRoom, false),
                 "UnexpectedResponse" | "MalformedResponse" => (CheckBeforeResend, false),
                 _ => drop_by_point(point),
@@ -1537,6 +1540,8 @@ enum Meet {
     Serve,
     // Greet it, then refuse its login with 481.
     RefuseLogin,
+    // Greet it with 502, naming no connection limit, and hang up.
+    Greet502,
 }
 
 fn spawn_meeting_server(meetings: Vec<Meet>) -> (u16, JoinHandle<()>) {
@@ -1549,6 +1554,9 @@ fn spawn_meeting_server(meetings: Vec<Meet>) -> (u16, JoinHandle<()>) {
             let (mut socket, _) = listener.accept().unwrap();
             match meet {
                 Meet::HangUp => drop(socket),
+                Meet::Greet502 => {
+                    let _ = socket.write_all(b"502 access denied\r\n");
+                }
                 Meet::Serve => served.push(std::thread::spawn(move || {
                     serve_pool_connection(socket, b"340 send it\r\n", b"240 ok\r\n");
                 })),
@@ -1761,6 +1769,53 @@ fn a_login_refusal_on_either_route_holds_both() {
             "{refused_on:?}"
         );
     }
+}
+
+// A 502 greeting that names no connection limit refuses a download dial's
+// login, as before: the server is quarantined and waits out its refused
+// login. On a posting dial it is a failed dial: no login wait, no
+// quarantine, and the next posting dial is made at once and opens a lane.
+#[test]
+fn a_502_greeting_refuses_a_download_login_and_fails_a_posting_dial() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::Greet502]);
+    let (download, _) = counted_route(&runtime);
+    let body = pool_client(port, 1, download, None);
+    let body_error = refused_with(acquire_body(&body), "a 502 greeting opens no lane");
+    server.join().unwrap();
+    assert!(
+        matches!(
+            &body_error,
+            BlockingBodyLaneAcquireError::CredentialsRefused {
+                error: NntpError::GreetingAccessDenied,
+                ..
+            }
+        ),
+        "{body_error:?}"
+    );
+    assert_eq!(
+        body.pool().login_refusal_waits(),
+        crate::ServerSet::from([0])
+    );
+    assert!(body.pool().recovery_snapshot(0).quarantined);
+
+    let (port, server) = spawn_meeting_server(vec![Meet::Greet502, Meet::Serve]);
+    let (download, dials) = counted_route(&runtime);
+    let posting = pool_client(port, 1, download, None);
+    let post_error = refused_with(acquire_post(&posting), "a 502 greeting opens no lane");
+    assert!(
+        matches!(
+            &post_error,
+            BlockingBodyLaneAcquireError::Other(NntpError::GreetingAccessDenied)
+        ),
+        "{post_error:?}"
+    );
+    assert!(posting.pool().login_refusal_waits().is_empty());
+    assert!(!posting.pool().recovery_snapshot(0).quarantined);
+    let lane = acquire_post(&posting).expect("the next posting dial opens a lane");
+    assert_eq!(dials.dials(), 2);
+    drop(lane);
+    server.join().unwrap();
 }
 
 // A server that refuses a POST (440, or 500 where POST is unknown) has
