@@ -785,6 +785,7 @@ export function GeneralPanel() {
           kind: "section",
           id: "duplicates",
           title: t("next.general.duplicates"),
+          noteIsHelp: true,
           note: t("next.general.duplicatesNote"),
           fields: DUPLICATE_FIELDS.map(({ key, label, help }) => ({
             id: key,

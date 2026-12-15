@@ -34,7 +34,13 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
-import { Card, GroupHeading, SheetRow } from "@/next/components/cards";
+import {
+  Card,
+  GroupHeading,
+  RecordCard,
+  SheetRow,
+  type RecordCardModel,
+} from "@/next/components/cards";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
@@ -502,7 +508,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
       )}
       {help}
-      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:items-stretch [&>*]:text-left [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
+      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:text-left [&>:not(button)]:items-stretch [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
         <FieldControlView spec={field} />
       </div>
       {under}
@@ -548,6 +554,8 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -568,6 +576,8 @@ export interface SettingsTableRowModel {
   expanded?: boolean;
   /** What an open row shows under its columns, across the whole table. */
   detail?: ReactNode;
+  /** How the touch layout draws the row; without it, its cells stack behind their headers. */
+  touch?: RecordCardModel;
 }
 
 /** The rows of one kind in a table that lists several kinds under the same columns. */
@@ -585,6 +595,8 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -627,6 +639,8 @@ export interface SettingsTableModel {
    * list carries the ones that belong to that list.
    */
   footer?: ReactNode;
+  /** At touch width, each row is a card of its own instead of a row of one card. */
+  touchCards?: boolean;
 }
 
 /** An escape hatch for the few surfaces that are neither form nor table. */
@@ -637,6 +651,8 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
 }
@@ -750,27 +766,42 @@ function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
 const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
   const phone = useTouchLayout();
   if (phone) {
+    // A list of cards under headings of their own needs no heading over them.
+    const grouped =
+      block.kind === "table" &&
+      block.touchCards === true &&
+      block.rows.length === 0 &&
+      (block.groups ?? []).some((group) => group.rows.length > 0);
     return (
       <section
         aria-label={block.title}
         data-testid={testIds.section(block.id)}
         className="flex flex-none flex-col"
       >
-        <GroupHeading aside={block.note} testId={testIds.sectionNote(block.id)}>
-          <span className="flex items-center gap-2">
-            {block.title}
-            {block.tag}
-          </span>
-        </GroupHeading>
-        <Card>
-          <div className="-mb-px flex flex-col">
-            {block.kind === "section" ? (
-              <FieldRows fields={block.fields} />
-            ) : null}
-            {block.kind === "custom" ? block.body : null}
-            {block.kind === "table" ? <SettingsTable block={block} /> : null}
-          </div>
-        </Card>
+        {grouped ? null : (
+          <GroupHeading
+            aside={block.noteIsHelp ? undefined : block.note}
+            testId={testIds.sectionNote(block.id)}
+          >
+            <span className="flex items-center gap-2">
+              {block.title}
+              {block.tag}
+            </span>
+          </GroupHeading>
+        )}
+        {block.kind === "table" && block.touchCards ? (
+          <SettingsTable block={block} />
+        ) : (
+          <Card>
+            <div className="-mb-px flex flex-col">
+              {block.kind === "section" ? (
+                <FieldRows fields={block.fields} />
+              ) : null}
+              {block.kind === "custom" ? block.body : null}
+              {block.kind === "table" ? <SettingsTable block={block} /> : null}
+            </div>
+          </Card>
+        )}
       </section>
     );
   }
@@ -813,6 +844,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
   const tracks = columnStyle({
     base: "minmax(0, 1fr)",
@@ -826,85 +858,98 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
     // names what it opens, and answers Space as a button does.
     const disclosure = interactive && entry.expanded !== undefined;
     const detailId = `${block.id}-detail-${entry.id}`;
-    const line = (
-      <div
-        key={disclosure ? undefined : entry.id}
-        data-row-id={entry.id}
-        data-testid={testIds.row(block.id, entry.id)}
-        {...(interactive
-          ? {
-              role: "button",
-              tabIndex: 0,
-              ...(disclosure
-                ? {
-                    "aria-expanded": entry.expanded,
-                    "aria-controls": entry.expanded ? detailId : undefined,
-                  }
-                : {}),
-              onClick: () => onRowClick?.(entry.id),
-              onKeyDown: (event: React.KeyboardEvent) => {
-                if (event.target !== event.currentTarget && disclosure) {
-                  return;
+    const rowProps = {
+      "data-row-id": entry.id,
+      "data-testid": testIds.row(block.id, entry.id),
+      ...(interactive
+        ? {
+            role: "button",
+            tabIndex: 0,
+            ...(disclosure
+              ? {
+                  "aria-expanded": entry.expanded,
+                  "aria-controls": entry.expanded ? detailId : undefined,
                 }
-                if (
-                  event.key === "Enter" ||
-                  (disclosure && event.key === " ")
-                ) {
-                  event.preventDefault();
-                  onRowClick?.(entry.id);
-                }
-              },
-            }
-          : {})}
-        className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
-          interactive ? " cursor-pointer" : ""
-        }`}
-        style={tracks}
-      >
-        {entry.cells.map((cell, index) => {
-          const span = entry.spans?.[index] ?? 1;
-          // A spanning cell starts at the column whose header labels it.
-          const column = entry.cells
-            .slice(0, index)
-            .reduce<number>(
-              (sum, _, before) => sum + (entry.spans?.[before] ?? 1),
-              0,
-            );
-          const header = block.headers[column];
-          const labelled =
-            header !== undefined && header !== null && header !== "";
-          const centered = block.centered?.includes(index) ?? false;
-          return (
-            <div
-              key={index}
-              className={cn(
-                "flex min-w-0 items-center gap-3",
-                !labelled && "order-last justify-end sm:order-none",
-                centered
-                  ? "sm:justify-center"
-                  : !labelled && "sm:justify-start",
-                span > 1 && "sm:[grid-column:var(--wv-span)]",
-              )}
-              style={
-                span > 1
-                  ? ({ "--wv-span": `span ${span}` } as CSSProperties)
-                  : undefined
+              : {}),
+            onClick: () => onRowClick?.(entry.id),
+            onKeyDown: (event: React.KeyboardEvent) => {
+              if (event.target !== event.currentTarget && disclosure) {
+                return;
               }
-            >
-              {labelled ? (
-                <Eyebrow
-                  tone="rail"
-                  className="w-[104px] flex-none truncate text-[9.5px] sm:hidden"
-                >
-                  {header}
-                </Eyebrow>
-              ) : null}
-              {cell}
-            </div>
-          );
-        })}
-      </div>
-    );
+              if (event.key === "Enter" || (disclosure && event.key === " ")) {
+                event.preventDefault();
+                onRowClick?.(entry.id);
+              }
+            },
+          }
+        : {}),
+    };
+    const line =
+      touch && entry.touch !== undefined ? (
+        <RecordCard
+          key={disclosure ? undefined : entry.id}
+          model={entry.touch}
+          opens={interactive && !disclosure}
+          rowProps={rowProps}
+          className={
+            block.touchCards
+              ? "mx-3 mb-2 rounded-wv-card border border-wv-card-edge bg-wv-card"
+              : undefined
+          }
+        />
+      ) : (
+        <div
+          key={disclosure ? undefined : entry.id}
+          {...rowProps}
+          className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
+            interactive ? " cursor-pointer" : ""
+          }`}
+          style={tracks}
+        >
+          {entry.cells.map((cell, index) => {
+            const span = entry.spans?.[index] ?? 1;
+            // A spanning cell starts at the column whose header labels it.
+            const column = entry.cells
+              .slice(0, index)
+              .reduce<number>(
+                (sum, _, before) => sum + (entry.spans?.[before] ?? 1),
+                0,
+              );
+            const header = block.headers[column];
+            const labelled =
+              header !== undefined && header !== null && header !== "";
+            const centered = block.centered?.includes(index) ?? false;
+            return (
+              <div
+                key={index}
+                className={cn(
+                  "flex min-w-0 items-center gap-3",
+                  !labelled && "order-last justify-end sm:order-none",
+                  centered
+                    ? "sm:justify-center"
+                    : !labelled && "sm:justify-start",
+                  span > 1 && "sm:[grid-column:var(--wv-span)]",
+                )}
+                style={
+                  span > 1
+                    ? ({ "--wv-span": `span ${span}` } as CSSProperties)
+                    : undefined
+                }
+              >
+                {labelled ? (
+                  <Eyebrow
+                    tone="rail"
+                    className="w-[104px] flex-none truncate text-[9.5px] sm:hidden"
+                  >
+                    {header}
+                  </Eyebrow>
+                ) : null}
+                {cell}
+              </div>
+            );
+          })}
+        </div>
+      );
     if (!disclosure) {
       return line;
     }
@@ -948,7 +993,7 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               data-testid={testIds.tableEmpty(block.id)}
               className={`flex items-center gap-4 px-4 sm:px-6 py-5 text-[13px] text-wv-error-text${
                 block.add === undefined ? "" : " border-b border-wv-hairline"
-              }`}
+              }${block.touchCards ? " wv-touch-card" : ""}`}
             >
               <span className="min-w-0">{block.failure.message}</span>
               <SecondaryButton
@@ -964,7 +1009,7 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               data-testid={testIds.tableEmpty(block.id)}
               className={`px-4 sm:px-6 py-5 text-[13px] text-wv-muted${
                 block.add === undefined ? "" : " border-b border-wv-hairline"
-              }`}
+              }${block.touchCards ? " wv-touch-card" : ""}`}
             >
               {block.empty ?? t("next.settings.nothingConfigured")}
             </div>
@@ -977,14 +1022,20 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   aria-label={group.title}
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
-                  <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
-                    <Eyebrow>{group.title}</Eyebrow>
-                    {group.note === undefined ? null : (
-                      <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                        {group.note}
-                      </span>
-                    )}
-                  </div>
+                  {touch && block.touchCards ? (
+                    <GroupHeading aside={group.note}>
+                      {group.title}
+                    </GroupHeading>
+                  ) : (
+                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                      <Eyebrow>{group.title}</Eyebrow>
+                      {group.note === undefined ? null : (
+                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
+                          {group.note}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {group.rows.map(row)}
                 </section>
               ))}

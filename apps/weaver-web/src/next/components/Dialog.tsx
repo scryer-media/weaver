@@ -142,9 +142,9 @@ export function Dialog({
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
           {children}
         </div>
-        {/* On a phone the last button, the dialog's own action, takes a full line under the rest. */}
+        {/* On a phone the buttons share the width two to a line, so a third or fourth starts a new one. */}
         {footer === undefined ? null : (
-          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4 max-sm:border-t-0 max-sm:px-3 max-sm:pt-3 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:flex-nowrap max-sm:[&>*]:min-w-0 max-sm:[&>*]:flex-1 max-sm:[&>*]:justify-center">
+          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4 max-sm:border-t-0 max-sm:px-3 max-sm:pt-3 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:[&>*]:min-w-0 max-sm:[&>*]:flex-[1_1_40%] max-sm:[&>*]:justify-center">
             {footer}
           </div>
         )}

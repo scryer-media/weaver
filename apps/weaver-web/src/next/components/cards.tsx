@@ -218,3 +218,160 @@ export function StatRow({
     </div>
   );
 }
+
+/** The status at the head of a record's lines: a square of its colour, then its word. */
+export function RecordStatus({
+  color,
+  children,
+}: {
+  color: string;
+  children: ReactNode;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="size-[7px] flex-none"
+        style={{ background: color }}
+      />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+    </span>
+  );
+}
+
+/** A labelled figure on a line of a record's card: the label faint, then the value. */
+export function TouchFact({
+  label,
+  value,
+}: {
+  label: string;
+  value: ReactNode;
+}) {
+  return (
+    <span className="flex min-w-0 flex-wrap gap-x-2">
+      <span className="text-wv-faint">{label}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{value}</span>
+    </span>
+  );
+}
+
+/** What a record shows as a card: see {@link RecordCard}. */
+export interface RecordCardModel {
+  /** The record's name, for the actions sheet's title. */
+  name: string;
+  /** Drawn in place of the name, such as a host and its port. */
+  title?: ReactNode;
+  /** The title's look where it is the record's figure, such as a schedule's time. */
+  titleClassName?: string;
+  status?: ReactNode;
+  lines?: readonly ReactNode[];
+  /** A control at the card's end, such as an on/off toggle. */
+  end?: ReactNode;
+  /** The record's other actions, behind a "More actions" button at its end. */
+  actions?: ReactNode;
+  /** What tapping the record does, drawn at its end: editing it unless said otherwise. */
+  mark?: IconName;
+}
+
+/**
+ * One record of a list, at touch width: its name, a status, a line or two
+ * under it, and a control or an actions button at its end. The row itself
+ * carries what tapping it does; `rowProps` hold its role, keys and test id.
+ * A row that opens something and has nothing else at its end shows what it
+ * does, a pen unless the model names another mark.
+ */
+export function RecordCard({
+  model,
+  opens,
+  rowProps,
+  className,
+}: {
+  model: RecordCardModel;
+  opens: boolean;
+  rowProps: Record<string, unknown>;
+  className?: string;
+}) {
+  const t = useTranslate();
+  const [sheet, setSheet] = useState(false);
+  const stop = (event: { stopPropagation: () => void }) =>
+    event.stopPropagation();
+  return (
+    <div
+      {...rowProps}
+      className={cn(
+        "flex min-h-[60px] items-center gap-3 border-b border-wv-hairline py-3 pr-2 pl-4 text-left",
+        opens && "cursor-pointer active:bg-wv-row-hover",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <span
+          className={cn(
+            "min-w-0 truncate font-wv-mono text-[15px] leading-5 font-medium text-wv-fg",
+            model.titleClassName,
+          )}
+        >
+          {model.title ?? model.name}
+        </span>
+        {model.status === undefined ? null : (
+          <span className="font-wv-mono text-[13px] leading-[18px] text-wv-secondary">
+            {model.status}
+          </span>
+        )}
+        {(model.lines ?? []).map((line, index) => (
+          <span
+            key={index}
+            className="font-wv-mono text-[13px] leading-[18px] text-wv-muted [overflow-wrap:anywhere]"
+          >
+            {line}
+          </span>
+        ))}
+      </div>
+      {model.end === undefined ? null : (
+        <span
+          className="flex flex-none items-center pr-2"
+          onClick={stop}
+          onKeyDown={stop}
+        >
+          {model.end}
+        </span>
+      )}
+      {model.actions === undefined ? null : (
+        <span className="flex-none" onClick={stop} onKeyDown={stop}>
+          <button
+            type="button"
+            aria-label={t("next.common.moreActions")}
+            aria-haspopup="dialog"
+            aria-expanded={sheet}
+            onClick={() => setSheet(true)}
+            className="flex size-11 cursor-pointer items-center justify-center rounded-wv-control text-wv-secondary active:bg-wv-row-hover"
+          >
+            <Icon name="moreActions" size={20} />
+          </button>
+          <Dialog
+            open={sheet}
+            title={model.name}
+            onDismiss={() => setSheet(false)}
+          >
+            <div
+              className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
+              onClickCapture={(event) => {
+                if ((event.target as HTMLElement).closest("button"))
+                  setSheet(false);
+              }}
+            >
+              {model.actions}
+            </div>
+          </Dialog>
+        </span>
+      )}
+      {opens && model.end === undefined && model.actions === undefined ? (
+        <Icon
+          name={model.mark ?? "edit"}
+          size={20}
+          className="mr-2 flex-none text-wv-secondary"
+        />
+      ) : null}
+    </div>
+  );
+}

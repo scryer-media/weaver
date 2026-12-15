@@ -152,6 +152,7 @@ export function useProviderAccountsBlock({
     kind: "table",
     id: PROVIDER_ACCOUNTS_BLOCK,
     title: t("next.vpn.accounts"),
+    noteIsHelp: true,
     note: t("next.vpn.accountsNote"),
     columns: "minmax(0, 1fr) 160px 170px 330px",
     headers: [

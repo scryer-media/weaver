@@ -299,6 +299,7 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "interpreters",
       title: t("next.postProcessing.interpreters"),
+      noteIsHelp: true,
       note: t("next.postProcessing.interpretersNote"),
       fields: [
         {
@@ -351,6 +352,7 @@ export function ScriptConfigurationPanel() {
       kind: "section",
       id: "directory",
       title: t("next.postProcessing.directory"),
+      noteIsHelp: true,
       note: t("next.postProcessing.directoryNote"),
       fields: [
         {

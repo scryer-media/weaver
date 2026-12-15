@@ -1333,6 +1333,7 @@ export function ProxyEditor({
             title: isWireguard
               ? t("next.proxies.tunnel")
               : t("next.proxies.credentials"),
+            noteIsHelp: true,
             note: t("next.proxies.secretsNote"),
             fields: credentialFields,
           },
