@@ -27,7 +27,7 @@ const APPEARANCE_ACCESS_QUERY = gql`
 `;
 
 const SHORTCUT =
-  "flex h-8 max-sm:h-11 max-sm:rounded-wv-control max-sm:text-[13px] min-w-0 cursor-pointer items-center justify-center gap-1.5 border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] px-2 text-[12px] text-wv-secondary hover:border-wv-control/70 hover:bg-wv-chrome hover:text-wv-fg aria-expanded:border-[color:var(--wv-rail-accent)] aria-expanded:bg-[var(--wv-rail-selection)]";
+  "flex h-8 wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[13px] min-w-0 cursor-pointer items-center justify-center gap-1.5 border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] px-2 text-[12px] text-wv-secondary hover:border-wv-control/70 hover:bg-wv-chrome hover:text-wv-fg aria-expanded:border-[color:var(--wv-rail-accent)] aria-expanded:bg-[var(--wv-rail-selection)]";
 const PANEL =
   "border border-[color:var(--wv-rail-frame)] bg-[var(--wv-rail-panel)] shadow-wv-menu";
 const SOCIAL_LINKS = [
@@ -241,7 +241,7 @@ export const RailShortcuts = memo(function RailShortcuts({
                   role="menuitem"
                   tabIndex={-1}
                   data-testid={testId}
-                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-wv-secondary hover:bg-wv-menu-hover hover:text-wv-fg max-sm:min-h-11 max-sm:text-[14px]"
+                  className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-wv-secondary hover:bg-wv-menu-hover hover:text-wv-fg wv-touch:min-h-11 wv-touch:text-[14px]"
                   onClick={followLink}
                 >
                   <img

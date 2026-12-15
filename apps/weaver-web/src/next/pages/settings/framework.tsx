@@ -35,7 +35,7 @@ import {
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
 import { Card, GroupHeading, SheetRow } from "@/next/components/cards";
-import { usePhone } from "@/next/components/use-phone";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
 import { cn } from "@/lib/utils";
@@ -343,7 +343,7 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
 
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
-  const phone = usePhone();
+  const phone = useTouchLayout();
   const row = phone ? (
     <PhoneFieldRow field={field} />
   ) : field.wide ? (
@@ -748,7 +748,7 @@ function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
 
 /** One block; a block a panel kept from its last render is not drawn again. */
 const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
-  const phone = usePhone();
+  const phone = useTouchLayout();
   if (phone) {
     return (
       <section

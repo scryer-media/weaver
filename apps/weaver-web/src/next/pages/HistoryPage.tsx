@@ -52,6 +52,7 @@ import {
 } from "../components/phone-chips";
 import { useHoldToPick } from "../components/use-hold-to-pick";
 import { usePhone } from "../components/use-phone";
+import { useTouchLayout } from "../components/use-touch-layout";
 import {
   PhoneIconButton,
   PhoneSelectedCount,
@@ -732,11 +733,13 @@ export function HistoryPage() {
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
   const phone = usePhone();
+  // In the touch layout the list is cards under chips, and the pager ends it.
+  const touch = useTouchLayout();
   const [phoneMenu, setPhoneMenu] = useState<"sort" | null>(null);
   const [selectionSheet, setSelectionSheet] = useState(false);
-  const pagerAtEnd = phone || shortPhone;
-  // A phone draws the pager only when the list can have pages.
-  const pagerShown = !(phone && totalCount <= Math.min(...PAGE_SIZES));
+  const pagerAtEnd = touch || shortPhone;
+  // Cards draw the pager only when the list can have pages.
+  const pagerShown = !(touch && totalCount <= Math.min(...PAGE_SIZES));
   const openRow = useCallback(
     (id: number) => navigate(`/jobs/${id}`),
     [navigate],
@@ -963,7 +966,7 @@ export function HistoryPage() {
             />
           </MetricStrip>
 
-          {phone ? null : (
+          {touch ? null : (
             <>
               <Tabs
                 tabs={tabs}
@@ -1101,10 +1104,10 @@ export function HistoryPage() {
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
-          phone ? "gap-2 px-3 pb-4" : "bg-wv-list",
+          touch ? "gap-2 px-3 pb-4" : "bg-wv-list",
         )}
       >
-        {phone ? (
+        {touch ? (
           <PhoneChips
             name="history"
             tabs={tabs}
@@ -1159,7 +1162,7 @@ export function HistoryPage() {
           />
         ) : (
           days.map((day) =>
-            phone ? (
+            touch ? (
               <section key={day.key} className="flex flex-none flex-col gap-2">
                 <div className="-mx-3">
                   <GroupHeading
@@ -1335,7 +1338,7 @@ export function HistoryPage() {
           )
         )}
         {pagerAtEnd && pagerShown ? (
-          <div className={cn("mt-auto flex-none", phone && "-mx-3")}>
+          <div className={cn("mt-auto flex-none", touch && "-mx-3")}>
             {pager}
           </div>
         ) : null}

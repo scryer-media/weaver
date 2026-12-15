@@ -8,16 +8,25 @@
  * `bg-wv-chrome`, `text-wv-faint` and so on. Tailwind generates those
  * utilities from the `@theme` block below.
  *
- * Two rules the whole system depends on. Below the `sm` width a phone is held,
- * and what is touched there is rounded: cards, buttons, chips, fields,
- * switches, sheets, menus and the navigation marker take the `wv-` radii
- * below, always through a `max-sm:` utility. What is read stays square at
- * every width: segmented progress bars, status squares and chart bars. From
- * `sm` up the radius is 0 everywhere. The only shadows belong to what floats
+ * Two rules the whole system depends on. In the touch layout what is touched
+ * is rounded: cards, buttons, chips, fields, switches, sheets, menus and the
+ * navigation marker take the `wv-` radii below, always through a `wv-touch:`
+ * (or, for what only a phone has, `max-sm:`) utility. What is read stays square at
+ * every width: segmented progress bars, status squares and chart bars. Outside
+ * the touch layout the radius is 0 everywhere. The only shadows belong to what floats
  * over the page: menus, and on a phone the add button and the notice above it.
  */
 
 @import "tailwindcss";
+
+/*
+ * The touch layout: cards, sheets' rows, buttons, chips, switches and fields
+ * drawn for a finger. `useTouchLayout` (components/use-touch-layout.ts) holds
+ * the same media query for markup that differs by tree rather than by class;
+ * the two change together. `max-sm:` stays for what only a phone has: the
+ * bottom bar, the single column and full-width sheets.
+ */
+@custom-variant wv-touch (@media (width < 40rem));
 
 @theme static {
   /* Surfaces. */
@@ -653,18 +662,20 @@ html[data-weaver-android="phone"] .wv-hit-strip {
 }
 
 /*
- * At phone width a control drawn shorter than a finger, such as a 36px chip,
+ * In the touch layout a control drawn shorter than a finger, such as a 36px chip,
  * takes taps from an invisible band above and below it up to 44px tall. Its
  * row leaves that room free. `.wv-tap-kids` does the same for the buttons a
  * container holds.
  */
-@media (width < 40rem) {
-  .wv-tap,
-  .wv-tap-kids > button {
+.wv-tap,
+.wv-tap-kids > button {
+  @variant wv-touch {
     position: relative;
   }
-  .wv-tap::after,
-  .wv-tap-kids > button::after {
+}
+.wv-tap::after,
+.wv-tap-kids > button::after {
+  @variant wv-touch {
     content: "";
     position: absolute;
     inset-inline: 0;

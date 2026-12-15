@@ -17,6 +17,7 @@ import { FormRow } from "@/next/components/rows";
 import { Card, SheetRow } from "@/next/components/cards";
 import { Icon } from "@/next/components/icons";
 import { usePhone } from "@/next/components/use-phone";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import {
   PrimaryButton,
   Segmented,
@@ -93,6 +94,7 @@ export function AddNzbDialog({
 }) {
   const t = useTranslate();
   const phone = usePhone();
+  const touch = useTouchLayout();
   // A phone shows the link field once Paste link is tapped, or once it holds a link.
   const [linkShown, setLinkShown] = useState(false);
   if (!open && linkShown) setLinkShown(false);
@@ -211,7 +213,7 @@ export function AddNzbDialog({
         </>
       }
     >
-      {phone ? (
+      {touch ? (
         <PhoneAddBody
           upload={upload}
           torrentsOn={torrentsOn}
@@ -240,7 +242,7 @@ export function AddNzbDialog({
             }}
             className={cn(
               "flex h-[104px] flex-none cursor-pointer flex-col items-center justify-center gap-2 border border-dashed text-[13px]",
-              "mx-6 mt-5 max-sm:mx-4 max-sm:mt-1 max-sm:h-[88px] max-sm:rounded-wv-card max-sm:px-4 max-sm:text-center",
+              "mx-6 mt-5 wv-touch:mx-4 wv-touch:mt-1 wv-touch:h-[88px] wv-touch:rounded-wv-card wv-touch:px-4 wv-touch:text-center",
               upload.dragging
                 ? "border-wv-accent bg-wv-selected text-wv-strong"
                 : "border-wv-control bg-wv-input text-wv-muted hover:border-wv-control-hover-strong",
@@ -270,7 +272,7 @@ export function AddNzbDialog({
           </button>
 
           {upload.error === null ? null : (
-            <div className="mx-6 mt-4 border border-wv-danger-border bg-wv-button px-4 py-3 text-[12.5px] text-wv-error-text max-sm:mx-4 max-sm:rounded-wv-control">
+            <div className="mx-6 mt-4 border border-wv-danger-border bg-wv-button px-4 py-3 text-[12.5px] text-wv-error-text wv-touch:mx-4 wv-touch:rounded-wv-control">
               {upload.error}
             </div>
           )}

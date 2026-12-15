@@ -24,27 +24,27 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { SheetRow } from "./cards";
-import { usePhone } from "./use-phone";
+import { useTouchLayout } from "./use-touch-layout";
 
 const CHOICE_STYLES = {
   tile: {
-    base: "gap-2 border px-2 py-1 text-xs focus-visible:outline-offset-2 max-sm:min-h-11 max-sm:rounded-wv-control max-sm:text-[13px]",
+    base: "gap-2 border px-2 py-1 text-xs focus-visible:outline-offset-2 wv-touch:min-h-11 wv-touch:rounded-wv-control wv-touch:text-[13px]",
     selected: "border-wv-accent bg-wv-row-picked text-wv-fg",
     idle: "border-wv-control bg-wv-input text-wv-secondary hover:bg-wv-row-hover",
   },
   row: {
-    base: "min-h-7 min-w-0 gap-2 px-1.5 text-left text-xs max-sm:min-h-11 max-sm:rounded-wv-check max-sm:text-[13px]",
+    base: "min-h-7 min-w-0 gap-2 px-1.5 text-left text-xs wv-touch:min-h-11 wv-touch:rounded-wv-check wv-touch:text-[13px]",
     selected: "bg-[var(--wv-rail-selection)] font-medium text-wv-fg",
     idle: "text-wv-secondary hover:bg-wv-row-hover",
   },
   segment: {
-    base: "min-h-7 min-w-0 justify-center border-b px-1 text-[11px] max-sm:min-h-11 max-sm:text-[13px]",
+    base: "min-h-7 min-w-0 justify-center border-b px-1 text-[11px] wv-touch:min-h-11 wv-touch:text-[13px]",
     selected:
       "border-[color:var(--wv-rail-accent)] bg-[var(--wv-rail-selection)] font-medium text-wv-fg",
     idle: "border-transparent text-wv-secondary hover:bg-wv-row-hover",
   },
   swatch: {
-    base: "h-7 min-w-0 justify-center border max-sm:h-11 max-sm:rounded-wv-check",
+    base: "h-7 min-w-0 justify-center border wv-touch:h-11 wv-touch:rounded-wv-check",
     selected:
       "border-[color:var(--wv-rail-accent)] bg-[var(--wv-rail-selection)]",
     idle: "border-transparent hover:border-[color:var(--wv-rail-frame)] hover:bg-wv-row-hover",
@@ -184,7 +184,7 @@ export function AppearancePicker({
         })),
       },
     );
-  const phone = usePhone();
+  const touch = useTouchLayout();
   const label = (name: string) => t(`next.appearance.${name.toLowerCase()}`);
   // The store blocks overlapping saves. Keep the focused choice mounted and
   // focused in the compact popover while a save is pending.
@@ -320,7 +320,7 @@ export function AppearancePicker({
           })}
         </div>
       </div>
-      {!compact && phone && (
+      {!compact && touch && (
         <SheetRow
           label={t("next.appearance.progress")}
           value={
@@ -338,7 +338,7 @@ export function AppearancePicker({
           />
         </SheetRow>
       )}
-      {!compact && !phone && (
+      {!compact && !touch && (
         <ProgressColors
           value={value}
           idPrefix={idPrefix}

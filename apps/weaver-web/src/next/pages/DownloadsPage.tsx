@@ -145,6 +145,7 @@ import {
   PhoneTopBar,
 } from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
 import {
   AttentionBlock,
@@ -1071,15 +1072,18 @@ export function DownloadsPage() {
 
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
-  // At phone width the queue is cards, the tabs are chips at the top of the
-  // list, and the pager ends the list.
+  // The phone keeps its own bars: the top bar, the add button and the
+  // selection sheet.
   const phone = usePhone();
+  // In the touch layout the queue is cards, the tabs are chips at the top of
+  // the list, and the pager ends the list.
+  const touch = useTouchLayout();
   const [searchShown, setSearchShown] = useState(false);
   // The top bar folds to one line once the list scrolls.
   const [scrolled, setScrolled] = useState(false);
   const [phoneMenu, setPhoneMenu] = useState<"sort" | "priority" | null>(null);
   const [selectionSheet, setSelectionSheet] = useState(false);
-  const pagerAtEnd = phone || shortPhone;
+  const pagerAtEnd = touch || shortPhone;
   const pager = (
     <Pagination
       pageIndex={clampedPage}
@@ -1427,7 +1431,7 @@ export function DownloadsPage() {
           </div>
 
           <Tabs
-            className="max-sm:hidden"
+            className="wv-touch:hidden"
             tabs={queueTabs}
             active={tab}
             onSelect={(next) => reset(() => setTab(next))}
@@ -1574,11 +1578,11 @@ export function DownloadsPage() {
           }
           className={cn(
             "@container flex min-h-0 flex-1 flex-col overflow-y-auto",
-            phone ? "gap-2 px-3 pb-24" : "bg-wv-list",
+            touch ? "gap-2 px-3 pb-24" : "bg-wv-list",
             showingStale && "opacity-60",
           )}
         >
-          {phone ? (
+          {touch ? (
             <PhoneChips
               name="queue"
               tabs={queueTabs}
@@ -1656,15 +1660,15 @@ export function DownloadsPage() {
                   heldOf={heldValue}
                   holdOf={holdValue}
                   diskOf={diskValue}
-                  phone={phone}
+                  phone={touch}
                 />
               ))}
             </QueueEtaContext>
           )}
           {pagerAtEnd &&
-          // A phone draws the pager only when the list can have pages.
-          !(phone && page.totalCount <= Math.min(...PAGE_SIZES)) ? (
-            <div className={cn("mt-auto flex-none", phone && "-mx-3")}>
+          // Cards draw the pager only when the list can have pages.
+          !(touch && page.totalCount <= Math.min(...PAGE_SIZES)) ? (
+            <div className={cn("mt-auto flex-none", touch && "-mx-3")}>
               {pager}
             </div>
           ) : null}

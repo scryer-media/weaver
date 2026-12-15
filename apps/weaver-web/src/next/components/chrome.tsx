@@ -101,7 +101,7 @@ export function MetricStrip({
   return (
     <div
       className={cn(
-        "grid flex-none border-b border-wv-line-strong bg-wv-chrome max-sm:mx-3 max-sm:mb-2 max-sm:overflow-hidden max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card",
+        "grid flex-none border-b border-wv-line-strong bg-wv-chrome wv-touch:mx-3 wv-touch:mb-2 wv-touch:overflow-hidden wv-touch:rounded-wv-card wv-touch:border-b-0 wv-touch:bg-wv-card",
         className,
       )}
       style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))` }}
@@ -197,7 +197,7 @@ export function MetricCell({
         className={cn(
           "truncate font-wv-mono",
           // A phone keeps no empty line under a value.
-          note === undefined && "max-sm:hidden",
+          note === undefined && "wv-touch:hidden",
           variant === "stat" || variant === "hero"
             ? "text-[10.5px] text-wv-faint"
             : "text-[11px] text-wv-muted",
@@ -281,7 +281,7 @@ export function DetailBlock({
           ? "border-r border-b border-wv-hairline pb-5"
           : "border-b border-wv-line-strong pb-[22px]",
         // On a phone each block is a card of its own.
-        "max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4",
+        "wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border-0 wv-touch:bg-wv-card wv-touch:pt-[14px] wv-touch:pb-4",
         className,
       )}
     >
@@ -291,7 +291,7 @@ export function DetailBlock({
           <span className="font-wv-mono text-[11px] text-wv-note">{note}</span>
         )}
         {right === undefined ? null : (
-          <span className="wv-tap-kids ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle max-sm:text-[12px] max-sm:has-[>button]:overflow-visible">
+          <span className="wv-tap-kids ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle wv-touch:text-[12px] wv-touch:has-[>button]:overflow-visible">
             {right}
           </span>
         )}

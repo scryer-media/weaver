@@ -15,6 +15,7 @@ import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell } from "../../shell/NextShell";
 import { PhoneIconButton, PhoneTopBar } from "../../shell/PhoneShell";
 import { usePhone } from "../../components/use-phone";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { cn } from "@/lib/utils";
 import { PanelListBlock } from "../../shell/rail-blocks";
 import { useNextDataSelector } from "../../data/next-data";
@@ -179,6 +180,7 @@ export function SettingsPage() {
   const serverCount = useNextDataSelector((data) => data.providers.length);
 
   const phone = usePhone();
+  const touch = useTouchLayout();
   const location = useLocation();
   // More's search button opens a panel with the field already showing.
   const [searchShown, setSearchShown] = useState(
@@ -362,7 +364,7 @@ export function SettingsPage() {
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
-          phone ? "pb-4" : "bg-wv-list",
+          touch ? "pb-4" : "bg-wv-list",
         )}
       >
         <SettingsShellProvider
