@@ -16,7 +16,12 @@ use weaver_server_base::runtime::shutdown_steps::{
 };
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
-const UU_SPOOL_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+// 4 GiB, or the whole address space where that is smaller.
+const UU_SPOOL_MAX_BYTES: usize = if (usize::MAX as u64) < (4u64 << 30) {
+    usize::MAX
+} else {
+    (4u64 << 30) as usize
+};
 const UU_SPOOL_WRITE_BACKLOG_MULTIPLIER: usize = 8;
 const UU_SPOOL_MIN_SEGMENTS: usize = 1_024;
 const UU_SPOOL_MAX_SEGMENTS: usize = 16_384;
@@ -303,6 +308,7 @@ impl Pipeline {
         }
         crate::post_processing::events::wake_queue(db.clone());
         let nntp = Arc::new(nntp);
+        shared_state.set_nntp_client(Arc::clone(&nntp));
         shared_state.set_nntp_runtime_activation(NntpRuntimeActivation {
             generation: 0,
             configured_connections: total_connections,
@@ -532,14 +538,18 @@ impl Pipeline {
             login_refusal_sets_examined: Default::default(),
             last_download_dispatch_stall_log_at: None,
             download_dispatch_liveness_since: None,
+            download_dispatch_explained_at: None,
             download_dispatch_stall: None,
             download_stall_recovery,
             download_pass_fill_servers: None,
+            download_pass_posting_filled: weaver_nntp::ServerSet::EMPTY,
+            download_lanes_yielding_to_posts: HashMap::new(),
             download_pass_provider_policy: None,
             download_retry_storm_window: None,
             download_retry_storm: None,
             owned_lane_acquire_failure_log_throttle: Default::default(),
             dispatch_ineligible_log_throttle: Default::default(),
+            disk_unadmitted_log_throttle: Default::default(),
             dispatch_slot_wait_log_throttle: Default::default(),
             last_owned_lane_acquire_failure_at: None,
             download_lanes_under_cap_since: None,
@@ -1216,6 +1226,10 @@ impl Pipeline {
         // at any point after a dispatch pass, even while the loop is busy with
         // another arm, wakes the next wait.
         let mut server_health = self.nntp.pool().server_health_changes();
+        // Likewise for the sockets holding each server's permits, heard only
+        // while the last pass found a server filled by posting: a posting
+        // lane letting its permit go is then what the waiting work needs.
+        let mut permit_returns = self.nntp.pool().permit_returns();
         'turn: loop {
             let mut turn_timer = weaver_server_base::operations::instrumentation::TurnTimer::new(
                 &turn_metrics.pipeline_histograms.turn_duration,
@@ -1225,6 +1239,10 @@ impl Pipeline {
             // their waiting work a pass.
             if !server_health.follows(self.nntp.pool()) {
                 server_health = self.nntp.pool().server_health_changes();
+                self.download_dispatch_wake = true;
+            }
+            if !permit_returns.follows(self.nntp.pool()) {
+                permit_returns = self.nntp.pool().permit_returns();
                 self.download_dispatch_wake = true;
             }
             if queue.read(|inner| inner.globals.shutting_down) {
@@ -1631,6 +1649,20 @@ impl Pipeline {
                             }
                             () = server_health.changed(), if open!(24) => {
                                 hear!(24);
+                                turn_timer.resume(PipelinePhase::ServerHealth);
+                                self.download_dispatch_wake = true;
+                            }
+                            // A server the last pass found filled by posting
+                            // had a socket open, idle or close, or a post
+                            // start or end its wait: its permit may be back.
+                            // Heard only with nothing in flight: lanes at
+                            // work bring their own passes.
+                            () = permit_returns.changed(self.download_pass_posting_filled),
+                                if open!(32)
+                                    && !self.download_pass_posting_filled.is_empty()
+                                    && self.articles_in_flight == 0
+                                    && self.active_download_connections == 0 => {
+                                hear!(32);
                                 turn_timer.resume(PipelinePhase::ServerHealth);
                                 self.download_dispatch_wake = true;
                             }

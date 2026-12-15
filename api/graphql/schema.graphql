@@ -1476,10 +1476,14 @@ type GeneralSettings {
 	duplicatePolicy: DuplicatePolicySettings!
 	seeding: SeedingPolicySettings
 	"""
-	The global upload cap in bytes per second; absent is none.
+	The upload cap each torrent takes, in bytes per second, when neither
+	its rule nor its category sets one; absent is none. It does not limit
+	usenet posting: the bandwidth upload rate (`setBandwidth`
+	`uploadBps`) limits posting and seeding together.
 	"""
 	uploadCap: Int
 	torrent: TorrentSettings!
+	posting: PostingSettings!
 }
 
 input GeneralSettingsInput {
@@ -1499,10 +1503,14 @@ input GeneralSettingsInput {
 	duplicatePolicy: DuplicatePolicySettingsInput
 	seeding: SeedingPolicyInput
 	"""
-	The global upload cap in bytes per second; null removes it.
+	The upload cap each torrent takes, in bytes per second, when neither
+	its rule nor its category sets one; null removes it. It does not
+	limit usenet posting: the bandwidth upload rate (`setBandwidth`
+	`uploadBps`) limits posting and seeding together.
 	"""
 	uploadCap: Int
 	torrent: TorrentSettingsInput
+	posting: PostingSettingsInput
 }
 
 type GlobalQueueState {
@@ -2741,12 +2749,82 @@ type MutationRoot {
 	resetServerDownloadQuotaUsage(id: Int!): Server!
 	"""
 	Test a saved NNTP server using its decrypted persisted credentials.
+	With `posting`, the test runs over the route the server posts on: its
+	posting route, or its download route when it has none. The test logs
+	in and never posts.
 	"""
-	testConfiguredServerConnection(id: Int!): TestConnectionResult!
+	testConfiguredServerConnection(id: Int!, posting: Boolean! = false): TestConnectionResult!
 	"""
-	Test connectivity to an NNTP server without saving it.
+	Test connectivity to an NNTP server without saving it. With
+	`posting`, the test runs over the input's posting route, or over its
+	download route when the input gives none. The test logs in and never
+	posts.
 	"""
-	testConnection(input: ServerInput!): TestConnectionResult!
+	testConnection(input: ServerInput!, posting: Boolean! = false): TestConnectionResult!
+	"""
+	Make a usenet upload job: its settings resolved over its overrides,
+	its profile, the saved defaults and the built-in values, and frozen
+	into it. Queued behind the jobs before it.
+	"""
+	createPostingJob(input: PostingJobInput!): UploadJob!
+	"""
+	Pause an upload job: a run under way stops after the article in
+	flight, its staging kept. Taken while posting is off too.
+	"""
+	pauseUploadJob(id: Int!): UploadJob!
+	"""
+	Resume a paused or held upload job: it goes back to the queue.
+	Refused with `POSTING_DISABLED` for a usenet job while posting is
+	off, and with `TORRENTS_DISABLED` for a torrent job while torrents
+	are off.
+	"""
+	resumeUploadJob(id: Int!): UploadJob!
+	"""
+	Cancel an upload job: a run under way stops and its staging is
+	deleted. Taken while posting is off too.
+	"""
+	cancelUploadJob(id: Int!): UploadJob!
+	"""
+	Remove an upload job that is settled, paused, queued or held: its
+	row, state, tags and NZB or .torrent file. A torrent that seeds a
+	made .torrent stays. The job as it was. Taken while posting or
+	torrents are off too.
+	"""
+	removeUploadJob(id: Int!): UploadJob!
+	"""
+	Make a torrent job: a .torrent made of one file or folder, seeded
+	in place once made unless `startSeeding` is false. Queued behind the
+	torrent jobs before it; one is made at a time. Refused with
+	`TORRENTS_DISABLED` while torrents are off.
+	"""
+	createTorrentJob(input: TorrentJobInput!): UploadJob!
+	"""
+	Add the tracker's copy of a created torrent job's .torrent. The same
+	data seeds in its place (`REPLACED`), the same info hash adds its
+	trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
+	does not describe the same data is refused with
+	`TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
+	with `TORRENTS_DISABLED` while torrents are off.
+	"""
+	addTrackerTorrent(id: Int!, torrent: Upload!): TrackerTorrentResult!
+	"""
+	Save the posting defaults, replacing those saved before. Jobs
+	already made keep their frozen settings.
+	"""
+	savePostingDefaults(settings: PostingJobSettingsInput!): PostingJobSettings!
+	"""
+	Save a posting profile under `name`, replacing one of that name.
+	`servers` are the ids of the servers its jobs post to, in the order
+	they take them; empty, null or left out, for every server that may post.
+	An id listed twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`.
+	"""
+	savePostingProfile(name: String!, settings: PostingJobSettingsInput!, servers: [Int!]): PostingProfile!
+	"""
+	Delete the posting profile `name`: whether there was one. Jobs made
+	from it keep their frozen settings.
+	"""
+	deletePostingProfile(name: String!): Boolean!
 	"""
 	Make tags no job carries yet. Answers every tag.
 	"""
@@ -2913,8 +2991,10 @@ type MutationRoot {
 	resumeQueueItems(target: QueueBatchTarget!): QueueBatchResult!
 	"""
 	Cancel and remove every job the target names, as one queue change.
+	With `deleteTorrentFiles: false` the files of the torrents among them
+	stay on disk; every other job is cancelled the same either way.
 	"""
-	cancelQueueItems(target: QueueBatchTarget!): QueueBatchResult!
+	cancelQueueItems(target: QueueBatchTarget!, deleteTorrentFiles: Boolean! = true): QueueBatchResult!
 	"""
 	Move every job the target names into `category`; the empty string
 	clears it.
@@ -3095,6 +3175,13 @@ type MutationRoot {
 	rerunPostProcessing(jobId: Int!): Boolean!
 	cancelJobPostProcessing(jobId: Int!): Boolean!
 	updateWebAppearance(input: WebAppearanceInput!): WebAppearance!
+	"""
+	Keeps a confirmation from being shown again, and answers every id
+	kept. An id is 1 to 64 characters of `a-z`, `0-9`, `.` and `-`
+	(`CONFIRMATION_ID_INVALID`); at most 64 are kept
+	(`CONFIRMATIONS_FULL`). An id already kept is answered as it is.
+	"""
+	dismissConfirmation(id: String!): [String!]!
 	updateArchivePasswordSettings(passwords: [String!], passwordFile: String): ArchivePasswordSettings!
 	"""
 	Choose how hard Weaver leans on this machine.
@@ -3239,6 +3326,11 @@ type MutationRoot {
 	"""
 	setTorrentFirstLastPieceFirst(id: Int!, firstLastPieceFirst: Boolean!): Torrent!
 	"""
+	Super-seed the torrent, or not. It super-seeds only while it holds
+	every piece, and a check that ends short of that turns it off.
+	"""
+	setTorrentSuperSeeding(id: Int!, superSeeding: Boolean!): Torrent!
+	"""
 	Ban a peer's address from the torrent: an IP, or an IP and port
 	whose port is ignored.
 	"""
@@ -3286,6 +3378,11 @@ type MutationRoot {
 	again, as one unit.
 	"""
 	setTorrentsForced(ids: [Int!]!, forced: Boolean!): QueueBatchResult!
+	"""
+	Super-seed each torrent named, or not, as `setTorrentSuperSeeding`
+	sets one torrent's, as one unit.
+	"""
+	setTorrentsSuperSeeding(ids: [Int!]!, superSeeding: Boolean!): QueueBatchResult!
 	"""
 	Set both of each named torrent's own limits in bytes per second, as
 	`setTorrentRateLimits` sets one torrent's, as one unit.
@@ -3426,6 +3523,7 @@ enum NetworkConsumerKind {
 	TORRENT_DEFAULT
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
+	SERVER_POSTING
 }
 
 """
@@ -3676,6 +3774,549 @@ input PostProcessingSettingsInput {
 	Omission keeps the present choice.
 	"""
 	globalScriptsRun: GlobalScriptsRun
+}
+
+"""
+Why a running posting job sends nothing now. A live value, not a status.
+"""
+type PostingHold {
+	"""
+	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
+	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
+	`POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+	`POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
+	`POSTING_HELD_SERVER_BUSY`.
+	"""
+	code: String!
+	"""
+	The name of the egress that holds it; `None` for every code but the
+	two upload ones.
+	"""
+	egress: String
+}
+
+"""
+A posting job to make. `inputs` are files and folders inside `baseDir`,
+absolute or relative to it; `baseDir` lies inside a folder the caller
+may place downloads in.
+"""
+input PostingJobInput {
+	name: String!
+	baseDir: String!
+	inputs: [String!]!
+	"""
+	The profile whose settings it takes under its own.
+	"""
+	profile: String
+	overrides: PostingJobSettingsInput
+	"""
+	At most 32 tags of at most 64 bytes each; more, or a longer one, is
+	refused with `POSTING_PLAN_INVALID`.
+	"""
+	tags: [String!]! = []
+	"""
+	The ids of the servers it posts to, in the order it takes them, in
+	place of its profile's: null takes the profile's list, an empty list
+	every server that may post. Fixed when the job is made. An id listed
+	twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`; a server that may not post now is kept,
+	and the job waits for one of its servers.
+	"""
+	servers: [Int!]
+}
+
+"""
+One layer of posting settings; a null field is not set by the layer.
+Durations are milliseconds. `laneCount` is null when it is as many
+connections as the servers that may post have.
+"""
+type PostingJobSettings {
+	groups: [String!]
+	from: String
+	domain: String
+	obfuscation: PostingObfuscation
+	articleBytes: Int
+	lineLength: Int
+	check: Boolean
+	checkDelayMs: Int
+	rejectedRetries: Int
+	rejectedReposts: Int
+	checkTries: Int
+	recheckDelayMs: Int
+	missingReposts: Int
+	resends: Int
+	busyRetryMs: Int
+	recovery: PostingRecovery
+	laneCount: Int
+	packaging: PostingPackaging
+	compress: Boolean
+}
+
+"""
+One layer of posting settings; a field left out is taken from the next
+layer. Durations are milliseconds.
+"""
+input PostingJobSettingsInput {
+	"""
+	The newsgroups to post to.
+	"""
+	groups: [String!]
+	"""
+	The poster's From header.
+	"""
+	from: String
+	"""
+	The domain of Message-IDs.
+	"""
+	domain: String
+	obfuscation: PostingObfuscation
+	"""
+	The payload bytes of one article.
+	"""
+	articleBytes: Int
+	"""
+	The yEnc line length.
+	"""
+	lineLength: Int
+	"""
+	Whether posted articles are checked on the server.
+	"""
+	check: Boolean
+	checkDelayMs: Int
+	rejectedRetries: Int
+	rejectedReposts: Int
+	checkTries: Int
+	recheckDelayMs: Int
+	missingReposts: Int
+	resends: Int
+	busyRetryMs: Int
+	recovery: PostingRecovery
+	"""
+	The most connections the job posts on at once.
+	"""
+	laneCount: Int
+	packaging: PostingPackaging
+	"""
+	Whether a 7z job compresses the members that are not already
+	compressed; off, every member is stored.
+	"""
+	compress: Boolean
+}
+
+"""
+The entries the job's inputs hold that it leaves out.
+"""
+type PostingLeftOut {
+	"""
+	The first 20 found.
+	"""
+	listed: [PostingLeftOutEntry!]!
+	"""
+	All of them.
+	"""
+	count: Int!
+}
+
+"""
+An entry the job's inputs hold that it leaves out.
+"""
+type PostingLeftOutEntry {
+	"""
+	Its path below its picked input, bytes that are not UTF-8 shown as
+	U+FFFD, a long name cut in its middle for display.
+	"""
+	path: String!
+	reason: PostingLeftOutReason!
+}
+
+"""
+Why an entry the job's inputs hold is left out.
+"""
+enum PostingLeftOutReason {
+	"""
+	A file or folder an operating system keeps beside the payload, such
+	as `.DS_Store`, `Thumbs.db` or `._` files. A folder is left out with
+	all it holds.
+	"""
+	OS_METADATA
+}
+
+"""
+How much of a job's names a post hides.
+"""
+enum PostingObfuscation {
+	"""
+	Names posted as they are.
+	"""
+	NONE
+	"""
+	File names hidden in subjects.
+	"""
+	NAMES
+	"""
+	Subjects, posters and Message-IDs hidden.
+	"""
+	FULL
+}
+
+"""
+How a job's files are posted.
+"""
+enum PostingPackaging {
+	"""
+	Each file posted as it is.
+	"""
+	DIRECT
+	"""
+	The files packed into one 7z archive, which is posted in their place.
+	"""
+	SEVEN_Z
+}
+
+"""
+What a posting job would be, before it is made.
+"""
+type PostingPlan {
+	"""
+	The files it posts, recovery files not counted. In 7z mode, the
+	files packed into its archive.
+	"""
+	fileCount: Int!
+	"""
+	The articles it posts, recovery articles counted.
+	"""
+	articleCount: Int!
+	"""
+	The bytes of its files; in 7z mode the archive's estimate: every
+	member at its size plus the 7z framing, an upper bound when members
+	are compressed.
+	"""
+	payloadBytes: Int!
+	"""
+	The recovery set's bytes, estimated from its shape.
+	"""
+	recoveryBytes: Int!
+	"""
+	The disk space staging needs while it runs: the recovery set, and in
+	7z mode the archive.
+	"""
+	stagingBytes: Int!
+	"""
+	In 7z mode, the one archive it posts, `{name}.7z`; null otherwise.
+	"""
+	archiveName: String
+	"""
+	Empty files among its inputs.
+	"""
+	emptyFileCount: Int!
+	"""
+	Empty folders among its inputs.
+	"""
+	emptyDirCount: Int!
+	"""
+	Whether its empty files and folders are posted, packed in its 7z
+	archive. In direct mode they are left out, unless the PAR3 set
+	records them.
+	"""
+	packsEmptyEntries: Boolean!
+	"""
+	Whether its empty files and folders are recorded in its PAR3 set, so
+	a repair can make them: in direct mode with PAR3.
+	"""
+	par3RecordsEmptyEntries: Boolean!
+	settings: PostingResolvedSettings!
+	"""
+	The ids of the servers it chose, in the order it takes them: its
+	own list, or else its profile's. Empty when it posts to every server
+	that may post.
+	"""
+	servers: [Int!]!
+	"""
+	The files, empty files and empty folders it would post, or name in
+	its recovery set or archive, under a name other than their own.
+	"""
+	renamedFiles: PostingRenames!
+	"""
+	The operating system's own files and folders its inputs hold, which
+	it leaves out.
+	"""
+	leftOutFiles: PostingLeftOut!
+	"""
+	Whether some file sits in a folder below its picked input. Each file
+	is posted under its bare name; its folders are kept only by the
+	recovery set or 7z archive.
+	"""
+	filesInFolders: Boolean!
+	"""
+	Whether files sit in folders and no PAR2, PAR3 or 7z archive keeps
+	those folders: a download holds the files without them.
+	"""
+	foldersNotCarried: Boolean!
+	"""
+	The servers it would post to, by their saved settings, with the
+	route its posts take. Chose none: each active server that may post,
+	in the order they are taken (priority, then id). Chose some: those
+	of them that exist, in its order, each with whether it may post now.
+	Read when asked for.
+	"""
+	postingServers: [PostingServerRoute!]!
+}
+
+"""
+A saved posting profile.
+"""
+type PostingProfile {
+	name: String!
+	settings: PostingJobSettings!
+	"""
+	The ids of the servers its jobs post to, in the order they take
+	them; empty for every server that may post. An id whose server was
+	deleted stays until the profile is saved again; a job planned from
+	the profile then is refused with `POSTING_SERVERS_INVALID`.
+	"""
+	servers: [Int!]!
+}
+
+"""
+A running posting job's progress, read from memory.
+"""
+type PostingProgress {
+	phase: UploadJobStatus!
+	"""
+	Articles delivered, earlier runs included.
+	"""
+	postedArticles: Int!
+	"""
+	Distinct articles a server accepted, earlier runs included, delivered
+	or not yet checked: a part posted again counts once.
+	"""
+	sentArticles: Int!
+	"""
+	Articles a check found, earlier runs included.
+	"""
+	checkedArticles: Int!
+	"""
+	Bytes this run has sent.
+	"""
+	bytes: Int!
+	failedTries: Int!
+	reposts: Int!
+	elapsedMs: Int!
+	"""
+	What holds every lane of the job now; `None` while it is sending.
+	"""
+	hold: PostingHold
+	"""
+	A torrent job's pieces hashed this run; null for a usenet job.
+	"""
+	hashedPieces: Int
+}
+
+"""
+The recovery set a post carries.
+"""
+enum PostingRecovery {
+	"""
+	No recovery files.
+	"""
+	NONE
+	"""
+	A PAR2 set.
+	"""
+	PAR_2
+	"""
+	A PAR3 set whose blocks are the article size, so a lost article
+	costs one recovery block. In direct mode it also records the empty
+	files and folders.
+	"""
+	PAR_3
+	"""
+	A PAR2 set, then a PAR3 set.
+	"""
+	PAR_2_AND_PAR_3
+}
+
+"""
+A file, empty file or empty folder posted, or named in its recovery set
+or archive, under a name other than its own. A file whose folder is only
+left off its posted name is not one.
+"""
+type PostingRename {
+	"""
+	Its path below its picked input as read, bytes that are not UTF-8
+	shown as U+FFFD, a long name cut in its middle for display.
+	"""
+	from: String!
+	"""
+	The bare name it is posted under, in the NZB, `Subject` and yEnc
+	line, a long name cut in its middle for display. Null when it is not
+	posted under a name of its own: an empty file or folder, or a member
+	of the job's 7z archive.
+	"""
+	to: String
+	"""
+	Its path in the recovery set or 7z archive, a long name cut in its
+	middle for display.
+	"""
+	setName: String!
+	"""
+	Every rule that changed it.
+	"""
+	reasons: [PostingRenameReason!]!
+}
+
+"""
+Why a file is posted, or named in its recovery set or archive, under a
+name other than its own.
+"""
+enum PostingRenameReason {
+	"""
+	Bytes that are not UTF-8: each run became `_`.
+	"""
+	NOT_UTF8
+	"""
+	A control character: each became `_`.
+	"""
+	CONTROL_CHARACTER
+	"""
+	With PAR3 and no 7z, in its PAR3 name only: a character PAR3 does
+	not take became `_`, a trailing space or dot went, a Windows device
+	name gained a leading `_`, or a part past 255 bytes was shortened.
+	"""
+	NOT_ALLOWED_IN_PAR3
+	"""
+	Its posted name was shortened so its `=ybegin` and `Subject` lines
+	fit in 998 octets.
+	"""
+	TOO_LONG
+	"""
+	Its cleaned name was another's: ` (n)` was added before its
+	extension.
+	"""
+	DUPLICATE_AFTER_CLEANING
+	"""
+	Another file in another folder has the same name: ` (n)` was added
+	before the extension of its posted name.
+	"""
+	SAME_NAME_IN_ANOTHER_FOLDER
+}
+
+"""
+The entries a job posts under a name other than their own.
+"""
+type PostingRenames {
+	"""
+	The first 20, in the order they are posted.
+	"""
+	listed: [PostingRename!]!
+	"""
+	All of them.
+	"""
+	count: Int!
+}
+
+"""
+Settings resolved over the job, its profile, the saved defaults and the
+built-in values, with the layer each came from.
+"""
+type PostingResolvedSettings {
+	values: PostingJobSettings!
+	sources: [PostingSettingSource!]!
+}
+
+"""
+Which of a server's routes its posts take.
+"""
+enum PostingRouteKind {
+	"""
+	The server's own posting route.
+	"""
+	POSTING_ROUTE
+	"""
+	The server's download route: it has no posting route saved.
+	"""
+	DOWNLOAD_ROUTE
+}
+
+"""
+A server a posting job posts to, and the route its posts take.
+"""
+type PostingServerRoute {
+	"""
+	The server's id, as `Server.id`.
+	"""
+	serverId: Int!
+	"""
+	The server's host, as `Server.host`.
+	"""
+	host: String!
+	"""
+	Whether its posts take its own posting route or its download route.
+	"""
+	routeKind: PostingRouteKind!
+	"""
+	The route its posts take, as `Server.postingRoute` or `Server.route`
+	gives it. Null for a key below Admin, which `servers` does not
+	answer.
+	"""
+	route: Route
+	"""
+	Whether it can be posted to now: it is active and allows posting. A
+	server a job chose that cannot is listed with false, and the job
+	posts to none of them until one can.
+	"""
+	mayPost: Boolean!
+}
+
+"""
+Which layer a resolved posting setting came from.
+"""
+enum PostingSettingLayer {
+	"""
+	The job's own overrides.
+	"""
+	JOB
+	"""
+	The profile the job names.
+	"""
+	PROFILE
+	"""
+	The saved posting defaults.
+	"""
+	DEFAULTS
+	"""
+	Weaver's built-in value.
+	"""
+	BUILT_IN
+}
+
+"""
+The layer one resolved setting came from.
+"""
+type PostingSettingSource {
+	"""
+	The setting's field name, as in `PostingJobSettings`.
+	"""
+	field: String!
+	layer: PostingSettingLayer!
+}
+
+"""
+Posting to Usenet servers.
+"""
+type PostingSettings {
+	"""
+	Posting is on. Off by default; while off nothing of posting runs,
+	and the posting routes and per-server allows saved stay stored.
+	"""
+	enabled: Boolean!
+}
+
+"""
+A change to the posting settings; an omitted field keeps its value.
+"""
+input PostingSettingsInput {
+	enabled: Boolean
 }
 
 enum Protocol {
@@ -4102,6 +4743,11 @@ type QueryRoot {
 	"""
 	server(id: Int!): ServerDetails
 	webAppearance: WebAppearance!
+	"""
+	The confirmations the operator asked not to be shown again, by the
+	web's ids.
+	"""
+	dismissedConfirmations: [String!]!
 	archivePasswordSettings: ArchivePasswordSettings!
 	"""
 	Get general settings.
@@ -4163,6 +4809,11 @@ type QueryRoot {
 	reading `systemMetricsUpdates` carries as `torrents`.
 	"""
 	torrentPresence: TorrentPresence!
+	"""
+	Whether posting is on and whether there are upload jobs: the same
+	reading `systemMetricsUpdates` carries as `uploads`.
+	"""
+	uploadPresence: UploadPresence!
 	"""
 	What every torrent downloads and uploads right now: the same reading
 	`systemMetricsUpdates` carries as `torrentRates`.
@@ -4255,6 +4906,40 @@ type QueryRoot {
 	files are read on `torrent(id)`, and asking for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Upload jobs, newest first, or those of one status: the `first`
+	(50 when not given, at most 200) with an id below `after`, and the
+	`after` of the next page, null on the last. One job past the page is
+	read to know whether there is a next; nothing is counted. Jobs left
+	while posting is off are listed. A selected `progress` or
+	`postingServers` is read for the whole page at once.
+	"""
+	uploadJobs(first: Int, after: Int, status: UploadJobStatus): UploadJobPage!
+	"""
+	One upload job by its id, while posting is on or off; null when
+	there is none.
+	"""
+	uploadJob(id: Int!): UploadJob
+	"""
+	The saved posting profiles, by name; empty while posting is off.
+	"""
+	postingProfiles: [PostingProfile!]!
+	"""
+	The saved posting defaults; null while posting is off.
+	"""
+	postingDefaults: PostingJobSettings
+	"""
+	What a torrent job would make: its files listed and its pieces laid
+	out, nothing hashed or saved. Refused as `createTorrentJob` would
+	refuse it, and with `TORRENTS_DISABLED` while torrents are off.
+	"""
+	torrentCreatePlan(input: TorrentJobInput!): TorrentCreatePlan!
+	"""
+	What a posting job would be: its inputs walked and its settings
+	resolved, with the layer each came from. Nothing is saved. Refused
+	with `POSTING_DISABLED` while posting is off.
+	"""
+	postingPlan(input: PostingJobInput!): PostingPlan
 	"""
 	Every tag made, in tag order, with how many jobs carry it.
 	"""
@@ -5757,6 +6442,10 @@ enum SeedingAction {
 	STOP
 	REMOVE
 	REMOVE_WITH_DATA
+	"""
+	Seeds on, super-seeding once it is a whole seed.
+	"""
+	SUPER_SEED
 }
 
 """
@@ -5880,9 +6569,25 @@ type Server {
 	Whether that server follows the client's cipher order (null when unknown).
 	"""
 	tlsHonorsClientCipherOrder: Boolean
+	"""
+	Whether the operator allows posting to this server. Posting also
+	needs `posting.enabled` on.
+	"""
+	postingAllowed: Boolean!
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
+	"""
+	The route the server's posts leave on, or null when it posts on its
+	download route.
+	"""
+	postingRoute: Route
+	postingRouting: RoutingPolicy @deprecated(reason: "Use postingRoute for the full route; postingRouting is the first-leg projection.")
+	"""
+	The posting route's state, or null when the server posts on its
+	download route.
+	"""
+	postingRoutingStatus: RoutingStatus
 }
 
 type ServerDetails {
@@ -5910,9 +6615,25 @@ type ServerDetails {
 	Whether that server follows the client's cipher order (null when unknown).
 	"""
 	tlsHonorsClientCipherOrder: Boolean
+	"""
+	Whether the operator allows posting to this server. Posting also
+	needs `posting.enabled` on.
+	"""
+	postingAllowed: Boolean!
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
+	"""
+	The route the server's posts leave on, or null when it posts on its
+	download route.
+	"""
+	postingRoute: Route
+	postingRouting: RoutingPolicy @deprecated(reason: "Use postingRoute for the full route; postingRouting is the first-leg projection.")
+	"""
+	The posting route's state, or null when the server posts on its
+	download route.
+	"""
+	postingRoutingStatus: RoutingStatus
 }
 
 type ServerDownloadQuota {
@@ -6113,6 +6834,17 @@ type ServerHealth {
 input ServerInput {
 	routing: RoutingPolicyInput
 	route: RouteInput
+	"""
+	The route the server's posts leave on, as `routing` gives the download
+	route. Omitted keeps the saved posting route; null deletes it, and the
+	server then posts on its download route.
+	"""
+	postingRouting: RoutingPolicyInput
+	"""
+	The posting route in full, as `route` gives the download route.
+	Omitted keeps the saved posting route; null deletes it.
+	"""
+	postingRoute: RouteInput
 	host: String!
 	port: Int!
 	tls: Boolean!
@@ -6143,6 +6875,11 @@ input ServerInput {
 	normal hostname-verification failure.
 	"""
 	tlsNameMismatchCertificateDerBase64: String
+	"""
+	Whether the operator allows posting to this server. Omitted, an
+	update keeps the stored value and an add is false.
+	"""
+	postingAllowed: Boolean
 }
 
 """
@@ -6638,8 +7375,8 @@ type SubscriptionRoot {
 	Each torrent's row is read as the service last published it: no
 	files, and a change in the fields that move with the clock alone is
 	told with the next other change. A torrent's files, trackers, peer
-	connections and unpacked files are read on `torrent(id)`, and asking for them
-	here is refused. The torrents are followed only once the stored
+	connections and unpacked files are read on `torrent(id)`, its magnet
+	link on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
 	torrents are all read at start: asked before, it is an error with
 	code `TORRENTS_LOADING`.
 	"""
@@ -6737,6 +7474,10 @@ type SystemMetricsSnapshot {
 	`metrics.currentDownloadSpeed`, which counts Usenet alone.
 	"""
 	torrentRates: TorrentRates!
+	"""
+	Whether posting is on and whether there are upload jobs.
+	"""
+	uploads: UploadPresence!
 }
 
 type SystemStatus {
@@ -7094,10 +7835,27 @@ type Torrent {
 	"""
 	firstLastPieceFirst: Boolean!
 	"""
+	Whether it is set to super-seed: it tells each peer of a few pieces
+	at a time, and does so only while it holds every piece.
+	"""
+	superSeeding: Boolean!
+	"""
 	Its trackers, each with how announcing to it went: read only when
 	selected.
 	"""
 	trackers: [TorrentTracker!]!
+	"""
+	Its magnet link, as qBittorrent's Copy > Magnet link writes it: its
+	hashes, its name, its size once its metadata is known, each tracker
+	by tier and each BEP 19 web seed. Tracker URLs are written for an
+	Admin or Control key, web seeds for an Admin key only; a URL the
+	caller may not read whole is left out, never written redacted. A
+	private torrent's link, and one whose metadata is not known yet,
+	names no tracker for any caller. Read only when selected; the
+	torrents of one list share one load. Refused under
+	`torrentRowUpdates`.
+	"""
+	magnetLink: String!
 	"""
 	The seeding goal still to meet; absent once it is met and for a
 	torrent with no goal.
@@ -7154,6 +7912,42 @@ A client a torrent may name itself as to its peers and trackers.
 enum TorrentClient {
 	WEAVER
 	QBITTORRENT
+}
+
+"""
+Which hashes a made torrent carries.
+"""
+enum TorrentCreateFormat {
+	"""
+	SHA-1 piece hashes only (BEP 3).
+	"""
+	V1
+	"""
+	Merkle trees only (BEP 52).
+	"""
+	V2
+	"""
+	Both, over one padded layout, so that v1 and v2 clients share the
+	swarm.
+	"""
+	HYBRID
+}
+
+"""
+What a torrent job would make: its files listed and its pieces laid
+out, nothing hashed.
+"""
+type TorrentCreatePlan {
+	name: String!
+	singleFile: Boolean!
+	format: TorrentCreateFormat!
+	fileCount: Int!
+	"""
+	The files' bytes, padding left out.
+	"""
+	totalBytes: Int!
+	pieceLength: Int!
+	pieceCount: Int!
 }
 
 """
@@ -7334,6 +8128,51 @@ type TorrentHistory {
 	Now, as the torrent client last published its torrents.
 	"""
 	live: TorrentLiveTotals!
+}
+
+"""
+A torrent job to make. `sourcePath` is an absolute file or folder
+strictly inside a folder the caller may place downloads in.
+"""
+input TorrentJobInput {
+	"""
+	The job's name; the source's own name when not given.
+	"""
+	name: String
+	sourcePath: String!
+	"""
+	Hybrid when not given.
+	"""
+	format: TorrentCreateFormat
+	"""
+	A piece size in bytes; chosen from the payload's size when not
+	given.
+	"""
+	pieceLength: Int
+	private: Boolean! = false
+	ignoreDotfiles: Boolean! = false
+	"""
+	Seed it where its source lies once made; true when not given.
+	"""
+	startSeeding: Boolean
+	"""
+	Tracker tiers, in order: at most 256 URLs in all.
+	"""
+	trackers: [[String!]!]! = []
+	"""
+	At most 64.
+	"""
+	webSeeds: [String!]! = []
+	comment: String
+	"""
+	The info dictionary's `source`, which gives a torrent made for one
+	tracker its own info hash.
+	"""
+	source: String
+	"""
+	At most 32 tags of at most 64 bytes each.
+	"""
+	tags: [String!]! = []
 }
 
 type TorrentLiveTotals {
@@ -8713,6 +9552,29 @@ input TrackerRuleInput {
 }
 
 """
+What a tracker's copy of a made torrent became.
+"""
+enum TrackerTorrentOutcome {
+	"""
+	The copy is the same data: it seeds in place of the made torrent.
+	"""
+	REPLACED
+	"""
+	The copy has the made torrent's info hash: its trackers were added to
+	the torrent that seeds it.
+	"""
+	ALREADY_SEEDING
+}
+
+"""
+What a tracker's copy became, and the torrent job it is.
+"""
+type TrackerTorrentResult {
+	outcome: TrackerTorrentOutcome!
+	torrentJobId: Int!
+}
+
+"""
 What a download comes to when a file it would deliver has an unwanted
 extension. Either way no such file is opened as an archive.
 """
@@ -8748,6 +9610,218 @@ A multipart file upload
 """
 scalar Upload
 
+"""
+The last try of a part a failed upload job did not deliver.
+"""
+type UploadFailedTry {
+	"""
+	The host of the server it went to; never its login.
+	"""
+	server: String
+	"""
+	The Message-ID it went under; null for a try of no article, such as
+	a login the server refused.
+	"""
+	messageId: String
+	"""
+	Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
+	`AWAITING_REPLY` or `CHECK`.
+	"""
+	stage: String!
+	"""
+	The server's last reply code to it.
+	"""
+	replyCode: Int
+	"""
+	The server's last reply text, control characters removed and cut
+	short.
+	"""
+	replyText: String
+	"""
+	Its POSTs in the job's last run; null for a try of no article.
+	"""
+	sends: Int
+	"""
+	The Message-IDs it has had; null for a try of no article.
+	"""
+	messageIds: Int
+}
+
+"""
+An upload job. Its counts are as last saved; `progress` reads a running
+job's counts from memory.
+"""
+type UploadJob {
+	id: Int!
+	"""
+	What it uploads.
+	"""
+	kind: UploadKind!
+	name: String!
+	status: UploadJobStatus!
+	createdAt: DateTime
+	startedAt: DateTime
+	settledAt: DateTime
+	"""
+	The profile it was made from.
+	"""
+	profileName: String
+	"""
+	The folder its file names are relative to.
+	"""
+	baseDir: String!
+	totalBytes: Int!
+	totalArticles: Int!
+	postedArticles: Int!
+	"""
+	Distinct articles a server accepted, earlier runs included, as the
+	job's last run ended: delivered, or accepted and not found missing.
+	"""
+	acceptedArticles: Int!
+	failedTries: Int!
+	reposts: Int!
+	elapsedMs: Int!
+	"""
+	The stable code of the error it failed or was held with.
+	"""
+	errorCode: String
+	errorText: String
+	"""
+	Why it failed, beside `errorCode`, when it says: for
+	`POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
+	`SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
+	`INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
+	"""
+	errorReason: String
+	"""
+	The last try of the part that was not delivered, when the job failed
+	on one; on a job held because every server refused it, the last
+	refusal.
+	"""
+	failedTry: UploadFailedTry
+	"""
+	The NZB's length in bytes, once written.
+	"""
+	nzbLength: Int
+	"""
+	The NZB's BLAKE3 hash in hex, once written.
+	"""
+	nzbBlake3: String
+	"""
+	The NZB is a failed job's: it lists only the articles accepted before
+	the job failed, and its head carries `x-weaver-incomplete`. False for
+	a posted job's NZB, and when there is none.
+	"""
+	nzbIncomplete: Boolean!
+	"""
+	The ids of the servers it chose when it was made, in the order it
+	takes them; empty when it posts to every server that may post. An id
+	whose server was deleted stays, and is never posted to.
+	"""
+	servers: [Int!]!
+	"""
+	Its progress while a run is under way for it; null otherwise.
+	"""
+	progress: PostingProgress
+	"""
+	A torrent job's options and what it made; null for a usenet job.
+	"""
+	torrent: UploadTorrent
+	"""
+	Its tags, in tag order.
+	"""
+	tags: [String!]!
+	"""
+	The files, empty files and empty folders it posts under a name other
+	than their own, read from its saved plan when asked for. Null once
+	it settles, when its plan goes, for a torrent job, and in a page of
+	jobs: read the job on its own.
+	"""
+	renamedFiles: PostingRenames
+	"""
+	The servers it posts to and the route each one's posts take, by the
+	saved settings now. Chose none: each active server that may post, in
+	the order they are taken (priority, then id). Chose some: those of
+	them that exist, in its order, each with whether it may post now.
+	The servers and routes a job used are not stored, so a settled job
+	(posted, failed or cancelled) answers null, as does a torrent job,
+	which posts to none. Read when asked for, once for a whole page.
+	"""
+	postingServers: [PostingServerRoute!]
+}
+
+"""
+A page of upload jobs, newest first.
+"""
+type UploadJobPage {
+	items: [UploadJob!]!
+	"""
+	The `after` that asks for the next page; null on the last page.
+	"""
+	nextAfter: Int
+}
+
+"""
+Where an upload job stands.
+"""
+enum UploadJobStatus {
+	"""
+	Waiting its turn.
+	"""
+	QUEUED
+	"""
+	Its inputs checked and its recovery set made; for a torrent job,
+	its files listed and hashed.
+	"""
+	PREPARING
+	"""
+	Its articles being posted.
+	"""
+	POSTING
+	"""
+	Every article sent; the last checks are under way.
+	"""
+	CHECKING
+	"""
+	Paused by the operator.
+	"""
+	PAUSED
+	"""
+	Held because posting is off or no server may post.
+	"""
+	HELD
+	"""
+	Every article posted and its NZB written.
+	"""
+	POSTED
+	"""
+	Stopped by an error; `errorCode` says which.
+	"""
+	FAILED
+	"""
+	Cancelled by the operator.
+	"""
+	CANCELLED
+	"""
+	A torrent job's .torrent made.
+	"""
+	CREATED
+}
+
+"""
+What an upload job uploads.
+"""
+enum UploadKind {
+	"""
+	A post to usenet.
+	"""
+	USENET
+	"""
+	A .torrent made from a file or folder, seeded when asked.
+	"""
+	TORRENT
+}
+
 enum UploadOutcome {
 	UNAVAILABLE
 	MEASURED
@@ -8755,9 +9829,90 @@ enum UploadOutcome {
 	NO_DEMAND
 }
 
+"""
+Whether posting is on, and the upload jobs there are.
+"""
+type UploadPresence {
+	"""
+	The settings turn posting on. While false nothing of posting runs.
+	"""
+	enabled: Boolean!
+	"""
+	There is a usenet upload job, in any state.
+	"""
+	jobs: Boolean!
+	"""
+	A run is under way for a usenet upload job.
+	"""
+	running: Boolean!
+	"""
+	There is a torrent upload job, in any state.
+	"""
+	torrentJobs: Boolean!
+	"""
+	A run is under way for a torrent upload job: hashing, or adding its
+	seeding.
+	"""
+	torrentRunning: Boolean!
+}
+
 type UploadResult {
 	http: HttpUploadResult
 	peers: PeerUploadResult
+}
+
+"""
+A torrent job's options, and the .torrent it made once it is created.
+"""
+type UploadTorrent {
+	"""
+	The file or folder it is made of.
+	"""
+	sourcePath: String!
+	format: TorrentCreateFormat!
+	pieceLength: Int!
+	totalPieces: Int!
+	private: Boolean!
+	"""
+	Files and folders whose names start with a dot are left out.
+	"""
+	ignoreDotfiles: Boolean!
+	"""
+	It is seeded where its source lies once made.
+	"""
+	startSeeding: Boolean!
+	"""
+	Its v1 info hash in hex, once made, for a v1 or hybrid torrent.
+	"""
+	infoHashV1: String
+	"""
+	Its v2 info hash in hex, once made, for a v2 or hybrid torrent.
+	"""
+	infoHashV2: String
+	"""
+	The .torrent's length in bytes, once made.
+	"""
+	torrentLength: Int
+	"""
+	The torrent job that seeds it: the made torrent, or the tracker's
+	copy that replaced it.
+	"""
+	seedJobId: Int
+	"""
+	Its tracker tiers, in order: whole to a caller that may change
+	trackers, their scheme, host and port to one that only reads.
+	"""
+	trackers: [[String!]!]!
+	"""
+	Its web seeds: whole to an admin, without user names, passwords,
+	queries and fragments to any other caller.
+	"""
+	webSeeds: [String!]!
+	comment: String
+	"""
+	The info dictionary's `source`.
+	"""
+	source: String
 }
 
 type UsageConsumer {

@@ -1,0 +1,12 @@
+# Write. Cancels an upload job: a run stops and its staging is deleted. Not undone.
+# Articles already posted stay on the servers. The job settles CANCELLED
+# and writes no NZB. Works while posting is off. Needs the operator's yes
+# naming the job. Scope: CONTROL.
+# Variables: {"id": 1}
+mutation CancelUploadJob($id: Int!) {
+  cancelUploadJob(id: $id) {
+    id
+    name
+    status
+  }
+}

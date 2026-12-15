@@ -102,7 +102,12 @@ impl ProviderHttp for MockHttp {
                 }
                 Ok(response)
             }
-            None => Err(VpnProviderRefusal::Unreachable),
+            None => Err(VpnProviderRefusal::Unreachable {
+                host: reqwest::Url::parse(&request.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            }),
         }
     }
 }

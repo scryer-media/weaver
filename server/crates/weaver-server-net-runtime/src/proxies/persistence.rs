@@ -66,6 +66,32 @@ pub(super) fn route_policy(
     Ok(policy)
 }
 
+// The servers with a posting route saved.
+pub fn posting_route_servers(
+    db: &weaver_server_db::persistence::connection::Database,
+) -> Result<HashSet<u32>, StateError> {
+    let store = db.datastore();
+    db.run_sql_blocking_read(async move {
+        // A range on the key, so the primary key serves it: every key that
+        // starts with "post:" sorts below "post;".
+        SqlRuntime::fetch_all(
+            store.read_exec(),
+            "SELECT consumer FROM proxy_routes WHERE consumer >= 'post:' AND consumer < 'post;'",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .filter_map(|row| match row.text("consumer") {
+            Ok(key) => match Consumer::from_key(&key) {
+                Some(Consumer::Post(id)) => Some(Ok(id)),
+                _ => None,
+            },
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<_, _>>()
+    })
+}
+
 pub trait ProxiesPersistenceQueries {
     fn list_proxy_profiles(&self) -> Result<Vec<ProxyProfile>, StateError>;
     fn save_proxy_profile(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
@@ -82,6 +108,15 @@ pub trait ProxiesPersistenceQueries {
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
     fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
+    // `consumer`'s route as saved, or `None` when it has no row.
+    fn saved_routing_policy(&self, consumer: Consumer)
+    -> Result<Option<RoutingPolicy>, StateError>;
+    // The saved routes of `consumers`, by consumer key; a consumer with no
+    // row is left out. One statement per bind-limit chunk, by the key.
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError>;
     fn save_proxy_routing_policy(
         &self,
         consumer: Consumer,
@@ -215,6 +250,13 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
 
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError> {
         self.proxy_route_read();
+        Ok(self.saved_routing_policy(consumer)?.unwrap_or_default())
+    }
+
+    fn saved_routing_policy(
+        &self,
+        consumer: Consumer,
+    ) -> Result<Option<RoutingPolicy>, StateError> {
         let store = self.borrow().datastore();
         let key = consumer.key();
         self.borrow().run_sql_blocking_read(async move {
@@ -226,7 +268,36 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             .await?
             .map(|r| route_policy(&r))
             .transpose()
-            .map(|v| v.unwrap_or_default())
+        })
+    }
+
+    fn saved_routing_policies(
+        &self,
+        consumers: &[Consumer],
+    ) -> Result<HashMap<String, RoutingPolicy>, StateError> {
+        if consumers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.proxy_route_read();
+        let store = self.borrow().datastore();
+        let keys: Vec<String> = consumers.iter().map(|consumer| consumer.key()).collect();
+        self.borrow().run_sql_blocking_read(async move {
+            let chunk = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
+                store.engine(),
+                1,
+            );
+            let mut saved = HashMap::with_capacity(keys.len());
+            for keys in keys.chunks(chunk) {
+                let sql = format!(
+                    "SELECT consumer, policy, dns_profile_id FROM proxy_routes WHERE consumer IN ({})",
+                    vec!["{}"; keys.len()].join(", ")
+                );
+                let args: Vec<SqlArg> = keys.iter().cloned().map(SqlArg::Text).collect();
+                for row in SqlRuntime::fetch_all(store.read_exec(), &sql, &args).await? {
+                    saved.insert(row.text("consumer")?, route_policy(&row)?);
+                }
+            }
+            Ok(saved)
         })
     }
 

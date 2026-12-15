@@ -36,6 +36,7 @@ export function ListRow({
   /** Draw the 3px leading rail that marks selection. Queue rows use it. */
   markSelection = false,
   className,
+  rightClassName,
   title,
   testId,
 }: {
@@ -52,6 +53,8 @@ export function ListRow({
   density?: "comfortable" | "compact";
   markSelection?: boolean;
   className?: string;
+  /** Over the cluster that holds `right`, for a row that lays it out itself. */
+  rightClassName?: string;
   title?: string;
   testId?: string;
 }) {
@@ -113,7 +116,14 @@ export function ListRow({
       {lead}
       {left}
       {right === undefined ? null : (
-        <div className="ml-auto flex flex-none items-center gap-5">{right}</div>
+        <div
+          className={cn(
+            "ml-auto flex flex-none items-center gap-5",
+            rightClassName,
+          )}
+        >
+          {right}
+        </div>
       )}
     </Element>
   );
@@ -373,7 +383,7 @@ export function RowIconButton({
         if (event.key === "Enter" || event.key === " ") event.stopPropagation();
       }}
       className={cn(
-        "flex size-7 flex-none items-center justify-center border border-transparent text-wv-muted",
+        "wv-hit flex size-7 flex-none items-center justify-center border border-transparent text-wv-muted",
         disabled
           ? "cursor-default opacity-40"
           : cn(

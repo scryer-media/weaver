@@ -146,6 +146,30 @@ pub(crate) fn selected_policy(
         (None, None) => Ok(None),
     }
 }
+// What a server save asks of its posting route, from the posting pair of
+// inputs: either may be given, as `selected_policy` takes the download
+// route's, and a null one deletes the saved posting route.
+pub(crate) fn selected_posting(
+    routing: async_graphql::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
+    route: async_graphql::MaybeUndefined<RouteInput>,
+) -> Result<weaver_server_core::servers::persistence::PostingRouteChange> {
+    use async_graphql::MaybeUndefined;
+    use weaver_server_core::servers::persistence::PostingRouteChange;
+    match (routing, route) {
+        (MaybeUndefined::Undefined, MaybeUndefined::Undefined) => Ok(PostingRouteChange::Keep),
+        (MaybeUndefined::Null, MaybeUndefined::Undefined)
+        | (MaybeUndefined::Undefined, MaybeUndefined::Null) => Ok(PostingRouteChange::Clear),
+        (MaybeUndefined::Value(routing), MaybeUndefined::Undefined) => {
+            Ok(selected_policy(Some(routing), None)?
+                .map_or(PostingRouteChange::Keep, PostingRouteChange::Save))
+        }
+        (MaybeUndefined::Undefined, MaybeUndefined::Value(route)) => {
+            Ok(selected_policy(None, Some(route))?
+                .map_or(PostingRouteChange::Keep, PostingRouteChange::Save))
+        }
+        _ => Err(refusal_error(NetworkRefusal::RouteAndRoutingBoth)),
+    }
+}
 impl RouteInput {
     pub fn route(self) -> Result<core::Route> {
         let route = core::Route {
@@ -1037,11 +1061,14 @@ pub enum NetworkConsumerKind {
     TorrentCategory,
     // One tracker rule's torrent route; the id is the rule's.
     TorrentTracker,
+    // A server's posting route; the id is the server's.
+    ServerPosting,
 }
 impl NetworkConsumerKind {
     pub(crate) fn consumer(self, id: u32) -> core::Consumer {
         match self {
             Self::Server => core::Consumer::Server(id),
+            Self::ServerPosting => core::Consumer::Post(id),
             Self::Rss => core::Consumer::Rss(id),
             Self::Outbound => core::Consumer::Outbound,
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
@@ -1108,7 +1135,11 @@ pub struct LegPublicAddressGql {
 // torrent scope's route. RSS feeds and Default outbound are refused.
 fn lookup_consumer(key: &str) -> Result<core::Consumer> {
     match core::Consumer::from_key(key) {
-        Some(consumer @ (core::Consumer::Server(_) | core::Consumer::Torrent(_))) => Ok(consumer),
+        Some(
+            consumer @ (core::Consumer::Server(_)
+            | core::Consumer::Post(_)
+            | core::Consumer::Torrent(_)),
+        ) => Ok(consumer),
         Some(_) => Err(async_graphql::Error::new(
             "a public address lookup runs only on a server's or a torrent route's leg",
         )),
@@ -1418,6 +1449,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         .map(|(consumer, name, cap, route)| {
             let (kind, id) = match consumer {
                 core::Consumer::Server(id) => (NetworkConsumerKind::Server, id),
+                core::Consumer::Post(id) => (NetworkConsumerKind::ServerPosting, id),
                 core::Consumer::Rss(id) => (NetworkConsumerKind::Rss, id),
                 core::Consumer::Outbound => (NetworkConsumerKind::Outbound, 0),
                 core::Consumer::Torrent(core::TorrentScope::Default) => {
@@ -1816,7 +1848,7 @@ impl NetworkingMutation {
         };
         let saved = spawn_blocking_db("network.save_route", move || {
             let exists = match consumer {
-                core::Consumer::Server(id) => {
+                core::Consumer::Server(id) | core::Consumer::Post(id) => {
                     db.list_servers()?.iter().any(|server| server.id == id)
                 }
                 core::Consumer::Rss(id) => db.get_rss_feed(id)?.is_some(),
@@ -1842,6 +1874,16 @@ impl NetworkingMutation {
             .reload()
             .await
             .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+        // A posting route saved here gives its server a posting route of its
+        // own, which only a new pool generation puts in force, as a server
+        // save does.
+        if matches!(consumer, core::Consumer::Post(_)) {
+            let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
+            let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
+            crate::system::runtime::rebuild_nntp_from_config(config, handle)
+                .await
+                .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        }
         Ok(NetworkRoute {
             consumer: consumer.key(),
             legs: route.legs.into_iter().map(Into::into).collect(),

@@ -19,6 +19,7 @@ export const nextEn: LocaleDictionary = {
   "next.nav.monitoring": "Monitoring",
   "next.nav.logs": "Logs",
   "next.nav.analyzer": "Analyzer",
+  "next.nav.thisDevice": "This device",
   "next.shell.closeNavigation": "Close navigation",
   "next.shell.openNavigation": "Open navigation",
   "next.shell.signOut": "Sign out",
@@ -104,28 +105,17 @@ export const nextEn: LocaleDictionary = {
   // Shared components
   "next.common.clear": "Clear",
   "next.common.remove": "Remove",
+  "next.common.confirm": "Confirm",
+  "next.confirmOnce.dontShowAgain": "Do not show this again",
   "next.common.edit": "Edit",
   "next.common.on": "On",
   "next.common.off": "Off",
   "next.pagination.rows": "Rows",
   "next.pagination.range": "{{from}}–{{to}} of {{total}}",
   "next.pagination.empty": "0 of 0",
-  "next.routing.profilesUnreadable":
-    "Proxy profiles could not be read. Existing assignments are kept as they are.",
-  "next.routing.noRoutes": "no proxy routes",
   "next.routing.proxyId": "Proxy #{{id}}",
-  "next.routing.disabled": "disabled",
   "next.routing.moveUp": "Move up",
   "next.routing.moveDown": "Move down",
-  "next.routing.addRoute": "Add a proxy route",
-  "next.routing.noneAvailable": "No proxies available",
-  "next.routing.addProxy": "Add a proxy…",
-  "next.routing.manage": "Manage proxies",
-  "next.routing.finalDirect": "Final route: direct",
-  "next.routing.finalBlocked": "Final route: blocked",
-  "next.routing.allowDirect": "Allow a direct connection as the final fallback",
-  "next.routing.cannotConnect":
-    "With no proxy and no direct fallback this consumer cannot connect at all.",
   "next.routing.state.idle": "route idle",
   "next.routing.state.proxy": "route proxy",
   "next.routing.state.direct": "route direct",
@@ -194,6 +184,8 @@ export const nextEn: LocaleDictionary = {
   "next.downloads.setPriority": "Set priority",
   "next.downloads.setCategory": "Set category",
   "next.downloads.cancelTitle": "Cancel downloads",
+  "next.downloads.cancelDeleteTorrentFiles":
+    "Also delete the files of torrents",
   "next.downloads.keepDownloading": "Keep downloading",
   "next.downloads.bulk.paused.one": "Paused 1 download",
   "next.downloads.bulk.paused.other": "Paused {{count}} downloads",
@@ -493,7 +485,6 @@ export const nextEn: LocaleDictionary = {
   "next.job.pipeline": "Pipeline",
   "next.job.outputFiles": "Output files",
   "next.job.eventLog": "Event log",
-  "next.job.releaseDetails": "Release details",
   "next.job.metadata": "Metadata",
   "next.job.statusId": "job #{{id}}",
   "next.job.downloaded": "Downloaded",
@@ -891,6 +882,12 @@ export const nextEn: LocaleDictionary = {
   "next.status.wait.fetch_discovery": "Asking trackers, DHT and LSD for peers",
   "next.status.wait.fetch_waiting": "No peers from trackers",
   "next.status.wait.login_refused": "Waiting: login refused by {{server}}",
+  "next.status.wait.connections_posting":
+    "Waiting for a connection: uploads are using all of them",
+  "next.status.wait.byte_pressure":
+    "Waiting: fetched data is still being written",
+  "next.status.wait.no_server": "No server configured",
+  "next.status.wait.checkpoint": "Held by its restart checkpoint",
   "next.status.diskShort": "Writing to disk",
   "next.status.diskWriting":
     "Writing to disk · {{waiting}} waiting on {{volume}} · {{rate}}",
@@ -1680,8 +1677,6 @@ export const nextEn: LocaleDictionary = {
   "next.providers.username": "Username",
   "next.providers.password": "Password",
   "next.providers.passwordKeep": "Leave blank to keep the stored password.",
-  "next.providers.connectionsHelp":
-    "Connections weaver may open at once. Never exceed what the plan allows.",
   "next.providers.enabled": "Enabled",
   "next.providers.killSwitchHelp":
     "Save this provider switched off, untested, with nothing allowed out. Set its route under Networking, then enable it here.",
@@ -1838,7 +1833,6 @@ export const nextEn: LocaleDictionary = {
     "The stored value is removed when you save. Type a new one to replace it instead.",
   "next.proxies.typeLocked":
     "A profile keeps its type. Add a new profile to use another one.",
-  "next.routing.full": "A route holds at most {{count}} proxies.",
   "next.inspector.removeFailed": "Could not remove this download.",
   "next.schedules.pauseWatchFolder": "Pause watch folder scanning",
   "next.schedules.resumeWatchFolder": "Resume watch folder scanning",
@@ -1905,8 +1899,6 @@ export const nextEn: LocaleDictionary = {
     "Stop Weaver, then start it again with a login reset and new bootstrap credentials. A password file is safer than a password in the environment.",
   "next.login.docker": "Docker",
   "next.login.bareMetal": "Bare metal",
-  "next.login.trustedNetworks":
-    "Or list trusted networks in {{variable}} to let browsers on them in as administrators without signing in.",
   "next.job.deleteSaveFiles": "Delete, keep files",
   "next.job.deleteAllTitle": "Delete with all files",
   "next.job.deleteAllBody":
@@ -2634,6 +2626,7 @@ export const nextEn: LocaleDictionary = {
   "next.seeding.actionStop": "Stop",
   "next.seeding.actionRemove": "Remove",
   "next.seeding.actionRemoveWithData": "Remove with data",
+  "next.seeding.actionSuperSeed": "Super seeding",
   "next.seeding.uploadCap": "Upload speed limit per torrent",
   "next.seeding.noGoal": "No goal",
   "next.seeding.leafInherit": "Inherit",
@@ -2676,6 +2669,9 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.removeAnyway": "Remove anyway",
   "next.torrent.seedingCell": "Ratio · upload",
   "next.torrent.force": "Force",
+  "next.torrent.superSeeding": "Super seeding",
+  "next.torrent.superSeedingConfirm":
+    "Super seeding does not make you seed more or faster. Use it only if you are uploading this torrent, your tracker allows it, or you know exactly what you are doing.",
   "next.torrent.needsCertificate": "Needs certificate",
   "next.torrent.checkingResumeData": "Checking resume data",
   "next.torrent.filesMissing": "Files missing",
@@ -2683,6 +2679,11 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.forced": "Forced",
   "next.torrent.unforced": "No longer forced",
   "next.torrent.recheck": "Recheck",
+  "next.torrent.copyMagnet": "Copy magnet link",
+  "next.torrent.copiedMagnet.one": "Copied 1 magnet link",
+  "next.torrent.copiedMagnet.other": "Copied {{count}} magnet links",
+  "next.torrent.noMagnet": "The selection holds no torrent.",
+  "next.torrent.copyMagnetFailed": "Could not copy the magnet link.",
   "next.torrent.recheckBody":
     "Every piece is read from disk and checked again.",
   "next.torrent.filesMissingBody":
@@ -2795,7 +2796,6 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Add paused",
   "next.addNzb.existingDir": "Resume from",
-  "next.quota.remaining": "{{size}} remaining",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Enabled",
   "next.networking.egress.systemHelp":
@@ -2864,6 +2864,9 @@ export const nextEn: LocaleDictionary = {
   "next.networking.routes.type": "Type",
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
+  "next.networking.routes.typePosting": "Usenet posting",
+  "next.networking.routes.sameAsDownload": "Same as download",
+  "next.networking.postingRoute": "{{name}} (posting)",
   "next.networking.routes.typeTorrent": "Torrent",
   "next.networking.routes.live": "Live",
   "next.networking.routes.empty":
@@ -3345,7 +3348,20 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.VPN_SESSION_REJECTED":
     "The provider rejected the session. Sign in again.",
   "next.refusal.VPN_PROVIDER_UNREACHABLE":
-    "The provider could not be reached on the Default outbound route.",
+    "No path on the Default outbound route reached {{host}}.",
+  "next.refusal.VPN_PROVIDER_DNS_FAILED":
+    "{{host}} could not be resolved on the Default outbound route.",
+  "next.refusal.VPN_PROVIDER_ADDRESS_REFUSED":
+    "{{host}} resolves to a private or local address, so Weaver did not contact it. If a DNS filter blocks this host, allow it.",
+  "next.refusal.VPN_PROVIDER_TLS_FAILED":
+    "The certificate of {{host}} could not be verified. A proxy or security tool that inspects HTTPS can cause this.",
+  "next.refusal.VPN_PROVIDER_TIMED_OUT": "{{host}} did not answer in time.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_REFUSED":
+    "{{host}} refused the connection. If a DNS filter blocks this host, allow it.",
+  "next.refusal.VPN_PROVIDER_CONNECTION_FAILED":
+    "{{host}} closed the connection before it answered.",
+  "next.refusal.VPN_PROVIDER_REDIRECTED":
+    "{{host}} answered with a redirect, which Weaver does not follow for this request.",
   "next.refusal.VPN_PROVIDER_BAD_RESPONSE":
     "The provider's answer could not be read.",
   "next.refusal.VPN_PROVIDER_ERROR":
@@ -3356,4 +3372,325 @@ export const nextEn: LocaleDictionary = {
     "A chosen server is no longer listed. Refresh the list and choose again.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Choose between 1 and {{max}} different servers.",
+  "next.posting.refusal.POSTING_DISABLED":
+    "Posting is off. Turn it on in Settings.",
+  "next.posting.refusal.POSTING_NO_GROUPS":
+    "Give at least one newsgroup, for this job, its profile or your defaults.",
+  "next.posting.refusal.POSTING_NO_FROM":
+    "Give a From address, for this job, its profile or your defaults.",
+
+  // Posting
+  "next.nav.upload": "Upload",
+  "next.settings.panel.posting": "Usenet posting",
+  "next.posting.enabled": "Enabled",
+  "next.posting.enabledHelp":
+    "Post files to the servers that allow it. While off, nothing of posting shows or runs; jobs already made stay listed.",
+  "next.posting.saveFailed": "The posting setting could not be saved.",
+  "next.posting.note": "Files to Usenet, or a new torrent",
+  "next.posting.tab.jobs": "Jobs",
+  "next.posting.tab.new": "New upload",
+  "next.posting.tab.settings": "Defaults and profiles",
+  "next.posting.jobs": "Upload jobs",
+  "next.posting.listFailed": "The upload jobs could not be read.",
+  "next.posting.emptyTitle": "No upload jobs",
+  "next.posting.emptyBody": "A job you start shows here.",
+  "next.posting.loadMore": "Load more",
+  "next.posting.allStatuses": "All statuses",
+  "next.posting.statusFilter": "Status",
+  "next.posting.name": "Name",
+  "next.posting.statusColumn": "Status",
+  "next.posting.progressColumn": "Progress",
+  "next.posting.size": "Size",
+  "next.posting.status.QUEUED": "Queued",
+  "next.posting.status.PREPARING": "Preparing",
+  "next.posting.status.POSTING": "Posting",
+  "next.posting.status.CHECKING": "Checking",
+  "next.posting.status.PAUSED": "Paused",
+  "next.posting.status.HELD": "Held",
+  "next.posting.status.POSTED": "Posted",
+  "next.posting.status.FAILED": "Failed",
+  "next.posting.status.CANCELLED": "Cancelled",
+  "next.posting.status.HASHING": "Hashing",
+  "next.posting.status.CREATED": "Created",
+  "next.posting.kind.USENET": "Usenet",
+  "next.posting.kind.TORRENT": "Torrent",
+  "next.posting.kindChoice": "What to make",
+  "next.posting.kindColumn": "Kind",
+  "next.posting.hashedPieces": "Pieces hashed",
+  "next.posting.newTorrent": "New torrent",
+  "next.posting.chooseFile": "Choose file",
+  "next.posting.chooseFolder": "Choose folder",
+  "next.posting.pieceSizeAuto": "Automatic",
+  "next.posting.torrent.title": "Torrent",
+  "next.posting.torrent.source": "Source",
+  "next.posting.torrent.format": "Format",
+  "next.posting.torrent.pieceSize": "Piece size",
+  "next.posting.torrent.pieces": "Pieces",
+  "next.posting.torrent.private": "Private",
+  "next.posting.torrent.trackers": "Trackers",
+  "next.posting.torrent.webSeeds": "Web seeds",
+  "next.posting.torrent.comment": "Comment",
+  "next.posting.torrent.infoSource": "Source tag",
+  "next.posting.torrent.ignoreDotfiles": "Leave out hidden files",
+  "next.posting.torrent.startSeeding": "Start seeding",
+  "next.posting.torrent.infoHashV1": "Info hash v1",
+  "next.posting.torrent.infoHashV2": "Info hash v2",
+  "next.posting.torrent.seeding": "Seeding",
+  "next.posting.torrentFormat.HYBRID": "Hybrid (v1 + v2)",
+  "next.posting.torrentFormat.V1": "v1",
+  "next.posting.torrentFormat.V2": "v2",
+  "next.posting.openTorrent": "Open torrent",
+  "next.posting.downloadTorrent": "Download .torrent",
+  "next.posting.torrentFileSaved": "Saved {{name}}.torrent.",
+  "next.posting.torrentFileFailed": "The .torrent could not be downloaded.",
+  "next.posting.addTrackerTorrent": "Add tracker's .torrent",
+  "next.posting.trackerTorrentFailed":
+    "The tracker's .torrent could not be added.",
+  "next.posting.trackerOutcome.REPLACED":
+    "The tracker's copy now seeds in place of the made torrent.",
+  "next.posting.trackerOutcome.ALREADY_SEEDING":
+    "Already seeding: the tracker's trackers were added to it.",
+  "next.posting.help.torrentSource":
+    "A file or folder inside a folder downloads may be saved to.",
+  "next.posting.help.torrentFormat":
+    "Hybrid torrents open in both v1 and v2 clients.",
+  "next.posting.help.torrentPieceSize":
+    "Automatic picks one from the payload's size.",
+  "next.posting.help.torrentPrivate":
+    "A private torrent uses its trackers only: no DHT, peer exchange or local discovery.",
+  "next.posting.help.torrentTrackers":
+    "One announce URL per line; a blank line starts the next tier.",
+  "next.posting.help.torrentWebSeeds": "One URL per line.",
+  "next.posting.help.torrentInfoSource":
+    "Written into the torrent's info, which gives a torrent made for one tracker its own info hash.",
+  "next.posting.help.torrentIgnoreDotfiles":
+    "Files and folders whose names start with a dot are not included.",
+  "next.posting.help.torrentStartSeeding":
+    "Seed the made torrent where its source lies.",
+  "next.posting.backToJobs": "Back to jobs",
+  "next.posting.jobFailed": "The upload job could not be read.",
+  "next.posting.jobGone": "Job not found",
+  "next.posting.jobGoneBody": "This upload job no longer exists.",
+  "next.posting.downloadNzb": "Download NZB",
+  "next.posting.downloadFailedNzb": "Download failed NZB",
+  "next.posting.nzbFailed": "The NZB could not be downloaded.",
+  "next.posting.nzbSaved": "Saved {{name}}.",
+  "next.posting.remove": "Remove job",
+  "next.posting.removeBody":
+    "Remove {{name}}, its NZB and its staging files? Articles already posted stay on the servers.",
+  "next.posting.error": "Error",
+  "next.posting.progress": "Progress",
+  "next.posting.postedArticles": "Posted articles",
+  "next.posting.sentArticles": "Sent articles",
+  "next.posting.checkedArticles": "Checked articles",
+  "next.posting.sentBytes": "Sent",
+  "next.posting.failedTries": "Failed tries",
+  "next.posting.reposts": "Reposts",
+  "next.posting.heldBy": "Held",
+  "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA": "Upload quota reached",
+  "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO": "Upload limit is zero",
+  "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "Posting route is down",
+  "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
+    "Server cannot be reached; still retrying",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server had connection errors; waiting to redial",
+  "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
+    "All server connections are in use; waiting for one",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server gives no connection for now; retrying shortly",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server refused the login; waiting to try it again",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server refused posting; waiting to try it again",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Every server refused the account or its login",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Every server refused posting",
+  "next.posting.reason.REJECTED":
+    "The server rejected an article, under a new Message-ID too",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "An article was never found on the server after posting",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "An article was resent too many times after server errors",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "The server answered an article with errors too many times",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "An article's connection dropped too many times",
+  "next.posting.reason.INPUT_CHANGED": "An input file changed during the post",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "An input file could not be read during the post",
+  "next.posting.lastTry": "Last try",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Stage",
+  "next.posting.lastTry.reply": "Last reply",
+  "next.posting.lastTry.sends": "Sends",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Connecting",
+  "next.posting.stage.LOGIN": "Logging in",
+  "next.posting.stage.AT_POST": "At POST",
+  "next.posting.stage.SENDING": "Sending the article",
+  "next.posting.stage.AWAITING_REPLY": "Waiting for the reply",
+  "next.posting.stage.CHECK": "Checking",
+  "next.posting.elapsed": "Elapsed",
+  "next.posting.firstRunTitle": "Before the first job",
+  "next.posting.firstRunNote":
+    "Every job needs newsgroups and a From address. Give them here for this job, and save them as your defaults to give them only once.",
+  "next.posting.saveAsDefaults": "Save as my defaults",
+  "next.posting.saveAsProfile": "Save as profile",
+  "next.posting.savedDefaults": "Defaults saved.",
+  "next.posting.savedProfile": "Profile {{name}} saved.",
+  "next.posting.layersFailed":
+    "The posting defaults and profiles could not be read.",
+  "next.posting.baseDir": "Base folder",
+  "next.posting.inputs": "Files and folders",
+  "next.posting.removeInput": "Remove from the job",
+  "next.posting.addFile": "Add file",
+  "next.posting.addFolder": "Add folder",
+  "next.posting.profile": "Profile",
+  "next.posting.noProfile": "No profile",
+  "next.posting.newJob": "New job",
+  "next.posting.overrides": "Settings for this job",
+  "next.posting.overridesNote": "each field says where its value comes from",
+  "next.posting.plan": "Preview",
+  "next.posting.planFiles": "Files",
+  "next.posting.planArticles": "Articles",
+  "next.posting.planPayload": "Payload",
+  "next.posting.planRecovery": "Recovery",
+  "next.posting.planStaging": "Staging space",
+  "next.posting.serverPostingRoute": "Posting route: {{name}}",
+  "next.posting.serverDownloadRoute": "Download route: {{name}}",
+  "next.posting.noPostingServers": "No server may post.",
+  "next.posting.allPostingServers": "All servers that allow posting",
+  "next.posting.useProfileServers": "Use the profile's servers",
+  "next.posting.addServer": "Add server",
+  "next.posting.removeServer": "Remove server",
+  "next.posting.serverMayNotPost": "Cannot post now",
+  "next.posting.serverGone": "Server {{id}}, deleted",
+  "next.posting.help.servers":
+    "The servers the job posts to, in this order. With none chosen, every server that allows posting, by priority.",
+  "next.posting.help.profileServers":
+    "The servers the profile's jobs post to, in this order. With none chosen, every server that allows posting, by priority.",
+  "next.posting.planArchive": "Archive",
+  "next.posting.planEmpty": "Empty entries",
+  "next.posting.planEmptyPacked":
+    "{{files}} and {{folders}}, packed in the archive",
+  "next.posting.planEmptyLeftOut": "{{files}} and {{folders}}, not posted",
+  "next.posting.planEmptyRecorded":
+    "{{files}} and {{folders}}, recorded in the PAR3 set",
+  "next.posting.cancelJob": "Cancel job",
+  "next.posting.keepJob": "Keep job",
+  "next.posting.cancelBody":
+    "Cancel {{name}}? Its staging files are deleted. Articles already posted stay on the servers.",
+  "next.posting.firstRunNoteJob":
+    "Every job needs newsgroups and a From address. Give them here for this job; an admin key can save them as the defaults.",
+  "next.posting.planEmptyFiles.one": "{{count}} file",
+  "next.posting.planEmptyFiles.other": "{{count}} files",
+  "next.posting.planEmptyFolders.one": "{{count}} folder",
+  "next.posting.planEmptyFolders.other": "{{count}} folders",
+  "next.posting.renamedTitle.one": "{{count}} file will get a changed name",
+  "next.posting.renamedTitle.other": "{{count}} files will get a changed name",
+  "next.posting.renamedMore.one": "{{count}} more, not listed",
+  "next.posting.renamedMore.other": "{{count}} more, not listed",
+  "next.posting.renameReason.NOT_UTF8": "Not UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Control character",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Not allowed in PAR3",
+  "next.posting.renameReason.TOO_LONG": "Too long for a header line",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Same name as another file",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Same name as a file in another folder",
+  "next.posting.renameSetName": "In the recovery set or archive: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} system file left out",
+  "next.posting.leftOutTitle.other": "{{count}} system files left out",
+  "next.posting.leftOutNote":
+    "Files the operating system keeps beside yours, such as .DS_Store or Thumbs.db, are not posted.",
+  "next.posting.planFolders": "Folders",
+  "next.posting.planFoldersKept":
+    "Files are posted under their own names; only the recovery set or archive keeps their folders.",
+  "next.posting.planFoldersLost":
+    "Files are posted under their own names and nothing keeps their folders: a download puts them all in one folder.",
+  "next.posting.planRecoveryNote":
+    "The recovery files posted with the job: {{share}} of the payload.",
+  "next.posting.planRecoveryNoteBare":
+    "The recovery files posted with the job.",
+  "next.posting.range": "{{min}} to {{max}}",
+  "next.posting.rangeAtLeast": "{{min}} or more",
+  "next.posting.allowed": "Allowed: {{range}}.",
+  "next.posting.invalidWhole": "Enter a whole number, {{range}}.",
+  "next.posting.invalidRange": "Out of range: {{range}}.",
+  "next.posting.preview": "Preview",
+  "next.posting.start": "Start",
+  "next.posting.profileName": "Profile name",
+  "next.posting.help.name": "The job's name, shown in the list.",
+  "next.posting.help.baseDir":
+    "The folder the inputs are in; posted names are relative to it.",
+  "next.posting.help.inputs":
+    "Files and folders inside the base folder; a folder is posted with everything in it.",
+  "next.posting.help.profile": "A saved set of settings the job starts from.",
+  "next.posting.help.groups": "The newsgroups to post to, separated by commas.",
+  "next.posting.help.from": "The From header of every article.",
+  "next.posting.help.domain": "The domain of the articles' Message-IDs.",
+  "next.posting.help.obfuscation":
+    "None posts names as they are; Names hides file names in subjects; Full hides subjects, posters and Message-IDs.",
+  "next.posting.help.articleBytes": "The payload bytes of one article.",
+  "next.posting.help.lineLength": "The yEnc line length.",
+  "next.posting.help.check":
+    "Whether posted articles are checked on the server.",
+  "next.posting.help.checkDelayMs":
+    "How long to wait before checking, in milliseconds.",
+  "next.posting.help.recovery": "The recovery set posted with the files.",
+  "next.posting.help.packaging":
+    "Direct posts each file as it is; 7z packs them into one archive, posted in their place, with the recovery set made over the archive.",
+  "next.posting.help.laneCount":
+    "The most connections the job posts on at once.",
+  "next.posting.field.groups": "Newsgroups",
+  "next.posting.field.from": "From",
+  "next.posting.field.domain": "Message-ID domain",
+  "next.posting.field.obfuscation": "Obfuscation",
+  "next.posting.field.articleBytes": "Article size",
+  "next.posting.field.lineLength": "Line length",
+  "next.posting.field.check": "Check articles",
+  "next.posting.field.checkDelayMs": "Check delay",
+  "next.posting.field.recovery": "Recovery",
+  "next.posting.field.packaging": "Packaging",
+  "next.posting.field.compress": "Compress",
+  "next.posting.help.compress":
+    "Whether a 7z job compresses its files; off stores every file as it is.",
+  "next.posting.compressNote":
+    "Incompressible members are stored directly; compressible members are stored with LZMA2 level 3",
+  "next.posting.field.laneCount": "Connections",
+  "next.posting.layer.JOB": "Set for this job",
+  "next.posting.layer.PROFILE": "From the profile",
+  "next.posting.layer.DEFAULTS": "From your defaults",
+  "next.posting.layer.BUILT_IN": "Built-in",
+  "next.posting.inherit": "Inherit ({{value}})",
+  "next.posting.on": "On",
+  "next.posting.off": "Off",
+  "next.posting.obfuscation.NONE": "None",
+  "next.posting.obfuscation.NAMES": "Names",
+  "next.posting.obfuscation.FULL": "Full",
+  "next.posting.recovery.NONE": "None",
+  "next.posting.recovery.PAR_2": "PAR2",
+  "next.posting.recovery.PAR_3": "PAR3",
+  "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 and PAR3",
+  "next.posting.packaging.DIRECT": "Direct",
+  "next.posting.packaging.SEVEN_Z": "7z archive",
+  "next.posting.reset": "Reset",
+  "next.posting.defaults": "My defaults",
+  "next.posting.defaultsNote":
+    "used by every job unless its profile or the job sets a field",
+  "next.posting.profiles": "Profiles",
+  "next.posting.addProfile": "Add profile",
+  "next.posting.noProfiles": "No profiles saved.",
+  "next.posting.deleteProfile": "Delete profile",
+  "next.posting.deleteProfileBody":
+    "Delete the profile {{name}}? Jobs already made keep their settings.",
+  "next.providers.posting": "Posting",
+  "next.providers.postingAllowed": "Allow posting",
+  "next.providers.postingAllowedHelp": "Posting jobs may post to this server.",
+  "next.providers.postingDownloadRoute": "Use the download route",
+  "next.providers.postingDownloadRouteHelp":
+    "Off, posts leave on a route of their own, set below.",
+  "next.providers.testPosting": "Test posting route",
 };

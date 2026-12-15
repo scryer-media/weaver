@@ -667,7 +667,17 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
                 label={t("next.firstRun.provider.tls")}
                 checked={form.tls}
                 onChange={(tls) =>
-                  patch({ tls, port: tls ? 563 : 119, certificate: null })
+                  patch({
+                    tls,
+                    // Only a default port follows the switch; a typed one stays.
+                    port:
+                      form.port === (form.tls ? 563 : 119)
+                        ? tls
+                          ? 563
+                          : 119
+                        : form.port,
+                    certificate: null,
+                  })
                 }
               />
             </div>

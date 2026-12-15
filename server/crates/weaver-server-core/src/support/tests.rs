@@ -695,6 +695,7 @@ fn held_torrent(
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         trackers: vec![TorrentTracker {
             tier: 0,
             url: TRACKER.into(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useShortPhone } from "@/lib/android-layout";
 import { useCallback, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useMutation, useQuery } from "urql";
@@ -689,20 +690,40 @@ export function HistoryPage() {
         .join(",");
     });
     const stamp = new Date().toISOString().slice(0, 10);
-    saveBlobAsDownload(
+    void saveBlobAsDownload(
       new Blob([[header.join(","), ...lines].join("\n")], {
         type: "text/csv;charset=utf-8",
       }),
       `weaver-history-${stamp}.csv`,
-    );
-    setReport(
-      countLabel(t, "next.completed.exported", rows.length, {
-        count: formatCount(rows.length),
-      }),
+    ).then(
+      () =>
+        setReport(
+          countLabel(t, "next.completed.exported", rows.length, {
+            count: formatCount(rows.length),
+          }),
+        ),
+      (error: unknown) =>
+        setReport(error instanceof Error ? error.message : String(error)),
     );
   };
 
   const rate = splitSpeed(metrics.rate);
+
+  // A phone held sideways has the pager at the end of the list, not under it.
+  const shortPhone = useShortPhone();
+  const pager = (
+    <Pagination
+      pageIndex={clampedPage}
+      pageCount={pageCount}
+      onPage={(next) =>
+        setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
+      }
+      pageSize={pageSize}
+      pageSizes={PAGE_SIZES}
+      onPageSize={(next) => reset(() => setPageSize(next))}
+      total={totalCount}
+    />
+  );
 
   return (
     <NextShell
@@ -784,7 +805,7 @@ export function HistoryPage() {
       beforeContent={
         <>
           {/* The day's figures give way to the list on a phone. */}
-          <MetricStrip className="max-sm:hidden">
+          <MetricStrip className="wv-summary max-sm:hidden">
             <MetricCell
               variant="strip"
               eyebrow={t("next.day.today")}
@@ -937,6 +958,7 @@ export function HistoryPage() {
                 label={t("next.completed.selectPage")}
                 checked={allPicked}
                 onChange={toggleAll}
+                className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
               />,
               t("next.completed.release"),
               t("next.completed.outcome"),
@@ -959,19 +981,7 @@ export function HistoryPage() {
           />
         </>
       }
-      afterContent={
-        <Pagination
-          pageIndex={clampedPage}
-          pageCount={pageCount}
-          onPage={(next) =>
-            setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
-          }
-          pageSize={pageSize}
-          pageSizes={PAGE_SIZES}
-          onPageSize={(next) => reset(() => setPageSize(next))}
-          total={totalCount}
-        />
-      }
+      afterContent={shortPhone ? undefined : pager}
       statusNote={
         deletes.active
           ? describeDeleteProgress(t, deletes.progress)
@@ -1051,6 +1061,7 @@ export function HistoryPage() {
                       checked={picked.has(row.id)}
                       disabled={locked}
                       onChange={() => togglePicked(row.id)}
+                      className="wv-hit"
                     />
                     <div className="flex min-w-0 items-center gap-[7px]">
                       <ProtocolTag protocol={row.protocol} />
@@ -1155,6 +1166,7 @@ export function HistoryPage() {
             </section>
           ))
         )}
+        {shortPhone ? <div className="mt-auto flex-none">{pager}</div> : null}
       </div>
 
       {retryAction ? (

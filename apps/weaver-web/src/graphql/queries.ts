@@ -313,6 +313,7 @@ const CATEGORY_FIELDS = `
 export const VERSION_QUERY = gql`
   query Version {
     version
+    dismissedConfirmations
   }
 `;
 
@@ -850,8 +851,8 @@ export const RESUME_QUEUE_ITEMS_MUTATION = gql`
 `;
 
 export const CANCEL_QUEUE_ITEMS_MUTATION = gql`
-  mutation CancelQueueItems($target: QueueBatchTarget!) {
-    cancelQueueItems(target: $target) {${QUEUE_BATCH_RESULT_FIELDS}}
+  mutation CancelQueueItems($target: QueueBatchTarget!, $deleteTorrentFiles: Boolean!) {
+    cancelQueueItems(target: $target, deleteTorrentFiles: $deleteTorrentFiles) {${QUEUE_BATCH_RESULT_FIELDS}}
   }
 `;
 
@@ -1054,6 +1055,17 @@ const TORRENT_PRESENCE_FIELDS = `
   }
 `;
 
+/** Whether posting is on and whether there are upload jobs: what posting things show by. */
+const UPLOAD_PRESENCE_FIELDS = `
+  fragment UploadPresenceFields on UploadPresence {
+    enabled
+    jobs
+    running
+    torrentJobs
+    torrentRunning
+  }
+`;
+
 export const LIVE_METRICS_QUERY = gql`
   query LiveMetrics {
     metrics: systemMetrics {
@@ -1085,9 +1097,13 @@ export const LIVE_METRICS_QUERY = gql`
       downloadBps
       uploadBps
     }
+    uploads: uploadPresence {
+      ...UploadPresenceFields
+    }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const SYSTEM_INFO_QUERY = gql`
@@ -1527,10 +1543,14 @@ export const LIVE_METRICS_SUBSCRIPTION = gql`
         downloadBps
         uploadBps
       }
+      uploads {
+        ...UploadPresenceFields
+      }
     }
   }
   ${DOWNLOAD_BLOCK_FIELDS}
   ${TORRENT_PRESENCE_FIELDS}
+  ${UPLOAD_PRESENCE_FIELDS}
 `;
 
 export const METRICS_PAGE_SUBSCRIPTION = gql`
@@ -1766,6 +1786,12 @@ export const SETTINGS_QUERY = gql`
   }
   ${GENERAL_SETTINGS_FIELDS}
   ${DOWNLOAD_BLOCK_FIELDS}
+`;
+
+export const DISMISS_CONFIRMATION_MUTATION = gql`
+  mutation DismissConfirmation($id: String!) {
+    dismissConfirmation(id: $id)
+  }
 `;
 
 export const UPDATE_WEB_APPEARANCE_MUTATION = gql`
@@ -2047,6 +2073,8 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
           seedTimeGoalMinutes
           seedTimeCounting
         }
+        superSeeding
+        completedAt
       }
     }
   }
@@ -2187,6 +2215,16 @@ export const SET_TORRENT_FORCED_MUTATION = gql`
   }
 `;
 
+/** Super-seed a torrent, or not. */
+export const SET_TORRENT_SUPER_SEEDING_MUTATION = gql`
+  mutation SetTorrentSuperSeeding($id: Int!, $superSeeding: Boolean!) {
+    setTorrentSuperSeeding(id: $id, superSeeding: $superSeeding) {
+      id
+      superSeeding
+    }
+  }
+`;
+
 /** A page of the files a torrent's unpacking placed beside its own, read once its unpacking is over. */
 export const TORRENT_UNPACKED_FILES_QUERY = gql`
   query TorrentUnpackedFiles($id: Int!, $first: Int, $after: String) {
@@ -2200,6 +2238,17 @@ export const TORRENT_UNPACKED_FILES_QUERY = gql`
           }
           nextCursor
         }
+      }
+    }
+  }
+`;
+
+/** The magnet links of the queue items `ids`, read when the operator copies them; a usenet job has no torrent. */
+export const QUEUE_MAGNET_LINKS_QUERY = gql`
+  query QueueMagnetLinks($ids: [Int!]!) {
+    queueItems(filter: { itemIds: $ids }) {
+      torrent {
+        magnetLink
       }
     }
   }

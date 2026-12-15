@@ -1257,6 +1257,8 @@ pub(super) async fn setup_handler(
             }
         }
         challenge.consume();
+        #[cfg(target_os = "android")]
+        crate::android_host::setup_complete();
         auth_cache.replace(Some(login));
         if !security.trust_env_pinned {
             security.set_trusted_cidrs(parsed_networks);

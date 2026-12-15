@@ -32,6 +32,7 @@ fn idle_route(runtime: &tokio::runtime::Runtime) -> Arc<RouteDialer> {
         egress_controls: Arc::new(ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     })
 }
 
@@ -51,6 +52,8 @@ fn test_pool(server_count: usize, runtime: &tokio::runtime::Runtime) -> NntpPool
             backfill: index + 1 < server_count,
             retention_days: 0,
             transfer_control: None,
+            post_dialer: None,
+            posting_allowed: false,
         })
         .collect();
     NntpPool::new(PoolConfig {

@@ -53,6 +53,7 @@ mod completion;
 mod disk_room;
 mod intake;
 mod listing;
+mod magnet;
 mod memory;
 mod moves;
 mod pass;
@@ -1005,6 +1006,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         download_limit: None,
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         save_path: None,
         content_layout: None,
         files_dir: None,

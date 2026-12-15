@@ -1,0 +1,29 @@
+# Write. Replaces the saved posting defaults with `settings` as sent.
+# A field left out is no longer set by the defaults: build `settings` from
+# PostingDefaults and change only what was agreed. Jobs already made keep
+# their frozen settings. Refused with POSTING_DISABLED while posting is off.
+# Needs the operator's yes on the change. Scope: ADMIN.
+# Variables: {"settings": {"groups": ["alt.binaries.test"], "from": "poster <poster@example.com>"}}
+mutation SavePostingDefaults($settings: PostingJobSettingsInput!) {
+  savePostingDefaults(settings: $settings) {
+    groups
+    from
+    domain
+    obfuscation
+    articleBytes
+    lineLength
+    check
+    checkDelayMs
+    rejectedRetries
+    rejectedReposts
+    checkTries
+    recheckDelayMs
+    missingReposts
+    resends
+    busyRetryMs
+    recovery
+    laneCount
+    packaging
+    compress
+  }
+}

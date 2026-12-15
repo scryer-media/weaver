@@ -88,6 +88,7 @@ pub fn assert_limits_of(pipeline: &Pipeline, profile: HardwareProfile) {
             server: 1,
             leg: 0,
             probing: false,
+            direction: weaver_tunnel::pipe::NntpDirection::Download,
         }),
         Some(weaver_tunnel::wireguard::TcpBuffers::new(
             tuning.wireguard_usenet_receive_bytes,

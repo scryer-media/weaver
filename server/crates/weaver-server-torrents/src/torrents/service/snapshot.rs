@@ -26,7 +26,7 @@ use super::TorrentView;
 use super::fingerprint::ViewParts;
 use super::listing::{FileTotals, RowPick, Window};
 use crate::jobs::JobId;
-use crate::torrents::{TorrentTracker, TrackerStatus};
+use crate::torrents::{TorrentState, TorrentTracker, TrackerStatus};
 
 // The removals kept for a reader to learn from by revision. A reader that
 // last read before the oldest kept is answered as one that never read.
@@ -209,6 +209,23 @@ pub struct RowSums {
     pub uploaded_bytes: u64,
     pub wasted_bytes: u64,
     pub peers: u64,
+    /// How many rows are moving data or working on their files: fetching
+    /// metadata, checking, downloading or stalled on it, seeding, moving.
+    pub active: u64,
+}
+
+// Whether a row in `state` counts as active.
+fn is_active(state: TorrentState) -> bool {
+    matches!(
+        state,
+        TorrentState::CheckingResumeData
+            | TorrentState::FetchingMetadata
+            | TorrentState::CheckingFiles
+            | TorrentState::Downloading
+            | TorrentState::Stalled
+            | TorrentState::Seeding
+            | TorrentState::Moving
+    )
 }
 
 impl RowSums {
@@ -219,6 +236,7 @@ impl RowSums {
         self.uploaded_bytes = self.uploaded_bytes.wrapping_add(view.uploaded_bytes);
         self.wasted_bytes = self.wasted_bytes.wrapping_add(view.wasted_bytes);
         self.peers = self.peers.wrapping_add(u64::from(view.peers));
+        self.active = self.active.wrapping_add(u64::from(is_active(view.state)));
     }
 
     fn take(&mut self, view: &TorrentView) {
@@ -228,6 +246,7 @@ impl RowSums {
         self.uploaded_bytes = self.uploaded_bytes.wrapping_sub(view.uploaded_bytes);
         self.wasted_bytes = self.wasted_bytes.wrapping_sub(view.wasted_bytes);
         self.peers = self.peers.wrapping_sub(u64::from(view.peers));
+        self.active = self.active.wrapping_sub(u64::from(is_active(view.state)));
     }
 }
 

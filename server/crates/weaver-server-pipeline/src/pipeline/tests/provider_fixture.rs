@@ -66,7 +66,7 @@ pub async fn await_parked(pipeline: &mut Pipeline, count: usize) {
             Some(request) = pipeline.download_refill_rx.recv() => {
                 assert!(request.response_tx.send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 }).is_ok());
             }
             Some(event) = pipeline.owned_download_lane_event_rx.recv() => {
@@ -96,7 +96,7 @@ pub async fn command_while_refilling(
             Some(request) = pipeline.download_refill_rx.recv() => {
                 let _ = request.response_tx.send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 });
             }
         }

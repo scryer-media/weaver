@@ -96,7 +96,12 @@ impl TorrentStateLive {
     // Tells the peers that take upload_only when whether we only upload
     // changed: we finished, or want pieces again (libtorrent
     // `torrent::send_upload_only`, from `finished` and `resume_download`).
+    // A super-seed tells them nothing, so they keep what they were last
+    // told until it stops; the next call after that sends what changed.
     pub(super) fn update_upload_only(&self) {
+        if self.super_seeding() {
+            return;
+        }
         let upload_only = self.is_upload_only();
         if self.told_upload_only.swap(upload_only, Ordering::Relaxed) != upload_only {
             self.peers.send_upload_only(upload_only);
@@ -108,7 +113,7 @@ impl TorrentStateLive {
     // peer may take it to have one piece and leave (libtorrent
     // `torrent::is_upload_only`, `bt_peer_connection::write_extensions`).
     pub(super) fn is_upload_only(&self) -> bool {
-        !self.super_seeding && (self.upload_mode() || self.is_finished_and_no_active_streams())
+        !self.super_seeding() && (self.upload_mode() || self.is_finished_and_no_active_streams())
     }
 
     /// Whether the torrent is in upload mode: a write found no room, so it

@@ -6,7 +6,7 @@
 // checked before any file moves, each file on disk is renamed in place, and
 // a failure puts back what the call had renamed.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -266,47 +266,57 @@ fn failed(from: &Path, to: &Path, error: &io::Error) -> RenameRefusal {
     )
 }
 
+// The folders on the way to the name `key` is the key of, nearest first.
+fn above(key: &str) -> impl Iterator<Item = &str> {
+    key.rmatch_indices('/').map(|(at, _)| &key[..at])
+}
+
 // A new name that is already another file's, a folder of the torrent's, or
-// what unpacking placed; or one under a name that is a file.
+// what unpacking placed; or one under a name that is a file. Names are
+// compared by the key a volume that folds names gives them (`key_of`): two
+// names that differ only in case are one path there, and two files written
+// to it would overwrite each other. A file keeps its own name in another
+// case, having no other file's key.
 fn taken_by_name(
     next: &[Option<PathBuf>],
     moving: &[(usize, PathBuf, PathBuf)],
     outputs: &[String],
 ) -> Result<(), RenameRefusal> {
-    let mut files: BTreeMap<&Path, usize> = BTreeMap::new();
-    let mut folders: HashSet<&Path> = HashSet::new();
-    for (file, name) in next.iter().enumerate() {
-        let Some(name) = name else {
+    let keys: Vec<Option<String>> = next
+        .iter()
+        .map(|name| name.as_deref().map(key_of))
+        .collect();
+    let moved: HashSet<usize> = moving.iter().map(|(file, ..)| *file).collect();
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    let mut folders: HashSet<&str> = HashSet::new();
+    for (file, (name, key)) in next.iter().zip(&keys).enumerate() {
+        let (Some(name), Some(key)) = (name, key) else {
             continue;
         };
-        if let Some(other) = files.insert(name.as_path(), file)
-            && moving
-                .iter()
-                .any(|(moved, ..)| *moved == file || *moved == other)
+        if let Some(other) = files.insert(key, file)
+            && (moved.contains(&file) || moved.contains(&other))
         {
             return Err(taken(name));
         }
-        folders.extend(
-            name.ancestors()
-                .skip(1)
-                .filter(|folder| !folder.as_os_str().is_empty()),
-        );
+        folders.extend(above(key));
     }
     // What unpacking placed, and every path on the way to one, each set
     // built once: a new name is taken when it is at or under an output, or
     // an output is at or under it.
-    let made: HashSet<&Path> = outputs.iter().map(Path::new).collect();
-    let above_made: HashSet<&Path> = made.iter().flat_map(|output| output.ancestors()).collect();
-    for (_, _, to) in moving {
-        if folders.contains(to.as_path())
-            || to
-                .ancestors()
-                .skip(1)
-                .any(|folder| files.contains_key(folder))
-        {
+    let made: HashSet<String> = outputs
+        .iter()
+        .map(|output| key_of(Path::new(output)))
+        .collect();
+    let above_made: HashSet<&str> = made.iter().flat_map(|output| above(output)).collect();
+    for (file, _, to) in moving {
+        let Some(key) = keys[*file].as_deref() else {
+            continue;
+        };
+        if folders.contains(key) || above(key).any(|folder| files.contains_key(folder)) {
             return Err(taken(to));
         }
-        if above_made.contains(to.as_path()) || to.ancestors().any(|at| made.contains(at)) {
+        if above_made.contains(key) || made.contains(key) || above(key).any(|at| made.contains(at))
+        {
             return Err(taken(to));
         }
     }
@@ -428,6 +438,51 @@ mod tests {
         assert!(!free("a/two.bin", &outputs));
         assert!(!free("a", &outputs));
         assert!(!free("a/two.bin/inside.bin", &outputs));
+    }
+
+    // A name that differs only in case from another file's, from a folder
+    // of the torrent's or from what unpacking placed is one path on a volume
+    // that folds names, and is taken.
+    #[test]
+    fn a_new_name_in_another_case_is_taken() {
+        let outputs = ["out/movie.mkv"];
+        for taken in [
+            "a/TWO.bin",
+            "A/Two.bin",
+            "A",
+            "a/TWO.bin/inside.bin",
+            "OUT/Movie.mkv",
+            "Out",
+            "out/MOVIE.mkv/inside.bin",
+        ] {
+            assert!(!free(taken, &outputs), "{taken}");
+        }
+        // A file's own name in another case, or under its own folder in
+        // another case, is no other file's.
+        for open in ["a/ONE.bin", "A/one.bin", "A/three.bin"] {
+            assert!(free(open, &outputs), "{open}");
+        }
+    }
+
+    // Two files not on disk yet cannot be given names a folding volume
+    // would write to one path: nothing on disk refuses it, so the names do.
+    #[test]
+    fn a_file_not_on_disk_yet_cannot_take_another_files_name_in_another_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = [
+            Some(PathBuf::from("one.bin")),
+            Some(PathBuf::from("two.bin")),
+        ];
+        let refused = rename(
+            dir.path(),
+            &current,
+            &[(1, "ONE.bin".to_owned())],
+            &[],
+            &HashSet::new(),
+            |_| panic!("a refused rename is not recorded"),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, RenameCode::NameTaken);
     }
 
     // The check does not rescan the outputs for each file: a folder of

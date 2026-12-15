@@ -59,6 +59,7 @@ impl Harness {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: data_dir.display().to_string(),
             hardware_profile: None,
             intermediate_dir: Some(intermediate_dir.display().to_string()),

@@ -254,7 +254,7 @@ export function NetworkingWorkspace({
             <RoutesPage
               key={location.search}
               data={data}
-              consumers={consumers}
+              consumers={workspace.routeConsumers}
               flow={flow}
               action={action}
               busy={busy}

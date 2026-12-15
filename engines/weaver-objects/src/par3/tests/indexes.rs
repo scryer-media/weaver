@@ -91,7 +91,9 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     // looks.
     assert!(large_work <= 4 * small_work, "{small_work} -> {large_work}");
     // Thousands of files and members none of whose names answer: each is
-    // looked at no more than twice.
+    // looked at no more than twice: each file once for the names it
+    // answers to and once to bind, each member once for its name and once
+    // to find it unnamed.
     let n = 4_096;
     let files: Vec<(String, String, u64)> = (0..n)
         .map(|at| (format!("{at}.bin"), format!("{at}.bin"), 100))
@@ -102,7 +104,7 @@ fn par3_binding_by_name_grows_with_the_files_and_members_not_their_product() {
     }
     let mut work = 0;
     by_name(&as_described(&files), others(&namespace), &mut work);
-    assert_eq!(work, 3 * n, "{work} looks for {n} files and members");
+    assert_eq!(work, 4 * n, "{work} looks for {n} files and members");
 }
 
 // With as many unnamed members as files, none of them fitting, every file
@@ -261,7 +263,7 @@ fn par3_identifying_by_content_names_whole_copies_with_one_look() {
             ..Store::default()
         };
         let (mut read, mut work) = (0, 0);
-        let found: Vec<Option<String>> = members
+        let found: Vec<Option<Vec<String>>> = members
             .iter()
             .map(|&member| {
                 identity::identify(
@@ -273,16 +275,25 @@ fn par3_identifying_by_content_names_whole_copies_with_one_look() {
                     &mut read,
                     &mut work,
                 )
-                .map(str::to_owned)
+                .map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
             })
             .collect();
         (found, work)
     };
     let (found, _) = run(&members);
     // Whole copies and changed copies are named, copies of the two alike
-    // are refused, strangers are not named.
+    // are named after both, strangers are not named.
     assert!(found.iter().filter(|found| found.is_some()).count() > 100);
     assert!(found.iter().any(Option::is_none));
+    let both = Some(vec!["dup-a.bin".to_owned(), "dup-b.bin".to_owned()]);
+    let alike: Vec<&Option<Vec<String>>> = members
+        .iter()
+        .zip(&found)
+        .filter(|(member, _)| store.members[*member] == contents[FILES as usize].1)
+        .map(|(_, found)| found)
+        .collect();
+    assert!(!alike.is_empty());
+    assert!(alike.iter().all(|found| **found == both), "{alike:?}");
     // Members that are whole copies: each is named after its file, with
     // one look.
     let whole: Vec<(MemberId, &str)> = members
@@ -298,9 +309,9 @@ fn par3_identifying_by_content_names_whole_copies_with_one_look() {
     assert!(whole.len() > 50);
     let ids: Vec<MemberId> = whole.iter().map(|(member, _)| *member).collect();
     let (found, work) = run(&ids);
-    let expected: Vec<Option<String>> = whole
+    let expected: Vec<Option<Vec<String>>> = whole
         .iter()
-        .map(|(_, path)| Some((*path).to_owned()))
+        .map(|(_, path)| Some(vec![(*path).to_owned()]))
         .collect();
     assert_eq!(found, expected);
     assert_eq!(work, whole.len() as u64);

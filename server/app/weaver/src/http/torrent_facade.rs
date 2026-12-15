@@ -50,6 +50,7 @@ use weaver_server_core::settings::{
     TorrentConfig, TorrentEncryption, TorrentLimit,
 };
 use weaver_server_core::tags::split_tags;
+use weaver_server_core::torrent_create::TorrentCreateService;
 use weaver_server_core::torrents::metrics::{Published, SessionSeries};
 use weaver_server_core::torrents::model::{file_priority_number, file_priority_of};
 use weaver_server_core::torrents::service::listing::{
@@ -75,6 +76,7 @@ use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
 use super::auth::{LoginRateLimiter, login_client_id, same_origin_request};
 
 mod api;
+mod creator;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -107,6 +109,8 @@ struct Inner {
     security: RuntimeSecurityConfig,
     watch_folder: WatchFolderService,
     torrents: Option<TorrentService>,
+    // The torrent creation service, which `torrentcreator` answers from.
+    torrent_create: Option<TorrentCreateService>,
     // The one owner of disk looks; `None` makes each look its own.
     disk_space: Option<Arc<StorageCapacity>>,
     // Login cookie -> the hash of the API key it was issued for, looked up
@@ -164,6 +168,7 @@ impl TorrentFacadeContext {
         security: RuntimeSecurityConfig,
         watch_folder: WatchFolderService,
         torrents: Option<TorrentService>,
+        torrent_create: Option<TorrentCreateService>,
         rss: RssService,
         api: Api,
         disk_space: Option<Arc<StorageCapacity>>,
@@ -180,6 +185,7 @@ impl TorrentFacadeContext {
                 security,
                 watch_folder,
                 torrents,
+                torrent_create,
                 disk_space,
                 rss,
                 api,
@@ -759,8 +765,9 @@ fn need(group: &str, action: &str) -> Option<Need> {
             | "enablePlugin" | "updatePlugins",
         ) => Control,
         ("sync", "maindata" | "torrentPeers") => Read,
-        ("torrentcreator", "status" | "torrentFile") => Read,
-        ("torrentcreator", "addTask" | "deleteTask") => Control,
+        ("torrentcreator", "status") => Read,
+        // The made .torrent names its trackers and any passkey in them.
+        ("torrentcreator", "addTask" | "deleteTask" | "torrentFile") => Control,
         (
             "torrents",
             "count" | "info" | "properties" | "trackers" | "webseeds" | "files" | "pieceHashes"
@@ -1038,7 +1045,7 @@ async fn handle(
         "clientdata" if action == "load" => axum::Json(json!({})).into_response(),
         "clientdata" => unavailable("Client data"),
         "search" => unavailable("Search"),
-        _ => unavailable("Torrent creation"),
+        _ => creator::torrent_creator(&ctx, &action, &params, scope).await,
     }
 }
 
@@ -1158,7 +1165,7 @@ async fn app(
             }
             axum::Json(preferences).into_response()
         }
-        "setPreferences" => set_preferences(ctx, params).await,
+        "setPreferences" => set_preferences(ctx, params, scope).await,
         "defaultSavePath" => text(StatusCode::OK, ctx.inner.config.read().await.complete_dir()),
         "getFreeSpaceAtPath" => free_space(ctx, params).await,
         "getDirectoryContent" => directory_content(params).await,
@@ -1326,8 +1333,11 @@ async fn torrents(
         "setAutoManagement" if params.flag("enable") == Some(true) => {
             unavailable("Automatic torrent management")
         }
-        "setSuperSeeding" if params.flag("value") == Some(true) => unavailable("Super seeding"),
-        "setAutoManagement" | "setSuperSeeding" => ok(),
+        "setSuperSeeding" => {
+            let on = params.flag("value").unwrap_or(false);
+            set_each(ctx, params, |_| TorrentSetting::SuperSeeding(on)).await
+        }
+        "setAutoManagement" => ok(),
         "addTrackers" => ctx.api().without_result(add_trackers(ctx, params).await),
         "editTracker" => ctx.api().edited_tracker(edit_tracker(ctx, params).await),
         "removeTrackers" => ctx.api().without_result(remove_trackers(ctx, params).await),
@@ -1610,6 +1620,7 @@ fn limit_action_name(action: SeedingAction) -> &'static str {
         SeedingAction::Stop => "Stop",
         SeedingAction::Remove => "Remove",
         SeedingAction::RemoveWithData => "RemoveWithContent",
+        SeedingAction::SuperSeed => "EnableSuperSeeding",
     }
 }
 
@@ -1825,7 +1836,7 @@ fn steady_row(
         ("category", json!(view.category.clone().unwrap_or_default())),
         // qBittorrent `serialize_torrent.cpp` joins them with ", ".
         ("tags", json!(view.tags.join(", "))),
-        ("super_seeding", json!(false)),
+        ("super_seeding", json!(view.super_seeding)),
         ("force_start", json!(view.forced)),
         ("save_path", json!(save_path)),
         ("download_path", json!("")),
@@ -3454,6 +3465,7 @@ fn limit_action_of(name: &str) -> Option<Option<SeedingAction>> {
         "Stop" => Some(Some(SeedingAction::Stop)),
         "Remove" => Some(Some(SeedingAction::Remove)),
         "RemoveWithContent" => Some(Some(SeedingAction::RemoveWithData)),
+        "EnableSuperSeeding" => Some(Some(SeedingAction::SuperSeed)),
         _ => None,
     }
 }
@@ -3465,9 +3477,6 @@ fn share_policy(
     current: Option<SeedingPolicy>,
     strict: bool,
 ) -> Result<Option<SeedingPolicy>, Box<Response>> {
-    if params.get("shareLimitAction").map(str::trim) == Some("EnableSuperSeeding") {
-        return Err(Box::new(unavailable("Super seeding")));
-    }
     let current = current.unwrap_or_default();
     fn named<T>(named: Option<Option<T>>, current: Leaf<T>) -> Leaf<T> {
         match named {
@@ -3946,10 +3955,12 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_seeding_time": minutes(seeding.and_then(|policy| policy.seed_time_goal_minutes.set())),
         "max_inactive_seeding_time_enabled": seeding.is_some_and(|policy| policy.inactive_goal_minutes.set().is_some()),
         "max_inactive_seeding_time": minutes(seeding.and_then(|policy| policy.inactive_goal_minutes.set())),
+        "share_limits_mode": limits_mode_name(seeding.and_then(|policy| policy.mode.set()).unwrap_or_default()),
         "max_ratio_act": match seeding.and_then(|policy| policy.action.set()).unwrap_or_default() {
             SeedingAction::Stop => 0,
             SeedingAction::Remove => 1,
             SeedingAction::RemoveWithData => 3,
+            SeedingAction::SuperSeed => 2,
         },
     });
     with_limits(
@@ -4077,11 +4088,106 @@ fn torrent_preferences(
     torrent.checked().map_err(|errors| errors.join("\n"))
 }
 
-async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+// The global seeding terms `changes` asks for over `current`, the keys as
+// qBittorrent's `AppController::setPreferencesAction` reads them and
+// `SessionImpl::setShareLimits` keeps them; `None` when it names none of
+// them. A goal switched off is none; a negative ratio or time is none; a
+// mode other than `MatchAll` is any goal; an action other than 1, 2 or 3 is
+// stop. The seed-time counting has no key and is kept. A value that is not a
+// number refuses the request.
+// The keys of the global seeding terms, which only an admin key may write.
+const SHARE_KEYS: [&str; 8] = [
+    "max_ratio_enabled",
+    "max_ratio",
+    "max_seeding_time_enabled",
+    "max_seeding_time",
+    "max_inactive_seeding_time_enabled",
+    "max_inactive_seeding_time",
+    "share_limits_mode",
+    "max_ratio_act",
+];
+
+// Whether `changes` names any of the global seeding terms' keys.
+fn names_share_limits(changes: &Map<String, Value>) -> bool {
+    SHARE_KEYS.iter().any(|key| changes.contains_key(*key))
+}
+
+fn share_preferences(
+    current: Option<SeedingPolicy>,
+    changes: &Map<String, Value>,
+) -> Result<Option<SeedingPolicy>, String> {
+    if !names_share_limits(changes) {
+        return Ok(None);
+    }
+    let out_of_range = |name: &str| format!("{name} is out of range");
+    let switched_off = |name: &str| changes.get(name).and_then(Value::as_bool) == Some(false);
+    let mut policy = current.unwrap_or_default().at_global();
+    if switched_off("max_ratio_enabled") {
+        policy.ratio_goal = Leaf::Off;
+    } else if let Some(ratio) = changes.get("max_ratio") {
+        let ratio = ratio.as_f64().ok_or_else(|| out_of_range("max_ratio"))?;
+        policy.ratio_goal = if ratio < 0.0 {
+            Leaf::Off
+        } else {
+            Leaf::Set(ratio)
+        };
+    }
+    let minutes = |enabled: &str, name: &str, current: Leaf<u32>| -> Result<Leaf<u32>, String> {
+        if switched_off(enabled) {
+            return Ok(Leaf::Off);
+        }
+        let Some(value) = changes.get(name) else {
+            return Ok(current);
+        };
+        let value = value.as_i64().ok_or_else(|| out_of_range(name))?;
+        Ok(match u32::try_from(value) {
+            Ok(minutes) => Leaf::Set(minutes),
+            Err(_) if value < 0 => Leaf::Off,
+            Err(_) => Leaf::Set(u32::MAX),
+        })
+    };
+    policy.seed_time_goal_minutes = minutes(
+        "max_seeding_time_enabled",
+        "max_seeding_time",
+        policy.seed_time_goal_minutes,
+    )?;
+    policy.inactive_goal_minutes = minutes(
+        "max_inactive_seeding_time_enabled",
+        "max_inactive_seeding_time",
+        policy.inactive_goal_minutes,
+    )?;
+    if let Some(mode) = changes.get("share_limits_mode") {
+        policy.mode = Leaf::Set(match mode.as_str() {
+            Some("MatchAll") => SeedingGoalMode::All,
+            _ => SeedingGoalMode::Any,
+        });
+    }
+    if let Some(action) = changes.get("max_ratio_act") {
+        policy.action = Leaf::Set(match action.as_i64() {
+            Some(1) => SeedingAction::Remove,
+            Some(2) => SeedingAction::SuperSeed,
+            Some(3) => SeedingAction::RemoveWithData,
+            _ => SeedingAction::Stop,
+        });
+    }
+    policy.validate()?;
+    Ok(Some(policy))
+}
+
+async fn set_preferences(
+    ctx: &TorrentFacadeContext,
+    params: &Params,
+    scope: CallerScope,
+) -> Response {
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
         return text(StatusCode::BAD_REQUEST, "json is not an object");
     };
+    // The global seeding terms are an admin's: a request naming any of them
+    // from a lesser key is refused whole, before anything is saved.
+    if names_share_limits(&changes) && !scope.is_admin() {
+        return forbidden();
+    }
     let rate = |name: &str| {
         changes
             .get(name)
@@ -4090,8 +4196,13 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
     };
     let inner = &ctx.inner;
     // Refused before the rates are saved.
-    if let Err(error) = torrent_preferences(&inner.config.read().await.torrent, &changes) {
-        return text(StatusCode::BAD_REQUEST, error);
+    {
+        let config = inner.config.read().await;
+        if let Err(error) = torrent_preferences(&config.torrent, &changes)
+            .and_then(|_| share_preferences(config.seeding, &changes))
+        {
+            return text(StatusCode::BAD_REQUEST, error);
+        }
     }
     let saved = save_rates(ctx, rate("dl_limit"), rate("up_limit")).await;
     if saved.status() != StatusCode::OK {
@@ -4101,22 +4212,43 @@ async fn set_preferences(ctx: &TorrentFacadeContext, params: &Params) -> Respons
     // save, as `ban_session_wide` locks them: two changes made at once each
     // keep the other's.
     let mut config = inner.config.write().await;
-    let torrent = match torrent_preferences(&config.torrent, &changes) {
-        Ok(torrent) => torrent,
+    let (torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
+        .and_then(|torrent| Ok((torrent, share_preferences(config.seeding, &changes)?)))
+    {
+        Ok(changed) => changed,
         Err(error) => return text(StatusCode::BAD_REQUEST, error),
     };
-    if torrent != config.torrent {
-        let db = inner.db.clone();
-        let saved = torrent.clone();
-        match tokio::task::spawn_blocking(move || db.save_torrent_config(&saved)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return internal(error),
-            Err(error) => return internal(error),
-        }
-        config.torrent = torrent;
-        drop(config);
-        ctx.refresh_settings().await;
+    // The global seeding terms are saved as the web's settings save them.
+    let torrent = (torrent != config.torrent).then_some(torrent);
+    let seeding = seeding.filter(|policy| config.seeding != Some(*policy));
+    if torrent.is_none() && seeding.is_none() {
+        return ok();
     }
+    let db = inner.db.clone();
+    let (saved_torrent, saved_seeding) = (torrent.clone(), seeding);
+    let saved = tokio::task::spawn_blocking(move || {
+        if let Some(torrent) = &saved_torrent {
+            db.save_torrent_config(torrent)?;
+        }
+        if let Some(policy) = &saved_seeding {
+            db.save_seeding_policy(Some(policy))?;
+        }
+        Ok::<_, weaver_server_core::StateError>(())
+    })
+    .await;
+    match saved {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return internal(error),
+        Err(error) => return internal(error),
+    }
+    if let Some(torrent) = torrent {
+        config.torrent = torrent;
+    }
+    if let Some(policy) = seeding {
+        config.seeding = Some(policy);
+    }
+    drop(config);
+    ctx.refresh_settings().await;
     ok()
 }
 
@@ -4971,7 +5103,9 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
     } else {
         // A metainfo may be large: it is read off the async threads. A task
         // that did not finish answers as a metainfo that does not parse.
-        let read = tokio::task::spawn_blocking(move || without_web_seed_secrets(&metainfo));
+        let read = tokio::task::spawn_blocking(move || {
+            weaver_server_core::torrents::without_web_seed_secrets(&metainfo)
+        });
         match read.await.ok().flatten() {
             Some(metainfo) => bytes::Bytes::from(metainfo),
             None => {
@@ -4995,128 +5129,6 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
             .insert(header::CONTENT_DISPOSITION, value);
     }
     response
-}
-
-// The metainfo with its web seeds' (BEP 19 `url-list`, BEP 17
-// `httpseeds`) user names, passwords, queries and fragments taken out, and
-// a URL that does not parse left out. Every other byte is as added, so its
-// info hash is the torrent's, and bytes after the root dictionary, which
-// the add ignored, follow it unchanged. None when the root dictionary does
-// not parse.
-//
-// The web seed's path stays in this export for every caller, on purpose:
-// the operator ruled on 2026-11-17 that user name, password, query and
-// fragment are stripped and the path is kept. Do not strip the path or
-// raise this again.
-fn without_web_seed_secrets(metainfo: &[u8]) -> Option<Vec<u8>> {
-    if metainfo.first() != Some(&b'd') {
-        return None;
-    }
-    let mut out = Vec::with_capacity(metainfo.len());
-    out.push(b'd');
-    let mut at = 1;
-    while *metainfo.get(at)? != b'e' {
-        let (key, value_at) = bencoded_string(metainfo, at)?;
-        let value_end = bencoded_end(metainfo, value_at)?;
-        out.extend_from_slice(&metainfo[at..value_at]);
-        let value = &metainfo[value_at..value_end];
-        if key == b"url-list" || key == b"httpseeds" {
-            out.extend_from_slice(&web_seeds_without_secrets(value));
-        } else {
-            out.extend_from_slice(value);
-        }
-        at = value_end;
-    }
-    out.push(b'e');
-    out.extend_from_slice(&metainfo[at + 1..]);
-    Some(out)
-}
-
-// A web seed value as `without_web_seed_secrets` gives it: one URL stays
-// one string, a list stays a list of the URLs in it, and anything else is
-// an empty list.
-fn web_seeds_without_secrets(value: &[u8]) -> Vec<u8> {
-    fn bencoded(url: &str, out: &mut Vec<u8>) {
-        out.extend_from_slice(format!("{}:", url.len()).as_bytes());
-        out.extend_from_slice(url.as_bytes());
-    }
-    fn without_secrets(url: &[u8]) -> Option<String> {
-        let mut url = reqwest::Url::parse(std::str::from_utf8(url).ok()?).ok()?;
-        url.set_username("").ok()?;
-        url.set_password(None).ok()?;
-        url.set_query(None);
-        url.set_fragment(None);
-        Some(url.into())
-    }
-    let mut out = Vec::new();
-    if let Some((url, end)) = bencoded_string(value, 0)
-        && end == value.len()
-    {
-        bencoded(&without_secrets(url).unwrap_or_default(), &mut out);
-        return out;
-    }
-    out.push(b'l');
-    if value.first() == Some(&b'l') {
-        let mut at = 1;
-        while let Some(&next) = value.get(at)
-            && next != b'e'
-        {
-            let Some(end) = bencoded_end(value, at) else {
-                break;
-            };
-            if let Some((url, _)) = bencoded_string(value, at)
-                && let Some(url) = without_secrets(url)
-            {
-                bencoded(&url, &mut out);
-            }
-            at = end;
-        }
-    }
-    out.push(b'e');
-    out
-}
-
-// The bytes of the bencoded string at `at`, and where it ends.
-fn bencoded_string(buf: &[u8], at: usize) -> Option<(&[u8], usize)> {
-    let colon = at
-        + buf
-            .get(at..)?
-            .iter()
-            .take(21)
-            .position(|&byte| byte == b':')?;
-    let digits = &buf[at..colon];
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let length: usize = std::str::from_utf8(digits).ok()?.parse().ok()?;
-    let end = (colon + 1).checked_add(length)?;
-    Some((buf.get(colon + 1..end)?, end))
-}
-
-// Where the bencoded value at `at` ends, its lists and dictionaries walked
-// without recursion and no deeper than `DEPTH`.
-fn bencoded_end(buf: &[u8], mut at: usize) -> Option<usize> {
-    const DEPTH: usize = 64;
-    let mut depth = 0usize;
-    loop {
-        match *buf.get(at)? {
-            b'i' => at += 2 + buf.get(at + 1..)?.iter().position(|&byte| byte == b'e')?,
-            b'l' | b'd' if depth < DEPTH => {
-                depth += 1;
-                at += 1;
-                continue;
-            }
-            b'e' if depth > 0 => {
-                depth -= 1;
-                at += 1;
-            }
-            b'0'..=b'9' => at = bencoded_string(buf, at)?.1,
-            _ => return None,
-        }
-        if depth == 0 {
-            return Some(at);
-        }
-    }
 }
 
 // Save the global limits: `None` leaves one as it is, `Some(None)` lifts

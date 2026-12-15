@@ -125,6 +125,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         http_metrics,
         restart,
         torrents,
+        torrent_create,
         torrent_availability,
         log_buffer,
     } = runtime;
@@ -147,6 +148,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         ) {
             let (challenge, code) = super::setup_code::SetupChallenge::generate();
             crate::logging::announce_setup_code(&code);
+            #[cfg(target_os = "android")]
+            crate::android_host::setup_code(&code);
             tracing::warn!(
                 "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
             );
@@ -180,6 +183,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         security.clone(),
         watch_folder.clone(),
         torrents,
+        torrent_create,
         rss.clone(),
         super::torrent_facade::Api::LATEST,
         Some(Arc::clone(&disk_space)),
@@ -242,6 +246,14 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route(
             "/api/jobs/{job_id}/nzb",
             get(super::jobs::job_nzb_download_handler),
+        )
+        .route(
+            "/api/uploads/{job_id}/nzb",
+            get(super::jobs::upload_nzb_download_handler),
+        )
+        .route(
+            "/api/uploads/{job_id}/torrent",
+            get(super::jobs::upload_torrent_download_handler),
         )
         .route(
             "/api/jobs/{job_id}/output-file",

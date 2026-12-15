@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+mod mutation;
+mod query;
+pub mod servers;
+pub mod types;
+
+pub use mutation::PostingMutation;
+pub use query::PostingQuery;
+
+use std::path::{Component, Path, PathBuf};
+
+use async_graphql::{Context, ErrorExtensions, Result};
+use weaver_server_core::categories::model::CategoryConfig;
+use weaver_server_core::jobs::model::POSTING_DISABLED;
+use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
+use weaver_server_core::settings::SharedConfig;
+
+use crate::auth::{graphql_error, invalid_input};
+use types::{PostingJobInputGql, TorrentJobInputGql};
+use weaver_server_core::posting::store::UploadKind;
+use weaver_server_core::torrent_create::codes::TORRENTS_DISABLED;
+use weaver_server_core::torrent_create::{
+    TorrentCreateError, TorrentCreateService, TorrentRequest,
+};
+
+// The posting service, on or off; none when it was not built. Jobs that
+// exist are read, paused, cancelled and removed while posting is off.
+fn built<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
+    ctx.data_opt::<PostingService>()
+}
+
+// The posting service for a change only an enabled service makes (a new
+// job, a resume, a plan, saved settings), refused under its code while
+// posting is off.
+fn required<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
+    built(ctx)
+        .filter(|service| service.enabled())
+        .ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+}
+
+// The posting service while posting is on: saved settings read empty
+// while it is off.
+fn on<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
+    built(ctx).filter(|service| service.enabled())
+}
+
+// The posting service for a change to a job that exists, refused under
+// `POSTING_DISABLED` only when it was not built.
+fn existing<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
+    built(ctx).ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+}
+
+fn posting_error(error: PostingError) -> async_graphql::Error {
+    let refused = error.servers_refused();
+    let graphql = match error.code() {
+        Some(code) => graphql_error(code, error.to_string()),
+        None => graphql_error("INTERNAL", error.to_string()),
+    };
+    // A refused server choice says why in `reason`, and names the server in
+    // `serverId` when it names one.
+    match refused {
+        Some(refused) => graphql.extend_with(|_, extensions| {
+            extensions.set("reason", refused.reason());
+            if let Some(id) = refused.server_id() {
+                extensions.set("serverId", id);
+            }
+        }),
+        None => graphql,
+    }
+}
+
+// `path` absolute with no `..`.
+fn plain(path: &Path) -> bool {
+    path.is_absolute()
+        && !path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+}
+
+// The complete folder and the categories' folders, each canonical when it
+// exists, for `may_place` over canonical paths. Blocking.
+fn canonical_folders(
+    complete_dir: PathBuf,
+    categories: Vec<CategoryConfig>,
+) -> (PathBuf, Vec<CategoryConfig>) {
+    let complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
+    let categories = categories
+        .into_iter()
+        .map(|mut category| {
+            if let Some(dest) = category.dest_dir.as_deref().filter(|dir| !dir.is_empty())
+                && let Ok(canon) = std::fs::canonicalize(dest)
+                && let Some(canon) = canon.to_str()
+            {
+                category.dest_dir = Some(canon.to_owned());
+            }
+            category
+        })
+        .collect();
+    (complete, categories)
+}
+
+// The job `input` asks for, its folders checked the way an existing-folder
+// download is: the base folder must lie inside a folder the caller may
+// place downloads in (`may_place`, over the canonical folders), and every
+// input inside the base folder. Paths are handed on canonical.
+async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<CreateRequest> {
+    if input.inputs.len() > MAX_JOB_FILES {
+        return Err(invalid_input(format!(
+            "a posting job takes at most {MAX_JOB_FILES} inputs"
+        )));
+    }
+    let base = PathBuf::from(input.base_dir.trim());
+    if !plain(&base) {
+        return Err(invalid_input(
+            "baseDir must be an absolute path with no '..'",
+        ));
+    }
+    let mut inputs = Vec::with_capacity(input.inputs.len());
+    for raw in &input.inputs {
+        let path = PathBuf::from(raw);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            base.join(path)
+        };
+        if !plain(&path) || !path.starts_with(&base) {
+            return Err(invalid_input(format!(
+                "input {raw:?} is not inside baseDir with no '..'"
+            )));
+        }
+        inputs.push(path);
+    }
+    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    let (complete_dir, categories) = {
+        let config = ctx.data::<SharedConfig>()?.read().await;
+        (
+            PathBuf::from(config.complete_dir()),
+            config.categories.clone(),
+        )
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let canonical = std::fs::canonicalize(&base)
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or("baseDir does not exist or is not a directory")?;
+        let (complete, categories) = canonical_folders(complete_dir, categories);
+        // Each input by its canonical folder and its own name: a link named
+        // as an input is left for the walk, which refuses it.
+        let mut placed = Vec::with_capacity(inputs.len());
+        for path in inputs {
+            let path = match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) if path != base => std::fs::canonicalize(parent)
+                    .map(|parent| parent.join(name))
+                    .map_err(|_| "an input's folder does not exist")?,
+                _ => canonical.clone(),
+            };
+            if !path.starts_with(&canonical) {
+                return Err("an input is not inside baseDir");
+            }
+            placed.push(path);
+        }
+        Ok((canonical, complete, categories, placed))
+    })
+    .await
+    .map_err(|error| graphql_error("INTERNAL", format!("posting folder check failed: {error}")))?;
+    let (base, complete, categories, inputs) = checked.map_err(invalid_input)?;
+    if !weaver_server_core::categories::model::may_place(caller, &base, &complete, &categories) {
+        return Err(graphql_error(
+            "FORBIDDEN",
+            "baseDir is outside the allowed download folders",
+        ));
+    }
+    Ok(CreateRequest {
+        name: input.name,
+        base_dir: base,
+        inputs,
+        profile: input.profile,
+        overrides: input.overrides.map(Into::into).unwrap_or_default(),
+        tags: input.tags,
+        servers: input.servers,
+    })
+}
+
+// The torrent creation service, on or off; none when it was not built.
+fn creator<'a>(ctx: &'a Context<'_>) -> Option<&'a TorrentCreateService> {
+    ctx.data_opt::<TorrentCreateService>()
+}
+
+// The torrent creation service for a change to a torrent job that exists,
+// refused under `TORRENTS_DISABLED` only when it was not built.
+fn existing_creator<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentCreateService> {
+    creator(ctx).ok_or_else(|| graphql_error(TORRENTS_DISABLED, "torrents are switched off"))
+}
+
+fn torrent_error(error: TorrentCreateError) -> async_graphql::Error {
+    match error.code() {
+        Some(code) => graphql_error(code, error.to_string()),
+        None => graphql_error("INTERNAL", error.to_string()),
+    }
+}
+
+// Whether job `id` is a torrent job; false for a usenet job and for one
+// that does not exist, which the posting path answers.
+async fn is_torrent_job(service: &PostingService, id: u64) -> Result<bool> {
+    Ok(service
+        .job(id)
+        .await
+        .map_err(posting_error)?
+        .is_some_and(|row| row.kind == UploadKind::Torrent))
+}
+
+const MISSING_SOURCE: &str = "sourcePath does not exist or cannot be read";
+
+// `path`, which does not open, under its nearest folder that does, made
+// canonical, the rest of its names after it. None when no folder above it
+// opens. Blocking.
+fn missing_placed(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        rest.push(at.file_name()?.to_owned());
+        at = at.parent()?;
+        if let Ok(mut placed) = std::fs::canonicalize(at) {
+            placed.extend(rest.iter().rev());
+            return Some(placed);
+        }
+    }
+}
+
+// A torrent job's source as `raw` names it, checked the way an
+// existing-folder download is: absolute with no `..`, made canonical, and it
+// and the folder it lies in (the save path a seed of it is added at) inside
+// a folder `caller` may place downloads in (`may_place`, over the canonical
+// folders). A source that is one of those folders itself is refused for a
+// caller that is not an admin, as its save path lies outside them. The
+// refusal is a code and a sentence. A source that does not exist, or
+// cannot be read, inside those folders is refused with `SOURCE_MISSING`;
+// outside them it is refused as any other is.
+pub async fn placed_torrent_source(
+    caller: weaver_server_core::auth::CallerScope,
+    config: &SharedConfig,
+    raw: &str,
+) -> std::result::Result<PathBuf, (&'static str, &'static str)> {
+    let source = PathBuf::from(raw.trim());
+    if !plain(&source) {
+        return Err((
+            "INVALID_INPUT",
+            "sourcePath must be an absolute path with no '..'",
+        ));
+    }
+    let (complete_dir, categories) = {
+        let config = config.read().await;
+        (
+            PathBuf::from(config.complete_dir()),
+            config.categories.clone(),
+        )
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let (complete, categories) = canonical_folders(complete_dir, categories);
+        let (source, found) = match std::fs::canonicalize(&source) {
+            Ok(source) => (source, true),
+            // Missing or unreadable: placed where its nearest existing
+            // folder is, so the allowed folders are checked all the same.
+            Err(_) => (missing_placed(&source).ok_or(MISSING_SOURCE)?, false),
+        };
+        let parent = source
+            .parent()
+            .ok_or("sourcePath must name a file or folder inside a folder")?
+            .to_path_buf();
+        Ok::<_, &'static str>((source, parent, found, complete, categories))
+    })
+    .await
+    .map_err(|_| ("INTERNAL", "the torrent source check failed"))?;
+    let (source, parent, found, complete, categories) =
+        checked.map_err(|message| ("INVALID_INPUT", message))?;
+    let allowed = |path: &Path| {
+        weaver_server_core::categories::model::may_place(caller, path, &complete, &categories)
+    };
+    if !found {
+        // Inside the allowed folders it is missing; outside them, or an
+        // allowed folder itself, it is refused as it always was.
+        return Err(match allowed(&source) && allowed(&parent) {
+            true => ("SOURCE_MISSING", MISSING_SOURCE),
+            false => ("INVALID_INPUT", MISSING_SOURCE),
+        });
+    }
+    if !allowed(&source) {
+        return Err((
+            "FORBIDDEN",
+            "sourcePath is outside the allowed download folders",
+        ));
+    }
+    if !allowed(&parent) {
+        return Err((
+            "FORBIDDEN",
+            "sourcePath is an allowed download folder itself; name a file or folder inside one",
+        ));
+    }
+    Ok(source)
+}
+
+// The torrent job `input` asks for, its source placed
+// (`placed_torrent_source`).
+async fn torrent_request_of(
+    ctx: &Context<'_>,
+    input: TorrentJobInputGql,
+) -> Result<TorrentRequest> {
+    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    // A missing source is refused here, early, as any other bad input.
+    let source = placed_torrent_source(caller, ctx.data::<SharedConfig>()?, &input.source_path)
+        .await
+        .map_err(|(code, message)| match code {
+            "SOURCE_MISSING" => graphql_error("INVALID_INPUT", message),
+            code => graphql_error(code, message),
+        })?;
+    let mut request = TorrentRequest::new(source);
+    request.name = input.name.filter(|name| !name.trim().is_empty());
+    if let Some(format) = input.format {
+        request.format = format.into();
+    }
+    request.piece_length = input.piece_length;
+    request.private = input.private;
+    request.ignore_dotfiles = input.ignore_dotfiles;
+    if let Some(start_seeding) = input.start_seeding {
+        request.start_seeding = start_seeding;
+    }
+    request.trackers = input
+        .trackers
+        .into_iter()
+        .map(|tier| {
+            tier.into_iter()
+                .map(|url| url.trim().to_owned())
+                .filter(|url| !url.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|tier| !tier.is_empty())
+        .collect();
+    request.web_seeds = input
+        .web_seeds
+        .into_iter()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+        .collect();
+    request.comment = input.comment.filter(|text| !text.is_empty());
+    request.source = input.source.filter(|text| !text.is_empty());
+    request.tags = input.tags;
+    Ok(request)
+}

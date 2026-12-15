@@ -1252,6 +1252,7 @@ async fn nzbget_status_and_listgroups_support_sonarr_progress_queries() {
             download_quota: Default::default(),
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
         });
     let app = nzbget_test_router(
         Database::open_in_memory().unwrap(),
@@ -3716,6 +3717,7 @@ async fn nzbget_servervolumes_report_quota_window_usage() {
         download_quota: Default::default(),
         tls_ca_cert: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
     })
     .unwrap();
     db.upsert_server_download_usage(&weaver_server_core::servers::ServerDownloadUsage {
@@ -5285,6 +5287,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         ),
         api_key_cache: ApiKeyCache::default(),
         appearance: Default::default(),
+        dismissed_confirmations: Default::default(),
         security: weaver_server_core::security::RuntimeSecurityConfig::default(),
         rss: weaver_server_api::RssService::new(handle.clone(), config.clone(), db.clone()),
         watch_folder: weaver_server_core::watch_folder::WatchFolderService::new(
@@ -5327,6 +5330,8 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        posting: None,
+        torrent_create: None,
     });
     let app = nzbget_test_router(
         db.clone(),

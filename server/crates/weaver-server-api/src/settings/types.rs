@@ -165,9 +165,27 @@ pub struct GeneralSettings {
     pub duplicate_policy: DuplicatePolicySettings,
     // The global seeding policy, absent when none is set.
     pub seeding: Option<SeedingPolicySettings>,
-    /// The global upload cap in bytes per second; absent is none.
+    /// The upload cap each torrent takes, in bytes per second, when neither
+    /// its rule nor its category sets one; absent is none. It does not limit
+    /// usenet posting: the bandwidth upload rate (`setBandwidth`
+    /// `uploadBps`) limits posting and seeding together.
     pub upload_cap: Option<u64>,
     pub torrent: TorrentSettings,
+    pub posting: PostingSettings,
+}
+
+/// Posting to Usenet servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SimpleObject)]
+pub struct PostingSettings {
+    /// Posting is on. Off by default; while off nothing of posting runs,
+    /// and the posting routes and per-server allows saved stay stored.
+    pub enabled: bool,
+}
+
+/// A change to the posting settings; an omitted field keeps its value.
+#[derive(Debug, Clone, Copy, InputObject)]
+pub struct PostingSettingsInput {
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, InputObject)]
@@ -187,9 +205,13 @@ pub struct GeneralSettingsInput {
     pub duplicate_policy: Option<DuplicatePolicySettingsInput>,
     // Replaces the global seeding policy; null removes it.
     pub seeding: MaybeUndefined<SeedingPolicyInput>,
-    /// The global upload cap in bytes per second; null removes it.
+    /// The upload cap each torrent takes, in bytes per second, when neither
+    /// its rule nor its category sets one; null removes it. It does not
+    /// limit usenet posting: the bandwidth upload rate (`setBandwidth`
+    /// `uploadBps`) limits posting and seeding together.
     pub upload_cap: MaybeUndefined<u64>,
     pub torrent: Option<TorrentSettingsInput>,
+    pub posting: Option<PostingSettingsInput>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
@@ -1211,6 +1233,8 @@ pub enum SeedingActionGql {
     Stop,
     Remove,
     RemoveWithData,
+    /// Seeds on, super-seeding once it is a whole seed.
+    SuperSeed,
 }
 
 impl From<weaver_server_core::settings::SeedingAction> for SeedingActionGql {
@@ -1220,6 +1244,7 @@ impl From<weaver_server_core::settings::SeedingAction> for SeedingActionGql {
             SeedingAction::Stop => Self::Stop,
             SeedingAction::Remove => Self::Remove,
             SeedingAction::RemoveWithData => Self::RemoveWithData,
+            SeedingAction::SuperSeed => Self::SuperSeed,
         }
     }
 }
@@ -1230,6 +1255,7 @@ impl From<SeedingActionGql> for weaver_server_core::settings::SeedingAction {
             SeedingActionGql::Stop => Self::Stop,
             SeedingActionGql::Remove => Self::Remove,
             SeedingActionGql::RemoveWithData => Self::RemoveWithData,
+            SeedingActionGql::SuperSeed => Self::SuperSeed,
         }
     }
 }
@@ -2072,6 +2098,9 @@ impl From<&weaver_server_core::settings::Config> for GeneralSettings {
             seeding: cfg.seeding.map(Into::into),
             upload_cap: cfg.upload_cap,
             torrent: (&cfg.torrent).into(),
+            posting: PostingSettings {
+                enabled: cfg.posting.enabled,
+            },
         }
     }
 }

@@ -56,8 +56,84 @@ pub fn browse_directories(
     path: &Path,
     include_files: bool,
 ) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
+    browse_from_places(path, include_files, &starting_places())
+}
+
+// A storage volume the host offers as a place to start browsing from: on
+// Android, the app's media folder on each mounted volume, because an app
+// cannot list `/` or `/storage`. The label is the host's name for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostVolume {
+    pub path: PathBuf,
+    pub label: String,
+}
+
+static HOST_VOLUMES: std::sync::RwLock<Option<std::sync::Arc<[HostVolume]>>> =
+    std::sync::RwLock::new(None);
+
+// Replaces the volumes the host offers, whole.
+pub fn set_host_volumes(volumes: Vec<HostVolume>) {
+    *HOST_VOLUMES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(volumes.into());
+}
+
+// Where browsing starts on this platform. Only Android has any; elsewhere
+// browsing is exactly the filesystem's.
+fn starting_places() -> std::sync::Arc<[HostVolume]> {
+    #[cfg(target_os = "android")]
+    {
+        HOST_VOLUMES
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::from([]))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        std::sync::Arc::from([])
+    }
+}
+
+// With starting places, `/` and every folder above one of them (on Android
+// `/storage` or `/storage/emulated/0`, folders an app may not list) list
+// them in place of the filesystem's, and each place's parent is `/`, so the
+// browser can go back to them. Every other listing reads the filesystem as
+// it does without them: a place grants no access, it only names a folder
+// the host already offers, and the folders above it show nothing but it.
+fn browse_from_places(
+    path: &Path,
+    include_files: bool,
+    places: &[HostVolume],
+) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
+    let root = path == Path::new("/");
+    let above_a_place = path.is_absolute()
+        && places
+            .iter()
+            .any(|place| place.path != path && place.path.starts_with(path));
+    if (root && !places.is_empty()) || above_a_place {
+        let mut entries: Vec<DirectoryBrowseEntry> = places
+            .iter()
+            .map(|place| DirectoryBrowseEntry {
+                name: place.label.clone(),
+                path: place.path.to_string_lossy().into_owned(),
+            })
+            .collect();
+        entries.sort_by(by_name);
+        return Ok(DirectoryBrowseListing {
+            current_path: path.to_string_lossy().into_owned(),
+            parent_path: (!root).then(|| "/".to_string()),
+            entries,
+            files: Vec::new(),
+        });
+    }
     let path = requested_directory(path)?;
-    directory_listing_for_path(&path, include_files).map_err(BrowseDirectoryError::from)
+    let mut listing =
+        directory_listing_for_path(&path, include_files).map_err(BrowseDirectoryError::from)?;
+    if places.iter().any(|place| place.path == path) {
+        listing.parent_path = Some("/".to_string());
+    }
+    Ok(listing)
 }
 
 pub fn create_directory(
@@ -224,6 +300,112 @@ mod tests {
             error,
             CreateDirectoryError::InvalidInput("folder name must not contain path separators")
         );
+    }
+
+    #[test]
+    fn without_places_the_root_is_the_filesystems() {
+        let tempdir = tempfile::TempDir::new().expect("temp dir");
+        let listing = browse_from_places(tempdir.path(), false, &[]).expect("listing");
+        assert_eq!(
+            listing,
+            directory_listing_for_path(tempdir.path(), false).expect("listing")
+        );
+        let root = browse_from_places(Path::new("/"), false, &[]).expect("root");
+        assert_eq!(root.current_path, "/");
+        assert_eq!(
+            root,
+            directory_listing_for_path(Path::new("/"), false).unwrap()
+        );
+    }
+
+    #[test]
+    fn with_places_the_root_lists_them_and_each_leads_back_to_it() {
+        let first = tempfile::TempDir::new().expect("temp dir");
+        let second = tempfile::TempDir::new().expect("temp dir");
+        std::fs::create_dir(first.path().join("Downloads")).expect("folder");
+        let places = [
+            HostVolume {
+                path: second.path().to_path_buf(),
+                label: "SD card".to_string(),
+            },
+            HostVolume {
+                path: first.path().to_path_buf(),
+                label: "Internal storage".to_string(),
+            },
+        ];
+        let root = browse_from_places(Path::new("/"), true, &places).expect("root");
+        assert_eq!(root.current_path, "/");
+        assert_eq!(root.parent_path, None);
+        assert_eq!(names(&root.entries), ["Internal storage", "SD card"]);
+        assert_eq!(root.entries[0].path, first.path().to_string_lossy());
+        assert!(root.files.is_empty());
+
+        let place = browse_from_places(first.path(), false, &places).expect("place");
+        assert_eq!(place.parent_path.as_deref(), Some("/"));
+        assert_eq!(names(&place.entries), ["Downloads"]);
+
+        // Below a place, browsing is the filesystem's, parent and all.
+        let inner = first.path().join("Downloads");
+        let below = browse_from_places(&inner, false, &places).expect("below");
+        assert_eq!(below, directory_listing_for_path(&inner, false).unwrap());
+    }
+
+    #[test]
+    fn a_folder_above_a_place_lists_the_places_and_others_read_the_filesystem() {
+        let tempdir = tempfile::TempDir::new().expect("temp dir");
+        let place = tempdir.path().join("storage/emulated/0/Android/media/app");
+        std::fs::create_dir_all(&place).expect("place");
+        std::fs::create_dir(tempdir.path().join("other")).expect("other");
+        let places = [HostVolume {
+            path: place.clone(),
+            label: "Internal storage".to_string(),
+        }];
+        for above in [
+            tempdir.path().join("storage"),
+            tempdir.path().join("storage/emulated"),
+            tempdir.path().join("storage/emulated/0/Android/"),
+            tempdir.path().to_path_buf(),
+        ] {
+            let listing = browse_from_places(&above, true, &places).expect("above");
+            assert_eq!(listing.current_path, above.to_string_lossy());
+            assert_eq!(listing.parent_path.as_deref(), Some("/"));
+            assert_eq!(names(&listing.entries), ["Internal storage"]);
+            assert!(listing.files.is_empty());
+        }
+
+        // Not above a place: the filesystem's answer, as without places.
+        let other = tempdir.path().join("other");
+        assert_eq!(
+            browse_from_places(&other, false, &places).expect("other"),
+            directory_listing_for_path(&other, false).expect("other")
+        );
+        let missing = tempdir.path().join("storage/elsewhere");
+        assert_eq!(
+            browse_from_places(&missing, false, &places),
+            Err(BrowseDirectoryError::InvalidInput(
+                "Directory does not exist".to_string()
+            ))
+        );
+        // A name that only shares a prefix with a place is not above it.
+        let prefix = tempdir.path().join("stor");
+        assert!(browse_from_places(&prefix, false, &places).is_err());
+    }
+
+    #[test]
+    fn a_place_grants_no_access_the_filesystem_refuses() {
+        let tempdir = tempfile::TempDir::new().expect("temp dir");
+        let missing = tempdir.path().join("gone");
+        let places = [HostVolume {
+            path: missing.clone(),
+            label: "Gone".to_string(),
+        }];
+        assert_eq!(
+            browse_from_places(&missing, false, &places),
+            Err(BrowseDirectoryError::InvalidInput(
+                "Directory does not exist".to_string()
+            ))
+        );
+        assert!(browse_from_places(Path::new("relative"), false, &places).is_err());
     }
 
     fn names(entries: &[DirectoryBrowseEntry]) -> Vec<&str> {

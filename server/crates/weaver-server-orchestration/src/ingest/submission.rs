@@ -873,7 +873,7 @@ pub async fn fetch_nzb_from_url(
         |request, _, _| request,
     )
     .await
-    .map_err(SubmitNzbError::Fetch)?;
+    .map_err(|failure| SubmitNzbError::Fetch(failure.message))?;
     if !response.status().is_success() {
         return Err(SubmitNzbError::Fetch(format!("HTTP {}", response.status())));
     }

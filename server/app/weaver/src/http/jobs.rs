@@ -95,7 +95,10 @@ pub(super) async fn job_nzb_download_handler(
                     (header::CONTENT_TYPE, "application/x-nzb".to_string()),
                     (
                         header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{}\"", download_filename(&job.title)),
+                        format!(
+                            "attachment; filename=\"{}\"",
+                            download_filename(&job.title, job_id)
+                        ),
                     ),
                     (header::CONTENT_LENGTH, content_length),
                 ],
@@ -105,6 +108,158 @@ pub(super) async fn job_nzb_download_handler(
         .into_response(),
         Err(status) => super::coded_status_response(status),
     }
+}
+
+// An upload job's NZB, streamed from its file, under the same READ scope as
+// a download's NZB, and named as one is. A failed job's NZB, of only the
+// articles accepted before it failed, is named with `.failed.nzb`. A job's
+// NZB is read while posting is off too, as its row is. Not found for a job
+// with no NZB and for one that is gone.
+pub(super) async fn upload_nzb_download_handler(
+    Path(job_id): Path<u64>,
+    Extension(request_auth): Extension<super::RequestAuthContext>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refused) = require_read(
+        &request_auth.db,
+        &request_auth.auth_cache,
+        &request_auth.api_key_cache,
+        request_auth.session_token.0.as_str(),
+        &request_auth.security,
+        peer.map(|Extension(ConnectInfo(peer))| peer),
+        &headers,
+    )
+    .await
+    {
+        return super::refusal_response(refused, &headers);
+    }
+    let db = request_auth.db.clone();
+    let row = match tokio::task::spawn_blocking(move || {
+        weaver_server_core::posting::store::PostingStore::new(db).job(job_id)
+    })
+    .await
+    {
+        Ok(Ok(row)) => row,
+        _ => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let Some((name, path, incomplete)) = row.and_then(|row| {
+        let incomplete = row.nzb_incomplete();
+        Some((row.name, row.nzb_path?, incomplete))
+    }) else {
+        return super::coded_status_response(StatusCode::NOT_FOUND);
+    };
+    let suffix = if incomplete {
+        weaver_server_core::posting::FAILED_NZB_SUFFIX
+    } else {
+        NZB_SUFFIX
+    };
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) => return super::coded_status_response(io_status(error)),
+    };
+    let length = match file.metadata().await {
+        Ok(metadata) => metadata.len(),
+        Err(error) => return super::coded_status_response(io_status(error)),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-nzb".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}\"",
+                    download_filename_with(&name, job_id, suffix)
+                ),
+            ),
+            (header::CONTENT_LENGTH, length.to_string()),
+        ],
+        Body::from_stream(ReaderStream::new(file)),
+    )
+        .into_response()
+}
+
+// A torrent job's .torrent, read whole and checked against the length and
+// hash the job recorded, under CONTROL scope: a made torrent names its
+// trackers, which only a caller that may change trackers reads. A caller
+// below ADMIN gets its web seeds without user names, passwords, queries and
+// fragments, as the torrent export gives them. Read while torrents are off
+// too, as its row is. Not found for a job with no .torrent and for one that
+// is gone.
+pub(super) async fn upload_torrent_download_handler(
+    Path(job_id): Path<u64>,
+    Extension(request_auth): Extension<super::RequestAuthContext>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let scope = match super::auth::resolve_scope(
+        &request_auth.db,
+        &request_auth.auth_cache,
+        &request_auth.api_key_cache,
+        request_auth.session_token.0.as_str(),
+        &request_auth.security,
+        super::auth::BrowserSessionPolicy::TrustedPeer(
+            peer.map(|Extension(ConnectInfo(peer))| peer),
+        ),
+        &headers,
+    )
+    .await
+    {
+        Ok(scope) if scope.can_control() => scope,
+        Ok(_) => return super::refusal_response(super::Refused::Scope, &headers),
+        Err(refused) => return super::refusal_response(super::Refused::Caller(refused), &headers),
+    };
+    let db = request_auth.db.clone();
+    let admin = scope.is_admin();
+    let read = tokio::task::spawn_blocking(move || {
+        let store = weaver_server_core::posting::store::PostingStore::new(db);
+        let Some(row) = store
+            .job(job_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        let made = store
+            .torrent(job_id)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .and_then(|torrent| torrent.made)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        if made.len > weaver_server_core::MAX_TORRENT_FILE_BYTES as u64 {
+            return Err(StatusCode::CONFLICT);
+        }
+        let bytes = std::fs::read(&made.path).map_err(io_status)?;
+        if bytes.len() as u64 != made.len || *blake3::hash(&bytes).as_bytes() != made.blake3 {
+            return Err(StatusCode::CONFLICT);
+        }
+        let bytes = if admin {
+            bytes
+        } else {
+            weaver_server_core::torrents::without_web_seed_secrets(&bytes)
+                .ok_or(StatusCode::CONFLICT)?
+        };
+        Ok((row.name, bytes))
+    })
+    .await;
+    let (name, bytes) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(status)) => return super::coded_status_response(status),
+        Err(_) => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-bittorrent".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!(
+                    "attachment; filename=\"{}\"",
+                    download_filename_with(&name, job_id, ".torrent")
+                ),
+            ),
+            (header::CONTENT_LENGTH, bytes.len().to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 // The browser's own download of an output file: a plain navigation, so the
@@ -329,23 +484,47 @@ fn io_status(error: std::io::Error) -> StatusCode {
     }
 }
 
-fn download_filename(title: &str) -> String {
+// The most bytes a downloaded NZB's file name takes, its `.nzb` included.
+const MAX_DOWNLOAD_FILENAME_BYTES: usize = 200;
+
+// A job's NZB file name for a Content-Disposition header: quotes, slashes,
+// backslashes and the other characters a file name cannot hold become `_`,
+// any other control character is dropped, and the name is cut to
+// `MAX_DOWNLOAD_FILENAME_BYTES` on a character boundary. A name with nothing
+// left is the job's id.
+const NZB_SUFFIX: &str = ".nzb";
+
+fn download_filename(title: &str, job_id: u64) -> String {
+    download_filename_with(title, job_id, NZB_SUFFIX)
+}
+
+// `download_filename` ending in `suffix`, which the length cap leaves whole.
+fn download_filename_with(title: &str, job_id: u64, suffix: &str) -> String {
     let trimmed = title
         .trim()
         .trim_end_matches(".nzb")
         .trim_end_matches(".NZB");
     let safe = trimmed
         .chars()
-        .map(|ch| match ch {
-            '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => '_',
-            _ => ch,
+        .filter_map(|ch| match ch {
+            '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => Some('_'),
+            ch if ch.is_control() => None,
+            _ => Some(ch),
         })
         .collect::<String>();
-    let base = safe.trim();
+    let mut base = safe.trim();
+    let room = MAX_DOWNLOAD_FILENAME_BYTES - suffix.len();
+    if base.len() > room {
+        let mut end = room;
+        while !base.is_char_boundary(end) {
+            end -= 1;
+        }
+        base = base[..end].trim_end();
+    }
     if base.is_empty() {
-        "job.nzb".to_string()
+        format!("job-{job_id}{suffix}")
     } else {
-        format!("{base}.nzb")
+        format!("{base}{suffix}")
     }
 }
 
@@ -376,11 +555,85 @@ mod tests {
     #[test]
     fn download_filename_preserves_release_name_and_appends_suffix() {
         assert_eq!(
-            download_filename("Silver.Horizon.S05.720p.BluRay"),
+            download_filename("Silver.Horizon.S05.720p.BluRay", 1),
             "Silver.Horizon.S05.720p.BluRay.nzb"
         );
-        assert_eq!(download_filename("already.nzb"), "already.nzb");
-        assert_eq!(download_filename("  "), "job.nzb");
+        assert_eq!(download_filename("already.nzb", 1), "already.nzb");
+        assert_eq!(download_filename("  ", 7), "job-7.nzb");
+    }
+
+    // The rule before control characters and the length cap, kept to show
+    // that a name neither touches comes out byte for byte as it did.
+    fn old_download_filename(title: &str) -> String {
+        let trimmed = title
+            .trim()
+            .trim_end_matches(".nzb")
+            .trim_end_matches(".NZB");
+        let safe = trimmed
+            .chars()
+            .map(|ch| match ch {
+                '"' | '\\' | '/' | ':' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n' => '_',
+                _ => ch,
+            })
+            .collect::<String>();
+        let base = safe.trim();
+        if base.is_empty() {
+            "job.nzb".to_string()
+        } else {
+            format!("{base}.nzb")
+        }
+    }
+
+    #[test]
+    fn download_filename_keeps_names_that_need_no_change() {
+        for title in [
+            "Silver.Horizon.S05.720p.BluRay",
+            "already.nzb",
+            "Shouty.NZB",
+            "  padded name  ",
+            "a \"quoted\" / slashed \\ name: *?<>|",
+            "line\r\nbreak",
+            "Ünïcödé 名前 ✓",
+            &"x".repeat(196),
+        ] {
+            assert_eq!(
+                download_filename(title, 1),
+                old_download_filename(title),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_filename_drops_controls_and_caps_the_length() {
+        assert_eq!(download_filename("a\u{0}b\u{7}c\td\u{1b}", 1), "abcd.nzb");
+        assert_eq!(download_filename("\u{0}\u{1}", 9), "job-9.nzb");
+        let long = download_filename(&"y".repeat(500), 1);
+        assert_eq!(long.len(), 200);
+        assert!(long.ends_with(".nzb"));
+        // A cut never splits a character.
+        let wide = download_filename(&"名".repeat(100), 1);
+        assert!(wide.len() <= 200);
+        assert_eq!(wide, format!("{}.nzb", "名".repeat(65)));
+    }
+
+    #[test]
+    fn a_failed_nzb_is_named_with_its_suffix_kept_whole() {
+        assert_eq!(
+            download_filename_with("Show.S01", 1, ".failed.nzb"),
+            "Show.S01.failed.nzb"
+        );
+        assert_eq!(
+            download_filename_with("Show.S01.nzb", 1, ".failed.nzb"),
+            "Show.S01.failed.nzb"
+        );
+        assert_eq!(
+            download_filename_with(" ", 4, ".failed.nzb"),
+            "job-4.failed.nzb"
+        );
+        let long = download_filename_with(&"y".repeat(500), 1, ".failed.nzb");
+        assert_eq!(long.len(), 200);
+        assert!(long.ends_with(".failed.nzb"));
     }
 
     #[test]

@@ -144,6 +144,7 @@ const ACTION_KEYS = {
   STOP: "next.seeding.actionStop",
   REMOVE: "next.seeding.actionRemove",
   REMOVE_WITH_DATA: "next.seeding.actionRemoveWithData",
+  SUPER_SEED: "next.seeding.actionSuperSeed",
 } as const;
 
 /** A torrent's seeding terms in force, each with the level it comes from. */

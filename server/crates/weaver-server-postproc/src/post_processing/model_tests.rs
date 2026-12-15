@@ -319,3 +319,63 @@ fn a_result_names_its_instance_only_when_it_ran_as_one() {
         serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
     assert_eq!(read_back, named);
 }
+
+fn moving_facts(recovery_named: Option<&str>) -> super::model::PostProcessingFacts {
+    super::model::PostProcessingFacts {
+        outcome: super::model::PipelineOutcome::Succeeded,
+        par_status: 0,
+        unpack_status: 0,
+        delivered: None,
+        left_behind: Vec::new(),
+        source: None,
+        recovery_named: recovery_named.map(str::to_string),
+    }
+}
+
+// The path a resumed move keeps by its recovery set reads back as written.
+#[test]
+fn a_recovery_named_path_reads_back_as_written() {
+    let facts = moving_facts(Some("show/silver horizon.mkv"));
+    let read_back: super::model::PostProcessingFacts =
+        serde_json::from_str(&serde_json::to_string(&facts).unwrap()).unwrap();
+    assert_eq!(read_back, facts);
+}
+
+// A row written before the field was kept reads as naming none.
+#[test]
+fn a_row_without_a_recovery_named_path_reads_as_none() {
+    let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+    assert!(row.get("recoveryNamed").is_none());
+    row.as_object_mut().unwrap().remove("recoveryNamed");
+    let read_back: super::model::PostProcessingFacts = serde_json::from_value(row).unwrap();
+    assert_eq!(read_back, moving_facts(None));
+}
+
+// A value of another shape, or past the bound, reads as none, and the rest
+// of the row reads as written.
+#[test]
+fn an_undecodable_or_overlong_recovery_named_path_reads_as_none() {
+    let too_long = "a".repeat(super::model::MAX_RECOVERY_NAMED_PATH_BYTES + 1);
+    for value in [
+        serde_json::json!(42),
+        serde_json::json!({"path": "x.mkv"}),
+        serde_json::json!(["x.mkv"]),
+        serde_json::Value::Null,
+        serde_json::json!(too_long),
+    ] {
+        let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+        row.as_object_mut()
+            .unwrap()
+            .insert("recoveryNamed".to_string(), value.clone());
+        let read_back: super::model::PostProcessingFacts = serde_json::from_value(row)
+            .unwrap_or_else(|error| panic!("{value} did not read: {error}"));
+        assert_eq!(read_back, moving_facts(None), "{value}");
+    }
+    let longest = "a".repeat(super::model::MAX_RECOVERY_NAMED_PATH_BYTES);
+    let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+    row.as_object_mut()
+        .unwrap()
+        .insert("recoveryNamed".to_string(), serde_json::json!(longest));
+    let read_back: super::model::PostProcessingFacts = serde_json::from_value(row).unwrap();
+    assert_eq!(read_back.recovery_named.as_deref(), Some(longest.as_str()));
+}

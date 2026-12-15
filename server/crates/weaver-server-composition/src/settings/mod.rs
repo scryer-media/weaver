@@ -18,8 +18,8 @@ pub use weaver_server_settings::settings::tracker_file;
 pub use model::{
     BlocklistSource, Client, Config, DEFAULT_HISTORY_RETENTION_DAYS, DeliveryNamingOverrides,
     DirectStoreOverrides, Leaf, Level, Levels, MAX_HISTORY_RETENTION_DAYS, MetricsConfig,
-    PeerTransport, PeerTransports, PerJobSeries, RetryOverrides, SeedTimeCounting, Seeding,
-    SeedingAction, SeedingGoalMode, SeedingPolicy, SharedConfig, TorrentConfig, TorrentEncryption,
-    TorrentLimit, TransportRule,
+    PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
+    Seeding, SeedingAction, SeedingGoalMode, SeedingPolicy, SharedConfig, TorrentConfig,
+    TorrentEncryption, TorrentLimit, TransportRule,
 };
 pub use service::HARDWARE_PROFILE_SETTING;

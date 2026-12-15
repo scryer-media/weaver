@@ -388,6 +388,11 @@ pub trait Routes: Send + Sync {
     fn egress_limit_changes(&self) -> Option<EgressLimitChanges> {
         None
     }
+    /// The other user of each egress's upload allowance, posting; none
+    /// when nothing else uploads.
+    fn upload_partner(&self) -> Option<Arc<dyn crate::bandwidth::upload::UploadPartner>> {
+        None
+    }
     /// What rings as the host's interfaces change as multicast sees them;
     /// none when nothing watches them.
     fn interface_changes(&self) -> Option<tokio::sync::watch::Receiver<MulticastInterfaces>> {
@@ -601,6 +606,10 @@ impl Routes for NetworkRoutes {
 
     fn egress_limit_changes(&self) -> Option<EgressLimitChanges> {
         self.network().egress_limit_changes()
+    }
+
+    fn upload_partner(&self) -> Option<Arc<dyn crate::bandwidth::upload::UploadPartner>> {
+        self.network().upload_partner()
     }
 
     fn interface_changes(&self) -> Option<tokio::sync::watch::Receiver<MulticastInterfaces>> {
@@ -1171,6 +1180,7 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn new(routes: Arc<dyn Routes>, env: SessionEnv, db: Database) -> Self {
+        let rates = SessionRates::with_partner(routes.upload_partner());
         Self {
             routes,
             env,
@@ -1181,7 +1191,7 @@ impl Sessions {
             loading: Arc::default(),
             applied: Arc::new(tokio::sync::watch::Sender::new(0)),
             port_slots: Arc::default(),
-            rates: SessionRates::default(),
+            rates,
             closing: Closing::default(),
             revoked: Arc::default(),
             trackers_changed: weaver_torrent::TrackersChanged::default(),

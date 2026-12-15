@@ -768,6 +768,12 @@
       "oracle": "browser"
     },
     {
+      "name": "dismissConfirmation",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "The server API tests and the web unit test cover it; no release spec calls it."
+    },
+    {
       "name": "updateArchivePasswordSettings",
       "owner": "ui-settings-crud",
       "oracle": "browser"
@@ -985,6 +991,12 @@
       "rationale": "The server API tests cover it; no release spec calls it."
     },
     {
+      "name": "setTorrentsSuperSeeding",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
       "name": "removeTorrents",
       "owner": "torrents",
       "oracle": "unit-only",
@@ -1058,6 +1070,24 @@
     },
     {
       "name": "setTorrentSequential",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "createTorrentJob",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent creation service and server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "addTrackerTorrent",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent creation service and server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "setTorrentSuperSeeding",
       "owner": "torrents",
       "oracle": "unit-only",
       "rationale": "The server API tests cover it; no release spec calls it."
@@ -1339,6 +1369,24 @@
       "name": "torrent-detail-file-pager",
       "owner": "ui-torrents",
       "oracle": "browser"
+    },
+    {
+      "name": "torrent-seeding-goal-super-seeds",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent service pass tests cover the goal's super-seed action and the facade tests its EnableSuperSeeding share action; no release spec seeds to a super-seed goal."
+    },
+    {
+      "name": "torrent-facade-preferences-write-global-share-limits",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The facade tests write each global share-limit key through app/setPreferences with an admin key, read it back from app/preferences, and refuse a lesser key that names one; no release spec sets global share limits through the facade."
+    },
+    {
+      "name": "torrent-copy-magnet-link",
+      "owner": "ui-torrents",
+      "oracle": "unit-only",
+      "rationale": "The torrent service tests write the link per key scope, privacy and metadata and parse it back, the API tests read magnetLink per key and count one load per list, and the web unit tests join a selection's links and skip its usenet jobs; no release spec reads the clipboard."
     }
   ]
 }

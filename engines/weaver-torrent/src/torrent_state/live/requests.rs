@@ -283,10 +283,12 @@ impl PeerHandler {
                     .upgrade()
                     .is_some_and(|session| session.connection_slots.free() <= 5);
             let now = tokio::time::Instant::now();
-            if self.state.super_seeding {
+            if self.state.super_seeding() {
                 self.state
                     .peers
-                    .super_seed_tick(self.addr, now, &self.state.lengths);
+                    .super_seed_tick(self.addr, now, &self.state.lengths, || {
+                        self.state.super_seeding()
+                    });
             }
             let Some(timed_out) = self
                 .state

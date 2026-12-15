@@ -342,7 +342,7 @@ function HeaderMoreMenu({
       onSelect: () => {
         void (async () => {
           try {
-            downloadSupportReportJson(await fetchReport(), jobId);
+            await downloadSupportReportJson(await fetchReport(), jobId);
             onReport(t("next.support.saved"));
           } catch {
             onReport(t("next.support.failed"));

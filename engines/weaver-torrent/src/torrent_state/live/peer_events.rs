@@ -408,7 +408,7 @@ impl PeerHandler {
         // `write_reject_request`).
         let chunk_info = match self.requested_chunk(&request) {
             Some(chunk)
-                if !self.state.super_seeding
+                if !self.state.super_seeding()
                     || self.state.peers.super_seeded(self.addr, chunk.piece_index) =>
             {
                 self.state
@@ -536,7 +536,7 @@ impl PeerHandler {
                         ip,
                         info_hash,
                         &self.state.lengths,
-                        self.state.super_seeding,
+                        self.state.super_seeding(),
                     )
                 });
         }
@@ -610,10 +610,12 @@ impl PeerHandler {
         };
         trace!(have, "peer has piece");
         let have = self.state.peers.peer_has(self.addr, piece);
-        if self.state.super_seeding {
+        if self.state.super_seeding() {
             self.state
                 .peers
-                .super_seed_have(self.addr, piece, &self.state.lengths);
+                .super_seed_have(self.addr, piece, &self.state.lengths, || {
+                    self.state.super_seeding()
+                });
         }
         // Only a piece we lack, or the peer now holding every piece, can
         // change what we ask of it; a HAVE for a piece we hold wakes no one.
@@ -672,9 +674,11 @@ impl PeerHandler {
     /// The peer's pieces are known, from its first message: while we
     /// super-seed, it is handed two.
     pub(super) fn super_seed(&self) {
-        if self.state.super_seeding {
-            self.state.peers.super_seed(self.addr, &self.state.lengths);
-        }
+        self.state
+            .peers
+            .super_seed(self.addr, &self.state.lengths, || {
+                self.state.super_seeding()
+            });
     }
 
     pub(super) fn send_metadata_piece(&self, piece_id: u32) -> anyhow::Result<()> {

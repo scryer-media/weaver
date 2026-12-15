@@ -48,7 +48,7 @@ mod chunk_tracker;
 pub mod clone_to_owned;
 mod connection_slots;
 pub mod core;
-mod create_torrent_file;
+pub mod create;
 pub mod dht;
 mod dht_utils;
 mod disk;
@@ -101,7 +101,9 @@ pub use crate::tracker::{
 // Tracker edits name trackers by URL.
 pub use api::Api;
 pub use api_error::{ApiError, WithStatus, WithStatusError};
-pub use create_torrent_file::{CreateTorrentOptions, CreateTorrentResult, create_torrent};
+pub use create::{
+    CreateTorrentOptions, CreatedTorrent, SourceReads, TorrentFormat, TorrentMeta, create_torrent,
+};
 pub use ip_ranges::IpRanges;
 pub use listen::{ListenFailed, ListenerMode, ListenerOptions};
 pub use mse::{Encryption, EncryptionPolicy, MseError};

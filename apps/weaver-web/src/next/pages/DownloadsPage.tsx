@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useShortPhone } from "@/lib/android-layout";
 import {
   memo,
   useCallback,
@@ -9,9 +10,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
 } from "react";
 import { useNavigate } from "react-router";
+import {
+  androidOpenPending,
+  subscribeAndroidOpen,
+  takeAndroidOpen,
+} from "@/lib/android-bridge";
 import {
   useClient,
   useMutation,
@@ -64,6 +71,7 @@ import {
 } from "../components/BulkBar";
 import { EmptyState, MetricCell, SectionHeader } from "../components/chrome";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CheckRow } from "../features/networking/presentation";
 import {
   CheckBox,
   PrimaryButton,
@@ -144,6 +152,7 @@ import {
   stillFilesMissing,
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
+import { copyMagnetLinks } from "../features/torrents/copy-magnet";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -420,6 +429,22 @@ export function DownloadsPage() {
   const [droppedFiles, setDroppedFiles] = useState<readonly File[] | null>(
     null,
   );
+  // A link the Android app handed over, for the dialog's link field.
+  const [handedLink, setHandedLink] = useState<string | null>(null);
+  // What the Android app hands over opens the Add dialog, one dialog's worth at
+  // a time; anything more waits until it closes. The person still confirms.
+  const handedOver = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenPending,
+    () => 0,
+  );
+  useEffect(() => {
+    if (handedOver === 0 || uploadOpen) return;
+    const { files, link } = takeAndroidOpen();
+    setDroppedFiles(files.length > 0 ? files : null);
+    setHandedLink(link);
+    setUploadOpen(true);
+  }, [handedOver, uploadOpen]);
   const [dropping, setDropping] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses, so the
   // highlight tracks how deep inside the pane the drag is, not the last event.
@@ -434,6 +459,9 @@ export function DownloadsPage() {
   const [allMatching, setAllMatching] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // The bulk cancel's choice to delete the files of its torrents too.
+  const [cancelDeletesTorrentFiles, setCancelDeletesTorrentFiles] =
+    useState(false);
   // The one row whose cancel button is waiting on confirmation.
   const [confirmRowCancel, setConfirmRowCancel] = useState<number | null>(null);
   // The one torrent whose remove is waiting on confirmation.
@@ -631,6 +659,11 @@ export function DownloadsPage() {
   );
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
+  // A second click on the row that is open closes its inspector.
+  const toggleSelected = useCallback(
+    (id: number) => setSelectedId((current) => (current === id ? null : id)),
+    [],
+  );
 
   // Ticks hold across pages. A ticked download leaves the selection only when
   // it leaves the queue: finished, failed or removed.
@@ -784,6 +817,22 @@ export function DownloadsPage() {
       { category },
     );
 
+  const closeConfirmCancel = () => {
+    setConfirmCancel(false);
+    setCancelDeletesTorrentFiles(false);
+  };
+  // The selection may hold a torrent: every match is selected, or a ticked
+  // row is a torrent or is on another page.
+  const pickedMayHoldTorrents = (() => {
+    if (!confirmCancel || !torrentsOn) return false;
+    if (allMatching) return true;
+    const protocolOnPage = new Map(jobs.map((job) => [job.id, job.protocol]));
+    return [...picked].some((id) => {
+      const protocol = protocolOnPage.get(id);
+      return protocol === undefined || protocol === "TORRENT";
+    });
+  })();
+
   // Ticked rows leave the list the moment the cancel is sent, and any the
   // daemon refuses come back once it answers.
   const cancelPicked = async () => {
@@ -792,7 +841,7 @@ export function DownloadsPage() {
       "cancelled",
       CANCEL_QUEUE_ITEMS_MUTATION,
       "cancelQueueItems",
-      {},
+      { deleteTorrentFiles: cancelDeletesTorrentFiles },
       (target) => {
         if ("ids" in target) {
           hidden = target.ids;
@@ -809,7 +858,7 @@ export function DownloadsPage() {
         (current) => new Set([...current].filter((id) => !back.has(id))),
       );
     }
-    setConfirmCancel(false);
+    closeConfirmCancel();
   };
 
   const priorityOptions = [
@@ -866,6 +915,20 @@ export function DownloadsPage() {
       >
         {t("table.category")}
       </BulkMenu>
+      {/* Every match holds no ids to read links for; it copies ticked rows only. */}
+      {torrentsOn && !allMatching ? (
+        <BulkButton
+          icon="copy"
+          testId={torrentTestIds.bulkCopyMagnet}
+          onClick={() =>
+            void copyMagnetLinks(client, [...picked], t).then((outcome) =>
+              setReport(outcome.message),
+            )
+          }
+        >
+          {t("next.torrent.copyMagnet")}
+        </BulkButton>
+      ) : null}
       <BulkButton
         icon="cancelDownload"
         tone="danger"
@@ -983,6 +1046,22 @@ export function DownloadsPage() {
   const diskValue = useCallback(
     (job: JobData): string | null => diskDetail(t, job, diskVolumes),
     [t, diskVolumes],
+  );
+
+  // A phone held sideways has the pager at the end of the list, not under it.
+  const shortPhone = useShortPhone();
+  const pager = (
+    <Pagination
+      pageIndex={clampedPage}
+      pageCount={pageCount}
+      onPage={(next) =>
+        setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
+      }
+      pageSize={pageSize}
+      pageSizes={PAGE_SIZES}
+      onPageSize={(next) => reset(() => setPageSize(next))}
+      total={page.totalCount}
+    />
   );
 
   return (
@@ -1111,7 +1190,7 @@ export function DownloadsPage() {
       beforeContent={
         <>
           {/* The time to finish and the disks give way to the queue on a phone. */}
-          <div className="flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
+          <div className="wv-summary flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
@@ -1238,19 +1317,7 @@ export function DownloadsPage() {
           )}
         </>
       }
-      afterContent={
-        <Pagination
-          pageIndex={clampedPage}
-          pageCount={pageCount}
-          onPage={(next) =>
-            setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
-          }
-          pageSize={pageSize}
-          pageSizes={PAGE_SIZES}
-          onPageSize={(next) => reset(() => setPageSize(next))}
-          total={page.totalCount}
-        />
-      }
+      afterContent={shortPhone ? undefined : pager}
       statusNote={report ?? undefined}
       statusRight={
         pageCount > 1
@@ -1342,7 +1409,7 @@ export function DownloadsPage() {
                   selectedId={selectedId}
                   picked={picked}
                   onToggleGroup={toggleGroup}
-                  onSelect={setSelectedId}
+                  onSelect={toggleSelected}
                   onOpen={openJob}
                   onPick={togglePicked}
                   statusLabel={statusLabel}
@@ -1357,6 +1424,7 @@ export function DownloadsPage() {
               ))}
             </QueueEtaContext>
           )}
+          {shortPhone ? <div className="mt-auto flex-none">{pager}</div> : null}
         </div>
         {dropping ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center border border-dashed border-wv-accent bg-wv-selected">
@@ -1379,6 +1447,7 @@ export function DownloadsPage() {
           rate={ratePhase(selected.phaseProgress)?.rateBps ?? 0}
           torrent={torrents.get(selected.id) ?? null}
           onRemoved={handleRemoved}
+          onClose={() => setSelectedId(null)}
         />
       )}
 
@@ -1388,11 +1457,25 @@ export function DownloadsPage() {
         note={t("bulk.selected", { count: pickedCount })}
         busy={bulkBusy}
         destructive
-        body={t("confirm.cancelSelectedMessage")}
+        body={
+          pickedMayHoldTorrents ? (
+            <div className="flex flex-col gap-[12px]">
+              <span>{t("confirm.cancelSelectedMessage")}</span>
+              <CheckRow
+                checked={cancelDeletesTorrentFiles}
+                onChange={setCancelDeletesTorrentFiles}
+                label={t("next.downloads.cancelDeleteTorrentFiles")}
+                testId={torrentTestIds.bulkCancelDeleteFiles}
+              />
+            </div>
+          ) : (
+            t("confirm.cancelSelectedMessage")
+          )
+        }
         confirmLabel={t("next.downloads.cancelTitle")}
         dismissLabel={t("next.downloads.keepDownloading")}
         onConfirm={() => void cancelPicked()}
-        onDismiss={() => setConfirmCancel(false)}
+        onDismiss={closeConfirmCancel}
       />
 
       <ConfirmDialog
@@ -1474,9 +1557,11 @@ export function DownloadsPage() {
       <AddNzbDialog
         open={uploadOpen}
         initialFiles={droppedFiles}
+        initialLink={handedLink}
         onClose={() => {
           setUploadOpen(false);
           setDroppedFiles(null);
+          setHandedLink(null);
         }}
       />
     </NextShell>
@@ -1564,6 +1649,7 @@ const QueueGroup = memo(function QueueGroup({
             })}
             checked={rows.every((job) => picked.has(job.id))}
             onChange={() => onToggleGroup(group)}
+            className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
           />
         }
         label={t(DOWNLOAD_GROUP_LABEL[group])}

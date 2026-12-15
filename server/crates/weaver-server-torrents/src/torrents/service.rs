@@ -64,6 +64,7 @@ pub use completion::placing_end;
 pub mod disk_room;
 pub mod intake;
 pub mod live;
+pub mod magnet;
 pub mod moves;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
@@ -912,6 +913,16 @@ pub enum ListError {
     State(#[from] StateError),
 }
 
+// How many ended downloads a slow listener may fall behind by.
+const FINISHED_TORRENTS_HELD: usize = 64;
+
+/// A torrent whose download ended, under the name it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishedTorrent {
+    pub job_id: JobId,
+    pub name: String,
+}
+
 pub struct Inner {
     pub db: Database,
     pub sessions: Sessions,
@@ -1012,9 +1023,15 @@ pub struct Inner {
     pub pass_counts: watch::Sender<policy::PassCounts>,
     // Every torrent's row as a list shows it, as last published.
     pub snapshot: snapshot::Snapshot,
+    // Each torrent whose download ended, for whoever follows that. Sent
+    // only while one listens.
+    pub finished: tokio::sync::broadcast::Sender<FinishedTorrent>,
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
+    // How many times magnet links were loaded.
+    #[cfg(any(test, feature = "test-support"))]
+    magnet_loads: std::sync::atomic::AtomicUsize,
     // Held by a test that counts what its own calls build: the tick's loop
     // takes it for each tick, so none runs while it is held.
     #[cfg(any(test, feature = "test-support"))]
@@ -1135,8 +1152,11 @@ impl TorrentService {
                 #[cfg(any(test, feature = "test-support"))]
                 pass_counts: watch::channel(policy::PassCounts::default()).0,
                 snapshot: snapshot::Snapshot::default(),
+                finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                magnet_loads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 tick_hold: Arc::default(),
                 disk_waits: Mutex::default(),
@@ -1328,6 +1348,13 @@ impl TorrentService {
     /// Every torrent's row as a list shows it, as last published.
     pub fn snapshot(&self) -> &snapshot::Snapshot {
         &self.inner.snapshot
+    }
+
+    /// Each torrent whose download ends from now on, once per ending, as
+    /// its download-end script event is raised. A listener that falls
+    /// behind loses the oldest.
+    pub fn subscribe_finished(&self) -> tokio::sync::broadcast::Receiver<FinishedTorrent> {
+        self.inner.finished.subscribe()
     }
 
     /// The time on the service's clock, in milliseconds since the epoch:

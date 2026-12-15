@@ -56,6 +56,10 @@ pub struct SharedPipelineState {
     server_transfer_policy:
         Arc<RwLock<Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>>>,
     nntp_pool: Arc<RwLock<Option<Arc<weaver_nntp::pool::NntpPool>>>>,
+    // The NNTP client in use, set with its pool, for the posting service's
+    // lanes; the count moves each time a client is put in use.
+    nntp_client: Arc<RwLock<Option<Arc<weaver_nntp::client::NntpClient>>>>,
+    nntp_clients: tokio::sync::watch::Sender<u64>,
     // Per-server BODY transport state from the download lanes, indexed by
     // pool server index. Published on the tuning tick, not per response.
     download_transport: Arc<RwLock<Vec<ServerTransportHealth>>>,
@@ -120,6 +124,8 @@ impl SharedPipelineState {
             proxy_runtime: Arc::new(RwLock::new(None)),
             server_transfer_policy: Arc::new(RwLock::new(None)),
             nntp_pool: Arc::new(RwLock::new(None)),
+            nntp_client: Arc::new(RwLock::new(None)),
+            nntp_clients: tokio::sync::watch::channel(0).0,
             download_transport: Arc::new(RwLock::new(Vec::new())),
             server_probe_latency: Arc::new(RwLock::new(HashMap::new())),
             sevenz_decode_memory_bytes: Arc::new(AtomicU64::new(u64::MAX)),
@@ -383,6 +389,21 @@ impl SharedPipelineState {
         self.queue
             .read(|inner| inner.metrics.clone())
             .unwrap_or_else(|| self.metrics.raw_snapshot())
+    }
+
+    // How many queued jobs are in a phase (downloading or processing), and
+    // the download rate the queue last published: one read of the queue,
+    // with no walk of its rows.
+    pub fn activity_summary(&self) -> (usize, u64) {
+        self.queue.read(|inner| {
+            (
+                inner.phased_job_count(),
+                inner
+                    .metrics
+                    .as_ref()
+                    .map_or(0, |metrics| metrics.current_download_speed),
+            )
+        })
     }
 
     pub fn raw_metrics_snapshot(&self) -> MetricsSnapshot {
@@ -787,6 +808,23 @@ impl SharedPipelineState {
         self.nntp_pool.read().unwrap().clone()
     }
 
+    // The client now in use; its pool is set with it.
+    pub fn set_nntp_client(&self, client: Arc<weaver_nntp::client::NntpClient>) {
+        let pool = Arc::clone(client.pool());
+        *self.nntp_client.write().unwrap() = Some(client);
+        self.set_nntp_pool(pool);
+        self.nntp_clients.send_modify(|count| *count += 1);
+    }
+
+    pub fn nntp_client(&self) -> Option<Arc<weaver_nntp::client::NntpClient>> {
+        self.nntp_client.read().unwrap().clone()
+    }
+
+    // Moves each time a client is put in use.
+    pub fn subscribe_nntp_clients(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.nntp_clients.subscribe()
+    }
+
     // The samplers of the pipeline that runs over this state. The disk owner
     // is in use from here on, so its volumes' write rates are kept from here.
     pub(crate) fn set_storage_capacity(&self, storage: &Arc<crate::operations::StorageCapacity>) {
@@ -1143,6 +1181,34 @@ impl SchedulerHandle {
                     .collect(),
             )
             .await)
+    }
+
+    // A user's cancel of every job named, each class's as one call. A
+    // torrent's files stay on disk unless `delete_torrent_files`; every other
+    // job is cancelled as `cancel_jobs` cancels it.
+    pub async fn cancel_jobs_keeping_torrent_files(
+        &self,
+        job_ids: BTreeSet<JobId>,
+        delete_torrent_files: bool,
+    ) -> CancelJobsOutcome {
+        let cancel = |origin| QueueAction::Cancel(origin);
+        let actions = job_ids
+            .into_iter()
+            .map(|job_id| (job_id, cancel(CancellationOrigin::User)))
+            .collect();
+        let mut outcome = BTreeMap::new();
+        for (protocol, mut actions) in self.by_class(actions).into_iter() {
+            if actions.is_empty() {
+                continue;
+            }
+            if protocol == Protocol::Torrent && !delete_torrent_files {
+                for (_, action) in &mut actions {
+                    *action = cancel(CancellationOrigin::UserKeepingFiles);
+                }
+            }
+            outcome.extend(self.act_class(protocol, actions).await);
+        }
+        outcome
     }
 
     // Update a job's category and/or metadata.
@@ -2011,6 +2077,14 @@ impl SchedulerHandle {
 
     pub fn nntp_pool(&self) -> Option<Arc<weaver_nntp::pool::NntpPool>> {
         self.state.nntp_pool()
+    }
+
+    pub fn nntp_client(&self) -> Option<Arc<weaver_nntp::client::NntpClient>> {
+        self.state.nntp_client()
+    }
+
+    pub fn subscribe_nntp_clients(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state.subscribe_nntp_clients()
     }
 
     pub fn nntp_runtime_activation(&self) -> Option<NntpRuntimeActivation> {

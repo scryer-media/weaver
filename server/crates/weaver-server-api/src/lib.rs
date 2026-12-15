@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod networking;
 mod observability;
 pub mod post_processing;
+pub mod posting;
 pub mod proxies;
 pub mod rss;
 pub mod scalars;

@@ -180,6 +180,9 @@ pub struct TorrentView {
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    /// Whether the operator set it to super-seed. It super-seeds only
+    /// while it holds every piece.
+    pub super_seeding: bool,
     /// Each file's bytes in hand, by its index in the torrent.
     pub file_have: Vec<u64>,
     pub trackers: Vec<TorrentTracker>,
@@ -873,6 +876,7 @@ impl TorrentService {
             files: Vec::new(),
             sequential: record.sequential,
             first_last_piece_first: record.first_last_piece_first,
+            super_seeding: record.super_seeding,
             file_have: reading.file_have,
             trackers: Vec::new(),
             metadata: record.metadata.clone(),

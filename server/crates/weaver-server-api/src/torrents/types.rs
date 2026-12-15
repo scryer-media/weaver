@@ -1169,15 +1169,33 @@ pub struct TorrentGql {
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    /// Whether it is set to super-seed: it tells each peer of a few pieces
+    /// at a time, and does so only while it holds every piece.
+    pub super_seeding: bool,
     /// Its trackers, each with how announcing to it went: read only when
     /// selected.
     pub trackers: Vec<TorrentTrackerGql>,
     #[graphql(skip)]
     pub unpack_end: Option<UnpackEnd>,
+    #[graphql(skip)]
+    pub magnets: super::MagnetShare,
 }
 
 #[ComplexObject]
 impl TorrentGql {
+    /// Its magnet link, as qBittorrent's Copy > Magnet link writes it: its
+    /// hashes, its name, its size once its metadata is known, each tracker
+    /// by tier and each BEP 19 web seed. Tracker URLs are written for an
+    /// Admin or Control key, web seeds for an Admin key only; a URL the
+    /// caller may not read whole is left out, never written redacted. A
+    /// private torrent's link, and one whose metadata is not known yet,
+    /// names no tracker for any caller. Read only when selected; the
+    /// torrents of one list share one load. Refused under
+    /// `torrentRowUpdates`.
+    async fn magnet_link(&self, ctx: &Context<'_>) -> Result<String> {
+        self.magnets.link(ctx, self.id).await
+    }
+
     /// The seeding goal still to meet; absent once it is met and for a
     /// torrent with no goal.
     async fn seeding_goal_left(&self) -> Option<&str> {
@@ -1366,8 +1384,10 @@ impl TorrentGql {
             route_consumer: weaver_server_core::proxies::Consumer::Torrent(view.scope).key(),
             sequential: view.sequential,
             first_last_piece_first: view.first_last_piece_first,
+            super_seeding: view.super_seeding,
             trackers: view.trackers.into_iter().map(Into::into).collect(),
             unpack_end: view.unpack_end,
+            magnets: Default::default(),
         }
     }
 }

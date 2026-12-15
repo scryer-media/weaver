@@ -1065,6 +1065,23 @@ impl TorrentService {
         Ok(())
     }
 
+    /// Whether the torrent super-seeds while it holds every piece. Its
+    /// session is told under `live`, as the record is changed, so a pass
+    /// never finds the two apart.
+    pub async fn set_super_seeding(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
+        {
+            self.ensure(&[job_id]).await;
+            let mut live = self.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            self.db(move |db| db.set_torrent_super_seeding(job_id, on))
+                .await
+                .map_err(|error| ActionError::State(state_error(error)))?;
+            torrent.set_super_seeding(on);
+        }
+        self.publish().await;
+        Ok(())
+    }
+
     // The scopes that run on a route of their own, with their names: the
     // default, then each category's and tracker rule's that asks for one.
     fn route_scopes(&self) -> Vec<(TorrentScope, Option<String>)> {

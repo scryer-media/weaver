@@ -101,6 +101,7 @@ pub enum Purpose {
         server: u32,
         leg: usize,
         probing: bool,
+        direction: NntpDirection,
     },
     NntpProbe {
         server: u32,
@@ -131,6 +132,15 @@ pub enum Purpose {
     Dns,
     // A datagram socket a torrent session binds: DHT, uTP, UDP trackers.
     Datagram,
+}
+
+// Which way a usenet connection's bulk bytes flow: a download reads
+// articles, an upload posts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NntpDirection {
+    #[default]
+    Download,
+    Upload,
 }
 
 #[derive(Clone, Debug)]

@@ -789,6 +789,257 @@ mod tests {
         .await;
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn postgres_0145_leaves_every_server_not_allowed_posting_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 144, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                     VALUES (1, 'news.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                 VALUES (2, 'news2.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let allowed: Vec<(i64, bool)> =
+                sqlx::query_as("SELECT id::BIGINT, posting_allowed FROM servers ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(allowed, vec![(1, false), (2, false)]);
+        })
+        .await;
+    }
+
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145 and take a job (a usenet post unless told otherwise), its state and
+    // a profile.
+    #[tokio::test]
+    async fn postgres_0146_adds_the_upload_and_posting_tables_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 145, |_pool| async move {}).await;
+            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM upload_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(jobs, 0);
+            sqlx::query(
+                "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                 VALUES (10000, 'job', 0, 1, '/base')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
+            sqlx::query(
+                "INSERT INTO upload_job_state (job_id, plan_format, plan)
+                 VALUES (10000, 1, '\\x00'::bytea)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let duplicate =
+                sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                    .execute(&pool)
+                    .await;
+            assert!(duplicate.is_err(), "a profile name is unique");
+        })
+        .await;
+    }
+
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
+    #[tokio::test]
+    async fn postgres_0147_drops_graph_recovery_when_configured() {
+        in_scoped_schema(|pool| async move {
+            let tables = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT table_name::TEXT FROM information_schema.tables
+                      WHERE table_schema = current_schema()
+                        AND table_name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                      ORDER BY table_name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            };
+            upgrade_from(&pool, 146, |pool| async move {
+                assert_eq!(
+                    tables(pool).await,
+                    vec!["graph_holds", "graph_nodes", "graph_recovery"]
+                );
+            })
+            .await;
+            assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+        })
+        .await;
+    }
+
+    // 0149: torrent upload jobs keep their options in `upload_torrents`, one
+    // row per job; a job written before keeps its kind.
+    #[tokio::test]
+    async fn postgres_0149_adds_the_torrent_upload_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 148, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0);
+            let insert = "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+                 requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding)
+                 VALUES (10000, '/base/a', 3, 16384, 0, 1, 0, 1, 1)";
+            sqlx::query(insert).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(insert).execute(&pool).await.is_err(),
+                "one torrent row per job"
+            );
+            let texts = "INSERT INTO upload_torrent_texts (job_id, trackers, web_seeds)
+                 VALUES (10000, '[]', '[]')";
+            sqlx::query(texts).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(texts).execute(&pool).await.is_err(),
+                "one text row per job"
+            );
+        })
+        .await;
+    }
+
+    // 0150: an upload job kept before it reads no accepted articles, and the
+    // count is stored once a run ends.
+    #[tokio::test]
+    async fn postgres_0150_gives_upload_jobs_an_accepted_article_count_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 149, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, 0);
+            sqlx::query("UPDATE upload_jobs SET accepted_articles = 7 WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let stored: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, 7);
+        })
+        .await;
+    }
+
+    // 0151: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn postgres_0151_gives_upload_jobs_their_chosen_servers_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 150, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let servers = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT servers FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(servers(pool.clone()).await, None);
+            sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+        })
+        .await;
+    }
+
+    // 0152: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn postgres_0152_gives_upload_jobs_a_failure_reason_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 151, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let failure = |pool: PgPool| async move {
+                sqlx::query_as::<_, (Option<String>, Option<i64>, Option<i64>)>(
+                    "SELECT error_reason, failed_reply_code, failed_message_ids \
+                     FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(failure(pool.clone()).await, (None, None, None));
+            sqlx::query(
+                "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_reply_code = 441, \
+                 failed_message_ids = 2 WHERE id = 10000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                failure(pool).await,
+                (Some("REJECTED".to_owned()), Some(441), Some(2))
+            );
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

@@ -1171,6 +1171,7 @@ fn making_in(rig: &Rig) -> crate::settings::SharedConfig {
         seeding: None,
         upload_cap: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: rig.dir.path().to_string_lossy().into_owned(),
         hardware_profile: None,
         intermediate_dir: None,

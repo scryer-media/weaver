@@ -9,6 +9,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { androidApp } from "../android-bridge.ts";
 
 type PwaContextValue = {
   updateAvailable: false;
@@ -34,6 +35,18 @@ export function PwaProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!canRegisterServiceWorker()) {
+      return undefined;
+    }
+    // The Android app serves the shell from its own server and replaces it
+    // with each app update. A worker left from an earlier version would take
+    // over the first load of the next one, so the app keeps none.
+    if (androidApp() !== null) {
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) =>
+          Promise.all(registrations.map((entry) => entry.unregister())),
+        )
+        .catch(() => undefined);
       return undefined;
     }
 

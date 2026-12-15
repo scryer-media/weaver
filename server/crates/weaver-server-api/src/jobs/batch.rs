@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_graphql::ErrorExtensions;
-use weaver_server_core::jobs::handle::CancellationOrigin;
 use weaver_server_core::tags::TagSnapshot;
 use weaver_server_core::{JobId, JobUpdate, SchedulerError, SchedulerHandle, SharedPipelineState};
 
@@ -22,7 +21,10 @@ pub const MAX_QUEUE_BATCH_IDS: usize = 1_000;
 pub(crate) enum QueueBatchOp {
     Pause,
     Resume,
-    Cancel,
+    /// A torrent's files stay on disk unless `delete_torrent_files`.
+    Cancel {
+        delete_torrent_files: bool,
+    },
     Update(JobUpdate),
 }
 
@@ -105,17 +107,12 @@ pub(crate) async fn apply(
     op: QueueBatchOp,
 ) -> BatchOutcome {
     match op {
-        QueueBatchOp::Cancel => {
-            match handle
-                .cancel_jobs(ids.iter().copied().collect(), CancellationOrigin::User)
+        QueueBatchOp::Cancel {
+            delete_torrent_files,
+        } => {
+            handle
+                .cancel_jobs_keeping_torrent_files(ids.into_iter().collect(), delete_torrent_files)
                 .await
-            {
-                Ok(outcome) => outcome,
-                Err(error) => ids
-                    .into_iter()
-                    .map(|id| (id, Err(SchedulerError::Internal(error.to_string()))))
-                    .collect(),
-            }
         }
         QueueBatchOp::Pause => handle.set_jobs_paused(ids, true).await,
         QueueBatchOp::Resume => handle.set_jobs_paused(ids, false).await,

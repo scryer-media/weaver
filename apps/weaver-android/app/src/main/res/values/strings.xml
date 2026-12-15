@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver -->
+<resources>
+    <string name="app_name" translatable="false">Weaver</string>
+    <string name="app_version">Weaver %1$s</string>
+
+    <string name="on">On</string>
+    <string name="off">Off</string>
+
+    <!-- Server states, as the status bar and the Device screen say them. -->
+    <string name="state_stopped">Stopped</string>
+    <string name="state_starting">Starting</string>
+    <string name="state_running">Running</string>
+    <string name="state_stopping">Stopping</string>
+    <string name="state_restarting">Restarting</string>
+    <string name="state_failed">Stopped after a problem</string>
+    <string name="detail_stopped">Start Weaver to download on this device.</string>
+    <string name="detail_starting">Preparing the local server.</string>
+    <string name="detail_stopping">Closing the local server.</string>
+    <string name="detail_restarting">%1$s Trying again in %2$d s.</string>
+
+    <string name="activity_idle">Idle</string>
+    <string name="activity_paused">Paused</string>
+    <string name="activity_paused_with">Paused · %1$s</string>
+    <string name="activity_speeds">↓ %1$s ↑ %2$s</string>
+    <plurals name="activity_active">
+        <item quantity="one">%d active</item>
+        <item quantity="other">%d active</item>
+    </plurals>
+
+    <string name="error_missing_binary">This build has no server for this device\'s processor.</string>
+    <string name="error_certificates">Could not read the certificates Android trusts.</string>
+    <string name="error_start">Could not start the server: %1$s</string>
+    <string name="error_exit">The server exited with status %1$d.</string>
+    <string name="error_gave_up">%1$s It kept stopping, so Weaver gave up. Share the log to see why.</string>
+
+    <string name="channel_server">Server</string>
+    <string name="channel_finished">Finished downloads</string>
+    <string name="finished_complete">Download complete</string>
+    <string name="finished_partial">Download partly complete</string>
+    <string name="finished_failed">Download failed</string>
+
+    <string name="action_open">Open</string>
+    <string name="action_open_weaver">Open Weaver</string>
+    <string name="action_start">Start</string>
+    <string name="action_start_weaver">Start Weaver</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_device">Device settings</string>
+    <string name="action_show">Show</string>
+    <string name="action_hide">Hide</string>
+    <string name="action_share_log">Share log</string>
+    <string name="action_change">Change</string>
+    <string name="action_allow">Allow</string>
+    <string name="action_close">Close</string>
+
+    <!-- The Device screen. -->
+    <string name="device_title">This device</string>
+    <string name="section_server">Server</string>
+    <string name="section_storage">Storage</string>
+    <string name="section_start">Start</string>
+    <string name="section_battery">Battery</string>
+    <string name="section_about">About</string>
+    <string name="address">Address</string>
+    <string name="setup_code">Setup code</string>
+    <string name="setup_code_help">Needed once, to create the administrator account. Weaver fills it in for you.</string>
+    <string name="setup_code_hidden">••••••••</string>
+    <string name="server_log">Server log</string>
+    <string name="server_log_help">Share a copy of the recent log, with setup codes, cookies and sessions removed.</string>
+    <string name="storage_note">Folder for downloads</string>
+    <string name="storage_reading">Reading storage</string>
+    <string name="storage_none">No storage available</string>
+    <string name="storage_none_help">Weaver keeps downloads in its own app storage until a volume is mounted.</string>
+    <string name="storage_free">%1$s free of %2$s</string>
+    <string name="storage_removable">Removable</string>
+    <string name="storage_note_volumes">On this device</string>
+    <string name="storage_folders">Download folders</string>
+    <string name="storage_folders_help">Weaver set its folders when it first started. Change them in Weaver\'s folder settings.</string>
+    <string name="storage_folders_help_stopped">Weaver set its folders when it first started. Start Weaver to change them in its folder settings.</string>
+    <string name="storage_folders_help_no_interface">Weaver set its folders when it first started. They are changed in Weaver\'s interface, which cannot open on this device yet.</string>
+    <string name="action_folder_settings">Folder settings</string>
+    <string name="start_on_boot">Start on boot</string>
+    <string name="start_on_boot_help">Start Weaver again when this device turns on or the app updates, if it was running.</string>
+    <string name="battery">Background running</string>
+    <string name="battery_help">Android may slow Weaver in the background. Let it run unrestricted so downloads keep going.</string>
+    <string name="battery_unrestricted">Unrestricted</string>
+    <string name="battery_optimised">Optimised</string>
+    <string name="notifications">Notifications</string>
+    <string name="notifications_help">Weaver shows its state and finished downloads in notifications.</string>
+    <string name="about_version">Version</string>
+    <string name="about_webview">Android System WebView</string>
+    <string name="about_webview_missing">Not installed</string>
+    <string name="about_abi">Processor</string>
+    <string name="about_license">License</string>
+    <string name="about_license_value" translatable="false">GPL-3.0-or-later</string>
+    <string name="webview_missing_title">Android System WebView is missing or turned off</string>
+    <string name="webview_missing_body">Weaver opens its interface in Android System WebView. Install it or turn it on in this device\'s app settings, then come back.</string>
+    <string name="webview_outdated_title">Android System WebView is too old</string>
+    <string name="webview_outdated_body">Weaver\'s interface needs version %1$d or later, and this device has %2$s. Update Android System WebView in the Play Store, then come back.</string>
+
+    <!-- The first-run screen. -->
+    <string name="first_run_eyebrow">This device</string>
+    <string name="first_run_title">Run Weaver here</string>
+    <string name="first_run_body">Weaver downloads in the background while it runs on this device, and its interface opens in this app. Only this device can reach it until you change that in Weaver\'s settings.</string>
+    <string name="first_run_storage">Downloads go to %1$s</string>
+
+    <!-- Links, files and downloads. -->
+    <string name="link_title">Open on another device</string>
+    <string name="link_body">This device has no browser. Open this address on a phone or computer.</string>
+    <string name="incoming_unsupported">Weaver takes NZB files, torrent files and magnet links.</string>
+    <string name="incoming_unreadable">Weaver could not read that file. Share it from the app that holds it.</string>
+    <string name="incoming_too_large">Those files are larger than 64 MB together.</string>
+    <string name="download_started">Saving to Downloads</string>
+    <string name="download_saved">Saved %1$s to Downloads</string>
+    <string name="download_failed">Could not save the download.</string>
+    <string name="no_file_picker">This device has no file picker. Open the file from a file manager app, or add it by link.</string>
+    <string name="no_settings_screen">This device has no screen for that setting.</string>
+    <string name="log_none">There is no log yet.</string>
+    <string name="log_no_target">No app on this device can take the log.</string>
+    <string name="renderer_failed">The web view kept stopping.</string>
+    <string name="renderer_failed_help">Choose Open Weaver to try again.</string>
+</resources>

@@ -156,6 +156,7 @@ impl DispatchFixture {
                 server_idx: 0,
                 supports_pipelining: true,
                 current_mode: DownloadLaneMode::Sequential,
+                idle_since: None,
                 response_tx,
             });
         response_rx.await.unwrap().lease.map(|lease| lease.works)

@@ -195,7 +195,7 @@ async fn permanent_checkpoint_failure_reports_flush_preserves_order_and_replays_
     })
     .unwrap();
     let (later, mut observed) = oneshot::channel();
-    db.try_queue_write("after_checkpoint", move |db| {
+    db.try_queue_job_write(job, "after_checkpoint", move |db| {
         let rows = db
             .load_graph_checkpoint(job)?
             .expect("checkpoint precedes later writes");
@@ -229,6 +229,68 @@ async fn permanent_checkpoint_failure_reports_flush_preserves_order_and_replays_
     control.resume();
     completion.await.unwrap().unwrap();
     assert_eq!(observed.await.unwrap(), expected);
+    db.flush_write_queue().await.unwrap();
+}
+
+// A checkpoint refused and held keeps its own job's lane and nothing else:
+// a write with no lane queued behind it runs, a write for another job
+// queued after that one runs, and the job's own later write waits for the
+// resume.
+#[tokio::test]
+async fn a_held_checkpoint_holds_only_its_own_job_behind_it() {
+    let db = Database::open_in_memory().unwrap();
+    let job = JobId(4270);
+    let other = JobId(4271);
+    db.create_active_job(&postgres_sample_job(job)).unwrap();
+    db.create_active_job(&postgres_sample_job(other)).unwrap();
+    reject_verdict(&db);
+    let control = CheckpointControl::default();
+    let retry = control.clone();
+    let (blocked, mut failures) = mpsc::unbounded_channel();
+    let (completed, completion) = oneshot::channel();
+    db.try_queue_graph_checkpoint(job, move || CheckpointWrite {
+        delta: Some(Arc::new(checkpoint())),
+        control: retry,
+        blocked: Box::new(move |_, _| {
+            let _ = blocked.send(());
+        }),
+        finished: Box::new(move |result| {
+            completed.send(result).unwrap();
+        }),
+    })
+    .unwrap();
+    failures.recv().await.unwrap();
+
+    let (own, mut own_ran) = oneshot::channel();
+    db.try_queue_job_write(job, "own_later_write", move |_| {
+        own.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let (no_lane, no_lane_ran) = oneshot::channel();
+    db.try_queue_write("no_lane_write", move |_| {
+        no_lane.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let (others, others_ran) = oneshot::channel();
+    db.try_queue_job_write(other, "other_job_write", move |_| {
+        others.send(()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+
+    no_lane_ran.await.unwrap();
+    others_ran.await.unwrap();
+    assert!(matches!(
+        own_ran.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    execute(&db, "DROP TRIGGER reject_verdict", vec![]);
+    control.resume();
+    completion.await.unwrap().unwrap();
+    own_ran.await.unwrap();
     db.flush_write_queue().await.unwrap();
 }
 

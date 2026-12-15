@@ -43,6 +43,7 @@ async fn rig_on(routes: Arc<dyn crate::torrents::sessions::Routes>) -> Rig {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: dir.path().display().to_string(),
         hardware_profile: None,
         intermediate_dir: None,

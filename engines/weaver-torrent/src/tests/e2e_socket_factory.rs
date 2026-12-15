@@ -201,9 +201,10 @@ async fn transfer_through_factories(
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some(name));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -221,7 +222,7 @@ async fn transfer_through_factories(
 
     server_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             Some(AddTorrentOptions {
                 paused: false,
                 output_folder: Some(files.path().to_str().unwrap().to_owned()),
@@ -251,7 +252,7 @@ async fn transfer_through_factories(
 
     let client_handle = client_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             Some(AddTorrentOptions {
                 paused: false,
                 initial_peers: Some(vec![peer]),
@@ -464,9 +465,10 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some("last_dial_utp"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -496,7 +498,7 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     .await?;
     let _served = server_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             add(&server_dir, None),
         )
         .await?;
@@ -527,7 +529,7 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     .await?;
     let handle = client_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             add(&client_dir, Some(vec![peer])),
         )
         .await?

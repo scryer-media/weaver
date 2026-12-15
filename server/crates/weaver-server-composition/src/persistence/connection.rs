@@ -7,7 +7,7 @@ pub(crate) use super::executor::blocking_call_probe;
 #[cfg(test)]
 use super::executor::postgres_db_concurrency_from_env;
 use crate::history::cache::{HistoryWriterCacheQueries, JobHistoryCache};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -623,10 +623,14 @@ async fn execute_write_command(
             let mut write = prepare();
             let blocked = write.blocked;
             let failures = Arc::clone(&writer_db.checkpoint_failures);
+            let held = Arc::clone(&writer_db.held_checkpoints);
             write.blocked = Box::new(move |revision, error| {
                 failures.send_modify(|failures| {
                     failures.insert(job_id, error.to_owned());
                 });
+                // Held from here until the checkpoint ends: it keeps its
+                // lane, and no write with no lane waits for it.
+                held.send_if_modified(|held| held.insert(job_id));
                 blocked(revision, error);
             });
             let result = write
@@ -637,6 +641,9 @@ async fn execute_write_command(
                     permits,
                 )
                 .await;
+            writer_db
+                .held_checkpoints
+                .send_if_modified(|held| held.remove(&job_id));
             writer_db
                 .checkpoint_failures
                 .send_modify(|failures| match result {
@@ -920,6 +927,9 @@ async fn run_postgres_write_lanes(
     let permits = Arc::new(Semaphore::new(concurrency.max(1)));
     let max_taken = max_taken.max(1);
     let mut in_flight = tokio::task::JoinSet::new();
+    // The lane of each command taken and unfinished, by its task.
+    let mut lanes_in_flight: HashMap<tokio::task::Id, WriteLane> = HashMap::new();
+    let mut held = writer_db.held_checkpoints.subscribe();
     // The completion signal of the last command taken on each lane.
     let mut tails: HashMap<WriteLane, watch::Receiver<bool>> = HashMap::new();
     let counts = writer_db.writer_counts.clone();
@@ -927,12 +937,16 @@ async fn run_postgres_write_lanes(
         // Bound ownership of taken commands as well as the incoming queue.
         // A paused checkpoint retains its lane until resumed or cancelled.
         while in_flight.len() >= max_taken {
-            in_flight.join_next().await;
+            if let Some(joined) = in_flight.join_next_with_id().await {
+                lane_write_left(&mut lanes_in_flight, joined);
+            }
         }
         let Some(QueuedWrite { queued_at, command }) = rx.recv().await else {
             break;
         };
-        while in_flight.try_join_next().is_some() {}
+        while let Some(joined) = in_flight.try_join_next_with_id() {
+            lane_write_left(&mut lanes_in_flight, joined);
+        }
         prune_finished_lane_tails(&mut tails);
         let Some((also_after, lane)) = command.lanes() else {
             counts.taken.fetch_add(1, Ordering::Release);
@@ -942,19 +956,49 @@ async fn run_postgres_write_lanes(
                     tokio::select! {
                         biased;
                         _ = reply.closed() => break true,
-                        joined = in_flight.join_next() => {
-                            if joined.is_none() { break false; }
+                        joined = in_flight.join_next_with_id() => {
+                            let Some(joined) = joined else { break false };
+                            lane_write_left(&mut lanes_in_flight, joined);
                         }
                     }
                 }
             } else {
-                while in_flight.join_next().await.is_some() {}
+                // Everything taken before it lands first, but for the lane
+                // of a held checkpoint: that one waits for its job to be
+                // resumed or cancelled, with every later write of its job
+                // behind it, and nothing else may wait that long. One
+                // resumed stays held until it ends, so a write here may run
+                // beside its next attempt; it was out of order already.
+                loop {
+                    let passable = {
+                        let held = held.borrow_and_update();
+                        lanes_in_flight.values().all(|lane| {
+                            matches!(
+                                lane,
+                                WriteLane::Job(job)
+                                    if held.contains(&weaver_server_base::jobs::ids::JobId(*job))
+                            )
+                        })
+                    };
+                    if passable {
+                        break;
+                    }
+                    tokio::select! {
+                        joined = in_flight.join_next_with_id() => {
+                            let Some(joined) = joined else { break };
+                            lane_write_left(&mut lanes_in_flight, joined);
+                        }
+                        _ = held.changed() => {}
+                    }
+                }
                 false
             };
             if abandoned {
                 continue;
             }
-            tails.clear();
+            // A held checkpoint's lane keeps its tail: its job's later
+            // writes still wait for it.
+            prune_finished_lane_tails(&mut tails);
             let _executed = writer_command_scope(&command, queued_at);
             execute_write_command(command, &writer, &writer_db, &permits).await;
             continue;
@@ -972,7 +1016,7 @@ async fn run_postgres_write_lanes(
         let permits = permits.clone();
         let writer = writer.clone();
         let writer_db = writer_db.clone();
-        in_flight.spawn(async move {
+        let taken = in_flight.spawn(async move {
             // A predecessor that panicked drops its sender, which ends the
             // wait just as finishing would.
             for mut wait in waits {
@@ -984,8 +1028,22 @@ async fn run_postgres_write_lanes(
             execute_write_command(command, &writer, &writer_db, &permits).await;
             let _ = done_tx.send(true);
         });
+        lanes_in_flight.insert(taken.id(), lane);
     }
     while in_flight.join_next().await.is_some() {}
+}
+
+// A lane write the writer had taken has ended, by finishing or by a panic:
+// its lane no longer has it in flight.
+fn lane_write_left(
+    lanes_in_flight: &mut HashMap<tokio::task::Id, WriteLane>,
+    joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+) {
+    let id = match joined {
+        Ok((id, ())) => id,
+        Err(error) => error.id(),
+    };
+    lanes_in_flight.remove(&id);
 }
 
 // What the ordered writer has taken from its queue so far.
@@ -1046,6 +1104,9 @@ pub struct Database {
     writer_tx: mpsc::Sender<QueuedWrite>,
     checkpoint_shutdown: watch::Sender<bool>,
     checkpoint_failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>>,
+    // The jobs whose checkpoint the writer holds, refused and waiting to be
+    // resumed or cancelled: a write with no lane does not wait for them.
+    held_checkpoints: Arc<watch::Sender<BTreeSet<weaver_server_base::jobs::ids::JobId>>>,
     kept_archives: Arc<KeptArchives>,
     // Count of in-flight background re-sends into the bounded writer queue
     // (archive jobs and generic ordered writes) spawned when `try_send` hit a
@@ -1179,6 +1240,7 @@ impl Database {
             writer_tx,
             checkpoint_shutdown: watch::channel(false).0,
             checkpoint_failures: Arc::new(watch::channel(BTreeMap::new()).0),
+            held_checkpoints: Arc::new(watch::channel(BTreeSet::new()).0),
             kept_archives: KeptArchives::new(),
             pending_write_retries: Arc::new(AtomicUsize::new(0)),
             pending_write_notify: Arc::new(Notify::new()),
@@ -1252,6 +1314,7 @@ impl Database {
             writer_tx: detached_tx,
             checkpoint_shutdown: self.checkpoint_shutdown.clone(),
             checkpoint_failures: self.checkpoint_failures.clone(),
+            held_checkpoints: self.held_checkpoints.clone(),
             kept_archives: self.kept_archives.clone(),
             pending_write_retries: self.pending_write_retries.clone(),
             pending_write_notify: self.pending_write_notify.clone(),

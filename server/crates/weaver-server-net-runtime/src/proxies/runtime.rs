@@ -270,16 +270,29 @@ impl ProxyRuntime {
         Ok(runtime)
     }
     // Everyone who owns a route, each with its name and how many connections
-    // it holds: every server and feed, default outbound, the default torrent
-    // route, and each category and tracker rule that routes its torrents
-    // itself. A category or rule without its own route is no consumer.
+    // it holds: every server and feed, each server's posting route when one
+    // is saved, default outbound, the default torrent route, and each
+    // category and tracker rule that routes its torrents itself. A category
+    // or rule without its own route is no consumer, nor is a server's
+    // posting without one.
     pub fn consumer_labels(
         db: &weaver_server_db::persistence::connection::Database,
     ) -> Result<Vec<(Consumer, String, u16)>, weaver_server_db::persistence::StateError> {
+        let posting = super::persistence::posting_route_servers(db)?;
         Ok(db
             .list_servers()?
             .into_iter()
-            .map(|server| (Consumer::Server(server.id), server.host, server.connections))
+            .flat_map(|server| {
+                let post = posting.contains(&server.id).then(|| {
+                    (
+                        Consumer::Post(server.id),
+                        format!("{} (posting)", server.host),
+                        server.connections,
+                    )
+                });
+                std::iter::once((Consumer::Server(server.id), server.host, server.connections))
+                    .chain(post)
+            })
             .chain(
                 db.list_rss_feeds()?
                     .into_iter()

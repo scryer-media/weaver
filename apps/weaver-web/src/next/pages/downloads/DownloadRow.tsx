@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { memo, useContext, useMemo, useRef } from "react";
+import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
 import { seedingGoalProgress, type TorrentSummaryData } from "@/lib/torrents";
@@ -97,6 +98,7 @@ export const DownloadRow = memo(function DownloadRow({
         label={t("next.common.selectItem", { name })}
         checked={picked}
         onChange={() => onPick(job.id)}
+        className="wv-hit max-sm:mt-[7px] max-sm:self-start"
       />
     ),
     [job.id, name, onPick, picked, t],
@@ -112,19 +114,23 @@ export const DownloadRow = memo(function DownloadRow({
       title={name}
       testId={torrentIds.queueRow(job.id)}
       lead={lead}
+      className={PHONE_ROW}
+      rightClassName="max-sm:contents"
       left={
         // The name is never cut short. Where the list is wide the bars are a
         // column beside it, so the row is a single line, but only while the
         // whole name fits there; one that does not sends the bars under it,
         // and one longer than the row wraps.
-        <div className="flex min-w-0 flex-[1_1_240px] flex-wrap items-center gap-x-5 gap-y-[9px]">
-          <span
-            data-testid={torrentIds.queueRowName}
-            className="max-w-full min-w-0 flex-[1_1_auto] text-[13.5px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg"
-          >
-            {name}
-          </span>
-          <TagChips tags={job.tags} />
+        <div className="flex min-w-0 flex-[1_1_240px] flex-wrap items-center gap-x-5 gap-y-[9px] max-sm:contents">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 max-sm:py-1 sm:contents">
+            <span
+              data-testid={torrentIds.queueRowName}
+              className="max-w-full min-w-0 flex-[1_1_auto] text-[13.5px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg"
+            >
+              {name}
+            </span>
+            <TagChips tags={job.tags} />
+          </div>
           {seeding === null ? (
             <PhaseBars
               job={job}
@@ -143,92 +149,114 @@ export const DownloadRow = memo(function DownloadRow({
         </div>
       }
       right={
-        // Below sm the figures are wider than a phone's row, so they wrap
-        // inside the list's width with the two buttons kept at the end; from
-        // sm up the wrapper drops out and they sit in the row's cluster as one line.
-        <div className="flex max-w-[calc(100cqw-48px)] flex-wrap items-center justify-end gap-x-5 gap-y-2 sm:contents">
-          <span
-            data-testid={torrentIds.queueRowProtocol(
-              job.protocol === "TORRENT" ? "TORRENT" : "NZB",
-            )}
-            className="min-w-[56px] truncate text-[12.5px] text-wv-secondary"
-          >
-            {job.protocol === "TORRENT"
-              ? t("next.protocol.torrent")
-              : t("next.protocol.usenet")}
-          </span>
-          <div
-            className="flex min-w-[96px] items-center gap-[9px]"
-            title={statusTitle}
-          >
-            <Square color={statusColor(progress.status)} />
-            <span className="flex min-w-0 flex-col">
-              <span
-                data-testid={torrentIds.queueRowStatus(progress.status)}
-                className="truncate text-[12.5px] text-wv-secondary"
-              >
-                {statusLabel(progress.status)}
-              </span>
-              {hold !== null ? (
-                <span
-                  className="truncate font-wv-mono text-[10px] tracking-[0.08em] uppercase"
-                  style={{ color: WV.warn }}
-                >
-                  {hold}
-                </span>
-              ) : rate > 0 ? (
-                <RateCounter
-                  arrow="down"
-                  rate={rate}
-                  title={t("next.torrent.downloadSpeed")}
-                  className="justify-start"
-                />
-              ) : null}
-            </span>
-          </div>
-          {seedingColumn ? (
-            // Fixed in width, ratio and rate each in its own right-aligned slot,
-            // so the columns after it hold still as the numbers change.
-            <ValueCell width={0} className="w-[18ch] flex-none tabular-nums">
-              {seeding === null ? null : (
-                <span
-                  data-testid={torrentIds.queueRowSeeding}
-                  title={t("next.torrent.seedingCell")}
-                  className="inline-flex items-baseline"
-                >
-                  <span className="inline-block w-[6ch] text-right">
-                    {seeding.ratio.toFixed(2)}
-                  </span>
-                  <RateCounter
-                    arrow="up"
-                    rate={seeding.uploadBps}
-                    title={t("next.torrent.uploadSpeed")}
-                    className="ml-[2ch]"
-                  />
-                </span>
+        // Below sm the figures are a line of their own under the bar, and the
+        // two buttons sit beside the name; from sm up the line drops out and
+        // they all sit in the row's cluster.
+        <>
+          <div className={PHONE_FIGURES}>
+            <span
+              data-testid={torrentIds.queueRowProtocol(
+                job.protocol === "TORRENT" ? "TORRENT" : "NZB",
               )}
+              className="min-w-[56px] truncate text-[12.5px] text-wv-secondary max-sm:hidden"
+            >
+              {job.protocol === "TORRENT"
+                ? t("next.protocol.torrent")
+                : t("next.protocol.usenet")}
+            </span>
+            <div
+              className="flex min-w-0 items-center gap-[9px] max-sm:mr-auto sm:min-w-[96px]"
+              title={statusTitle}
+            >
+              <Square color={statusColor(progress.status)} />
+              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 sm:flex-col sm:flex-nowrap sm:items-stretch">
+                <span
+                  data-testid={torrentIds.queueRowStatus(progress.status)}
+                  className="truncate text-[12.5px] text-wv-secondary"
+                >
+                  {statusLabel(progress.status)}
+                </span>
+                {hold !== null ? (
+                  <span
+                    className="truncate font-wv-mono text-[10px] tracking-[0.08em] uppercase"
+                    style={{ color: WV.warn }}
+                  >
+                    {hold}
+                  </span>
+                ) : rate > 0 ? (
+                  <RateCounter
+                    arrow="down"
+                    rate={rate}
+                    title={t("next.torrent.downloadSpeed")}
+                    className="justify-start"
+                  />
+                ) : null}
+              </span>
+            </div>
+            {seedingColumn ? (
+              // Fixed in width, ratio and rate each in its own right-aligned slot,
+              // so the columns after it hold still as the numbers change.
+              <ValueCell
+                width={0}
+                className="flex-none tabular-nums sm:w-[18ch]"
+              >
+                {seeding === null ? null : (
+                  <span
+                    data-testid={torrentIds.queueRowSeeding}
+                    title={t("next.torrent.seedingCell")}
+                    className="inline-flex items-baseline"
+                  >
+                    <span className="inline-block text-right sm:w-[6ch]">
+                      {seeding.ratio.toFixed(2)}
+                    </span>
+                    <RateCounter
+                      arrow="up"
+                      rate={seeding.uploadBps}
+                      title={t("next.torrent.uploadSpeed")}
+                      className="ml-[2ch]"
+                    />
+                  </span>
+                )}
+              </ValueCell>
+            ) : null}
+            <ValueCell width={0} className="sm:min-w-[62px]!">
+              {formatSize(job.totalBytes)}
             </ValueCell>
-          ) : null}
-          <ValueCell>{formatSize(job.totalBytes)}</ValueCell>
-          <ValueCell>
-            <RowWait id={job.id} held={held} fallback={progressText} />
-          </ValueCell>
+            <ValueCell
+              width={0}
+              // A paused row's status already says so.
+              className={cn(
+                "max-sm:has-[>span]:hidden sm:min-w-[62px]!",
+                isPaused && "max-sm:hidden",
+              )}
+            >
+              <RowWait id={job.id} held={held} fallback={progressText} />
+            </ValueCell>
+          </div>
           <RowActions
             id={job.id}
             paused={isPaused}
             onPause={onPause}
             onCancel={onCancel}
           />
-        </div>
+        </>
       }
     />
   );
 });
 
+// A phone's row is three lines: the name with its buttons, the bars, and the
+// figures. The row's parts are the grid's own cells there, so the buttons,
+// last in the row, can share the first line.
+const PHONE_ROW =
+  "max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:gap-x-3 max-sm:gap-y-[5px] max-sm:py-[9px] max-sm:pr-4 max-sm:pl-[13px]";
+const PHONE_LINE = "max-sm:col-span-2 max-sm:col-start-2";
+const PHONE_FIGURES = `flex min-w-0 items-center gap-x-4 max-sm:row-start-3 sm:contents ${PHONE_LINE}`;
+
 const ROW_BAR = "max-w-[343px] min-w-[56px] flex-1";
-const ROW_PERCENT = "w-[34px] text-[11.5px] text-wv-muted";
+const ROW_PERCENT = "w-[34px] max-sm:text-right text-[11.5px] text-wv-muted";
 const ROW_BARS =
-  "basis-full @6xl:flex-[0_0_242px] @min-[100rem]:flex-[0_0_389px]";
+  "max-sm:col-span-2 max-sm:col-start-2 max-sm:row-start-2 basis-full @6xl:flex-[0_0_242px] @min-[100rem]:flex-[0_0_389px]";
 
 /**
  * A seeding torrent's bars, in place of its download's. The download is done,
@@ -332,7 +360,9 @@ const RowWait = memo(function RowWait({
   fallback: string;
 }) {
   const etaById = useContext(QueueEtaContext);
-  return held ?? etaById.get(id) ?? fallback;
+  const wait = held ?? etaById.get(id);
+  // On a phone the bar's percentage is just above, so it is not said twice.
+  return wait ?? <span className="max-sm:hidden">{fallback}</span>;
 });
 
 /** Pause or resume, and cancel; the same two buttons whatever else on the row moves. */
@@ -349,7 +379,7 @@ const RowActions = memo(function RowActions({
 }) {
   const t = useTranslate();
   return (
-    <div className="-mx-[6px] flex flex-none items-center gap-0.5">
+    <div className="wv-hit-pack -mx-[6px] flex max-sm:col-start-3 max-sm:row-start-1 max-sm:self-start flex-none items-center gap-0.5 [--wv-hit-gap:1px]">
       <RowIconButton
         icon={paused ? "resume" : "pause"}
         label={paused ? t("action.resume") : t("action.pause")}

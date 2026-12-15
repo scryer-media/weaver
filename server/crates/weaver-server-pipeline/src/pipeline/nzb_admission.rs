@@ -34,6 +34,58 @@ thread_local! {
     pub(crate) static ADMISSION_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// How often a job kept from starting for the disk is named in the log.
+const DISK_UNADMITTED_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+// Where an installed job stands with its slot, as the last walk left it: the
+// one answer the stall warning and the diagnostics snapshot give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlotStanding {
+    // It holds a slot.
+    Held,
+    // Its slot's write is out and has not answered.
+    WriteOut,
+    // Its row is gone, cancelled or retiring.
+    Leaving,
+    // It is paused.
+    Paused,
+    // Its post is still propagating.
+    Propagating,
+    // The walk kept it from starting for the disk.
+    Disk(DiskUnadmitted),
+    // No job starts while a restart's restores are still coming in.
+    Restoring,
+    // Nothing the walk knows keeps it: it waits for a slot.
+    Waiting,
+}
+
+impl SlotStanding {
+    // A fixed code for a log line or a diagnostics packet.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::WriteOut => "slot_write_out",
+            Self::Leaving => "leaving",
+            Self::Paused => "paused",
+            Self::Propagating => "propagating",
+            Self::Disk(DiskUnadmitted::Short { room: Some(_), .. }) => "disk_short",
+            Self::Disk(DiskUnadmitted::Short { room: None, .. }) => "disk_unread",
+            Self::Disk(DiskUnadmitted::TooSmall { .. }) => "disk_too_small",
+            Self::Restoring => "restoring",
+            Self::Waiting => "waiting",
+        }
+    }
+
+    // What a job kept for the disk needs, and what the disk leaves or the
+    // most it ever holds.
+    pub(crate) fn disk_figures(self) -> (Option<u64>, Option<u64>) {
+        match self {
+            Self::Disk(refused) => refused.figures(),
+            _ => (None, None),
+        }
+    }
+}
+
 // One queue row as the admission pass sees it, copied out under the read lock.
 struct AdmissionRow {
     id: JobId,
@@ -578,12 +630,16 @@ impl Pipeline {
             if *shown < free {
                 self.disk_unadmitted.insert(id, refused);
                 *shown += 1;
+                self.log_disk_unadmitted(id, refused);
             } else if unread && matches!(refused, DiskUnadmitted::Short { .. }) {
                 // Nothing more starts without a reading, and every slot
                 // left has its job shown waiting for one.
                 break;
             }
         }
+        // A job no longer kept is named again at once if it is kept again.
+        self.disk_unadmitted_log_throttle
+            .retain(|id| self.disk_unadmitted.contains_key(id));
         // The hold begins, or goes on, while a job was kept for the disk,
         // and ends once none was.
         let rule = self.start_rule();
@@ -619,8 +675,73 @@ impl Pipeline {
         self.start_rule().most(&self.storage_capacity)
     }
 
+    // A job the walk keeps from starting for the disk is named in the log,
+    // once a window for as long as it is kept: nothing else says why a
+    // queued job with a free slot does not start.
+    fn log_disk_unadmitted(&self, id: JobId, refused: DiskUnadmitted) {
+        let Some(suppressed_since_last) = self
+            .disk_unadmitted_log_throttle
+            .admit(id, DISK_UNADMITTED_LOG_INTERVAL)
+        else {
+            return;
+        };
+        let (need_bytes, room_bytes) = refused.figures();
+        info!(
+            job_id = id.0,
+            reason = SlotStanding::Disk(refused).code(),
+            need_bytes,
+            room_bytes,
+            suppressed_since_last,
+            "job kept from starting: what it has left to fetch does not fit on its disk"
+        );
+    }
+
+    // Where each of `ids` stands with its slot, in one read of the queue.
+    pub(crate) fn slot_standings(
+        &self,
+        ids: impl IntoIterator<Item = JobId>,
+    ) -> Vec<(JobId, SlotStanding)> {
+        self.shared_state.queue.read(|inner| {
+            ids.into_iter()
+                .map(|id| (id, self.slot_standing(id, inner.job(id))))
+                .collect()
+        })
+    }
+
+    fn slot_standing(
+        &self,
+        id: JobId,
+        row: Option<&crate::pipeline::queue::JobRow>,
+    ) -> SlotStanding {
+        if self.nzb_admitted.contains(&id) {
+            return SlotStanding::Held;
+        }
+        if self.nzb_admitting.contains(&id) {
+            return SlotStanding::WriteOut;
+        }
+        let Some(row) = row else {
+            return SlotStanding::Leaving;
+        };
+        if row.intents.cancelled.is_some() || row.report.retiring {
+            return SlotStanding::Leaving;
+        }
+        if self.admission_paused(row) {
+            return SlotStanding::Paused;
+        }
+        if self.propagation_ready_at.contains_key(&id) {
+            return SlotStanding::Propagating;
+        }
+        if let Some(refused) = self.disk_unadmitted.get(&id) {
+            return SlotStanding::Disk(*refused);
+        }
+        if self.restores_waiting {
+            return SlotStanding::Restoring;
+        }
+        SlotStanding::Waiting
+    }
+
     // How many jobs may hold a slot now: none while downloads are held.
-    fn admission_slots(&self) -> usize {
+    pub(in crate::pipeline) fn admission_slots(&self) -> usize {
         self.shared_state.queue.read(|inner| {
             let globals = &inner.globals;
             match globals.holds_downloads() {

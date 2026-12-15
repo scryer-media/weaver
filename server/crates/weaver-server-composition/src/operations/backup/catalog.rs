@@ -142,7 +142,6 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("graph_coverage", ResetOnRestore, RequireEmpty),
     table!("graph_envelopes", ResetOnRestore, RequireEmpty),
     table!("graph_crypt", ResetOnRestore, RequireEmpty),
-    table!("graph_recovery", ResetOnRestore, RequireEmpty),
     table!("graph_holds", ResetOnRestore, RequireEmpty),
     // A torrent's rows describe its files in storage, which a database
     // restore does not bring back.
@@ -154,6 +153,14 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
+    // An upload job's rows describe its staging and its NZB or .torrent
+    // file, which a database restore does not bring back. Posting profiles
+    // are configuration.
+    table!("upload_jobs", ResetOnRestore, RequireEmpty),
+    table!("upload_job_state", ResetOnRestore, RequireEmpty),
+    table!("upload_torrents", ResetOnRestore, RequireEmpty),
+    table!("upload_torrent_texts", ResetOnRestore, RequireEmpty),
+    table!("posting_profiles", Export, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),

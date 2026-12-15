@@ -371,8 +371,10 @@ func dockerComposeUpServices(services ...string) error {
 // service. TestComposeNetworkNamespaceParentsMatchTheComposeFiles checks it
 // against the Compose files on disk.
 var composeNetworkNamespaceParents = map[string]string{
-	"capture": "weaver",
-	"nyuu":    "nntp",
+	"capture":         "weaver",
+	"nntp-b":          "nntp",
+	"nyuu":            "nntp",
+	"posting-capture": "nntp",
 }
 
 // dockerComposeRetryCleanupArgs stops and removes the given services'

@@ -75,6 +75,11 @@ pub trait ClassRate: Send + Sync {
     /// Measure the class: what it received at since it was last measured,
     /// in bytes per second. Its own shares follow it.
     fn sample(&self) -> u64;
+    /// What the class sent at over its last measurement, in bytes per
+    /// second.
+    fn sent(&self) -> u64 {
+        0
+    }
     /// Put the class's download and upload rates in force.
     fn set_rates(&self, rates: ClassRates);
 }

@@ -183,10 +183,13 @@ pub struct AddTorrentOptions {
     /// twice is a cost Weaver does not pay.
     #[serde(default = "v1_hashes_disabled_by_default")]
     pub disable_v1_hashes: bool,
-    /// Super-seed (BEP 16) while the torrent is a seed: peers are told of
-    /// no piece but the one each is handed, the rarest it lacks, and a peer
-    /// is handed the next once another peer reports the piece (libtorrent
-    /// `torrent_flags::super_seeding`). Off by default.
+    /// Super-seed (BEP 16) while the torrent holds every piece: each peer
+    /// is told of no piece but the two it is handed, the rarest it lacks,
+    /// and is handed the next once it reports one of them, or stays
+    /// uninterested (libtorrent `torrent_flags::super_seeding`). A check
+    /// that ends short of a seed turns it off
+    /// ([`ManagedTorrent::set_super_seeding`](crate::ManagedTorrent::set_super_seeding)
+    /// turns it on or off at any time). Off by default.
     #[serde(default)]
     pub super_seeding: bool,
     /// Neither announce the torrent on the DHT nor take peers from it,

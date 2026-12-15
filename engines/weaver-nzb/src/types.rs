@@ -5,14 +5,14 @@ use serde::{Deserialize, Serialize};
 use weaver_model::files::FileRole;
 
 // A parsed NZB document representing a complete download job.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nzb {
     pub meta: NzbMeta,
     pub files: Vec<NzbFile>,
 }
 
 // NZB metadata from the `<head>` section.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NzbMeta {
     pub title: Option<String>,
     pub password: Option<String>,
@@ -34,7 +34,7 @@ impl std::fmt::Debug for NzbMeta {
 }
 
 // A single file in the NZB (one `<file>` element).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NzbFile {
     pub poster: String,
     pub subject: String,
@@ -44,7 +44,7 @@ pub struct NzbFile {
 }
 
 // A single segment/article within a file: one part number.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NzbSegment {
     // 1-based segment number.
     pub number: u32,

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver -->
+<resources>
+    <!-- The ground of the web's own app icons. -->
+    <color name="launcher_background">#FF323232</color>
+    <!-- The WEAVER palette's app ground, shown before the first frame. -->
+    <color name="window_background">#FFF4F1E8</color>
+</resources>

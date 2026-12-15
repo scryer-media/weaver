@@ -81,7 +81,7 @@ A private tracker bans an account for a client that leaks a torrent, reports wro
 - **Identity is stable and whole.** A torrent keeps one peer id and one tracker key from add to remove within a run of the process. While the qBittorrent shape exists, an announce made under it (query order, escaping, headers, user agent, key, peer id prefix) matches a captured qBittorrent announce exactly, and changing any part needs that test updated from a new capture. An announce under Weaver's own name follows the specifications.
 - **One route.** A torrent's announces and peer connections leave on its saved route and no other.
 - **Passkeys do not leak.** A tracker URL appears in no log, error, debug output, event, metric or diagnostics bundle except as scheme, host and port. `SECURITY.md` says which keys may read it.
-- **Seed only verified data**, and never super-seed.
+- **Seed only verified data.** Super-seed only a torrent the operator turned it on for, and only while it holds every piece.
 - **Every rule has a test** that reads the announces or packets a tracker or peer would receive. A change to tracker-visible behaviour comes with one.
 - **Never test against a real private tracker** unless the operator names it for that task.
 
@@ -158,6 +158,12 @@ Same result on a slow, loaded, shared runner as on an idle workstation. A test t
 - Tie each wait to the item under test: its id, sequence number, or a watermark taken before the action.
 - No deadlines or timeouts in tests, no upper bound on elapsed time. The runner bounds tests (`.config/nextest.toml`: flag at a minute, end at an hour).
 - Never fix a flake with a longer timeout, a sleep or a retry. Remove the race. If nothing observable exists to wait on, report the gap.
+
+## Local dependency patches
+
+- A `[patch]` section, or a `path` or `git` dependency on a crate outside this repository, may be used on a development branch to prove a change against a crate that is not published yet.
+- It is forbidden in a release. No release branch, release commit or tag carries one: the crate is published first, the dependency is pinned to the published version, and the patch and its `Cargo.lock` entries are removed.
+- A change that adds one says so in its commit message and names the crate version it waits for.
 
 ## Web formatting
 

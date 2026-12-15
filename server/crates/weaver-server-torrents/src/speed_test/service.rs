@@ -414,7 +414,9 @@ impl SpeedTestService {
                         SpeedTestError::Invalid(format!("server {id} does not exist"))
                     })?,
             ),
-            Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_) => None,
+            Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_) => {
+                None
+            }
         };
         let consumer_name = runtime
             .network
@@ -425,6 +427,7 @@ impl SpeedTestService {
             .or_else(|| server.as_ref().map(|server| server.host.clone()))
             .unwrap_or_else(|| match consumer {
                 Consumer::Server(id) => format!("server {id}"),
+                Consumer::Post(id) => format!("server {id} posting"),
                 Consumer::Rss(id) => format!("feed {id}"),
                 Consumer::Outbound => "Default outbound".into(),
                 Consumer::Torrent(TorrentScope::Default) => "Default torrent".into(),
@@ -684,11 +687,11 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
     match (&request.kind, request.consumer) {
         (
             SpeedTestKind::Usenet { .. },
-            Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_),
+            Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_),
         ) => Err(NetworkRefusal::SpeedTestUsenetNeedsServer.into()),
         (
             SpeedTestKind::Torrent { .. },
-            Consumer::Server(_) | Consumer::Rss(_) | Consumer::Outbound,
+            Consumer::Server(_) | Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound,
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {

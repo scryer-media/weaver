@@ -730,6 +730,7 @@ impl std::fmt::Display for RouteHolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             Consumer::Server(id) => write!(f, "server {id}"),
+            Consumer::Post(id) => write!(f, "the posting route of server {id}"),
             Consumer::Rss(id) => write!(f, "RSS feed {id}"),
             Consumer::Outbound => f.write_str("the default outbound route"),
             Consumer::Torrent(TorrentScope::Default) => f.write_str("the default torrent route"),

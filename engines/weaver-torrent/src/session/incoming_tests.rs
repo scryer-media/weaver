@@ -69,7 +69,7 @@ fn offers_v2(answer: &[u8]) -> bool {
 fn is_handshake_for(answer: &[u8], handle: &super::ManagedTorrentHandle) -> bool {
     answer.len() == 68
         && &answer[1..20] == b"BitTorrent protocol"
-        && answer[28..48] == handle.info_hash().0
+        && answer[28..48] == handle.info_hashes().v1.unwrap().0
 }
 
 // Each incoming connection is kept under its torrent's encryption, the
@@ -99,8 +99,10 @@ async fn an_incoming_plaintext_connection_is_judged_by_its_torrents_encryption()
             Some("torrent_encryption"),
         );
         let torrent = crate::create_torrent(
+            crate::SourceReads::AtOnce,
             dir.path(),
             crate::CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
                 piece_length: Some(16384),
                 ..Default::default()
             },
@@ -108,8 +110,7 @@ async fn an_incoming_plaintext_connection_is_judged_by_its_torrents_encryption()
         )
         .await
         .unwrap()
-        .as_bytes()
-        .unwrap();
+        .torrent_bytes();
         let session = Session::new_with_opts(
             dir.path().into(),
             SessionOptions {
@@ -288,8 +289,10 @@ async fn a_failed_accept_rests_the_listener_but_not_the_handshakes_in_hand() {
         Some("failed_accept"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -297,8 +300,7 @@ async fn a_failed_accept_rests_the_listener_but_not_the_handshakes_in_hand() {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let errored = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -390,8 +392,10 @@ async fn a_failed_incoming_check_does_not_hold_up_the_checks_in_hand() {
         Some("failed_check"),
     );
     let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(16384),
             ..Default::default()
         },
@@ -399,8 +403,7 @@ async fn a_failed_incoming_check_does_not_hold_up_the_checks_in_hand() {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let (stray_ours, mut stray) = tokio::io::duplex(1 << 16);
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -573,8 +576,10 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     let (dir, session, fullest) = seeding_with(2, 1, crate::limits::LimitKind::Unlimited).await;
     // Another torrent of the same file, in pieces of another length.
     let other = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(32768),
             ..Default::default()
         },
@@ -582,8 +587,7 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let other = session
         .add_torrent(
             AddTorrent::from_bytes(other),

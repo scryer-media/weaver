@@ -35,7 +35,7 @@ async function downloadReport(
   jobId: number,
 ): Promise<string> {
   try {
-    downloadSupportReportJson(await fetchReport(), jobId);
+    await downloadSupportReportJson(await fetchReport(), jobId);
     return t("next.support.saved");
   } catch {
     return t("next.support.failed");

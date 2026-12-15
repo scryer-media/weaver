@@ -170,6 +170,7 @@ fn ask(pipeline: &mut Pipeline, lane_id: u64) -> RoomRefill {
         server_idx: 0,
         supports_pipelining: true,
         current_mode: DownloadLaneMode::Pipelined { depth: 8 },
+        idle_since: None,
         response_tx,
     });
     RoomRefill(response_rx)
@@ -380,6 +381,7 @@ impl DispatchFixture {
                 server_idx: 0,
                 supports_pipelining: false,
                 current_mode: DownloadLaneMode::Sequential,
+                idle_since: None,
                 response_tx,
             });
     }

@@ -1,0 +1,16 @@
+[package]
+name = "weaver-server-posting-store"
+description = "Posting jobs, their resume state and saved posting settings"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+weaver-posting = { path = "../../../engines/weaver-posting" }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-jobs = { path = "../weaver-server-jobs" }
+weaver-server-settings = { path = "../weaver-server-settings" }

@@ -26,8 +26,11 @@ import {
 } from "@/lib/networking";
 import type { ProxyProfile } from "@/lib/proxies";
 import { refusalMessage, type RefusalNames } from "@/lib/refusal";
+import { NETWORK_POSTING_SERVERS_QUERY } from "@/graphql/posting";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
+import { usePostingShown } from "../../data/use-posting-shown";
 import { useTorrentsShown } from "../../data/use-torrents-shown";
+import { withPostingRoutes, type PostingServer } from "./posting-routes";
 
 export type NetworkingData = {
   egressInterfaces: Egress[];
@@ -71,6 +74,8 @@ export type Consumer = {
   kind: ConsumerKind;
   cap: number;
   route: NetworkRoute | null;
+  /** A server's posting route never saved: it posts on its download route. Listed, never drawn. */
+  sameAsDownload?: boolean;
 };
 
 export const NETWORKING_PAGES = [
@@ -320,13 +325,27 @@ export function useNetworkingWorkspace(page: string) {
   // The torrent routes (default, per category, per tracker rule) are listed,
   // drawn and offered to the speed test only while torrents are on.
   const torrentsOn = useTorrentsShown();
-  const consumers = useSameWhileUnchanged(
+  // A server's posting route is drawn and listed only while posting things
+  // show, and only for a server that may post; which may is read only then.
+  const postingOn = usePostingShown();
+  const [postingServers] = useQuery<{ servers: PostingServer[] }>({
+    query: NETWORK_POSTING_SERVERS_QUERY,
+    requestPolicy: "cache-and-network",
+    pause:
+      !postingOn ||
+      !(page === "overview" || page === "routes" || page === "speed"),
+  });
+  const postingRoutes = withPostingRoutes(
     withoutTorrentOnly(
       flowConsumers(measured, data, t),
       torrentsOn,
       (consumer) => isTorrentConsumer(consumer.kind),
     ),
+    postingOn ? (postingServers.data?.servers ?? null) : null,
+    t,
   );
+  const consumers = useSameWhileUnchanged(postingRoutes.drawn);
+  const routeConsumers = useSameWhileUnchanged(postingRoutes.listed);
   useEffect(() => {
     consumersRef.current = consumers;
   }, [consumers]);
@@ -355,6 +374,7 @@ export function useNetworkingWorkspace(page: string) {
     liveError: subscription.error,
     measured,
     consumers,
+    routeConsumers,
     flow,
     egresses,
     profiles,

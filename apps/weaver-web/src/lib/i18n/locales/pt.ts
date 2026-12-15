@@ -2,10 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { LocaleDictionary } from "../types";
-import { duplicateLocaleEntries } from "../duplicate-locales";
-import { nextPt } from "@/next/i18n/pt";
+import { nextPt } from "../../../next/i18n/pt.ts";
 
 const pt: LocaleDictionary = {
+  "settings.networking": "Rede",
+  "settings.networkOverview": "Visão geral",
+  "settings.networkEgress": "Saída",
+  "settings.networkRoutes": "Rotas",
+  "settings.proxies": "Proxies",
+
   // Navigation
   "nav.settings": "Configurações",
   "nav.sponsor": "Patrocinar",
@@ -34,6 +39,10 @@ const pt: LocaleDictionary = {
   "update.newVersionAria":
     "Abrir o Weaver v{{version}} no GitHub em uma nova aba",
 
+  // System information
+  "systemInfo.diagnosticsFailed":
+    "Não foi possível criar o pacote de diagnóstico.",
+
   // Status labels
   "status.queued": "Na fila",
   "status.downloading": "Baixando",
@@ -41,15 +50,19 @@ const pt: LocaleDictionary = {
   "status.checkingFiles": "Verificando arquivos",
   "status.seeding": "Semeando",
   "status.stalled": "Parado",
+  "status.propagating": "Propagando",
   "status.fetchingRepairData": "Obtendo dados de reparo",
   "status.verifying": "Verificando",
   "status.repairing": "Reparando",
   "status.extracting": "Extraindo",
   "status.postProcessing": "Pós-processamento",
+  "status.awaitingQueueScripts": "Aguardando os scripts de fila",
   "status.moving": "Movendo",
   "status.complete": "Concluído",
   "status.failed": "Falhou",
   "status.paused": "Pausado",
+  "status.finalizing": "Finalizando",
+  "status.cancelled": "Cancelado",
   "phase.downloading": "Baixando",
   "phase.repairing": "Reparando",
   "phase.extracting": "Extraindo",
@@ -59,17 +72,9 @@ const pt: LocaleDictionary = {
   "action.pause": "Pausar",
   "action.resume": "Retomar",
   "action.cancel": "Cancelar",
-  "action.pauseAll": "Pausar Tudo",
-  "action.resumeAll": "Retomar Tudo",
   "action.apply": "Aplicar",
-  "action.submit": "Enviar",
-  "action.uploading": "Enviando...",
-  "action.backToJobs": "Voltar para a fila",
   "action.delete": "Excluir",
-  "action.reprocess": "Reprocessar",
-  "action.rerunPostProcessing": "Re-run scripts",
   "action.refresh": "Atualizar",
-  "action.clearFilters": "Limpar Filtros",
   "action.previous": "Anterior",
   "action.next": "Próximo",
 
@@ -77,16 +82,8 @@ const pt: LocaleDictionary = {
   "confirm.cancelSelectedMessage":
     "Esses downloads serão interrompidos e não poderão ser retomados.",
   "bulk.selected": "{{count}} selecionados",
-  "bulk.editSelected": "Editar Selecionados",
-  "bulk.pauseSelected": "Pausar Selecionados",
-  "bulk.cancelSelected": "Cancelar Selecionados",
-  "bulk.editTitle": "Editar Jobs Selecionados",
-  "bulk.noChange": "— Sem alteração —",
-  "action.deleteAll": "Excluir Tudo",
 
   // Upload page
-  "upload.invalidFiles":
-    "Por favor, selecione apenas arquivos .nzb ou .nzb.xz.",
   "upload.noCategory": "Sem categoria",
   "upload.priorityLow": "Baixa",
   "upload.priorityNormal": "Normal",
@@ -154,18 +151,48 @@ const pt: LocaleDictionary = {
   "metrics.extractActive": "Extração Ativa",
   "metrics.segmentsRetried": "Segmentos Retentados",
   "metrics.failedPermanent": "Falha Permanente",
+  "metrics.serverBodyDepth": "Profundidade de BODY",
+  "metrics.serverBodyDepthSequential": "seq.",
+  "metrics.serverLatencyBand.good": "boa",
+  "metrics.serverLatencyBand.moderate": "moderada",
+  "metrics.serverLatencyBand.slow": "lenta",
+  "metrics.range10m": "10 min",
+  "metrics.range1h": "1 h",
+  "metrics.range6h": "6 h",
+  "metrics.range24h": "24 h",
+  "metrics.range7d": "7 d",
+  "metrics.range30d": "30 d",
+  "metrics.downloadThroughputChart": "Taxa de transferência de download",
+  "metrics.downloadThroughputDesc":
+    "Fluxo de bytes por segundo derivado dos contadores armazenados de download, decodificação e gravação.",
+  "metrics.segmentsChart": "Segmentos",
+  "metrics.segmentsDesc":
+    "A rapidez com que o pipeline baixa, decodifica, grava, repete e descarta segmentos.",
+  "metrics.errorsChart": "Erros",
+  "metrics.errorsDesc":
+    "Taxas de falha derivadas de contadores que revelam artigos ausentes, falhas de decodificação e problemas de CRC.",
+  "metrics.downloadSpeedChart": "Velocidade de download",
+  "metrics.downloadSpeedDesc":
+    "Velocidade de download amostrada e sem tratamento, conforme informada pelo exportador de métricas ao vivo do pipeline.",
+  "metrics.queueDepthsChart": "Profundidade das filas",
+  "metrics.queueDepthsDesc":
+    "Crescimento do trabalho pendente nas etapas de download, decodificação, gravação e recuperação.",
+  "metrics.activeWorkersChart": "Workers ativos",
+  "metrics.activeWorkersDesc":
+    "Carga atual dos workers nas etapas de verificação, reparo e extração.",
+  "metrics.writeBufferChart": "Buffer de gravação",
+  "metrics.writeBufferDesc":
+    "Bytes e segmentos em buffer aguardando a gravação em disco.",
+  "metrics.throughputRatesChart": "Taxas de processamento",
+  "metrics.throughputRatesDesc":
+    "Artigos por segundo atuais ao lado da taxa de decodificação, para conferir o ritmo rapidamente.",
 
   // API Keys
-  "action.edit": "Editar",
   "action.save": "Salvar",
 
+  // Duplicate handling
   "upload.forceDesc":
     "Aceita este envio apesar da política de duplicados semântica e de artigos. Conflitos de idempotência continuam aplicáveis.",
-
-  // System info
-  "systemInfo.diagnosticsFailed":
-    "Não foi possível criar o pacote de diagnóstico.",
-  ...duplicateLocaleEntries.por,
   ...nextPt,
 };
 

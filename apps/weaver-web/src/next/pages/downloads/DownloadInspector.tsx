@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { useClient, useMutation, useQuery } from "urql";
 import {
@@ -12,8 +12,10 @@ import {
   RECHECK_TORRENT_MUTATION,
   RESUME_JOB_MUTATION,
   SET_TORRENT_FORCED_MUTATION,
+  SET_TORRENT_SUPER_SEEDING_MUTATION,
   UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
+import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   criticalHealthMilli,
@@ -28,6 +30,9 @@ import {
   type TorrentSummaryData,
 } from "@/lib/torrents";
 import { Eyebrow } from "@/next/components/chrome";
+import { ConfirmDialog } from "@/next/components/ConfirmDialog";
+import { anyDialogOpen } from "@/next/components/Dialog";
+import { useConfirmOnce } from "@/next/components/ConfirmOnce";
 import {
   DangerButton,
   SecondaryButton,
@@ -43,6 +48,7 @@ import {
   formatRate,
   formatSize,
 } from "@/next/data/format";
+import { CONFIRM_ONCE } from "@/next/data/confirm-once";
 import { LIST_PAGE_SIZE } from "@/next/data/list-pages";
 import { useNextData } from "@/next/data/next-data";
 import { statusDetail, useStatusLabel } from "@/next/data/status";
@@ -53,6 +59,7 @@ import {
   stillFilesMissing,
 } from "@/next/features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "@/next/features/torrents/TorrentRemoveDialog";
+import { copyMagnetLinks } from "@/next/features/torrents/copy-magnet";
 import { torrentIds } from "@/next/testids";
 
 interface OutputFile {
@@ -263,6 +270,7 @@ export function DownloadInspector({
   rate,
   torrent = null,
   onRemoved,
+  onClose,
 }: {
   job: JobData;
   eta: string;
@@ -270,7 +278,31 @@ export function DownloadInspector({
   /** The torrent behind a torrent job, once it has been read. */
   torrent?: TorrentSummaryData | null;
   onRemoved: (id: number) => void;
+  /** Closes the inspector: its close button, or Escape. */
+  onClose: () => void;
 }) {
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  // Escape closes the inspector, unless a dialog, a menu or a field takes it.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (anyDialogOpen()) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.isContentEditable ||
+        target?.closest("input, textarea, select")
+      )
+        return;
+      onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+  // In the Android app Back closes it too.
+  useBackDismiss(true, () => onCloseRef.current());
   const isTorrent = job.protocol === "TORRENT";
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -289,7 +321,17 @@ export function DownloadInspector({
   const [forceState, setTorrentForced] = useMutation(
     SET_TORRENT_FORCED_MUTATION,
   );
+  const [superSeedState, setTorrentSuperSeeding] = useMutation(
+    SET_TORRENT_SUPER_SEEDING_MUTATION,
+  );
+  const superSeedConfirm = useConfirmOnce({
+    id: CONFIRM_ONCE.superSeeding,
+    title: t("next.torrent.superSeeding"),
+    body: t("next.torrent.superSeedingConfirm"),
+  });
   const [removingTorrent, setRemovingTorrent] = useState(false);
+  // A usenet job's removal waits on this confirmation.
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const [filesMissing, setFilesMissing] = useState(false);
   const navigate = useNavigate();
@@ -387,7 +429,19 @@ export function DownloadInspector({
     <aside className="flex max-h-[46vh] min-h-0 w-full flex-none flex-col border-t border-wv-line-strong bg-wv-input xl:max-h-none xl:w-[344px] xl:border-t-0 xl:border-l">
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-5 py-[22px]">
-          <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+          <div className="-mt-[5px] -mr-[9px] flex items-center justify-between">
+            <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+            <button
+              type="button"
+              onClick={onClose}
+              data-testid={torrentIds.inspectorClose}
+              aria-label={t("next.networking.close")}
+              title={t("next.networking.close")}
+              className="flex size-7 flex-none cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
           <div className="font-wv-title text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] text-wv-strong">
             {job.displayTitle || job.name}
           </div>
@@ -456,6 +510,35 @@ export function DownloadInspector({
               />
             </EditField>
           )}
+          {/* Offered once it seeds or has completed, and while it is on. */}
+          {torrent !== null &&
+          (torrent.superSeeding ||
+            torrent.state === "SEEDING" ||
+            torrent.completedAt !== null) ? (
+            <EditField label={t("next.torrent.superSeeding")}>
+              <Toggle
+                label={t("next.torrent.superSeeding")}
+                checked={torrent.superSeeding}
+                disabled={superSeedState.fetching}
+                testId={torrentIds.inspectorSuperSeeding}
+                onChange={(superSeeding) => {
+                  const apply = () => {
+                    setFailure(null);
+                    void setTorrentSuperSeeding({
+                      id: job.id,
+                      superSeeding,
+                    }).then(settle);
+                  };
+                  // Turning it off asks nothing.
+                  if (superSeeding) {
+                    superSeedConfirm.ask(apply);
+                  } else {
+                    apply();
+                  }
+                }}
+              />
+            </EditField>
+          ) : null}
           {failure === null ? null : (
             <div className="text-[12px] text-wv-error-text">{failure}</div>
           )}
@@ -557,6 +640,26 @@ export function DownloadInspector({
             {t("next.inspector.topOfQueue")}
           </SecondaryButton>
         </div>
+        {isTorrent ? (
+          <SecondaryButton
+            icon="copy"
+            className="w-full justify-center"
+            testId={torrentIds.inspectorCopyMagnet}
+            onClick={() => {
+              setFailure(null);
+              setNotice(null);
+              void copyMagnetLinks(client, [job.id], t).then((outcome) => {
+                if (outcome.copied) {
+                  setNotice(outcome.message);
+                } else {
+                  setFailure(outcome.message);
+                }
+              });
+            }}
+          >
+            {t("next.torrent.copyMagnet")}
+          </SecondaryButton>
+        ) : null}
         {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
         {job.status === "POST_PROCESSING" ? (
           <SecondaryButton
@@ -586,21 +689,37 @@ export function DownloadInspector({
               setRemovingTorrent(true);
               return;
             }
-            // The row leaves the queue only once the daemon has accepted the removal.
-            void cancelJob({ id: job.id }).then((result) => {
-              if (result.error || result.data?.cancelJob !== true) {
-                setFailure(
-                  result.error?.message ?? t("next.inspector.removeFailed"),
-                );
-                return;
-              }
-              onRemoved(job.id);
-            });
+            setConfirmingRemove(true);
           }}
         >
           {t("next.inspector.removeDownload")}
         </DangerButton>
       </div>
+      {superSeedConfirm.dialog}
+      <ConfirmDialog
+        open={confirmingRemove}
+        title={t("next.job.cancelTitle")}
+        note={job.displayTitle || job.name}
+        destructive
+        busy={cancelState.fetching}
+        body={t("next.job.cancelBody")}
+        confirmLabel={t("next.job.cancelTitle")}
+        dismissLabel={t("next.downloads.keepDownloading")}
+        onConfirm={() => {
+          // The row leaves the queue only once the daemon has accepted the removal.
+          void cancelJob({ id: job.id }).then((result) => {
+            setConfirmingRemove(false);
+            if (result.error || result.data?.cancelJob !== true) {
+              setFailure(
+                result.error?.message ?? t("next.inspector.removeFailed"),
+              );
+              return;
+            }
+            onRemoved(job.id);
+          });
+        }}
+        onDismiss={() => setConfirmingRemove(false)}
+      />
       <FilesMissingDialog
         open={filesMissing}
         note={job.displayTitle || job.name}

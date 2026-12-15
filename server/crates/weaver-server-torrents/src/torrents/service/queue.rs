@@ -366,6 +366,12 @@ impl ClassRate for TorrentClass {
             .map_or(0, |inner| inner.sessions.rates().sample())
     }
 
+    fn sent(&self) -> u64 {
+        self.inner
+            .upgrade()
+            .map_or(0, |inner| inner.sessions.rates().sent())
+    }
+
     fn set_rates(&self, rates: ClassRates) {
         if let Some(inner) = self.inner.upgrade() {
             inner.sessions.rates().set(rates);

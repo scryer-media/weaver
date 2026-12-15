@@ -508,6 +508,65 @@ fn a_warm_connection_is_published_as_an_idle_lane() {
     server.join().unwrap();
 }
 
+// A post waits for the server's one connection while a lane worker dials
+// it. When the worker parks the connection idle, the waiting post has it
+// recalled through the worker's own recall, and the connection closes with
+// the idle release an hour away.
+#[test]
+fn a_waiting_post_takes_the_connection_of_a_worker_gone_idle() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted, accepted_rx) = std_mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        accepted.send(()).unwrap();
+        let mut writer = socket.try_clone().unwrap();
+        writer.write_all(b"200 fixture ready\r\n").unwrap();
+        for line in std::io::BufReader::new(socket).lines() {
+            let Ok(line) = line else { break };
+            let reply: &[u8] = if line == "CAPABILITIES" {
+                b"101 Capabilities\r\nVERSION 2\r\nREADER\r\n.\r\n"
+            } else {
+                b"500 unsupported\r\n"
+            };
+            if writer.write_all(reply).is_err() {
+                break;
+            }
+        }
+    });
+    let nntp = Arc::new(weaver_nntp::client::NntpClient::new(
+        weaver_nntp::client::NntpClientConfig::single(
+            weaver_nntp::ServerConfig {
+                host: "127.0.0.1".to_string(),
+                port,
+                tls: false,
+                ..Default::default()
+            },
+            1,
+        ),
+    ));
+    let hour = Duration::from_secs(60 * 60);
+    let pool = OwnedDownloadLanePool::with_test_intervals(1, hour, hour);
+
+    assert_eq!(
+        pool.warm_for_test(&nntp, weaver_nntp::pool::ServerId(0), 1),
+        1
+    );
+    // The worker holds the permit from its dial on.
+    accepted_rx.recv().unwrap();
+    assert_eq!(nntp.pool().server_load(0).0, 0);
+    assert!(
+        nntp.pool().wait_permit_returned(
+            &[weaver_nntp::pool::ServerId(0)],
+            std::future::pending::<()>()
+        ),
+        "the idle worker's connection was recalled for the post"
+    );
+    server.join().unwrap();
+    assert_eq!(nntp.pool().socket_budget_snapshot(0).post_waiters, 0);
+}
+
 // A warm makes the server choice a lease would make. A fill server that
 // cannot be reached is not a reason to open the backfill tier, so a warm
 // with only a backfill server answering stays without a connection, even
@@ -703,6 +762,7 @@ fn a_probe_behind_a_full_route_is_inconclusive_there_and_seated_once() {
         egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     });
     let nntp = Arc::new(weaver_nntp::client::NntpClient::new(
         weaver_nntp::client::NntpClientConfig::single(
@@ -830,6 +890,7 @@ fn lanes_behind_a_full_route_wait_for_a_freed_socket_and_one_dials_per_socket() 
         egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 0,
+        direction: Default::default(),
     });
     let nntp = Arc::new(weaver_nntp::client::NntpClient::new(
         weaver_nntp::client::NntpClientConfig::single(
@@ -847,7 +908,10 @@ fn lanes_behind_a_full_route_wait_for_a_freed_socket_and_one_dials_per_socket() 
     let (event_tx, mut events) = mpsc::channel(LANES * 2);
     let (refill_tx, _refill_rx) = mpsc::channel(4);
     let (parked_tx, _parked_rx) = mpsc::channel(4);
-    let mut waiting = nntp.pool().route_line_waiting(weaver_nntp::ServerId(0));
+    let mut waiting = nntp.pool().route_line_waiting(
+        weaver_nntp::ServerId(0),
+        weaver_nntp::pool::RouteRole::Download,
+    );
     // One lane at a time, each in line before the next starts: lanes dialling
     // at once contend for the pool's health lock, and one that loses its
     // tries gives its work back instead of joining the line.

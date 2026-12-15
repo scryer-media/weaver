@@ -29,6 +29,9 @@ pub struct PipelineDiagnostics {
     pub pressure: PressureDiagnostics,
     pub global_paused: bool,
     pub scheduled_pause: bool,
+    // Absent from older packets, which read as zeroes.
+    #[serde(default)]
+    pub slots: SlotDiagnostics,
     pub articles_in_flight: usize,
     pub active_download_connections: usize,
     pub active_completion_critical_connections: usize,
@@ -43,6 +46,20 @@ pub struct PipelineDiagnostics {
     // Absent from older packets, which read as no volume.
     #[serde(default)]
     pub volumes: Vec<VolumeDiagnostics>,
+}
+
+// The download slots as the admission walk holds them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SlotDiagnostics {
+    pub held: usize,
+    // Slot writes queued to the database that have not answered: taking a
+    // slot, and letting one go.
+    pub take_writes_out: usize,
+    pub release_writes_out: usize,
+    // No job starts while a restart's restores are still coming in.
+    pub restores_waiting: bool,
+    // Jobs whose install read is out.
+    pub installing: usize,
 }
 
 // Tuner-owned concurrency parameters and the connection ceiling they respect.
@@ -107,6 +124,18 @@ pub struct JobPipelineDiagnostics {
     pub finalizing_download: bool,
     pub download_wait_reason: Option<String>,
     pub download_wait_pending: Option<usize>,
+    // Where the job stands with its download slot: `held`, or why it has
+    // none (`waiting`, `slot_write_out`, `restoring`, `paused`, `leaving`,
+    // `propagating`, `disk_short`, `disk_unread`, `disk_too_small`). Absent
+    // from older packets.
+    #[serde(default)]
+    pub slot: Option<String>,
+    // For a job kept from starting for the disk: what it needs there, and
+    // what the disk leaves, or the most it ever holds.
+    #[serde(default)]
+    pub slot_disk_need_bytes: Option<u64>,
+    #[serde(default)]
+    pub slot_disk_room_bytes: Option<u64>,
     // Optional so older diagnostic packets deserialize as unknown, not zero.
     #[serde(default)]
     pub accepted_download_bytes: Option<u64>,
@@ -320,6 +349,10 @@ impl Pipeline {
         }
 
         let provider_policy = Some(self.nntp.pool().provider_policy());
+        let slots: std::collections::HashMap<_, _> = self
+            .slot_standings(self.jobs.keys().copied())
+            .into_iter()
+            .collect();
         let mut jobs: Vec<JobPipelineDiagnostics> = self
             .jobs
             .iter()
@@ -394,6 +427,9 @@ impl Pipeline {
                     finalizing_download: self.jobs_finalizing_download.contains(job_id),
                     download_wait_reason: wait.map(|wait| wait.reason.to_string()),
                     download_wait_pending: wait.map(|wait| wait.pending_count),
+                    slot: slots.get(job_id).map(|slot| slot.code().to_string()),
+                    slot_disk_need_bytes: slots.get(job_id).and_then(|slot| slot.disk_figures().0),
+                    slot_disk_room_bytes: slots.get(job_id).and_then(|slot| slot.disk_figures().1),
                     accepted_download_bytes: Some(state.downloaded_bytes),
                     durable_download_floor_bytes: Some(
                         self.durable_download_floor_bytes_for_job(*job_id),
@@ -498,6 +534,13 @@ impl Pipeline {
             },
             global_paused: self.shared_state.is_paused(),
             scheduled_pause: self.global_pause() == Some(crate::jobs::HoldOrigin::Scheduled),
+            slots: SlotDiagnostics {
+                held: self.nzb_admitted.len(),
+                take_writes_out: self.nzb_admitting.len(),
+                release_writes_out: self.nzb_releasing.len(),
+                restores_waiting: self.restores_waiting,
+                installing: self.installing.len(),
+            },
             articles_in_flight: self.articles_in_flight,
             active_download_connections: self.active_download_connections,
             active_completion_critical_connections: self.active_completion_critical_connections,

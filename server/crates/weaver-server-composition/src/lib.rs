@@ -39,6 +39,14 @@ pub mod tags;
 pub mod torrents;
 pub mod vpn_providers;
 
+// The network facts the host hands over where the platform keeps them from
+// the process: default gateways for port mapping, and IPv6 address state
+// for egress discovery.
+pub mod host_network {
+    pub use weaver_torrent::natpmp::{HostGateways, set_host_gateways};
+    pub use weaver_tunnel::egress::{HostAddressFlags, set_host_address_flags};
+}
+
 pub use weaver_server_base::{clock, e2e_clock, e2e_failpoint, error, events, security};
 
 pub use bandwidth::rate_limiter::TokenBucket;
