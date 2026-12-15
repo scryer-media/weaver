@@ -493,6 +493,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 deviceRequested = true
                 render()
             }
+            is WebMessage.OpenFile -> openFromPage(message)
             is WebMessage.Save -> saveFromPage(message)
             WebMessage.Hello -> Unit
         }
@@ -507,6 +508,24 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 saved.getOrNull()?.let { name ->
                     Toast.makeText(this, getString(R.string.download_saved, name), Toast.LENGTH_LONG).show()
                 }
+            }
+        }
+    }
+
+    private fun openFromPage(request: WebMessage.OpenFile) {
+        background.execute {
+            val view = OpenFile.intent(applicationContext, request.path)
+            main.post {
+                val failure = when {
+                    view == null -> R.string.open_file_missing
+                    else -> try {
+                        startActivity(view)
+                        null
+                    } catch (_: ActivityNotFoundException) {
+                        R.string.open_file_no_app
+                    }
+                }
+                web.post(Bridge.openFileAnswer(request.id, failure?.let { getString(it) }))
             }
         }
     }

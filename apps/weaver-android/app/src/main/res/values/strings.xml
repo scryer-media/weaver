@@ -116,6 +116,8 @@
     <string name="download_started">Saving to Downloads</string>
     <string name="download_saved">Saved %1$s to Downloads</string>
     <string name="download_failed">Could not save the download.</string>
+    <string name="open_file_missing">Weaver cannot open that file on this device.</string>
+    <string name="open_file_no_app">No app on this device opens that file.</string>
     <string name="no_file_picker">This device has no file picker. Open the file from a file manager app, or add it by link.</string>
     <string name="no_settings_screen">This device has no screen for that setting.</string>
     <string name="log_none">There is no log yet.</string>
