@@ -6,6 +6,8 @@ import {
   memo,
   useCallback,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -497,3 +499,50 @@ const BottomNav = memo(function BottomNav() {
     </nav>
   );
 });
+
+/**
+ * The selection bar's title. The count is never cut: where the words do not
+ * fit, the number stands alone, and the heading keeps the words as its name.
+ */
+export function PhoneSelectedCount({
+  label,
+  count,
+}: {
+  label: string;
+  count: number;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const words = useRef<HTMLSpanElement>(null);
+  const [fits, setFits] = useState(true);
+  useLayoutEffect(() => {
+    const outer = box.current;
+    const inner = words.current;
+    if (outer === null || inner === null) return;
+    const measure = () => setFits(inner.scrollWidth <= outer.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(outer);
+    return () => observer.disconnect();
+  }, [label]);
+  return (
+    <div ref={box} className="relative min-w-0 flex-1 overflow-hidden">
+      <h1
+        aria-label={label}
+        className="m-0 font-wv-title text-[20px] leading-[26px] font-semibold whitespace-nowrap"
+      >
+        <span
+          ref={words}
+          aria-hidden="true"
+          className={cn("inline-block", !fits && "invisible absolute")}
+        >
+          {label}
+        </span>
+        {fits ? null : (
+          <span aria-hidden="true" className="tabular-nums">
+            {count}
+          </span>
+        )}
+      </h1>
+    </div>
+  );
+}

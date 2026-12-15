@@ -165,7 +165,40 @@ const hardwareOption = (profile: string, threads: number) => ({
   maxConcurrentDownloads: null,
 });
 
+const historyItem = (id: number, name: string, state: string) => ({
+  id,
+  name,
+  protocol: "USENET",
+  displayTitle: name,
+  originalTitle: name,
+  status: state,
+  error: state === "FAILED" ? "3 articles missing, not enough recovery" : null,
+  totalBytes: 1024 ** 3,
+  downloadedBytes: 1024 ** 3,
+  health: 1000,
+  hasPassword: false,
+  category: null,
+  tags: [],
+  createdAt: "2026-12-15T10:00:00Z",
+  completedAt: "2026-12-15T10:05:00Z",
+  archivedAt: null,
+  deleteOperation: null,
+});
+
 const answers: Record<string, unknown> = {
+  NextHistoryPage: {
+    historyPage: {
+      items: [
+        historyItem(901, "Finished.Release.2026", "COMPLETE"),
+        historyItem(902, "Broken.Release.2026", "FAILED"),
+      ],
+      totalCount: 2,
+      counts: { all: 2, success: 1, failure: 1 },
+      categoryCounts: [],
+      protocolCounts: [{ protocol: "USENET", count: 2 }],
+    },
+  },
+  NextHistorySample: { historyPage: { items: [] } },
   get QueuePage() {
     return { queuePage };
   },

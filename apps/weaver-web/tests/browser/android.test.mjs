@@ -926,7 +926,9 @@ const smallTargets = (page) =>
       if (control.closest(".sr-only")) continue;
       // A field's frame takes the tap, not only the text inside it.
       const target =
-        control.closest('[data-testid^="queue-row-"]') ??
+        control.closest(
+          '[data-testid^="queue-row-"], [data-testid^="history-row-"]',
+        ) ??
         (control.tagName === "INPUT" ? control.closest("label") : null) ??
         control;
       const rect = target.getBoundingClientRect();
@@ -980,6 +982,26 @@ test("on a phone every control on the main screens is at least 44px tall", async
   await check("the Add sheet");
   await page.keyboard.press("Escape");
   await page.getByTestId("dialog-add").waitFor({ state: "detached" });
+
+  await page.getByTestId("bottom-nav-history").tap();
+  await page.getByTestId("history-row-902").waitFor();
+  await check("History");
+  const entry = await page.getByTestId("history-row-902").boundingBox();
+  await page.mouse.move(entry.x + 20, entry.y + 20);
+  await page.mouse.down();
+  await page
+    .getByTestId("history-row-902")
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await check("History while selecting");
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("dialog", { name: "1 selected" }).waitFor();
+  await check("the History selection sheet");
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
 
   await page.getByTestId("bottom-nav-more").tap();
   await page.getByTestId("more-general").waitFor();

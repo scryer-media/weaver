@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useShortPhone } from "@/lib/android-layout";
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
@@ -43,6 +43,20 @@ import {
   type StorageVolume,
 } from "../components/storage";
 import { Tabs } from "../components/Tabs";
+import { GroupHeading } from "../components/cards";
+import { Dialog } from "../components/Dialog";
+import {
+  CHIP_IDLE,
+  PhoneChips,
+  PhoneSortChip,
+} from "../components/phone-chips";
+import { useHoldToPick } from "../components/use-hold-to-pick";
+import { usePhone } from "../components/use-phone";
+import {
+  PhoneIconButton,
+  PhoneSelectedCount,
+  PhoneTopBar,
+} from "../shell/PhoneShell";
 import { useStartOfToday } from "../data/clock";
 import {
   NEXT_HISTORY_PAGE_QUERY,
@@ -604,7 +618,7 @@ export function HistoryPage() {
   const actionsBusy = busy || deletes.accepting;
 
   // One set of actions, shown in the tab row where it fits and in its own bar where it does not.
-  const bulkActions = (
+  const retryActions = (
     <>
       <BulkButton
         icon="redownload"
@@ -631,6 +645,11 @@ export function HistoryPage() {
       >
         {t("next.completed.rerunScripts")}
       </BulkButton>
+    </>
+  );
+  const bulkActions = (
+    <>
+      {retryActions}
       <BulkButton
         icon="remove"
         tone="danger"
@@ -712,6 +731,33 @@ export function HistoryPage() {
 
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
+  const phone = usePhone();
+  const [phoneMenu, setPhoneMenu] = useState<"sort" | null>(null);
+  const [selectionSheet, setSelectionSheet] = useState(false);
+  const pagerAtEnd = phone || shortPhone;
+  // A phone draws the pager only when the list can have pages.
+  const pagerShown = !(phone && totalCount <= Math.min(...PAGE_SIZES));
+  const openRow = useCallback(
+    (id: number) => navigate(`/jobs/${id}`),
+    [navigate],
+  );
+  const tabs = [
+    { id: "all" as const, label: t("history.filterAll"), count: counts.all },
+    {
+      id: "success" as const,
+      label: t("next.completed.complete"),
+      count: counts.success,
+    },
+    {
+      id: "failure" as const,
+      label: t("status.failed"),
+      count: counts.failure,
+    },
+  ];
+  const sinceNote =
+    since === null
+      ? null
+      : t("next.completed.since", { time: formatClock(since * 1000) });
   const pager = (
     <Pagination
       pageIndex={clampedPage}
@@ -729,6 +775,63 @@ export function HistoryPage() {
   return (
     <NextShell
       title={t("next.nav.history")}
+      phoneBar={
+        picked.size > 0 ? (
+          <PhoneTopBar
+            overflow={false}
+            actions={
+              <>
+                <PhoneIconButton
+                  icon="archive"
+                  label={t("next.historyArchive.action")}
+                  tone="danger"
+                  disabled={actionsBusy || archivableIds.length === 0}
+                  testId={jobIds.historyArchive}
+                  onClick={() => {
+                    setArchiveError(null);
+                    setConfirmArchive({
+                      ids: archivableIds,
+                      note: t("bulk.selected", {
+                        count: archivableIds.length,
+                      }),
+                    });
+                  }}
+                />
+                <PhoneIconButton
+                  icon="remove"
+                  label={t("action.delete")}
+                  tone="danger"
+                  disabled={actionsBusy}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDelete({
+                      ids: [...picked],
+                      note: t("bulk.selected", { count: picked.size }),
+                    });
+                  }}
+                />
+                <PhoneIconButton
+                  icon="moreActions"
+                  label={t("next.common.moreActions")}
+                  onClick={() => setSelectionSheet(true)}
+                />
+              </>
+            }
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <PhoneIconButton
+                icon="close"
+                label={t("next.common.clear")}
+                onClick={() => setPicked(new Set())}
+              />
+              <PhoneSelectedCount
+                label={t("bulk.selected", { count: picked.size })}
+                count={picked.size}
+              />
+            </div>
+          </PhoneTopBar>
+        ) : undefined
+      }
       note={countLabel(t, "next.completed.kept", counts.all, {
         count: formatCount(counts.all),
       })}
@@ -860,129 +963,121 @@ export function HistoryPage() {
             />
           </MetricStrip>
 
-          <Tabs
-            tabs={[
-              { id: "all", label: t("history.filterAll"), count: counts.all },
-              {
-                id: "success",
-                label: t("next.completed.complete"),
-                count: counts.success,
-              },
-              {
-                id: "failure",
-                label: t("status.failed"),
-                count: counts.failure,
-              },
-            ]}
-            active={tab}
-            onSelect={(next) => reset(() => setTab(next))}
-            center={
-              picked.size === 0 ? undefined : (
-                <BulkCluster
-                  count={picked.size}
-                  onClear={() => setPicked(new Set())}
-                >
-                  {bulkActions}
-                </BulkCluster>
-              )
-            }
-            right={
-              <div className="relative flex items-center gap-4">
-                {since === null ? null : (
-                  <span className="flex items-center gap-2 font-wv-mono text-[11px] text-wv-secondary">
-                    {t("next.completed.since", {
-                      time: formatClock(since * 1000),
-                    })}
+          {phone ? null : (
+            <>
+              <Tabs
+                tabs={tabs}
+                active={tab}
+                onSelect={(next) => reset(() => setTab(next))}
+                center={
+                  picked.size === 0 ? undefined : (
+                    <BulkCluster
+                      count={picked.size}
+                      onClear={() => setPicked(new Set())}
+                    >
+                      {bulkActions}
+                    </BulkCluster>
+                  )
+                }
+                right={
+                  <div className="relative flex items-center gap-4">
+                    {since === null ? null : (
+                      <span className="flex items-center gap-2 font-wv-mono text-[11px] text-wv-secondary">
+                        {t("next.completed.since", {
+                          time: formatClock(since * 1000),
+                        })}
+                        <button
+                          type="button"
+                          onClick={clearSince}
+                          className="cursor-pointer text-wv-muted hover:text-wv-fg"
+                        >
+                          {t("next.completed.showAll")}
+                        </button>
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={clearSince}
-                      className="cursor-pointer text-wv-muted hover:text-wv-fg"
+                      data-wv-menu-trigger=""
+                      aria-haspopup="menu"
+                      aria-expanded={sortOpen}
+                      onClick={() => setSortOpen((previous) => !previous)}
+                      className="flex cursor-pointer items-center gap-[7px] font-wv-mono text-[11px] text-wv-muted hover:text-wv-fg"
                     >
-                      {t("next.completed.showAll")}
+                      {t(sortOption.label)}
+                      <Icon
+                        name="dropdown"
+                        size={12}
+                        className="text-wv-disabled"
+                      />
                     </button>
-                  </span>
-                )}
-                <button
-                  type="button"
-                  data-wv-menu-trigger=""
-                  aria-haspopup="menu"
-                  aria-expanded={sortOpen}
-                  onClick={() => setSortOpen((previous) => !previous)}
-                  className="flex cursor-pointer items-center gap-[7px] font-wv-mono text-[11px] text-wv-muted hover:text-wv-fg"
-                >
-                  {t(sortOption.label)}
-                  <Icon
-                    name="dropdown"
-                    size={12}
-                    className="text-wv-disabled"
-                  />
-                </button>
-                <Menu
-                  open={sortOpen}
-                  onDismiss={() => setSortOpen(false)}
-                  label={t("next.completed.sortMenu")}
-                  className="top-[26px] right-0 w-[196px]"
-                >
-                  {SORT_OPTIONS.map((option) => (
-                    <MenuItem
-                      key={option.value}
-                      selected={option.value === sort}
-                      onSelect={() => {
-                        reset(() => setSort(option.value));
-                        setSortOpen(false);
-                      }}
+                    <Menu
+                      open={sortOpen}
+                      onDismiss={() => setSortOpen(false)}
+                      label={t("next.completed.sortMenu")}
+                      className="top-[26px] right-0 w-[196px]"
                     >
-                      {t(option.label)}
-                    </MenuItem>
-                  ))}
-                </Menu>
-              </div>
-            }
-          />
+                      {SORT_OPTIONS.map((option) => (
+                        <MenuItem
+                          key={option.value}
+                          selected={option.value === sort}
+                          onSelect={() => {
+                            reset(() => setSort(option.value));
+                            setSortOpen(false);
+                          }}
+                        >
+                          {t(option.label)}
+                        </MenuItem>
+                      ))}
+                    </Menu>
+                  </div>
+                }
+              />
 
-          {/* From xl the actions sit in the tab row instead; below it there is no room. */}
-          {picked.size === 0 ? null : (
-            <BulkBar
-              count={picked.size}
-              onClear={() => setPicked(new Set())}
-              className="xl:hidden"
-            >
-              {bulkActions}
-            </BulkBar>
+              {/* From xl the actions sit in the tab row instead; below it there is no room. */}
+              {picked.size === 0 ? null : (
+                <BulkBar
+                  count={picked.size}
+                  onClear={() => setPicked(new Set())}
+                  className="xl:hidden"
+                >
+                  {bulkActions}
+                </BulkBar>
+              )}
+
+              <GridHeader
+                columns={COLUMNS}
+                cells={[
+                  <CheckBox
+                    key="all"
+                    label={t("next.completed.selectPage")}
+                    checked={allPicked}
+                    onChange={toggleAll}
+                    className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
+                  />,
+                  t("next.completed.release"),
+                  t("next.completed.outcome"),
+                  <span key="size" className="block text-right">
+                    {t("table.size")}
+                  </span>,
+                  <span key="done" className="block text-right">
+                    {t("next.completed.done")}
+                  </span>,
+                  "",
+                  "",
+                ]}
+                cellClassNames={[
+                  undefined,
+                  undefined,
+                  undefined,
+                  "hidden sm:block",
+                  "hidden lg:block",
+                ]}
+              />
+            </>
           )}
-
-          <GridHeader
-            columns={COLUMNS}
-            cells={[
-              <CheckBox
-                key="all"
-                label={t("next.completed.selectPage")}
-                checked={allPicked}
-                onChange={toggleAll}
-                className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
-              />,
-              t("next.completed.release"),
-              t("next.completed.outcome"),
-              <span key="size" className="block text-right">
-                {t("table.size")}
-              </span>,
-              <span key="done" className="block text-right">
-                {t("next.completed.done")}
-              </span>,
-              "",
-              "",
-            ]}
-            cellClassNames={[
-              undefined,
-              undefined,
-              undefined,
-              "hidden sm:block",
-              "hidden lg:block",
-            ]}
-          />
         </>
       }
-      afterContent={shortPhone ? undefined : pager}
+      afterContent={pagerAtEnd ? undefined : pager}
       statusNoteId={reportId}
       statusNote={
         deletes.active
@@ -1003,7 +1098,51 @@ export function HistoryPage() {
               })
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto",
+          phone ? "gap-2 px-3 pb-4" : "bg-wv-list",
+        )}
+      >
+        {phone ? (
+          <PhoneChips
+            name="history"
+            tabs={tabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+            lead={
+              sinceNote === null ? null : (
+                <button
+                  type="button"
+                  aria-label={`${sinceNote}, ${t("next.completed.showAll")}`}
+                  onClick={clearSince}
+                  className={cn(CHIP_IDLE, "text-wv-fg")}
+                >
+                  {sinceNote}
+                  <Icon name="close" size={14} className="text-wv-muted" />
+                </button>
+              )
+            }
+            sort={
+              <PhoneSortChip
+                open={phoneMenu === "sort"}
+                onOpen={(open) => setPhoneMenu(open ? "sort" : null)}
+                label={t(sortOption.label)}
+                value={t(sortOption.label)}
+                menuLabel={t("next.completed.sortMenu")}
+                options={SORT_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: t(option.label),
+                }))}
+                selected={sort}
+                onSelect={(next) => {
+                  reset(() => setSort(next));
+                  setPhoneMenu(null);
+                }}
+              />
+            }
+          />
+        ) : null}
         {rows.length === 0 ? (
           <EmptyState
             loading={fetching}
@@ -1019,157 +1158,211 @@ export function HistoryPage() {
             }
           />
         ) : (
-          days.map((day) => (
-            <section key={day.key} className="flex flex-none flex-col">
-              <SectionHeader
-                label={day.label}
-                count={countLabel(t, "next.completed.items", day.rows.length)}
-                note={t("next.completed.dayTotal", {
-                  size: formatSize(day.bytes),
-                })}
-              />
-              {day.rows.map((row) => {
-                const token = statusToken(row.status);
-                const failed = token === "failed";
-                const operation = rowOperationKind(row.deleteOperation);
-                const pending =
-                  operation === "deleting" || operation === "archiving";
-                const archiveFailed =
-                  operation === "archiveFailed" && row.deleteOperation
-                    ? describeFailedArchive(t, row.deleteOperation)
-                    : null;
-                const locked = lockedIds.has(row.id);
-                const finished = millis(row.completedAt);
-                const elapsed = elapsedMs(row);
-                return (
-                  <GridRow
+          days.map((day) =>
+            phone ? (
+              <section key={day.key} className="flex flex-none flex-col gap-2">
+                <GroupHeading
+                  aside={`${countLabel(t, "next.completed.items", day.rows.length)} · ${t("next.completed.dayTotal", { size: formatSize(day.bytes) })}`}
+                >
+                  {day.label}
+                </GroupHeading>
+                {day.rows.map((row) => (
+                  <HistoryCard
                     key={row.id}
-                    testId={testIds.historyRow(row.id)}
-                    columns={COLUMNS}
-                    selected={picked.has(row.id)}
-                    onClick={() => navigate(`/jobs/${row.id}`)}
-                    title={[formatJobReleaseName(row), row.error, archiveFailed]
-                      .filter(Boolean)
-                      .join("\n")}
-                    className={cn(
-                      "border-b border-wv-hairline px-4 sm:px-[22px] py-[11px]",
-                      locked && "opacity-60",
-                    )}
-                  >
-                    <CheckBox
-                      label={t("next.common.selectItem", {
-                        name: formatJobReleaseName(row),
-                      })}
-                      checked={picked.has(row.id)}
-                      disabled={locked}
-                      onChange={() => togglePicked(row.id)}
-                      className="wv-hit"
-                    />
-                    <div className="flex min-w-0 items-center gap-[7px]">
-                      <ProtocolTag protocol={row.protocol} />
-                      <div className="min-w-0 truncate font-wv-mono text-[12.5px] text-wv-fg">
-                        {formatJobReleaseName(row)}
-                        {row.hasPassword ? (
-                          <Icon
-                            name="lock"
-                            size={11}
-                            className="ml-[6px] inline-block align-[-1px] text-wv-muted"
+                    row={row}
+                    picked={picked.has(row.id)}
+                    selecting={picked.size > 0}
+                    locked={lockedIds.has(row.id)}
+                    onPick={togglePicked}
+                    onOpen={openRow}
+                  />
+                ))}
+              </section>
+            ) : (
+              <section key={day.key} className="flex flex-none flex-col">
+                <SectionHeader
+                  label={day.label}
+                  count={countLabel(t, "next.completed.items", day.rows.length)}
+                  note={t("next.completed.dayTotal", {
+                    size: formatSize(day.bytes),
+                  })}
+                />
+                {day.rows.map((row) => {
+                  const token = statusToken(row.status);
+                  const failed = token === "failed";
+                  const operation = rowOperationKind(row.deleteOperation);
+                  const pending =
+                    operation === "deleting" || operation === "archiving";
+                  const archiveFailed =
+                    operation === "archiveFailed" && row.deleteOperation
+                      ? describeFailedArchive(t, row.deleteOperation)
+                      : null;
+                  const locked = lockedIds.has(row.id);
+                  const finished = millis(row.completedAt);
+                  const elapsed = elapsedMs(row);
+                  return (
+                    <GridRow
+                      key={row.id}
+                      testId={testIds.historyRow(row.id)}
+                      columns={COLUMNS}
+                      selected={picked.has(row.id)}
+                      onClick={() => navigate(`/jobs/${row.id}`)}
+                      title={[
+                        formatJobReleaseName(row),
+                        row.error,
+                        archiveFailed,
+                      ]
+                        .filter(Boolean)
+                        .join("\n")}
+                      className={cn(
+                        "border-b border-wv-hairline px-4 sm:px-[22px] py-[11px]",
+                        locked && "opacity-60",
+                      )}
+                    >
+                      <CheckBox
+                        label={t("next.common.selectItem", {
+                          name: formatJobReleaseName(row),
+                        })}
+                        checked={picked.has(row.id)}
+                        disabled={locked}
+                        onChange={() => togglePicked(row.id)}
+                        className="wv-hit"
+                      />
+                      <div className="flex min-w-0 items-center gap-[7px]">
+                        <ProtocolTag protocol={row.protocol} />
+                        <div className="min-w-0 truncate font-wv-mono text-[12.5px] text-wv-fg">
+                          {formatJobReleaseName(row)}
+                          {row.hasPassword ? (
+                            <Icon
+                              name="lock"
+                              size={11}
+                              className="ml-[6px] inline-block align-[-1px] text-wv-muted"
+                            />
+                          ) : null}
+                          {row.archivedAt !== null ? (
+                            <span
+                              data-testid={jobIds.historyArchived(row.id)}
+                              className="ml-[8px] font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-faint uppercase"
+                            >
+                              {t("next.historyArchive.mark")}
+                            </span>
+                          ) : archiveFailed !== null ? (
+                            <span className="ml-[8px] font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-error-text uppercase">
+                              {archiveFailed}
+                            </span>
+                          ) : null}
+                        </div>
+                        <TagChips
+                          tags={row.tags}
+                          className="flex-none flex-nowrap"
+                        />
+                      </div>
+                      <div className="flex min-w-0 items-center gap-[7px]">
+                        <Square
+                          color={pending ? WV.idle : failed ? WV.error : WV.ok}
+                        />
+                        <span className="truncate text-[12.5px] text-wv-secondary">
+                          {operation === "deleting"
+                            ? t("next.completed.deleting")
+                            : operation === "archiving"
+                              ? t("next.historyArchive.pending")
+                              : token === "completed"
+                                ? t("next.completed.complete")
+                                : failed
+                                  ? t("status.failed")
+                                  : statusLabel(row.status)}
+                        </span>
+                      </div>
+                      <div className="hidden text-right font-wv-mono text-[12.5px] text-wv-secondary sm:block">
+                        {formatSize(row.totalBytes)}
+                      </div>
+                      <div className="hidden min-w-0 flex-col items-end gap-1 lg:flex">
+                        <span className="font-wv-mono text-[11.5px] whitespace-nowrap text-wv-secondary">
+                          {formatClock(finished)}
+                        </span>
+                        <span className="font-wv-mono text-[10.5px] whitespace-nowrap text-wv-faint">
+                          {elapsed === null
+                            ? EM_DASH
+                            : t("next.completed.took", {
+                                span: formatElapsed(elapsed),
+                              })}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-end gap-0.5">
+                        {rowArchives(row) ? (
+                          <RowIconButton
+                            icon="archive"
+                            label={t("next.historyArchive.action")}
+                            danger
+                            disabled={actionsBusy}
+                            testId={jobIds.historyRowArchive(row.id)}
+                            onClick={() => {
+                              setArchiveError(null);
+                              setConfirmArchive({
+                                ids: [row.id],
+                                note: formatJobReleaseName(row),
+                              });
+                            }}
                           />
                         ) : null}
-                        {row.archivedAt !== null ? (
-                          <span
-                            data-testid={jobIds.historyArchived(row.id)}
-                            className="ml-[8px] font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-faint uppercase"
-                          >
-                            {t("next.historyArchive.mark")}
-                          </span>
-                        ) : archiveFailed !== null ? (
-                          <span className="ml-[8px] font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-error-text uppercase">
-                            {archiveFailed}
-                          </span>
+                        {rowDeletes(row) ? (
+                          <RowIconButton
+                            icon="remove"
+                            label={t("action.delete")}
+                            danger
+                            disabled={actionsBusy}
+                            testId={jobIds.historyRowDelete(row.id)}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setConfirmDelete({
+                                ids: [row.id],
+                                note: formatJobReleaseName(row),
+                              });
+                            }}
+                          />
                         ) : null}
                       </div>
-                      <TagChips
-                        tags={row.tags}
-                        className="flex-none flex-nowrap"
-                      />
-                    </div>
-                    <div className="flex min-w-0 items-center gap-[7px]">
-                      <Square
-                        color={pending ? WV.idle : failed ? WV.error : WV.ok}
-                      />
-                      <span className="truncate text-[12.5px] text-wv-secondary">
-                        {operation === "deleting"
-                          ? t("next.completed.deleting")
-                          : operation === "archiving"
-                            ? t("next.historyArchive.pending")
-                            : token === "completed"
-                              ? t("next.completed.complete")
-                              : failed
-                                ? t("status.failed")
-                                : statusLabel(row.status)}
-                      </span>
-                    </div>
-                    <div className="hidden text-right font-wv-mono text-[12.5px] text-wv-secondary sm:block">
-                      {formatSize(row.totalBytes)}
-                    </div>
-                    <div className="hidden min-w-0 flex-col items-end gap-1 lg:flex">
-                      <span className="font-wv-mono text-[11.5px] whitespace-nowrap text-wv-secondary">
-                        {formatClock(finished)}
-                      </span>
-                      <span className="font-wv-mono text-[10.5px] whitespace-nowrap text-wv-faint">
-                        {elapsed === null
-                          ? EM_DASH
-                          : t("next.completed.took", {
-                              span: formatElapsed(elapsed),
-                            })}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-end gap-0.5">
-                      {rowArchives(row) ? (
-                        <RowIconButton
-                          icon="archive"
-                          label={t("next.historyArchive.action")}
-                          danger
-                          disabled={actionsBusy}
-                          testId={jobIds.historyRowArchive(row.id)}
-                          onClick={() => {
-                            setArchiveError(null);
-                            setConfirmArchive({
-                              ids: [row.id],
-                              note: formatJobReleaseName(row),
-                            });
-                          }}
-                        />
-                      ) : null}
-                      {rowDeletes(row) ? (
-                        <RowIconButton
-                          icon="remove"
-                          label={t("action.delete")}
-                          danger
-                          disabled={actionsBusy}
-                          testId={jobIds.historyRowDelete(row.id)}
-                          onClick={() => {
-                            setDeleteError(null);
-                            setConfirmDelete({
-                              ids: [row.id],
-                              note: formatJobReleaseName(row),
-                            });
-                          }}
-                        />
-                      ) : null}
-                    </div>
-                    <div className="flex justify-end text-wv-dim">
-                      <Icon name="open" size={14} />
-                    </div>
-                  </GridRow>
-                );
-              })}
-            </section>
-          ))
+                      <div className="flex justify-end text-wv-dim">
+                        <Icon name="open" size={14} />
+                      </div>
+                    </GridRow>
+                  );
+                })}
+              </section>
+            ),
+          )
         )}
-        {shortPhone ? <div className="mt-auto flex-none">{pager}</div> : null}
+        {pagerAtEnd && pagerShown ? (
+          <div className={cn("mt-auto flex-none", phone && "-mx-3")}>
+            {pager}
+          </div>
+        ) : null}
       </div>
+
+      {phone ? (
+        <Dialog
+          open={selectionSheet}
+          title={t("bulk.selected", { count: picked.size })}
+          onDismiss={() => setSelectionSheet(false)}
+        >
+          <div
+            className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
+            onClickCapture={(event) => {
+              if ((event.target as HTMLElement).closest("button"))
+                setSelectionSheet(false);
+            }}
+          >
+            <BulkButton
+              icon="ticked"
+              disabled={selectable.length === 0 || allPicked}
+              onClick={toggleAll}
+            >
+              {t("next.completed.selectPage")}
+            </BulkButton>
+            {retryActions}
+          </div>
+        </Dialog>
+      ) : null}
 
       {retryAction ? (
         <ArchivePasswordDialog
@@ -1238,3 +1431,149 @@ export function HistoryPage() {
     </NextShell>
   );
 }
+
+/**
+ * One finished job at phone width: its name, its outcome with its size and
+ * finish time, and the reason a failure gave.
+ *
+ * A tap opens the job. Pressing and holding picks the card, and while any
+ * card is picked a tap picks or unpicks instead. The checkbox takes the
+ * right end while selecting; otherwise it stays in the page for a keyboard
+ * or screen reader, out of sight until it takes focus.
+ */
+const HistoryCard = memo(function HistoryCard({
+  row,
+  picked,
+  selecting,
+  locked,
+  onPick,
+  onOpen,
+}: {
+  row: HistoryRow;
+  picked: boolean;
+  selecting: boolean;
+  /** Handed to a delete or an archive: shown, not picked. */
+  locked: boolean;
+  onPick: (id: number) => void;
+  onOpen: (id: number) => void;
+}) {
+  const t = useTranslate();
+  const statusLabel = useStatusLabel();
+  const touch = useHoldToPick({
+    id: row.id,
+    selecting,
+    onPick: locked ? noPick : onPick,
+    onOpen,
+  });
+  const name = formatJobReleaseName(row);
+  const token = statusToken(row.status);
+  const failed = token === "failed";
+  const operation = rowOperationKind(row.deleteOperation);
+  const pending = operation === "deleting" || operation === "archiving";
+  const archiveFailed =
+    operation === "archiveFailed" && row.deleteOperation
+      ? describeFailedArchive(t, row.deleteOperation)
+      : null;
+  const elapsed = elapsedMs(row);
+  return (
+    <div
+      data-testid={testIds.historyRow(row.id)}
+      {...touch}
+      className={cn(
+        "flex flex-none cursor-pointer items-center gap-1 rounded-wv-card py-[14px] pr-1 pl-4 select-none [-webkit-touch-callout:none]",
+        picked
+          ? "bg-wv-card-picked shadow-[inset_0_0_0_1.5px_var(--color-wv-chosen-line)]"
+          : "bg-wv-card",
+        locked && "opacity-60",
+      )}
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-[6px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="min-w-0 text-[15px] leading-[21px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg">
+            {name}
+            {row.hasPassword ? (
+              <Icon
+                name="lock"
+                size={13}
+                className="ml-[6px] inline-block align-[-1px] text-wv-muted"
+              />
+            ) : null}
+          </span>
+          <TagChips tags={row.tags} />
+        </div>
+        <div className="flex min-w-0 items-center gap-[9px] text-[13px] leading-[18px] whitespace-nowrap text-wv-secondary">
+          <ProtocolTag protocol={row.protocol} />
+          <Square
+            color={pending ? WV.idle : failed ? WV.error : WV.ok}
+            size={8}
+          />
+          <span className="min-w-0 truncate">
+            {operation === "deleting"
+              ? t("next.completed.deleting")
+              : operation === "archiving"
+                ? t("next.historyArchive.pending")
+                : token === "completed"
+                  ? t("next.completed.complete")
+                  : failed
+                    ? t("status.failed")
+                    : statusLabel(row.status)}
+          </span>
+          <span className="ml-auto flex-none font-wv-mono text-[12.5px] text-wv-muted">
+            {[
+              formatSize(row.totalBytes),
+              formatClock(millis(row.completedAt)),
+              elapsed === null ? null : formatElapsed(elapsed),
+            ]
+              .filter((part) => part !== null)
+              .join(" · ")}
+          </span>
+        </div>
+        {row.archivedAt !== null ? (
+          <span
+            data-testid={jobIds.historyArchived(row.id)}
+            className="font-wv-mono text-[11px] tracking-[0.06em] text-wv-faint uppercase"
+          >
+            {t("next.historyArchive.mark")}
+          </span>
+        ) : archiveFailed !== null ? (
+          <span className="text-[12.5px] leading-[18px] text-wv-error-text">
+            {archiveFailed}
+          </span>
+        ) : null}
+        {failed && row.error ? (
+          <span className="line-clamp-2 text-[12.5px] leading-[18px] [overflow-wrap:anywhere] text-wv-error-text">
+            {row.error}
+          </span>
+        ) : null}
+      </div>
+      <span
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        className={cn(
+          "flex flex-none items-center justify-center",
+          selecting
+            ? "size-12"
+            : "sr-only has-[:focus-visible]:not-sr-only has-[:focus-visible]:size-12",
+        )}
+      >
+        <CheckBox
+          label={t("next.common.selectItem", { name })}
+          checked={picked}
+          disabled={locked}
+          onChange={() => onPick(row.id)}
+          className="wv-hit"
+        />
+      </span>
+      {selecting ? null : (
+        <span
+          aria-hidden="true"
+          className="flex size-11 flex-none items-center justify-center text-wv-dim"
+        >
+          <Icon name="open" size={18} />
+        </span>
+      )}
+    </div>
+  );
+});
+
+function noPick() {}

@@ -12,7 +12,6 @@ import {
   useState,
   useSyncExternalStore,
   type DragEvent,
-  type ReactNode,
 } from "react";
 import { useNavigate } from "react-router";
 import {
@@ -138,8 +137,13 @@ import {
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
 import { useReport } from "../shell/use-report";
+import { PhoneChips, PhoneSortChip } from "../components/phone-chips";
 import { Dialog } from "../components/Dialog";
-import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
+import {
+  PhoneIconButton,
+  PhoneSelectedCount,
+  PhoneTopBar,
+} from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
 import { DownloadCard } from "./downloads/DownloadCard";
 import {
@@ -1204,7 +1208,7 @@ export function DownloadsPage() {
                 label={t("next.common.clear")}
                 onClick={clearPicked}
               />
-              <SelectedCount
+              <PhoneSelectedCount
                 label={t("bulk.selected", { count: pickedCount })}
                 count={pickedCount}
               />
@@ -1575,46 +1579,28 @@ export function DownloadsPage() {
           )}
         >
           {phone ? (
-            <QueueChips
+            <PhoneChips
+              name="queue"
               tabs={queueTabs}
               active={tab}
               onSelect={(next) => reset(() => setTab(next))}
               sort={
-                <div className="relative flex-none">
-                  <button
-                    type="button"
-                    data-wv-menu-trigger=""
-                    aria-haspopup="menu"
-                    aria-expanded={phoneMenu === "sort"}
-                    aria-label={`${t("next.downloads.sortBy")} ${sortLabel}`}
-                    onClick={() =>
-                      setPhoneMenu(phoneMenu === "sort" ? null : "sort")
-                    }
-                    className={CHIP_IDLE}
-                  >
-                    <Icon name="priority" size={16} />
-                    {sortLabel}
-                  </button>
-                  <Menu
-                    open={phoneMenu === "sort"}
-                    onDismiss={() => setPhoneMenu(null)}
-                    label={t("next.downloads.sortMenu")}
-                    className="top-[42px] right-0 w-[200px]"
-                  >
-                    {SORT_OPTIONS.map((option) => (
-                      <MenuItem
-                        key={option.value}
-                        selected={option.value === sort}
-                        onSelect={() => {
-                          reset(() => setSort(option.value));
-                          setPhoneMenu(null);
-                        }}
-                      >
-                        {t(option.label)}
-                      </MenuItem>
-                    ))}
-                  </Menu>
-                </div>
+                <PhoneSortChip
+                  open={phoneMenu === "sort"}
+                  onOpen={(open) => setPhoneMenu(open ? "sort" : null)}
+                  label={`${t("next.downloads.sortBy")} ${sortLabel}`}
+                  value={sortLabel}
+                  menuLabel={t("next.downloads.sortMenu")}
+                  options={SORT_OPTIONS.map((option) => ({
+                    value: option.value,
+                    label: t(option.label),
+                  }))}
+                  selected={sort}
+                  onSelect={(next) => {
+                    reset(() => setSort(next));
+                    setPhoneMenu(null);
+                  }}
+                />
               }
             />
           ) : null}
@@ -2042,97 +2028,4 @@ function seedingOf(
 /** Whether a drag is carrying files from the desktop, not text or a link from the page. */
 function carriesFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
-}
-
-const CHIP =
-  "wv-tap flex h-9 flex-none cursor-pointer items-center gap-2 rounded-wv-chip border px-[14px] text-[13px] whitespace-nowrap";
-const CHIP_IDLE = `${CHIP} border-wv-control text-wv-secondary`;
-
-/** The queue's tabs as a row of chips, with the sort at its end, for a phone. */
-function QueueChips<Id extends string>({
-  tabs,
-  active,
-  onSelect,
-  sort,
-}: {
-  tabs: readonly { id: Id; label: string; count?: number }[];
-  active: Id;
-  onSelect: (id: Id) => void;
-  sort: ReactNode;
-}) {
-  return (
-    <div className="wv-xscroll -mx-3 flex flex-none items-center gap-2 px-4 pt-2 pb-1">
-      {tabs.map((tab) => {
-        const chosen = tab.id === active;
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            aria-pressed={chosen}
-            data-testid={testIds.tab("queue", tab.id)}
-            onClick={() => onSelect(tab.id)}
-            className={cn(
-              CHIP,
-              chosen
-                ? "border-wv-chosen-line bg-wv-chosen font-medium text-wv-fg"
-                : "border-wv-control text-wv-secondary",
-            )}
-          >
-            {tab.label}
-            {tab.count === undefined ? null : (
-              <span
-                data-testid={testIds.tabCount("queue", tab.id)}
-                className="text-wv-muted"
-              >
-                {tab.count}
-              </span>
-            )}
-          </button>
-        );
-      })}
-      <span className="flex-1" />
-      {sort}
-    </div>
-  );
-}
-
-/**
- * The selection bar's title. The count is never cut: where the words do not
- * fit, the number stands alone, and the heading keeps the words as its name.
- */
-function SelectedCount({ label, count }: { label: string; count: number }) {
-  const box = useRef<HTMLDivElement>(null);
-  const words = useRef<HTMLSpanElement>(null);
-  const [fits, setFits] = useState(true);
-  useLayoutEffect(() => {
-    const outer = box.current;
-    const inner = words.current;
-    if (outer === null || inner === null) return;
-    const measure = () => setFits(inner.scrollWidth <= outer.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(outer);
-    return () => observer.disconnect();
-  }, [label]);
-  return (
-    <div ref={box} className="relative min-w-0 flex-1 overflow-hidden">
-      <h1
-        aria-label={label}
-        className="m-0 font-wv-title text-[20px] leading-[26px] font-semibold whitespace-nowrap"
-      >
-        <span
-          ref={words}
-          aria-hidden="true"
-          className={cn("inline-block", !fits && "invisible absolute")}
-        >
-          {label}
-        </span>
-        {fits ? null : (
-          <span aria-hidden="true" className="tabular-nums">
-            {count}
-          </span>
-        )}
-      </h1>
-    </div>
-  );
 }

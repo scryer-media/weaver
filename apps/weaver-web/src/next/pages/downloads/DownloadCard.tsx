@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useEffect, useRef, type PointerEvent } from "react";
+import { memo } from "react";
 import { Link } from "react-router";
 import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -11,6 +11,7 @@ import { isActiveStatus, statusToken } from "@/lib/status-tokens";
 import { Square } from "@/next/components/chrome";
 import { CheckBox } from "@/next/components/controls";
 import { Icon } from "@/next/components/icons";
+import { useHoldToPick } from "@/next/components/use-hold-to-pick";
 import { PhaseBars, useJobProgress } from "@/next/components/PhaseBars";
 import { RateCounter } from "@/next/components/RateCounter";
 import { TagChips } from "@/next/components/Tags";
@@ -19,11 +20,6 @@ import { statusColor, WV } from "@/next/data/palette";
 import { useDownloadRate } from "@/next/data/use-download-rate";
 import { torrentIds } from "@/next/testids";
 import { RowWait, SeedingBars, useHeldRate } from "./DownloadRow";
-
-/** How long a press is held before it picks the card. */
-const HOLD_MS = 450;
-/** How far a finger may drift during a hold before it counts as a scroll. */
-const HOLD_SLOP_PX = 10;
 
 /**
  * One download at phone width: its name, a status line, and its bars.
@@ -72,69 +68,11 @@ export const DownloadCard = memo(function DownloadCard({
   );
   const name = formatJobReleaseName(job);
   const isPaused = statusToken(job.status) === "paused";
-  const press = useRef<{
-    timer: number;
-    x: number;
-    y: number;
-    held: boolean;
-  } | null>(null);
-  const endPress = () => {
-    if (press.current !== null) window.clearTimeout(press.current.timer);
-  };
-  const startPress = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    endPress();
-    const entry = {
-      x: event.clientX,
-      y: event.clientY,
-      held: false,
-      timer: window.setTimeout(() => {
-        entry.held = true;
-        onPick(job.id);
-      }, HOLD_MS),
-    };
-    press.current = entry;
-  };
-  // A card that leaves the page mid-press picks nothing.
-  useEffect(
-    () => () => {
-      if (press.current !== null) window.clearTimeout(press.current.timer);
-    },
-    [],
-  );
-  const movePress = (event: PointerEvent) => {
-    const entry = press.current;
-    if (
-      entry !== null &&
-      Math.hypot(event.clientX - entry.x, event.clientY - entry.y) >
-        HOLD_SLOP_PX
-    ) {
-      endPress();
-    }
-  };
-  /** A tap; the click that ends a hold is the hold's, not a tap. */
-  const tap = () => {
-    endPress();
-    if (press.current?.held) {
-      press.current = null;
-      return;
-    }
-    press.current = null;
-    if (selecting) onPick(job.id);
-    else onOpen(job.id);
-  };
-
+  const touch = useHoldToPick({ id: job.id, selecting, onPick, onOpen });
   return (
     <div
       data-testid={torrentIds.queueRow(job.id)}
-      onPointerDown={startPress}
-      onPointerMove={movePress}
-      onPointerUp={endPress}
-      onPointerCancel={endPress}
-      onPointerLeave={endPress}
-      // A long press on a touch screen would otherwise open the page's menu.
-      onContextMenu={(event) => event.preventDefault()}
-      onClick={tap}
+      {...touch}
       className={cn(
         "flex flex-none cursor-pointer items-center gap-1 rounded-wv-card py-[14px] pr-1 pl-4 select-none [-webkit-touch-callout:none]",
         picked
