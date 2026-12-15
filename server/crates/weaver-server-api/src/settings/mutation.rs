@@ -291,6 +291,18 @@ impl SettingsMutation {
         };
         // Posting turned on or off; a value it already has is no change.
         let posting_update = match input.posting.and_then(|posting| posting.enabled) {
+            // A server without uploads cannot turn posting on, and nothing of
+            // the request is saved.
+            Some(true)
+                if ctx
+                    .data_opt::<weaver_server_core::posting::UploadActivity>()
+                    .is_some_and(|uploads| !uploads.available()) =>
+            {
+                return Err(graphql_error(
+                    weaver_server_core::posting::UPLOADS_UNAVAILABLE,
+                    "this server has no uploads",
+                ));
+            }
             Some(enabled) if enabled != config.read().await.posting.enabled => Some(enabled),
             _ => None,
         };

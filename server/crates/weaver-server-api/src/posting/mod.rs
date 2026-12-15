@@ -33,11 +33,11 @@ fn built<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
 
 // The posting service for a change only an enabled service makes (a new
 // job, a resume, a plan, saved settings), refused under its code while
-// posting is off.
+// posting is off or the server has no uploads.
 fn required<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
-    built(ctx)
-        .filter(|service| service.enabled())
-        .ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+    let service = existing(ctx)?;
+    service.check_enabled().map_err(posting_error)?;
+    Ok(service)
 }
 
 // The posting service while posting is on: saved settings read empty

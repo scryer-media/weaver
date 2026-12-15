@@ -20,6 +20,6 @@ pub use model::{
     DirectStoreOverrides, Leaf, Level, Levels, MAX_HISTORY_RETENTION_DAYS, MetricsConfig,
     PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
     Seeding, SeedingAction, SeedingGoalMode, SeedingPolicy, SharedConfig, TorrentConfig,
-    TorrentEncryption, TorrentLimit, TransportRule,
+    TorrentEncryption, TorrentLimit, TransportRule, UPLOADS_AVAILABLE,
 };
 pub use service::HARDWARE_PROFILE_SETTING;

@@ -1209,10 +1209,10 @@ jobs:
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
 
-  # The Android app people install by hand: one APK, signed on a release with
-  # the app's own key. Android only updates an app from the key it was first
-  # installed with, so that key never changes. Pull requests build the same
-  # package with a throwaway key.
+  # The Android app people install by hand: one APK for 64-bit and 32-bit
+  # devices, signed on a release with the app's own key. Android only updates
+  # an app from the key it was first installed with, so that key never changes.
+  # Pull requests build the same package with a throwaway key.
   rust-package-android:
     name: rust-package-android
     runs-on: ubuntu-26.04
@@ -1231,7 +1231,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
-        run: rustup target add aarch64-linux-android
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi
       - name: Install Android build tools
         run: |
           set -euo pipefail
@@ -1266,7 +1266,7 @@ jobs:
       - name: Build app for a pull request
         if: ${{ github.event_name != 'push' }}
         run: |
-          packaging/android/build.sh --abi arm64-v8a --skip-web
+          packaging/android/build.sh --skip-web
           mv target/android/weaver-debug-universal.apk weaver-android.apk
       - name: Build signed app
         if: ${{ github.event_name == 'push' }}
@@ -1285,7 +1285,7 @@ jobs:
           trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
           (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
           unset KEYSTORE_BASE64
-          packaging/android/build.sh --release --abi arm64-v8a --skip-web
+          packaging/android/build.sh --release --skip-web
           mv target/android/weaver-release-universal.apk weaver-android.apk
       - name: Show package signer
         run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'

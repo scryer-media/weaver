@@ -23,6 +23,8 @@ import {
   torrentsAvailableView,
 } from "../../data/torrents-shown";
 import { useTorrentsState } from "../../data/use-torrents-shown";
+import { uploadsAvailable } from "../../data/posting-shown";
+import { useUploadPresence } from "../../data/use-posting-shown";
 import { BetaTag, EmptyState } from "../../components/chrome";
 import {
   PrimaryButton,
@@ -37,6 +39,7 @@ import {
 import {
   findPanel,
   isTorrentOnlyPanel,
+  isUploadOnlyPanel,
   panelSearchTitle,
   settingsPanels,
   settingsRail,
@@ -154,21 +157,25 @@ export function SettingsPage() {
   const { panel: root, "*": nested } = useParams();
   const slug = nested ? `${root}/${nested}` : root;
   // The panels there are: without the torrents' own on a server that has no
-  // torrents, where its address is one no panel answers.
+  // torrents, or posting's on one that has no uploads, where its address is
+  // one no panel answers.
   const torrents = useTorrentsState();
+  const uploads = useUploadPresence();
   const panels = useMemo(
-    () => settingsPanels(torrentsAvailable(torrents)),
-    [torrents],
+    () =>
+      settingsPanels(torrentsAvailable(torrents), uploadsAvailable(uploads)),
+    [torrents, uploads],
   );
   const slugs = useMemo(() => panels.map((entry) => entry.slug), [panels]);
   const panel = findPanel(slug, panels);
-  // A direct visit to the torrents' own panel waits, drawing nothing, for the
+  // A direct visit to the torrents' or posting's own panel waits, drawing nothing, for the
   // server's answer instead of saying there is no such panel and then
   // drawing it.
   const awaited =
     !panel &&
-    isTorrentOnlyPanel(slug) &&
-    torrentsAvailableView(torrents, false, false, true);
+    ((isTorrentOnlyPanel(slug) &&
+      torrentsAvailableView(torrents, false, false, true)) ||
+      (isUploadOnlyPanel(slug) && uploads === undefined));
   const serverCount = useNextDataSelector((data) => data.providers.length);
 
   const phone = usePhone();

@@ -5,6 +5,8 @@ import { torrentAddsOffered, type TorrentPresence } from "./torrents-shown.ts";
 
 /** Whether posting is on, and the upload jobs there are, as the server says. */
 export interface UploadPresence {
+  /** The server has uploads; the Android app's has none. */
+  available: boolean;
   /** The settings turn posting on. */
   enabled: boolean;
   /** There is a usenet upload job, in any state. */
@@ -56,9 +58,9 @@ export function postingAddsOffered(
 
 /**
  * Whether the Upload section shows: while posting is on, while torrents are
- * on (a torrent can be made), and while any upload job of either kind is
- * left. Unknown
- * until the server has said both; a failed read is never taken for off.
+ * on and the server has uploads (a torrent can be made), and while any upload
+ * job of either kind is left. Unknown until the server has said both; a failed
+ * read is never taken for off.
  */
 export function uploadStateFrom(
   uploads: UploadPresence | null | undefined,
@@ -68,9 +70,20 @@ export function uploadStateFrom(
   return uploads.enabled ||
     uploads.jobs ||
     uploads.torrentJobs ||
-    torrentAddsOffered(torrents)
+    (uploads.available && torrentAddsOffered(torrents))
     ? "on"
     : "off";
+}
+
+/**
+ * Whether the server can post and make torrents, turned on or not: only once
+ * known to. What shows even while posting is off, its settings panel, shows
+ * by this.
+ */
+export function uploadsAvailable(
+  presence: UploadPresence | null | undefined,
+): boolean {
+  return presence?.available === true;
 }
 
 /** What a posting-only screen draws: `on` while posting things show, `off` once known not to, `pending` until then. */

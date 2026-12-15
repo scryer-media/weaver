@@ -73,6 +73,7 @@ interface Shown {
 
 /** The presence the shell holds: no torrent job unless the test says so. */
 const whole = (shown: Shown) => ({
+  available: true,
   torrentJobs: false,
   torrentRunning: false,
   ...shown,
