@@ -36,4 +36,6 @@ pub use weaver_posting::{PostHold, PostHoldCode};
 pub use weaver_posting::{RenameReason, Renames};
 // The operating system's own files and folders a job leaves out.
 pub use weaver_posting::{LeftOut, MAX_LISTED_LEFT_OUT};
+// How often an article whose sends are lost is sent, fixed at process start.
+pub use weaver_posting::send_limits;
 pub use weaver_server_posting_store as store;

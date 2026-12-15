@@ -23,9 +23,8 @@ use weaver_nntp::{NntpError, PostDisposition, PostFailure, PostPoint, PostVerdic
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS, LOST_SENDS_PER_ID,
-    PartFailure, PostJob, PostJobError, PostProgress, PostStage, Run, ServerRefusal,
-    WholeFileHashes, reply_line, reply_text,
+    CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob, PostJobError,
+    PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line, reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
@@ -37,6 +36,7 @@ use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::FileRef;
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
+use crate::send_limits::send_limits;
 
 // How often a part has been tried, carried with it from try to try.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1844,8 +1844,8 @@ impl State {
     // A send of `post` was lost: its connection went after some of the body
     // was sent, or its reply was lost and a check did not find it. Whatever
     // the cause, it goes again under its id, under its next id after
-    // `LOST_SENDS_PER_ID` lost sends under one id, and fails once
-    // `LOST_SEND_REPOSTS` new ids have had as many: as the server's errors
+    // `SendLimits::lost_sends_per_id` lost sends under one id, and fails once
+    // `SendLimits::lost_send_reposts` new ids have had as many: as the server's errors
     // when it answered the last send, readably or not, else as lost.
     fn send_lost(
         &mut self,
@@ -1855,13 +1855,14 @@ impl State {
         error: String,
         progress: &PostProgress,
     ) {
+        let limits = send_limits();
         post.tries.lost_sends += 1;
-        if post.tries.lost_sends < LOST_SENDS_PER_ID {
+        if post.tries.lost_sends < limits.lost_sends_per_id.get() {
             self.send_again(post);
             return;
         }
         match next_attempt(job, &post) {
-            Some(attempt) if post.tries.lost_send_reposts < LOST_SEND_REPOSTS => {
+            Some(attempt) if post.tries.lost_send_reposts < limits.lost_send_reposts => {
                 post.tries.lost_send_reposts += 1;
                 post.tries.lost_sends = 0;
                 post.attempt = attempt;

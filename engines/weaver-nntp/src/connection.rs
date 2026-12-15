@@ -188,7 +188,7 @@ impl ServerConfig {
             username: None,
             password: None,
             connect_timeout: Duration::from_secs(30),
-            command_timeout: Duration::from_mins(1),
+            command_timeout: crate::plan_timing::timing().command_timeout,
             buffer_profile: NntpBufferProfile::default(),
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der: None,

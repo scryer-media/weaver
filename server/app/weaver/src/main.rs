@@ -334,7 +334,7 @@ async fn async_main() {
         drop(log_guards.take());
         std::process::exit(1);
     }
-    install_e2e_network_time_scale();
+    install_e2e_network_limits();
 
     let restore_locator_dir =
         weaver_server_core::persistence::setup::default_data_dir_for_config_path(&config_path);
@@ -623,40 +623,81 @@ fn load_dotenv_path(path: &Path) -> Result<bool, dotenvy::Error> {
     }
 }
 
-// In e2e mode only, divides the connection plans' timers by
-// `WEAVER_E2E_NETWORK_TIME_SCALE` so a harness need not wait them out in real
-// time. Without e2e mode, or without a scale above 1, nothing is installed and
-// the process runs on production timing.
-fn install_e2e_network_time_scale() {
+// In e2e mode only, shortens what a harness would otherwise wait out in real
+// time:
+// - `WEAVER_E2E_NETWORK_TIME_SCALE` divides the connection plans' timers;
+// - `WEAVER_E2E_NNTP_REPLY_TIMEOUT_MS` is how long a news server's reply is
+//   waited for;
+// - `WEAVER_E2E_POST_SEND_LIMITS` (`<sends per Message-ID>x<new Message-IDs>`)
+//   is how often an article whose sends are lost is posted.
+//
+// Without e2e mode, or with none of them set, nothing is installed and the
+// process runs on production values. A value that cannot be read stops the
+// process: a harness that asked for it would judge the wrong limits.
+fn install_e2e_network_limits() {
     if !weaver_server_core::e2e_clock::e2e_mode_enabled() {
         return;
     }
-    let Some(scale) = std::env::var("WEAVER_E2E_NETWORK_TIME_SCALE")
-        .ok()
-        .and_then(|value| value.trim().parse::<std::num::NonZeroU32>().ok())
-        .filter(|scale| scale.get() > 1)
-    else {
-        return;
-    };
-    let timing = weaver_nntp::plan_timing::PlanTiming::scaled(scale);
-    if weaver_nntp::plan_timing::install(timing).is_err() {
-        error!("e2e network time scale {scale}: plan timing was already in use before startup");
+    let scale = e2e_value("WEAVER_E2E_NETWORK_TIME_SCALE", |text| {
+        text.parse::<std::num::NonZeroU32>().ok()
+    })
+    .filter(|scale| scale.get() > 1);
+    let reply_timeout = e2e_value("WEAVER_E2E_NNTP_REPLY_TIMEOUT_MS", |text| {
+        let ms = text.parse::<std::num::NonZeroU64>().ok()?;
+        Some(std::time::Duration::from_millis(ms.get()))
+    });
+    if scale.is_some() || reply_timeout.is_some() {
+        use weaver_nntp::plan_timing::PlanTiming;
+        let mut timing = scale.map_or(PlanTiming::PRODUCTION, PlanTiming::scaled);
+        if let Some(reply_timeout) = reply_timeout {
+            timing.command_timeout = reply_timeout;
+        }
+        if weaver_nntp::plan_timing::install(timing).is_err() {
+            error!("e2e network timing: plan timing was already in use before startup");
+            std::process::exit(1);
+        }
+        tracing::info!(
+            scale = scale.map_or(1, std::num::NonZeroU32::get),
+            command_timeout = ?timing.command_timeout,
+            delivery_verdict_interval = ?timing.delivery_verdict_interval,
+            shadow_interval = ?timing.shadow_interval,
+            shadow_min_pin_age = ?timing.shadow_min_pin_age,
+            login_refusal_cooldown = ?timing.login_refusal_cooldown,
+            route_cooldown = ?timing.route_cooldown,
+            leg_cooldown_initial = ?timing.leg_cooldown_initial,
+            rung_cooldown = ?timing.rung_cooldown,
+            replan_interval = ?timing.replan_interval,
+            pool_idle_retire = ?timing.pool_idle_retire,
+            pool_idle_sweep = ?timing.pool_idle_sweep,
+            "e2e network time scale installed"
+        );
+    }
+    use weaver_server_core::posting::send_limits;
+    if let Some(limits) = e2e_value(
+        "WEAVER_E2E_POST_SEND_LIMITS",
+        send_limits::SendLimits::parse,
+    ) {
+        if send_limits::install(limits).is_err() {
+            error!("e2e posting send limits were already in use before startup");
+            std::process::exit(1);
+        }
+        tracing::info!(?limits, "e2e posting send limits installed");
+    }
+}
+
+// What `name` holds, as `read` reads it; none when it is unset or empty.
+fn e2e_value<T>(name: &str, read: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let text = std::env::var(name).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let value = read(text);
+    if value.is_none() {
+        error!("{name}={text:?} cannot be read");
         std::process::exit(1);
     }
-    tracing::info!(
-        scale = scale.get(),
-        delivery_verdict_interval = ?timing.delivery_verdict_interval,
-        shadow_interval = ?timing.shadow_interval,
-        shadow_min_pin_age = ?timing.shadow_min_pin_age,
-        login_refusal_cooldown = ?timing.login_refusal_cooldown,
-        route_cooldown = ?timing.route_cooldown,
-        leg_cooldown_initial = ?timing.leg_cooldown_initial,
-        rung_cooldown = ?timing.rung_cooldown,
-        replan_interval = ?timing.replan_interval,
-        pool_idle_retire = ?timing.pool_idle_retire,
-        pool_idle_sweep = ?timing.pool_idle_sweep,
-        "e2e network time scale installed"
-    );
+    value
 }
 
 fn install_panic_hook() {

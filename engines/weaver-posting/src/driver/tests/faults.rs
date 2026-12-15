@@ -355,6 +355,46 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reply: Some((503, "service unavailable")),
             text: "was not delivered: the server answered with too many errors, last: 503 service unavailable",
         },
+        Case {
+            script: Script {
+                article_replies: vec!["400 service discontinued"; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: Some((400, "service discontinued")),
+            text: "was not delivered: the server answered with too many errors, last: 400 service discontinued",
+        },
+        Case {
+            script: Script {
+                article_replies: vec!["436 transfer not possible"; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: Some((436, "transfer not possible")),
+            text: "was not delivered: the server answered with too many errors, last: 436 transfer not possible",
+        },
+        Case {
+            script: Script {
+                article_replies: vec!["500 internal fault"; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: Some((500, "internal fault")),
+            text: "was not delivered: the server answered with too many errors, last: 500 internal fault",
+        },
+        Case {
+            script: Script {
+                article_replies: vec!["299 not a reply"; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: Some((299, "not a reply")),
+            text: "was not delivered: the server answered with too many errors, last: 299 not a reply",
+        },
         // An answer that cannot be read is the server's error, not a lost
         // connection: it has no code to report.
         Case {
@@ -424,6 +464,16 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             "{}",
             case.reason
         );
+        // One article spends its whole budget: every send under every id.
+        if case.reason.ends_with("_EXHAUSTED") {
+            let ids = LOST_SEND_REPOSTS + 1;
+            assert_eq!(
+                (at.sends, at.ids),
+                (Some(LOST_SENDS_PER_ID * ids), Some(ids)),
+                "{}: {text}",
+                case.reason
+            );
+        }
         match (&at.reply, case.reply) {
             (Some((code, text)), Some((want_code, want_text))) => {
                 assert_eq!(*code, want_code, "{}", case.reason);

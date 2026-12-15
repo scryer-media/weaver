@@ -30,6 +30,7 @@ use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::{NoLane, PoolLanes};
+use crate::send_limits::{LOST_SEND_REPOSTS, LOST_SENDS_PER_ID};
 
 const LISTS_POST: &[u8] = b"101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n";
 
