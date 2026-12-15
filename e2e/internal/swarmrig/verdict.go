@@ -290,6 +290,22 @@ func PEXLearned(events []event, from, to, learned, hash string) error {
 	return fmt.Errorf("%s never opened a connection to %s after %s named it in ut_pex", to, learned, from)
 }
 
+// PEXWaitOver ends a PEX leg's wait. learned is PEXLearned's verdict on
+// the capture read after whole was observed; whole reports that learner,
+// the peer meant to learn of the other from ut_pex, holds the torrent.
+// Once it does, the seeder closes their connection (two seeds) and sends
+// it no more ut_pex, so a verdict that has not held by then never will.
+func PEXWaitOver(learned error, whole bool, learner, hash string) (bool, error) {
+	switch {
+	case learned == nil:
+		return true, nil
+	case whole:
+		return true, fmt.Errorf("%s took %s whole before the PEX leg was met: %w", learner, hash, learned)
+	default:
+		return false, learned
+	}
+}
+
 // NeverAnnounced holds when no tracker event for hash came from ip.
 func NeverAnnounced(events []trackerEvent, hash, ip string) error {
 	for _, e := range events {

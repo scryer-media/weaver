@@ -701,13 +701,26 @@ func (s *swarm) pexWeaverLearns(ctx context.Context, e *evidence) error {
 	}
 	qcAddr := peerAddr(s.qc.ip, peerPort)
 	var peers []wPeer
+	// The wait ends on Weaver's capture, or, with that not yet shown, on
+	// Weaver holding the torrent whole (PEXWaitOver).
 	err = waitFor(ctx, "Weaver connects to qbt-c from qbt-a's PEX", func() (bool, string, error) {
+		// Read before the capture, so a capture that still fails was read
+		// after Weaver was whole.
+		wt, err := s.w.torrent(t.ID)
+		if err != nil {
+			return false, "", err
+		}
+		whole := wt != nil && wt.complete()
 		events, err := s.since(cmark)
 		if err != nil {
 			return false, "", err
 		}
-		if PEXLearned(events, s.qa.ip, s.w.ip, qcAddr, hash) != nil {
-			return false, "no ut_pex connection yet", nil
+		done, verdict := PEXWaitOver(PEXLearned(events, s.qa.ip, s.w.ip, qcAddr, hash), whole, "Weaver", hash)
+		switch {
+		case done && verdict != nil:
+			return false, "", settled(verdict)
+		case !done:
+			return false, verdict.Error(), nil
 		}
 		peers, err = s.w.peers(t.ID)
 		return true, "", err
@@ -780,21 +793,35 @@ func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
 	if err != nil {
 		return err
 	}
-	if err := s.qb.addFile(ctx, bare, false); err != nil {
+	// qbt-b takes it slowly, as qbt-c does in pexWeaverLearns: qbt-a sends its
+	// first ut_pex on its plugin's tick, and a qbt-b already whole by then
+	// is a seed beside a seed, whose connection qbt-a closes unsent.
+	if err := s.qb.addStopped(ctx, bare, hash); err != nil {
 		return err
 	}
-	if _, err := s.qb.wait(ctx, hash, "lists "+hash, func(*qbtTorrent) bool { return true }); err != nil {
+	if err := s.qb.downloadLimit(ctx, hash, 128<<10); err != nil {
+		return err
+	}
+	if err := s.qb.api.Start(ctx, hash); err != nil {
 		return err
 	}
 	if err := s.qb.api.AddPeers(ctx, hash, peerAddr(s.qa.ip, peerPort)); err != nil {
 		return err
 	}
 	// The wait ends on qbt-b's capture: qbt-a's ut_pex, then qbt-b's
-	// connection to Weaver for the hash. qbt-b's peer view lists live
-	// connections only, so the entry it shows for Weaver is evidence.
+	// connection to Weaver for the hash; or, with that not yet shown, on
+	// qbt-b holding the torrent whole (PEXWaitOver). qbt-b's peer view lists
+	// live connections only, so the entry it shows for Weaver is evidence.
 	var wp *qbtPeer
 	var events []event
 	err = waitFor(ctx, "qbt-b connects to Weaver from PEX", func() (bool, string, error) {
+		// Read before the capture, so a capture that still fails was read
+		// after qbt-b was whole.
+		qt, err := s.qb.torrent(ctx, hash)
+		if err != nil {
+			return false, "", err
+		}
+		whole := qt != nil && complete(qt)
 		if peers, err := s.qb.peers(ctx, hash); err == nil {
 			for _, p := range peers {
 				if p.IP == s.w.ip {
@@ -808,10 +835,15 @@ func (s *swarm) pexQbtLearns(ctx context.Context, e *evidence) error {
 			return false, "", err
 		}
 		events = eventsSince(all, qbMark)
-		if err := PEXLearned(events, s.qa.ip, s.qb.ip, peerAddr(s.w.ip, weaverPeer), hash); err != nil {
-			return false, err.Error(), nil
+		done, verdict := PEXWaitOver(PEXLearned(events, s.qa.ip, s.qb.ip, peerAddr(s.w.ip, weaverPeer), hash), whole, s.qb.name, hash)
+		switch {
+		case done && verdict != nil:
+			return false, "", settled(verdict)
+		case done:
+			return true, "", nil
+		default:
+			return false, verdict.Error(), nil
 		}
-		return true, "", nil
 	})
 	e.json("qbt-b-weaver-peer.json", wp)
 	e.json("qbt-b-ut_pex.json", filterKinds(events, "ut_pex"))

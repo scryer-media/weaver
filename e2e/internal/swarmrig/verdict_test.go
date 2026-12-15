@@ -5,6 +5,7 @@ package swarmrig
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -157,6 +158,16 @@ func TestPEXLearned(t *testing.T) {
 	}
 	if PEXLearned(events[:3], aIP, wIP, c, h) == nil {
 		t.Fatal("a connection to the learned peer that never named the torrent passed")
+	}
+	missing := PEXLearned(events[:1], aIP, wIP, c, h)
+	if done, err := PEXWaitOver(nil, true, "Weaver", h); !done || err != nil {
+		t.Fatalf("a met verdict did not end the wait cleanly: %t %v", done, err)
+	}
+	if done, err := PEXWaitOver(missing, false, "Weaver", h); done || err == nil {
+		t.Fatalf("an unmet verdict with the learner still taking ended the wait: %t %v", done, err)
+	}
+	if done, err := PEXWaitOver(missing, true, "Weaver", h); !done || !errors.Is(err, missing) {
+		t.Fatalf("an unmet verdict with the learner whole did not end the wait with it: %t %v", done, err)
 	}
 	if err := NeverAnnounced([]trackerEvent{{Infohash: "AB", IP: aIP}}, "ab", cIP); err != nil {
 		t.Fatal(err)
