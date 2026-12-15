@@ -977,7 +977,7 @@ impl Session {
                 managed_torrent.keep_while_checking(kept, many_per_ip)
                 && let Some(live) = managed_torrent.live()
             {
-                live.admit_fetch_connections(vec![kept]);
+                live.admit_fetch_connections(vec![*kept]);
             }
         }
     }

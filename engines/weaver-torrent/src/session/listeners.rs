@@ -496,7 +496,7 @@ impl Session {
             Err(NotKept::Already) => IncomingEnd::AlreadyConnected,
             Err(NotKept::NotChecking(kept)) => match torrent.live() {
                 Some(live) => {
-                    live.admit_fetch_connections(vec![kept]);
+                    live.admit_fetch_connections(vec![*kept]);
                     IncomingEnd::Accepted
                 }
                 None => IncomingEnd::NotLive,
