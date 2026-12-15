@@ -987,6 +987,8 @@ pub struct Inner {
     // How the torrents still running end while torrents are off: none when
     // they are on, or off with nothing left to end.
     wind_down: watch::Sender<Option<WindDown>>,
+    // Whether a new torrent is taken, as `takes_new` last stood.
+    taking: watch::Sender<bool>,
     // Held while sessions are turned on or off for the settings or for a
     // wind-down's end, so the two never cross.
     pub turning: tokio::sync::Mutex<()>,
@@ -1099,6 +1101,7 @@ impl TorrentService {
     ) -> Self {
         sessions.set_config(settings.torrent.clone());
         let max_active = settings.torrent.max_active_downloads;
+        let taking = sessions.on() && settings.torrent.enabled;
         Self {
             inner: Arc::new(Inner {
                 db,
@@ -1133,6 +1136,7 @@ impl TorrentService {
                 hearing: Mutex::new(None),
                 settings_changed: Notify::new(),
                 wind_down: watch::channel(None).0,
+                taking: watch::channel(taking).0,
                 turning: tokio::sync::Mutex::new(()),
                 presence: watch::channel(Presence::default()).0,
                 downloading: AtomicBool::new(false),
@@ -1228,6 +1232,20 @@ impl TorrentService {
                 .unwrap_or_else(PoisonError::into_inner)
                 .torrent
                 .enabled
+    }
+
+    /// Whether a new torrent is taken, rung when that changes: as torrents
+    /// go on or off, whether or not there is any torrent.
+    pub fn taking(&self) -> watch::Receiver<bool> {
+        self.inner.taking.subscribe()
+    }
+
+    // Ring `taking` when `takes_new` no longer stands as it last did.
+    pub(super) fn note_taking(&self) {
+        self.inner.taking.send_if_modified(|was| {
+            let now = self.takes_new();
+            std::mem::replace(was, now) != now
+        });
     }
 
     fn rules(&self) -> Arc<live::Rules> {

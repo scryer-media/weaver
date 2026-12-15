@@ -68,6 +68,8 @@ pub struct TorrentCreateEnv {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPoint {
+    // Picked, before it is registered as running: no stop finds it yet.
+    Picked,
     // Registered as running, before the source is listed and hashed.
     Hashing,
     // The .torrent written, before its seeding is added.
@@ -432,7 +434,7 @@ impl TorrentCreateService {
         if let Some(torrents) = &service.inner.torrents {
             tasks.push(tokio::spawn(watch_switch(
                 Arc::clone(&service.inner),
-                torrents.snapshot().subscribe(),
+                torrents.taking(),
             )));
         }
         *service
@@ -1064,18 +1066,14 @@ fn settle(
     }
 }
 
-// Each change of the torrent client: when torrents go off the run under
-// way stops and its job goes back to the queue; when they come on the
-// runner is rung. Only a change of the switch acts.
-async fn watch_switch(inner: Arc<Inner>, mut changes: watch::Receiver<u64>) {
-    let mut was = inner.on();
-    while changes.changed().await.is_ok() {
-        let on = inner.on();
-        if on == was {
-            continue;
-        }
-        was = on;
-        if !on && let Some(live) = &inner.control().running {
+// Each turn of the torrent switch: when torrents go off the run under way
+// stops and its job goes back to the queue; when they come on the runner is
+// rung.
+async fn watch_switch(inner: Arc<Inner>, mut taking: watch::Receiver<bool>) {
+    while taking.changed().await.is_ok() {
+        if !*taking.borrow_and_update()
+            && let Some(live) = &inner.control().running
+        {
             live.stop(StopReason::Off);
         }
         inner.wake.notify_one();
@@ -1130,7 +1128,8 @@ enum Begun {
     // Its saved listing could not be read back: it failed, and the next job
     // is picked.
     Unreadable,
-    // Nothing to start: gone, or no longer queued.
+    // Nothing to start: gone, no longer queued, or the runner is stopping
+    // or torrents went off since it was picked.
     Not,
 }
 
@@ -1138,7 +1137,16 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
     let begun = {
         let inner = Arc::clone(inner);
         blocking(move || {
+            #[cfg(test)]
+            if let Some(hold) = &inner.env.hold {
+                hold(RunPoint::Picked);
+            }
             let mut control = inner.control();
+            // A shutdown or switch-off that came since the pick found no run
+            // to stop; one that comes later finds this one registered.
+            if !inner.on() || inner.stopping.load(Ordering::Acquire) {
+                return Ok(Begun::Not);
+            }
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };
