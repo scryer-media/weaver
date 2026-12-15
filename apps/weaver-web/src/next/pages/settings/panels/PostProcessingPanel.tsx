@@ -32,7 +32,11 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { Square } from "../../../components/chrome";
 import { settingsIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
-import { SecondaryButton, Toggle } from "../../../components/controls";
+import {
+  DangerButton,
+  SecondaryButton,
+  Toggle,
+} from "../../../components/controls";
 import { Icon, type IconName } from "../../../components/icons";
 import { Cell } from "../../../components/rows";
 import { EM_DASH } from "../../../data/format";
@@ -49,6 +53,7 @@ import {
   type ScriptInstance,
 } from "../../../data/script-instances";
 import { PathField } from "../../../features/DirectoryBrowserDialog";
+import { useTouchLayout } from "../../../components/use-touch-layout";
 import { countLabel } from "../../../i18n/labels";
 import {
   PanelControls,
@@ -362,6 +367,7 @@ export function ScriptConfigurationPanel() {
           keywords: scriptDirectory,
           control: {
             kind: "custom",
+            summary: scriptDirectory,
             control: (
               <div
                 data-testid={jobIds.scriptDirectory}
@@ -469,6 +475,7 @@ function RowAction({
  */
 export function ScriptListPanel() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [{ data, fetching, error: instancesError }, reloadInstances] =
     useQuery<InstancesData>({
       query: SCRIPT_INSTANCES_QUERY,
@@ -651,6 +658,92 @@ export function ScriptListPanel() {
     return {
       id: `i:${instance.id}`,
       searchText: `${instance.name} ${instance.script} ${categoryText} ${instance.scriptProblem ?? ""}`,
+      touch: {
+        name: instance.name,
+        lines: [
+          <span key="script" className="text-wv-secondary">
+            {instance.script}
+          </span>,
+          [
+            ...(scoped ? [categoryText || everyCategory] : []),
+            t(
+              instance.blocking
+                ? "next.postProcessing.blocking"
+                : "next.postProcessing.fireAndForget",
+            ),
+          ].join(" · "),
+          ...(instance.scriptProblem
+            ? [
+                <span key="problem" className="text-wv-error-text">
+                  {instance.scriptProblem}
+                </span>,
+              ]
+            : []),
+          ...(instance.headerDrift
+            ? [
+                <span key="drift" className="text-wv-warn">
+                  {t("next.postProcessing.headerDrift")}
+                </span>,
+              ]
+            : []),
+        ],
+        end: (
+          <Toggle
+            size="table"
+            testId={settingsIds.ppJobEnabled}
+            checked={instance.enabled}
+            label={t("next.postProcessing.enabledFor", { name: instance.name })}
+            onChange={(next) => void toggle(instance, next)}
+          />
+        ),
+        actions: (
+          <>
+            {instance.headerDrift ? (
+              <SecondaryButton
+                icon="reset"
+                testId={settingsIds.ppJobReapply}
+                onClick={() => ask({ kind: "reapply", instance })}
+              >
+                {t("next.postProcessing.reapply")}
+              </SecondaryButton>
+            ) : null}
+            <SecondaryButton
+              icon="moveUp"
+              testId={settingsIds.ppJobMoveUp}
+              disabled={working || index === 0}
+              onClick={() => void move(instance, -1)}
+            >
+              {t("next.postProcessing.moveUp")}
+            </SecondaryButton>
+            <SecondaryButton
+              icon="moveDown"
+              testId={settingsIds.ppJobMoveDown}
+              disabled={working || index === group.instances.length - 1}
+              onClick={() => void move(instance, 1)}
+            >
+              {t("next.postProcessing.moveDown")}
+            </SecondaryButton>
+            <SecondaryButton
+              icon="test"
+              testId={settingsIds.ppJobTest}
+              onClick={() => {
+                setError(null);
+                setStatus(null);
+                setTesting(instance);
+              }}
+            >
+              {t("next.postProcessing.test")}
+            </SecondaryButton>
+            <DangerButton
+              icon="remove"
+              testId={settingsIds.ppJobDelete}
+              onClick={() => ask({ kind: "delete", instance })}
+            >
+              {t("action.delete")}
+            </DangerButton>
+          </>
+        ),
+      },
       cells: [
         <div key="name" className="flex min-w-0 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-[10px]">
@@ -775,8 +868,9 @@ export function ScriptListPanel() {
     };
   };
 
+  // The feed group's note explains, so the touch layout leaves it out.
   const groupNote = (group: InstanceGroup): string | undefined =>
-    group.trigger === "FEED"
+    group.trigger === "FEED" && !touch
       ? t("next.postProcessing.feedGroupNote")
       : undefined;
 
@@ -785,6 +879,8 @@ export function ScriptListPanel() {
       kind: "table",
       id: "instances",
       title: t("next.postProcessing.instances"),
+      touchCards: true,
+      noteIsHelp: true,
       // Which of the two holds is a setting, so the note says the one in force.
       note: t(
         data?.postProcessingSettings.globalScriptsRun ===

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { gql, useClient } from "urql";
 import { SCRIPT_RUNS_QUERY } from "@/graphql/queries";
 import { copyText } from "@/lib/clipboard";
@@ -26,6 +26,8 @@ import { settingsIds } from "@/next/testids";
 import { Pagination } from "../../../components/Pagination";
 import { ScriptOutputLog } from "../../../components/ScriptOutputLog";
 import { Tabs } from "../../../components/Tabs";
+import { PhoneChips } from "../../../components/phone-chips";
+import { useTouchLayout } from "../../../components/use-touch-layout";
 import { SecondaryButton, Select } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
 import { EM_DASH, formatDate } from "../../../data/format";
@@ -238,6 +240,8 @@ function RunDetail({
 
 export function ScriptRunsPanel() {
   const t = useTranslate();
+  const touch = useTouchLayout();
+  const navigate = useNavigate();
   const client = useClient();
   const [kind, setKind] = useState<ScriptKind | typeof ANY_KIND>(ANY_KIND);
   const [status, setStatus] = useState<ScriptStatus | typeof ANY_STATUS>(
@@ -417,6 +421,7 @@ export function ScriptRunsPanel() {
       kind: "table",
       id: "runs",
       title: t("next.job.scriptRuns"),
+      noteIsHelp: true,
       note: t("next.scriptRuns.note"),
       columns:
         "152px minmax(124px, 1fr) minmax(118px, 0.8fr) minmax(72px, 1.2fr) 78px 72px 72px",
@@ -452,6 +457,42 @@ export function ScriptRunsPanel() {
               onCopied={setCopied}
             />
           ) : undefined,
+          touch: {
+            name: scriptRunName(run),
+            status: <ScriptStatusMark status={run.status} />,
+            lines: [
+              <span key="ran" className="flex flex-wrap gap-x-2">
+                <span>{run.jobId === null ? trigger : jobLabel(run)}</span>
+                <span>· {formatRunDuration(run.durationMs)}</span>
+                {run.exitCode !== null && run.exitCode !== 0 ? (
+                  <span>
+                    · {t("next.scriptRuns.exitCode")}{" "}
+                    <span data-testid={settingsIds.scriptRunExitCode}>
+                      {run.exitCode}
+                    </span>
+                  </span>
+                ) : null}
+                <span>· {finished}</span>
+              </span>,
+              ...(run.background || run.outputTruncated
+                ? [
+                    <span key="tags" className="flex flex-wrap gap-2">
+                      {run.background ? <FireAndForgetTag /> : null}
+                      {run.outputTruncated ? <TruncatedTag /> : null}
+                    </span>,
+                  ]
+                : []),
+            ],
+            actions:
+              run.jobId === null ? undefined : (
+                <SecondaryButton
+                  icon="next"
+                  onClick={() => void navigate(`/jobs/${run.jobId}`)}
+                >
+                  {t("next.inspector.openDetail")}
+                </SecondaryButton>
+              ),
+          },
           cells: [
             <span key="finished" className="flex min-w-0 items-center gap-2">
               <Icon
@@ -538,12 +579,22 @@ export function ScriptRunsPanel() {
         </SecondaryButton>
       </PanelControls>
 
-      <Tabs
-        tabs={tabs}
-        active={status}
-        onSelect={setStatus}
-        testId={settingsIds.scriptRunsStatus}
-      />
+      {touch ? (
+        <PhoneChips
+          name={settingsIds.scriptRunsStatus}
+          tabs={tabs}
+          active={status}
+          onSelect={setStatus}
+          className="pt-2 pb-1"
+        />
+      ) : (
+        <Tabs
+          tabs={tabs}
+          active={status}
+          onSelect={setStatus}
+          testId={settingsIds.scriptRunsStatus}
+        />
+      )}
 
       <SettingsBlocks blocks={blocks} loading={page === null} />
 
