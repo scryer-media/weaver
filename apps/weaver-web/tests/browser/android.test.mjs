@@ -1003,6 +1003,36 @@ test("on a phone every control on the main screens is at least 44px tall", async
   await page.getByRole("dialog").waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Clear", exact: true }).click();
 
+  await page.getByTestId("bottom-nav-monitoring").tap();
+  await page
+    .getByRole("img", { name: "Download speed over the last minute" })
+    .waitFor();
+  await check("Monitoring");
+  const dashboard = async (id, ready, screen) => {
+    await page.getByTestId(`monitoring-tab-${id}`).click();
+    await page
+      .getByTestId(`monitoring-tab-${id}`)
+      .and(page.locator('[aria-pressed="true"]'))
+      .waitFor();
+    await ready.waitFor();
+    await check(screen);
+  };
+  await dashboard(
+    "providers",
+    page.getByText("Average speed per day", { exact: true }),
+    "Monitoring providers",
+  );
+  await dashboard(
+    "integrity",
+    page.getByTestId("integrity-no-repairs"),
+    "Monitoring integrity",
+  );
+  await dashboard(
+    "engine",
+    page.getByTestId("monitoring-providers"),
+    "the pipeline dashboard",
+  );
+
   await page.getByTestId("bottom-nav-more").tap();
   await page.getByTestId("more-general").waitFor();
   await check("More");

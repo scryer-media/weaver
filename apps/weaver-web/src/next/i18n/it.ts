@@ -3251,6 +3251,8 @@ export const nextIt: LocaleDictionary = {
   "next.overview.dataPeriods":
     "settimana {{week}} · mese {{month}} · totale {{all}}",
   "next.overview.last30": "Ultimi 30 giorni",
+  "next.overview.minuteAgo": "1 min fa",
+  "next.overview.speedTrail": "Velocità di download nell'ultimo minuto",
   "next.overview.allUp": "tutti attivi",
   "next.overview.downloads": "Download",
   "next.overview.running": "In corso",

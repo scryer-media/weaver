@@ -163,3 +163,58 @@ export function SheetRow({
     </div>
   );
 }
+
+/**
+ * One row of a table, as a card shows it: the row's name, then its figures
+ * side by side, each under its column's label.
+ */
+export function StatRow({
+  name,
+  nameClassName,
+  stats,
+  columns = Math.min(stats.length, 4),
+  children,
+  testId,
+}: {
+  name: ReactNode;
+  nameClassName?: string;
+  stats: readonly (readonly [label: string, value: ReactNode])[];
+  columns?: number;
+  /** Drawn between the name and the figures: a bar. */
+  children?: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="flex flex-col gap-2 border-b border-wv-hairline px-4 pt-[13px] pb-[14px]"
+    >
+      <span
+        className={cn(
+          "truncate font-wv-mono text-[15px] leading-5 font-medium text-wv-fg",
+          nameClassName,
+        )}
+      >
+        {name}
+      </span>
+      {children}
+      <div
+        className="grid gap-3"
+        style={{
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+        }}
+      >
+        {stats.map(([label, value]) => (
+          <span key={label} className="flex min-w-0 flex-col justify-between">
+            <span className="block font-wv-title text-[11px] leading-[14px] font-semibold tracking-[0.1em] [overflow-wrap:anywhere] text-wv-muted uppercase">
+              {label}
+            </span>
+            <span className="mt-1 block truncate font-wv-mono text-[13px] text-wv-secondary">
+              {value}
+            </span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}

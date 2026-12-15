@@ -3187,6 +3187,8 @@ export const nextSv: LocaleDictionary = {
   "next.overview.dataPeriods":
     "vecka {{week}} · månad {{month}} · totalt {{all}}",
   "next.overview.last30": "Senaste 30 dagarna",
+  "next.overview.minuteAgo": "för 1 min sedan",
+  "next.overview.speedTrail": "Nedladdningshastighet den senaste minuten",
   "next.overview.allUp": "alla uppe",
   "next.overview.downloads": "Nedladdningar",
   "next.overview.running": "Körs",

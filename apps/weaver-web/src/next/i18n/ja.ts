@@ -3209,6 +3209,8 @@ export const nextJa: LocaleDictionary = {
   "next.overview.dataToday": "今日のデータ",
   "next.overview.dataPeriods": "週 {{week}} · 月 {{month}} · 全期間 {{all}}",
   "next.overview.last30": "過去 30 日",
+  "next.overview.minuteAgo": "1 分前",
+  "next.overview.speedTrail": "直近 1 分間のダウンロード速度",
   "next.overview.allUp": "すべて稼働中",
   "next.overview.downloads": "ダウンロード",
   "next.overview.running": "実行中",

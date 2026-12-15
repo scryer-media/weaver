@@ -3221,6 +3221,8 @@ export const nextCs: LocaleDictionary = {
   "next.overview.dataPeriods":
     "týden {{week}} · měsíc {{month}} · celkem {{all}}",
   "next.overview.last30": "Posledních 30 dní",
+  "next.overview.minuteAgo": "před 1 min",
+  "next.overview.speedTrail": "Rychlost stahování za poslední minutu",
   "next.overview.allUp": "vše funkční",
   "next.overview.downloads": "Stahování",
   "next.overview.running": "Běží",

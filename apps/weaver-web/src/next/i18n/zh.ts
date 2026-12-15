@@ -2963,6 +2963,8 @@ export const nextZh: LocaleDictionary = {
   "next.overview.dataToday": "今日数据",
   "next.overview.dataPeriods": "本周 {{week}} · 本月 {{month}} · 全部 {{all}}",
   "next.overview.last30": "最近 30 天",
+  "next.overview.minuteAgo": "1 分钟前",
+  "next.overview.speedTrail": "最近一分钟的下载速度",
   "next.overview.allUp": "全部在线",
   "next.overview.downloads": "下载",
   "next.overview.running": "运行中",

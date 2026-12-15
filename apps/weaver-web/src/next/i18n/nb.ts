@@ -3183,6 +3183,8 @@ export const nextNb: LocaleDictionary = {
   "next.overview.dataPeriods":
     "uke {{week}} · måned {{month}} · totalt {{all}}",
   "next.overview.last30": "Siste 30 dager",
+  "next.overview.minuteAgo": "for 1 min siden",
+  "next.overview.speedTrail": "Nedlastingshastighet siste minutt",
   "next.overview.allUp": "alle oppe",
   "next.overview.downloads": "Nedlastinger",
   "next.overview.running": "Kjører",

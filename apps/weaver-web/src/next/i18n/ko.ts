@@ -3140,6 +3140,8 @@ export const nextKo: LocaleDictionary = {
   "next.overview.dataToday": "오늘 데이터",
   "next.overview.dataPeriods": "주 {{week}} · 월 {{month}} · 전체 {{all}}",
   "next.overview.last30": "최근 30일",
+  "next.overview.minuteAgo": "1분 전",
+  "next.overview.speedTrail": "최근 1분간 다운로드 속도",
   "next.overview.allUp": "모두 정상",
   "next.overview.downloads": "다운로드",
   "next.overview.running": "실행 중",

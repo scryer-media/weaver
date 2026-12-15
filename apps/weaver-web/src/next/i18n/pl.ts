@@ -3346,6 +3346,8 @@ export const nextPl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "tydzień {{week}} · miesiąc {{month}} · łącznie {{all}}",
   "next.overview.last30": "Ostatnie 30 dni",
+  "next.overview.minuteAgo": "1 min temu",
+  "next.overview.speedTrail": "Szybkość pobierania w ostatniej minucie",
   "next.overview.allUp": "wszystkie działają",
   "next.overview.downloads": "Pobierania",
   "next.overview.running": "Działa",

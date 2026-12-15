@@ -685,6 +685,26 @@ html[data-weaver-android="phone"] .wv-hit-strip {
 }
 
 /*
+ * A block drawn flat on the desk layout and as a card in the touch layout: a
+ * section's body under its group heading. Rows inside it drop the rule under
+ * the last of them, which the card's edge replaces.
+ */
+.wv-touch-card {
+  @variant wv-touch {
+    margin-inline: 0.75rem;
+    overflow: hidden;
+    border: 1px solid var(--color-wv-card-edge);
+    border-radius: var(--radius-wv-card);
+    background-color: var(--color-wv-card);
+  }
+}
+.wv-touch-card > :last-child {
+  @variant wv-touch {
+    border-bottom-width: 0;
+  }
+}
+
+/*
  * A phone held sideways has about 360px of height. The summary above a list
  * gives way there, so the list keeps room for its rows.
  */

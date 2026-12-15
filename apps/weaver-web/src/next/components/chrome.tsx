@@ -60,11 +60,15 @@ export function SectionHeader({
     <div
       className={cn(
         "flex h-[30px] flex-none items-center gap-[10px] border-b border-wv-line-strong bg-wv-section px-4 sm:px-6",
-        sticky && "sticky top-0 z-[5]",
+        // The touch layout draws a section's title as the heading over its card.
+        "wv-touch:h-[42px] wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:pt-1 wv-touch:pr-4 wv-touch:pl-7",
+        sticky && "sticky top-0 z-[5] wv-touch:static",
       )}
     >
       {lead}
-      <Eyebrow className="flex-none whitespace-nowrap">{label}</Eyebrow>
+      <Eyebrow className="flex-none whitespace-nowrap wv-touch:text-[11px] wv-touch:tracking-[0.1em]">
+        {label}
+      </Eyebrow>
       {tag}
       {count === undefined ? null : (
         <span className="font-wv-mono text-[11px] text-wv-note">{count}</span>
@@ -782,10 +786,15 @@ export function EmptyState({
   centered = false,
   action,
   testId,
+  help = false,
+  className,
 }: {
   title: string;
   body: string;
   testId?: string;
+  /** The body explains rather than reports, so the touch layout leaves it out. */
+  help?: boolean;
+  className?: string;
   loading?: boolean;
   /** Fill the pane and sit in the middle of it: for a screen with nothing at all to show. */
   centered?: boolean;
@@ -805,6 +814,7 @@ export function EmptyState({
           ? "flex-1 flex-col items-center justify-center text-center"
           : "items-center",
         loading && !revealed && "invisible",
+        className,
       )}
     >
       {loading ? <LoadingMark className="h-8" /> : null}
@@ -817,7 +827,11 @@ export function EmptyState({
         <div className="font-wv-title text-[14px] font-semibold text-wv-fg">
           {title}
         </div>
-        <div className="text-[13px] text-wv-muted">{body}</div>
+        <div
+          className={cn("text-[13px] text-wv-muted", help && "wv-touch:hidden")}
+        >
+          {body}
+        </div>
       </div>
       {action}
     </div>

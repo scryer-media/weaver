@@ -3240,6 +3240,8 @@ export const nextNl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "week {{week}} · maand {{month}} · totaal {{all}}",
   "next.overview.last30": "Laatste 30 dagen",
+  "next.overview.minuteAgo": "1 min geleden",
+  "next.overview.speedTrail": "Downloadsnelheid in de laatste minuut",
   "next.overview.allUp": "alles online",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Actief",

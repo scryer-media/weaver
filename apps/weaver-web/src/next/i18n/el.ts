@@ -3297,6 +3297,8 @@ export const nextEl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "εβδομάδα {{week}} · μήνας {{month}} · σύνολο {{all}}",
   "next.overview.last30": "Τελευταίες 30 ημέρες",
+  "next.overview.minuteAgo": "πριν από 1 λεπτό",
+  "next.overview.speedTrail": "Ταχύτητα λήψης το τελευταίο λεπτό",
   "next.overview.allUp": "όλοι σε λειτουργία",
   "next.overview.downloads": "Λήψεις",
   "next.overview.running": "Σε εκτέλεση",

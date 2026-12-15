@@ -3225,6 +3225,8 @@ export const nextSr: LocaleDictionary = {
   "next.overview.dataPeriods":
     "недеља {{week}} · месец {{month}} · укупно {{all}}",
   "next.overview.last30": "Последњих 30 дана",
+  "next.overview.minuteAgo": "пре 1 мин",
+  "next.overview.speedTrail": "Брзина преузимања у последњем минуту",
   "next.overview.allUp": "сви раде",
   "next.overview.downloads": "Преузимања",
   "next.overview.running": "Ради",

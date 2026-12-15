@@ -3285,6 +3285,8 @@ export const nextRu: LocaleDictionary = {
   "next.overview.dataPeriods":
     "неделя {{week}} · месяц {{month}} · всего {{all}}",
   "next.overview.last30": "Последние 30 дней",
+  "next.overview.minuteAgo": "1 мин назад",
+  "next.overview.speedTrail": "Скорость загрузки за последнюю минуту",
   "next.overview.allUp": "все работают",
   "next.overview.downloads": "Загрузки",
   "next.overview.running": "Работают",

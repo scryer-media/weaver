@@ -3328,6 +3328,8 @@ export const nextUk: LocaleDictionary = {
   "next.overview.dataPeriods":
     "тиждень {{week}} · місяць {{month}} · усього {{all}}",
   "next.overview.last30": "Останні 30 днів",
+  "next.overview.minuteAgo": "1 хв тому",
+  "next.overview.speedTrail": "Швидкість завантаження за останню хвилину",
   "next.overview.allUp": "усі працюють",
   "next.overview.downloads": "Завантаження",
   "next.overview.running": "Працює",

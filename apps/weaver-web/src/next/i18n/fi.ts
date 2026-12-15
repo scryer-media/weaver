@@ -3234,6 +3234,8 @@ export const nextFi: LocaleDictionary = {
   "next.overview.dataPeriods":
     "viikko {{week}} · kuukausi {{month}} · kaikki {{all}}",
   "next.overview.last30": "Viimeiset 30 päivää",
+  "next.overview.minuteAgo": "1 min sitten",
+  "next.overview.speedTrail": "Latausnopeus viimeisen minuutin ajalta",
   "next.overview.allUp": "kaikki ylhäällä",
   "next.overview.downloads": "Lataukset",
   "next.overview.running": "Käynnissä",

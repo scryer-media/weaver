@@ -3185,6 +3185,8 @@ export const nextTr: LocaleDictionary = {
   "next.overview.dataToday": "Bugünkü veri",
   "next.overview.dataPeriods": "hafta {{week}} · ay {{month}} · tümü {{all}}",
   "next.overview.last30": "Son 30 gün",
+  "next.overview.minuteAgo": "1 dk önce",
+  "next.overview.speedTrail": "Son bir dakikadaki indirme hızı",
   "next.overview.allUp": "hepsi çalışıyor",
   "next.overview.downloads": "İndirmeler",
   "next.overview.running": "Çalışıyor",

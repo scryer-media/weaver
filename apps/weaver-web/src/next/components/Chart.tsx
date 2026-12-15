@@ -103,8 +103,17 @@ export const Chart = memo(function Chart({
 
   return (
     <section data-testid={testId} className="flex flex-none flex-col">
-      <SectionHeader label={title} note={note} sticky={false} />
-      <div className="flex flex-wrap items-start gap-x-6 gap-y-5 px-4 sm:px-6 py-5">
+      <SectionHeader
+        label={title}
+        // What the chart plots: the touch layout leaves the explanation out.
+        note={
+          note === undefined ? undefined : (
+            <span className="wv-touch:hidden">{note}</span>
+          )
+        }
+        sticky={false}
+      />
+      <div className="wv-touch-card flex flex-wrap items-start gap-x-6 gap-y-5 px-4 sm:px-6 py-5">
         <div className="flex min-w-[280px] flex-[1_1_360px] gap-3">
           <div className="flex h-[148px] w-[62px] flex-none flex-col justify-between text-right font-wv-mono text-[10px] text-wv-faint">
             {/* With no history yet the scale is a guess, so the axis stays blank rather than read 0. */}

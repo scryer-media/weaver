@@ -3312,6 +3312,8 @@ export const nextRo: LocaleDictionary = {
   "next.overview.dataPeriods":
     "săptămână {{week}} · lună {{month}} · total {{all}}",
   "next.overview.last30": "Ultimele 30 de zile",
+  "next.overview.minuteAgo": "acum 1 min",
+  "next.overview.speedTrail": "Viteza de descărcare în ultimul minut",
   "next.overview.allUp": "toate funcționale",
   "next.overview.downloads": "Descărcări",
   "next.overview.running": "Rulează",

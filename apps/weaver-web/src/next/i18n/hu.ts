@@ -3230,6 +3230,8 @@ export const nextHu: LocaleDictionary = {
   "next.overview.dataPeriods":
     "hét: {{week}} · hónap: {{month}} · összes: {{all}}",
   "next.overview.last30": "Elmúlt 30 nap",
+  "next.overview.minuteAgo": "1 perce",
+  "next.overview.speedTrail": "Letöltési sebesség az elmúlt percben",
   "next.overview.allUp": "mind működik",
   "next.overview.downloads": "Letöltések",
   "next.overview.running": "Fut",

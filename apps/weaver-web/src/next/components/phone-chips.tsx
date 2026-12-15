@@ -24,16 +24,24 @@ export function PhoneChips<Id extends string>({
   onSelect,
   lead,
   sort,
+  className = "-mx-3 pt-2 pb-1",
 }: {
   name: string;
   tabs: readonly { id: Id; label: string; count?: number }[];
   active: Id;
   onSelect: (id: Id) => void;
   lead?: ReactNode;
-  sort: ReactNode;
+  sort?: ReactNode;
+  /** Its place: by default it sits in a list's padded column. */
+  className?: string;
 }) {
   return (
-    <div className="wv-xscroll -mx-3 flex flex-none items-center gap-2 px-4 pt-2 pb-1">
+    <div
+      className={cn(
+        "wv-xscroll flex flex-none items-center gap-2 px-4",
+        className,
+      )}
+    >
       {lead}
       {tabs.map((tab) => {
         const chosen = tab.id === active;
@@ -63,8 +71,12 @@ export function PhoneChips<Id extends string>({
           </button>
         );
       })}
-      <span className="flex-1" />
-      {sort}
+      {sort === undefined ? null : (
+        <>
+          <span className="flex-1" />
+          {sort}
+        </>
+      )}
     </div>
   );
 }

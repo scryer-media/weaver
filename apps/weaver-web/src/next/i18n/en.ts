@@ -3144,6 +3144,8 @@ export const nextEn: LocaleDictionary = {
   "next.overview.dataToday": "Data today",
   "next.overview.dataPeriods": "week {{week}} · month {{month}} · all {{all}}",
   "next.overview.last30": "Last 30 days",
+  "next.overview.minuteAgo": "1 min ago",
+  "next.overview.speedTrail": "Download speed over the last minute",
   "next.overview.allUp": "all up",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Running",

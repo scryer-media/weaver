@@ -3179,6 +3179,8 @@ export const nextDa: LocaleDictionary = {
   "next.overview.dataToday": "Data i dag",
   "next.overview.dataPeriods": "uge {{week}} · måned {{month}} · i alt {{all}}",
   "next.overview.last30": "Seneste 30 dage",
+  "next.overview.minuteAgo": "for 1 min. siden",
+  "next.overview.speedTrail": "Downloadhastighed det seneste minut",
   "next.overview.allUp": "alle oppe",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Kører",
