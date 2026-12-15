@@ -22,6 +22,7 @@ import {
   isMagnet,
   maxBytes,
 } from "../data/analyzer";
+import { PhonePanel, PhoneRow } from "../components/phone-panel";
 import { formatSize } from "../data/format";
 import { useTorrentAddsOffered } from "../data/use-torrents-shown";
 import { runtimeIds } from "../testids";
@@ -159,9 +160,47 @@ export function AnalyzerPage() {
     }, failed);
   };
 
+  const copy = (current: SupportReport) =>
+    void copySupportReport(current).then((copied) =>
+      setNotice(
+        copied ? t("next.support.copied") : t("next.support.copyBlocked"),
+      ),
+    );
+  const download = (current: SupportReport) =>
+    void downloadSupportReportJson(current).then(
+      () => setNotice(t("next.support.saved")),
+      () => setNotice(t("next.support.failed")),
+    );
+
   return (
     <NextShell
       title={t("next.nav.analyzer")}
+      controlsFlyout={
+        report === null
+          ? undefined
+          : {
+              content: (close) => (
+                <PhonePanel>
+                  <PhoneRow
+                    icon="copy"
+                    label={t("next.support.copyReport")}
+                    onClick={() => {
+                      close();
+                      copy(report);
+                    }}
+                  />
+                  <PhoneRow
+                    icon="downloadFile"
+                    label={t("next.support.downloadJson")}
+                    onClick={() => {
+                      close();
+                      download(report);
+                    }}
+                  />
+                </PhonePanel>
+              ),
+            }
+      }
       note={t(torrentsOn ? "next.analyzer.note" : "next.analyzer.noteNzb")}
       controls={
         report === null ? undefined : (
@@ -169,27 +208,14 @@ export function AnalyzerPage() {
             <SecondaryButton
               testId={runtimeIds.analyzerCopyReport}
               icon="copy"
-              onClick={() => {
-                void copySupportReport(report).then((copied) =>
-                  setNotice(
-                    copied
-                      ? t("next.support.copied")
-                      : t("next.support.copyBlocked"),
-                  ),
-                );
-              }}
+              onClick={() => copy(report)}
             >
               {t("next.support.copyReport")}
             </SecondaryButton>
             <SecondaryButton
               testId={runtimeIds.analyzerDownloadJson}
               icon="downloadFile"
-              onClick={() => {
-                void downloadSupportReportJson(report).then(
-                  () => setNotice(t("next.support.saved")),
-                  () => setNotice(t("next.support.failed")),
-                );
-              }}
+              onClick={() => download(report)}
             >
               {t("next.support.downloadJson")}
             </SecondaryButton>
