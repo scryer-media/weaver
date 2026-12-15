@@ -51,14 +51,20 @@ type harnessOwner struct {
 
 // startHarnessRun makes this process the owner of every project it and its
 // children bring up. A command started by another keeps its parent as the
-// owner. A top-level full, scenarios or release-gate run also sweeps what
-// dead owners left.
-func startHarnessRun(command string) {
+// owner. It reports whether this process became the owner.
+func startHarnessRun(command string) bool {
 	if strings.TrimSpace(os.Getenv(harnessOwnerPIDEnv)) != "" {
-		return
+		return false
 	}
 	setEnv(harnessOwnerPIDEnv, strconv.Itoa(os.Getpid()))
 	setEnv(harnessOwnerRunEnv, fmt.Sprintf("%s-%s-%d", command, time.Now().UTC().Format("20060102-150405"), os.Getpid()))
+	return true
+}
+
+// sweepDeadHarnessRuns removes what dead owners left, for a top-level full,
+// scenarios or release-gate run. It asks the container engine, so it runs
+// once the engine the run uses is chosen.
+func sweepDeadHarnessRuns(command string) {
 	switch command {
 	case "full", "scenarios", "release-gate":
 	default:
