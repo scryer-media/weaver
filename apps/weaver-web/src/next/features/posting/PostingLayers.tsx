@@ -6,6 +6,7 @@ import { useMutation, useQuery } from "urql";
 import {
   DELETE_POSTING_PROFILE_MUTATION,
   POSTING_LAYERS_QUERY,
+  POSTING_SERVER_CHOICES_QUERY,
   SAVE_POSTING_DEFAULTS_MUTATION,
   SAVE_POSTING_PROFILE_MUTATION,
 } from "@/graphql/posting";
@@ -26,7 +27,11 @@ import {
   type PostingSettingsLayer,
 } from "./data";
 import { LayerFields } from "./LayerFields";
-import type { PostingLayersData } from "./NewPostingJob";
+import type {
+  PostingLayersData,
+  PostingServerChoicesData,
+} from "./NewPostingJob";
+import { ServerPicker } from "./ServerPicker";
 
 /** What is being edited: the saved defaults, a saved profile, or a new one. */
 type Editing =
@@ -35,6 +40,7 @@ type Editing =
       kind: "profile";
       name: string;
       layer: PostingSettingsLayer;
+      servers: number[];
       isNew: boolean;
     };
 
@@ -44,10 +50,15 @@ export function PostingLayers() {
   const [{ data, error }, reexecute] = useQuery<PostingLayersData>({
     query: POSTING_LAYERS_QUERY,
   });
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [, saveDefaults] = useMutation(SAVE_POSTING_DEFAULTS_MUTATION);
   const [, saveProfile] = useMutation(SAVE_POSTING_PROFILE_MUTATION);
   const [, deleteProfile] = useMutation(DELETE_POSTING_PROFILE_MUTATION);
-  const [editing, setEditing] = useState<Editing | null>(null);
+  // The servers a profile may choose, read only while a profile is edited.
+  const [{ data: choices }] = useQuery<PostingServerChoicesData>({
+    query: POSTING_SERVER_CHOICES_QUERY,
+    pause: editing?.kind !== "profile",
+  });
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -78,6 +89,7 @@ export function PostingLayers() {
         : await saveProfile({
             name: editing.name.trim(),
             settings: layerInput(editing.layer),
+            servers: editing.servers,
           });
     setBusy(false);
     if (result.error) {
@@ -146,6 +158,7 @@ export function PostingLayers() {
                 kind: "profile",
                 name: "",
                 layer: EMPTY_LAYER,
+                servers: [],
                 isNew: true,
               })
             }
@@ -174,6 +187,7 @@ export function PostingLayers() {
                     kind: "profile",
                     name: profile.name,
                     layer: layerOf(profile.settings),
+                    servers: profile.servers,
                     isNew: false,
                   })
                 }
@@ -208,6 +222,21 @@ export function PostingLayers() {
               resolved={null}
               onValidChange={setFieldsValid}
             />
+            {choices ? (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12.5px] font-medium">
+                  {t("next.providers.servers")}
+                </span>
+                <span className="text-[12px] text-wv-faint">
+                  {t("next.posting.help.profileServers")}
+                </span>
+                <ServerPicker
+                  value={editing.servers}
+                  choices={choices.servers}
+                  onChange={(servers) => setEditing({ ...editing, servers })}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </DetailBlock>

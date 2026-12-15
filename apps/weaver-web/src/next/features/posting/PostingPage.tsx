@@ -13,6 +13,7 @@ import { Tabs } from "../../components/Tabs";
 import { Segmented, SecondaryButton } from "../../components/controls";
 import { UploadOnly, useUploadAddsOffered } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
+import { postingIds } from "@/next/testids";
 import { NextRouteFallback } from "../../shell/route-states";
 import {
   offeredKinds,
@@ -61,6 +62,7 @@ function PostingScreen() {
           tabs={tabs.map((id) => ({ id, label: t(`next.posting.tab.${id}`) }))}
           active={active}
           onSelect={select}
+          testId={postingIds.tabs}
           right={
             active === "jobs" ? (
               <PostingStatusFilter value={status} onChange={setStatus} />

@@ -3282,8 +3282,38 @@ export const nextZh: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "发布路由不可用",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "无法连接服务器；仍在重试",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "服务器连接出错；正在等待重新连接",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "服务器连接均在使用中；正在等待空闲连接",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY": "服务器暂不提供连接；稍后重试",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED": "服务器拒绝登录；等待重试",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED": "服务器拒绝发帖；等待重试",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "所有服务器都拒绝了该账户或其登录",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "所有服务器都拒绝发帖",
+  "next.posting.reason.REJECTED":
+    "服务器拒绝了一篇文章，换用新的 Message-ID 后仍被拒绝",
+  "next.posting.reason.CHECK_NEVER_FOUND": "发帖后始终未在服务器上找到文章",
+  "next.posting.reason.RESENDS_EXHAUSTED": "服务器出错后文章重发次数过多",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "服务器以错误回复文章的次数过多",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED": "文章的连接断开次数过多",
+  "next.posting.reason.INPUT_CHANGED": "发帖期间输入文件发生了变化",
+  "next.posting.reason.INPUT_UNREADABLE": "发帖期间无法读取输入文件",
+  "next.posting.lastTry": "最后一次尝试",
+  "next.posting.lastTry.server": "服务器",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "阶段",
+  "next.posting.lastTry.reply": "最后回复",
+  "next.posting.lastTry.sends": "发送次数",
+  "next.posting.lastTry.messageIds": "Message-ID 数",
+  "next.posting.stage.DIAL": "正在连接",
+  "next.posting.stage.LOGIN": "正在登录",
+  "next.posting.stage.AT_POST": "POST 时",
+  "next.posting.stage.SENDING": "正在发送文章",
+  "next.posting.stage.AWAITING_REPLY": "正在等待回复",
+  "next.posting.stage.CHECK": "正在检查",
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.firstRunNote":
@@ -3309,6 +3339,19 @@ export const nextZh: LocaleDictionary = {
   "next.posting.planPayload": "有效数据",
   "next.posting.planRecovery": "恢复",
   "next.posting.planStaging": "暂存空间",
+  "next.posting.serverPostingRoute": "发帖路由：{{name}}",
+  "next.posting.serverDownloadRoute": "下载路由：{{name}}",
+  "next.posting.noPostingServers": "没有可发帖的服务器。",
+  "next.posting.allPostingServers": "所有允许发帖的服务器",
+  "next.posting.useProfileServers": "使用配置文件的服务器",
+  "next.posting.addServer": "添加服务器",
+  "next.posting.removeServer": "移除服务器",
+  "next.posting.serverMayNotPost": "当前无法发帖",
+  "next.posting.serverGone": "服务器 {{id}}（已删除）",
+  "next.posting.help.servers":
+    "任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
+  "next.posting.help.profileServers":
+    "此配置文件的任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
   "next.posting.preview": "预览",
   "next.posting.start": "开始",
   "next.posting.profileName": "配置文件名称",
@@ -3377,6 +3420,27 @@ export const nextZh: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} 个文件",
   "next.posting.planEmptyFolders.one": "{{count}} 个文件夹",
   "next.posting.planEmptyFolders.other": "{{count}} 个文件夹",
+  "next.posting.renamedTitle.one": "{{count}} 个文件的名称将更改",
+  "next.posting.renamedTitle.other": "{{count}} 个文件的名称将更改",
+  "next.posting.renamedMore.one": "另有 {{count}} 个未列出",
+  "next.posting.renamedMore.other": "另有 {{count}} 个未列出",
+  "next.posting.renameReason.NOT_UTF8": "不是 UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "控制字符",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3 不允许",
+  "next.posting.renameReason.TOO_LONG": "对标头行而言过长",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING": "与另一个文件同名",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "与另一文件夹中的文件同名",
+  "next.posting.renameSetName": "在恢复集或压缩包中的名称：{{name}}",
+  "next.posting.leftOutTitle.one": "已排除 {{count}} 个系统文件",
+  "next.posting.leftOutTitle.other": "已排除 {{count}} 个系统文件",
+  "next.posting.leftOutNote":
+    "操作系统放在文件旁边的文件（如 .DS_Store 或 Thumbs.db）不会发布。",
+  "next.posting.planFolders": "文件夹",
+  "next.posting.planFoldersKept":
+    "文件以各自的名称发布；只有恢复集或压缩包保留其文件夹。",
+  "next.posting.planFoldersLost":
+    "文件以各自的名称发布，且没有任何内容保留其文件夹：下载后它们会全部放在同一个文件夹中。",
   "next.posting.planRecoveryNote":
     "随任务一起发布的恢复文件，占有效数据的 {{share}}。",
   "next.posting.planRecoveryNoteBare": "随任务一起发布的恢复文件。",

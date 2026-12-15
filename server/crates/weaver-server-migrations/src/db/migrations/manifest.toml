@@ -2207,3 +2207,54 @@ kind = "sql"
 file = "migrations/0149_torrent_upload/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 150
+description = "upload jobs keep the distinct articles accepted"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_accepted_articles/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_upload_job_accepted_articles/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 151
+description = "upload jobs keep the servers they chose"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0151_upload_job_servers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0151_upload_job_servers/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 152
+description = "failed upload jobs keep the reason and their last try"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_upload_job_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_upload_job_failure/postgres.sql"
+engine = "postgres"
+scope = "all"

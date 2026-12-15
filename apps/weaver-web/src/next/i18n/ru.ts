@@ -3759,4 +3759,84 @@ export const nextRu: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Если выключено, публикации уходят по собственному маршруту, заданному ниже.",
   "next.providers.testPosting": "Проверить маршрут публикации",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "У сервера были ошибки соединения; ожидание повторного подключения",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Сервер пока не даёт соединение; скоро новая попытка",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Сервер отклонил вход; ожидание новой попытки",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Сервер отказал в публикации; ожидание новой попытки",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Все серверы отклонили учётную запись или вход",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Все серверы отказали в публикации",
+  "next.posting.reason.REJECTED":
+    "Сервер отклонил статью, в том числе с новым Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Статья так и не найдена на сервере после публикации",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Статья отправлялась повторно слишком много раз после ошибок сервера",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Сервер слишком много раз ответил на статью ошибкой",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Соединение при отправке статьи обрывалось слишком много раз",
+  "next.posting.reason.INPUT_CHANGED":
+    "Входной файл изменился во время публикации",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Не удалось прочитать входной файл во время публикации",
+  "next.posting.lastTry": "Последняя попытка",
+  "next.posting.lastTry.server": "Сервер",
+  "next.posting.lastTry.stage": "Этап",
+  "next.posting.lastTry.reply": "Последний ответ",
+  "next.posting.lastTry.sends": "Отправки",
+  "next.posting.stage.DIAL": "Подключение",
+  "next.posting.stage.LOGIN": "Вход",
+  "next.posting.stage.AT_POST": "На команде POST",
+  "next.posting.stage.SENDING": "Отправка статьи",
+  "next.posting.stage.AWAITING_REPLY": "Ожидание ответа",
+  "next.posting.stage.CHECK": "Проверка",
+  "next.posting.serverPostingRoute": "Маршрут публикации: {{name}}",
+  "next.posting.serverDownloadRoute": "Маршрут загрузки: {{name}}",
+  "next.posting.noPostingServers": "Ни на один сервер нельзя публиковать.",
+  "next.posting.allPostingServers": "Все серверы, разрешающие публикацию",
+  "next.posting.useProfileServers": "Использовать серверы профиля",
+  "next.posting.addServer": "Добавить сервер",
+  "next.posting.removeServer": "Убрать сервер",
+  "next.posting.serverMayNotPost": "Сейчас публиковать нельзя",
+  "next.posting.serverGone": "Сервер {{id}}, удалён",
+  "next.posting.help.servers":
+    "Серверы, на которые публикует задание, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
+  "next.posting.help.profileServers":
+    "Серверы, на которые публикуют задания профиля, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
+  "next.posting.renamedTitle.one": "{{count}} файл получит изменённое имя",
+  "next.posting.renamedTitle.few": "{{count}} файла получат изменённое имя",
+  "next.posting.renamedTitle.many": "{{count}} файлов получат изменённое имя",
+  "next.posting.renamedTitle.other": "{{count}} файла получат изменённое имя",
+  "next.posting.renamedMore.one": "Ещё {{count}}, не показан",
+  "next.posting.renamedMore.few": "Ещё {{count}}, не показаны",
+  "next.posting.renamedMore.many": "Ещё {{count}}, не показаны",
+  "next.posting.renamedMore.other": "Ещё {{count}}, не показаны",
+  "next.posting.renameReason.NOT_UTF8": "Не UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Управляющий символ",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Не допускается в PAR3",
+  "next.posting.renameReason.TOO_LONG": "Слишком длинное для строки заголовка",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Такое же имя, как у другого файла",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Такое же имя, как у файла в другой папке",
+  "next.posting.renameSetName": "В наборе восстановления или архиве: {{name}}",
+  "next.posting.leftOutTitle.one": "Пропущен {{count}} системный файл",
+  "next.posting.leftOutTitle.few": "Пропущено {{count}} системных файла",
+  "next.posting.leftOutTitle.many": "Пропущено {{count}} системных файлов",
+  "next.posting.leftOutTitle.other": "Пропущено {{count}} системного файла",
+  "next.posting.leftOutNote":
+    "Файлы, которые операционная система хранит рядом с вашими, например .DS_Store или Thumbs.db, не публикуются.",
+  "next.posting.planFolders": "Папки",
+  "next.posting.planFoldersKept":
+    "Файлы публикуются под собственными именами; их папки сохраняет только набор восстановления или архив.",
+  "next.posting.planFoldersLost":
+    "Файлы публикуются под собственными именами, и их папки ничто не сохраняет: при загрузке все они попадут в одну папку.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

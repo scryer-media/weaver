@@ -3792,4 +3792,85 @@ export const nextRo: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Când este dezactivat, postările ies pe o rută proprie, setată mai jos.",
   "next.providers.testPosting": "Testează ruta de postare",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serverul a avut erori de conexiune; se așteaptă reconectarea",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serverul nu oferă conexiuni momentan; se reîncearcă în curând",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serverul a refuzat autentificarea; se așteaptă o nouă încercare",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serverul a refuzat postarea; se așteaptă o nouă încercare",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Toate serverele au refuzat contul sau autentificarea acestuia",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Toate serverele au refuzat postarea",
+  "next.posting.reason.REJECTED":
+    "Serverul a respins un articol, chiar și cu un Message-ID nou",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Un articol nu a fost găsit niciodată pe server după postare",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Un articol a fost retrimis de prea multe ori după erori ale serverului",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serverul a răspuns cu erori la un articol de prea multe ori",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Conexiunea unui articol s-a întrerupt de prea multe ori",
+  "next.posting.reason.INPUT_CHANGED":
+    "Un fișier de intrare s-a schimbat în timpul postării",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Un fișier de intrare nu a putut fi citit în timpul postării",
+  "next.posting.lastTry": "Ultima încercare",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Etapă",
+  "next.posting.lastTry.reply": "Ultimul răspuns",
+  "next.posting.lastTry.sends": "Trimiteri",
+  "next.posting.stage.DIAL": "Se conectează",
+  "next.posting.stage.LOGIN": "Se autentifică",
+  "next.posting.stage.AT_POST": "La comanda POST",
+  "next.posting.stage.SENDING": "Se trimite articolul",
+  "next.posting.stage.AWAITING_REPLY": "Se așteaptă răspunsul",
+  "next.posting.stage.CHECK": "Se verifică",
+  "next.posting.serverPostingRoute": "Ruta de postare: {{name}}",
+  "next.posting.serverDownloadRoute": "Ruta de descărcare: {{name}}",
+  "next.posting.noPostingServers": "Nu se poate posta pe niciun server.",
+  "next.posting.allPostingServers": "Toate serverele care permit postarea",
+  "next.posting.useProfileServers": "Folosește serverele profilului",
+  "next.posting.addServer": "Adaugă un server",
+  "next.posting.removeServer": "Elimină serverul",
+  "next.posting.serverMayNotPost": "Nu se poate posta acum",
+  "next.posting.serverGone": "Serverul {{id}}, șters",
+  "next.posting.help.servers":
+    "Serverele pe care postează sarcina, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
+  "next.posting.help.profileServers":
+    "Serverele pe care postează sarcinile profilului, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
+  "next.posting.renamedTitle.one":
+    "{{count}} fișier va primi un nume modificat",
+  "next.posting.renamedTitle.few":
+    "{{count}} fișiere vor primi un nume modificat",
+  "next.posting.renamedTitle.other":
+    "{{count}} de fișiere vor primi un nume modificat",
+  "next.posting.renamedMore.one": "Încă {{count}}, nelistat",
+  "next.posting.renamedMore.few": "Încă {{count}}, nelistate",
+  "next.posting.renamedMore.other": "Încă {{count}}, nelistate",
+  "next.posting.renameReason.NOT_UTF8": "Nu este UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Caracter de control",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Nepermis în PAR3",
+  "next.posting.renameReason.TOO_LONG": "Prea lung pentru o linie de antet",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Același nume ca alt fișier",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Același nume ca un fișier din alt dosar",
+  "next.posting.renameSetName":
+    "În setul de recuperare sau în arhivă: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} fișier de sistem omis",
+  "next.posting.leftOutTitle.few": "{{count}} fișiere de sistem omise",
+  "next.posting.leftOutTitle.other": "{{count}} de fișiere de sistem omise",
+  "next.posting.leftOutNote":
+    "Fișierele pe care sistemul de operare le păstrează lângă ale tale, precum .DS_Store sau Thumbs.db, nu sunt postate.",
+  "next.posting.planFolders": "Dosare",
+  "next.posting.planFoldersKept":
+    "Fișierele sunt postate sub propriile nume; doar setul de recuperare sau arhiva le păstrează dosarele.",
+  "next.posting.planFoldersLost":
+    "Fișierele sunt postate sub propriile nume și nimic nu le păstrează dosarele: o descărcare le pune pe toate într-un singur dosar.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

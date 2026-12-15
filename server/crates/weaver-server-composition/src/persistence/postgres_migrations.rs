@@ -932,6 +932,114 @@ mod tests {
         .await;
     }
 
+    // 0150: an upload job kept before it reads no accepted articles, and the
+    // count is stored once a run ends.
+    #[tokio::test]
+    async fn postgres_0150_gives_upload_jobs_an_accepted_article_count_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 149, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, 0);
+            sqlx::query("UPDATE upload_jobs SET accepted_articles = 7 WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let stored: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, 7);
+        })
+        .await;
+    }
+
+    // 0151: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn postgres_0151_gives_upload_jobs_their_chosen_servers_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 150, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let servers = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT servers FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(servers(pool.clone()).await, None);
+            sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+        })
+        .await;
+    }
+
+    // 0152: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn postgres_0152_gives_upload_jobs_a_failure_reason_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 151, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let failure = |pool: PgPool| async move {
+                sqlx::query_as::<_, (Option<String>, Option<i64>, Option<i64>)>(
+                    "SELECT error_reason, failed_reply_code, failed_message_ids \
+                     FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(failure(pool.clone()).await, (None, None, None));
+            sqlx::query(
+                "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_reply_code = 441, \
+                 failed_message_ids = 2 WHERE id = 10000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                failure(pool).await,
+                (Some("REJECTED".to_owned()), Some(441), Some(2))
+            );
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

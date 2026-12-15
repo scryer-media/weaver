@@ -23,19 +23,84 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES,
-    MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, RemovedFiles, SavedState, Settle,
-    StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
-    UploadKind, UploadStatus, UploadTorrentRow,
+    FIRST_SETTLED_CODE, JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES,
+    MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob,
+    RemovedFiles, RunTotals, SavedState, Settle, StatusCounts, TorrentJobFormat, TorrentOptions,
+    TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
-    MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, SettingsDecodeError, check_profile_name,
-    decode_settings, encode_settings,
+    MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
+    check_profile_name, check_servers, decode_profile, decode_settings, encode_profile,
+    encode_settings,
 };
 
 const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settled_at, profile_name, \
-     base_dir, total_bytes, total_articles, posted_articles, failed_tries, reposts, elapsed_ms, \
-     error_code, error_text, nzb_path, nzb_len, nzb_blake3, staging_dir";
+     base_dir, total_bytes, total_articles, posted_articles, accepted_articles, failed_tries, \
+     reposts, elapsed_ms, \
+     error_code, error_text, error_reason, failed_server, failed_message_id, failed_stage, \
+     failed_reply_code, failed_reply_text, failed_sends, failed_message_ids, \
+     nzb_path, nzb_len, nzb_blake3, staging_dir, servers";
+
+// The columns a job's failure is kept in, in the order `failure_args`
+// gives them.
+const FAILURE_COLUMNS: [&str; 8] = [
+    "error_reason",
+    "failed_server",
+    "failed_message_id",
+    "failed_stage",
+    "failed_reply_code",
+    "failed_reply_text",
+    "failed_sends",
+    "failed_message_ids",
+];
+
+// `SET` assignments clearing every failure column.
+const CLEAR_FAILURE: &str = "error_reason = NULL, failed_server = NULL, \
+     failed_message_id = NULL, failed_stage = NULL, failed_reply_code = NULL, \
+     failed_reply_text = NULL, failed_sends = NULL, failed_message_ids = NULL";
+
+// A failure's fields as written, each cut to `MAX_FAILURE_FIELD_CHARS`.
+fn failure_args(failure: Option<&JobFailure>) -> [SqlArg; 8] {
+    let cut = |text: &str| -> String { text.chars().take(MAX_FAILURE_FIELD_CHARS).collect() };
+    let last = failure.and_then(|failure| failure.last_try.as_ref());
+    [
+        SqlArg::OptText(failure.map(|failure| cut(&failure.reason))),
+        SqlArg::OptText(last.and_then(|last| last.server.as_deref().map(cut))),
+        SqlArg::OptText(last.and_then(|last| last.message_id.as_deref().map(cut))),
+        SqlArg::OptText(last.map(|last| cut(&last.stage))),
+        SqlArg::OptI64(last.and_then(|last| last.reply_code.map(i64::from))),
+        SqlArg::OptText(last.and_then(|last| last.reply_text.as_deref().map(cut))),
+        SqlArg::OptI64(last.and_then(|last| last.sends.map(i64::from))),
+        SqlArg::OptI64(last.and_then(|last| last.message_ids.map(i64::from))),
+    ]
+}
+
+fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
+    let Some(reason) = row.opt_text("error_reason")? else {
+        return Ok(None);
+    };
+    let small = |column: &str| -> Result<Option<u32>, StateError> {
+        row.opt_i64(column)?
+            .map(|value| u32::try_from(value).map_err(|_| corrupt(column, value)))
+            .transpose()
+    };
+    let last_try = match row.opt_text("failed_stage")? {
+        Some(stage) => Some(LastTry {
+            server: row.opt_text("failed_server")?,
+            message_id: row.opt_text("failed_message_id")?,
+            stage,
+            reply_code: row
+                .opt_i64("failed_reply_code")?
+                .map(|code| u16::try_from(code).map_err(|_| corrupt("reply code", code)))
+                .transpose()?,
+            reply_text: row.opt_text("failed_reply_text")?,
+            sends: small("failed_sends")?,
+            message_ids: small("failed_message_ids")?,
+        }),
+        None => None,
+    };
+    Ok(Some(JobFailure { reason, last_try }))
+}
 
 // A torrent job's row as lists read it: none of the text its .torrent
 // carries, which `upload_torrent_texts` keeps.
@@ -74,6 +139,8 @@ pub enum StoreError {
     Tags(String),
     #[error("{0}")]
     TorrentOptions(String),
+    #[error(transparent)]
+    Servers(#[from] ServerChoiceError),
 }
 
 // The most tags one posting job takes, and the longest tag in bytes.
@@ -140,6 +207,9 @@ pub struct PostingProfile {
     pub id: i64,
     pub name: String,
     pub settings: PostingSettings,
+    // The servers its jobs post to, in the order they take them; empty for
+    // every server that may post.
+    pub servers: Vec<u32>,
 }
 
 // The posting tables of one database, and counts of the write
@@ -184,12 +254,14 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
         total_articles: count(row, "total_articles")?,
         counters: UploadCounters {
             posted_articles: count(row, "posted_articles")?,
+            accepted_articles: count(row, "accepted_articles")?,
             failed_tries: count(row, "failed_tries")?,
             reposts: count(row, "reposts")?,
             elapsed_ms: count(row, "elapsed_ms")?,
         },
         error_code: row.opt_text("error_code")?,
         error_text: row.opt_text("error_text")?,
+        failure: failure_from_row(row)?,
         nzb_path: row.opt_text("nzb_path")?,
         nzb_len: row
             .opt_i64("nzb_len")?
@@ -197,6 +269,10 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             .transpose()?,
         nzb_blake3,
         staging_dir: row.opt_text("staging_dir")?,
+        servers: match row.opt_text("servers")? {
+            Some(text) => decode_servers(&text)?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -271,6 +347,19 @@ fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
     })
 }
 
+// A job's chosen servers as stored: a JSON array of ids, or none for every
+// server that may post.
+fn encode_servers(servers: &[u32]) -> Option<String> {
+    (!servers.is_empty()).then(|| serde_json::to_string(servers).unwrap_or_default())
+}
+
+fn decode_servers(text: &str) -> Result<Vec<u32>, StateError> {
+    let servers: Vec<u32> =
+        serde_json::from_str(text).map_err(|error| corrupt("servers", error))?;
+    check_servers(&servers).map_err(|error| corrupt("servers", error))?;
+    Ok(servers)
+}
+
 fn db_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -282,12 +371,20 @@ fn id_list(ids: &[u64]) -> (String, Vec<SqlArg>) {
     )
 }
 
-fn counter_args(counters: &UploadCounters) -> [SqlArg; 4] {
+fn counter_args(counters: &UploadCounters) -> [SqlArg; 5] {
     [
         SqlArg::I64(db_i64(counters.posted_articles)),
+        SqlArg::I64(db_i64(counters.accepted_articles)),
         SqlArg::I64(db_i64(counters.failed_tries)),
         SqlArg::I64(db_i64(counters.reposts)),
         SqlArg::I64(db_i64(counters.elapsed_ms)),
+    ]
+}
+
+fn totals_args(totals: Option<RunTotals>) -> [SqlArg; 2] {
+    [
+        SqlArg::OptI64(totals.map(|totals| db_i64(totals.bytes))),
+        SqlArg::OptI64(totals.map(|totals| db_i64(totals.articles))),
     ]
 }
 
@@ -386,6 +483,7 @@ where
             return Err(StoreError::StateTooLarge(job.plan.len()));
         }
         check_tags(&job.tags)?;
+        check_servers(&job.servers)?;
         let tagged = !job.tags.is_empty();
         let _writer = tagged.then(|| self.db.tag_cache().lock_writer());
         let datastore = self.db.datastore();
@@ -412,8 +510,8 @@ where
                     tx.execute(
                         "INSERT INTO upload_jobs (id, kind, name, status, created_at, \
                          profile_name, base_dir, total_bytes, total_articles, staging_bytes, \
-                         settled_at, error_code, error_text) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                         settled_at, error_code, error_text, servers) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
                             SqlArg::I64(job.kind.code()),
@@ -428,6 +526,7 @@ where
                             SqlArg::OptI64(settled_at),
                             SqlArg::OptText(code),
                             SqlArg::OptText(text),
+                            SqlArg::OptText(encode_servers(&job.servers)),
                         ],
                     )
                     .await?;
@@ -715,7 +814,8 @@ where
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.move_all", |tx| {
                 let mut sql = format!(
-                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
+                     {CLEAR_FAILURE} \
                      WHERE kind = {{}} AND status IN ({codes})"
                 );
                 let mut args = vec![
@@ -755,7 +855,8 @@ where
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.set_status", |tx| {
                 let sql = format!(
-                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}} \
+                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
+                     {CLEAR_FAILURE} \
                      WHERE id = {{}} AND status IN ({codes})"
                 );
                 let args = [
@@ -785,10 +886,13 @@ where
                 Box::pin(async move {
                     let moved = tx
                         .execute(
-                            "UPDATE upload_jobs SET status = {}, error_code = NULL, \
-                             error_text = NULL, started_at = COALESCE(started_at, {}), \
-                             staging_dir = COALESCE(staging_dir, {}) \
-                             WHERE id = {} AND status = {}",
+                            &format!(
+                                "UPDATE upload_jobs SET status = {{}}, error_code = NULL, \
+                                 error_text = NULL, {CLEAR_FAILURE}, \
+                                 started_at = COALESCE(started_at, {{}}), \
+                                 staging_dir = COALESCE(staging_dir, {{}}) \
+                                 WHERE id = {{}} AND status = {{}}"
+                            ),
                             &[
                                 SqlArg::I64(UploadStatus::Preparing.code()),
                                 SqlArg::I64(now),
@@ -871,6 +975,22 @@ where
         })
     }
 
+    // Job `id`'s saved plan alone, while it has one: from its make until it
+    // settles.
+    pub fn load_plan(&self, id: u64) -> Result<Option<Vec<u8>>, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT plan FROM upload_job_state WHERE job_id = {}",
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            .map(|row| row.bytes("plan"))
+            .transpose()
+        })
+    }
+
     // A checkpoint save: the checkpoint, the row's counters and, when it
     // moved, its status, in one transaction. The plan is not written. A
     // settled job is left as it is, its checkpoint not written again.
@@ -891,18 +1011,20 @@ where
             SqlRuntime::run_in_transaction(&datastore, "upload.save_progress", |tx| {
                 let checkpoint = Arc::clone(&checkpoint);
                 Box::pin(async move {
-                    let [posted, failed, reposts, elapsed] = counter_args(&counters);
+                    let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
                     let moved = match status {
                         Some(status) => {
                             tx.execute(
                                 &format!(
                                     "UPDATE upload_jobs SET posted_articles = {{}}, \
-                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                                     accepted_articles = {{}}, failed_tries = {{}}, \
+                                     reposts = {{}}, elapsed_ms = {{}}, \
                                      status = {{}} WHERE id = {{}} \
                                      AND status < {FIRST_SETTLED_CODE}"
                                 ),
                                 &[
                                     posted,
+                                    accepted,
                                     failed,
                                     reposts,
                                     elapsed,
@@ -916,10 +1038,18 @@ where
                             tx.execute(
                                 &format!(
                                     "UPDATE upload_jobs SET posted_articles = {{}}, \
-                                     failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}} \
+                                     accepted_articles = {{}}, failed_tries = {{}}, \
+                                     reposts = {{}}, elapsed_ms = {{}} \
                                      WHERE id = {{}} AND status < {FIRST_SETTLED_CODE}"
                                 ),
-                                &[posted, failed, reposts, elapsed, SqlArg::I64(db_i64(id))],
+                                &[
+                                    posted,
+                                    accepted,
+                                    failed,
+                                    reposts,
+                                    elapsed,
+                                    SqlArg::I64(db_i64(id)),
+                                ],
                             )
                             .await?
                         }
@@ -946,36 +1076,53 @@ where
         Ok(())
     }
 
-    // A run of job `id` stopped short of settling it: its counters and
-    // status, the state kept. A settled job is left as it is.
+    // A run of job `id` stopped short of settling it: its counters, its
+    // real totals once the run knew them, and its status, the state kept;
+    // with why, when it stopped on an error, and where (`failure`). A
+    // settled job is left as it is.
     pub fn stopped(
         &self,
         id: u64,
         status: UploadStatus,
         counters: UploadCounters,
+        totals: Option<RunTotals>,
         error: Option<(String, String)>,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         let (code, text) = error.unzip();
+        let failure = failure_args(failure);
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
-                let [posted, failed, reposts, elapsed] = counter_args(&counters);
-                let args = [
+                let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
+                let [total_bytes, total_articles] = totals_args(totals);
+                let mut args = vec![
                     SqlArg::I64(status.code()),
                     posted,
+                    accepted,
                     failed,
                     reposts,
                     elapsed,
+                    total_bytes,
+                    total_articles,
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
-                    SqlArg::I64(db_i64(id)),
                 ];
+                args.extend(failure.clone());
+                args.push(SqlArg::I64(db_i64(id)));
+                let failure_set = FAILURE_COLUMNS
+                    .iter()
+                    .map(|column| format!("{column} = {{}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 Box::pin(async move {
                     tx.execute(
                         &format!(
                             "UPDATE upload_jobs SET status = {{}}, posted_articles = {{}}, \
-                             failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
-                             error_code = {{}}, error_text = {{}} WHERE id = {{}} \
+                             accepted_articles = {{}}, failed_tries = {{}}, reposts = {{}}, \
+                             elapsed_ms = {{}}, total_bytes = COALESCE({{}}, total_bytes), \
+                             total_articles = COALESCE({{}}, total_articles), \
+                             error_code = {{}}, error_text = {{}}, {failure_set} WHERE id = {{}} \
                              AND status < {FIRST_SETTLED_CODE}"
                         ),
                         &args,
@@ -1021,7 +1168,9 @@ where
                 let settle = Arc::clone(&settle);
                 let torrent = Arc::clone(&torrent);
                 Box::pin(async move {
-                    let [posted, failed, reposts, elapsed] = counter_args(&settle.counters);
+                    let [posted, accepted, failed, reposts, elapsed] =
+                        counter_args(&settle.counters);
+                    let [total_bytes, total_articles] = totals_args(settle.totals);
                     let (code, text) = settle.error.clone().unzip();
                     let (nzb_path, nzb_len, nzb_blake3) = match &settle.nzb {
                         Some((path, len, hash)) => {
@@ -1029,27 +1178,42 @@ where
                         }
                         None => (None, None, None),
                     };
+                    let failure_set = FAILURE_COLUMNS
+                        .iter()
+                        .map(|column| format!("{column} = {{}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut args = vec![
+                        SqlArg::I64(settle.status.code()),
+                        SqlArg::I64(settle.settled_at),
+                        posted,
+                        accepted,
+                        failed,
+                        reposts,
+                        elapsed,
+                        total_bytes,
+                        total_articles,
+                        SqlArg::OptText(code),
+                        SqlArg::OptText(text),
+                    ];
+                    args.extend(failure_args(settle.failure.as_ref()));
+                    args.extend([
+                        SqlArg::OptText(nzb_path),
+                        SqlArg::OptI64(nzb_len),
+                        SqlArg::OptBytes(nzb_blake3),
+                        SqlArg::I64(db_i64(id)),
+                    ]);
                     tx.execute(
-                        "UPDATE upload_jobs SET status = {}, settled_at = {}, \
-                         posted_articles = {}, failed_tries = {}, reposts = {}, elapsed_ms = {}, \
-                         total_articles = COALESCE({}, total_articles), error_code = {}, \
-                         error_text = {}, nzb_path = {}, nzb_len = {}, nzb_blake3 = {} \
-                         WHERE id = {}",
-                        &[
-                            SqlArg::I64(settle.status.code()),
-                            SqlArg::I64(settle.settled_at),
-                            posted,
-                            failed,
-                            reposts,
-                            elapsed,
-                            SqlArg::OptI64(settle.total_articles.map(db_i64)),
-                            SqlArg::OptText(code),
-                            SqlArg::OptText(text),
-                            SqlArg::OptText(nzb_path),
-                            SqlArg::OptI64(nzb_len),
-                            SqlArg::OptBytes(nzb_blake3),
-                            SqlArg::I64(db_i64(id)),
-                        ],
+                        &format!(
+                            "UPDATE upload_jobs SET status = {{}}, settled_at = {{}}, \
+                             posted_articles = {{}}, accepted_articles = {{}}, \
+                             failed_tries = {{}}, reposts = {{}}, elapsed_ms = {{}}, \
+                             total_bytes = COALESCE({{}}, total_bytes), \
+                             total_articles = COALESCE({{}}, total_articles), error_code = {{}}, \
+                             error_text = {{}}, {failure_set}, nzb_path = {{}}, nzb_len = {{}}, \
+                             nzb_blake3 = {{}} WHERE id = {{}}"
+                        ),
+                        &args,
                     )
                     .await?;
                     if let Some((made, seed_job_id)) = torrent.as_ref() {
@@ -1415,10 +1579,12 @@ where
         })?;
         rows.into_iter()
             .map(|(id, name, settings)| {
+                let (settings, servers) = decode_profile(&settings)?;
                 Ok(PostingProfile {
                     id,
                     name,
-                    settings: decode_settings(&settings)?,
+                    settings,
+                    servers,
                 })
             })
             .collect()
@@ -1440,26 +1606,31 @@ where
             .transpose()
         })?;
         row.map(|(id, name, settings)| {
+            let (settings, servers) = decode_profile(&settings)?;
             Ok(PostingProfile {
                 id,
                 name,
-                settings: decode_settings(&settings)?,
+                settings,
+                servers,
             })
         })
         .transpose()
     }
 
-    // Save profile `name`, made when there is none, refused past
-    // `MAX_PROFILES`.
+    // Save profile `name` with its chosen `servers`, made when there is
+    // none, refused past `MAX_PROFILES`, and for a list past its bound or
+    // naming a server twice.
     pub fn save_profile(
         &self,
         name: &str,
         settings: &PostingSettings,
+        servers: &[u32],
     ) -> Result<PostingProfile, StoreError> {
         if !check_profile_name(name) {
             return Err(StoreError::ProfileName(name.to_owned()));
         }
-        let text = encode_settings(settings)?;
+        check_servers(servers)?;
+        let text = encode_profile(settings, servers)?;
         let datastore = self.db.datastore();
         let owned = name.to_owned();
         let saved = self.db.run_sql_blocking(async move {
@@ -1512,6 +1683,7 @@ where
             id,
             name: name.to_owned(),
             settings: settings.clone(),
+            servers: servers.to_vec(),
         })
     }
 

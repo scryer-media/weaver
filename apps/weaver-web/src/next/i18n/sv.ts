@@ -3660,4 +3660,78 @@ export const nextSv: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Av: postningar går ut på en egen rutt, som anges nedan.",
   "next.providers.testPosting": "Testa postningsrutten",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Servern hade anslutningsfel; väntar på att ansluta igen",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Servern ger ingen anslutning just nu; försöker snart igen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Servern nekade inloggningen; väntar på att försöka igen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Servern nekade postning; väntar på att försöka igen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Alla servrar nekade kontot eller dess inloggning",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Alla servrar nekade postning",
+  "next.posting.reason.REJECTED":
+    "Servern avvisade en artikel, även under ett nytt Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "En artikel hittades aldrig på servern efter postningen",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "En artikel skickades om för många gånger efter serverfel",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Servern svarade med fel på en artikel för många gånger",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "En artikels anslutning bröts för många gånger",
+  "next.posting.reason.INPUT_CHANGED": "En indatafil ändrades under postningen",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "En indatafil kunde inte läsas under postningen",
+  "next.posting.lastTry": "Senaste försök",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Steg",
+  "next.posting.lastTry.reply": "Senaste svar",
+  "next.posting.lastTry.sends": "Sändningar",
+  "next.posting.stage.DIAL": "Ansluter",
+  "next.posting.stage.LOGIN": "Loggar in",
+  "next.posting.stage.AT_POST": "Vid POST",
+  "next.posting.stage.SENDING": "Skickar artikeln",
+  "next.posting.stage.AWAITING_REPLY": "Väntar på svaret",
+  "next.posting.stage.CHECK": "Kontrollerar",
+  "next.posting.serverPostingRoute": "Postningsrutt: {{name}}",
+  "next.posting.serverDownloadRoute": "Nedladdningsrutt: {{name}}",
+  "next.posting.noPostingServers": "Ingen server får postas till.",
+  "next.posting.allPostingServers": "Alla servrar som tillåter postning",
+  "next.posting.useProfileServers": "Använd profilens servrar",
+  "next.posting.addServer": "Lägg till server",
+  "next.posting.removeServer": "Ta bort server",
+  "next.posting.serverMayNotPost": "Kan inte posta nu",
+  "next.posting.serverGone": "Server {{id}}, borttagen",
+  "next.posting.help.servers":
+    "Servrarna som jobbet postar till, i denna ordning. Om ingen är vald används alla servrar som tillåter postning, efter prioritet.",
+  "next.posting.help.profileServers":
+    "Servrarna som profilens jobb postar till, i denna ordning. Om ingen är vald används alla servrar som tillåter postning, efter prioritet.",
+  "next.posting.renamedTitle.one": "{{count}} fil får ett ändrat namn",
+  "next.posting.renamedTitle.other": "{{count}} filer får ett ändrat namn",
+  "next.posting.renamedMore.one": "{{count}} till, visas inte",
+  "next.posting.renamedMore.other": "{{count}} till, visas inte",
+  "next.posting.renameReason.NOT_UTF8": "Inte UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Styrtecken",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Tillåts inte i PAR3",
+  "next.posting.renameReason.TOO_LONG": "För långt för en rubrikrad",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Samma namn som en annan fil",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Samma namn som en fil i en annan mapp",
+  "next.posting.renameSetName":
+    "I återställningsuppsättningen eller arkivet: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systemfil utelämnad",
+  "next.posting.leftOutTitle.other": "{{count}} systemfiler utelämnade",
+  "next.posting.leftOutNote":
+    "Filer som operativsystemet lägger bredvid dina, till exempel .DS_Store eller Thumbs.db, postas inte.",
+  "next.posting.planFolders": "Mappar",
+  "next.posting.planFoldersKept":
+    "Filer postas under sina egna namn; bara återställningsuppsättningen eller arkivet behåller deras mappar.",
+  "next.posting.planFoldersLost":
+    "Filer postas under sina egna namn och inget behåller deras mappar: en nedladdning lägger alla i en mapp.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

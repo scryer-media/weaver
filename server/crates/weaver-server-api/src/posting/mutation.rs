@@ -178,16 +178,21 @@ impl PostingMutation {
     }
 
     /// Save a posting profile under `name`, replacing one of that name.
+    /// `servers` are the ids of the servers its jobs post to, in the order
+    /// they take them; empty, null or left out, for every server that may post.
+    /// An id listed twice, or one with no server, is refused with
+    /// `POSTING_SERVERS_INVALID`.
     #[graphql(guard = "AdminGuard")]
     async fn save_posting_profile(
         &self,
         ctx: &Context<'_>,
         name: String,
         settings: PostingSettingsInput,
+        servers: Option<Vec<u32>>,
     ) -> Result<PostingProfileGql> {
         let service = required(ctx)?;
         Ok(service
-            .save_profile(name, settings.into())
+            .save_profile(name, settings.into(), servers.unwrap_or_default())
             .await
             .map_err(posting_error)?
             .into())

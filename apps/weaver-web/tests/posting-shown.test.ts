@@ -178,6 +178,7 @@ test("a job input sends only what the draft sets", () => {
       inputs: ["a.mkv"],
       profile: null,
       overrides: EMPTY_LAYER,
+      servers: null,
     }),
     { name: "Holiday", baseDir: "/data/out", inputs: ["a.mkv"] },
   );
@@ -188,6 +189,7 @@ test("a job input sends only what the draft sets", () => {
       inputs: ["a"],
       profile: "fast",
       overrides: layer({ check: false }),
+      servers: null,
     }),
     {
       name: "x",
@@ -197,6 +199,19 @@ test("a job input sends only what the draft sets", () => {
       overrides: { check: false },
     },
   );
+});
+
+test("a job input sends its chosen servers, an empty choice included", () => {
+  const draft = {
+    name: "x",
+    baseDir: "/d",
+    inputs: ["a"],
+    profile: "fast",
+    overrides: EMPTY_LAYER,
+  };
+  assert.deepEqual(jobInput({ ...draft, servers: [3, 1] }).servers, [3, 1]);
+  assert.deepEqual(jobInput({ ...draft, servers: [] }).servers, []);
+  assert.equal("servers" in jobInput({ ...draft, servers: null }), false);
 });
 
 test("actions follow the service's rules", () => {

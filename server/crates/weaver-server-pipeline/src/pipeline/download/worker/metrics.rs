@@ -276,10 +276,17 @@ impl Pipeline {
             return false;
         };
         let stalled_for = now.saturating_duration_since(watch.since);
+        // Each window counts from its start or from the last pass found
+        // explained, whichever is later: a wait that ended inside the window
+        // leaves a whole window of unexplained stall still to run.
+        let explained_at = self.download_dispatch_explained_at;
+        let unexplained_for = |from: Instant| {
+            now.saturating_duration_since(explained_at.map_or(from, |at| at.max(from)))
+        };
         let escalation_due = match &watch.kick {
-            None => stalled_for >= DOWNLOAD_DISPATCH_STALL_KICK_AFTER,
+            None => unexplained_for(watch.since) >= DOWNLOAD_DISPATCH_STALL_KICK_AFTER,
             Some((kicked_at, _)) => {
-                now.saturating_duration_since(*kicked_at) >= DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
+                unexplained_for(*kicked_at) >= DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER
             }
         };
         if !escalation_due {
@@ -288,6 +295,7 @@ impl Pipeline {
         // Asked only when an escalation is due: the walk over every stalled
         // job and parked retry is not paid on each stalled pass.
         if let Some(wait_ends) = self.earliest_explained_dispatch_wait(now) {
+            self.download_dispatch_explained_at = Some(now);
             if let Some(watch) = self.download_dispatch_stall.as_mut() {
                 watch.since = watch.since.max(wait_ends);
                 watch.kick = None;
@@ -587,9 +595,14 @@ impl Pipeline {
         // job is added or a restart installs its jobs, before the volume it
         // writes to is sized, and between one job's or lane's end and the
         // next. Only a condition that has held for a whole interval is
-        // reported.
+        // reported. The interval counts from the last pass found explained
+        // if that is later (`download_dispatch_explained_at`), so a wait that
+        // ended inside an interval is followed by a whole one before a line.
         let since = *self.download_dispatch_liveness_since.get_or_insert(now);
-        if now.saturating_duration_since(since) < DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL {
+        let unexplained_since = self
+            .download_dispatch_explained_at
+            .map_or(since, |at| at.max(since));
+        if now.saturating_duration_since(unexplained_since) < DOWNLOAD_DISPATCH_STALL_LOG_INTERVAL {
             return;
         }
         if self
@@ -607,6 +620,7 @@ impl Pipeline {
         // due, not on every pass.
         if self.post_probes.answering(now) {
             self.download_dispatch_liveness_since = Some(now);
+            self.download_dispatch_explained_at = Some(now);
             return;
         }
         // Every stalled job waits on servers posting has filled, or on the
@@ -617,6 +631,7 @@ impl Pipeline {
         // same way.
         if self.every_stalled_job_waits_for_posting_or_its_articles() {
             self.download_dispatch_liveness_since = Some(now);
+            self.download_dispatch_explained_at = Some(now);
             return;
         }
 

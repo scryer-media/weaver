@@ -74,8 +74,8 @@ pub use error::{NntpError, Result};
 pub use health::{CooldownReason, HealthConfig, HealthTracker, ServerHealth, ServerState};
 pub use pool::{NntpPool, PoolConfig, ServerId, ServerIdentity, ServerPoolConfig};
 pub use post_article::{
-    BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article, write_head,
-    write_headers, write_tail, write_ybegin,
+    BuiltArticle, PostArticleError, PostHeaders, PostPart, build_article, header_line_octets,
+    write_head, write_headers, write_tail, write_ybegin, ybegin_line_octets,
 };
 pub use server_caps::Posting;
 pub use server_set::{MAX_PROVIDERS, ServerRemap, ServerSet};

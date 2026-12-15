@@ -665,6 +665,167 @@ mod tests {
         assert_eq!(gone, 0, "the kind-blind staging index is dropped");
     }
 
+    // 0150: an upload job kept before it reads no accepted articles, and the
+    // count is stored once a run ends.
+    #[tokio::test]
+    async fn migration_150_gives_upload_jobs_an_accepted_article_count() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(149), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            150,
+            150,
+        )
+        .await
+        .unwrap();
+
+        let kept: i64 =
+            sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, 0);
+        sqlx::query("UPDATE upload_jobs SET accepted_articles = 7 WHERE id = 10000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stored: i64 =
+            sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, 7);
+    }
+
+    // 0151: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn migration_151_gives_upload_jobs_their_chosen_servers() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(150), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            151,
+            151,
+        )
+        .await
+        .unwrap();
+
+        let servers = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT servers FROM upload_jobs WHERE id = 10000",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(servers(pool.clone()).await, None);
+        sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+    }
+
+    // 0152: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn migration_152_gives_upload_jobs_a_failure_reason_and_last_try() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(151), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+             VALUES (10000, 'job', 0, 1, '/base')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            152,
+            152,
+        )
+        .await
+        .unwrap();
+
+        let failure = |pool: SqlitePool| async move {
+            sqlx::query_as::<_, (Option<String>, Option<String>, Option<i64>, Option<i64>)>(
+                "SELECT error_reason, failed_stage, failed_reply_code, failed_sends \
+                 FROM upload_jobs WHERE id = 10000",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(failure(pool.clone()).await, (None, None, None, None));
+        sqlx::query(
+            "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_stage = 'AT_POST', \
+             failed_reply_code = 441, failed_sends = 3 WHERE id = 10000",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            failure(pool).await,
+            (
+                Some("REJECTED".to_owned()),
+                Some("AT_POST".to_owned()),
+                Some(441),
+                Some(3)
+            )
+        );
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -1076,7 +1237,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 149);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 152);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

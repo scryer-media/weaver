@@ -543,6 +543,7 @@ impl TorrentCreateService {
                     plan_format: snapshot::SNAPSHOT_FORMAT,
                     plan: snapshot::encode(&listing),
                     tags: request.tags.clone(),
+                    servers: Vec::new(),
                 },
                 options,
                 texts_of(&request),
@@ -615,6 +616,7 @@ impl TorrentCreateService {
                     plan_format: snapshot::SNAPSHOT_FORMAT,
                     plan: Vec::new(),
                     tags: request.tags.clone(),
+                    servers: Vec::new(),
                 },
                 options,
                 texts_of(&request),
@@ -1055,7 +1057,8 @@ fn settle(
             elapsed_ms: elapsed,
             ..row.counters
         },
-        total_articles: None,
+        totals: None,
+        failure: None,
         error,
         nzb: None,
     }

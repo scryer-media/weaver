@@ -1064,6 +1064,56 @@ fn blocking_pipelined_setup_maps_a_rejected_password() {
     handle.join().unwrap();
 }
 
+// On a server known to pipeline, whose setup would send a GROUP after the
+// login, a refused AUTHINFO keeps the server's own reply line, and nothing
+// after the refused line is sent.
+#[test]
+fn a_refused_login_in_pipelined_setup_keeps_the_servers_reply() {
+    for (auth, code, text) in [
+        (
+            vec![
+                ("AUTHINFO USER user", &b"381 password\r\n"[..]),
+                (
+                    "AUTHINFO PASS pass",
+                    &b"481 Authentication failed for user\r\n"[..],
+                ),
+            ],
+            481,
+            "Authentication failed for user",
+        ),
+        (
+            vec![(
+                "AUTHINFO USER user",
+                &b"502 Access denied, no posting\r\n"[..],
+            )],
+            502,
+            "Access denied, no posting",
+        ),
+    ] {
+        let (port, handle) = spawn_blocking_pipelined_setup_server(auth, vec![], b"");
+        crate::server_caps::note_group_required("127.0.0.1", port);
+
+        let (result, refusal) = crate::blocking::with_setup_refusal(|| {
+            BlockingNntpConnection::connect_for_group(
+                &blocking_pipelined_setup_config(port),
+                Some("alt.test"),
+            )
+        });
+
+        assert!(result.is_err(), "{code}: the login is refused");
+        assert_eq!(
+            refusal,
+            Some(crate::blocking::SetupRefusal {
+                login: true,
+                code,
+                text: text.to_owned(),
+            })
+        );
+        handle.join().unwrap();
+        crate::server_caps::forget("127.0.0.1", port);
+    }
+}
+
 fn tls_lane_reads_single_body_response(backend: NntpTlsBackend) {
     let (config, handle, ca_path) = spawn_tls_nntp_server(vec![(
         "<solo@test>",

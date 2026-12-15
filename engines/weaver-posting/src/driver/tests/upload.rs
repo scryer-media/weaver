@@ -355,3 +355,119 @@ fn a_held_job_stops_on_cancel() {
     harness.progress.holds.wait_released();
     assert_eq!(harness.progress.holds.current(), None);
 }
+
+fn harness_on(policy: &Arc<TestPolicy>, script: Script, connections: usize) -> Harness {
+    let server = Server::start(script);
+    let dialer = RouteDialer::direct_for_tests();
+    dialer.egress_controls.set_upload_policy(policy.clone());
+    let client = pool_client(server.port, connections, dialer, None);
+    Harness::with(server, client)
+}
+
+// What the dials were in a job of four posting workers whose egress holds
+// it after its first article, with four articles then ready at once, and
+// which the test then lifts.
+struct HeldThenLifted {
+    // Dials once every worker waits on the hold.
+    during_hold: Vec<Duration>,
+    given_back_in_hold: Vec<Duration>,
+    // Lanes open on the egress then.
+    lanes_in_hold: i64,
+    // Dials once each article handed out after the lift is offered.
+    after_lift: Vec<Duration>,
+    articles: usize,
+}
+
+fn held_then_lifted() -> HeldThenLifted {
+    let policy = TestPolicy::new(Told::default());
+    let files = make_files(&[5 * 65_536]);
+    let harness = harness_on(
+        &policy,
+        Script {
+            // The four articles offered after the lift wait in their offer,
+            // so each worker that takes one keeps its lane busy.
+            gate_offers: (2..=5).collect(),
+            ..Script::default()
+        },
+        4,
+    );
+    let mut job = job(&files, 4);
+    job.check = false;
+    let lanes = harness.dial_log();
+    let gate = ReadGate::default();
+    let run = Run {
+        job: &job,
+        lanes: &lanes,
+        clock: &harness.clock,
+        buffer: &harness.buffer,
+        progress: &harness.progress,
+        cancel: &harness.cancel,
+        resume: PostResume::NONE,
+    };
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = run.post(&[0], vec![gated_reader(&job, &files, &gate)]);
+            harness.clock.finish();
+            result
+        });
+        // The first article goes out on the one lane, which then waits for
+        // work; the quota is then crossed, and the other four parts come at
+        // once.
+        gate.let_through(1);
+        gate.wait_at(1);
+        harness.clock.wait_quiet(threads(&job) - 1);
+        assert_eq!(harness.server.lock().articles().len(), 1);
+        policy.change(|told| told.soft = Some(1));
+        gate.let_through(5);
+        harness.progress.holds.wait_holding(4);
+        let during_hold = lanes.dials();
+        let given_back_in_hold = lanes.given_back();
+        let lanes_in_hold = policy.told().lanes;
+        // Rung while still held: nothing is dialled.
+        policy.change(|_| {});
+        harness.progress.holds.wait_holding(4);
+        assert_eq!(lanes.dials(), during_hold);
+
+        policy.change(|told| told.soft = None);
+        drop(harness.server.wait_until(|state| {
+            state
+                .events
+                .iter()
+                .filter(|event| **event == Event::Held)
+                .count()
+                == 4
+        }));
+        let after_lift = lanes.dials();
+        harness.server.open_gate();
+        harness.clock.run_quiet(threads(&job));
+        assert!(running.join().unwrap().is_ok());
+        HeldThenLifted {
+            during_hold,
+            given_back_in_hold,
+            lanes_in_hold,
+            after_lift,
+            articles: harness.server.lock().articles().len(),
+        }
+    })
+}
+
+// A worker with no lane that takes an article while the egress holds new
+// ones learns of the hold from the lane the job opened before, and waits it
+// out without dialling: the one lane dialled is the first article's, given
+// back when its worker met the hold.
+#[test]
+fn a_worker_with_no_lane_waits_out_a_known_upload_hold_without_dialling() {
+    let run = held_then_lifted();
+    assert_eq!(run.during_hold, secs(&[0]));
+    assert_eq!(run.given_back_in_hold, secs(&[0]));
+    assert_eq!(run.lanes_in_hold, 0);
+}
+
+// Once the hold lifts, a lane is dialled for each article handed out, and
+// no more: four articles wait, four lanes are dialled.
+#[test]
+fn once_an_upload_hold_lifts_a_lane_is_dialled_for_each_article_handed_out() {
+    let run = held_then_lifted();
+    assert_eq!(run.after_lift, secs(&[0, 0, 0, 0, 0]));
+    assert_eq!(run.articles, 5);
+}

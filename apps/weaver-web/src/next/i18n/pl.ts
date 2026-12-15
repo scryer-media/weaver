@@ -3825,4 +3825,86 @@ export const nextPl: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Po wyłączeniu publikacje wychodzą własną trasą, ustawioną poniżej.",
   "next.providers.testPosting": "Testuj trasę publikowania",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serwer miał błędy połączenia; oczekiwanie na ponowne połączenie",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serwer nie daje teraz połączenia; wkrótce kolejna próba",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serwer odrzucił logowanie; oczekiwanie na kolejną próbę",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serwer odmówił publikowania; oczekiwanie na kolejną próbę",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Wszystkie serwery odrzuciły konto lub jego logowanie",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Wszystkie serwery odmówiły publikowania",
+  "next.posting.reason.REJECTED":
+    "Serwer odrzucił artykuł, także z nowym Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Po opublikowaniu artykułu nigdy nie znaleziono na serwerze",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Artykuł wysłano ponownie zbyt wiele razy po błędach serwera",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serwer zbyt wiele razy odpowiedział błędem na artykuł",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Połączenie artykułu zrywało się zbyt wiele razy",
+  "next.posting.reason.INPUT_CHANGED":
+    "Plik wejściowy zmienił się podczas publikowania",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Nie udało się odczytać pliku wejściowego podczas publikowania",
+  "next.posting.lastTry": "Ostatnia próba",
+  "next.posting.lastTry.server": "Serwer",
+  "next.posting.lastTry.stage": "Etap",
+  "next.posting.lastTry.reply": "Ostatnia odpowiedź",
+  "next.posting.lastTry.sends": "Wysłania",
+  "next.posting.stage.DIAL": "Łączenie",
+  "next.posting.stage.LOGIN": "Logowanie",
+  "next.posting.stage.AT_POST": "Przy poleceniu POST",
+  "next.posting.stage.SENDING": "Wysyłanie artykułu",
+  "next.posting.stage.AWAITING_REPLY": "Oczekiwanie na odpowiedź",
+  "next.posting.stage.CHECK": "Sprawdzanie",
+  "next.posting.serverPostingRoute": "Trasa publikowania: {{name}}",
+  "next.posting.serverDownloadRoute": "Trasa pobierania: {{name}}",
+  "next.posting.noPostingServers": "Na żadnym serwerze nie można publikować.",
+  "next.posting.allPostingServers":
+    "Wszystkie serwery zezwalające na publikowanie",
+  "next.posting.useProfileServers": "Użyj serwerów profilu",
+  "next.posting.addServer": "Dodaj serwer",
+  "next.posting.removeServer": "Usuń serwer",
+  "next.posting.serverMayNotPost": "Teraz nie można publikować",
+  "next.posting.serverGone": "Serwer {{id}}, usunięty",
+  "next.posting.help.servers":
+    "Serwery, na których zadanie publikuje, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
+  "next.posting.help.profileServers":
+    "Serwery, na których publikują zadania profilu, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
+  "next.posting.renamedTitle.one": "{{count}} plik otrzyma zmienioną nazwę",
+  "next.posting.renamedTitle.few": "{{count}} pliki otrzymają zmienioną nazwę",
+  "next.posting.renamedTitle.many": "{{count}} plików otrzyma zmienioną nazwę",
+  "next.posting.renamedTitle.other": "{{count}} pliku otrzyma zmienioną nazwę",
+  "next.posting.renamedMore.one": "Jeszcze {{count}}, niewymieniony",
+  "next.posting.renamedMore.few": "Jeszcze {{count}}, niewymienione",
+  "next.posting.renamedMore.many": "Jeszcze {{count}}, niewymienionych",
+  "next.posting.renamedMore.other": "Jeszcze {{count}}, niewymienionego",
+  "next.posting.renameReason.NOT_UTF8": "To nie UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Znak sterujący",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Niedozwolone w PAR3",
+  "next.posting.renameReason.TOO_LONG": "Za długa na wiersz nagłówka",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Taka sama nazwa jak innego pliku",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Taka sama nazwa jak pliku w innym folderze",
+  "next.posting.renameSetName":
+    "W zestawie odzyskiwania lub archiwum: {{name}}",
+  "next.posting.leftOutTitle.one": "Pominięto {{count}} plik systemowy",
+  "next.posting.leftOutTitle.few": "Pominięto {{count}} pliki systemowe",
+  "next.posting.leftOutTitle.many": "Pominięto {{count}} plików systemowych",
+  "next.posting.leftOutTitle.other": "Pominięto {{count}} pliku systemowego",
+  "next.posting.leftOutNote":
+    "Pliki, które system operacyjny przechowuje obok Twoich, takie jak .DS_Store lub Thumbs.db, nie są publikowane.",
+  "next.posting.planFolders": "Foldery",
+  "next.posting.planFoldersKept":
+    "Pliki są publikowane pod własnymi nazwami; ich foldery zachowuje tylko zestaw odzyskiwania lub archiwum.",
+  "next.posting.planFoldersLost":
+    "Pliki są publikowane pod własnymi nazwami i nic nie zachowuje ich folderów: pobranie umieszcza je wszystkie w jednym folderze.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

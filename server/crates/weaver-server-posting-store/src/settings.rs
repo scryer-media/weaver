@@ -29,6 +29,8 @@ pub const MAX_PROFILE_NAME_BYTES: usize = 128;
 // The built-in lane count: no cap of the job's own, so the connections of
 // the servers that may post bound it when a run starts.
 pub const BUILT_IN_LANES: usize = u32::MAX as usize;
+// The most servers a profile or a job may choose: as many as Weaver takes.
+pub const MAX_CHOSEN_SERVERS: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,6 +129,10 @@ struct Stored {
     version: u32,
     #[serde(flatten)]
     settings: PostingSettings,
+    // A profile's chosen servers, in the order its jobs take them; empty
+    // for every server that may post, and for the saved defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    servers: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -141,9 +147,19 @@ pub enum SettingsDecodeError {
 
 // `settings` as stored, refused past the bound.
 pub fn encode_settings(settings: &PostingSettings) -> Result<String, SettingsDecodeError> {
+    encode_profile(settings, &[])
+}
+
+// A profile's `settings` and chosen `servers` as stored, refused past the
+// bound.
+pub fn encode_profile(
+    settings: &PostingSettings,
+    servers: &[u32],
+) -> Result<String, SettingsDecodeError> {
     let text = serde_json::to_string(&Stored {
         version: SETTINGS_VERSION,
         settings: settings.clone(),
+        servers: servers.to_vec(),
     })
     .map_err(|error| SettingsDecodeError::Parse(error.to_string()))?;
     if text.len() > MAX_SETTINGS_BYTES {
@@ -153,6 +169,11 @@ pub fn encode_settings(settings: &PostingSettings) -> Result<String, SettingsDec
 }
 
 pub fn decode_settings(text: &str) -> Result<PostingSettings, SettingsDecodeError> {
+    decode_profile(text).map(|(settings, _)| settings)
+}
+
+// A stored profile's settings and chosen servers.
+pub fn decode_profile(text: &str) -> Result<(PostingSettings, Vec<u32>), SettingsDecodeError> {
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsDecodeError::TooLarge(text.len()));
     }
@@ -161,7 +182,50 @@ pub fn decode_settings(text: &str) -> Result<PostingSettings, SettingsDecodeErro
     if stored.version != SETTINGS_VERSION {
         return Err(SettingsDecodeError::Version(stored.version));
     }
-    Ok(stored.settings)
+    Ok((stored.settings, stored.servers))
+}
+
+// Why a list of chosen servers is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ServerChoiceError {
+    #[error("server {0} is listed more than once")]
+    Repeated(u32),
+    #[error("there is no server {0}")]
+    Unknown(u32),
+    #[error("{0} servers are listed; at most {MAX_CHOSEN_SERVERS} may be")]
+    TooMany(usize),
+}
+
+impl ServerChoiceError {
+    // The stable reason a caller decides on, beside the error's code.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Repeated(_) => "SERVER_REPEATED",
+            Self::Unknown(_) => "SERVER_UNKNOWN",
+            Self::TooMany(_) => "TOO_MANY_SERVERS",
+        }
+    }
+
+    // The server the refusal names, if it names one.
+    pub const fn server_id(self) -> Option<u32> {
+        match self {
+            Self::Repeated(id) | Self::Unknown(id) => Some(id),
+            Self::TooMany(_) => None,
+        }
+    }
+}
+
+// Refuse a list of chosen servers past the bound, or one that lists a
+// server twice. Whether each names a server is the caller's to ask.
+pub fn check_servers(servers: &[u32]) -> Result<(), ServerChoiceError> {
+    if servers.len() > MAX_CHOSEN_SERVERS {
+        return Err(ServerChoiceError::TooMany(servers.len()));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(servers.len());
+    match servers.iter().copied().find(|&id| !seen.insert(id)) {
+        Some(id) => Err(ServerChoiceError::Repeated(id)),
+        None => Ok(()),
+    }
 }
 
 // Whether a profile may be called `name`.

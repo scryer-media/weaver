@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { useQuery } from "urql";
 import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
+import { postingIds } from "@/next/testids";
 import { EmptyState, SectionHeader } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Cell, GridHeader, GridRow } from "../../components/rows";
@@ -126,18 +127,26 @@ function PostingJobsPage({
             columns={COLUMNS}
             onClick={() => void navigate(`/upload/${job.id}`)}
             className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
+            testId={postingIds.row(job.id)}
           >
             <Cell title={job.name}>{job.name}</Cell>
             <Cell mono>{t(`next.posting.kind.${job.kind}`)}</Cell>
-            <Cell mono>{t(uploadStatusKey(job.kind, status))}</Cell>
-            <Cell mono>{progressText(job)}</Cell>
+            <Cell mono testId={postingIds.rowStatus(status)}>
+              {t(uploadStatusKey(job.kind, status))}
+            </Cell>
+            <Cell mono testId={postingIds.rowPosted}>
+              {progressText(job)}
+            </Cell>
             <Cell mono>{formatSize(job.totalBytes)}</Cell>
           </GridRow>
         );
       })}
       {last && nextAfter !== null ? (
         <div className="flex justify-center px-4 py-4">
-          <SecondaryButton onClick={() => onMore(nextAfter)}>
+          <SecondaryButton
+            onClick={() => onMore(nextAfter)}
+            testId={postingIds.loadMore}
+          >
             {t("next.posting.loadMore")}
           </SecondaryButton>
         </div>
@@ -169,6 +178,7 @@ export function PostingStatusFilter({
         onChange(next === "" ? null : (next as UploadJobStatus))
       }
       label={t("next.posting.statusFilter")}
+      testId={postingIds.statusFilter}
     />
   );
 }

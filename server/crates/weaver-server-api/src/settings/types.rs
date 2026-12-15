@@ -165,7 +165,10 @@ pub struct GeneralSettings {
     pub duplicate_policy: DuplicatePolicySettings,
     // The global seeding policy, absent when none is set.
     pub seeding: Option<SeedingPolicySettings>,
-    /// The global upload cap in bytes per second; absent is none.
+    /// The upload cap each torrent takes, in bytes per second, when neither
+    /// its rule nor its category sets one; absent is none. It does not limit
+    /// usenet posting: the bandwidth upload rate (`setBandwidth`
+    /// `uploadBps`) limits posting and seeding together.
     pub upload_cap: Option<u64>,
     pub torrent: TorrentSettings,
     pub posting: PostingSettings,
@@ -202,7 +205,10 @@ pub struct GeneralSettingsInput {
     pub duplicate_policy: Option<DuplicatePolicySettingsInput>,
     // Replaces the global seeding policy; null removes it.
     pub seeding: MaybeUndefined<SeedingPolicyInput>,
-    /// The global upload cap in bytes per second; null removes it.
+    /// The upload cap each torrent takes, in bytes per second, when neither
+    /// its rule nor its category sets one; null removes it. It does not
+    /// limit usenet posting: the bandwidth upload rate (`setBandwidth`
+    /// `uploadBps`) limits posting and seeding together.
     pub upload_cap: MaybeUndefined<u64>,
     pub torrent: Option<TorrentSettingsInput>,
     pub posting: Option<PostingSettingsInput>,

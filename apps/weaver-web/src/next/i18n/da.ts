@@ -3646,4 +3646,78 @@ export const nextDa: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Når det er slået fra, går postninger ud på deres egen rute, angivet nedenfor.",
   "next.providers.testPosting": "Test postningsrute",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serveren havde forbindelsesfejl; venter på at oprette forbindelse igen",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serveren giver ingen forbindelse lige nu; prøver snart igen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serveren afviste login; venter på at prøve igen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serveren afviste postning; venter på at prøve igen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Alle servere afviste kontoen eller dens login",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Alle servere afviste postning",
+  "next.posting.reason.REJECTED":
+    "Serveren afviste en artikel, også under et nyt Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "En artikel blev aldrig fundet på serveren efter postning",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "En artikel blev sendt igen for mange gange efter serverfejl",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serveren svarede for mange gange med fejl på en artikel",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "En artikels forbindelse blev afbrudt for mange gange",
+  "next.posting.reason.INPUT_CHANGED":
+    "En inputfil blev ændret under postningen",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "En inputfil kunne ikke læses under postningen",
+  "next.posting.lastTry": "Seneste forsøg",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Trin",
+  "next.posting.lastTry.reply": "Seneste svar",
+  "next.posting.lastTry.sends": "Afsendelser",
+  "next.posting.stage.DIAL": "Opretter forbindelse",
+  "next.posting.stage.LOGIN": "Logger ind",
+  "next.posting.stage.AT_POST": "Ved POST",
+  "next.posting.stage.SENDING": "Sender artiklen",
+  "next.posting.stage.AWAITING_REPLY": "Venter på svaret",
+  "next.posting.stage.CHECK": "Kontrollerer",
+  "next.posting.serverPostingRoute": "Postningsrute: {{name}}",
+  "next.posting.serverDownloadRoute": "Downloadrute: {{name}}",
+  "next.posting.noPostingServers": "Ingen server må postes til.",
+  "next.posting.allPostingServers": "Alle servere, der tillader postning",
+  "next.posting.useProfileServers": "Brug profilens servere",
+  "next.posting.addServer": "Tilføj server",
+  "next.posting.removeServer": "Fjern server",
+  "next.posting.serverMayNotPost": "Kan ikke poste nu",
+  "next.posting.serverGone": "Server {{id}}, slettet",
+  "next.posting.help.servers":
+    "De servere, jobbet poster til, i denne rækkefølge. Når ingen er valgt, bruges alle servere, der tillader postning, efter prioritet.",
+  "next.posting.help.profileServers":
+    "De servere, profilens job poster til, i denne rækkefølge. Når ingen er valgt, bruges alle servere, der tillader postning, efter prioritet.",
+  "next.posting.renamedTitle.one": "{{count}} fil får et ændret navn",
+  "next.posting.renamedTitle.other": "{{count}} filer får et ændret navn",
+  "next.posting.renamedMore.one": "{{count}} mere, ikke vist",
+  "next.posting.renamedMore.other": "{{count}} flere, ikke vist",
+  "next.posting.renameReason.NOT_UTF8": "Ikke UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Kontroltegn",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Ikke tilladt i PAR3",
+  "next.posting.renameReason.TOO_LONG": "For langt til en headerlinje",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Samme navn som en anden fil",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Samme navn som en fil i en anden mappe",
+  "next.posting.renameSetName": "I gendannelsessættet eller arkivet: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systemfil udeladt",
+  "next.posting.leftOutTitle.other": "{{count}} systemfiler udeladt",
+  "next.posting.leftOutNote":
+    "Filer, som operativsystemet lægger ved siden af dine, f.eks. .DS_Store eller Thumbs.db, postes ikke.",
+  "next.posting.planFolders": "Mapper",
+  "next.posting.planFoldersKept":
+    "Filer postes under deres egne navne; kun gendannelsessættet eller arkivet bevarer deres mapper.",
+  "next.posting.planFoldersLost":
+    "Filer postes under deres egne navne, og intet bevarer deres mapper: en download lægger dem alle i én mappe.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

@@ -66,7 +66,7 @@ func commandTakesFullRunLock(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "full", "functional", "seed-all", "release-gate":
+	case "full", "functional", "seed-all", "release-gate", "posting":
 		return true
 	}
 	for _, def := range fullPhaseDefinitions {

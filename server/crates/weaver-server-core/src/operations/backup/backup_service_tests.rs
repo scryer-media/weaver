@@ -1415,7 +1415,7 @@ async fn a_restore_brings_back_history_tags_and_every_tag_made() {
 #[tokio::test]
 async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
     use crate::posting::store::{
-        NewUploadJob, PostingSettings, PostingStore, Settle, UploadCounters, UploadKind,
+        NewUploadJob, PostingSettings, PostingStore, RunTotals, Settle, UploadCounters, UploadKind,
         UploadStatus,
     };
     use crate::proxies::{
@@ -1456,7 +1456,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
         groups: Some(vec!["alt.binaries.misc".into()]),
         ..Default::default()
     };
-    posting.save_profile("public", &profile).unwrap();
+    posting.save_profile("public", &profile, &[]).unwrap();
     let job = posting
         .create(NewUploadJob {
             kind: UploadKind::Usenet,
@@ -1470,6 +1470,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
             plan_format: 1,
             plan: vec![1],
             tags: vec!["posted".into()],
+            servers: Vec::new(),
         })
         .unwrap();
     posting.start(job, 2, "/old/data/intermediate").unwrap();
@@ -1483,8 +1484,12 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
                     posted_articles: 1,
                     ..Default::default()
                 },
-                total_articles: Some(1),
+                totals: Some(RunTotals {
+                    bytes: 10,
+                    articles: 1,
+                }),
                 error: None,
+                failure: None,
                 nzb: None,
             },
         )

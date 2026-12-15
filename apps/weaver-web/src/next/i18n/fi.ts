@@ -3705,4 +3705,79 @@ export const nextFi: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Pois päältä postaukset lähtevät omaa reittiään, joka asetetaan alla.",
   "next.providers.testPosting": "Testaa postausreitti",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Palvelimella oli yhteysvirheitä; odotetaan uutta yhteysyritystä",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Palvelin ei anna nyt yhteyttä; yritetään pian uudelleen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Palvelin hylkäsi kirjautumisen; odotetaan uutta yritystä",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Palvelin hylkäsi postauksen; odotetaan uutta yritystä",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Kaikki palvelimet hylkäsivät tilin tai sen kirjautumisen",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Kaikki palvelimet hylkäsivät postauksen",
+  "next.posting.reason.REJECTED":
+    "Palvelin hylkäsi artikkelin myös uudella Message-ID:llä",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Artikkelia ei löytynyt palvelimelta postauksen jälkeen",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Artikkeli lähetettiin liian monta kertaa palvelinvirheiden jälkeen",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Palvelin vastasi artikkeliin virheellä liian monta kertaa",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Artikkelin yhteys katkesi liian monta kertaa",
+  "next.posting.reason.INPUT_CHANGED":
+    "Syötetiedosto muuttui postauksen aikana",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Syötetiedostoa ei voitu lukea postauksen aikana",
+  "next.posting.lastTry": "Viimeisin yritys",
+  "next.posting.lastTry.server": "Palvelin",
+  "next.posting.lastTry.stage": "Vaihe",
+  "next.posting.lastTry.reply": "Viimeisin vastaus",
+  "next.posting.lastTry.sends": "Lähetykset",
+  "next.posting.stage.DIAL": "Yhdistetään",
+  "next.posting.stage.LOGIN": "Kirjaudutaan",
+  "next.posting.stage.AT_POST": "POST-komennossa",
+  "next.posting.stage.SENDING": "Lähetetään artikkelia",
+  "next.posting.stage.AWAITING_REPLY": "Odotetaan vastausta",
+  "next.posting.stage.CHECK": "Tarkistetaan",
+  "next.posting.serverPostingRoute": "Postausreitti: {{name}}",
+  "next.posting.serverDownloadRoute": "Latausreitti: {{name}}",
+  "next.posting.noPostingServers": "Mikään palvelin ei salli postausta.",
+  "next.posting.allPostingServers": "Kaikki postauksen sallivat palvelimet",
+  "next.posting.useProfileServers": "Käytä profiilin palvelimia",
+  "next.posting.addServer": "Lisää palvelin",
+  "next.posting.removeServer": "Poista palvelin",
+  "next.posting.serverMayNotPost": "Ei voi postata nyt",
+  "next.posting.serverGone": "Palvelin {{id}}, poistettu",
+  "next.posting.help.servers":
+    "Palvelimet, joille työ postaa, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
+  "next.posting.help.profileServers":
+    "Palvelimet, joille profiilin työt postaavat, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
+  "next.posting.renamedTitle.one": "{{count}} tiedosto saa muutetun nimen",
+  "next.posting.renamedTitle.other": "{{count}} tiedostoa saa muutetun nimen",
+  "next.posting.renamedMore.one": "{{count}} muu, ei luettelossa",
+  "next.posting.renamedMore.other": "{{count}} muuta, ei luettelossa",
+  "next.posting.renameReason.NOT_UTF8": "Ei UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Ohjausmerkki",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Ei sallittu PAR3:ssa",
+  "next.posting.renameReason.TOO_LONG": "Liian pitkä otsakeriville",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Sama nimi kuin toisella tiedostolla",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Sama nimi kuin toisen kansion tiedostolla",
+  "next.posting.renameSetName": "Palautusjoukossa tai arkistossa: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} järjestelmätiedosto jätetty pois",
+  "next.posting.leftOutTitle.other":
+    "{{count}} järjestelmätiedostoa jätetty pois",
+  "next.posting.leftOutNote":
+    "Käyttöjärjestelmän omien tiedostojesi viereen tallentamia tiedostoja, kuten .DS_Store tai Thumbs.db, ei postata.",
+  "next.posting.planFolders": "Kansiot",
+  "next.posting.planFoldersKept":
+    "Tiedostot postataan omilla nimillään; vain palautusjoukko tai arkisto säilyttää niiden kansiot.",
+  "next.posting.planFoldersLost":
+    "Tiedostot postataan omilla nimillään, eikä mikään säilytä niiden kansioita: lataus laittaa ne kaikki yhteen kansioon.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

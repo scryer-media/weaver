@@ -3477,8 +3477,42 @@ export const nextKo: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "게시 경로를 사용할 수 없음",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "서버에 연결할 수 없음, 계속 재시도 중",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "서버 연결 오류, 재연결 대기 중",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "서버 연결이 모두 사용 중, 빈 연결을 기다리는 중",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "서버가 지금은 연결을 주지 않음, 곧 재시도",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "서버가 로그인을 거부함, 재시도 대기 중",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "서버가 게시를 거부함, 재시도 대기 중",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "모든 서버가 계정 또는 로그인을 거부함",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "모든 서버가 게시를 거부함",
+  "next.posting.reason.REJECTED":
+    "서버가 기사를 거부함(새 Message-ID로도 거부)",
+  "next.posting.reason.CHECK_NEVER_FOUND": "게시 후 서버에서 기사를 찾지 못함",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "서버 오류 후 기사 재전송 횟수가 한도를 넘음",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "서버가 기사에 오류로 응답한 횟수가 한도를 넘음",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED": "기사 연결이 너무 여러 번 끊김",
+  "next.posting.reason.INPUT_CHANGED": "게시 중 입력 파일이 변경됨",
+  "next.posting.reason.INPUT_UNREADABLE": "게시 중 입력 파일을 읽을 수 없음",
+  "next.posting.lastTry": "마지막 시도",
+  "next.posting.lastTry.server": "서버",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "단계",
+  "next.posting.lastTry.reply": "마지막 응답",
+  "next.posting.lastTry.sends": "전송 횟수",
+  "next.posting.lastTry.messageIds": "Message-ID 수",
+  "next.posting.stage.DIAL": "연결 중",
+  "next.posting.stage.LOGIN": "로그인 중",
+  "next.posting.stage.AT_POST": "POST 시",
+  "next.posting.stage.SENDING": "기사 전송 중",
+  "next.posting.stage.AWAITING_REPLY": "응답 대기 중",
+  "next.posting.stage.CHECK": "확인 중",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.firstRunNote":
@@ -3504,6 +3538,19 @@ export const nextKo: LocaleDictionary = {
   "next.posting.planPayload": "페이로드",
   "next.posting.planRecovery": "복구",
   "next.posting.planStaging": "준비 공간",
+  "next.posting.serverPostingRoute": "게시 경로: {{name}}",
+  "next.posting.serverDownloadRoute": "다운로드 경로: {{name}}",
+  "next.posting.noPostingServers": "게시할 수 있는 서버가 없습니다.",
+  "next.posting.allPostingServers": "게시를 허용하는 모든 서버",
+  "next.posting.useProfileServers": "프로필의 서버 사용",
+  "next.posting.addServer": "서버 추가",
+  "next.posting.removeServer": "서버 빼기",
+  "next.posting.serverMayNotPost": "지금은 게시할 수 없음",
+  "next.posting.serverGone": "서버 {{id}}, 삭제됨",
+  "next.posting.help.servers":
+    "작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
+  "next.posting.help.profileServers":
+    "프로필의 작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
   "next.posting.preview": "미리 보기",
   "next.posting.start": "시작",
   "next.posting.profileName": "프로필 이름",
@@ -3574,6 +3621,27 @@ export const nextKo: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "파일 {{count}}개",
   "next.posting.planEmptyFolders.one": "폴더 {{count}}개",
   "next.posting.planEmptyFolders.other": "폴더 {{count}}개",
+  "next.posting.renamedTitle.one": "파일 {{count}}개의 이름이 바뀝니다",
+  "next.posting.renamedTitle.other": "파일 {{count}}개의 이름이 바뀝니다",
+  "next.posting.renamedMore.one": "그 외 {{count}}개(목록에 없음)",
+  "next.posting.renamedMore.other": "그 외 {{count}}개(목록에 없음)",
+  "next.posting.renameReason.NOT_UTF8": "UTF-8이 아님",
+  "next.posting.renameReason.CONTROL_CHARACTER": "제어 문자",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3에서 허용되지 않음",
+  "next.posting.renameReason.TOO_LONG": "헤더 줄에 비해 너무 김",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING": "다른 파일과 같은 이름",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "다른 폴더의 파일과 같은 이름",
+  "next.posting.renameSetName": "복구 세트 또는 압축 파일 안의 이름: {{name}}",
+  "next.posting.leftOutTitle.one": "시스템 파일 {{count}}개 제외",
+  "next.posting.leftOutTitle.other": "시스템 파일 {{count}}개 제외",
+  "next.posting.leftOutNote":
+    ".DS_Store나 Thumbs.db처럼 운영체제가 파일 옆에 두는 파일은 게시하지 않습니다.",
+  "next.posting.planFolders": "폴더",
+  "next.posting.planFoldersKept":
+    "파일은 각자의 이름으로 게시되며, 폴더는 복구 세트나 압축 파일에만 남습니다.",
+  "next.posting.planFoldersLost":
+    "파일은 각자의 이름으로 게시되며 폴더는 어디에도 남지 않습니다. 다운로드하면 모두 한 폴더에 들어갑니다.",
   "next.posting.planRecoveryNote":
     "작업과 함께 게시되는 복구 파일입니다. 페이로드의 {{share}}입니다.",
   "next.posting.planRecoveryNoteBare": "작업과 함께 게시되는 복구 파일입니다.",

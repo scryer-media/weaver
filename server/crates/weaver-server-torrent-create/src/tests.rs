@@ -238,6 +238,7 @@ fn stored_job_as(
                 plan_format,
                 plan,
                 tags: Vec::new(),
+                servers: Vec::new(),
             },
             TorrentOptions {
                 source_path: source.to_string_lossy().into_owned(),

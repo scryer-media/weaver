@@ -3623,8 +3623,47 @@ export const nextFr: LocaleDictionary = {
     "La route de publication est indisponible",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Serveur injoignable ; nouvelles tentatives en cours",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Erreurs de connexion au serveur ; attente avant de se reconnecter",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Toutes les connexions au serveur sont occupées ; en attente",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Le serveur ne donne pas de connexion pour l’instant ; nouvel essai sous peu",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Le serveur a refusé la connexion ; attente avant un nouvel essai",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Le serveur a refusé la publication ; attente avant un nouvel essai",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Chaque serveur a refusé le compte ou sa connexion",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Chaque serveur a refusé la publication",
+  "next.posting.reason.REJECTED":
+    "Le serveur a rejeté un article, même sous un nouveau Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Un article n’a jamais été trouvé sur le serveur après sa publication",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Un article a été renvoyé trop de fois après des erreurs du serveur",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Le serveur a répondu à un article par des erreurs trop de fois",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "La connexion d’un article a été coupée trop de fois",
+  "next.posting.reason.INPUT_CHANGED":
+    "Un fichier d’entrée a changé pendant la publication",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Un fichier d’entrée n’a pas pu être lu pendant la publication",
+  "next.posting.lastTry": "Dernier essai",
+  "next.posting.lastTry.server": "Serveur",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Étape",
+  "next.posting.lastTry.reply": "Dernière réponse",
+  "next.posting.lastTry.sends": "Envois",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Connexion",
+  "next.posting.stage.LOGIN": "Authentification",
+  "next.posting.stage.AT_POST": "Au POST",
+  "next.posting.stage.SENDING": "Envoi de l’article",
+  "next.posting.stage.AWAITING_REPLY": "Attente de la réponse",
+  "next.posting.stage.CHECK": "Vérification",
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.firstRunNote":
@@ -3651,6 +3690,20 @@ export const nextFr: LocaleDictionary = {
   "next.posting.planPayload": "Données utiles",
   "next.posting.planRecovery": "Récupération",
   "next.posting.planStaging": "Espace de préparation",
+  "next.posting.serverPostingRoute": "Route de publication : {{name}}",
+  "next.posting.serverDownloadRoute": "Route de téléchargement : {{name}}",
+  "next.posting.noPostingServers": "Aucun serveur ne peut publier.",
+  "next.posting.allPostingServers":
+    "Tous les serveurs qui autorisent la publication",
+  "next.posting.useProfileServers": "Utiliser les serveurs du profil",
+  "next.posting.addServer": "Ajouter un serveur",
+  "next.posting.removeServer": "Retirer le serveur",
+  "next.posting.serverMayNotPost": "Ne peut pas publier maintenant",
+  "next.posting.serverGone": "Serveur {{id}}, supprimé",
+  "next.posting.help.servers":
+    "Les serveurs sur lesquels la tâche publie, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
+  "next.posting.help.profileServers":
+    "Les serveurs sur lesquels publient les tâches du profil, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
   "next.posting.preview": "Aperçu",
   "next.posting.start": "Lancer",
   "next.posting.profileName": "Nom du profil",
@@ -3729,6 +3782,29 @@ export const nextFr: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} fichiers",
   "next.posting.planEmptyFolders.one": "{{count}} dossier",
   "next.posting.planEmptyFolders.other": "{{count}} dossiers",
+  "next.posting.renamedTitle.one": "{{count}} fichier aura un nom modifié",
+  "next.posting.renamedTitle.other": "{{count}} fichiers auront un nom modifié",
+  "next.posting.renamedMore.one": "{{count}} de plus, non listé",
+  "next.posting.renamedMore.other": "{{count}} de plus, non listés",
+  "next.posting.renameReason.NOT_UTF8": "Pas en UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Caractère de contrôle",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Non autorisé dans PAR3",
+  "next.posting.renameReason.TOO_LONG": "Trop long pour une ligne d'en-tête",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Même nom qu'un autre fichier",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Même nom qu'un fichier d'un autre dossier",
+  "next.posting.renameSetName":
+    "Dans le jeu de récupération ou l'archive : {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} fichier système ignoré",
+  "next.posting.leftOutTitle.other": "{{count}} fichiers système ignorés",
+  "next.posting.leftOutNote":
+    "Les fichiers que le système d'exploitation garde à côté des vôtres, comme .DS_Store ou Thumbs.db, ne sont pas publiés.",
+  "next.posting.planFolders": "Dossiers",
+  "next.posting.planFoldersKept":
+    "Les fichiers sont publiés sous leur propre nom ; seul le jeu de récupération ou l'archive conserve leurs dossiers.",
+  "next.posting.planFoldersLost":
+    "Les fichiers sont publiés sous leur propre nom et rien ne conserve leurs dossiers : un téléchargement les place tous dans un seul dossier.",
   "next.posting.planRecoveryNote":
     "Les fichiers de récupération publiés avec la tâche : {{share}} des données utiles.",
   "next.posting.planRecoveryNoteBare":

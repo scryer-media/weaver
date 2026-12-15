@@ -197,9 +197,11 @@ async fn fresh_connect_failures_preserve_established_connection_health() {
         }
         assert!(established.health_lease.0.current());
         assert!(client.pool.health().blocking_lock().is_available(0));
+        // A TLS failure is the provider's answer and is counted, as a route
+        // probe counts it; three stay short of any state that holds work.
         assert_eq!(
             client.pool.health().blocking_lock().server(0).failure_count,
-            0
+            3
         );
         assert_eq!(client.pool.socket_budget_snapshot(0).physical, 1);
     })

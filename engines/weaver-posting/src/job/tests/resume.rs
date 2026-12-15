@@ -508,7 +508,7 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
     let saved = Arc::new(Saved::default());
     let first = Harness::new(
         Script {
-            server_id: Some((key("set/one.bin", 1), "own@server.invalid".into())),
+            server_id: Some((key("one.bin", 1), "own@server.invalid".into())),
             gate_reply: Some(6),
             ..Script::default()
         },
@@ -539,7 +539,99 @@ fn a_part_filed_under_the_servers_id_keeps_that_id_after_a_resume() {
     let one = posted
         .files
         .iter()
-        .find(|file| file.name == "set/one.bin")
+        .find(|file| file.name == "one.bin")
         .unwrap();
     assert_eq!(one.message_ids, ["own@server.invalid"]);
+}
+
+// A run stopped after its PAR2 set was made, resumed from a checkpoint that
+// lists `listed` of the set's files, the others still in staging under the
+// set's names: the set is written again and posted under those names, to
+// the NZB an uninterrupted run writes. A file the set does not name is left
+// alone.
+fn resume_over_an_unsaved_set(listed: usize) {
+    let root = dir("tree");
+    make_set(&root.0);
+    let mut job_settings = settings(Obfuscation::None);
+    job_settings.keep_staging = true;
+    let plan = plan_job("set", &root.0, &[PathBuf::from("set")], job_settings).unwrap();
+
+    let reference_staging = dir("staging");
+    let reference = Harness::new(Script::default(), 3);
+    let expected = run(&reference, &plan, &options(&reference_staging.0))
+        .outcome
+        .expect("the uninterrupted job is posted")
+        .nzb;
+
+    let staging = dir("staging");
+    let saved = Arc::new(Saved::default());
+    let first = Harness::new(
+        Script {
+            gate_reply: Some(4),
+            ..Script::default()
+        },
+        1,
+    );
+    let first_options = resumable(&staging.0, &saved);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&first, &plan, &first_options));
+        drop(
+            first
+                .server
+                .wait_until(|state| state.events.contains(&Event::Held)),
+        );
+        saved.wait_for(&plan, |state| !state.staging.is_empty());
+        first.cancel.cancel();
+        first.server.open_gate();
+        let stopped = running.join().unwrap();
+        assert!(matches!(stopped.outcome, Err(JobError::Cancelled)));
+    });
+    let mut state = saved.last(&plan).expect("a checkpoint");
+    let set: Vec<String> = state.staging.iter().map(|file| file.name.clone()).collect();
+    assert!(set.len() > listed, "{set:?}");
+    assert_eq!(staged_names(&staging.0), set.iter().cloned().collect());
+    // As a stop between the set being made and a save listing it leaves it.
+    state.staging.truncate(listed);
+    let foreign = staging.0.join("not-of-the-set.par2.bak");
+    std::fs::write(&foreign, b"kept as it is").unwrap();
+
+    let second = Harness::on(first.server.clone(), 3);
+    let resumed_gate = Arc::new(Par2Gate::default());
+    let mut second_options = resumable(&staging.0, &saved);
+    second_options.resume_from = Some(state);
+    second_options.par2_progress = Some(resumed_gate.callback());
+    let posted = run(&second, &plan, &second_options)
+        .outcome
+        .expect("the resumed job is posted");
+    assert!(resumed_gate.calls() > 0, "the PAR2 set is written again");
+    assert_eq!(
+        String::from_utf8_lossy(&posted.nzb),
+        String::from_utf8_lossy(&expected)
+    );
+    assert_eq!(par2_names(&posted.nzb), set);
+
+    let server = second.server.lock();
+    let ids: Vec<String> = server
+        .articles()
+        .into_iter()
+        .map(|(_, _, id, _, _)| id)
+        .collect();
+    let unique: HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "no Message-ID went out twice");
+    drop(server);
+    assert_eq!(
+        staged_names(&staging.0),
+        HashSet::from(["not-of-the-set.par2.bak".to_owned()])
+    );
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"kept as it is");
+}
+
+#[test]
+fn a_par2_set_made_but_not_listed_is_written_again() {
+    resume_over_an_unsaved_set(0);
+}
+
+#[test]
+fn a_par2_set_listed_in_part_is_written_again() {
+    resume_over_an_unsaved_set(1);
 }

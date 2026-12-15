@@ -7,6 +7,7 @@
 // download route: both roles read the same state.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio_util::sync::CancellationToken;
 use weaver_tunnel::pipe::NntpDirection;
@@ -26,6 +27,19 @@ pub enum RouteRole {
     Post,
 }
 
+// Whether a route takes connections now, as a lane waiting on it sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RouteStatus {
+    // A leg of the route takes connections. A route without legs always is.
+    Up,
+    // No leg of the route takes a connection while it cools.
+    Down,
+    // The route's own probe is dialling a leg that came back from a
+    // cooldown, and holds every connection the route's legs take: nothing
+    // is known to carry until it answers.
+    Probing,
+}
+
 // One route of one server.
 pub(crate) struct RouteState {
     pub(crate) dialer: Arc<RouteDialer>,
@@ -33,6 +47,20 @@ pub(crate) struct RouteState {
     pub(crate) line: Arc<RouteLine>,
     // The route's sockets, held to its legs' targets when it has legs.
     pub(crate) sockets: Arc<SocketBudget>,
+    // How many of the route's own probes are under way, from before each
+    // takes its permit until after it has given its socket back.
+    probes: Arc<AtomicUsize>,
+}
+
+// One probe of a route counted as under way until this drops.
+pub(crate) struct ProbeUnderWay {
+    probes: Arc<AtomicUsize>,
+}
+
+impl Drop for ProbeUnderWay {
+    fn drop(&mut self) {
+        self.probes.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl RouteState {
@@ -67,6 +95,7 @@ impl RouteState {
             line: RouteLine::new(Arc::clone(&dialer)),
             dialer,
             sockets,
+            probes: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -77,6 +106,40 @@ impl RouteState {
             .inner
             .leg_targets()
             .is_none_or(|targets| targets.borrow().iter().any(|target| *target > 0))
+    }
+
+    // A probe of the route begins: counted until the guard drops.
+    pub(crate) fn probe_under_way(&self) -> ProbeUnderWay {
+        self.probes.fetch_add(1, Ordering::AcqRel);
+        ProbeUnderWay {
+            probes: Arc::clone(&self.probes),
+        }
+    }
+
+    // How many of the route's own probes are under way. One atomic load.
+    pub(crate) fn probes_under_way(&self) -> usize {
+        self.probes.load(Ordering::Acquire)
+    }
+
+    // The route as a lane waiting on it sees it: down while no leg takes a
+    // connection; probing while the route's own probes take every
+    // connection its legs do (a leg back from a cooldown takes one, for its
+    // probe); up otherwise. A route without legs is always up. One read of
+    // the leg targets and one atomic load.
+    pub(crate) fn status(&self) -> RouteStatus {
+        let Some(targets) = self.dialer.inner.leg_targets() else {
+            return RouteStatus::Up;
+        };
+        let taken: usize = targets.borrow().iter().map(|&target| target as usize).sum();
+        if taken == 0 {
+            return RouteStatus::Down;
+        }
+        let probes = self.probes_under_way();
+        if probes > 0 && taken <= probes {
+            RouteStatus::Probing
+        } else {
+            RouteStatus::Up
+        }
     }
 
     // The provider accepts new connections again: the route's dialer hears

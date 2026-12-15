@@ -3483,8 +3483,46 @@ export const nextEn: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "Posting route is down",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server cannot be reached; still retrying",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server had connection errors; waiting to redial",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "All server connections are in use; waiting for one",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server gives no connection for now; retrying shortly",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server refused the login; waiting to try it again",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server refused posting; waiting to try it again",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Every server refused the account or its login",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Every server refused posting",
+  "next.posting.reason.REJECTED":
+    "The server rejected an article, under a new Message-ID too",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "An article was never found on the server after posting",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "An article was resent too many times after server errors",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "The server answered an article with errors too many times",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "An article's connection dropped too many times",
+  "next.posting.reason.INPUT_CHANGED": "An input file changed during the post",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "An input file could not be read during the post",
+  "next.posting.lastTry": "Last try",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Stage",
+  "next.posting.lastTry.reply": "Last reply",
+  "next.posting.lastTry.sends": "Sends",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Connecting",
+  "next.posting.stage.LOGIN": "Logging in",
+  "next.posting.stage.AT_POST": "At POST",
+  "next.posting.stage.SENDING": "Sending the article",
+  "next.posting.stage.AWAITING_REPLY": "Waiting for the reply",
+  "next.posting.stage.CHECK": "Checking",
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
   "next.posting.firstRunNote":
@@ -3511,6 +3549,19 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planPayload": "Payload",
   "next.posting.planRecovery": "Recovery",
   "next.posting.planStaging": "Staging space",
+  "next.posting.serverPostingRoute": "Posting route: {{name}}",
+  "next.posting.serverDownloadRoute": "Download route: {{name}}",
+  "next.posting.noPostingServers": "No server may post.",
+  "next.posting.allPostingServers": "All servers that allow posting",
+  "next.posting.useProfileServers": "Use the profile's servers",
+  "next.posting.addServer": "Add server",
+  "next.posting.removeServer": "Remove server",
+  "next.posting.serverMayNotPost": "Cannot post now",
+  "next.posting.serverGone": "Server {{id}}, deleted",
+  "next.posting.help.servers":
+    "The servers the job posts to, in this order. With none chosen, every server that allows posting, by priority.",
+  "next.posting.help.profileServers":
+    "The servers the profile's jobs post to, in this order. With none chosen, every server that allows posting, by priority.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Empty entries",
   "next.posting.planEmptyPacked":
@@ -3528,6 +3579,28 @@ export const nextEn: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} files",
   "next.posting.planEmptyFolders.one": "{{count}} folder",
   "next.posting.planEmptyFolders.other": "{{count}} folders",
+  "next.posting.renamedTitle.one": "{{count}} file will get a changed name",
+  "next.posting.renamedTitle.other": "{{count}} files will get a changed name",
+  "next.posting.renamedMore.one": "{{count}} more, not listed",
+  "next.posting.renamedMore.other": "{{count}} more, not listed",
+  "next.posting.renameReason.NOT_UTF8": "Not UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Control character",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Not allowed in PAR3",
+  "next.posting.renameReason.TOO_LONG": "Too long for a header line",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Same name as another file",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Same name as a file in another folder",
+  "next.posting.renameSetName": "In the recovery set or archive: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} system file left out",
+  "next.posting.leftOutTitle.other": "{{count}} system files left out",
+  "next.posting.leftOutNote":
+    "Files the operating system keeps beside yours, such as .DS_Store or Thumbs.db, are not posted.",
+  "next.posting.planFolders": "Folders",
+  "next.posting.planFoldersKept":
+    "Files are posted under their own names; only the recovery set or archive keeps their folders.",
+  "next.posting.planFoldersLost":
+    "Files are posted under their own names and nothing keeps their folders: a download puts them all in one folder.",
   "next.posting.planRecoveryNote":
     "The recovery files posted with the job: {{share}} of the payload.",
   "next.posting.planRecoveryNoteBare":

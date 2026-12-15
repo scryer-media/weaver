@@ -3423,4 +3423,73 @@ export const nextZhHk: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "關閉時，發佈會經下方設定的獨立路由離開。",
   "next.providers.testPosting": "測試發佈路由",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "伺服器出現連線錯誤；正在等待重新連線",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "伺服器暫時不提供連線；稍後重試",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "伺服器拒絕登入；正在等待再次嘗試",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "伺服器拒絕發佈；正在等待再次嘗試",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "所有伺服器都拒絕了帳戶或其登入",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "所有伺服器都拒絕發佈",
+  "next.posting.reason.REJECTED":
+    "伺服器拒絕了一篇文章，使用新的 Message-ID 亦然",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "發佈後一直未能在伺服器上找到一篇文章",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "一篇文章因伺服器錯誤而重新傳送太多次",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "伺服器對一篇文章回覆錯誤太多次",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED": "一篇文章的連線中斷太多次",
+  "next.posting.reason.INPUT_CHANGED": "發佈期間有輸入檔案變更",
+  "next.posting.reason.INPUT_UNREADABLE": "發佈期間無法讀取輸入檔案",
+  "next.posting.lastTry": "最後嘗試",
+  "next.posting.lastTry.server": "伺服器",
+  "next.posting.lastTry.stage": "階段",
+  "next.posting.lastTry.reply": "最後回覆",
+  "next.posting.lastTry.sends": "傳送次數",
+  "next.posting.stage.DIAL": "正在連線",
+  "next.posting.stage.LOGIN": "正在登入",
+  "next.posting.stage.AT_POST": "於 POST 指令",
+  "next.posting.stage.SENDING": "正在傳送文章",
+  "next.posting.stage.AWAITING_REPLY": "正在等待回覆",
+  "next.posting.stage.CHECK": "正在檢查",
+  "next.posting.serverPostingRoute": "發佈路由：{{name}}",
+  "next.posting.serverDownloadRoute": "下載路由：{{name}}",
+  "next.posting.noPostingServers": "沒有可供發佈的伺服器。",
+  "next.posting.allPostingServers": "所有允許發佈的伺服器",
+  "next.posting.useProfileServers": "使用設定檔的伺服器",
+  "next.posting.addServer": "新增伺服器",
+  "next.posting.removeServer": "移除伺服器",
+  "next.posting.serverMayNotPost": "目前無法發佈",
+  "next.posting.serverGone": "伺服器 {{id}}，已刪除",
+  "next.posting.help.servers":
+    "工作會按此次序發佈到這些伺服器。如沒有選擇，則按優先次序使用所有允許發佈的伺服器。",
+  "next.posting.help.profileServers":
+    "設定檔的工作會按此次序發佈到這些伺服器。如沒有選擇，則按優先次序使用所有允許發佈的伺服器。",
+  "next.posting.renamedTitle.one": "{{count}} 個檔案的名稱會變更",
+  "next.posting.renamedTitle.other": "{{count}} 個檔案的名稱會變更",
+  "next.posting.renamedMore.one": "另有 {{count}} 個未列出",
+  "next.posting.renamedMore.other": "另有 {{count}} 個未列出",
+  "next.posting.renameReason.NOT_UTF8": "並非 UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "控制字元",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3 不允許",
+  "next.posting.renameReason.TOO_LONG": "對標頭行而言太長",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING": "與另一個檔案同名",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "與另一個資料夾中的檔案同名",
+  "next.posting.renameSetName": "在復原檔案組或封存檔中：{{name}}",
+  "next.posting.leftOutTitle.one": "已略過 {{count}} 個系統檔案",
+  "next.posting.leftOutTitle.other": "已略過 {{count}} 個系統檔案",
+  "next.posting.leftOutNote":
+    "作業系統存放在您檔案旁的檔案（例如 .DS_Store 或 Thumbs.db）不會發佈。",
+  "next.posting.planFolders": "資料夾",
+  "next.posting.planFoldersKept":
+    "檔案會以本身的名稱發佈；只有復原檔案組或封存檔會保留其資料夾。",
+  "next.posting.planFoldersLost":
+    "檔案會以本身的名稱發佈，而且不會保留其資料夾：下載時會全部放在同一個資料夾。",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

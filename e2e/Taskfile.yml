@@ -180,6 +180,13 @@ tasks:
     cmds:
       - "{{.E2E_BIN}} release-gate {{.CLI_ARGS}}"
 
+  posting:
+    desc: Run the Usenet posting gate (opt-in; not part of full or release-gate)
+    dir: "{{.TASKFILE_DIR}}"
+    deps: [build]
+    cmds:
+      - "{{.E2E_BIN}} posting {{.CLI_ARGS}}"
+
   release-console:
     desc: Serve a Weaver release-gate artifact directory
     dir: "{{.TASKFILE_DIR}}"

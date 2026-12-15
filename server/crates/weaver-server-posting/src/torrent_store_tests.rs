@@ -30,6 +30,7 @@ fn job(kind: UploadKind) -> NewUploadJob {
         plan_format: 1,
         plan: vec![1],
         tags: Vec::new(),
+        servers: Vec::new(),
     }
 }
 
@@ -69,7 +70,8 @@ fn settled(status: UploadStatus, at: i64) -> Settle {
         status,
         settled_at: at,
         counters: UploadCounters::default(),
-        total_articles: None,
+        totals: None,
+        failure: None,
         error: None,
         nzb: None,
     }

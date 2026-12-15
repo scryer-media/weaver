@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+#
+# The posting gate's stack, layered over docker-compose.yml by
+# `weaver-e2e posting`. Each gate group runs it under its own Compose
+# project. Server A is the base `nntp` service in strict posting mode; server
+# B (`nntp-b`) shares A's network namespace and listens on 1190, so the two
+# can peer over loopback. Both keep their articles on a tmpfs: recreating
+# them gives a case an empty store.
+services:
+  nntp:
+    environment:
+      NNTP_POSTING: "mode=strict"
+      NNTP_ENABLE_TEST_CONTROL: "1"
+    volumes: !override
+      - nntp-certs:/certs
+      - ${E2E_NNTP_HEALTH_BINARY:-./.bin/nntp-health}:/nntp-health:ro
+    tmpfs:
+      - /data
+    ports: !override
+      - "${E2E_NNTP_PORT:-1119}:119"
+      - "127.0.0.1::1190"
+      - "127.0.0.1::8099"
+    networks:
+      default:
+        aliases:
+          - nntp-a
+          - nntp-b
+
+  nntp-b:
+    image: ${E2E_NNTP_IMAGE:-weaver-e2e-nntp:local}
+    pull_policy: never
+    network_mode: "service:nntp"
+    depends_on:
+      nntp:
+        condition: service_healthy
+    environment:
+      NNTP_LISTEN_ADDR: "0.0.0.0:1190"
+      NNTP_DATA_DIR: /data/articles
+      NNTP_USERNAME: "${E2E_NNTP_USERNAME:-e2e-user}"
+      NNTP_PASSWORD_FILE: /run/secrets/nntp-password
+      NNTP_POSTING: "mode=strict"
+      NNTP_ENABLE_TEST_CONTROL: "1"
+    secrets:
+      - nntp-password
+    volumes:
+      - ${E2E_NNTP_HEALTH_BINARY:-./.bin/nntp-health}:/nntp-health:ro
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "/nntp-health", "--addr", "127.0.0.1:1190"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # The posting gate never starts nntp2; Weaver's server 2 is pointed at
+  # nntp-b through the API.
+  weaver:
+    depends_on: !override
+      nntp:
+        condition: service_healthy
+    environment:
+      WEAVER_E2E_MODE: "1"
+      WEAVER_E2E_NETWORK_TIME_SCALE: "${E2E_WEAVER_NETWORK_TIME_SCALE:-10}"
+      WEAVER_E2E_CLOCK_FILE: ""
+
+  nyuu:
+    volumes: !override
+      - ./testdata:/data:ro
+
+  # Counts the TCP connections that reach server A's port 119, by source
+  # address, for the route group's fail-closed check. It shares A's network
+  # namespace, so it sees every connection A is offered.
+  posting-capture:
+    build: ./services/capture
+    network_mode: "service:nntp"
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    environment:
+      CAPTURE_CONTROL_PORT: "8099"
+      CAPTURE_DIR: /tmp
+    profiles: ["posting-route"]
+
+  # The route group's proxy. Its fixed address comes from the group's
+  # network override; a CONNECT to nntp:119 is passed through to server A.
+  proxy-fixture:
+    ports:
+      - "127.0.0.1::8090"
+    environment:
+      PROXY_FIXTURE_PASSTHROUGH: '[{"host":"nntp","port":119}]'
+    profiles: ["posting-route"]

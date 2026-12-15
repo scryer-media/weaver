@@ -19,9 +19,10 @@ use weaver_yenc::crc::Crc32;
 use weaver_nntp::NntpError;
 use weaver_nntp::blocking::BlockingPostLane;
 
-use super::ledger::{Post, Tries, next_attempt, redial_delay};
+use super::ledger::{Claim, Post, Tries, next_attempt, redial_delay};
 use super::*;
 use crate::cancel::StopSignal;
+use crate::clock::Woken;
 use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
@@ -43,9 +44,11 @@ pub(crate) struct Script {
     pub(crate) greet_no_posting: bool,
     // Answer every POST with 440.
     pub(crate) refuse_offers: bool,
-    // Hold the 340 of this POST (1-based, counted over all connections)
+    // Answer these POSTs (1-based, counted over all connections) with 440.
+    pub(crate) refused_offers: HashSet<usize>,
+    // Hold the 340 of these POSTs (1-based, counted over all connections)
     // until the gate opens.
-    pub(crate) gate_offer: Option<usize>,
+    pub(crate) gate_offers: HashSet<usize>,
     // Hold the reply to this article (1-based) until the gate opens.
     pub(crate) gate_reply: Option<usize>,
     // Hold the answer to this STAT (1-based) until the gate opens.
@@ -76,6 +79,13 @@ pub(crate) struct Script {
     pub(crate) lose_reply: Option<(PartKey, u32)>,
     // Answer these POSTs (1-based, counted over all connections) with 400.
     pub(crate) unavailable_offers: HashSet<usize>,
+    // Answer these POSTs (1-based, counted over all connections) with a
+    // 502 that names a connection limit.
+    pub(crate) limit_offers: HashSet<usize>,
+    // Answer 441 to this part's articles this many times, but keep them.
+    pub(crate) reject_stored: HashMap<PartKey, u32>,
+    // Refuse articles with 437 rather than 441.
+    pub(crate) reject_437: bool,
     // Hang up on every STAT.
     pub(crate) close_on_stat: bool,
     // The first STAT answers 430 whatever is held, and so does a HEAD for
@@ -84,6 +94,24 @@ pub(crate) struct Script {
     // Answer 480 until AUTHINFO USER and PASS give this username and
     // password.
     pub(crate) login: Option<(String, String)>,
+    // Refuse this many logins with 481, the right password included.
+    pub(crate) login_refusals: u32,
+    // Answer AUTHINFO USER with the first of these lines, taken, while any
+    // is left; then ask for the password as usual.
+    pub(crate) user_replies: Vec<&'static str>,
+    // Greet each new connection with the first of these lines, taken, and
+    // hang up; once none is left, greet as usual.
+    pub(crate) greetings: Vec<&'static str>,
+    // Greet this many new connections with nothing until the gate opens,
+    // then hang up: a server that takes the connection and never answers.
+    pub(crate) silent_greetings: usize,
+    // Answer each STAT with the first of these lines, taken; an empty one
+    // hangs up. Once none is left, answer as usual.
+    pub(crate) stat_replies: Vec<&'static str>,
+    // Read each article whole, keep none, and answer it with the first of
+    // these lines, taken; an empty one hangs up. Once none is left, take
+    // articles as usual.
+    pub(crate) article_replies: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +167,8 @@ pub(crate) struct ServerState {
     stats_refused: usize,
     // Each AUTHINFO PASS, and whether it was accepted.
     logins: Vec<bool>,
+    // GROUP commands answered.
+    pub(crate) groups: usize,
     gate_open: bool,
 }
 
@@ -268,6 +298,22 @@ impl ServerShared {
 }
 
 fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
+    {
+        let mut state = shared.lock();
+        if state.script.silent_greetings > 0 {
+            state.script.silent_greetings -= 1;
+            shared.hold(state);
+            return;
+        }
+    }
+    let refused = {
+        let mut state = shared.lock();
+        (!state.script.greetings.is_empty()).then(|| state.script.greetings.remove(0))
+    };
+    if let Some(line) = refused {
+        let _ = socket.write_all(format!("{line}\r\n").as_bytes());
+        return;
+    }
     let greeting: &[u8] = if shared.lock().script.greet_no_posting {
         b"201 no posting\r\n"
     } else {
@@ -298,13 +344,25 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             return;
         } else if upper.starts_with("AUTHINFO USER ") {
             user = Some(line["AUTHINFO USER ".len()..].to_string());
-            b"381 password required\r\n".to_vec()
+            let mut state = shared.lock();
+            if state.script.user_replies.is_empty() {
+                b"381 password required\r\n".to_vec()
+            } else {
+                state.logins.push(false);
+                shared.changed.notify_all();
+                format!("{}\r\n", state.script.user_replies.remove(0)).into_bytes()
+            }
         } else if upper.starts_with("AUTHINFO PASS ") {
             let pass = &line["AUTHINFO PASS ".len()..];
             let accepted = login
                 .as_ref()
                 .is_some_and(|(name, password)| user.as_deref() == Some(name) && pass == password);
             let mut state = shared.lock();
+            let accepted = accepted && {
+                let refuse = state.script.login_refusals > 0;
+                state.script.login_refusals = state.script.login_refusals.saturating_sub(1);
+                !refuse
+            };
             state.logins.push(accepted);
             shared.changed.notify_all();
             if accepted {
@@ -315,6 +373,9 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if !logged_in {
             b"480 authentication required\r\n".to_vec()
+        } else if let Some(group) = line.strip_prefix("GROUP ") {
+            shared.lock().groups += 1;
+            format!("211 0 0 0 {group}\r\n").into_bytes()
         } else if upper == "POST" {
             match post(&mut socket, &mut reader, conn, shared) {
                 Some(answer) => answer,
@@ -322,6 +383,18 @@ fn serve(mut socket: TcpStream, conn: usize, shared: &ServerShared) {
             }
         } else if let Some(id) = line.strip_prefix("STAT ") {
             let id = id.trim_start_matches('<').trim_end_matches('>').to_string();
+            let fault = {
+                let mut state = shared.lock();
+                (!state.script.stat_replies.is_empty()).then(|| state.script.stat_replies.remove(0))
+            };
+            if let Some(reply) = fault {
+                shared.changed.notify_all();
+                if reply.is_empty() || socket.write_all(format!("{reply}\r\n").as_bytes()).is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             {
                 let mut state = shared.lock();
                 if state.script.close_on_stat {
@@ -387,7 +460,7 @@ fn post(
     state.missed = None;
     let number = state.offers;
     let offer = shared.push(&mut state, Event::Offer { conn });
-    if state.script.refuse_offers {
+    if state.script.refuse_offers || state.script.refused_offers.contains(&number) {
         return Some(b"440 posting not permitted\r\n".to_vec());
     }
     if state.script.hang_offers.contains(&number) {
@@ -400,7 +473,10 @@ fn post(
     if state.script.unavailable_offers.contains(&number) {
         return Some(b"400 service unavailable\r\n".to_vec());
     }
-    if state.script.gate_offer == Some(number) {
+    if state.script.limit_offers.contains(&number) {
+        return Some(b"502 too many connections\r\n".to_vec());
+    }
+    if state.script.gate_offers.contains(&number) {
         shared.hold(state);
     } else {
         drop(state);
@@ -485,6 +561,21 @@ fn post(
         + 4;
 
     let mut state = shared.lock();
+    if !state.script.article_replies.is_empty() {
+        let reply = state.script.article_replies.remove(0);
+        state.articles += 1;
+        shared.push(
+            &mut state,
+            Event::Article {
+                conn,
+                offer,
+                id,
+                key: part_key,
+                stored: false,
+            },
+        );
+        return (!reply.is_empty()).then(|| format!("{reply}\r\n").into_bytes());
+    }
     if lose {
         if let Some((_, left)) = &mut state.script.lose_reply {
             *left -= 1;
@@ -505,12 +596,26 @@ fn post(
         }
         _ => false,
     };
+    let rejected_kept = !rejected
+        && match state.script.reject_stored.get_mut(&part_key) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        };
     let server_id = match &state.script.server_id {
         Some((at, server_id)) if *at == part_key => Some(server_id.clone()),
         _ => None,
     };
     let filed_as = server_id.clone().unwrap_or_else(|| id.clone());
     let stored = hang_after.unwrap_or(!rejected);
+    let rejected = rejected || rejected_kept;
+    let refusal: &[u8] = if state.script.reject_437 {
+        b"437 article rejected\r\n"
+    } else {
+        b"441 posting failed\r\n"
+    };
     if stored {
         if state.script.hide_first.remove(&part_key) {
             state.hidden.insert(filed_as.clone());
@@ -543,7 +648,7 @@ fn post(
         drop(state);
     }
     Some(match (rejected, server_id) {
-        (true, _) => b"441 posting failed\r\n".to_vec(),
+        (true, _) => refusal.to_vec(),
         (false, Some(server_id)) => format!("240 <{server_id}> article posted\r\n").into_bytes(),
         (false, None) => b"240 article posted\r\n".to_vec(),
     })
@@ -576,13 +681,45 @@ pub(crate) struct ManualClock {
     moved: Condvar,
 }
 
+// A thread waiting on the clock: its deadline, if any, and the rings of
+// what it waits on when it began, so one rung since is not counted as
+// waiting until it looks again.
+struct Parked {
+    id: u64,
+    deadline: Option<Duration>,
+    woken: Woken,
+    seen: u64,
+}
+
+impl Parked {
+    fn still(&self) -> bool {
+        self.woken.rings() == self.seen
+    }
+}
+
 #[derive(Default)]
 struct ClockState {
     now: Duration,
-    waiting: Vec<Duration>,
+    parked: Vec<Parked>,
+    next_id: u64,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     // The run the test drives has returned.
     finished: bool,
+}
+
+impl ClockState {
+    // The deadlines threads wait on.
+    fn waiting(&self) -> Vec<Duration> {
+        self.parked
+            .iter()
+            .filter_map(|parked| parked.deadline)
+            .collect()
+    }
+
+    // `threads` threads wait on the clock, none of them rung since it began.
+    fn quiet(&self, threads: usize) -> bool {
+        self.parked.len() == threads && self.parked.iter().all(Parked::still)
+    }
 }
 
 impl ManualClock {
@@ -590,28 +727,9 @@ impl ManualClock {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wait_for_waiter(&self, deadline: Duration) {
+    pub(crate) fn wait_for_waiter(&self, deadline: Duration) {
         let mut state = self.lock();
-        while !state.waiting.contains(&deadline) {
-            state = self
-                .moved
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    // The earliest deadline past now that a thread waits on, once one does;
-    // `None` once the run is finished.
-    fn next_waiter(&self) -> Option<Duration> {
-        let mut state = self.lock();
-        loop {
-            let now = state.now;
-            if let Some(next) = state.waiting.iter().copied().filter(|&at| at > now).min() {
-                return Some(next);
-            }
-            if state.finished {
-                return None;
-            }
+        while !state.waiting().contains(&deadline) {
             state = self
                 .moved
                 .wait(state)
@@ -622,19 +740,19 @@ impl ManualClock {
     // The deadlines of `count` threads, once that many wait on one.
     fn wait_for_waiters(&self, count: usize) -> Vec<Duration> {
         let mut state = self.lock();
-        while state.waiting.len() < count {
+        while state.waiting().len() < count {
             state = self
                 .moved
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        state.waiting.clone()
+        state.waiting()
     }
 
     // Once the deadlines threads wait on satisfy `until`.
     fn wait_for_waiting(&self, until: impl Fn(&[Duration]) -> bool) {
         let mut state = self.lock();
-        while !until(&state.waiting) {
+        while !until(&state.waiting()) {
             state = self
                 .moved
                 .wait(state)
@@ -642,18 +760,64 @@ impl ManualClock {
         }
     }
 
-    // The run the test drives has returned: `next_waiter` waits no more.
+    // Once every one of a run's `threads` threads waits on the clock and
+    // none has been rung since it began to: nothing in the run moves until
+    // the clock does. The earliest deadline past now they wait on, or none
+    // when they wait on none. `None` too once the run is finished.
+    //
+    // A thread rung between beginning to wait and waiting misses the ring,
+    // harmlessly: it had looked at the state after the change the ring
+    // tells of. It is rung again here, so it looks again and is counted.
+    pub(crate) fn wait_quiet(&self, threads: usize) -> Option<Duration> {
+        let mut state = self.lock();
+        loop {
+            if state.finished {
+                return None;
+            }
+            if state.quiet(threads) {
+                let now = state.now;
+                return state.waiting().into_iter().filter(|&at| at > now).min();
+            }
+            if state.parked.len() == threads {
+                let rung: Vec<Woken> = state
+                    .parked
+                    .iter()
+                    .filter(|parked| !parked.still())
+                    .map(|parked| parked.woken.clone())
+                    .collect();
+                drop(state);
+                for woken in rung {
+                    woken.notify_all();
+                }
+                std::thread::yield_now();
+                state = self.lock();
+                continue;
+            }
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    // Each time every one of a run's `threads` threads waits on the clock,
+    // move it to the earliest deadline they wait on, until the run is
+    // finished. A run whose threads all wait on no deadline is stuck: the
+    // test fails.
+    pub(crate) fn run_quiet(&self, threads: usize) {
+        loop {
+            match self.wait_quiet(threads) {
+                Some(at) => self.advance_to(at),
+                None if self.lock().finished => return,
+                None => panic!("every thread of the run waits, on no deadline"),
+            }
+        }
+    }
+
+    // The run the test drives has returned: `wait_quiet` waits no more.
     fn finish(&self) {
         self.lock().finished = true;
         self.moved.notify_all();
-    }
-
-    // Move the clock to each deadline a thread waits on, in turn, until the
-    // run is finished.
-    fn run_out(&self) {
-        while let Some(at) = self.next_waiter() {
-            self.advance_to(at);
-        }
     }
 
     pub(crate) fn advance_to(&self, to: Duration) {
@@ -679,25 +843,36 @@ impl Clock for ManualClock {
 
     fn wait<'a, T>(
         &self,
-        woken: &Condvar,
+        woken: &Woken,
         guard: MutexGuard<'a, T>,
         deadline: Option<Duration>,
     ) -> MutexGuard<'a, T> {
-        if let Some(deadline) = deadline {
+        let id = {
             let mut state = self.lock();
-            if state.now >= deadline {
+            if deadline.is_some_and(|deadline| state.now >= deadline) {
                 return guard;
             }
-            state.waiting.push(deadline);
+            let id = state.next_id;
+            state.next_id += 1;
+            state.parked.push(Parked {
+                id,
+                deadline,
+                woken: woken.clone(),
+                seen: woken.rings(),
+            });
             self.moved.notify_all();
+            id
+        };
+        let guard = woken
+            .condvar()
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock();
+        if let Some(at) = state.parked.iter().position(|parked| parked.id == id) {
+            state.parked.swap_remove(at);
         }
-        let guard = woken.wait(guard).unwrap_or_else(PoisonError::into_inner);
-        if let Some(deadline) = deadline {
-            let mut state = self.lock();
-            if let Some(at) = state.waiting.iter().position(|&wait| wait == deadline) {
-                state.waiting.swap_remove(at);
-            }
-        }
+        drop(state);
+        self.moved.notify_all();
         guard
     }
 
@@ -773,6 +948,104 @@ fn job(files: &Files, lane_count: usize) -> PostJob {
     job
 }
 
+// A pipeline worker's reads, let through a part at a time by the test: a
+// reader as slow as the test makes it.
+#[derive(Default)]
+struct ReadGate {
+    // Parts let through, and the part the reader waits to read.
+    state: Mutex<(u32, Option<u32>)>,
+    changed: Condvar,
+}
+
+impl ReadGate {
+    fn lock(&self) -> MutexGuard<'_, (u32, Option<u32>)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // The reader: wait until `part` is let through.
+    fn pass(&self, part: u32) {
+        let mut state = self.lock();
+        state.1 = Some(part);
+        self.changed.notify_all();
+        while state.0 <= part {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state.1 = None;
+    }
+
+    // Let the reader read parts below `parts`.
+    fn let_through(&self, parts: u32) {
+        self.lock().0 = parts;
+        self.changed.notify_all();
+    }
+
+    // Once the reader waits to read `part`: it ships nothing until let.
+    fn wait_at(&self, part: u32) {
+        let mut state = self.lock();
+        while state.1 != Some(part) {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+// A pipeline worker that reads the first file of `files`, the job's only
+// one, a part at a time as `gate` lets it, ships each part as it is read,
+// then posts what comes back.
+fn gated_reader<'s, 'b>(
+    job: &'s PostJob,
+    files: &'s Files,
+    gate: &'s ReadGate,
+) -> PipelineWorker<'s, 'b, ManualClock, PostJobError> {
+    Box::new(move |feed| {
+        let file = &job.files[0];
+        let data = &files.data[0];
+        feed.written(u64::MAX);
+        if !feed.open(0, &file.path, file.size)? {
+            return Ok(());
+        }
+        let parts = FileParts::new(file.size, job.article_bytes).unwrap();
+        for part in 0..parts.count() {
+            gate.pass(part);
+            let range = parts.range(part);
+            let raw = &data[range.start as usize..range.end as usize];
+            let last = part + 1 == parts.count();
+            match feed.claim(0, part, true) {
+                Some(Claim::Ship(post)) => {
+                    match feed.ship_part(post, parts, raw, last.then(|| crc32(data)), true) {
+                        Ok(_) => {}
+                        Err(Some(error)) => return Err(error),
+                        Err(None) => return Ok(()),
+                    }
+                }
+                None => return Ok(()),
+                Some(Claim::Skip(_) | Claim::NotYet) => panic!("a fresh part is shipped"),
+            }
+        }
+        feed.read_done(
+            0,
+            WholeFileHashes {
+                crc32: crc32(data),
+                blake3: *blake3::hash(data).as_bytes(),
+            },
+        );
+        feed.post();
+        Ok(())
+    })
+}
+
+// The threads a harness run of `job` waits with: one posting worker per lane
+// (the harness's buffer fits them all), one pipeline worker, and the run's
+// own, which waits for the end. No save thread: the harness saves nothing.
+pub(crate) fn threads(job: &PostJob) -> usize {
+    job.lane_count + 2
+}
+
 // The Message-ID part `part` (0-based) of file `file` goes out under on its
 // `attempt`th try.
 fn message_id(job: &PostJob, file: usize, part: u32, attempt: u32) -> String {
@@ -846,6 +1119,44 @@ impl Harness {
         )
     }
 
+    // A run of `job` with the clock moved to the earliest deadline each time
+    // all of the run's threads wait on it, until the run returns.
+    fn run_driven(&self, job: &PostJob) -> Result<PostedJob, PostJobError> {
+        let lanes = PoolLanes::new(&self.client, ServerId(0));
+        self.run_driven_on(job, &lanes)
+    }
+
+    fn run_driven_on<L: PostingLanes + Sync>(
+        &self,
+        job: &PostJob,
+        lanes: &L,
+    ) -> Result<PostedJob, PostJobError> {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                let result = self.run_on(job, lanes);
+                self.clock.finish();
+                result
+            });
+            self.clock.run_quiet(threads(job));
+            running.join().unwrap()
+        })
+    }
+
+    // A run of `job` on `lanes` driven as `drive` drives it.
+    fn drive_on<L: PostingLanes + Sync>(
+        &self,
+        job: &PostJob,
+        lanes: &L,
+        at_each: impl FnMut(),
+    ) -> Result<PostedJob, PostJobError> {
+        drive(
+            &self.clock,
+            threads(job),
+            || self.run_on(job, lanes),
+            at_each,
+        )
+    }
+
     // Lanes from the server that note the clock's time at each dial.
     fn dial_log(&self) -> DialLog<'_> {
         DialLog {
@@ -887,23 +1198,32 @@ impl DialLog<'_> {
         self.discards.load(Ordering::SeqCst)
     }
 
-    fn note(&self) {
-        let now = self.clock.now();
-        self.dials
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(now);
+    // A lane opened: the time of the dial that opened it. A pick the pool
+    // found contended opened none, and is not counted.
+    fn note(&self, at: Duration, acquired: &Result<BlockingPostLane, NoLane>) {
+        if acquired.is_ok() {
+            self.dials
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(at);
+        }
     }
 }
 
 impl PostingLanes for DialLog<'_> {
     fn acquire(&self, stop: &StopSignal) -> Result<BlockingPostLane, NoLane> {
-        self.note();
-        self.inner.acquire(stop)
+        let at = self.clock.now();
+        let acquired = self.inner.acquire(stop);
+        self.note(at, &acquired);
+        acquired
     }
 
     fn servers(&self) -> Vec<ServerId> {
         self.inner.servers()
+    }
+
+    fn stable_ids(&self) -> Vec<(ServerId, weaver_nntp::transfer::StableServerId)> {
+        self.inner.stable_ids()
     }
 
     fn acquire_from(
@@ -911,8 +1231,10 @@ impl PostingLanes for DialLog<'_> {
         servers: &[ServerId],
         stop: &StopSignal,
     ) -> Result<BlockingPostLane, NoLane> {
-        self.note();
-        self.inner.acquire_from(servers, stop)
+        let at = self.clock.now();
+        let acquired = self.inner.acquire_from(servers, stop);
+        self.note(at, &acquired);
+        acquired
     }
 
     fn wait_route_up(&self, stop: &StopSignal) -> bool {
@@ -935,6 +1257,52 @@ impl PostingLanes for DialLog<'_> {
     fn discard(&self, lane: BlockingPostLane) {
         self.discards.fetch_add(1, Ordering::SeqCst);
         self.inner.discard(lane);
+    }
+}
+
+// Run `run`, a run of `threads` threads on `clock`: each time every one of
+// them waits on the clock, call `at_each`, then move the clock to the
+// earliest deadline they wait on, until the run returns.
+pub(crate) fn drive<T: Send>(
+    clock: &ManualClock,
+    threads: usize,
+    run: impl FnOnce() -> T + Send,
+    mut at_each: impl FnMut(),
+) -> T {
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = run();
+            clock.finish();
+            result
+        });
+        loop {
+            let next = clock.wait_quiet(threads);
+            at_each();
+            match next {
+                Some(at) => clock.advance_to(at),
+                None if clock.lock().finished => break,
+                None => panic!("every thread of the run waits, on no deadline"),
+            }
+        }
+        running.join().unwrap()
+    })
+}
+
+// The job's holds as they change, read where a run is driven.
+#[derive(Default)]
+pub(crate) struct HoldLog(Vec<PostHoldCode>);
+
+impl HoldLog {
+    pub(crate) fn note(&mut self, progress: &PostProgress) {
+        if let Some(hold) = progress.holds.current()
+            && self.0.last() != Some(&hold.code)
+        {
+            self.0.push(hold.code);
+        }
+    }
+
+    pub(crate) fn seen(&self, code: PostHoldCode) -> Option<usize> {
+        self.0.iter().position(|&seen| seen == code)
     }
 }
 
@@ -967,6 +1335,15 @@ fn nzb_ids(posted: &PostedJob) -> Vec<Vec<String>> {
         .collect()
 }
 
+// An NZB segment's bytes count the yEnc text from `=ybegin` through the
+// `=yend` line and the 3-byte terminator, not the headers: an article of 224
+// bytes of headers and 315489 of yEnc text is 315492, not 315713.
+#[test]
+fn a_segments_bytes_leave_out_the_headers_and_count_the_terminator() {
+    assert_eq!(segment_bytes(315_489), 315_492);
+    assert_ne!(segment_bytes(315_489), 224 + 315_489);
+}
+
 // Three files of one, three and five parts over four lanes: every article
 // arrives once and decodes to its bytes, each last part carries its file's
 // CRC32, the hashes are the files', and the NZB names what arrived.
@@ -995,10 +1372,14 @@ fn files_of_several_parts_post_whole_over_four_lanes() {
             assert!(articles.iter().any(|(_, _, seen, at, stored)| *seen == id
                 && *at == key(name, part + 1)
                 && *stored));
+            // The NZB's bytes: from `=ybegin` through the `=yend` line and
+            // the terminating ".\r\n", the headers left out.
             let (body, length) = &state.store[&id];
+            let head = &state.heads[&id];
+            assert_eq!(head.len() + body.len(), *length);
             assert_eq!(
                 posted.files[index].encoded_bytes[part as usize] as usize,
-                *length
+                body.len() + 3
             );
             let mut out = vec![0; weaver_yenc::max_decoded_len(body.len())];
             let decoded = weaver_yenc::decode(body, &mut out).unwrap();
@@ -1028,7 +1409,7 @@ fn the_last_part_goes_out_while_a_part_before_it_is_held() {
     let files = make_files(&[4 * 65_536]);
     let harness = Harness::new(
         Script {
-            gate_offer: Some(2),
+            gate_offers: HashSet::from([2]),
             ..Script::default()
         },
         2,
@@ -1089,9 +1470,248 @@ fn a_refused_part_is_retried_then_posted_under_its_next_id() {
         .collect();
     assert_eq!(
         tries,
-        vec![(first.clone(), false), (first, false), (next.clone(), true)]
+        vec![
+            (first.clone(), false),
+            (first.clone(), false),
+            (next.clone(), true)
+        ]
     );
+    // After each refusal, before anything is sent again, the article is
+    // looked for under the id it was refused under, and is not there.
+    assert_eq!(state.stats(&first), vec![false, false]);
     assert_eq!(nzb_ids(&posted)[0][1], next);
+}
+
+// A one-part job whose server refuses its article with `reply` `refusals`
+// times, keeping it or not.
+fn refused_after_the_article(
+    reply_437: bool,
+    kept: bool,
+    refusals: u32,
+) -> (Harness, PostJob, Files, Result<PostedJob, PostJobError>) {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let refused = HashMap::from([(key(&name, 1), refusals)]);
+    let harness = Harness::new(
+        Script {
+            reject: if kept {
+                HashMap::new()
+            } else {
+                refused.clone()
+            },
+            reject_stored: if kept { refused } else { HashMap::new() },
+            reject_437: reply_437,
+            ..Script::default()
+        },
+        1,
+    );
+    let job = job(&files, 1);
+    let result = harness.run(&job);
+    (harness, job, files, result)
+}
+
+// A 441 after the article, the article held all the same: the look before
+// anything is sent again finds it, and it counts as posted under the id it
+// was refused under, sent once.
+#[test]
+fn a_441_after_the_article_finds_it_held_before_any_resend() {
+    let (harness, job, _files, result) = refused_after_the_article(false, true, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone()], "sent once");
+    assert_eq!(state.stats(&first), vec![true]);
+    assert_eq!(nzb_ids(&posted)[0][0], first);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.progress.parts_posted.load(Ordering::SeqCst), 1);
+}
+
+// A server that keeps every article and answers each with 441: each is
+// looked for and found, and none is sent twice. As many POSTs as articles.
+#[test]
+fn a_server_that_keeps_and_refuses_every_article_is_sent_each_once() {
+    let files = make_files(&[6 * 65_536]);
+    let name = files.files[0].name.clone();
+    let job = job(&files, 2);
+    let parts = FileParts::new(files.files[0].size, job.article_bytes)
+        .unwrap()
+        .count();
+    let harness = Harness::new(
+        Script {
+            reject_stored: (1..=parts).map(|part| (key(&name, part), 1)).collect(),
+            ..Script::default()
+        },
+        2,
+    );
+    let posted = harness.run(&job).expect("the job is delivered");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), parts as usize);
+    assert_eq!(state.articles().len(), parts as usize);
+    assert_eq!(nzb_ids(&posted)[0].len(), parts as usize);
+    assert_eq!(harness.progress.reposts.load(Ordering::SeqCst), 0);
+}
+
+// A server that answers every STAT 412 for a minute and a half: each try
+// of the checks is one GROUP and one more STAT past the first ask, the batch
+// then waiting out the server's backoff. Once the server answers, the
+// checks find every article.
+#[test]
+fn a_sticky_412_is_asked_one_stat_per_group() {
+    const STICKY: usize = 10_000;
+    let files = make_files(&[4 * 65_536]);
+    let job = job(&files, 1);
+    let parts = FileParts::new(files.files[0].size, job.article_bytes)
+        .unwrap()
+        .count() as usize;
+    let harness = Harness::new(
+        Script {
+            stat_replies: vec!["412 No newsgroup selected"; STICKY],
+            ..Script::default()
+        },
+        1,
+    );
+    let lanes = PoolLanes::new(&harness.client, ServerId(0));
+    let mut sticky = None;
+    let posted = harness
+        .drive_on(&job, &lanes, || {
+            if sticky.is_none() && harness.clock.now() >= Duration::from_secs(90) {
+                let mut state = harness.server.lock();
+                sticky = Some((STICKY - state.script.stat_replies.len(), state.groups));
+                state.script.stat_replies.clear();
+            }
+        })
+        .expect("the job is delivered");
+    let (stats, groups) = sticky.expect("the run passed a minute and a half");
+    assert!(groups >= 2, "the checks were tried again: {groups}");
+    assert!(
+        stats <= parts + groups,
+        "{stats} STATs answered 412 for {groups} GROUPs"
+    );
+    assert_eq!(nzb_ids(&posted)[0].len(), parts);
+}
+
+// The same for a 437: held, it counts as posted; not held, it goes out
+// under its next id.
+#[test]
+fn a_437_after_the_article_is_handled_as_a_441() {
+    let (harness, job, _files, result) = refused_after_the_article(true, true, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    {
+        let state = harness.server.lock();
+        assert_eq!(state.offers(), 1);
+        assert_eq!(state.stats(&first), vec![true]);
+    }
+    assert_eq!(nzb_ids(&posted)[0][0], first);
+
+    let (harness, job, _files, result) = refused_after_the_article(true, false, 2);
+    let posted = result.expect("the job is delivered");
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
+    assert_eq!(state.stats(&first), vec![false, false]);
+    assert_eq!(nzb_ids(&posted)[0][0], next);
+}
+
+// A part refused with 437 to the end fails with the server's 437 line as
+// its reason's text, not as an unexpected answer.
+#[test]
+fn a_part_refused_with_437_fails_with_the_servers_line() {
+    let (_harness, _job, _files, result) = refused_after_the_article(true, false, 3);
+    match result {
+        Err(PostJobError::PartFailed {
+            why: PartFailure::Rejected(text),
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(text, "437 article rejected");
+            assert_eq!(at.reply, Some((437, "article rejected".to_string())));
+        }
+        other => panic!("the part fails on its refusals: {other:?}"),
+    }
+}
+
+// A part its checks never find fails with the server's answer to the last
+// check: its 430 and text, at the check.
+#[test]
+fn a_part_never_found_fails_with_the_last_checks_reply() {
+    let files = make_files(&[2 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    job.limits.missing_reposts = 0;
+    match harness.run_driven(&job) {
+        Err(PostJobError::PartFailed {
+            part: 1,
+            why: why @ PartFailure::Missing,
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(why.reason(), "CHECK_NEVER_FOUND");
+            assert_eq!(at.stage, PostStage::Check);
+            assert_eq!(at.reply, Some((430, "no such article".to_string())));
+            assert_eq!(
+                at.message_id.as_deref(),
+                Some(message_id(&job, 0, 0, 0).as_str())
+            );
+        }
+        other => panic!("the part fails as never found: {other:?}"),
+    }
+}
+
+// A third 441 fails the part: the same id once, a look, a new id, and its
+// refusal. The failure names the server, the id, the stage, the reply and
+// the counts of sends and ids.
+#[test]
+fn a_third_441_fails_the_part_with_its_last_try() {
+    let (harness, job, _files, result) = refused_after_the_article(false, false, 3);
+    let first = message_id(&job, 0, 0, 0);
+    let next = message_id(&job, 0, 0, 1);
+    let at = match result {
+        Err(PostJobError::PartFailed {
+            part: 1,
+            why: why @ PartFailure::Rejected(_),
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(why.reason(), "REJECTED");
+            at
+        }
+        other => panic!("the part fails on its refusals: {other:?}"),
+    };
+    assert_eq!(at.message_id.as_deref(), Some(next.as_str()));
+    assert_eq!(at.stage, PostStage::AwaitingReply);
+    assert_eq!(at.reply, Some((441, "posting failed".to_string())));
+    assert_eq!(at.sends, Some(3));
+    assert_eq!(at.ids, Some(2));
+    assert!(at.server.is_some(), "the server's host is named");
+    let state = harness.server.lock();
+    let ids: Vec<String> = state.articles().into_iter().map(|at| at.2).collect();
+    assert_eq!(ids, vec![first.clone(), first.clone(), next.clone()]);
+    assert_eq!(state.stats(&first), vec![false, false]);
+    assert!(state.stats(&next).is_empty(), "no look before failing");
+}
+
+// A reply's text kept with a failed part has its control characters taken
+// out and is cut to its bound.
+#[test]
+fn a_kept_reply_text_is_cleaned_and_bounded() {
+    assert_eq!(
+        reply_text("posting\u{1b}[31m failed\r\n"),
+        "posting[31m failed"
+    );
+    let long = "x".repeat(MAX_REPLY_TEXT_CHARS + 50);
+    assert_eq!(reply_text(&long).chars().count(), MAX_REPLY_TEXT_CHARS);
 }
 
 // A connection lost while the article is sent: the same Message-ID goes out
@@ -1119,7 +1739,7 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
         // the new lane waits out its first backoff; a cut seen only at the
         // reply is checked first. Which one the client sees depends on when
         // the hang-up reaches it.
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -1142,8 +1762,8 @@ fn an_article_cut_off_while_sent_goes_again_under_its_id_on_a_new_lane() {
     assert_eq!(nzb_ids(&posted)[0][0], id);
 }
 
-// A connection lost after the terminator, with the article held: STAT finds
-// it, and it is not posted again.
+// A connection lost after the terminator, with the article held: the server
+// backs off a second, STAT finds it, and it is not posted again.
 #[test]
 fn an_article_held_when_its_reply_is_lost_is_not_posted_again() {
     let files = make_files(&[50_000]);
@@ -1156,7 +1776,7 @@ fn an_article_held_when_its_reply_is_lost_is_not_posted_again() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1178,7 +1798,7 @@ fn an_article_missing_when_its_reply_is_lost_is_posted_again_under_its_id() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1207,7 +1827,7 @@ fn a_job_without_checks_checks_once_before_a_lost_reply_is_resent() {
     );
     let mut job = job(&files, 1);
     job.check = false;
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1235,7 +1855,7 @@ fn a_441_after_a_lost_reply_is_checked_before_it_counts_as_a_refusal() {
         2,
     );
     let job = job(&files, 1);
-    let posted = harness.run(&job).expect("the job is delivered");
+    let posted = harness.run_driven(&job).expect("the job is delivered");
 
     let id = message_id(&job, 0, 0, 0);
     let state = harness.server.lock();
@@ -1256,6 +1876,7 @@ fn the_next_try_stops_at_the_last_the_reposts_allow() {
         part: 0,
         attempt,
         tries: Tries::default(),
+        read_crc32: None,
     };
     assert_eq!(next_attempt(&job, &post(0)), Some(1));
     assert_eq!(next_attempt(&job, &post(job.limits.max_attempt())), None);
@@ -1321,6 +1942,60 @@ fn an_article_the_checks_miss_is_checked_again_then_posted_again() {
         assert_eq!(nzb_ids(&posted)[0][0], next);
         assert_eq!(harness.server.lock().stats(&next), vec![true]);
     });
+}
+
+// A part a check finds missing is posted again and accepted a second time:
+// the server took four articles, and the job's accepted count is its three
+// parts, each once.
+#[test]
+fn a_part_accepted_again_after_a_missed_check_counts_once() {
+    let files = make_files(&[3 * 65_536]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 2)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    harness.run(&job).expect("the job is delivered");
+    let stored = harness
+        .server
+        .lock()
+        .articles()
+        .into_iter()
+        .filter(|(_, _, _, _, stored)| *stored)
+        .count();
+    assert_eq!(stored, 4);
+    assert_eq!(harness.progress.parts_accepted.load(Ordering::SeqCst), 3);
+}
+
+// A part a check finds missing is no longer counted as accepted: the
+// server took its only article, the check did not find it, no repost is
+// allowed, and the job ends with none accepted.
+#[test]
+fn a_part_a_check_finds_missing_is_counted_out_of_the_accepted() {
+    let files = make_files(&[50_000]);
+    let name = files.files[0].name.clone();
+    let harness = Harness::new(
+        Script {
+            hide_first: HashSet::from([key(&name, 1)]),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.check_tries = 1;
+    job.limits.missing_reposts = 0;
+    let result = harness.run(&job);
+    assert!(
+        matches!(result, Err(PostJobError::PartFailed { .. })),
+        "{result:?}"
+    );
+    assert_eq!(harness.server.lock().articles().len(), 1);
+    assert_eq!(harness.progress.parts_accepted.load(Ordering::SeqCst), 0);
 }
 
 // Once every article is sent and its check waits, the job is checking,
@@ -1402,10 +2077,13 @@ fn the_id_a_240_names_is_the_one_checked_and_written() {
     assert_eq!(posted.files[0].message_ids[0], server_id);
 }
 
-// A server that refuses POST (440) stops the job with that reason, and
-// nothing more is offered.
+// The only server refusing POST (440), with no other lane of the job on it,
+// is dialled again at once; refused again, it is set aside for the quiet
+// time, the job held as not permitted; refusing again once it is tried after
+// it stops the job to be held as one no server will post, and nothing more
+// is offered.
 #[test]
-fn a_server_refusing_posts_stops_the_job() {
+fn a_server_refusing_posts_twice_stops_the_job() {
     let files = make_files(&[3 * 65_536]);
     let harness = Harness::new(
         Script {
@@ -1415,14 +2093,31 @@ fn a_server_refusing_posts_stops_the_job() {
         1,
     );
     let job = job(&files, 1);
-    match harness.run(&job) {
-        Err(PostJobError::Stopped { disposition, .. }) => {
-            assert_eq!(disposition, PostDisposition::ServerRefusesPosting);
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let held = std::thread::scope(|scope| {
+        let running = scope.spawn(|| harness.run(&job));
+        harness.clock.wait_for_waiter(quiet);
+        let held = harness.progress.holds.current();
+        harness.clock.advance_to(quiet);
+        assert_eq!(harness.clock.now(), quiet);
+        match running.join().unwrap() {
+            Err(PostJobError::ServersRefused { refusal, .. }) => {
+                assert_eq!(refusal, ServerRefusal::NotPermitted);
+            }
+            other => panic!("the job stops: {other:?}"),
         }
-        other => panic!("the job stops: {other:?}"),
-    }
+        held
+    });
+    assert_eq!(
+        held.map(|hold| hold.code),
+        Some(PostHoldCode::PostingNotPermitted)
+    );
     let state = harness.server.lock();
-    assert_eq!(state.offers(), 1);
+    assert_eq!(
+        state.offers(),
+        3,
+        "once, once more at once, and once after the quiet time"
+    );
     assert!(state.articles().is_empty());
     assert_eq!(harness.progress.bytes_posted.load(Ordering::SeqCst), 0);
 }
@@ -1583,13 +2278,10 @@ fn the_bench_checks_what_it_posts_when_asked() {
     assert_eq!(state.stats(&id), vec![true]);
 }
 
-// A bench run against a server that answers 480 until AUTHINFO, logging in
-// with `password_in_file` written to a file of the test's own.
-fn bench_with_login(
-    files: &Files,
-    password_in_file: &str,
-) -> (Server, Result<crate::bench::BenchReport, String>) {
-    use crate::bench::{BenchArgs, BenchLogin, DEFAULT_GROUP, bench_client, run_bench};
+// The bench's arguments against a server that answers 480 until AUTHINFO,
+// logging in with `password_in_file` written to a file of the test's own.
+fn bench_login_args(files: &Files, password_in_file: &str) -> (Server, crate::bench::BenchArgs) {
+    use crate::bench::{BenchArgs, BenchLogin, DEFAULT_GROUP};
 
     let server = Server::start(Script {
         login: Some(("bench-user".into(), "test-password-1".into())),
@@ -1610,6 +2302,18 @@ fn bench_with_login(
         check: false,
         nzb: None,
     };
+    (server, args)
+}
+
+// A bench run against a server that answers 480 until AUTHINFO, logging in
+// with `password_in_file`.
+fn bench_with_login(
+    files: &Files,
+    password_in_file: &str,
+) -> (Server, Result<crate::bench::BenchReport, String>) {
+    use crate::bench::{bench_client, run_bench};
+
+    let (server, args) = bench_login_args(files, password_in_file);
     let client = bench_client(&args).unwrap();
     let result = run_bench(&args, &client, &crate::clock::SystemClock::new());
     (server, result)
@@ -1628,20 +2332,33 @@ fn the_bench_logs_in_with_its_password_file_and_posts() {
     assert_eq!(state.articles().len(), 1);
 }
 
-// A wrong password stops the run as a refused account, and the error does
-// not carry the password.
+// A wrong password, refused again once tried after the quiet time, stops
+// the run as a refused account, and the error does not carry the password.
 #[test]
 fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
+    use crate::bench::{bench_client, run_bench};
+
     let files = make_files(&[50_000]);
-    let (server, result) = bench_with_login(&files, "wrong-password-2\n");
+    let (server, args) = bench_login_args(&files, "wrong-password-2\n");
+    let client = bench_client(&args).unwrap();
+    let clock = ManualClock::default();
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        clock.wait_for_waiter(quiet);
+        // The pool's own wait after the refused login runs on real time.
+        client.lapse_login_refusal_for_test(ServerId(0));
+        clock.advance_to(quiet);
+        running.join().unwrap()
+    });
     let error = result.expect_err("the login is refused");
     assert!(
-        error.contains(&format!("{:?}", PostDisposition::WaitForCredentials)),
+        error.contains(&format!("{:?}", ServerRefusal::Account)),
         "{error}"
     );
     assert!(!error.contains("wrong-password-2"), "{error}");
     let state = server.lock();
-    assert_eq!(state.logins, vec![false]);
+    assert_eq!(state.logins, vec![false, false]);
     assert!(state.articles().is_empty());
 }
 
@@ -1999,10 +2716,11 @@ fn cancel_ends_a_backoff_wait() {
     assert_eq!(harness.server.lock().offers(), 1);
 }
 
-// A resend that follows the server's answer (400 to the POST) still counts:
-// past the resends the part fails, and no backoff holds the new lanes.
+// A server turning the POST away before the article (400) says nothing of
+// the article: past the resends it is still not charged, and the server's
+// new lanes back off 1 s, then 2 s, until it takes the article.
 #[test]
-fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
+fn a_refusal_before_the_article_is_not_charged_and_backs_the_server_off() {
     let files = make_files(&[50_000]);
     let harness = Harness::new(
         Script {
@@ -2014,16 +2732,54 @@ fn a_resend_after_a_server_answer_counts_and_fails_past_the_limit() {
     let mut job = job(&files, 1);
     job.limits.resends = 2;
     let lanes = harness.dial_log();
-    match harness.run_on(&job, &lanes) {
-        Err(PostJobError::PartFailed {
-            part,
-            why: PartFailure::Resends(_),
-            ..
-        }) => assert_eq!(part, 1),
-        other => panic!("the part fails its resends: {other:?}"),
-    }
-    assert_eq!(harness.server.lock().offers(), 3);
-    assert_eq!(lanes.dials(), secs(&[0, 0, 0]));
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    });
+    result.expect("the part is posted once the server takes it");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 4);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(lanes.dials(), secs(&[0, 1, 3, 7]));
+    assert_eq!(lanes.discards(), 3);
+}
+
+// Six refusals for want of room before the article (502 naming a
+// connection limit) never fail the part: none counts against it, and each
+// backs the server off, 1, 2, 4, 8, 16 and 32 s.
+#[test]
+fn six_connection_limit_refusals_before_the_article_do_not_fail_the_part() {
+    let files = make_files(&[50_000]);
+    let harness = Harness::new(
+        Script {
+            limit_offers: (1..=6).collect(),
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.limits.resends = 0;
+    let lanes = harness.dial_log();
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run_on(&job, &lanes);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    });
+    result.expect("the part is posted");
+    let state = harness.server.lock();
+    assert_eq!(state.offers(), 7);
+    assert_eq!(state.articles().len(), 1);
+    assert_eq!(lanes.dials(), dials_after_faults(7));
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 1);
 }
 
 // Body bytes the server reads before it hangs up in `hang_body`: past the
@@ -2069,7 +2825,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     match result {
@@ -2077,6 +2833,7 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
             name: failed,
             part,
             why: PartFailure::ConnectionDrops(_),
+            ..
         }) => {
             assert_eq!(failed, name);
             assert_eq!(part, 1);
@@ -2112,10 +2869,11 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
     // A new lane after each lost send: for the resend when the cut is seen
     // while the body is written, for the check first when it is seen only
     // at the reply. Which one depends on when the hang-up reaches the
-    // client, so the last cut asks for a lane only when it was checked.
-    // Each lost send drops its lane; every other lane is given back, at
-    // the end or once its idle hold passed, and each lane given back for
-    // idling is dialled again for the next work.
+    // client, and with it whether the server backs off and when each lane
+    // is dialled, so the last cut asks for a lane only when it was checked;
+    // that lane is given back when the part fails. Each lost send drops its
+    // lane, and none goes back for idling: the part is always on its way
+    // again.
     let last_cut = state
         .events
         .iter()
@@ -2125,10 +2883,15 @@ fn an_article_whose_body_is_cut_off_again_and_again_goes_out_under_new_ids_then_
         |event| matches!(event, Event::Stat { id, .. } if *id == expected[expected.len() - 1]),
     );
     let dials = lanes.dials();
-    assert_eq!(lanes.discards(), drops as usize);
-    assert!(lanes.given_back().len() >= usize::from(checked_last));
-    assert_eq!(dials.len(), lanes.discards() + lanes.given_back().len());
+    assert_eq!(dials.len(), drops as usize + usize::from(checked_last));
     assert_eq!(dials[0], Duration::ZERO);
+    assert_eq!(lanes.discards(), drops as usize);
+    let given_back = if checked_last {
+        vec![dials[dials.len() - 1]]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(lanes.given_back(), given_back);
 }
 
 // Sends lost under one id count together whatever lost them: two replies
@@ -2157,7 +2920,7 @@ fn lost_replies_and_cut_bodies_under_one_id_count_together() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     assert!(
@@ -2232,7 +2995,7 @@ fn lost_replies_and_cut_bodies_add_up_to_a_new_id() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     });
     assert!(result.is_ok(), "{result:?}");
@@ -2288,7 +3051,7 @@ fn connections_lost_before_the_body_never_count_against_the_article() {
             harness.clock.finish();
             result
         });
-        harness.clock.run_out();
+        harness.clock.run_quiet(threads(&job));
         running.join().unwrap()
     })
     .expect("the job is delivered");
@@ -2338,10 +3101,12 @@ fn lanes_lost_in_the_same_second_move_the_wait_once() {
         harness.clock.advance_to(REDIAL_FIRST);
         running.join().unwrap().expect("the job is delivered");
     });
-    // A pick the pool finds contended is asked again, and logged again.
+    // Four lanes at once, each lost; how many of the five articles' lanes
+    // are dialled after the wait depends on how soon an open lane is free
+    // to take the next.
     let dials = lanes.dials();
     let first = dials.iter().take_while(|&&at| at == Duration::ZERO).count();
-    assert!(first >= 4, "{dials:?}");
+    assert_eq!(first, 4, "{dials:?}");
     assert!(dials.len() > first);
     assert!(
         dials[first..].iter().all(|&at| at == REDIAL_FIRST),
@@ -2354,8 +3119,9 @@ fn lanes_lost_in_the_same_second_move_the_wait_once() {
 
 // A server that has taken nothing for five minutes since its first fault
 // holds the job as unreachable while its lanes keep redialling a minute
-// apart. The article it then takes ends the hold: a fault right after it
-// waits a second, not held.
+// apart; before that, the job is held as backing off. The article it then
+// takes ends the unreachable hold: a fault right after it waits a second,
+// held as backing off again.
 #[test]
 fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article() {
     let files = make_files(&[2 * 65_536]);
@@ -2373,32 +3139,30 @@ fn a_server_unreachable_for_five_minutes_holds_the_job_until_it_takes_an_article
     let job = job(&files, 1);
     let lanes = harness.dial_log();
     let after_taken = Duration::from_secs(364);
-    let held = std::thread::scope(|scope| {
+    // The job's hold while each wait runs, by the time the wait ends.
+    let reads = std::thread::scope(|scope| {
         let running = scope.spawn(|| {
             let result = harness.run_on(&job, &lanes);
             harness.clock.finish();
             result
         });
-        let mut held = None;
-        while let Some(at) = harness.clock.next_waiter() {
-            if at <= UNREACHABLE_AFTER || at == after_taken {
-                assert_eq!(harness.progress.holds.current(), None, "held before {at:?}");
-            }
+        let mut reads = Vec::new();
+        while let Some(at) = harness.clock.wait_quiet(threads(&job)) {
+            reads.push((at, harness.progress.holds.current().map(|hold| hold.code)));
             harness.clock.advance_to(at);
-            if at == UNREACHABLE_AFTER {
-                held = Some(harness.progress.holds.wait_held());
-            }
         }
         running.join().unwrap().expect("the job is delivered");
-        held
+        reads
     });
-    assert_eq!(
-        held,
-        Some(PostHold {
-            code: PostHoldCode::ServerUnreachable,
-            egress: None,
-        })
-    );
+    assert!(!reads.is_empty());
+    for (at, code) in reads {
+        let expected = if at <= UNREACHABLE_AFTER || at == after_taken {
+            PostHoldCode::ServerBackingOff
+        } else {
+            PostHoldCode::ServerUnreachable
+        };
+        assert_eq!(code, Some(expected), "the wait ending at {at:?}");
+    }
     assert_eq!(
         lanes.dials(),
         secs(&[0, 1, 3, 7, 15, 31, 63, 123, 183, 243, 303, 363, 364])
@@ -2436,20 +3200,29 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
         Ok(())
     };
     let lanes = harness.dial_log();
-    // The new id is held until a save has seen it, so its save is due at
-    // once and the clock never moves.
-    let result = post_files_resumable(
-        &job,
-        &lanes,
-        &harness.clock,
-        &harness.buffer,
-        &harness.progress,
-        &harness.cancel,
-        PostResume {
-            sink: Some(&sink),
-            ..PostResume::NONE
-        },
-    );
+    // Each lost reply backs the server off before the check; the new id is
+    // held until a save has seen it, so its save is due at once. The clock
+    // moves while every thread, the save thread's included, waits on it.
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = post_files_resumable(
+                &job,
+                &lanes,
+                &harness.clock,
+                &harness.buffer,
+                &harness.progress,
+                &harness.cancel,
+                PostResume {
+                    sink: Some(&sink),
+                    ..PostResume::NONE
+                },
+            );
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job) + 1);
+        running.join().unwrap()
+    });
     assert!(matches!(result, Err(PostJobError::Cancelled)), "{result:?}");
     let saved = saved.into_inner().unwrap().expect("the new id was saved");
     assert_eq!(
@@ -2474,11 +3247,9 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
     assert_eq!(state.stats(&first), vec![false; LOST_SENDS_PER_ID as usize]);
     assert!(state.articles().is_empty());
     drop(state);
-    // The first lane, and one for the check after each lost reply.
-    assert_eq!(
-        lanes.dials(),
-        vec![Duration::ZERO; LOST_SENDS_PER_ID as usize + 1]
-    );
+    // The first lane, and one for the check after each lost reply, each
+    // once the backoff it began has passed.
+    assert_eq!(lanes.dials(), dials_after_faults(LOST_SENDS_PER_ID + 1));
 
     let mut plan = crate::resume::tests::plan();
     plan.settings.limits = job.limits;
@@ -2779,6 +3550,8 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     assert_eq!(harness.server.lock().articles().len(), 4);
 }
 
+mod faults;
+mod lanes;
 mod pipeline;
 mod upload;
 

@@ -19,9 +19,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, PLAN_FORMAT_VERSION, PostCancel,
-    PostCheckpoint, PostJobError, PostProgress, decode_plan, encode_plan, par2_names, par3_names,
-    plan_job,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, LeftOut, PLAN_FORMAT_VERSION, PostCancel,
+    PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan, encode_plan,
+    par2_names, par3_names, plan_job, plan_renames,
 };
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -30,9 +30,9 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError, ResolvedSettings,
-    Settle, StoreError, UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer,
-    check_tags, resolve,
+    JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError,
+    ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters,
+    UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
 use crate::activity::UploadActivity;
@@ -97,6 +97,11 @@ pub struct PostingFolders {
 // Read on a blocking thread, at each job start and each staging delete.
 pub type FolderSource = Arc<dyn Fn() -> PostingFolders + Send + Sync>;
 
+// The id of every news server there is, whether or not it is active or may
+// post. Read on a blocking thread, at each plan and create that chooses
+// servers.
+pub type ServerIdSource = Arc<dyn Fn() -> Vec<u32> + Send + Sync>;
+
 // What the service runs over.
 pub struct PostingEnv {
     pub folders: FolderSource,
@@ -107,9 +112,11 @@ pub struct PostingEnv {
     // The live news client, and a count that moves each time it is rebuilt.
     pub nntp: NntpSource,
     pub nntp_changes: Option<watch::Receiver<u64>>,
+    // The servers a job may choose.
+    pub server_ids: ServerIdSource,
     pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
-    // A fresh job seed.
-    pub seeds: Arc<dyn Fn() -> [u8; 32] + Send + Sync>,
+    // A fresh job seed from the system's randomness, or why there is none.
+    pub seeds: Arc<dyn Fn() -> Result<[u8; 32], String> + Send + Sync>,
     pub clock: Arc<PostingClock>,
 }
 
@@ -121,12 +128,26 @@ impl PostingEnv {
             intermediate: intermediate_dir,
             data: data_dir,
         };
+        // Until a source that reads the settings replaces it, the servers
+        // there are the live client's.
+        let live = Arc::clone(&nntp);
+        let server_ids: ServerIdSource = Arc::new(move || {
+            live().map_or_else(Vec::new, |client| {
+                client
+                    .pool()
+                    .server_identities()
+                    .into_iter()
+                    .map(|server| server.stable_id.0)
+                    .collect()
+            })
+        });
         Self {
             folders: Arc::new(move || folders.clone()),
             capacity: None,
             reserve: 0,
             nntp,
             nntp_changes: None,
+            server_ids,
             memory: Arc::new(RunMemory::default),
             seeds: Arc::new(fresh_seed),
             clock: Arc::new(PostingClock::system()),
@@ -134,18 +155,12 @@ impl PostingEnv {
     }
 }
 
-fn fresh_seed() -> [u8; 32] {
+// A job's seed comes from the system's randomness only: every Message-ID,
+// derived name and archive IV follows from it, so no other source is used.
+fn fresh_seed() -> Result<[u8; 32], String> {
     let mut seed = [0; 32];
-    if let Err(error) = getrandom::fill(&mut seed) {
-        // Without the system's randomness a seed from the clock still keeps
-        // one job's Message-IDs apart from another's.
-        tracing::warn!(%error, "no system randomness for a posting seed; using the clock");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        seed = *blake3::hash(&now.as_nanos().to_le_bytes()).as_bytes();
-    }
-    seed
+    getrandom::fill(&mut seed).map_err(|error| error.to_string())?;
+    Ok(seed)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -169,11 +184,15 @@ pub enum PostingError {
         action: &'static str,
     },
     #[error(transparent)]
+    Servers(#[from] ServerChoiceError),
+    #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("a posting task ended early: {0}")]
     Task(String),
+    #[error("no system randomness for the job's seed: {0}")]
+    Seed(String),
 }
 
 impl PostingError {
@@ -191,8 +210,19 @@ impl PostingError {
             Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
             Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
             Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
-            Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
+            Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
+                codes::POSTING_SERVERS_INVALID
+            }
+            Self::Store(_) | Self::State(_) | Self::Task(_) | Self::Seed(_) => return None,
         })
+    }
+
+    // Why a list of chosen servers was refused, when it was.
+    pub fn servers_refused(&self) -> Option<ServerChoiceError> {
+        match self {
+            Self::Servers(error) | Self::Store(StoreError::Servers(error)) => Some(*error),
+            _ => None,
+        }
     }
 }
 
@@ -205,6 +235,10 @@ pub struct CreateRequest {
     pub profile: Option<String>,
     pub overrides: PostingSettings,
     pub tags: Vec<String>,
+    // The servers it posts to, in the order it takes them, in place of its
+    // profile's: none for the profile's choice, and an empty list for every
+    // server that may post.
+    pub servers: Option<Vec<u32>>,
 }
 
 // What a job would be, before it is made.
@@ -212,6 +246,9 @@ pub struct CreateRequest {
 pub struct PlanPreview {
     pub size: PlanSize,
     pub settings: ResolvedSettings,
+    // The servers it chose, in the order it takes them; empty for every
+    // server that may post.
+    pub servers: Vec<u32>,
     // In 7z mode, the one archive it posts.
     pub archive_name: Option<String>,
     // Its empty files and folders, and whether they are posted (packed in
@@ -221,6 +258,16 @@ pub struct PlanPreview {
     pub packs_empty_entries: bool,
     // Whether its PAR3 set records them instead (direct mode with PAR3).
     pub par3_records_empty_entries: bool,
+    // The entries it posts under a name other than their own: the first
+    // listed, every one counted.
+    pub renames: Renames,
+    // The operating system's own files and folders the walk left out: the
+    // first listed, every one counted.
+    pub left_out: LeftOut,
+    // Whether some file sits in a folder below its picked input, and
+    // whether no recovery set or archive carries those folders.
+    pub files_in_folders: bool,
+    pub folders_not_carried: bool,
 }
 
 // Why a run is being stopped.
@@ -232,6 +279,8 @@ pub(crate) enum StopReason {
     Hold = 2,
     Cancel = 3,
     Shutdown = 4,
+    // A server change left no server the job may post to.
+    NoServer = 5,
 }
 
 impl StopReason {
@@ -241,6 +290,7 @@ impl StopReason {
             2 => Self::Hold,
             3 => Self::Cancel,
             4 => Self::Shutdown,
+            5 => Self::NoServer,
             _ => Self::None,
         }
     }
@@ -272,7 +322,8 @@ pub struct LiveProgress {
     pub hold: Option<weaver_posting::PostHold>,
     // Articles delivered, earlier runs included.
     pub posted_articles: u64,
-    // Articles this run has sent, delivered or not yet checked.
+    // Distinct articles a server accepted, earlier runs included, delivered
+    // or not yet checked: a part posted again counts once.
     pub sent_articles: u64,
     // Articles a check found, earlier runs included.
     pub checked_articles: u64,
@@ -368,10 +419,21 @@ impl LiveJob {
         let run = clock.now().saturating_sub(self.began);
         UploadCounters {
             posted_articles: progress.parts_delivered.load(Ordering::Acquire),
+            accepted_articles: progress.parts_accepted.load(Ordering::Acquire),
             failed_tries: self.base.failed_tries + progress.failures.load(Ordering::Acquire),
             reposts: self.base.reposts + progress.reposts.load(Ordering::Acquire),
             elapsed_ms: self.base.elapsed_ms + u64::try_from(run.as_millis()).unwrap_or(u64::MAX),
         }
+    }
+
+    // The job's bytes and articles as this run posted them, once it has
+    // opened, and so sized, every file.
+    pub(crate) fn totals(&self) -> Option<RunTotals> {
+        let articles = self.progress.job_articles.load(Ordering::Acquire);
+        (articles > 0).then(|| RunTotals {
+            bytes: self.progress.job_bytes.load(Ordering::Acquire),
+            articles,
+        })
     }
 
     pub fn snapshot(&self, clock: &PostingClock) -> LiveProgress {
@@ -380,7 +442,7 @@ impl LiveJob {
             phase: self.phase(),
             hold: self.progress.holds.current(),
             posted_articles: counters.posted_articles,
-            sent_articles: self.progress.parts_posted.load(Ordering::Acquire),
+            sent_articles: counters.accepted_articles,
             checked_articles: self.progress.checked.load(Ordering::Acquire),
             bytes: self.progress.bytes_posted.load(Ordering::Acquire),
             failed_tries: counters.failed_tries,
@@ -649,7 +711,7 @@ impl PostingService {
     pub async fn plan(&self, request: CreateRequest) -> Result<PlanPreview, PostingError> {
         let inner = Arc::clone(&self.inner);
         blocking(move || {
-            let settings = resolved(&inner, &request)?;
+            let Chosen { settings, servers } = resolved(&inner, &request)?;
             let date = inner.env.clock.unix_time().as_secs();
             let plan = plan_job(
                 &request.name,
@@ -662,12 +724,32 @@ impl PostingService {
             Ok(PlanPreview {
                 size: PlanSize::of(&plan),
                 settings,
+                servers,
                 packs_empty_entries: plan.packs_empty_entries(),
                 par3_records_empty_entries: plan.par3_records_empty_entries(),
                 empty_files: plan.empty_files.len(),
                 empty_dirs: plan.empty_dirs.len(),
+                files_in_folders: plan.files_in_folders(),
+                folders_not_carried: plan.folders_not_carried(),
                 archive_name: plan.archive.map(|archive| archive.name),
+                renames: plan.renames,
+                left_out: plan.left_out,
             })
+        })
+        .await
+    }
+
+    // The entries job `id` posts under a name other than their own, read
+    // from its saved plan; `None` once it has none (settled or gone).
+    pub async fn renames(&self, id: u64) -> Result<Option<Renames>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            let Some(plan) = inner.store.load_plan(id)? else {
+                return Ok(None);
+            };
+            plan_renames(&plan)
+                .map(Some)
+                .map_err(|error| PostingError::PlanInvalid(error.to_string()))
         })
         .await
     }
@@ -683,9 +765,9 @@ impl PostingService {
         check_tags(&request.tags)?;
         let inner = Arc::clone(&self.inner);
         let row = blocking(move || {
-            let settings = resolved(&inner, &request)?;
+            let Chosen { settings, servers } = resolved(&inner, &request)?;
             let clock = &inner.env.clock;
-            let seed = JobSeed((inner.env.seeds)());
+            let seed = JobSeed((inner.env.seeds)().map_err(PostingError::Seed)?);
             let plan = plan_job(
                 &request.name,
                 &request.base_dir,
@@ -710,6 +792,7 @@ impl PostingService {
                 plan_format: PLAN_FORMAT_VERSION,
                 plan: encoded,
                 tags: request.tags.clone(),
+                servers,
             })?;
             inner.refresh_activity(&control);
             drop(control);
@@ -796,8 +879,9 @@ impl PostingService {
                     status: UploadStatus::Cancelled,
                     settled_at: inner.env.clock.unix_ms(),
                     counters: row.counters,
-                    total_articles: None,
+                    totals: None,
                     error: None,
+                    failure: None,
                     nzb: None,
                 },
             )?;
@@ -921,15 +1005,23 @@ impl PostingService {
         blocking(move || Ok(inner.store.profiles()?)).await
     }
 
-    // Save profile `name`, refused when a value it sets cannot post.
+    // Save profile `name` with the servers its jobs post to, refused when a
+    // value it sets cannot post, and when `servers` lists one twice or one
+    // that does not exist.
     pub async fn save_profile(
         &self,
         name: String,
         settings: PostingSettings,
+        servers: Vec<u32>,
     ) -> Result<PostingProfile, PostingError> {
         check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        check_servers(&servers)?;
         let inner = Arc::clone(&self.inner);
-        blocking(move || Ok(inner.store.save_profile(&name, &settings)?)).await
+        blocking(move || {
+            check_known(&inner, &servers)?;
+            Ok(inner.store.save_profile(&name, &settings, &servers)?)
+        })
+        .await
     }
 
     // Delete profile `name`: whether there was one. Jobs made from it keep
@@ -954,23 +1046,52 @@ fn refused(inner: &Inner, id: u64, action: &'static str) -> PostingError {
     }
 }
 
+// A job's settings and the servers it chose, before it is made.
+struct Chosen {
+    settings: ResolvedSettings,
+    servers: Vec<u32>,
+}
+
 // The settings `request` resolves to over its profile and the saved
-// defaults.
-fn resolved(inner: &Inner, request: &CreateRequest) -> Result<ResolvedSettings, PostingError> {
+// defaults, and the servers it chose: its own list, or else its profile's.
+// A list that names a server twice, or one that does not exist, is refused;
+// one that exists but may not post now is kept.
+fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingError> {
     check_layer(&request.overrides)
         .map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
-    let profile = match &request.profile {
+    if let Some(servers) = &request.servers {
+        check_servers(servers)?;
+    }
+    let (profile, profile_servers) = match &request.profile {
         Some(name) => {
-            inner
+            let profile = inner
                 .store
                 .profile(name)?
-                .ok_or_else(|| PostingError::ProfileNotFound(name.clone()))?
-                .settings
+                .ok_or_else(|| PostingError::ProfileNotFound(name.clone()))?;
+            (profile.settings, profile.servers)
         }
-        None => PostingSettings::default(),
+        None => (PostingSettings::default(), Vec::new()),
     };
+    let servers = request.servers.clone().unwrap_or(profile_servers);
+    check_servers(&servers)?;
+    check_known(inner, &servers)?;
     let defaults = inner.store.defaults()?;
-    Ok(resolve(&request.overrides, &profile, &defaults)?)
+    Ok(Chosen {
+        settings: resolve(&request.overrides, &profile, &defaults)?,
+        servers,
+    })
+}
+
+// Refuse the first of `servers` that does not exist.
+fn check_known(inner: &Inner, servers: &[u32]) -> Result<(), ServerChoiceError> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    let known: std::collections::HashSet<u32> = (inner.env.server_ids)().into_iter().collect();
+    match servers.iter().find(|id| !known.contains(id)) {
+        Some(&id) => Err(ServerChoiceError::Unknown(id)),
+        None => Ok(()),
+    }
 }
 
 // The staging folder a job recorded when it first started; none for a job
@@ -992,11 +1113,11 @@ fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
     if let Some(archive) = &plan.archive {
         names.insert(archive.name.clone());
     }
-    if let (Some(shape), true) = (&plan.par2, plan.archive.is_none()) {
-        if plan.settings.recovery.par2() {
+    if plan.archive.is_none() {
+        if let Some(shape) = &plan.par2 {
             names.extend(par2_names(&plan.name, shape));
         }
-        if plan.settings.recovery.par3() {
+        if let Some(shape) = &plan.par3 {
             names.extend(par3_names(&plan.name, shape));
         }
     }
@@ -1022,17 +1143,25 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     files::delete_staged(staging, &names);
 }
 
-// Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` holds
-// every recovery block while it reads the payload, and is held to the
-// repair memory a run is given. Refused here, the job is never made.
+// Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` plans
+// and writes the set in the repair memory a run is given, spilling the
+// recovery blocks to staging past it, and states from the set's counts the
+// least memory it makes the set in. The job's staging folder is not known
+// yet; the figure is taken for the longest one this intermediate folder
+// gives. Refused here, the job is never made.
 // The LZMA2 coder of a 7z job is held to the same memory.
 fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
-    let limit = u64::try_from((inner.env.memory)().par2_bytes).unwrap_or(u64::MAX);
-    if let Some(need) = plan.par3_memory_bytes()
+    let memory_limit = (inner.env.memory)().par2_bytes;
+    let limit = u64::try_from(memory_limit).unwrap_or(u64::MAX);
+    let staging = files::staging_dir(&(inner.env.folders)().intermediate, u64::MAX);
+    let need = plan
+        .par3_memory_bytes(&staging, memory_limit)
+        .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+    if let Some(need) = need
         && need > limit
     {
         return Err(PostingError::PlanInvalid(format!(
-            "PAR3 creation would hold {need} bytes of recovery blocks, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
+            "PAR3 creation needs {need} bytes, over the {limit} bytes this machine gives recovery creation; choose PAR2 or a smaller job"
         )));
     }
     if let Some(need) = plan.lzma2_memory_bytes()
@@ -1052,7 +1181,8 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         | JobError::Settings(_)
         | JobError::Walk(_)
         | JobError::NoFiles
-        | JobError::Sizing(_) => codes::POSTING_PLAN_INVALID,
+        | JobError::Sizing(_)
+        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
         JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
         JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
         JobError::Staging(_) => codes::POSTING_STAGING_FAILED,
@@ -1062,7 +1192,36 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
         JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
         JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
+        JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::Account,
+            ..
+        }) => codes::POSTING_SERVER_REFUSED,
+        JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::NotPermitted,
+            ..
+        }) => codes::POSTING_NOT_PERMITTED,
         JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
     };
     (code.to_owned(), error.to_string())
+}
+
+// Why a run that ended in the post settles failed, beside its code: the
+// post's reason, and the last try of a part that was not delivered.
+pub(crate) fn failure_detail(error: &JobError) -> Option<JobFailure> {
+    let JobError::Post(error) = error else {
+        return None;
+    };
+    let last_try = error.failed_try().map(|at| LastTry {
+        server: at.server.clone(),
+        message_id: at.message_id.clone(),
+        stage: at.stage.code().to_owned(),
+        reply_code: at.reply.as_ref().map(|(code, _)| *code),
+        reply_text: at.reply.as_ref().map(|(_, text)| text.clone()),
+        sends: at.sends,
+        message_ids: at.ids,
+    });
+    Some(JobFailure {
+        reason: error.reason().to_owned(),
+        last_try,
+    })
 }

@@ -3720,4 +3720,79 @@ export const nextNl: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Uit betekent dat posts via een eigen route vertrekken, die je hieronder instelt.",
   "next.providers.testPosting": "Route voor posten testen",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server had verbindingsfouten; wacht om opnieuw te verbinden",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server geeft nu geen verbinding; probeert het zo opnieuw",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server weigerde de aanmelding; wacht om het opnieuw te proberen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server weigerde posten; wacht om het opnieuw te proberen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Elke server weigerde het account of de aanmelding",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "Elke server weigerde posten",
+  "next.posting.reason.REJECTED":
+    "De server wees een artikel af, ook onder een nieuwe Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Een artikel is na het posten nooit op de server gevonden",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Een artikel is na serverfouten te vaak opnieuw verzonden",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "De server beantwoordde een artikel te vaak met fouten",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "De verbinding van een artikel viel te vaak weg",
+  "next.posting.reason.INPUT_CHANGED":
+    "Een invoerbestand veranderde tijdens het posten",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Een invoerbestand kon tijdens het posten niet worden gelezen",
+  "next.posting.lastTry": "Laatste poging",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Fase",
+  "next.posting.lastTry.reply": "Laatste antwoord",
+  "next.posting.lastTry.sends": "Verzendingen",
+  "next.posting.stage.DIAL": "Verbinden",
+  "next.posting.stage.LOGIN": "Aanmelden",
+  "next.posting.stage.AT_POST": "Bij POST",
+  "next.posting.stage.SENDING": "Artikel verzenden",
+  "next.posting.stage.AWAITING_REPLY": "Wachten op het antwoord",
+  "next.posting.stage.CHECK": "Controleren",
+  "next.posting.serverPostingRoute": "Postroute: {{name}}",
+  "next.posting.serverDownloadRoute": "Downloadroute: {{name}}",
+  "next.posting.noPostingServers": "Naar geen enkele server mag worden gepost.",
+  "next.posting.allPostingServers": "Alle servers die posten toestaan",
+  "next.posting.useProfileServers": "De servers van het profiel gebruiken",
+  "next.posting.addServer": "Server toevoegen",
+  "next.posting.removeServer": "Server verwijderen",
+  "next.posting.serverMayNotPost": "Kan nu niet posten",
+  "next.posting.serverGone": "Server {{id}}, verwijderd",
+  "next.posting.help.servers":
+    "De servers waarnaar de taak post, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
+  "next.posting.help.profileServers":
+    "De servers waarnaar de taken van het profiel posten, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
+  "next.posting.renamedTitle.one":
+    "{{count}} bestand krijgt een gewijzigde naam",
+  "next.posting.renamedTitle.other":
+    "{{count}} bestanden krijgen een gewijzigde naam",
+  "next.posting.renamedMore.one": "Nog {{count}}, niet vermeld",
+  "next.posting.renamedMore.other": "Nog {{count}}, niet vermeld",
+  "next.posting.renameReason.NOT_UTF8": "Geen UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Besturingsteken",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Niet toegestaan in PAR3",
+  "next.posting.renameReason.TOO_LONG": "Te lang voor een headerregel",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Dezelfde naam als een ander bestand",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Dezelfde naam als een bestand in een andere map",
+  "next.posting.renameSetName": "In de herstelset of het archief: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systeembestand weggelaten",
+  "next.posting.leftOutTitle.other": "{{count}} systeembestanden weggelaten",
+  "next.posting.leftOutNote":
+    "Bestanden die het besturingssysteem naast die van jou bewaart, zoals .DS_Store of Thumbs.db, worden niet gepost.",
+  "next.posting.planFolders": "Mappen",
+  "next.posting.planFoldersKept":
+    "Bestanden worden onder hun eigen naam gepost; alleen de herstelset of het archief bewaart hun mappen.",
+  "next.posting.planFoldersLost":
+    "Bestanden worden onder hun eigen naam gepost en niets bewaart hun mappen: een download zet ze allemaal in één map.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };

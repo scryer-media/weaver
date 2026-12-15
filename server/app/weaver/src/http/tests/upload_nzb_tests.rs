@@ -65,6 +65,7 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
             plan_format: 2,
             plan: vec![0],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store
@@ -74,8 +75,9 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
                 status: UploadStatus::Posted,
                 settled_at: 1,
                 counters: UploadCounters::default(),
-                total_articles: Some(1),
+                totals: None,
                 error: None,
+                failure: None,
                 nzb: Some((path.to_string_lossy().into_owned(), nzb.len() as u64, hash)),
             },
         )
@@ -127,6 +129,7 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
             plan_format: 2,
             plan: vec![0],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store
@@ -136,8 +139,9 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
                 status: UploadStatus::Failed,
                 settled_at: 1,
                 counters: UploadCounters::default(),
-                total_articles: None,
+                totals: None,
                 error: Some(("POSTING_POST_FAILED".to_owned(), "refused".to_owned())),
+                failure: None,
                 nzb: Some((path.to_string_lossy().into_owned(), nzb.len() as u64, hash)),
             },
         )

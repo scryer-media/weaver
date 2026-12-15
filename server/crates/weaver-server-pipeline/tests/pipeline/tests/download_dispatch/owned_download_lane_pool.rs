@@ -752,6 +752,7 @@ async fn traced_article_not_found_retries_other_servers_without_retry_budget() {
                 elapsed: Duration::from_millis(5),
                 outcome: weaver_nntp::client::FetchAttemptOutcome::NotFound,
                 error: Some("article not found".to_string()),
+                path_failure: false,
             }]),
         )
         .await;

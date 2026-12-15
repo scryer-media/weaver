@@ -10,16 +10,17 @@ pub mod settings;
 pub mod store;
 
 pub use model::{
-    MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
-    MadeTorrent, NewUploadJob, RemovedFiles, SavedState, Settle, StatusCounts, TorrentJobFormat,
-    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
-    UploadTorrentRow,
+    JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS,
+    MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, RemovedFiles,
+    RunTotals, SavedState, Settle, StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts,
+    UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 pub use settings::{
-    BUILT_IN_LANES, Layer, MAX_PROFILE_NAME_BYTES, MAX_PROFILES, MAX_SETTINGS_BYTES,
-    ObfuscationSetting, POSTING_DEFAULTS_KEY, PackagingSetting, PostingSettings, RecoverySetting,
-    ResolveError, Resolved, ResolvedSettings, SETTINGS_VERSION, SettingsDecodeError, check_layer,
-    check_profile_name, decode_settings, encode_settings, resolve,
+    BUILT_IN_LANES, Layer, MAX_CHOSEN_SERVERS, MAX_PROFILE_NAME_BYTES, MAX_PROFILES,
+    MAX_SETTINGS_BYTES, ObfuscationSetting, POSTING_DEFAULTS_KEY, PackagingSetting,
+    PostingSettings, RecoverySetting, ResolveError, Resolved, ResolvedSettings, SETTINGS_VERSION,
+    ServerChoiceError, SettingsDecodeError, check_layer, check_profile_name, check_servers,
+    decode_profile, decode_settings, encode_profile, encode_settings, resolve,
 };
 pub use store::{
     MAX_JOB_TAGS, MAX_TAG_BYTES, MAX_TORRENT_TASKS, PostingProfile, PostingStore, StoreError,

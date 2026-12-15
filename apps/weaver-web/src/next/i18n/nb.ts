@@ -3654,4 +3654,79 @@ export const nextNb: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Når dette er av, går postinger ut på en egen rute, angitt nedenfor.",
   "next.providers.testPosting": "Test postingsruten",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serveren hadde tilkoblingsfeil; venter på å koble til igjen",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serveren gir ingen tilkobling nå; prøver snart igjen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serveren avviste innloggingen; venter på å prøve igjen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serveren avviste posting; venter på å prøve igjen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Alle servere avviste kontoen eller innloggingen",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Alle servere avviste posting",
+  "next.posting.reason.REJECTED":
+    "Serveren avviste en artikkel, også under en ny Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "En artikkel ble aldri funnet på serveren etter posting",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "En artikkel ble sendt på nytt for mange ganger etter serverfeil",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serveren svarte med feil på en artikkel for mange ganger",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Tilkoblingen til en artikkel ble brutt for mange ganger",
+  "next.posting.reason.INPUT_CHANGED":
+    "En inndatafil ble endret under postingen",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "En inndatafil kunne ikke leses under postingen",
+  "next.posting.lastTry": "Siste forsøk",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Trinn",
+  "next.posting.lastTry.reply": "Siste svar",
+  "next.posting.lastTry.sends": "Sendinger",
+  "next.posting.stage.DIAL": "Kobler til",
+  "next.posting.stage.LOGIN": "Logger inn",
+  "next.posting.stage.AT_POST": "Ved POST",
+  "next.posting.stage.SENDING": "Sender artikkelen",
+  "next.posting.stage.AWAITING_REPLY": "Venter på svaret",
+  "next.posting.stage.CHECK": "Kontrollerer",
+  "next.posting.serverPostingRoute": "Postingsrute: {{name}}",
+  "next.posting.serverDownloadRoute": "Nedlastingsrute: {{name}}",
+  "next.posting.noPostingServers": "Ingen server kan postes til.",
+  "next.posting.allPostingServers": "Alle servere som tillater posting",
+  "next.posting.useProfileServers": "Bruk profilens servere",
+  "next.posting.addServer": "Legg til server",
+  "next.posting.removeServer": "Fjern server",
+  "next.posting.serverMayNotPost": "Kan ikke poste nå",
+  "next.posting.serverGone": "Server {{id}}, slettet",
+  "next.posting.help.servers":
+    "Serverne jobben poster til, i denne rekkefølgen. Når ingen er valgt, brukes alle servere som tillater posting, etter prioritet.",
+  "next.posting.help.profileServers":
+    "Serverne profilens jobber poster til, i denne rekkefølgen. Når ingen er valgt, brukes alle servere som tillater posting, etter prioritet.",
+  "next.posting.renamedTitle.one": "{{count}} fil får et endret navn",
+  "next.posting.renamedTitle.other": "{{count}} filer får et endret navn",
+  "next.posting.renamedMore.one": "{{count}} til, ikke vist",
+  "next.posting.renamedMore.other": "{{count}} til, ikke vist",
+  "next.posting.renameReason.NOT_UTF8": "Ikke UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Kontrolltegn",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Ikke tillatt i PAR3",
+  "next.posting.renameReason.TOO_LONG": "For langt for en headerlinje",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Samme navn som en annen fil",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Samme navn som en fil i en annen mappe",
+  "next.posting.renameSetName":
+    "I gjenopprettingssettet eller arkivet: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systemfil utelatt",
+  "next.posting.leftOutTitle.other": "{{count}} systemfiler utelatt",
+  "next.posting.leftOutNote":
+    "Filer operativsystemet legger ved siden av dine, som .DS_Store eller Thumbs.db, postes ikke.",
+  "next.posting.planFolders": "Mapper",
+  "next.posting.planFoldersKept":
+    "Filer postes under sine egne navn; bare gjenopprettingssettet eller arkivet beholder mappene deres.",
+  "next.posting.planFoldersLost":
+    "Filer postes under sine egne navn, og ingenting beholder mappene deres: en nedlasting legger alle i én mappe.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
 };
