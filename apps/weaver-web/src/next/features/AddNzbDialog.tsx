@@ -217,7 +217,7 @@ export function AddNzbDialog({
           }}
           className={cn(
             "flex h-[104px] flex-none cursor-pointer flex-col items-center justify-center gap-2 border border-dashed text-[13px]",
-            "mx-6 mt-5",
+            "mx-6 mt-5 max-sm:mx-4 max-sm:mt-1 max-sm:h-[88px] max-sm:rounded-wv-card max-sm:px-4 max-sm:text-center",
             upload.dragging
               ? "border-wv-accent bg-wv-selected text-wv-strong"
               : "border-wv-control bg-wv-input text-wv-muted hover:border-wv-control-hover-strong",
@@ -245,7 +245,7 @@ export function AddNzbDialog({
         </button>
 
         {upload.error === null ? null : (
-          <div className="mx-6 mt-4 border border-wv-danger-border bg-wv-button px-4 py-3 text-[12.5px] text-wv-error-text">
+          <div className="mx-6 mt-4 border border-wv-danger-border bg-wv-button px-4 py-3 text-[12.5px] text-wv-error-text max-sm:mx-4 max-sm:rounded-wv-control">
             {upload.error}
           </div>
         )}

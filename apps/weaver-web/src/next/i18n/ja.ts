@@ -3760,4 +3760,9 @@ export const nextJa: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "オフにすると、投稿は下で設定する専用のルートで送られます。",
   "next.providers.testPosting": "投稿ルートをテスト",
+  "next.nav.more": "その他",
+  "next.shell.mainNavigation": "メインナビゲーション",
+  "next.more.tools": "ツール",
+  "next.downloads.leftShort": "残り {{size}}",
+  "next.appearance.customProgress": "カスタム",
 };

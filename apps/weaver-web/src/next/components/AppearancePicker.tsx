@@ -23,26 +23,28 @@ import {
 } from "@/lib/appearance";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
+import { SheetRow } from "./cards";
+import { usePhone } from "./use-phone";
 
 const CHOICE_STYLES = {
   tile: {
-    base: "gap-2 border px-2 py-1 text-xs focus-visible:outline-offset-2",
+    base: "gap-2 border px-2 py-1 text-xs focus-visible:outline-offset-2 max-sm:min-h-11 max-sm:rounded-wv-control max-sm:text-[13px]",
     selected: "border-wv-accent bg-wv-row-picked text-wv-fg",
     idle: "border-wv-control bg-wv-input text-wv-secondary hover:bg-wv-row-hover",
   },
   row: {
-    base: "min-h-7 min-w-0 gap-2 px-1.5 text-left text-xs",
+    base: "min-h-7 min-w-0 gap-2 px-1.5 text-left text-xs max-sm:min-h-11 max-sm:rounded-wv-check max-sm:text-[13px]",
     selected: "bg-[var(--wv-rail-selection)] font-medium text-wv-fg",
     idle: "text-wv-secondary hover:bg-wv-row-hover",
   },
   segment: {
-    base: "min-h-7 min-w-0 justify-center border-b px-1 text-[11px]",
+    base: "min-h-7 min-w-0 justify-center border-b px-1 text-[11px] max-sm:min-h-11 max-sm:text-[13px]",
     selected:
       "border-[color:var(--wv-rail-accent)] bg-[var(--wv-rail-selection)] font-medium text-wv-fg",
     idle: "border-transparent text-wv-secondary hover:bg-wv-row-hover",
   },
   swatch: {
-    base: "h-7 min-w-0 justify-center border",
+    base: "h-7 min-w-0 justify-center border max-sm:h-11 max-sm:rounded-wv-check",
     selected:
       "border-[color:var(--wv-rail-accent)] bg-[var(--wv-rail-selection)]",
     idle: "border-transparent hover:border-[color:var(--wv-rail-frame)] hover:bg-wv-row-hover",
@@ -166,6 +168,23 @@ export function AppearancePicker({
       failure,
     );
   };
+  const changeProgress = (changes: ProgressChange[]) =>
+    choose(
+      {
+        progressColors: withProgressColors(
+          value.progressColors,
+          value.palette,
+          changes,
+        ),
+      },
+      {
+        progressColors: changes.map((change) => ({
+          palette: value.palette,
+          ...change,
+        })),
+      },
+    );
+  const phone = usePhone();
   const label = (name: string) => t(`next.appearance.${name.toLowerCase()}`);
   // The store blocks overlapping saves. Keep the focused choice mounted and
   // focused in the compact popover while a save is pending.
@@ -301,27 +320,29 @@ export function AppearancePicker({
           })}
         </div>
       </div>
-      {!compact && (
+      {!compact && phone && (
+        <SheetRow
+          label={t("next.appearance.progress")}
+          value={
+            value.progressColors.some((pick) => pick.palette === value.palette)
+              ? t("next.appearance.customProgress")
+              : t("next.appearance.default")
+          }
+          testId={`${idPrefix}-progress-open`}
+          className="-mx-4 -mb-4 w-[calc(100%+2rem)] flex-none border-t border-wv-card-line"
+        >
+          <ProgressColors
+            value={value}
+            idPrefix={idPrefix}
+            onChange={changeProgress}
+          />
+        </SheetRow>
+      )}
+      {!compact && !phone && (
         <ProgressColors
           value={value}
           idPrefix={idPrefix}
-          onChange={(changes) =>
-            choose(
-              {
-                progressColors: withProgressColors(
-                  value.progressColors,
-                  value.palette,
-                  changes,
-                ),
-              },
-              {
-                progressColors: changes.map((change) => ({
-                  palette: value.palette,
-                  ...change,
-                })),
-              },
-            )
-          }
+          onChange={changeProgress}
         />
       )}
       {error && (

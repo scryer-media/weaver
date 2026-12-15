@@ -3783,4 +3783,9 @@ export const nextSr: LocaleDictionary = {
     "Датотеке се објављују под својим именима и ништа не чува њихове фасцикле: преузимање их све ставља у једну фасциклу.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Још",
+  "next.shell.mainNavigation": "Главна навигација",
+  "next.more.tools": "Алати",
+  "next.downloads.leftShort": "преостало {{size}}",
+  "next.appearance.customProgress": "Прилагођено",
 };

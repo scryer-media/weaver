@@ -3809,4 +3809,9 @@ export const nextIt: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Disattivato, le pubblicazioni escono da un percorso proprio, impostato sotto.",
   "next.providers.testPosting": "Prova il percorso di pubblicazione",
+  "next.nav.more": "Altro",
+  "next.shell.mainNavigation": "Navigazione principale",
+  "next.more.tools": "Strumenti",
+  "next.downloads.leftShort": "{{size}} rimanenti",
+  "next.appearance.customProgress": "Personalizzati",
 };

@@ -9,10 +9,13 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell } from "../../shell/NextShell";
+import { PhoneIconButton, PhoneTopBar } from "../../shell/PhoneShell";
+import { usePhone } from "../../components/use-phone";
+import { cn } from "@/lib/utils";
 import { PanelListBlock } from "../../shell/rail-blocks";
 import { useNextDataSelector } from "../../data/next-data";
 import {
@@ -168,6 +171,12 @@ export function SettingsPage() {
     torrentsAvailableView(torrents, false, false, true);
   const serverCount = useNextDataSelector((data) => data.providers.length);
 
+  const phone = usePhone();
+  const location = useLocation();
+  // More's search button opens a panel with the field already showing.
+  const [searchShown, setSearchShown] = useState(
+    () => (location.state as { search?: boolean } | null)?.search === true,
+  );
   const [search, setSearch] = useState("");
   const [registry] = useState(() => new SearchRegistry());
   const [flags, setFlagsState] = useState<PanelFlags>(CLEAN);
@@ -208,10 +217,88 @@ export function SettingsPage() {
   const searching = search.trim() !== "";
   const mounted = searching ? panels : panel ? [panel] : [];
 
+  const title = panel ? t(panel.label) : t("nav.settings");
+  const titleTag = panel?.tag === "beta" ? <BetaTag /> : undefined;
+  const saveTestId = flags.busy
+    ? settingsIds.saving
+    : flags.dirty
+      ? settingsIds.save
+      : settingsIds.saved;
+  const saveLabel = flags.busy
+    ? t("settings.saving")
+    : flags.dirty
+      ? t("next.settings.saveChanges")
+      : t("next.settings.saved");
+  const searchField = (className: string) => (
+    <TextField
+      testId={settingsIds.search}
+      label={t("next.settings.search")}
+      placeholder={t("next.settings.search")}
+      mono={false}
+      value={search}
+      onChange={setSearch}
+      className={className}
+    />
+  );
+
   return (
     <NextShell
-      title={panel ? t(panel.label) : t("nav.settings")}
-      titleTag={panel?.tag === "beta" ? <BetaTag /> : undefined}
+      title={title}
+      phoneBar={
+        <PhoneTopBar
+          title={title}
+          titleTag={titleTag}
+          back
+          actions={
+            <>
+              <PhoneIconButton
+                icon="search"
+                label={t("next.settings.search")}
+                aria-expanded={searchShown || searching}
+                onClick={() => {
+                  if (searchShown) setSearch("");
+                  setSearchShown(!searchShown);
+                }}
+                testId={settingsIds.searchOpen}
+              />
+              {flags.dirty ? (
+                <PhoneIconButton
+                  icon="revert"
+                  label={t("next.settings.revert")}
+                  disabled={flags.busy}
+                  onClick={() => actionsRef.current?.revert()}
+                  testId={settingsIds.revert}
+                />
+              ) : null}
+              <button
+                type="button"
+                data-testid={saveTestId}
+                disabled={!flags.dirty || flags.busy}
+                onClick={() => actionsRef.current?.save()}
+                className="flex h-12 flex-none cursor-pointer items-center rounded-wv-control px-3 font-wv-title text-[15px] font-semibold text-wv-accent disabled:cursor-default disabled:text-wv-disabled"
+              >
+                {flags.busy ? saveLabel : t("action.save")}
+              </button>
+            </>
+          }
+        />
+      }
+      beforeContent={
+        phone ? (
+          <>
+            {searchShown || searching ? (
+              <div className="flex-none bg-wv-chrome px-4 pb-3">
+                {searchField("w-full")}
+              </div>
+            ) : null}
+            <div
+              ref={setControlsHost}
+              className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3 empty:hidden"
+            />
+          </>
+        ) : undefined
+      }
+      titleTag={titleTag}
       note={panel?.note ? t(panel.note) : undefined}
       railMiddle={
         <PanelListBlock
@@ -221,63 +308,56 @@ export function SettingsPage() {
         />
       }
       statusRight={<span className={statusTone}>{statusRight}</span>}
+      // At phone width there is no status bar; a failed save says so here.
+      statusNote={
+        phone && flags.failed ? (flags.status ?? undefined) : undefined
+      }
       controls={
-        <>
-          {/*
+        phone ? undefined : (
+          <>
+            {/*
             A measured field, not a greedy one: `w-full` here asked for the
             whole controls row, which pushed the panel's own button and the
             Revert/Save pair onto lines of their own. Same widths the other
             top bars use, and the same min-width, so the field yields before
             the title does.
           */}
-          <TextField
-            testId={settingsIds.search}
-            label={t("next.settings.search")}
-            placeholder={t("next.settings.search")}
-            mono={false}
-            value={search}
-            onChange={setSearch}
-            className="w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px]"
-          />
-          {/*
+            {searchField("w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px]")}
+            {/*
             The panel's own actions sit between the search and the commit
             pair. `empty:hidden` keeps a panel that publishes none — most of
             them — from spending a gap on an empty slot.
           */}
-          <div
-            ref={setControlsHost}
-            className="flex flex-wrap items-center gap-[10px] empty:hidden"
-          />
-          <SecondaryButton
-            icon="revert"
-            testId={settingsIds.revert}
-            disabled={!flags.dirty || flags.busy}
-            onClick={() => actionsRef.current?.revert()}
-          >
-            {t("next.settings.revert")}
-          </SecondaryButton>
-          <PrimaryButton
-            icon="save"
-            testId={
-              flags.busy
-                ? settingsIds.saving
-                : flags.dirty
-                  ? settingsIds.save
-                  : settingsIds.saved
-            }
-            disabled={!flags.dirty || flags.busy}
-            onClick={() => actionsRef.current?.save()}
-          >
-            {flags.busy
-              ? t("settings.saving")
-              : flags.dirty
-                ? t("next.settings.saveChanges")
-                : t("next.settings.saved")}
-          </PrimaryButton>
-        </>
+            <div
+              ref={setControlsHost}
+              className="flex flex-wrap items-center gap-[10px] empty:hidden"
+            />
+            <SecondaryButton
+              icon="revert"
+              testId={settingsIds.revert}
+              disabled={!flags.dirty || flags.busy}
+              onClick={() => actionsRef.current?.revert()}
+            >
+              {t("next.settings.revert")}
+            </SecondaryButton>
+            <PrimaryButton
+              icon="save"
+              testId={saveTestId}
+              disabled={!flags.dirty || flags.busy}
+              onClick={() => actionsRef.current?.save()}
+            >
+              {saveLabel}
+            </PrimaryButton>
+          </>
+        )
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto",
+          phone ? "pb-4" : "bg-wv-list",
+        )}
+      >
         <SettingsShellProvider
           search={search}
           actionsRef={actionsRef}

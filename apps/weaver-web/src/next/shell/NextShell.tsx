@@ -54,6 +54,8 @@ import { settingsPanels, settingsRail } from "../pages/settings/panels";
 import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
 import { RailShortcuts } from "./RailShortcuts";
+import { PhoneShell } from "./PhoneShell";
+import { usePhone } from "../components/use-phone";
 
 /**
  * The chrome every Next screen shares: a 236px rail, a 56px top bar, the
@@ -75,6 +77,9 @@ import { RailShortcuts } from "./RailShortcuts";
  *
  * Sign out is the top bar's counterpart: while a login exists it closes the
  * right end of the bar on every screen, beside whatever header the screen drew.
+ *
+ * Below `sm` none of this is drawn: the screen gets `PhoneShell`, with a
+ * compact top bar, a bottom bar and the More screen in place of the rail.
  */
 
 interface NavEntry {
@@ -86,22 +91,27 @@ interface NavEntry {
   end?: boolean;
 }
 
-export function NextShell({
-  title,
-  titleTag,
-  note,
-  controls,
-  controlsFlyout,
-  header,
-  railMiddle,
-  railFooter,
-  beforeContent,
-  afterContent,
-  statusNote,
-  statusRight,
-  contentClassName,
-  children,
-}: {
+export function NextShell(props: NextShellProps) {
+  const phone = usePhone();
+  useAndroidOpenRedirect();
+  return phone ? <PhoneShell {...props} /> : <WideShell {...props} />;
+}
+
+/** Links and files the Android app hands over open in Downloads' Add dialog. */
+function useAndroidOpenRedirect() {
+  const openPending = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenPending,
+    () => 0,
+  );
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  useEffect(() => {
+    if (openPending > 0 && pathname !== "/") void navigate("/");
+  }, [navigate, openPending, pathname]);
+}
+
+interface NextShellProps {
   /** Required unless `header` replaces the whole title bar. */
   title?: string;
   /** A chip right after the title — the beta marker on a settings panel. */
@@ -137,8 +147,30 @@ export function NextShell({
   statusNote?: ReactNode;
   statusRight?: ReactNode;
   contentClassName?: string;
+  /**
+   * Below `sm`, replaces the compact top bar the shell draws from `title`.
+   * A screen whose top bar carries its own figures or actions gives one.
+   */
+  phoneBar?: ReactNode;
   children: ReactNode;
-}) {
+}
+
+function WideShell({
+  title,
+  titleTag,
+  note,
+  controls,
+  controlsFlyout,
+  header,
+  railMiddle,
+  railFooter,
+  beforeContent,
+  afterContent,
+  statusNote,
+  statusRight,
+  contentClassName,
+  children,
+}: NextShellProps) {
   const t = useTranslate();
   const { version, update, historyCount, connection } = useNextData(
     "version",
@@ -171,17 +203,6 @@ export function NextShell({
   // A remote's focus goes into the drawer as it opens and back as it shuts.
   const drawer = useRef<HTMLElement>(null);
   useRemoteFocusScope(navOpen, drawer);
-
-  // Links and files the Android app hands over open in Downloads' Add dialog.
-  const openPending = useSyncExternalStore(
-    subscribeAndroidOpen,
-    androidOpenPending,
-    () => 0,
-  );
-  const navigate = useNavigate();
-  useEffect(() => {
-    if (openPending > 0 && pathname !== "/") void navigate("/");
-  }, [navigate, openPending, pathname]);
 
   useEffect(() => {
     if (!navOpen) {
@@ -635,7 +656,7 @@ const RailHead = memo(function RailHead({
  * same bottom rule, and centres on the header's first row once the header's
  * controls wrap onto a second.
  */
-function useSignOut() {
+export function useSignOut() {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const run = () => {
@@ -768,7 +789,7 @@ function SignOutControl() {
  * one something else manages (a container, a package manager) gets the release
  * page on GitHub, since the upgrade has to happen there.
  */
-const UpdateBlock = memo(function UpdateBlock({
+export const UpdateBlock = memo(function UpdateBlock({
   version,
   url,
   inApp,

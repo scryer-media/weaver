@@ -3797,4 +3797,9 @@ export const nextPt: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Desligado, as publicações saem por uma rota própria, definida abaixo.",
   "next.providers.testPosting": "Testar a rota de publicação",
+  "next.nav.more": "Mais",
+  "next.shell.mainNavigation": "Navegação principal",
+  "next.more.tools": "Ferramentas",
+  "next.downloads.leftShort": "faltam {{size}}",
+  "next.appearance.customProgress": "Personalizadas",
 };

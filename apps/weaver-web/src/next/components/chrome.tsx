@@ -101,7 +101,7 @@ export function MetricStrip({
   return (
     <div
       className={cn(
-        "grid flex-none border-b border-wv-line-strong bg-wv-chrome",
+        "grid flex-none border-b border-wv-line-strong bg-wv-chrome max-sm:mx-3 max-sm:mb-2 max-sm:overflow-hidden max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card",
         className,
       )}
       style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))` }}
@@ -278,6 +278,8 @@ export function DetailBlock({
         tone === "panel"
           ? "border-r border-b border-wv-hairline pb-5"
           : "border-b border-wv-line-strong pb-[22px]",
+        // On a phone each block is a card of its own.
+        "max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4",
         className,
       )}
     >

@@ -3732,4 +3732,9 @@ export const nextNb: LocaleDictionary = {
     "Filer postes under sine egne navn, og ingenting beholder mappene deres: en nedlasting legger alle i én mappe.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mer",
+  "next.shell.mainNavigation": "Hovednavigasjon",
+  "next.more.tools": "Verktøy",
+  "next.downloads.leftShort": "{{size}} igjen",
+  "next.appearance.customProgress": "Egendefinert",
 };

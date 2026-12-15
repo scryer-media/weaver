@@ -3723,4 +3723,9 @@ export const nextDa: LocaleDictionary = {
     "Filer postes under deres egne navne, og intet bevarer deres mapper: en download lægger dem alle i én mappe.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mere",
+  "next.shell.mainNavigation": "Hovednavigation",
+  "next.more.tools": "Værktøjer",
+  "next.downloads.leftShort": "{{size}} tilbage",
+  "next.appearance.customProgress": "Tilpasset",
 };

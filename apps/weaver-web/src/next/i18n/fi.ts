@@ -3783,4 +3783,9 @@ export const nextFi: LocaleDictionary = {
     "Tiedostot postataan omilla nimillään, eikä mikään säilytä niiden kansioita: lataus laittaa ne kaikki yhteen kansioon.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Lisää",
+  "next.shell.mainNavigation": "Päävalikko",
+  "next.more.tools": "Työkalut",
+  "next.downloads.leftShort": "{{size}} jäljellä",
+  "next.appearance.customProgress": "Mukautettu",
 };

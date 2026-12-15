@@ -3787,4 +3787,9 @@ export const nextHu: LocaleDictionary = {
     "A fájlok a saját nevükön kerülnek posztolásra, és semmi sem őrzi meg a mappáikat: a letöltés mindet egy mappába teszi.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Továbbiak",
+  "next.shell.mainNavigation": "Fő navigáció",
+  "next.more.tools": "Eszközök",
+  "next.downloads.leftShort": "{{size}} van hátra",
+  "next.appearance.customProgress": "Egyéni",
 };

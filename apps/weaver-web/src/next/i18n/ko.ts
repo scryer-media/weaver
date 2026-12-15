@@ -3671,4 +3671,9 @@ export const nextKo: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "끄면 게시는 아래에서 설정하는 별도 경로로 나갑니다.",
   "next.providers.testPosting": "게시 경로 테스트",
+  "next.nav.more": "더보기",
+  "next.shell.mainNavigation": "주 탐색",
+  "next.more.tools": "도구",
+  "next.downloads.leftShort": "{{size}} 남음",
+  "next.appearance.customProgress": "사용자 지정",
 };

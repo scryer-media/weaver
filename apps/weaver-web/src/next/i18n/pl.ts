@@ -3910,4 +3910,9 @@ export const nextPl: LocaleDictionary = {
     "Pliki są publikowane pod własnymi nazwami i nic nie zachowuje ich folderów: pobranie umieszcza je wszystkie w jednym folderze.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Więcej",
+  "next.shell.mainNavigation": "Nawigacja główna",
+  "next.more.tools": "Narzędzia",
+  "next.downloads.leftShort": "pozostało {{size}}",
+  "next.appearance.customProgress": "Własne",
 };

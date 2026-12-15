@@ -3889,4 +3889,9 @@ export const nextUk: LocaleDictionary = {
     "Файли публікуються під власними назвами, і ніщо не зберігає їхні папки: під час завантаження всі вони потраплять в одну папку.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Більше",
+  "next.shell.mainNavigation": "Основна навігація",
+  "next.more.tools": "Інструменти",
+  "next.downloads.leftShort": "залишилось {{size}}",
+  "next.appearance.customProgress": "Власні",
 };

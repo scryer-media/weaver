@@ -3516,4 +3516,9 @@ export const nextZhTw: LocaleDictionary = {
     "檔案會以自己的名稱發文，而且不會保留其資料夾：下載時會全部放進同一個資料夾。",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "更多",
+  "next.shell.mainNavigation": "主導覽",
+  "next.more.tools": "工具",
+  "next.downloads.leftShort": "剩餘 {{size}}",
+  "next.appearance.customProgress": "自訂",
 };

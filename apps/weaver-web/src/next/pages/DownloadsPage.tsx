@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
   type DragEvent,
+  type ReactNode,
 } from "react";
 import { useNavigate } from "react-router";
 import {
@@ -111,7 +112,12 @@ import {
   type QueueTab,
 } from "../data/queue-page";
 import { useQueuePage } from "../data/use-live-queue";
-import { EM_DASH, formatDayClock, formatSize } from "../data/format";
+import {
+  EM_DASH,
+  formatDayClock,
+  formatSize,
+  splitSpeed,
+} from "../data/format";
 import { ratePhase } from "../data/phase-bars";
 import {
   categoryFacets,
@@ -131,6 +137,10 @@ import {
 } from "../data/status";
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
+import { Dialog } from "../components/Dialog";
+import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
+import { usePhone } from "../components/use-phone";
+import { DownloadCard } from "./downloads/DownloadCard";
 import {
   AttentionBlock,
   CategoryListBlock,
@@ -401,6 +411,7 @@ export function DownloadsPage() {
     torrentsResumeAt,
     downloadBlock,
     diskVolumes,
+    torrentDownSpeed,
   } = useNextData();
   // The ETA's cap; 0 is none.
   const speedLimit = useSpeedLimitInForce().inForce ?? 0;
@@ -1055,6 +1066,15 @@ export function DownloadsPage() {
 
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
+  // At phone width the queue is cards, the tabs are chips at the top of the
+  // list, and the pager ends the list.
+  const phone = usePhone();
+  const [searchShown, setSearchShown] = useState(false);
+  // The top bar folds to one line once the list scrolls.
+  const [scrolled, setScrolled] = useState(false);
+  const [phoneMenu, setPhoneMenu] = useState<"sort" | "priority" | null>(null);
+  const [selectionSheet, setSelectionSheet] = useState(false);
+  const pagerAtEnd = phone || shortPhone;
   const pager = (
     <Pagination
       pageIndex={clampedPage}
@@ -1069,9 +1089,187 @@ export function DownloadsPage() {
     />
   );
 
+  const queueTabs = [
+    {
+      id: "all" as const,
+      label: t("history.filterAll"),
+      count: tabCounts.all,
+    },
+    {
+      id: "downloading" as const,
+      label: t("next.downloads.tabDownloading"),
+      count: tabCounts.downloading,
+    },
+    ...(torrentsOn
+      ? [
+          {
+            id: "seeding" as const,
+            label: t("next.downloads.tabSeeding"),
+            count: tabCounts.seeding,
+          },
+        ]
+      : []),
+    {
+      id: "queued" as const,
+      label: t("status.queued"),
+      count: tabCounts.queued,
+    },
+    {
+      id: "paused" as const,
+      label: t("status.paused"),
+      count: tabCounts.paused,
+    },
+  ];
+  const sortLabel = t(
+    SORT_OPTIONS.find((option) => option.value === sort)!.label,
+  );
+  const leftLine =
+    remainingBytes > 0
+      ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
+      : page.isLoading
+        ? t("next.downloads.fetchingQueue")
+        : t("next.downloads.queueClear");
+  const phoneSpeed = splitSpeed(
+    (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
+  );
+
   return (
     <NextShell
       title={t("next.nav.downloads")}
+      phoneBar={
+        pickedCount > 0 ? (
+          <PhoneTopBar
+            overflow={false}
+            actions={
+              <>
+                <PhoneIconButton
+                  icon="pause"
+                  label={t("action.pause")}
+                  disabled={bulkBusy}
+                  onClick={() => void pausePicked()}
+                />
+                <div className="relative">
+                  <PhoneIconButton
+                    icon="priority"
+                    label={t("next.downloads.setPriority")}
+                    disabled={bulkBusy}
+                    aria-haspopup="menu"
+                    aria-expanded={phoneMenu === "priority"}
+                    data-wv-menu-trigger=""
+                    onClick={() =>
+                      setPhoneMenu(phoneMenu === "priority" ? null : "priority")
+                    }
+                  />
+                  <Menu
+                    open={phoneMenu === "priority"}
+                    onDismiss={() => setPhoneMenu(null)}
+                    label={t("next.downloads.setPriority")}
+                    className="top-12 right-0 w-[200px]"
+                  >
+                    {priorityOptions.map((option) => (
+                      <MenuItem
+                        key={option.value}
+                        onSelect={() => {
+                          setPhoneMenu(null);
+                          void setPickedPriority(option.value);
+                        }}
+                      >
+                        {option.label}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                </div>
+                <PhoneIconButton
+                  icon="cancelDownload"
+                  label={t("action.cancel")}
+                  tone="danger"
+                  disabled={bulkBusy}
+                  onClick={() => setConfirmCancel(true)}
+                />
+                <PhoneIconButton
+                  icon="moreActions"
+                  label={t("next.common.moreActions")}
+                  onClick={() => setSelectionSheet(true)}
+                />
+              </>
+            }
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <PhoneIconButton
+                icon="close"
+                label={t("next.common.clear")}
+                onClick={clearPicked}
+              />
+              <h1 className="m-0 min-w-0 truncate font-wv-title text-[20px] leading-[26px] font-semibold">
+                {t("bulk.selected", { count: pickedCount })}
+              </h1>
+            </div>
+          </PhoneTopBar>
+        ) : (
+          <PhoneTopBar
+            actions={
+              <>
+                <PhoneIconButton
+                  icon={weaverPaused ? "resume" : "pause"}
+                  label={t(
+                    weaverPaused ? WEAVER_PAUSE.resume : WEAVER_PAUSE.pause,
+                  )}
+                  tone={weaverPaused ? "warn" : "fg"}
+                  onClick={() =>
+                    void (weaverPaused ? resumeAll({}) : pauseAll({}))
+                  }
+                  testId={
+                    weaverPaused
+                      ? WEAVER_PAUSE.testIds.resume
+                      : WEAVER_PAUSE.testIds.pause
+                  }
+                />
+                <PhoneIconButton
+                  icon="search"
+                  label={t("next.downloads.search")}
+                  aria-expanded={searchShown || query !== ""}
+                  onClick={() => {
+                    if (searchShown || query !== "") {
+                      reset(() => setQuery(""));
+                      setSearchShown(false);
+                    } else {
+                      setSearchShown(true);
+                    }
+                  }}
+                  testId={testIds.queueSearchOpen}
+                />
+              </>
+            }
+          >
+            <h1
+              aria-label={`${t("next.nav.downloads")}, ${phoneSpeed.value} ${phoneSpeed.unit}`}
+              className={cn(
+                "m-0 flex min-w-0 flex-1",
+                scrolled
+                  ? "items-baseline gap-3"
+                  : "flex-col items-start gap-px",
+              )}
+            >
+              <span
+                className={cn(
+                  "font-wv-mono font-semibold tracking-[-0.02em] whitespace-nowrap",
+                  scrolled
+                    ? "text-[20px] leading-[26px]"
+                    : "text-[27px] leading-[30px]",
+                )}
+              >
+                {phoneSpeed.value}
+                <span className="ml-[7px] text-[14px] font-normal tracking-normal text-wv-muted">
+                  {phoneSpeed.unit}
+                </span>
+              </span>
+              <span className="min-w-0 truncate font-wv-mono text-[13px] leading-[17px] text-wv-muted">
+                {leftLine}
+              </span>
+            </h1>
+          </PhoneTopBar>
+        )
+      }
       // On a phone the queue gets the screen: the controls wait behind one
       // button, which shows a hold or an active search while they are away.
       controlsFlyout={{
@@ -1220,37 +1418,8 @@ export function DownloadsPage() {
           </div>
 
           <Tabs
-            tabs={[
-              {
-                id: "all" as const,
-                label: t("history.filterAll"),
-                count: tabCounts.all,
-              },
-              {
-                id: "downloading" as const,
-                label: t("next.downloads.tabDownloading"),
-                count: tabCounts.downloading,
-              },
-              ...(torrentsOn
-                ? [
-                    {
-                      id: "seeding" as const,
-                      label: t("next.downloads.tabSeeding"),
-                      count: tabCounts.seeding,
-                    },
-                  ]
-                : []),
-              {
-                id: "queued" as const,
-                label: t("status.queued"),
-                count: tabCounts.queued,
-              },
-              {
-                id: "paused" as const,
-                label: t("status.paused"),
-                count: tabCounts.paused,
-              },
-            ]}
+            className="max-sm:hidden"
+            tabs={queueTabs}
             active={tab}
             onSelect={(next) => reset(() => setTab(next))}
             testId="queue"
@@ -1311,7 +1480,20 @@ export function DownloadsPage() {
           />
 
           {/* From xl the actions sit in the tab row instead; below it there is no room. */}
-          {pickedCount === 0 ? null : (
+          {phone && (searchShown || query !== "") ? (
+            <div className="flex-none bg-wv-chrome px-4 pb-3">
+              <TextField
+                label={t("next.downloads.search")}
+                placeholder={t("next.downloads.search")}
+                mono={false}
+                autoFocus
+                value={query}
+                onChange={(next) => reset(() => setQuery(next))}
+                className="w-full"
+              />
+            </div>
+          ) : null}
+          {pickedCount === 0 || phone ? null : (
             <BulkBar
               count={pickedCount}
               onClear={clearPicked}
@@ -1322,7 +1504,7 @@ export function DownloadsPage() {
           )}
         </>
       }
-      afterContent={shortPhone ? undefined : pager}
+      afterContent={pagerAtEnd ? undefined : pager}
       statusNote={report ?? undefined}
       statusRight={
         pageCount > 1
@@ -1372,8 +1554,64 @@ export function DownloadsPage() {
         {/* The rows lay out by the list's own width, which the inspector beside it takes from. */}
         <div
           aria-busy={showingStale}
-          className={`@container flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list${showingStale ? " opacity-60" : ""}`}
+          onScroll={
+            phone
+              ? (event) => {
+                  const next = event.currentTarget.scrollTop > 24;
+                  if (next !== scrolled) setScrolled(next);
+                }
+              : undefined
+          }
+          className={cn(
+            "@container flex min-h-0 flex-1 flex-col overflow-y-auto",
+            phone ? "gap-2 px-3 pb-24" : "bg-wv-list",
+            showingStale && "opacity-60",
+          )}
         >
+          {phone ? (
+            <QueueChips
+              tabs={queueTabs}
+              active={tab}
+              onSelect={(next) => reset(() => setTab(next))}
+              sort={
+                <div className="relative flex-none">
+                  <button
+                    type="button"
+                    data-wv-menu-trigger=""
+                    aria-haspopup="menu"
+                    aria-expanded={phoneMenu === "sort"}
+                    aria-label={`${t("next.downloads.sortBy")} ${sortLabel}`}
+                    onClick={() =>
+                      setPhoneMenu(phoneMenu === "sort" ? null : "sort")
+                    }
+                    className={CHIP_IDLE}
+                  >
+                    <Icon name="priority" size={16} />
+                    {sortLabel}
+                  </button>
+                  <Menu
+                    open={phoneMenu === "sort"}
+                    onDismiss={() => setPhoneMenu(null)}
+                    label={t("next.downloads.sortMenu")}
+                    className="top-[42px] right-0 w-[200px]"
+                  >
+                    {SORT_OPTIONS.map((option) => (
+                      <MenuItem
+                        key={option.value}
+                        selected={option.value === sort}
+                        onSelect={() => {
+                          reset(() => setSort(option.value));
+                          setPhoneMenu(null);
+                        }}
+                      >
+                        {t(option.label)}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                </div>
+              }
+            />
+          ) : null}
           {page.isLoading ? (
             <EmptyState
               loading
@@ -1426,11 +1664,16 @@ export function DownloadsPage() {
                   heldOf={heldValue}
                   holdOf={holdValue}
                   diskOf={diskValue}
+                  phone={phone}
                 />
               ))}
             </QueueEtaContext>
           )}
-          {shortPhone ? <div className="mt-auto flex-none">{pager}</div> : null}
+          {pagerAtEnd ? (
+            <div className={cn("mt-auto flex-none", phone && "-mx-3")}>
+              {pager}
+            </div>
+          ) : null}
         </div>
         {dropping ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center border border-dashed border-wv-accent bg-wv-selected">
@@ -1444,6 +1687,38 @@ export function DownloadsPage() {
           </div>
         ) : null}
       </div>
+
+      {phone && pickedCount === 0 ? (
+        <button
+          type="button"
+          aria-label={t("next.addNzb.title")}
+          data-testid={torrentTestIds.addOpen}
+          onClick={() => setUploadOpen(true)}
+          className="absolute right-4 bottom-4 z-10 flex size-[60px] cursor-pointer items-center justify-center rounded-wv-fab bg-wv-accent text-wv-on-accent shadow-wv-float"
+        >
+          <Icon name="add" size={28} />
+        </button>
+      ) : null}
+
+      {phone ? (
+        <Dialog
+          open={selectionSheet}
+          title={t("bulk.selected", { count: pickedCount })}
+          onDismiss={() => setSelectionSheet(false)}
+        >
+          <div
+            className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
+            onClickCapture={(event) => {
+              // A plain action closes the sheet; a menu stays open to be chosen from.
+              const button = (event.target as HTMLElement).closest("button");
+              if (button && button.getAttribute("aria-haspopup") === null)
+                setSelectionSheet(false);
+            }}
+          >
+            {bulkActions}
+          </div>
+        </Dialog>
+      ) : null}
 
       {selected === null ? null : (
         <DownloadInspector
@@ -1613,6 +1888,8 @@ interface QueueGroupProps {
   diskOf: (job: JobData) => string | null;
   torrents: ReadonlyMap<number, TorrentSummaryData>;
   seedingColumn: boolean;
+  /** Draw cards with no heading, for a phone. */
+  phone: boolean;
 }
 
 /**
@@ -1641,6 +1918,7 @@ const QueueGroup = memo(function QueueGroup({
   diskOf,
   torrents,
   seedingColumn,
+  phone,
 }: QueueGroupProps) {
   const t = useTranslate();
   const sorted = sortJobs(rows, sort, etaById);
@@ -1648,6 +1926,45 @@ const QueueGroup = memo(function QueueGroup({
     const key = torrentStateLabelKey(torrent?.state);
     return key ? t(key) : null;
   };
+  if (phone) {
+    const selecting = picked.size > 0;
+    return (
+      <>
+        {sorted.map((job) => {
+          const disk = diskOf(job);
+          return (
+            <DownloadCard
+              key={job.id}
+              job={job}
+              picked={picked.has(job.id)}
+              selecting={selecting}
+              onPick={onPick}
+              onOpen={onOpen}
+              onPause={onPause}
+              statusLabel={statusLabel}
+              held={heldOf(job)}
+              hold={
+                stateLabel(torrents.get(job.id)) ??
+                holdOf(job) ??
+                (disk ? t("next.status.diskShort") : null)
+              }
+              seeding={seedingOf(torrents.get(job.id))}
+              statusTitle={
+                job.status === "PROPAGATING" &&
+                job.downloadRetryAtEpochMs != null
+                  ? t("next.status.propagationUntil", {
+                      time: new Date(
+                        job.downloadRetryAtEpochMs,
+                      ).toLocaleString(),
+                    })
+                  : (disk ?? undefined)
+              }
+            />
+          );
+        })}
+      </>
+    );
+  }
   return (
     <section className="flex flex-none flex-col">
       <SectionHeader
@@ -1717,4 +2034,56 @@ function seedingOf(
 /** Whether a drag is carrying files from the desktop, not text or a link from the page. */
 function carriesFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
+}
+
+const CHIP =
+  "flex h-9 flex-none cursor-pointer items-center gap-2 rounded-wv-chip border px-[14px] text-[13px] whitespace-nowrap";
+const CHIP_IDLE = `${CHIP} border-wv-control text-wv-secondary`;
+
+/** The queue's tabs as a row of chips, with the sort at its end, for a phone. */
+function QueueChips<Id extends string>({
+  tabs,
+  active,
+  onSelect,
+  sort,
+}: {
+  tabs: readonly { id: Id; label: string; count?: number }[];
+  active: Id;
+  onSelect: (id: Id) => void;
+  sort: ReactNode;
+}) {
+  return (
+    <div className="wv-xscroll -mx-3 flex flex-none items-center gap-2 px-4 pt-2 pb-1">
+      {tabs.map((tab) => {
+        const chosen = tab.id === active;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            aria-pressed={chosen}
+            data-testid={testIds.tab("queue", tab.id)}
+            onClick={() => onSelect(tab.id)}
+            className={cn(
+              CHIP,
+              chosen
+                ? "border-wv-chosen-line bg-wv-chosen font-medium text-wv-fg"
+                : "border-wv-control text-wv-secondary",
+            )}
+          >
+            {tab.label}
+            {tab.count === undefined ? null : (
+              <span
+                data-testid={testIds.tabCount("queue", tab.id)}
+                className="text-wv-muted"
+              >
+                {tab.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+      <span className="flex-1" />
+      {sort}
+    </div>
+  );
 }

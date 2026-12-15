@@ -3737,4 +3737,9 @@ export const nextSv: LocaleDictionary = {
     "Filer postas under sina egna namn och inget behåller deras mappar: en nedladdning lägger alla i en mapp.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mer",
+  "next.shell.mainNavigation": "Huvudnavigering",
+  "next.more.tools": "Verktyg",
+  "next.downloads.leftShort": "{{size}} kvar",
+  "next.appearance.customProgress": "Anpassade",
 };

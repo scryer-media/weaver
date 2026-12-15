@@ -3798,4 +3798,9 @@ export const nextNl: LocaleDictionary = {
     "Bestanden worden onder hun eigen naam gepost en niets bewaart hun mappen: een download zet ze allemaal in één map.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Meer",
+  "next.shell.mainNavigation": "Hoofdnavigatie",
+  "next.more.tools": "Hulpmiddelen",
+  "next.downloads.leftShort": "{{size}} resterend",
+  "next.appearance.customProgress": "Aangepast",
 };

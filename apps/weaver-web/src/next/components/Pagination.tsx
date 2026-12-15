@@ -52,7 +52,7 @@ export function Pagination({
   );
 
   return (
-    <div className="flex min-h-[44px] flex-none flex-wrap items-center gap-x-[14px] gap-y-1 border-t border-wv-line-strong bg-wv-list px-4 py-1 sm:px-[22px] sm:py-0">
+    <div className="flex min-h-[44px] flex-none flex-wrap items-center gap-x-[14px] gap-y-1 border-t border-wv-line-strong bg-wv-list px-4 py-1 max-sm:mx-3 max-sm:my-2 max-sm:gap-y-2 max-sm:rounded-wv-card max-sm:border-t-0 max-sm:bg-wv-card max-sm:py-3 sm:px-[22px] sm:py-0">
       <Eyebrow tone="rail" className="tracking-[0.12em] whitespace-nowrap">
         {t("next.pagination.rows")}
       </Eyebrow>
@@ -96,7 +96,7 @@ export function Pagination({
               aria-current={page === pageIndex ? "page" : undefined}
               onClick={() => onPage(page)}
               className={cn(
-                "flex h-[28px] w-[26px] cursor-pointer items-center justify-center border font-wv-mono text-[11.5px]",
+                "flex h-[28px] w-[26px] cursor-pointer items-center justify-center border font-wv-mono text-[11.5px] max-sm:size-11 max-sm:rounded-wv-check max-sm:text-[13px]",
                 page === pageIndex
                   ? "border-wv-accent bg-wv-page-current text-wv-fg"
                   : "border-wv-control bg-wv-button text-wv-muted hover:border-wv-control-hover",
@@ -140,7 +140,7 @@ function Step({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "flex h-[28px] items-center border bg-wv-button px-3 text-[12.5px] whitespace-nowrap",
+        "flex h-[28px] items-center border bg-wv-button px-3 text-[12.5px] whitespace-nowrap max-sm:h-11 max-sm:rounded-wv-control max-sm:text-[13px]",
         disabled
           ? "cursor-default border-wv-control-off text-wv-dim"
           : "cursor-pointer border-wv-control text-wv-fg hover:border-wv-control-hover",

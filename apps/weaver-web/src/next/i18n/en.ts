@@ -3687,4 +3687,9 @@ export const nextEn: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Off, posts leave on a route of their own, set below.",
   "next.providers.testPosting": "Test posting route",
+  "next.nav.more": "More",
+  "next.shell.mainNavigation": "Main navigation",
+  "next.more.tools": "Tools",
+  "next.downloads.leftShort": "{{size}} left",
+  "next.appearance.customProgress": "Custom",
 };

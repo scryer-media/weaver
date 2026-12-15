@@ -3844,4 +3844,9 @@ export const nextDe: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Aus verlassen Posts den Server über eine eigene Route, unten festgelegt.",
   "next.providers.testPosting": "Posting-Route testen",
+  "next.nav.more": "Mehr",
+  "next.shell.mainNavigation": "Hauptnavigation",
+  "next.more.tools": "Werkzeuge",
+  "next.downloads.leftShort": "{{size}} übrig",
+  "next.appearance.customProgress": "Eigene",
 };

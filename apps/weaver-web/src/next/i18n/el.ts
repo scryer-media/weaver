@@ -3867,4 +3867,9 @@ export const nextEl: LocaleDictionary = {
     "Τα αρχεία δημοσιεύονται με τα δικά τους ονόματα και τίποτα δεν διατηρεί τους φακέλους τους: μια λήψη τα βάζει όλα σε έναν φάκελο.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Περισσότερα",
+  "next.shell.mainNavigation": "Κύρια πλοήγηση",
+  "next.more.tools": "Εργαλεία",
+  "next.downloads.leftShort": "απομένουν {{size}}",
+  "next.appearance.customProgress": "Προσαρμοσμένα",
 };

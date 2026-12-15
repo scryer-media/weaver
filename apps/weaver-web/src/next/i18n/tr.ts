@@ -3735,4 +3735,9 @@ export const nextTr: LocaleDictionary = {
     "Dosyalar kendi adlarıyla yüklenir ve klasörlerini hiçbir şey korumaz: indirme hepsini tek bir klasöre koyar.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Daha fazla",
+  "next.shell.mainNavigation": "Ana gezinme",
+  "next.more.tools": "Araçlar",
+  "next.downloads.leftShort": "{{size}} kaldı",
+  "next.appearance.customProgress": "Özel",
 };

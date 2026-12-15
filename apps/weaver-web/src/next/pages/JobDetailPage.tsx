@@ -103,6 +103,8 @@ import { useSharedStructure } from "../data/share";
 import { usePageVisible } from "../data/timers";
 import { countLabel } from "../i18n/labels";
 import { NextShell } from "../shell/NextShell";
+import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
+import { usePhone } from "../components/use-phone";
 import {
   describeFailedArchive,
   describeArchiveHistory,
@@ -300,9 +302,12 @@ function HeaderMoreMenu({
   onReport,
   leading,
   trailing,
+  inBar = false,
 }: {
   jobId: number;
   onReport: (message: string) => void;
+  /** Drawn as the phone top bar's icon button rather than a labelled one. */
+  inBar?: boolean;
   /** Entries ahead of the support report's two. */
   leading: MoreAction[];
   /** Entries after them. */
@@ -355,27 +360,44 @@ function HeaderMoreMenu({
 
   return (
     <div className="relative sm:hidden">
-      <button
-        type="button"
-        data-wv-menu-trigger=""
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={label}
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          setAlignLeft(rect.left + MORE_MENU_WIDTH <= window.innerWidth - 16);
-          setOpen((previous) => !previous);
-        }}
-        className="flex h-8 cursor-pointer items-center justify-center gap-[6px] border border-wv-control bg-wv-button px-3 text-[12.5px] font-medium whitespace-nowrap text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover"
-      >
-        {label}
-        <Icon name="dropdown" size={12} className="flex-none" />
-      </button>
+      {inBar ? (
+        <PhoneIconButton
+          icon="moreActions"
+          label={label}
+          data-wv-menu-trigger=""
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => {
+            setAlignLeft(false);
+            setOpen((previous) => !previous);
+          }}
+        />
+      ) : (
+        <button
+          type="button"
+          data-wv-menu-trigger=""
+          aria-haspopup="menu"
+          aria-expanded={open}
+          title={label}
+          onClick={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            setAlignLeft(rect.left + MORE_MENU_WIDTH <= window.innerWidth - 16);
+            setOpen((previous) => !previous);
+          }}
+          className="flex h-8 cursor-pointer items-center justify-center gap-[6px] border border-wv-control bg-wv-button px-3 text-[12.5px] font-medium whitespace-nowrap text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover"
+        >
+          {label}
+          <Icon name="dropdown" size={12} className="flex-none" />
+        </button>
+      )}
       <Menu
         open={open}
         onDismiss={close}
         label={label}
-        className={cn("top-[36px]", alignLeft ? "left-0" : "right-0")}
+        className={cn(
+          inBar ? "top-[52px]" : "top-[36px]",
+          alignLeft ? "left-0" : "right-0",
+        )}
         style={{ width: MORE_MENU_WIDTH }}
       >
         {actions.map((action) => (
@@ -468,6 +490,7 @@ export function JobDetailPage() {
 
 function JobDetailContent() {
   const t = useTranslate();
+  const phone = usePhone();
   const { id } = useParams();
   const jobId = Number(id);
   const navigate = useNavigate();
@@ -1076,8 +1099,325 @@ function JobDetailContent() {
               : []),
           ];
 
+  const stateChip = (
+    <StateChip
+      label={
+        stateKey
+          ? t(stateKey)
+          : partial
+            ? t("next.job.partial")
+            : statusLabel(progress.status)
+      }
+      tone={failed || partial ? "bad" : "ok"}
+    />
+  );
+  const actions = (
+    <>
+      {!usenet ? null : (
+        <SecondaryButton
+          icon="downloadFile"
+          size="compact"
+          disabled={busy}
+          className={MORE_BELOW_SM}
+          onClick={() => {
+            void downloadNzb();
+          }}
+        >
+          {t("next.job.downloadNzb")}
+        </SecondaryButton>
+      )}
+      <SupportReportActions
+        jobId={job.id}
+        size="compact"
+        onReport={setReport}
+        wrapperClassName={MORE_BELOW_SM}
+      />
+      {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
+      {job.status === "POST_PROCESSING" ? (
+        <SecondaryButton
+          icon="stopScripts"
+          size="compact"
+          disabled={busy}
+          onClick={() => {
+            void run(t("next.job.report.stoppedScripts"), () =>
+              cancelPostProcessing({ jobId: job.id }),
+            );
+          }}
+        >
+          {t("next.inspector.stopScripts")}
+        </SecondaryButton>
+      ) : null}
+      {isTorrent && inQueue ? (
+        <>
+          <SecondaryButton
+            icon={token === "paused" ? "resume" : "pause"}
+            size="compact"
+            disabled={busy}
+            testId={
+              token === "paused" ? torrentIds.jobResume : torrentIds.jobPause
+            }
+            onClick={() => {
+              const wasMissing =
+                token === "paused" && isFilesMissing(torrent?.state);
+              void run(
+                token === "paused"
+                  ? t("next.job.report.resumed")
+                  : t("next.job.report.paused"),
+                () =>
+                  token === "paused"
+                    ? resumeJob({ id: job.id })
+                    : pauseJob({ id: job.id }),
+              ).then(async () => {
+                if (wasMissing && (await stillFilesMissing(client, job.id)))
+                  setConfirm("filesMissing");
+              });
+            }}
+          >
+            {token === "paused" ? t("action.resume") : t("action.pause")}
+          </SecondaryButton>
+          <SecondaryButton
+            size="compact"
+            disabled={busy || torrent === null}
+            testId={
+              torrent?.forced ? torrentIds.jobUnforce : torrentIds.jobForce
+            }
+            className={MORE_BELOW_SM}
+            onClick={toggleForced}
+          >
+            {torrent?.forced
+              ? t("next.torrent.unforce")
+              : t("next.torrent.force")}
+          </SecondaryButton>
+          <SecondaryButton
+            size="compact"
+            disabled={busy || torrent === null}
+            className={MORE_BELOW_SM}
+            onClick={() => setConfirm("recheck")}
+          >
+            {t("next.torrent.recheck")}
+          </SecondaryButton>
+          <SecondaryButton
+            size="compact"
+            disabled={busy || torrent === null}
+            className={MORE_BELOW_SM}
+            onClick={() =>
+              setTorrentEdit({
+                kind: "move",
+                value: torrent?.savePath ?? "",
+              })
+            }
+          >
+            {t("next.torrent.move")}
+          </SecondaryButton>
+          <SecondaryButton
+            size="compact"
+            disabled={busy || torrent === null}
+            testId={torrentIds.jobRename}
+            className={MORE_BELOW_SM}
+            onClick={openRename}
+          >
+            {t("next.torrent.rename")}
+          </SecondaryButton>
+          <SecondaryButton
+            size="compact"
+            disabled={busy || torrent === null}
+            className={MORE_BELOW_SM}
+            onClick={() =>
+              setTorrentEdit({
+                kind: "category",
+                value: torrent?.category ?? "",
+              })
+            }
+          >
+            {t("next.categories.category")}
+          </SecondaryButton>
+          <DangerButton
+            icon="remove"
+            size="compact"
+            disabled={busy}
+            onClick={() => setRemovingTorrent(true)}
+            testId={torrentIds.jobRemove}
+          >
+            {t("next.common.remove")}
+          </DangerButton>
+        </>
+      ) : inQueue && !terminal ? (
+        <>
+          <SecondaryButton
+            icon={token === "paused" ? "resume" : "pause"}
+            size="compact"
+            disabled={busy}
+            onClick={() => {
+              void run(
+                token === "paused"
+                  ? t("next.job.report.resumed")
+                  : t("next.job.report.paused"),
+                () =>
+                  token === "paused"
+                    ? resumeJob({ id: job.id })
+                    : pauseJob({ id: job.id }),
+              );
+            }}
+          >
+            {token === "paused" ? t("action.resume") : t("action.pause")}
+          </SecondaryButton>
+          <SecondaryButton
+            icon="postProcessing"
+            size="compact"
+            disabled={busy}
+            className={MORE_BELOW_SM}
+            onClick={rerunScripts}
+          >
+            {t("next.completed.rerunScripts")}
+          </SecondaryButton>
+          <DangerButton
+            icon="cancelDownload"
+            size="compact"
+            disabled={busy}
+            onClick={() => setConfirm("cancel")}
+          >
+            {t("action.cancel")}
+          </DangerButton>
+        </>
+      ) : (
+        <>
+          {!usenet ? null : (
+            <SecondaryButton
+              icon="redownload"
+              size="compact"
+              disabled={busy}
+              onClick={() => {
+                setRetryAction("redownload");
+              }}
+            >
+              {t("next.completed.redownload")}
+            </SecondaryButton>
+          )}
+          <SecondaryButton
+            icon="postProcessing"
+            size="compact"
+            disabled={busy}
+            className={MORE_BELOW_SM}
+            onClick={rerunScripts}
+          >
+            {t("next.completed.rerunScripts")}
+          </SecondaryButton>
+          {!usenet ? null : (
+            <SecondaryButton
+              icon="reprocess"
+              size="compact"
+              disabled={busy}
+              className={MORE_BELOW_SM}
+              onClick={() => {
+                setRetryAction("reprocess");
+              }}
+            >
+              {t("next.job.reprocess")}
+            </SecondaryButton>
+          )}
+          {usenet && job.failedForMemory ? (
+            <SecondaryButton
+              icon="reprocess"
+              size="compact"
+              disabled={busy}
+              className={MORE_BELOW_SM}
+              onClick={() => {
+                setRetryAction("retryNoLimit");
+              }}
+            >
+              {t("next.job.retryNoLimit")}
+            </SecondaryButton>
+          ) : null}
+          {inQueue ? null : job.archivedAt ? (
+            <span
+              data-testid={jobIds.jobArchived}
+              className="font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-faint uppercase"
+            >
+              {t("next.historyArchive.mark")}
+            </span>
+          ) : (
+            <>
+              {operation === "archiveFailed" && job.deleteOperation ? (
+                <span className="font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-error-text uppercase">
+                  {describeFailedArchive(t, {
+                    ...job.deleteOperation,
+                    action: "ARCHIVE",
+                  })}
+                </span>
+              ) : null}
+              <DangerButton
+                icon="remove"
+                size="compact"
+                disabled={
+                  busy || (operation !== null && operation !== "archiveFailed")
+                }
+                testId={jobIds.jobArchive}
+                onClick={() => setConfirm("archive")}
+              >
+                {operation === "archiving"
+                  ? t("next.historyArchive.pending")
+                  : t("next.historyArchive.action")}
+              </DangerButton>
+            </>
+          )}
+          <DangerButton
+            icon="remove"
+            size="compact"
+            disabled={busy}
+            onClick={() => setConfirm("delete")}
+          >
+            {t("next.job.deleteSaveFiles")}
+          </DangerButton>
+          <DangerButton
+            icon="remove"
+            size="compact"
+            solid
+            disabled={busy}
+            onClick={() => setConfirm("deleteAll")}
+          >
+            {t("action.delete")}
+          </DangerButton>
+        </>
+      )}
+      {phone ? null : (
+        <HeaderMoreMenu
+          jobId={job.id}
+          onReport={setReport}
+          leading={leadingMore}
+          trailing={trailingMore}
+        />
+      )}
+    </>
+  );
+  const jobTitle = job.displayTitle || job.name;
+
   return (
     <NextShell
+      title={jobTitle}
+      phoneBar={
+        <PhoneTopBar
+          back
+          title={jobTitle}
+          titleTag={stateChip}
+          actions={
+            <HeaderMoreMenu
+              jobId={job.id}
+              onReport={setReport}
+              leading={leadingMore}
+              trailing={trailingMore}
+              inBar
+            />
+          }
+        />
+      }
+      afterContent={
+        phone ? (
+          // The job's actions sit at the foot of the screen, under the thumb.
+          <div className="flex flex-none flex-wrap items-center gap-2 border-t border-wv-hairline bg-wv-chrome px-3 py-3 [&>*]:h-12 [&>*]:min-w-[calc(50%-4px)] [&>*]:flex-1 [&>*]:justify-center [&>*]:rounded-wv-control">
+            {actions}
+          </div>
+        ) : undefined
+      }
       header={
         <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 lg:pl-[22px]">
           {/* Below sm the back link and the state share the drawer button's
@@ -1096,321 +1436,38 @@ function JobDetailContent() {
             <h1 className="min-w-0 truncate font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:order-last max-sm:basis-full">
               {job.displayTitle || job.name}
             </h1>
-            <StateChip
-              label={
-                stateKey
-                  ? t(stateKey)
-                  : partial
-                    ? t("next.job.partial")
-                    : statusLabel(progress.status)
-              }
-              tone={failed || partial ? "bad" : "ok"}
-            />
+            {stateChip}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!usenet ? null : (
-              <SecondaryButton
-                icon="downloadFile"
-                size="compact"
-                disabled={busy}
-                className={MORE_BELOW_SM}
-                onClick={() => {
-                  void downloadNzb();
-                }}
-              >
-                {t("next.job.downloadNzb")}
-              </SecondaryButton>
-            )}
-            <SupportReportActions
-              jobId={job.id}
-              size="compact"
-              onReport={setReport}
-              className={MORE_BELOW_SM}
-            />
-            {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
-            {job.status === "POST_PROCESSING" ? (
-              <SecondaryButton
-                icon="stopScripts"
-                size="compact"
-                disabled={busy}
-                onClick={() => {
-                  void run(t("next.job.report.stoppedScripts"), () =>
-                    cancelPostProcessing({ jobId: job.id }),
-                  );
-                }}
-              >
-                {t("next.inspector.stopScripts")}
-              </SecondaryButton>
-            ) : null}
-            {isTorrent && inQueue ? (
-              <>
-                <SecondaryButton
-                  icon={token === "paused" ? "resume" : "pause"}
-                  size="compact"
-                  disabled={busy}
-                  testId={
-                    token === "paused"
-                      ? torrentIds.jobResume
-                      : torrentIds.jobPause
-                  }
-                  onClick={() => {
-                    const wasMissing =
-                      token === "paused" && isFilesMissing(torrent?.state);
-                    void run(
-                      token === "paused"
-                        ? t("next.job.report.resumed")
-                        : t("next.job.report.paused"),
-                      () =>
-                        token === "paused"
-                          ? resumeJob({ id: job.id })
-                          : pauseJob({ id: job.id }),
-                    ).then(async () => {
-                      if (
-                        wasMissing &&
-                        (await stillFilesMissing(client, job.id))
-                      )
-                        setConfirm("filesMissing");
-                    });
-                  }}
-                >
-                  {token === "paused" ? t("action.resume") : t("action.pause")}
-                </SecondaryButton>
-                <SecondaryButton
-                  size="compact"
-                  disabled={busy || torrent === null}
-                  testId={
-                    torrent?.forced
-                      ? torrentIds.jobUnforce
-                      : torrentIds.jobForce
-                  }
-                  className={MORE_BELOW_SM}
-                  onClick={toggleForced}
-                >
-                  {torrent?.forced
-                    ? t("next.torrent.unforce")
-                    : t("next.torrent.force")}
-                </SecondaryButton>
-                <SecondaryButton
-                  size="compact"
-                  disabled={busy || torrent === null}
-                  className={MORE_BELOW_SM}
-                  onClick={() => setConfirm("recheck")}
-                >
-                  {t("next.torrent.recheck")}
-                </SecondaryButton>
-                <SecondaryButton
-                  size="compact"
-                  disabled={busy || torrent === null}
-                  className={MORE_BELOW_SM}
-                  onClick={() =>
-                    setTorrentEdit({
-                      kind: "move",
-                      value: torrent?.savePath ?? "",
-                    })
-                  }
-                >
-                  {t("next.torrent.move")}
-                </SecondaryButton>
-                <SecondaryButton
-                  size="compact"
-                  disabled={busy || torrent === null}
-                  testId={torrentIds.jobRename}
-                  className={MORE_BELOW_SM}
-                  onClick={openRename}
-                >
-                  {t("next.torrent.rename")}
-                </SecondaryButton>
-                <SecondaryButton
-                  size="compact"
-                  disabled={busy || torrent === null}
-                  className={MORE_BELOW_SM}
-                  onClick={() =>
-                    setTorrentEdit({
-                      kind: "category",
-                      value: torrent?.category ?? "",
-                    })
-                  }
-                >
-                  {t("next.categories.category")}
-                </SecondaryButton>
-                <DangerButton
-                  icon="remove"
-                  size="compact"
-                  disabled={busy}
-                  onClick={() => setRemovingTorrent(true)}
-                  testId={torrentIds.jobRemove}
-                >
-                  {t("next.common.remove")}
-                </DangerButton>
-              </>
-            ) : inQueue && !terminal ? (
-              <>
-                <SecondaryButton
-                  icon={token === "paused" ? "resume" : "pause"}
-                  size="compact"
-                  disabled={busy}
-                  onClick={() => {
-                    void run(
-                      token === "paused"
-                        ? t("next.job.report.resumed")
-                        : t("next.job.report.paused"),
-                      () =>
-                        token === "paused"
-                          ? resumeJob({ id: job.id })
-                          : pauseJob({ id: job.id }),
-                    );
-                  }}
-                >
-                  {token === "paused" ? t("action.resume") : t("action.pause")}
-                </SecondaryButton>
-                <SecondaryButton
-                  icon="postProcessing"
-                  size="compact"
-                  disabled={busy}
-                  className={MORE_BELOW_SM}
-                  onClick={rerunScripts}
-                >
-                  {t("next.completed.rerunScripts")}
-                </SecondaryButton>
-                <DangerButton
-                  icon="cancelDownload"
-                  size="compact"
-                  disabled={busy}
-                  onClick={() => setConfirm("cancel")}
-                >
-                  {t("action.cancel")}
-                </DangerButton>
-              </>
-            ) : (
-              <>
-                {!usenet ? null : (
-                  <SecondaryButton
-                    icon="redownload"
-                    size="compact"
-                    disabled={busy}
-                    onClick={() => {
-                      setRetryAction("redownload");
-                    }}
-                  >
-                    {t("next.completed.redownload")}
-                  </SecondaryButton>
-                )}
-                <SecondaryButton
-                  icon="postProcessing"
-                  size="compact"
-                  disabled={busy}
-                  className={MORE_BELOW_SM}
-                  onClick={rerunScripts}
-                >
-                  {t("next.completed.rerunScripts")}
-                </SecondaryButton>
-                {!usenet ? null : (
-                  <SecondaryButton
-                    icon="reprocess"
-                    size="compact"
-                    disabled={busy}
-                    className={MORE_BELOW_SM}
-                    onClick={() => {
-                      setRetryAction("reprocess");
-                    }}
-                  >
-                    {t("next.job.reprocess")}
-                  </SecondaryButton>
-                )}
-                {usenet && job.failedForMemory ? (
-                  <SecondaryButton
-                    icon="reprocess"
-                    size="compact"
-                    disabled={busy}
-                    className={MORE_BELOW_SM}
-                    onClick={() => {
-                      setRetryAction("retryNoLimit");
-                    }}
-                  >
-                    {t("next.job.retryNoLimit")}
-                  </SecondaryButton>
-                ) : null}
-                {inQueue ? null : job.archivedAt ? (
-                  <span
-                    data-testid={jobIds.jobArchived}
-                    className="font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-faint uppercase"
-                  >
-                    {t("next.historyArchive.mark")}
-                  </span>
-                ) : (
-                  <>
-                    {operation === "archiveFailed" && job.deleteOperation ? (
-                      <span className="font-wv-mono text-[10.5px] tracking-[0.06em] text-wv-error-text uppercase">
-                        {describeFailedArchive(t, {
-                          ...job.deleteOperation,
-                          action: "ARCHIVE",
-                        })}
-                      </span>
-                    ) : null}
-                    <DangerButton
-                      icon="remove"
-                      size="compact"
-                      disabled={
-                        busy ||
-                        (operation !== null && operation !== "archiveFailed")
-                      }
-                      testId={jobIds.jobArchive}
-                      onClick={() => setConfirm("archive")}
-                    >
-                      {operation === "archiving"
-                        ? t("next.historyArchive.pending")
-                        : t("next.historyArchive.action")}
-                    </DangerButton>
-                  </>
-                )}
-                <DangerButton
-                  icon="remove"
-                  size="compact"
-                  disabled={busy}
-                  onClick={() => setConfirm("delete")}
-                >
-                  {t("next.job.deleteSaveFiles")}
-                </DangerButton>
-                <DangerButton
-                  icon="remove"
-                  size="compact"
-                  solid
-                  disabled={busy}
-                  onClick={() => setConfirm("deleteAll")}
-                >
-                  {t("action.delete")}
-                </DangerButton>
-              </>
-            )}
-            <HeaderMoreMenu
-              jobId={job.id}
-              onReport={setReport}
-              leading={leadingMore}
-              trailing={trailingMore}
-            />
+            {actions}
           </div>
         </header>
       }
       statusNote={
-        report ?? (
-          <span className="flex min-w-0 items-center gap-[7px]">
-            <Square color={color} size={6} />
-            <span className="truncate">{outcome}</span>
-            {outputDir ? (
-              <>
-                <span aria-hidden="true" className="flex-none text-wv-inert">
-                  |
-                </span>
-                <span className="min-w-0 truncate">{outputDir}</span>
-              </>
-            ) : null}
-          </span>
-        )
+        phone
+          ? (report ?? undefined)
+          : (report ?? (
+              <span className="flex min-w-0 items-center gap-[7px]">
+                <Square color={color} size={6} />
+                <span className="truncate">{outcome}</span>
+                {outputDir ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="flex-none text-wv-inert"
+                    >
+                      |
+                    </span>
+                    <span className="min-w-0 truncate">{outputDir}</span>
+                  </>
+                ) : null}
+              </span>
+            ))
       }
       statusRight={t("next.job.statusId", { id: job.id })}
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list max-sm:bg-wv-app max-sm:pt-1 max-sm:pb-4">
+        <div className="flex flex-none flex-col gap-[14px] border-b border-wv-line-strong px-4 sm:px-[22px] pt-[18px] pb-5 max-sm:mx-3 max-sm:mb-2 max-sm:rounded-wv-card max-sm:border-b-0 max-sm:bg-wv-card max-sm:pt-[14px] max-sm:pb-4">
           <div className="font-wv-mono text-[11.5px] leading-[1.5] break-all text-wv-muted">
             {job.name}
           </div>
@@ -1426,6 +1483,14 @@ function JobDetailContent() {
           <div className="font-wv-mono text-[11.5px] text-wv-muted">
             {statusSentence}
           </div>
+          {phone ? (
+            <div className="flex min-w-0 items-start gap-[7px] font-wv-mono text-[11.5px] leading-[18px] text-wv-muted">
+              <Square color={color} size={6} className="mt-[6px] self-start" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {outputDir ? `${outcome} · ${outputDir}` : outcome}
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <MetricStrip min={168}>

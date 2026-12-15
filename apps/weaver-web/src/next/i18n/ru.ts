@@ -3842,4 +3842,9 @@ export const nextRu: LocaleDictionary = {
     "Файлы публикуются под собственными именами, и их папки ничто не сохраняет: при загрузке все они попадут в одну папку.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Ещё",
+  "next.shell.mainNavigation": "Основная навигация",
+  "next.more.tools": "Инструменты",
+  "next.downloads.leftShort": "осталось {{size}}",
+  "next.appearance.customProgress": "Свои",
 };

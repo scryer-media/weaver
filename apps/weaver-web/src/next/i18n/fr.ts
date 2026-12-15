@@ -3835,4 +3835,9 @@ export const nextFr: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Désactivé, les publications partent par une route propre, fixée ci-dessous.",
   "next.providers.testPosting": "Tester la route de publication",
+  "next.nav.more": "Plus",
+  "next.shell.mainNavigation": "Navigation principale",
+  "next.more.tools": "Outils",
+  "next.downloads.leftShort": "{{size}} restants",
+  "next.appearance.customProgress": "Personnalisées",
 };

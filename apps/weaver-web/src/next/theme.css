@@ -8,8 +8,13 @@
  * `bg-wv-chrome`, `text-wv-faint` and so on. Tailwind generates those
  * utilities from the `@theme` block below.
  *
- * Two rules the whole system depends on: the radius is 0 everywhere, and the
- * only shadow in the system belongs to floating menus.
+ * Two rules the whole system depends on. Below the `sm` width a phone is held,
+ * and what is touched there is rounded: cards, buttons, chips, fields,
+ * switches, sheets, menus and the navigation marker take the `wv-` radii
+ * below, always through a `max-sm:` utility. What is read stays square at
+ * every width: segmented progress bars, status squares and chart bars. From
+ * `sm` up the radius is 0 everywhere. The only shadows belong to what floats
+ * over the page: menus, and on a phone the add button and the notice above it.
  */
 
 @import "tailwindcss";
@@ -107,6 +112,32 @@
   --color-wv-dns-fill: light-dark(#dce7ee, #1b2633);
 
   /*
+   * A phone's surfaces. A list there is a column of cards on the page's
+   * ground, and a card's rows are parted by `card-line`. `chosen` is the
+   * ground of a chosen chip and of the bottom bar's marker.
+   */
+  --color-wv-card: light-dark(#fffdf6, #232429);
+  --color-wv-card-edge: transparent;
+  --color-wv-card-line: light-dark(#dedbd0, #32343b);
+  --color-wv-card-picked: color-mix(
+    in srgb,
+    var(--wv-accent) 10%,
+    var(--color-wv-card)
+  );
+  --color-wv-chosen: var(--color-wv-ok-bg);
+  --color-wv-chosen-line: var(--color-wv-ok-line);
+
+  /* A phone's radii, by what carries them. */
+  --radius-wv-card: 18px;
+  --radius-wv-control: 14px;
+  --radius-wv-button: 16px;
+  --radius-wv-segment: 12px;
+  --radius-wv-chip: 10px;
+  --radius-wv-check: 7px;
+  --radius-wv-sheet: 28px;
+  --radius-wv-fab: 18px;
+
+  /*
    * Type. Three roles, and the weight belongs to the role: titles are the
    * title face at 600, emphasis inside the interface is 500, and everything
    * a person reads straight through is 400.
@@ -125,6 +156,9 @@
   /* The single shadow in the system. */
   --shadow-wv-menu: 0 18px 40px -18px
     light-dark(rgb(34 38 31 / 18%), rgb(0 0 0 / 90%));
+  /* What floats over a phone's list: the add button and the notice above it. */
+  --shadow-wv-float: 0 6px 16px
+    light-dark(rgb(34 38 31 / 22%), rgb(0 0 0 / 35%));
 }
 
 :root,
@@ -186,6 +220,8 @@
   --color-wv-log-line: var(--color-wv-hairline);
   --color-wv-fg: var(--wv-ink);
   --color-wv-faint: #a7a69a;
+  --color-wv-card: var(--color-wv-section);
+  --color-wv-card-line: var(--color-wv-line-strong);
 }
 
 [data-palette="TERMINAL"] {
@@ -262,6 +298,9 @@
   --color-wv-inert: #808080;
   --color-wv-chip-off: #676767;
   --color-wv-pending: #262626;
+  --color-wv-card: #0d0d0d;
+  --color-wv-card-edge: #272727;
+  --color-wv-card-line: #202020;
 
   --font-wv-title: var(--font-wv-ui);
 }
@@ -343,6 +382,16 @@
     var(--color-wv-list)
   );
   --color-wv-page-current: var(--color-wv-bulk);
+  --color-wv-chosen: color-mix(
+    in srgb,
+    var(--wv-accent) 14%,
+    var(--color-wv-app)
+  );
+  --color-wv-chosen-line: color-mix(
+    in srgb,
+    var(--wv-accent) 70%,
+    var(--color-wv-app)
+  );
 }
 
 .wv-rail-shortcuts {

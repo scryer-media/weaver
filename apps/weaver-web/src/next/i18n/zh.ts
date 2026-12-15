@@ -3469,4 +3469,9 @@ export const nextZh: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "关闭时，帖子经由下面设置的专用路由发出。",
   "next.providers.testPosting": "测试发帖路由",
+  "next.nav.more": "更多",
+  "next.shell.mainNavigation": "主导航",
+  "next.more.tools": "工具",
+  "next.downloads.leftShort": "剩余 {{size}}",
+  "next.appearance.customProgress": "自定义",
 };

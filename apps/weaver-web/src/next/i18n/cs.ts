@@ -3780,4 +3780,9 @@ export const nextCs: LocaleDictionary = {
     "Soubory se publikují pod vlastními názvy a jejich složky nic nezachová: stažení je uloží všechny do jedné složky.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Více",
+  "next.shell.mainNavigation": "Hlavní navigace",
+  "next.more.tools": "Nástroje",
+  "next.downloads.leftShort": "zbývá {{size}}",
+  "next.appearance.customProgress": "Vlastní",
 };

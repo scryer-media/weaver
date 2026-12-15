@@ -34,6 +34,8 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
+import { Card, GroupHeading, SheetRow } from "@/next/components/cards";
+import { usePhone } from "@/next/components/use-phone";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
 import { cn } from "@/lib/utils";
@@ -341,7 +343,10 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
 
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
-  const row = field.wide ? (
+  const phone = usePhone();
+  const row = phone ? (
+    <PhoneFieldRow field={field} />
+  ) : field.wide ? (
     <div className="flex justify-center border-b border-wv-hairline px-4 py-[14px] sm:px-6">
       <FieldControlView spec={field} />
     </div>
@@ -369,6 +374,144 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   }
   return <Fold open={!field.collapsed}>{row}</Fold>;
 });
+
+/**
+ * What a row shows for a field whose control opens in a sheet, or `undefined`
+ * for one drawn in the row itself: a switch, a choice of a few, a value the
+ * daemon reports, or a control of the panel's own.
+ */
+function sheetSummary(control: FieldControl): string | undefined {
+  switch (control.kind) {
+    case "select":
+      return (
+        control.options.find((option) => option.value === control.value)
+          ?.label ?? control.value
+      );
+    case "multiselect":
+      return control.values.length === 0
+        ? control.placeholder
+        : control.options
+            .filter((option) => control.values.includes(option.value))
+            .map((option) => option.label)
+            .join(", ");
+    case "text":
+      return control.type === "password" && control.value !== ""
+        ? "••••••••"
+        : control.value || (control.placeholder ?? "");
+    case "path":
+      return control.value || (control.placeholder ?? "");
+    case "number":
+      return control.suffix === undefined
+        ? String(control.value)
+        : `${control.value} ${control.suffix}`;
+    case "textarea":
+      return control.secret && control.value !== ""
+        ? "••••••••"
+        : (control.value.split("\n")[0] ?? "");
+    case "time":
+      return control.value;
+    case "slider":
+      return control.display;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * A field at phone width. A switch sits at the right of its label, and a
+ * choice of a few or a control of the panel's own sits under it at full
+ * width. Any other field is a row showing its label and value; tapping it
+ * opens a sheet holding the same control, with the field's help. The help
+ * stays out of the list, read only by assistive technology there.
+ */
+function PhoneFieldRow({ field }: { field: FieldSpec }) {
+  const summary = sheetSummary(field.control);
+  const labelId = useId();
+  const help =
+    field.help === undefined ? null : (
+      <div data-testid={testIds.fieldHelp(field.id)} className="sr-only">
+        {field.help}
+      </div>
+    );
+  const under =
+    field.under === undefined ? null : (
+      <div className="font-wv-mono text-[12px] text-wv-muted">
+        {field.under}
+      </div>
+    );
+
+  if (summary !== undefined) {
+    return (
+      <>
+        <SheetRow
+          label={field.label}
+          value={summary}
+          help={field.help}
+          below={field.under}
+          testId={testIds.fieldRow(field.id)}
+          className={PHONE_ROW_EDGE}
+        >
+          <FieldControlView spec={field} />
+        </SheetRow>
+        {help}
+      </>
+    );
+  }
+
+  if (field.control.kind === "toggle" || field.control.kind === "static") {
+    return (
+      <div
+        className={cn(
+          PHONE_ROW_EDGE,
+          "flex min-h-[60px] items-center gap-[14px] px-4 py-[10px]",
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+          <span
+            id={labelId}
+            className="text-[15px] leading-5 text-wv-fg [overflow-wrap:anywhere]"
+          >
+            {field.label}
+          </span>
+          {field.control.kind === "static" ? (
+            <div
+              data-testid={testIds.field(field.id)}
+              className="font-wv-mono text-[13px] leading-[18px] break-all text-wv-muted"
+            >
+              {field.control.value}
+            </div>
+          ) : null}
+          {under}
+          {help}
+        </div>
+        {field.control.kind === "toggle" ? (
+          <FieldControlView spec={field} />
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        PHONE_ROW_EDGE,
+        "flex flex-col gap-[14px] px-4 pt-[14px] pb-4",
+      )}
+    >
+      {field.wide ? null : (
+        <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
+      )}
+      {help}
+      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:items-stretch [&>*]:text-left [&>*>button]:flex-1 [&>*>button]:justify-center">
+        <FieldControlView spec={field} />
+      </div>
+      {under}
+    </div>
+  );
+}
+
+/** Rows in a phone card are split by hairlines; the card hides the last one. */
+const PHONE_ROW_EDGE = "border-b border-wv-card-line";
 
 /**
  * Anything that slides shut and open: a row behind another row's toggle, or
@@ -605,6 +748,32 @@ function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
 
 /** One block; a block a panel kept from its last render is not drawn again. */
 const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
+  const phone = usePhone();
+  if (phone) {
+    return (
+      <section
+        aria-label={block.title}
+        data-testid={testIds.section(block.id)}
+        className="flex flex-none flex-col"
+      >
+        <GroupHeading aside={block.note} testId={testIds.sectionNote(block.id)}>
+          <span className="flex items-center gap-2">
+            {block.title}
+            {block.tag}
+          </span>
+        </GroupHeading>
+        <Card>
+          <div className="-mb-px flex flex-col">
+            {block.kind === "section" ? (
+              <FieldRows fields={block.fields} />
+            ) : null}
+            {block.kind === "custom" ? block.body : null}
+            {block.kind === "table" ? <SettingsTable block={block} /> : null}
+          </div>
+        </Card>
+      </section>
+    );
+  }
   return (
     <section
       aria-label={block.title}

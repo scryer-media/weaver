@@ -3876,4 +3876,9 @@ export const nextRo: LocaleDictionary = {
     "Fișierele sunt postate sub propriile nume și nimic nu le păstrează dosarele: o descărcare le pune pe toate într-un singur dosar.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mai mult",
+  "next.shell.mainNavigation": "Navigare principală",
+  "next.more.tools": "Instrumente",
+  "next.downloads.leftShort": "{{size}} rămași",
+  "next.appearance.customProgress": "Personalizate",
 };
