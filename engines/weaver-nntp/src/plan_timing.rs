@@ -37,7 +37,19 @@ const POOL_IDLE_RETIRE: Duration = Duration::from_secs(600);
 // How often a pool looks for members idle past `POOL_IDLE_RETIRE`.
 const POOL_IDLE_SWEEP: Duration = Duration::from_secs(30);
 
-// Every time-based threshold the connection plans wait on.
+// How long a server's new posting lanes wait after its first connection fault
+// in a row. Each fault after it doubles the wait, up to `POST_REDIAL_CAP`.
+pub const POST_REDIAL_FIRST: Duration = Duration::from_secs(1);
+pub const POST_REDIAL_CAP: Duration = Duration::from_secs(60);
+// A posting connection fault this soon after the server's last counted one
+// counts with it: lanes that drop together move the wait once.
+pub const POST_FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
+// A server with posting connection faults that has accepted no article for
+// this long, counted from the last it accepted or else from its first fault,
+// is reported unreachable to the jobs waiting on it.
+pub const POST_UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+// Every time-based threshold the connection plans and posting lanes wait on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanTiming {
     // How old a pin may get before the next connect races again.
@@ -75,6 +87,16 @@ pub struct PlanTiming {
     pub pool_idle_retire: Duration,
     // How often a pool looks for members idle past `pool_idle_retire`.
     pub pool_idle_sweep: Duration,
+    // First wait of a server's new posting lanes after a connection fault. It
+    // doubles per fault in a row, up to `post_redial_cap`.
+    pub post_redial_first: Duration,
+    pub post_redial_cap: Duration,
+    // How soon after a counted posting fault another counts with it. It moves
+    // with `post_redial_first`, or the faults of short waits would merge and
+    // the wait never double.
+    pub post_fault_merge_window: Duration,
+    // How long a server may take no article before it is reported unreachable.
+    pub post_unreachable_after: Duration,
 }
 
 impl PlanTiming {
@@ -95,6 +117,10 @@ impl PlanTiming {
         rung_cooldown: weaver_tunnel::pipe::PATH_COOLDOWN,
         pool_idle_retire: POOL_IDLE_RETIRE,
         pool_idle_sweep: POOL_IDLE_SWEEP,
+        post_redial_first: POST_REDIAL_FIRST,
+        post_redial_cap: POST_REDIAL_CAP,
+        post_fault_merge_window: POST_FAULT_MERGE_WINDOW,
+        post_unreachable_after: POST_UNREACHABLE_AFTER,
     };
 
     // [`Self::PRODUCTION`] with every waiting duration divided by `scale`,
@@ -120,6 +146,10 @@ impl PlanTiming {
             rung_cooldown: s(p.rung_cooldown),
             pool_idle_retire: s(p.pool_idle_retire),
             pool_idle_sweep: s(p.pool_idle_sweep),
+            post_redial_first: s(p.post_redial_first),
+            post_redial_cap: s(p.post_redial_cap),
+            post_fault_merge_window: s(p.post_fault_merge_window),
+            post_unreachable_after: s(p.post_unreachable_after),
         }
     }
 }
@@ -149,7 +179,7 @@ mod tests {
     use crate::address_plan::{DELIVERY_MIN_SAMPLES, SHADOW_EVERY_CONNECTS, SHADOW_RETRIES};
 
     // The durations scaling divides: everything but the two evidence bounds.
-    fn waiting_fields(t: &PlanTiming) -> [Duration; 13] {
+    fn waiting_fields(t: &PlanTiming) -> [Duration; 17] {
         [
             t.failed_race_holdoff,
             t.delivery_min_wire,
@@ -164,6 +194,10 @@ mod tests {
             t.rung_cooldown,
             t.pool_idle_retire,
             t.pool_idle_sweep,
+            t.post_redial_first,
+            t.post_redial_cap,
+            t.post_fault_merge_window,
+            t.post_unreachable_after,
         ]
     }
 
@@ -187,6 +221,10 @@ mod tests {
         assert_eq!(scaled.login_refusal_cooldown, Duration::from_secs(30));
         assert_eq!(scaled.pool_idle_retire, Duration::from_secs(60));
         assert_eq!(scaled.pool_idle_sweep, Duration::from_secs(3));
+        assert_eq!(scaled.post_redial_first, Duration::from_millis(100));
+        assert_eq!(scaled.post_redial_cap, Duration::from_secs(6));
+        assert_eq!(scaled.post_fault_merge_window, Duration::from_millis(100));
+        assert_eq!(scaled.post_unreachable_after, Duration::from_secs(30));
     }
 
     #[test]

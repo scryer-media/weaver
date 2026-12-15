@@ -41,7 +41,7 @@ pub enum PostHoldCode {
     // tried again.
     ServerRefused,
     // A server the lanes wait to redial has had connection faults and has
-    // accepted no article for `UNREACHABLE_AFTER`.
+    // accepted no article for `POST_UNREACHABLE_AFTER`.
     ServerUnreachable,
     // A server the lanes wait to redial has had connection faults, or the
     // pool holds it off after errors, and the lanes wait before dialling it

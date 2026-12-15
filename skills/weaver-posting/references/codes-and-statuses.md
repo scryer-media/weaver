@@ -117,8 +117,9 @@ uncharged. While every server is set aside the job waits in place, still
 end. A server that refuses again is set aside for the rest of the run. The
 job is `HELD` only once every server has refused twice. `failedTry` on a held
 job gives the last refusal: the host, the stage (`DIAL`, `LOGIN` or
-`AT_POST`) and the server's reply. A refusal is not a try of an article:
-its `messageId`, `sends` and `messageIds` are null.
+`AT_POST`) and the server's reply. Refused at `DIAL` or `LOGIN`, it is a try
+of no article: its `messageId`, `sends` and `messageIds` are null. Refused at
+`AT_POST`, they name the article that was offered.
 
 ## Failure reasons
 
@@ -149,7 +150,7 @@ and `messageIds` (Message-IDs it has had).
 A 441 or 437 to an article is checked for (STAT, then HEAD, on the same
 Message-ID) before the part is posted under a new one: one found held counts
 as posted. Replies refused before the article (too many connections, or 400,
-480, 502 or 503 to POST) are not charged to the article: the server backs off
+480, 499, 502 or 503 to POST) are not charged to the article: the server backs off
 (one second, doubling to a minute) and the article goes again. Every fault
 after the article (a drop, a lost reply, 436, 400, a 5xx, or a reply Weaver
 cannot read) backs the server off the same way; an article the server takes
@@ -174,7 +175,7 @@ the order of this table.
 | `POSTING_HELD_ROUTE_DOWN` | The posting route has no leg up; `hold.egress` is null. Posting resumes when a leg comes back. |
 | `POSTING_HELD_UPLOAD_LIMIT_ZERO` | The upload limit of egress `hold.egress`, or the global upload limit, is zero. Posting resumes when the limit is raised. |
 | `POSTING_HELD_UPLOAD_QUOTA` | The upload quota of egress `hold.egress` is past its soft or hard cap. Posting resumes when the quota resets or the cap is raised. |
-| `POSTING_HELD_NOT_PERMITTED` | Every server the job may post to refused posting (440, 500, or 483 to POST, or 201 at the greeting) and is set aside for five minutes; `hold.egress` is null. The job tries again when the first five minutes end; a second refusal from every server holds it. |
+| `POSTING_HELD_NOT_PERMITTED` | Every server the job may post to refused posting (440, 500, or 483 to POST; a 201 greeting alone refuses nothing) and is set aside for five minutes; `hold.egress` is null. The job tries again when the first five minutes end; a second refusal from every server holds it. |
 | `POSTING_HELD_SERVER_REFUSED` | Every server the job may post to refused the account or its login (481, 482, 452, or 480 or 502 at login) and is set aside for five minutes, or a server's connections still wait after a refused login; `hold.egress` is null. The job tries again when the five minutes end; a second refusal from every server holds it. |
 | `POSTING_HELD_CONNECTIONS_BUSY` | Every connection of the server is in use, downloads included; `hold.egress` is null. A download connection that is idle is asked to close for the post. Posting resumes as soon as a connection comes back. |
 | `POSTING_HELD_SERVER_UNREACHABLE` | A server has dropped or refused connections, or failed to be dialled, for five minutes with no article accepted; `hold.egress` is null. Weaver keeps redialling once a minute and posting resumes when the server takes an article. |

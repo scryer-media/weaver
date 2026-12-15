@@ -110,20 +110,6 @@ pub const DEFAULT_CHECKPOINT_WINDOW: u32 = 1024;
 // The most often a checkpoint is saved for deliveries alone.
 pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 
-// How long a server's new lanes wait after its first connection fault in a
-// row. Each fault after it doubles the wait, up to `REDIAL_CAP`.
-pub const REDIAL_FIRST: Duration = Duration::from_secs(1);
-pub const REDIAL_CAP: Duration = Duration::from_secs(60);
-
-// A connection fault this soon after the server's last counted one counts
-// with it: lanes that drop together move the wait once.
-pub const FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
-
-// A server with connection faults that has accepted no article for this
-// long, counted from the last it accepted or else from its first fault,
-// holds the job's waiting lanes with `PostHoldCode::ServerUnreachable`.
-pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
-
 // How long a job keeps its lanes once it has nothing to send, no article to
 // come from a pipeline worker and no check due. Work that comes within it
 // goes out on a lane still open; past it every lane is given back, so its

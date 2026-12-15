@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use weaver_nntp::plan_timing::timing;
 use weaver_nntp::pool::ServerId;
 use weaver_nntp::transfer::StableServerId;
 use weaver_nntp::upload::UploadWatch;
@@ -22,9 +23,9 @@ use weaver_nntp::{NntpError, PostDisposition, PostFailure, PostPoint, PostVerdic
 use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
-    CHECK_BATCH, FAULT_MERGE_WINDOW, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS,
-    LOST_SENDS_PER_ID, PartFailure, PostJob, PostJobError, PostProgress, PostStage, REDIAL_CAP,
-    REDIAL_FIRST, Run, ServerRefusal, UNREACHABLE_AFTER, WholeFileHashes, reply_text,
+    CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS, LOST_SENDS_PER_ID,
+    PartFailure, PostJob, PostJobError, PostProgress, PostStage, Run, ServerRefusal,
+    WholeFileHashes, reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
@@ -445,7 +446,7 @@ impl Redial {
         }
         self.last_accepted
             .or(self.first_fault)
-            .map(|since| since.saturating_add(UNREACHABLE_AFTER))
+            .map(|since| since.saturating_add(timing().post_unreachable_after))
     }
 }
 
@@ -467,7 +468,11 @@ pub(super) fn connection_fault(error: &NntpError) -> bool {
 // The wait before a new lane after `faults` connection faults in a row.
 pub(super) fn redial_delay(faults: u32) -> Duration {
     let doublings = faults.saturating_sub(1).min(31);
-    REDIAL_FIRST.saturating_mul(1 << doublings).min(REDIAL_CAP)
+    let timing = timing();
+    timing
+        .post_redial_first
+        .saturating_mul(1 << doublings)
+        .min(timing.post_redial_cap)
 }
 
 // The try after `post`'s, unless it would pass the last try the job's
@@ -731,7 +736,7 @@ impl<'b> Ledger<'b> {
             refusal_message: String::new(),
             refusal_at: None,
             // The pool's own quiet time after a refused login.
-            quiet: weaver_nntp::plan_timing::timing().login_refusal_cooldown,
+            quiet: timing().login_refusal_cooldown,
             hosts: Vec::new(),
             stables: Vec::new(),
             save: SaveState::new(saves, &run.resume, run.clock.now()),
@@ -1774,13 +1779,13 @@ impl State {
     }
 
     // A connection to `server` failed at `now`: its next new lane waits. A
-    // fault within `FAULT_MERGE_WINDOW` of the last counted one changes
+    // fault within `post_fault_merge_window` of the last counted one changes
     // nothing.
     pub(super) fn connection_faulted(&mut self, server: ServerId, now: Duration) {
         let redial = self.redial_mut(server);
         if redial
             .last_counted
-            .is_some_and(|last| now < last.saturating_add(FAULT_MERGE_WINDOW))
+            .is_some_and(|last| now < last.saturating_add(timing().post_fault_merge_window))
         {
             return;
         }

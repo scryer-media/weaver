@@ -10,6 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use weaver_nntp::NntpClient;
+use weaver_nntp::plan_timing::{
+    POST_REDIAL_FIRST as REDIAL_FIRST, POST_UNREACHABLE_AFTER as UNREACHABLE_AFTER,
+};
 use weaver_nntp::pool::{RouteRole, ServerId};
 use weaver_nntp::pool_fixtures::{pool_client, runtime, scripted_route};
 use weaver_nntp::route_dialer::RouteDialer;
