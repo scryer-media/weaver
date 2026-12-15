@@ -589,6 +589,7 @@ export const nextRo: LocaleDictionary = {
   "next.analyzer.report": "Raport",
   "next.job.download": "Descarcă",
   "next.job.downloadFileTitle": "Descarcă {{name}}",
+  "next.job.openFileTitle": "Deschide {{name}}",
   "next.job.fileSaving": "Se salvează {{name}}",
   "next.job.copiedPath": "Calea pentru {{name}} a fost copiată",
   "next.job.copy": "Copiază",

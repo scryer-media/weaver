@@ -565,6 +565,7 @@ export const nextHu: LocaleDictionary = {
   "next.analyzer.report": "Jelentés",
   "next.job.download": "Letöltés",
   "next.job.downloadFileTitle": "Letöltés: {{name}}",
+  "next.job.openFileTitle": "Megnyitás: {{name}}",
   "next.job.fileSaving": "Mentés: {{name}}",
   "next.job.copiedPath": "Útvonal másolva: {{name}}",
   "next.job.copy": "Másolás",

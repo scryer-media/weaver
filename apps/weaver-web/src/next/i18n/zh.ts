@@ -528,6 +528,7 @@ export const nextZh: LocaleDictionary = {
   "next.analyzer.report": "报告",
   "next.job.download": "下载",
   "next.job.downloadFileTitle": "下载 {{name}}",
+  "next.job.openFileTitle": "打开 {{name}}",
   "next.job.fileSaving": "正在保存 {{name}}",
   "next.job.copiedPath": "已复制 {{name}} 的路径",
   "next.job.copy": "复制",

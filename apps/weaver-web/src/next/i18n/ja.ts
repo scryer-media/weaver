@@ -562,6 +562,7 @@ export const nextJa: LocaleDictionary = {
   "next.analyzer.report": "レポート",
   "next.job.download": "ダウンロード",
   "next.job.downloadFileTitle": "{{name}} をダウンロード",
+  "next.job.openFileTitle": "{{name}} を開く",
   "next.job.fileSaving": "{{name}} を保存しています",
   "next.job.copiedPath": "{{name}} のパスをコピーしました",
   "next.job.copy": "コピー",

@@ -570,6 +570,7 @@ export const nextEl: LocaleDictionary = {
   "next.analyzer.report": "Αναφορά",
   "next.job.download": "Λήψη",
   "next.job.downloadFileTitle": "Λήψη: {{name}}",
+  "next.job.openFileTitle": "Άνοιγμα: {{name}}",
   "next.job.fileSaving": "Αποθήκευση: {{name}}",
   "next.job.copiedPath": "Αντιγράφηκε η διαδρομή: {{name}}",
   "next.job.copy": "Αντιγραφή",

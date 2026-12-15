@@ -560,6 +560,7 @@ export const nextTr: LocaleDictionary = {
   "next.analyzer.report": "Rapor",
   "next.job.download": "İndir",
   "next.job.downloadFileTitle": "İndir: {{name}}",
+  "next.job.openFileTitle": "Aç: {{name}}",
   "next.job.fileSaving": "Kaydediliyor: {{name}}",
   "next.job.copiedPath": "Yol kopyalandı: {{name}}",
   "next.job.copy": "Kopyala",

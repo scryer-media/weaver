@@ -547,6 +547,7 @@ export const nextKo: LocaleDictionary = {
   "next.analyzer.report": "보고서",
   "next.job.download": "내려받기",
   "next.job.downloadFileTitle": "{{name}} 내려받기",
+  "next.job.openFileTitle": "{{name}} 열기",
   "next.job.fileSaving": "{{name}} 저장 중",
   "next.job.copiedPath": "{{name}} 경로를 복사함",
   "next.job.copy": "복사",

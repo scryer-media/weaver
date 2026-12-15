@@ -557,6 +557,7 @@ export const nextFi: LocaleDictionary = {
   "next.analyzer.report": "Raportti",
   "next.job.download": "Lataa",
   "next.job.downloadFileTitle": "Lataa {{name}}",
+  "next.job.openFileTitle": "Avaa {{name}}",
   "next.job.fileSaving": "Tallennetaan {{name}}",
   "next.job.copiedPath": "Polku kopioitu: {{name}}",
   "next.job.copy": "Kopioi",

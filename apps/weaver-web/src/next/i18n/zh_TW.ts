@@ -529,6 +529,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.analyzer.report": "報告",
   "next.job.download": "下載",
   "next.job.downloadFileTitle": "下載 {{name}}",
+  "next.job.openFileTitle": "開啟 {{name}}",
   "next.job.fileSaving": "正在儲存 {{name}}",
   "next.job.copiedPath": "已複製 {{name}} 的路徑",
   "next.job.copy": "複製",
