@@ -319,6 +319,7 @@ impl Inner {
     }
 
     fn changed(&self) {
+        self.env.activity.job_changed();
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }

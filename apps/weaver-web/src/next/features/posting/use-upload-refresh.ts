@@ -20,13 +20,15 @@ export function useUploadRefresh(
   const running = presence?.running;
   const torrentJobs = presence?.torrentJobs;
   const torrentRunning = presence?.torrentRunning;
+  const revision = presence?.revision;
   const known =
     jobs === undefined ||
     running === undefined ||
     torrentJobs === undefined ||
-    torrentRunning === undefined
+    torrentRunning === undefined ||
+    revision === undefined
       ? null
-      : { jobs, running, torrentJobs, torrentRunning };
+      : { jobs, running, torrentJobs, torrentRunning, revision };
   const polls = polling ?? (running === true || torrentRunning === true);
 
   const latestRun = useRef(run);
@@ -46,5 +48,5 @@ export function useUploadRefresh(
   }, [periodMs]);
   useEffect(() => {
     refresh.current?.update(latest.current.known, latest.current.polls);
-  }, [jobs, running, torrentJobs, torrentRunning, polls]);
+  }, [jobs, running, torrentJobs, torrentRunning, revision, polls]);
 }

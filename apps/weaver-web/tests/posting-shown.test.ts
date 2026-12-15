@@ -38,6 +38,7 @@ const presence = (
   running: jobs,
   torrentJobs,
   torrentRunning: false,
+  revision: 0,
 });
 
 test("posting stays hidden until the server has answered", () => {

@@ -8,5 +8,6 @@ query UploadPresence {
     running
     torrentJobs
     torrentRunning
+    revision
   }
 }

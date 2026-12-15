@@ -1160,6 +1160,27 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     service.shutdown().await;
 }
 
+// One of two held jobs removed leaves the presence as it was and moves the
+// revision, so a reader of the list knows to read it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_one_of_two_jobs_moves_the_revision() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let first = service.create(request(root.path(), &files)).await.unwrap();
+    let second = service.create(request(root.path(), &files)).await.unwrap();
+    for id in [first.id, second.id] {
+        wait_status(&service, id, UploadStatus::Held).await;
+    }
+    let activity = service.activity();
+    let (presence, revision) = (activity.presence(), activity.revision());
+    service.remove(first.id).await.unwrap();
+    assert_eq!(activity.presence(), presence);
+    assert!(activity.revision() > revision);
+    service.shutdown().await;
+}
+
 // As a download start does, the oldest job whose staging does not fit on
 // its disk is passed over for a later one that fits, and waits Queued.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

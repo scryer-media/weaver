@@ -9839,6 +9839,12 @@ type UploadPresence {
 	seeding.
 	"""
 	torrentRunning: Boolean!
+	"""
+	Moves each time an upload job of either kind is made, changes state
+	or goes, and not with a run's progress: a list read at another
+	revision is out of date. It starts again when Weaver does.
+	"""
+	revision: Int!
 }
 
 type UploadResult {

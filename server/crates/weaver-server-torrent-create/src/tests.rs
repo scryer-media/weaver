@@ -938,6 +938,33 @@ async fn torrent_jobs_are_kept_for_upload_presence() {
     assert_eq!(activity.presence(), Default::default());
 }
 
+// A queued job cancelled while another runs and others stay leaves the
+// presence as it was and moves the revision once, so a reader of the list
+// knows to read it again.
+#[tokio::test]
+async fn cancelling_one_of_several_jobs_moves_the_revision() {
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_held(true, Some(hold)).await;
+    let running = rig
+        .service
+        .create(request(&rig.source("First")))
+        .await
+        .unwrap();
+    gate.reached.recv().await.unwrap();
+    let queued = rig
+        .service
+        .create(request(&rig.source("Second")))
+        .await
+        .unwrap();
+    let activity = rig.activity.clone();
+    let (presence, revision) = (activity.presence(), activity.revision());
+    rig.service.cancel(queued.id).await.unwrap();
+    assert_eq!(activity.presence(), presence);
+    assert_eq!(activity.revision(), revision + 1);
+    gate.release.send(()).unwrap();
+    rig.settled(running.id).await;
+}
+
 // Every thread reads at once only on a volume known to be solid-state; any
 // other, and a source on no known volume, is read in order by one reader.
 #[test]
