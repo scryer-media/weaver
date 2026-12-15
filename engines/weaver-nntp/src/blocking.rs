@@ -51,7 +51,9 @@ use crate::transfer::{
 };
 use crate::types::{ArticleId, Capabilities, Response};
 
+mod login_text;
 mod post_lane;
+use login_text::without_login;
 pub use post_lane::{
     BlockingPostLane, CheckMiss, POST_WRITE_FLOOR_BYTES_PER_SEC, PostDisposition, PostFailure,
     PostInFlight, PostPoint, PostVerdict, Posted, post_verdict,
@@ -211,7 +213,8 @@ pub struct BlockingBodyLane {
 }
 
 // The reply a session's setup was refused with: its greeting, or a reply to
-// its login (`login`). The server's code and text as it sent them.
+// its login (`login`). The server's code and text, the connection's own login
+// hidden in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupRefusal {
     pub login: bool,
@@ -236,13 +239,14 @@ pub fn with_setup_refusal<T>(connect: impl FnOnce() -> T) -> (T, Option<SetupRef
     (result, refusal)
 }
 
-fn note_setup_refusal(login: bool, code: u16, text: &str) {
+// `as_user` is the name and password the connection logs in with.
+fn note_setup_refusal(login: bool, code: u16, text: &str, as_user: Option<(&str, &str)>) {
     SETUP_REFUSAL.with(|slot| {
         if let Some(kept) = slot.borrow_mut().as_mut() {
             *kept = Some(SetupRefusal {
                 login,
                 code,
-                text: text.to_owned(),
+                text: without_login(text, as_user),
             });
         }
     });
@@ -1486,10 +1490,11 @@ impl BlockingNntpConnection {
             setup.complete(true);
         }
         debug!(code = greeting.code.raw(), msg = %greeting.message, "received blocking NNTP greeting");
+        let as_user = config.username.as_deref().zip(config.password.as_deref());
         match greeting.code.raw() {
             200 | 201 => conn.greeting_allows_posting = greeting.code.raw() == 200,
             400 | 502 => {
-                note_setup_refusal(false, greeting.code.raw(), &greeting.message);
+                note_setup_refusal(false, greeting.code.raw(), &greeting.message, as_user);
                 return Err(
                     match NntpError::from_login_status(greeting.code, &greeting.message) {
                         // Said as the greeting, before any command: see
@@ -1500,7 +1505,7 @@ impl BlockingNntpConnection {
                 );
             }
             _ => {
-                note_setup_refusal(false, greeting.code.raw(), &greeting.message);
+                note_setup_refusal(false, greeting.code.raw(), &greeting.message, as_user);
                 return Err(NntpError::unexpected(greeting.code, &greeting.message));
             }
         }
@@ -1696,7 +1701,12 @@ impl BlockingNntpConnection {
             281 => return Ok(()),
             381 => {}
             _ => {
-                note_setup_refusal(true, user_resp.code.raw(), &user_resp.message);
+                note_setup_refusal(
+                    true,
+                    user_resp.code.raw(),
+                    &user_resp.message,
+                    Some((username, password)),
+                );
                 return Err(NntpError::from_login_status(
                     user_resp.code,
                     &user_resp.message,
@@ -1708,7 +1718,12 @@ impl BlockingNntpConnection {
         match pass_resp.code.raw() {
             281 => Ok(()),
             _ => {
-                note_setup_refusal(true, pass_resp.code.raw(), &pass_resp.message);
+                note_setup_refusal(
+                    true,
+                    pass_resp.code.raw(),
+                    &pass_resp.message,
+                    Some((username, password)),
+                );
                 Err(NntpError::from_login_status(
                     pass_resp.code,
                     &pass_resp.message,

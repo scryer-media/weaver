@@ -19,6 +19,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::login_text::{error_without_login, without_login};
 use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
 use crate::connection::ServerConfig;
@@ -54,7 +55,7 @@ pub struct PostFailure {
     // nothing of the server.
     pub route_lost: bool,
     // The server's reply line behind the failure, when it answered: its
-    // code and text as the server sent them.
+    // code and text, the lane's own login hidden in it.
     pub reply: Option<(u16, String)>,
 }
 
@@ -386,13 +387,27 @@ impl BlockingPostLane {
     }
 
     // A failure of this lane's POST: a connection the server left in an
-    // unknown place is not used again.
+    // unknown place is not used again. What it quotes of the server's reply
+    // does not carry the lane's login.
     fn failed(&mut self, failure: PostFailure) -> PostFailure {
-        let failure = self.on_route(failure);
+        let mut failure = self.on_route(failure);
+        let login = self.login();
+        failure.error = error_without_login(failure.error, login);
+        failure.reply = failure
+            .reply
+            .map(|(code, text)| (code, without_login(&text, login)));
         if !failure.verdict().keep_connection {
             self.lose(clone_nntp_error(&failure.error));
         }
         failure
+    }
+
+    // The name and password the lane logged in with, when it did.
+    fn login(&self) -> Option<(&str, &str)> {
+        self.conn
+            .credentials
+            .as_ref()
+            .map(|(name, password)| (name.as_str(), password.as_str()))
     }
 
     // `failure`, marked when the connection's route went away under it.
@@ -553,7 +568,12 @@ impl BlockingPostLane {
             Some(&mut misses),
         );
         self.charge_commands_since(before);
-        Ok((found?, misses))
+        let login = self.login();
+        let found = found.map_err(|error| error_without_login(error, login))?;
+        for (_, text) in misses.iter_mut().flatten() {
+            *text = without_login(text, login);
+        }
+        Ok((found, misses))
     }
 
     // Select `group` on the lane's connection: what a server that answers a
@@ -710,5 +730,5 @@ fn write_budget(len: usize) -> Duration {
 mod tests;
 
 /// The status line that settled a checked id as not found: its code and
-/// text. None for an id that was found.
+/// text, the lane's own login hidden in it. None for an id that was found.
 pub type CheckMiss = Option<(u16, String)>;

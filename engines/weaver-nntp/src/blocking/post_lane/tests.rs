@@ -388,6 +388,70 @@ fn a_rejected_article_keeps_its_text_and_the_connection() {
     server_caps::forget(&config.host, config.port);
 }
 
+// A server that repeats the login in its replies: what is kept of a refused
+// article, of a check's miss and of a reply that cannot be read carries
+// neither the name nor the password.
+#[test]
+fn a_kept_reply_does_not_carry_the_lanes_login() {
+    let (mut config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("AUTHINFO USER", b"381 password\r\n"),
+            Step::Answer("AUTHINFO PASS", b"281 welcome\r\n"),
+            Step::Answer("POST", b"441 bob (s3cret) is over quota\r\n"),
+            Step::Answer("STAT", b"430 not for bob\r\n"),
+            Step::Answer("HEAD", b"430 not for bob\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"436x s3cret bob\r\n"),
+        ],
+    );
+    config.username = Some("bob".into());
+    config.password = Some("s3cret".into());
+    let built = small_article();
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let failure = lane.post(&built).unwrap_err();
+    let refused = "*** (***) is over quota";
+    assert_eq!(failure.reply, Some((441, refused.to_string())));
+    assert!(
+        matches!(&failure.error, NntpError::PostingFailed { message } if message == refused),
+        "{:?}",
+        failure.error
+    );
+
+    let (found, misses) = lane.check_posted_misses(&["a@test".to_string()]).unwrap();
+    assert_eq!(found, vec![false]);
+    assert_eq!(misses, vec![Some((430, "not for ***".to_string()))]);
+
+    let failure = lane.post(&built).unwrap_err();
+    assert!(matches!(failure.error, NntpError::MalformedResponse(_)));
+    let text = failure.error.to_string();
+    assert!(text.contains("436x *** ***"), "{text}");
+    finish(lane, server);
+    server_caps::forget(&config.host, config.port);
+}
+
+// The same of a greeting that turns the connection away.
+#[test]
+fn a_kept_greeting_refusal_does_not_carry_the_login() {
+    let (mut config, server) =
+        spawn_server_greeting(b"502 no more sessions for bob\r\n", LISTS_POST, vec![]);
+    config.username = Some("bob".into());
+    config.password = Some("s3cret".into());
+
+    let (result, refusal) =
+        crate::blocking::with_setup_refusal(|| BlockingPostLane::connect(&config));
+    assert!(result.is_err());
+    let refusal = refusal.expect("the greeting is kept");
+    assert!(!refusal.login);
+    assert_eq!(
+        (refusal.code, refusal.text.as_str()),
+        (502, "no more sessions for ***")
+    );
+    server.join().unwrap();
+    server_caps::forget(&config.host, config.port);
+}
+
 // A 437 to the article is a refusal of it, as a 441 is: the connection is
 // kept, and the reply's code and text come with the failure. A 436 is not a
 // refusal: the article is checked for before it goes again.

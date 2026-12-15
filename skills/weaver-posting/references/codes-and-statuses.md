@@ -144,7 +144,8 @@ fault in the run itself: report the text.
 `failedTry`, when present: `server` (the host, never the login), `messageId`,
 `stage` (`DIAL`, `LOGIN`, `AT_POST`, `SENDING`, `AWAITING_REPLY` or `CHECK`),
 `replyCode` and `replyText` (the server's last reply, control characters
-removed, at most 200 characters), `sends` (POSTs of the part in the last run)
+removed, the server's username and password shown as `***`, at most 200
+characters), `sends` (POSTs of the part in the last run)
 and `messageIds` (Message-IDs it has had).
 
 A 441 or 437 to an article is checked for (STAT, then HEAD, on the same

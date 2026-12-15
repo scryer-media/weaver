@@ -73,7 +73,7 @@ pub enum NoLane {
 
 // What a server said when it refused a lane: the stage it answered at
 // (`PostStage::Dial` for the greeting, `PostStage::Login` for the login) and
-// its reply, as it sent it.
+// its reply, with the lane's login hidden in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopReply {
     // The server's host.

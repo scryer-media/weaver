@@ -1065,7 +1065,8 @@ fn blocking_pipelined_setup_maps_a_rejected_password() {
 }
 
 // On a server known to pipeline, whose setup would send a GROUP after the
-// login, a refused AUTHINFO keeps the server's own reply line, and nothing
+// login, a refused AUTHINFO keeps the server's own reply line with the login
+// hidden in it, and nothing
 // after the refused line is sent.
 #[test]
 fn a_refused_login_in_pipelined_setup_keeps_the_servers_reply() {
@@ -1079,7 +1080,7 @@ fn a_refused_login_in_pipelined_setup_keeps_the_servers_reply() {
                 ),
             ],
             481,
-            "Authentication failed for user",
+            "Authentication failed for ***",
         ),
         (
             vec![(
