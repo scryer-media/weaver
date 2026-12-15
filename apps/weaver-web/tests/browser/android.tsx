@@ -317,8 +317,8 @@ Object.assign(fixture, {
 });
 
 function Root() {
-  const [torrentsOn, setTorrentsOn] = useState(false);
-  Object.assign(fixture, { turnTorrentsOn: () => setTorrentsOn(true) });
+  const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
+  Object.assign(fixture, { setTorrents });
   if (query.get("screen") === "setup")
     return (
       <SetupPage
@@ -339,15 +339,14 @@ function Root() {
     );
   return (
     <NextDataContext.Provider
-      value={
-        torrentsOn
-          ? {
-              ...nextData,
-              torrents: "on",
-              torrentPresence: { ...nextData.torrentPresence!, enabled: true },
-            }
-          : nextData
-      }
+      value={{
+        ...nextData,
+        torrents,
+        torrentPresence:
+          torrents === "unknown"
+            ? undefined
+            : { ...nextData.torrentPresence!, enabled: torrents === "on" },
+      }}
     >
       <RouterProvider router={router} />
     </NextDataContext.Provider>

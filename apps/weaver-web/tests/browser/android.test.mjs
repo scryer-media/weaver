@@ -284,28 +284,66 @@ test("a file the app hands over is staged in the Add dialog", async () => {
   await context.close();
 });
 
-test("a torrent file handed over before torrents are known to be on is taken once they are", async () => {
-  const { page, context, errors } = await open();
-  await page.getByTestId("shell-open-navigation").waitFor();
-  await deliver(page, {
-    type: "open",
-    items: [
-      {
-        kind: "file",
-        name: "Fixture.torrent",
-        base64: Buffer.from("d4:infod4:name1:aee").toString("base64"),
-      },
-    ],
-  });
-  const dialog = page.getByTestId("dialog-add");
-  const refused = dialog.getByText("Unsupported file extension.");
-  await refused.waitFor();
-  const upload = page.waitForRequest((request) =>
+const torrentFile = {
+  type: "open",
+  items: [
+    {
+      kind: "file",
+      name: "Fixture.torrent",
+      base64: Buffer.from("d4:infod4:name1:aee").toString("base64"),
+    },
+  ],
+};
+const torrentUpload = (page) =>
+  page.waitForRequest((request) =>
     (request.postData() ?? "").includes("Fixture.torrent"),
   );
-  await page.evaluate(() => window.androidFixture.turnTorrentsOn());
+
+test("a torrent file waits for the server to say whether torrents are on", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("shell-open-navigation").waitFor();
+  await page.evaluate(() => window.androidFixture.setTorrents("unknown"));
+  await deliver(page, torrentFile);
+  const dialog = page.getByTestId("dialog-add");
+  await dialog.getByText("Fixture.torrent", { exact: true }).waitFor();
+  const refused = dialog.getByText("Unsupported file extension.");
+  assert.equal(await refused.count(), 0);
+  // Off: it is refused now. On: it is taken after all.
+  await page.evaluate(() => window.androidFixture.setTorrents("off"));
+  await refused.waitFor();
+  const upload = torrentUpload(page);
+  await page.evaluate(() => window.androidFixture.setTorrents("on"));
   await upload;
   await refused.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a torrent file the server refused while torrents were off is sent again once they are on", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("shell-open-navigation").waitFor();
+  await page.evaluate(() => window.androidFixture.setTorrents("on"));
+  await page.route("**/graphql", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          stageNzbUpload: {
+            accepted: false,
+            kind: "TORRENT",
+            error: "torrents are off",
+          },
+        },
+      },
+    }),
+  );
+  await deliver(page, torrentFile);
+  const dialog = page.getByTestId("dialog-add");
+  await dialog.getByText("torrents are off").waitFor();
+  await page.evaluate(() => window.androidFixture.setTorrents("off"));
+  await dialog.getByText("Drop NZB files here").waitFor();
+  const upload = torrentUpload(page);
+  await page.evaluate(() => window.androidFixture.setTorrents("on"));
+  await upload;
   assert.deepEqual(errors, []);
   await context.close();
 });

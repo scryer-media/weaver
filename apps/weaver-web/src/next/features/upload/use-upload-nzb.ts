@@ -369,17 +369,19 @@ function makeLocalId(): string {
 
 export function useUploadNzb(options: {
   fileExtensions: readonly string[];
+  /** False while the server has yet to say which those are. */
+  fileTypesKnown?: boolean;
   resetOnOpen?: boolean;
   open?: boolean;
   onSubmitted?: () => void;
 }) {
   const t = useTranslate();
-  const { fileExtensions } = options;
+  const { fileExtensions, fileTypesKnown = true } = options;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const controllerRef = useRef(new Map<string, AbortController>());
   const generationRef = useRef(0);
-  // The entries refused for their file type alone.
-  const refusedTypeRef = useRef(new Set<string>());
+  // The entries whose file type was not taken, or not yet known to be.
+  const awaitingTypeRef = useRef(new Set<string>());
   const mountedRef = useRef(true);
   const entriesRef = useRef<UploadNzbEntry[]>([]);
   const [entries, setEntries] = useState<UploadNzbEntry[]>([]);
@@ -468,7 +470,17 @@ export function useUploadNzb(options: {
       try {
         const filename = entry.file.name.toLowerCase();
         if (!fileExtensions.some((extension) => filename.endsWith(extension))) {
-          refusedTypeRef.current.add(entry.localId);
+          awaitingTypeRef.current.add(entry.localId);
+          if (!fileTypesKnown) {
+            setEntriesState((current) =>
+              current.map((candidate) =>
+                candidate.localId === entry.localId
+                  ? { ...candidate, status: "queued" }
+                  : candidate,
+              ),
+            );
+            return;
+          }
           throw new Error(t("next.addNzb.unsupportedFile"));
         }
         const payload = await stageNzbUpload(entry.file, controller.signal);
@@ -511,6 +523,9 @@ export function useUploadNzb(options: {
           return;
         }
 
+        if (payload.data?.stageNzbUpload?.kind === "TORRENT") {
+          awaitingTypeRef.current.add(entry.localId);
+        }
         if (stageError || !stagedUploadId) {
           setEntriesState((current) =>
             current.map((candidate) =>
@@ -578,30 +593,40 @@ export function useUploadNzb(options: {
         }
       }
     },
-    [discardKnownStageIds, fileExtensions, isEntryCurrent, setEntriesState, t],
+    [
+      discardKnownStageIds,
+      fileExtensions,
+      fileTypesKnown,
+      isEntryCurrent,
+      setEntriesState,
+      t,
+    ],
   );
 
-  // The server's answer that torrents are on can come after a file was added:
-  // what was refused for its type is then taken after all.
+  // The server's answer that torrents are on can come after a file was added.
+  // What waited for it is looked at again, and what was refused while they
+  // were off is taken after all.
   useEffect(() => {
     for (const entry of entriesRef.current) {
+      if (!awaitingTypeRef.current.has(entry.localId)) continue;
       const filename = entry.file.name.toLowerCase();
       if (
-        refusedTypeRef.current.has(entry.localId) &&
-        fileExtensions.some((extension) => filename.endsWith(extension))
+        entry.status === "queued"
+          ? fileTypesKnown
+          : fileExtensions.some((extension) => filename.endsWith(extension))
       ) {
-        refusedTypeRef.current.delete(entry.localId);
+        awaitingTypeRef.current.delete(entry.localId);
         void stageEntry(entry, generationRef.current);
       }
     }
-  }, [fileExtensions, stageEntry]);
+  }, [fileExtensions, fileTypesKnown, stageEntry]);
 
   const replaceEntries = useCallback(
     (nextFiles: File[]) => {
       const nextGeneration = generationRef.current + 1;
       generationRef.current = nextGeneration;
       cleanupEntries(entriesRef.current);
-      refusedTypeRef.current.clear();
+      awaitingTypeRef.current.clear();
 
       if (nextFiles.length === 0) {
         setEntriesState([]);
