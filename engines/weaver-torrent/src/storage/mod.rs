@@ -121,6 +121,8 @@ pub fn wants_room(error: &anyhow::Error) -> bool {
 pub struct ReadTurns {
     turns: Arc<tokio::sync::Semaphore>,
     whole_pieces: bool,
+    /// Ends a reader's wait on its own thread ([`Self::wait_here`]).
+    stop: Option<crate::create::Stop>,
 }
 
 /// Reads at once of a storage that names no volume: what one session read
@@ -134,6 +136,16 @@ impl ReadTurns {
         Self {
             turns,
             whole_pieces,
+            stop: None,
+        }
+    }
+
+    /// The same turns, a wait for one on the reader's thread ended by
+    /// `stop`.
+    pub(crate) fn until(&self, stop: &crate::create::Stop) -> Self {
+        Self {
+            stop: Some(stop.clone()),
+            ..self.clone()
         }
     }
 
@@ -195,14 +207,20 @@ impl ReadTurns {
 
     /// A turn waited for on the calling thread, uncounted: a check's reader
     /// takes one for each read, which the blocking permit counters, that
-    /// count a check once, never saw.
-    pub(crate) fn wait_here(&self) -> tokio::sync::SemaphorePermit<'_> {
+    /// count a check once, never saw. An error once the stop these turns
+    /// were given ([`Self::until`]) is set, which ends the wait.
+    pub(crate) fn wait_here(&self) -> anyhow::Result<tokio::sync::SemaphorePermit<'_>> {
+        if let Some(stop) = &self.stop {
+            return stop
+                .turn_unless(&self.turns)
+                .ok_or_else(|| anyhow::anyhow!("stopped while waiting to read"));
+        }
         crate::spawn_utils::no_block_on_utp_thread();
-        match self.turns.try_acquire() {
+        Ok(match self.turns.try_acquire() {
             Ok(turn) => turn,
             Err(_) => futures::executor::block_on(self.turns.acquire())
                 .expect("read turns are never closed"),
-        }
+        })
     }
 
     /// The turns themselves: whose they are, and how many are free.

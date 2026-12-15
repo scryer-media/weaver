@@ -261,8 +261,8 @@ impl<'o, 'a> PieceReader<'o, 'a> {
     /// on is needed. Any other miss fails that piece alone (libtorrent
     /// `torrent::on_piece_hashed` skips the rest of a file only on eof, a
     /// missing file or a file too short), but for a read refused because
-    /// the files are shut ([`FilesShut`]), which is an error: it ends the
-    /// check.
+    /// the files are shut ([`FilesShut`]) or a wait for a turn that was
+    /// stopped, which are errors: either ends the check.
     pub(crate) fn read(
         &mut self,
         piece: ValidPieceIndex,
@@ -270,7 +270,7 @@ impl<'o, 'a> PieceReader<'o, 'a> {
         into: &mut [u8],
     ) -> anyhow::Result<bool> {
         self.tell(piece, from);
-        let _turn = self.turns.map(ReadTurns::wait_here);
+        let _turn = self.turns.map(ReadTurns::wait_here).transpose()?;
         let mut filled = 0;
         for span in self.ops.piece_spans(piece, from, into.len()) {
             if span.at >= self.broken[span.file] {

@@ -62,9 +62,12 @@ pub enum SourceReads {
 }
 
 /// A run's stop. Once set it ends the hashing at its next read slice, and
-/// wakes a run that waits for its read turn.
+/// wakes a run that waits for its read turn. Clones are the one stop.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(Arc<StopState>);
+
 #[derive(Debug, Default)]
-pub struct Stop {
+struct StopState {
     set: AtomicBool,
     woken: tokio::sync::Notify,
 }
@@ -76,12 +79,35 @@ impl Stop {
 
     /// Stop the run, and wake it if it waits for its turn.
     pub fn stop(&self) {
-        self.set.store(true, Ordering::Release);
-        self.woken.notify_waiters();
+        self.0.set.store(true, Ordering::Release);
+        self.0.woken.notify_waiters();
     }
 
     pub fn is_set(&self) -> bool {
-        self.set.load(Ordering::Acquire)
+        self.0.set.load(Ordering::Acquire)
+    }
+
+    /// A turn of `turns`, waited for on this thread; `None` once this is
+    /// set, which wakes the wait.
+    pub(crate) fn turn_unless<'t>(
+        &self,
+        turns: &'t tokio::sync::Semaphore,
+    ) -> Option<tokio::sync::SemaphorePermit<'t>> {
+        let mut stopped = std::pin::pin!(self.0.woken.notified());
+        // Waiting from here on: a stop set after the look below wakes it.
+        stopped.as_mut().enable();
+        if self.is_set() {
+            return None;
+        }
+        if let Ok(turn) = turns.try_acquire() {
+            return Some(turn);
+        }
+        crate::spawn_utils::no_block_on_utp_thread();
+        let acquire = std::pin::pin!(turns.acquire());
+        match futures::executor::block_on(select(stopped, acquire)) {
+            Either::Left(_) => None,
+            Either::Right((turn, _)) => turn.ok(),
+        }
     }
 }
 
@@ -109,12 +135,12 @@ impl ReadHints for NoHints {}
 /// holds one turn of the volume throughout, as a check's caller does: its
 /// threads read and hash spans of pieces in any order when it reads
 /// [`SourceReads::AtOnce`], and one reader reads them in order otherwise. A stop
-/// ends the wait for that turn.
+/// ends the wait for a turn on either.
 pub fn hash(listing: &Listing, plan: &Plan, run: &HashRun<'_>) -> Result<Hashes, CreateError> {
     let hashes = match run.read_turns.whole_pieces() {
         true => in_order(listing, plan, run)?,
         false => {
-            let Some(_turn) = turn(&run.read_turns, run.stop) else {
+            let Some(_turn) = run.stop.turn_unless(run.read_turns.semaphore()) else {
                 return Err(CreateError::Stopped);
             };
             match run.reads {
@@ -130,26 +156,6 @@ pub fn hash(listing: &Listing, plan: &Plan, run: &HashRun<'_>) -> Result<Hashes,
         }
     }
     Ok(hashes)
-}
-
-/// A turn of `turns`, waited for on this thread; `None` once `stop` is
-/// set, the stop waking the wait.
-fn turn<'t>(turns: &'t ReadTurns, stop: &Stop) -> Option<tokio::sync::SemaphorePermit<'t>> {
-    let mut stopped = std::pin::pin!(stop.woken.notified());
-    // Waiting from here on: a stop set after the look below wakes it.
-    stopped.as_mut().enable();
-    if stop.is_set() {
-        return None;
-    }
-    if let Ok(turn) = turns.semaphore().try_acquire() {
-        return Some(turn);
-    }
-    crate::spawn_utils::no_block_on_utp_thread();
-    let acquire = std::pin::pin!(turns.semaphore().acquire());
-    match futures::executor::block_on(select(stopped, acquire)) {
-        Either::Left(_) => None,
-        Either::Right((turn, _)) => turn.ok(),
-    }
 }
 
 /// The hashes a run makes, written into the torrent's [`Hashes`] as each
@@ -691,11 +697,15 @@ pub(super) fn in_order(
     run: &HashRun<'_>,
 ) -> Result<Hashes, CreateError> {
     let metadata = stand_in(plan)?;
-    let storage = SourceFiles::new(listing, plan, &metadata, run.read_turns.clone())?;
+    let storage = SourceFiles::new(listing, plan, &metadata, run.read_turns.until(run.stop))?;
     let made = MadeHashes::new(plan);
     let outcome = FileOps::making(&metadata, &storage, &made)
-        .initial_check_from(run.threads, run.progress, &run.stop.set, None)
-        .map_err(|e| CreateError::Hashing(format!("{e:#}")))?;
+        .initial_check_from(run.threads, run.progress, &run.stop.0.set, None)
+        .map_err(|e| match run.stop.is_set() {
+            // The wait for a turn the stop ended.
+            true => CreateError::Stopped,
+            false => CreateError::Hashing(format!("{e:#}")),
+        })?;
     if let CheckOutcome::Paused(_) = outcome {
         return Err(CreateError::Stopped);
     }
