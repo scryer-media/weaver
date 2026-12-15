@@ -1067,6 +1067,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         trackers: &[TrackerEntry],
         held: &[String],
         adopted: &super::model::Adopted,
+        peers: Option<&ResumePeers>,
     ) -> Result<bool, StateError>;
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
     fn set_torrent_metainfo_bytes(
@@ -1356,9 +1357,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // carries, the file and whether it marks the torrent private, the
     // directory its files go to and the folder they
     // sit in when that is not it, the files and trackers it lists, and what
-    // it holds there (`torrent_held_paths`), all in one transaction: a crash
+    // it holds there (`torrent_held_paths`), and, when given, the peers and
+    // bans its first start begins with, all in one transaction: a crash
     // leaves the torrent holding its whole folder as a magnet does, or what
-    // its files are, never a row with the files known and the paths not.
+    // its files are, never a row with the files known and the paths not,
+    // nor a metainfo whose fetch's peers are lost.
     // Returns whether the torrent exists.
     fn set_torrent_metainfo(
         &self,
@@ -1373,8 +1376,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         trackers: &[TrackerEntry],
         held: &[String],
         adopted: &super::model::Adopted,
+        peers: Option<&ResumePeers>,
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
+        let resume = resume_update(job_id, None, peers)?;
         let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
         let head = vec![
@@ -1399,6 +1404,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                 let trackers = trackers.clone();
                 let held = held.clone();
                 let key = key.clone();
+                let resume = resume.clone();
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -1429,6 +1435,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     insert_held_tx(tx, id, &held).await?;
+                    if let Some((sql, args)) = &resume {
+                        tx.execute(sql, args).await?;
+                    }
                     Ok(true)
                 })
             })

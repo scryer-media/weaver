@@ -563,7 +563,7 @@ async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
             .await
             .unwrap();
         rig.service
-            .resolved(magnet, Bytes::from(bytes), &[], None)
+            .resolved(magnet, Bytes::from(bytes), &[], None, Default::default())
             .await
             .unwrap();
         jobs.push(magnet);

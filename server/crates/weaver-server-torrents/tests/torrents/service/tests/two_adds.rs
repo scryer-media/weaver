@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicU64;
 
 use super::disk_room::{NEVER, disk_env};
 use super::*;
+use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 
 // What the disk reads free: room for anything these tests fetch.
@@ -97,20 +98,21 @@ async fn heard_event_named(hearing: &mut Hearing, event: &str) {
         .unwrap();
 }
 
-struct TwoAdds {
+// A seeder of a torrent of four 16 KiB pieces, and a rig whose disks are
+// read as the daemon's are, so a magnet's folder's disk is looked up once
+// its metadata is in hand. The rig's sessions run no DHT and no local
+// discovery.
+struct Scene {
     rig: Rig,
-    hearing: Hearing,
+    capacity: Arc<StorageCapacity>,
     seeding: Arc<Session>,
+    peer: std::net::SocketAddrV4,
+    hash: String,
     queue: SchedulerHandle,
     _seeds: tempfile::TempDir,
 }
 
-// A magnet of a torrent of four 16 KiB pieces, on a rig whose disks are
-// read as the daemon's are, so its folder's disk is looked up once its
-// metadata is in hand. Its one tracker, which the operator names, answers
-// with the seeder, as does the magnet itself (`x.pe`). With `held`, the
-// operator's pause of every torrent holds it from its resume.
-async fn two_adds(held: bool) -> TwoAdds {
+async fn scene() -> Scene {
     let data: Vec<u8> = (0..65_536u32).map(|at| (at % 251) as u8).collect();
     let files = [("set/a.bin", data.as_slice())];
     let plain = metainfo("set", &files, 16_384, false);
@@ -119,7 +121,6 @@ async fn two_adds(held: bool) -> TwoAdds {
     let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
         panic!("the seeder listens on IPv4 loopback");
     };
-    let (url, hearing) = hearing_tracker(peer).await;
 
     let read = Arc::new(AtomicU64::new(ROOM));
     let probe = move |_: &Path| {
@@ -137,33 +138,115 @@ async fn two_adds(held: bool) -> TwoAdds {
     on_loopback(&rig.routes);
     let queue = queue();
     rig.service.publish_to(queue.clone());
+    without_discovery(&rig.service).await;
     rig.service.open().await.unwrap();
-
-    let hash = parse(&plain).unwrap().hashes.v1.unwrap().as_string();
-    let encoded = url.replace(':', "%3A").replace('/', "%2F");
-    let job_id = rig
-        .service
-        .add_opened(AddRequest {
-            paused: true,
-            ..request(AddSource::Magnet(format!(
-                "magnet:?xt=urn:btih:{hash}&tr={encoded}&x.pe={peer}"
-            )))
-        })
-        .await
-        .unwrap();
-    tracked(&rig.service, job_id, &url).await;
-    if held {
-        let mut set = HoldSet::default();
-        set.hold(Hold::manual(HoldOwner::Class(crate::torrents::CLASS)));
-        queue.state().restore_holds(set);
-    }
-    rig.service.resume(job_id).await.unwrap();
-    TwoAdds {
+    Scene {
         rig,
-        hearing,
+        capacity,
         seeding,
+        peer,
+        hash: parse(&plain).unwrap().hashes.v1.unwrap().as_string(),
         queue,
         _seeds: seeds,
+    }
+}
+
+// `service`'s sessions run no DHT and no local discovery.
+async fn without_discovery(service: &TorrentService) {
+    let mut settings = service.settings();
+    settings.torrent.dht = false;
+    settings.torrent.lsd = false;
+    service.set_settings(settings).await;
+}
+
+impl Scene {
+    // Adds `magnet`, holding every torrent by the operator's pause first
+    // when `held`. With `tracker`, it is added paused, given `tracker` as one
+    // the operator names, then resumed; without, it is added running, so
+    // its fetch starts from the link itself.
+    async fn add(&self, magnet: String, tracker: Option<&str>, held: bool) -> JobId {
+        if held {
+            let mut set = HoldSet::default();
+            set.hold(Hold::manual(HoldOwner::Class(crate::torrents::CLASS)));
+            self.queue.state().restore_holds(set);
+        }
+        let job_id = self
+            .rig
+            .service
+            .add_opened(AddRequest {
+                paused: tracker.is_some(),
+                ..request(AddSource::Magnet(magnet))
+            })
+            .await
+            .unwrap();
+        if let Some(url) = tracker {
+            tracked(&self.rig.service, job_id, url).await;
+            self.rig.service.resume(job_id).await.unwrap();
+        }
+        job_id
+    }
+
+    // Lifts the operator's pause of every torrent.
+    fn release(&self) {
+        self.queue.state().restore_holds(HoldSet::default());
+    }
+}
+
+struct TwoAdds {
+    scene: Scene,
+    hearing: Hearing,
+}
+
+// The scene's magnet with one tracker, which the operator names and which
+// answers with the seeder, as does the magnet itself (`x.pe`). With `held`,
+// the operator's pause of every torrent holds it from its resume.
+async fn two_adds(held: bool) -> TwoAdds {
+    let scene = scene().await;
+    let (url, hearing) = hearing_tracker(scene.peer).await;
+    let encoded = url.replace(':', "%3A").replace('/', "%2F");
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr={encoded}&x.pe={}",
+        scene.hash, scene.peer
+    );
+    scene.add(magnet, Some(&url), held).await;
+    TwoAdds { scene, hearing }
+}
+
+// The scene's magnet naming the seeder only as its `x.pe` peer: no tracker,
+// and no DHT or local discovery to find it by.
+async fn named_by_x_pe_alone(held: bool) -> (Scene, JobId) {
+    let scene = scene().await;
+    let magnet = format!("magnet:?xt=urn:btih:{}&x.pe={}", scene.hash, scene.peer);
+    let job_id = scene.add(magnet, None, held).await;
+    (scene, job_id)
+}
+
+// Until `job_id` is in its session, its place there.
+async fn joined(service: &TorrentService, job_id: JobId) -> Arc<ManagedTorrent> {
+    loop {
+        if let Some(attached) = service
+            .inner
+            .live
+            .lock()
+            .await
+            .get(&job_id)
+            .and_then(|torrent| torrent.attached.as_ref())
+        {
+            return Arc::clone(&attached.handle);
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+// Until `job_id` runs in its session, then until it has every piece.
+async fn completes(service: &TorrentService, job_id: JobId) {
+    loop {
+        let handle = joined(service, job_id).await;
+        if !handle.is_paused() {
+            handle.wait_until_completed().await.unwrap();
+            return;
+        }
+        tokio::task::yield_now().await;
     }
 }
 
@@ -177,8 +260,8 @@ async fn a_magnet_run_after_its_fetch_announces_started_once_with_its_disk_looke
     heard_event_named(&mut adds.hearing, "completed").await;
     assert_eq!(events(&adds.hearing), ["started", "completed"]);
     assert_eq!(adds.hearing.borrow()[1].left, Some(0));
-    adds.rig.service.stop().await;
-    adds.seeding.stop().await;
+    adds.scene.rig.service.stop().await;
+    adds.scene.seeding.stop().await;
 }
 
 // A magnet held by the operator's pause of every torrent still fetches its
@@ -191,13 +274,75 @@ async fn a_magnet_held_as_its_run_joins_sends_stopped_and_starts_again_when_rele
     heard_event_named(&mut adds.hearing, "stopped").await;
     assert_eq!(events(&adds.hearing), ["started", "stopped"]);
 
-    adds.queue.state().restore_holds(HoldSet::default());
+    adds.scene.release();
     heard_event_named(&mut adds.hearing, "completed").await;
     assert_eq!(
         events(&adds.hearing),
         ["started", "stopped", "started", "completed"]
     );
     assert_eq!(adds.hearing.borrow()[2].left, Some(65_536));
-    adds.rig.service.stop().await;
-    adds.seeding.stop().await;
+    adds.scene.rig.service.stop().await;
+    adds.scene.seeding.stop().await;
+}
+
+// A magnet only its `x.pe` peer names, with no tracker, DHT or local
+// discovery, fetches its metadata from that peer and its run, which takes
+// the fetch over, downloads from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_named_by_its_x_pe_peer_alone_completes() {
+    let (scene, job_id) = named_by_x_pe_alone(false).await;
+    completes(&scene.rig.service, job_id).await;
+    scene.rig.service.stop().await;
+    scene.seeding.stop().await;
+}
+
+// The same magnet held by the operator's pause of every torrent: its fetch
+// gets the metadata and its run joins paused, taking nothing of the fetch
+// over. The peer the fetch knew is saved with the metainfo and the run's
+// list begins with it; released, the run dials it from there and
+// completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_magnet_named_by_its_x_pe_peer_alone_completes_once_released() {
+    let (scene, job_id) = named_by_x_pe_alone(true).await;
+    let seeder = std::net::SocketAddr::V4(scene.peer);
+    let handle = joined(&scene.rig.service, job_id).await;
+    assert!(handle.is_paused());
+    assert_eq!(scene.rig.db.torrent_peers(job_id).unwrap().peers, [seeder]);
+    assert_eq!(handle.resume_peers().unwrap().peers, [seeder]);
+
+    scene.release();
+    completes(&scene.rig.service, job_id).await;
+    scene.rig.service.stop().await;
+    scene.seeding.stop().await;
+}
+
+// The same held magnet, its service restarted once its metainfo is stored
+// and before any run of it started: the restart reads the saved peer back,
+// and released, the run dials it and completes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_named_by_its_x_pe_peer_alone_completes_after_a_restart_before_its_first_run() {
+    let (scene, job_id) = named_by_x_pe_alone(true).await;
+    let seeder = std::net::SocketAddr::V4(scene.peer);
+    assert!(joined(&scene.rig.service, job_id).await.is_paused());
+    scene.rig.service.stop().await;
+    assert_eq!(scene.rig.db.torrent_peers(job_id).unwrap().peers, [seeder]);
+
+    let again = service_on(
+        &scene.rig.db,
+        scene.rig.dir.path(),
+        &scene.rig.routes,
+        disk_env(&scene.capacity),
+        set_clock(),
+    );
+    again.publish_to(scene.queue.clone());
+    without_discovery(&again).await;
+    reopen(&again).await;
+    let handle = joined(&again, job_id).await;
+    assert!(handle.is_paused());
+    assert_eq!(handle.resume_peers().unwrap().peers, [seeder]);
+
+    scene.release();
+    completes(&again, job_id).await;
+    again.stop().await;
+    scene.seeding.stop().await;
 }

@@ -394,6 +394,16 @@ impl Session {
         let naming = opts.naming.take().unwrap_or_else(|| self.naming());
         let dht_announce = tokio::sync::watch::channel(()).0;
 
+        // A fetch handed over brings its own list, which the saved one was
+        // taken from: a saved peer it still lists is that list's, with its
+        // sources and failures, and is not handed to the run again.
+        if let Some(fetched) = &opts.fetch_handover {
+            if let Some(peers) = opts.initial_peers.as_mut() {
+                peers.retain(|addr| !fetched.lists(*addr));
+            }
+            opts.found_peers.retain(|addr| !fetched.lists(*addr));
+        }
+
         let make_peer_rx = |info_hashes: InfoHashes,
                             identity: &Identity,
                             private: bool,
@@ -723,6 +733,7 @@ impl Session {
                 seen_peers,
                 web_seeds: opts.web_seeds,
                 trackers: handover,
+                peers: peer_list.resume_peers(),
                 fetched: fetch_peer_opts.map(|peer_opts| {
                     FetchHandover::new(registration, fetch_connections, peer_list, &peer_opts, late)
                 }),

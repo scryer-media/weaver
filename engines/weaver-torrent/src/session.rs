@@ -405,6 +405,13 @@ impl FetchHandover {
     pub(crate) fn connections(&self) -> usize {
         self.kept.len()
     }
+
+    /// Whether its peer list holds a peer at `addr`.
+    pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
+        self.peers
+            .with_peer(crate::type_aliases::PeerHandle::from(addr), |_| ())
+            .is_some()
+    }
 }
 
 /// Each torrent's 20-byte ids, and `HASH('req2', id)` an encryption

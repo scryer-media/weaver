@@ -332,6 +332,15 @@ pub struct ListOnlyResponse {
     /// session (see [`AddTorrentOptions::fetch_handover`]). None when the
     /// metadata was given.
     pub fetched: Option<FetchHandover>,
+    /// The peers and bans the run that follows is to begin with, saved as
+    /// a run's are ([`ResumePeers`](crate::ResumePeers)): the peers the
+    /// metadata fetch knew, the link's `x.pe` ones among them, as its list
+    /// stands once the metadata is in. A run that takes [`Self::fetched`]
+    /// goes on with that list itself; one that does not, or a restart,
+    /// begins with these (libtorrent keeps the torrent's peer list across
+    /// `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
+    /// saves it).
+    pub peers: crate::ResumePeers,
 }
 
 #[allow(clippy::large_enum_variant)]

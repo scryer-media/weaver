@@ -487,6 +487,15 @@ impl Live {
     // they were last taken, or at once when `at_once`; they are the
     // session's while it runs the torrent, and one stopped by an error
     // keeps those last taken.
+    // The peers and bans its next start begins with, as just written to the
+    // database: the next take writes them only once they change.
+    pub(super) fn peers_written(&mut self, peers: ResumePeers) {
+        if let Some((_, written)) = &mut self.ledger.written {
+            written.clone_from(&peers);
+        }
+        self.resume = peers;
+    }
+
     pub fn take_resume(&mut self, now: i64, at_once: bool) -> Option<Resume> {
         if self.ledger.lost.swap(false, Ordering::AcqRel) {
             self.ledger.written = None;
