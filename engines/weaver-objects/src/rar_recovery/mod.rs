@@ -561,8 +561,32 @@ impl RarRecovery {
         u64::from(self.slots()).saturating_sub(sound)
     }
 
+    // Distinct parity rows are what cover missing data. Keep every whole
+    // candidate for the final CRC check in unrar-rs: a later copy of a
+    // row may be the one whose payload is good. RAR3 still counts files.
+    fn available(&self, include_pending: bool) -> u64 {
+        let mut seen = BTreeSet::new();
+        self.revs
+            .iter()
+            .filter(|rev| {
+                let pending = include_pending && !rev.closed && !rev.lost;
+                if !(rev.usable() || pending) {
+                    return false;
+                }
+                if !rev.front.starts_with(REV5_SIGN) {
+                    return true;
+                }
+                match header::recovery_row(&rev.front) {
+                    Read::Header(row) => seen.insert(row),
+                    Read::Short(_) => pending,
+                    Read::Not => false,
+                }
+            })
+            .count() as u64
+    }
+
     fn usable(&self) -> u64 {
-        self.revs.iter().filter(|rev| rev.usable()).count() as u64
+        self.available(false)
     }
 
     fn coming(&self) -> bool {
@@ -579,11 +603,7 @@ impl RarRecovery {
             .values()
             .filter(|member| self.refused.contains(member))
             .count() as u64;
-        let reachable = self
-            .revs
-            .iter()
-            .filter(|rev| rev.usable() || (!rev.closed && !rev.lost))
-            .count() as u64;
+        let reachable = self.available(true);
         (damaged > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
     }
 
@@ -1257,11 +1277,7 @@ impl Recovery for RarRecovery {
         let mut short = match self.ruling() {
             Some(Ruling::Short { needed }) => needed.saturating_sub(self.usable()),
             None if self.refused_bound > 0 => {
-                let reachable = self
-                    .revs
-                    .iter()
-                    .filter(|rev| rev.usable() || (!rev.closed && !rev.lost))
-                    .count() as u64;
+                let reachable = self.available(true);
                 if self.refused_bound <= reachable {
                     self.refused_bound.saturating_sub(self.usable())
                 } else {

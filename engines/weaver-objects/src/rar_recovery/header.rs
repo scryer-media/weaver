@@ -53,8 +53,8 @@ impl Header {
     }
 }
 
-pub(super) enum Read {
-    Header(Header),
+pub(super) enum Read<T = Header> {
+    Header(T),
     // The front holds no complete header yet: this many bytes would.
     Short(usize),
     Not,
@@ -62,6 +62,31 @@ pub(super) enum Read {
 
 // A RAR5 recovery volume's header, from the contiguous front of the volume.
 pub(super) fn rar5(front: &[u8]) -> Read {
+    match checked_front(front) {
+        Read::Header(row) => row.table().map_or(Read::Not, Read::Header),
+        Read::Short(n) => Read::Short(n),
+        Read::Not => Read::Not,
+    }
+}
+
+// The recovery row belongs to one volume, not to the table shared by
+// the set. Counting rows never allocates or decodes the table.
+pub(super) fn recovery_row(front: &[u8]) -> Read<u16> {
+    match checked_front(front) {
+        Read::Header(row) => Read::Header(row.number),
+        Read::Short(n) => Read::Short(n),
+        Read::Not => Read::Not,
+    }
+}
+
+struct Row<'a> {
+    number: u16,
+    data_count: usize,
+    rec_count: usize,
+    reader: Reader<'a>,
+}
+
+fn checked_front(front: &[u8]) -> Read<Row<'_>> {
     if front.len() < REV5_PREFIX_LEN {
         return if REV5_SIGN.starts_with(&front[..front.len().min(REV5_SIGN.len())]) {
             Read::Short(REV5_PREFIX_LEN)
@@ -86,36 +111,57 @@ pub(super) fn rar5(front: &[u8]) -> Read {
     body(raw).map_or(Read::Not, Read::Header)
 }
 
-fn body(raw: &[u8]) -> Option<Header> {
+fn body(raw: &[u8]) -> Option<Row<'_>> {
     let mut reader = Reader { raw, at: 0 };
     if reader.take(1)? != [1] {
         return None;
     }
     let data_count = usize::from(le_u16(reader.take(2)?));
     let rec_count = usize::from(le_u16(reader.take(2)?));
-    let rec_num = usize::from(le_u16(reader.take(2)?));
+    let number = le_u16(reader.take(2)?);
     let total = data_count + rec_count;
-    if data_count == 0 || rec_count == 0 || total > MAX_RAR5_VOLUMES || rec_num >= total {
+    if data_count == 0
+        || rec_count == 0
+        || total > MAX_RAR5_VOLUMES
+        || !(data_count..total).contains(&usize::from(number))
+    {
         return None;
     }
     let _rev_crc = reader.take(4)?;
-    // A recovery volume after the first may carry no table; the set's sizes
-    // come from one that does.
-    let mut sizes = Vec::new();
-    let mut crcs = Vec::new();
-    if raw.len().saturating_sub(reader.at) >= data_count * 12 {
-        for _ in 0..data_count {
-            sizes.push(le_u64(reader.take(8)?));
-            crcs.push(le_u32(reader.take(4)?));
-        }
-    }
-    Some(Header {
-        data_count: u32::try_from(data_count).ok()?,
-        rec_count: u32::try_from(rec_count).ok()?,
-        sizes,
-        crcs,
-        last_described: true,
+    Some(Row {
+        number,
+        data_count,
+        rec_count,
+        reader,
     })
+}
+
+impl Row<'_> {
+    fn table(self) -> Option<Header> {
+        let Self {
+            data_count,
+            rec_count,
+            mut reader,
+            ..
+        } = self;
+        // A recovery volume after the first may carry no table; the set's sizes
+        // come from one that does.
+        let mut sizes = Vec::new();
+        let mut crcs = Vec::new();
+        if reader.raw.len().saturating_sub(reader.at) >= data_count * 12 {
+            for _ in 0..data_count {
+                sizes.push(le_u64(reader.take(8)?));
+                crcs.push(le_u32(reader.take(4)?));
+            }
+        }
+        Some(Header {
+            data_count: u32::try_from(data_count).ok()?,
+            rec_count: u32::try_from(rec_count).ok()?,
+            sizes,
+            crcs,
+            last_described: true,
+        })
+    }
 }
 
 struct Reader<'a> {

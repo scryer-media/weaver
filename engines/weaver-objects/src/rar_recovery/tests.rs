@@ -203,6 +203,22 @@ fn fed(job: &mut Job<RarRecovery>, member: MemberId) {
 }
 
 #[test]
+fn copies_of_a_recovery_row_cover_one_volume_even_across_deliveries() {
+    let mut job = job();
+    let first = rev5(3, 2, 3, &[300, 300, 120]);
+    rev(&mut job, "lantern.part1.rev", &first).unwrap();
+    let copy = arriving(&mut job, "lantern.part2.rev", &first).unwrap();
+    assert_eq!(job.object.available(true), 1);
+    job.object.volume_closed(copy, &mut Vec::new());
+    assert_eq!(job.object.usable(), 1);
+    let other = arriving(&mut job, "lantern.part3.rev", &rev5(3, 2, 4, &[])).unwrap();
+    assert_eq!(job.object.available(true), 2);
+    assert_eq!(job.object.usable(), 1);
+    job.object.volume_closed(other, &mut Vec::new());
+    assert_eq!(job.object.usable(), 2);
+}
+
+#[test]
 fn a_rar5_header_reads_once_its_front_is_whole() {
     let bytes = rev5(3, 1, 3, &[300, 300, 120]);
     let Read::Short(needed) = header::rar5(&bytes[..10]) else {

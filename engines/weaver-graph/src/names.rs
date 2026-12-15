@@ -1100,6 +1100,10 @@ const RESERVED: [&str; 5] = [
 // starts at a reserved name starts at that name's first suffixed form
 // instead. A trailing separator, which names a directory, is kept.
 fn confined(wanted: &str) -> String {
+    confined_for(wanted, cfg!(windows))
+}
+
+fn confined_for(wanted: &str, windows: bool) -> String {
     let mut name = String::with_capacity(wanted.len() + 1);
     for part in wanted
         .split(['/', '\\'])
@@ -1109,7 +1113,16 @@ fn confined(wanted: &str) -> String {
         if !first {
             name.push('/');
         }
-        name.extend(part.chars().map(confined_char));
+        if windows && windows_device_name(part) {
+            name.push('_');
+        }
+        let ordinary = if windows {
+            part.trim_end_matches(['.', ' '])
+        } else {
+            part
+        };
+        name.extend(ordinary.chars().map(|c| confined_char(c, windows)));
+        name.extend(std::iter::repeat_n('_', part.len() - ordinary.len()));
         if first
             && let Some(reserved) = RESERVED
                 .into_iter()
@@ -1127,11 +1140,36 @@ fn confined(wanted: &str) -> String {
     name
 }
 
+// Win32 recognizes device stems even with an extension or a space before
+// the extension. Only the ASCII letters fold. The three superscripts are
+// also device numbers on Windows.
+fn windows_device_name(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    let Some((prefix, number)) = stem.split_at_checked(3) else {
+        return false;
+    };
+    (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+        && matches!(
+            number,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+}
+
 // One character of a part of a confined name, as the file system takes it.
-fn confined_char(c: char) -> char {
+fn confined_char(c: char, windows: bool) -> char {
     match c {
         '\0' => '_',
-        ':' if cfg!(windows) => '_',
+        ':' if windows => '_',
         c => c,
     }
 }
@@ -1231,6 +1269,44 @@ fn split_extension(name: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_device_stems_are_distinct_from_ordinary_names() {
+        for name in [
+            "Con",
+            "prn.txt",
+            "AUX .log",
+            "nul",
+            "ConIn$",
+            "conout$.txt",
+            "com1",
+            "LPT9.dat",
+            "Com²",
+            "lpt³",
+        ] {
+            assert!(windows_device_name(name), "{name}");
+        }
+        for name in [
+            "console",
+            "x.aux",
+            "COM10",
+            "COM0",
+            "lpt",
+            "éé",
+            "日本語",
+            "file.",
+        ] {
+            assert!(!windows_device_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_corrections_precede_name_assignment() {
+        let name = "dir/aux/part. /file:1";
+        let safe = "dir/_aux/part__/file_1";
+        assert_eq!(confined_for(name, true), safe);
+        assert_eq!(confined_for(safe, true), safe);
+        assert_eq!(confined_for(name, false), name);
+    }
 
     // One part of a path is numbered as the ledger numbers a name: the same
     // form for every file name, and a folder's number after its whole name.
