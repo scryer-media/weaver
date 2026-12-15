@@ -105,6 +105,11 @@ fn main() {
         eprintln!("failed to load {DOTENV_FILE}: {error}");
         std::process::exit(1);
     }
+    #[cfg(target_os = "android")]
+    if let Err(error) = weaver_server_core::proxies::android_tls::load() {
+        eprintln!("Cannot load Android trust store: {error}");
+        std::process::exit(1);
+    }
 
     // GUI launchers on macOS commonly hand children a 256-descriptor soft
     // limit despite a much higher hard limit. A large PAR2 set plus ordinary

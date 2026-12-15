@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/viewport" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fitsSystemWindows="true" android:background="#141319" android:fillViewport="true">
+    <LinearLayout android:id="@+id/content" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_gravity="center_horizontal"
+        android:orientation="vertical" android:paddingHorizontal="20dp" android:paddingVertical="28dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginBottom="28dp">
+            <ImageView android:id="@+id/mark" android:background="@drawable/icon_tile"
+                android:layout_width="56dp" android:layout_height="56dp"
+                android:importantForAccessibility="no" android:src="@drawable/weaver" />
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:orientation="vertical" android:layout_marginStart="14dp">
+                <TextView style="@style/Heading" android:text="Weaver" android:textSize="32sp" />
+                <TextView style="@style/Label" android:text="On this device" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout style="@style/Card" android:background="@drawable/server_panel">
+            <TextView style="@style/Label" android:text="Local server" />
+            <TextView style="@style/Heading" android:id="@+id/state" android:layout_marginTop="5dp"
+                android:accessibilityLiveRegion="polite" android:textSize="32sp" />
+            <TextView style="@style/Label" android:id="@+id/detail" android:layout_marginTop="8dp" />
+            <Button style="@style/Action" android:id="@+id/primary" android:layout_width="match_parent"
+                android:layout_marginTop="22dp" android:background="@drawable/primary_action"
+                android:textColor="#2A153E" />
+            <Button style="@style/Action" android:id="@+id/stop" android:layout_gravity="center_horizontal"
+                android:layout_marginTop="4dp" android:text="Stop server" android:visibility="gone" />
+        </LinearLayout>
+        <LinearLayout style="@style/Card" android:id="@+id/setup" android:visibility="gone"
+            android:layout_marginTop="14dp">
+            <TextView style="@style/Heading" android:text="First-time setup" android:textSize="20sp" />
+            <TextView style="@style/Label" android:layout_marginTop="6dp"
+                android:text="Enter your setup code in Weaver to create your account." />
+            <Button style="@style/Action" android:id="@+id/reveal" android:text="Show setup code"
+                android:layout_marginTop="6dp" />
+        </LinearLayout>
+        <LinearLayout style="@style/Card" android:layout_marginTop="14dp">
+            <TextView style="@style/Heading" android:text="Download storage" android:textSize="20sp" />
+            <TextView style="@style/Label" android:id="@+id/capacity" android:layout_marginTop="8dp" />
+            <ProgressBar android:id="@+id/usage" style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent" android:layout_height="6dp" android:layout_marginTop="12dp"
+                android:max="100" android:importantForAccessibility="no" />
+            <Button style="@style/Action" android:id="@+id/browse" android:text="Browse downloads"
+                android:layout_marginTop="10dp" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>
