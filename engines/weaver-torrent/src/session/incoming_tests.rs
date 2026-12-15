@@ -1597,8 +1597,11 @@ async fn a_connection_to_a_magnet_being_fetched_past_the_session_cap_is_closed()
 }
 
 // A fetch takes one connection per address (`peer_list::add_peer`), and
-// as many as it dials (`MAX_METADATA_CONNECTIONS`); one past either is
-// turned away and gives its place under the session's cap back.
+// as many as it dials (`MAX_METADATA_CONNECTIONS`). A second from one
+// address is turned away and gives its place under the session's cap back;
+// one past the limit takes the place of the connection longest without an
+// extended handshake (`MetadataFetch::make_room`), so the fetch still holds
+// as many as it dials.
 #[tokio::test(start_paused = true)]
 async fn a_fetch_takes_one_incoming_connection_per_address_up_to_its_limit() {
     use crate::{
@@ -1655,7 +1658,10 @@ async fn a_fetch_takes_one_incoming_connection_per_address_up_to_its_limit() {
     assert_eq!(taken(&session), [128, 1, 0]);
     let handed = hand(128);
     counted(&session, handed, taken).await;
-    assert_eq!(taken(&session), [128, 1, 1]);
+    assert_eq!(taken(&session), [129, 1, 0]);
+    while session.connection_slots.in_use() > 128 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(session.connection_slots.in_use(), 128);
 
     add.abort();
