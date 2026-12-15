@@ -7,18 +7,24 @@ package weaver
 
 import (
 	"context"
-	"errors"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestCanceledWeaverReleaseCommandKillsDescendantsBeforeFinalization(t *testing.T) {
-	tmp := t.TempDir()
-	readyPath := filepath.Join(tmp, "ready")
-	leakPath := filepath.Join(tmp, "leaked")
+	// The command and its descendant hold the write end of a pipe. The
+	// descendant writes a byte once it runs, so the cancel finds it already
+	// in the group; one that outlives the cancel writes "leaked" before it
+	// ends. The read end reaches its end
+	// only once every holder is gone, so the test waits on the processes
+	// themselves and on no clock.
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -26,42 +32,36 @@ func TestCanceledWeaverReleaseCommandKillsDescendantsBeforeFinalization(t *testi
 		ctx,
 		"/bin/sh",
 		"-c",
-		`printf ready > "$READY_PATH"; (sleep 0.25; printf leaked > "$LEAK_PATH") & wait`,
+		`(printf r >&3; sleep 5; printf leaked >&3) & wait`,
 	)
 	configureWeaverReleaseCommandCancellation(cmd)
-	cmd.Env = append(
-		os.Environ(),
-		"READY_PATH="+readyPath,
-		"LEAK_PATH="+leakPath,
-	)
+	cmd.ExtraFiles = []*os.File{write}
 
 	done := make(chan error, 1)
 	go func() {
 		done <- cmd.Run()
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if _, err := os.Stat(readyPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("release command did not report ready")
-		}
-		time.Sleep(10 * time.Millisecond)
+	ready := make([]byte, 1)
+	if _, err := io.ReadFull(read, ready); err != nil {
+		write.Close()
+		t.Fatalf("release command did not report ready: %v", err)
 	}
 
 	cancel()
 	if err := <-done; err == nil {
+		write.Close()
 		t.Fatal("canceled release command unexpectedly succeeded")
 	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	time.Sleep(500 * time.Millisecond)
-	if _, err := os.Stat(leakPath); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			t.Fatal("release command descendant survived cancellation")
-		}
-		t.Fatalf("stat descendant leak marker: %v", err)
+	rest, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatalf("read the descendants' pipe: %v", err)
+	}
+	if len(rest) != 0 {
+		t.Fatalf("release command descendant survived cancellation: it wrote %q", rest)
 	}
 }
