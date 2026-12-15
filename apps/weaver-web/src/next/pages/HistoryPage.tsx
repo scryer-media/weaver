@@ -1494,7 +1494,7 @@ const HistoryCard = memo(function HistoryCard({
     >
       <div className="flex min-w-0 flex-1 flex-col gap-[6px]">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="min-w-0 text-[15px] leading-[21px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg">
+          <span className="line-clamp-2 min-w-0 text-[15px] leading-[21px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg">
             {name}
             {row.hasPassword ? (
               <Icon
@@ -1527,7 +1527,8 @@ const HistoryCard = memo(function HistoryCard({
             {[
               formatSize(row.totalBytes),
               formatClock(millis(row.completedAt)),
-              elapsed === null ? null : formatElapsed(elapsed),
+              // A run that rounds to no time says nothing on a card.
+              elapsed === null || elapsed < 500 ? null : formatElapsed(elapsed),
             ]
               .filter((part) => part !== null)
               .join(" · ")}

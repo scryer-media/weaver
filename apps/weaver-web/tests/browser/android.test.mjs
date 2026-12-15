@@ -834,6 +834,37 @@ test("on a phone the bottom bar and More reach every screen, and a deeper screen
   await context.close();
 });
 
+test("on a phone a group of settings is a list of its own, and its screens go Back to it", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.getByTestId("more-networking").tap();
+  await page.waitForURL(/\/more\/networking$/);
+  const list = page.getByRole("navigation", { name: "Networking" });
+  await list.waitFor();
+  const panels = await list
+    .locator('[data-testid^="more-"]')
+    .evaluateAll((links) => links.map((link) => link.dataset.testid));
+  assert.ok(
+    panels.includes("more-networking/overview") &&
+      panels.includes("more-networking/dns"),
+    `networking listed: ${panels}`,
+  );
+  await page.getByTestId("more-networking/dns").tap();
+  await page.waitForURL(/\/settings\/networking\/dns$/);
+  await page.getByTestId("shell-back").tap();
+  await page.waitForURL(/\/more\/networking$/);
+  await page.getByTestId("shell-back").tap();
+  await page.waitForURL(/\/more$/);
+  await page.getByTestId("more-scripts").tap();
+  await page.waitForURL(/\/more\/scripts$/);
+  await page.getByTestId("more-scripts/list").waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("on a phone pressing and holding a card selects it, and taps then pick more", async () => {
   const { page, context, errors } = await open({
     form: "phone",

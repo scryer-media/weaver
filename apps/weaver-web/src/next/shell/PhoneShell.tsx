@@ -77,7 +77,9 @@ const TOP_LEVEL = ["/", "/history", "/monitoring", "/more"];
 /** Whether a path is one of the bottom bar's four destinations. */
 export function isTopLevel(pathname: string): boolean {
   return TOP_LEVEL.some((root) =>
-    root === "/" ? pathname === "/" : pathname.startsWith(root),
+    root === "/" || root === "/more"
+      ? pathname === root
+      : pathname.startsWith(root),
   );
 }
 
@@ -85,6 +87,8 @@ export function isTopLevel(pathname: string): boolean {
 function parentOf(pathname: string): string {
   if (pathname.startsWith("/jobs/")) return "/";
   if (/^\/upload\/./.test(pathname)) return "/upload";
+  const group = /^\/settings\/(networking|scripts)\//.exec(pathname);
+  if (group) return `/more/${group[1]}`;
   return "/more";
 }
 

@@ -341,7 +341,7 @@ const router = createBrowserRouter(
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },
     { path: "system-info", element: <SystemInfoPage /> },
     { path: "logs", element: <LogsPage /> },
-    { path: "more", element: <MorePage /> },
+    { path: "more/:group?", element: <MorePage /> },
     { path: "tools/analyzer", element: <AnalyzerPage /> },
     {
       path: "settings",

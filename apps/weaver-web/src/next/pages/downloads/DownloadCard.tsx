@@ -98,7 +98,7 @@ export const DownloadCard = memo(function DownloadCard({
                 else onOpen(job.id);
               }
             }}
-            className="min-w-0 text-[15px] leading-[21px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg"
+            className="line-clamp-2 min-w-0 text-[15px] leading-[21px] font-medium tracking-[-0.005em] [overflow-wrap:anywhere] text-wv-fg"
           >
             {name}
           </Link>

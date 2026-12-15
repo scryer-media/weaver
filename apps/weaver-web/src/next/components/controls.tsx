@@ -918,6 +918,9 @@ export function NumberField({
       className={cn(
         "flex h-[34px] cursor-text items-center border border-wv-control bg-wv-input focus-within:border-wv-control-focus",
         PHONE_FIELD,
+        // On touch the outline is drawn inside, so the field itself is the
+        // whole 44px target rather than the box less its border.
+        "wv-touch:border-0 wv-touch:shadow-[inset_0_0_0_1px_var(--color-wv-control)] wv-touch:focus-within:shadow-[inset_0_0_0_1px_var(--color-wv-control-focus)]",
         suffix === undefined ? "w-[110px]" : "w-fit",
         disabled && "cursor-default",
         className,

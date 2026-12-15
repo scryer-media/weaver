@@ -58,7 +58,7 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
-          path: "more",
+          path: "more/:group?",
           ...lazyRoute(() => import("./pages/MorePage"), "MorePage"),
         },
         {
