@@ -236,6 +236,23 @@ test("the app hears hello and the live colours, again on every change", async ()
   await context.close();
 });
 
+test("a fixed palette is told again when the system's scheme changes", async () => {
+  const { page, context, errors } = await open();
+  await page.evaluate(() => window.androidFixture.appearance("DARK"));
+  const night = await page.evaluate(
+    () => matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  // The app keeps one palette for each scheme of the system, and this page
+  // looks the same under both.
+  const sent = (await posted(page, "appearance")).length;
+  await page.emulateMedia({ colorScheme: night ? "light" : "dark" });
+  await postedCount(page, "appearance", sent + 1);
+  const [before, after] = (await posted(page, "appearance")).slice(-2);
+  assert.deepEqual(after, before);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a link the app hands over waits in the Add dialog for the person", async () => {
   const { page, context, errors } = await open();
   await page.getByTestId("shell-open-navigation").waitFor();

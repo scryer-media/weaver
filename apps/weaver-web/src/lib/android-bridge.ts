@@ -380,18 +380,19 @@ export function startAndroidBridge(
 
   post({ type: "hello" });
 
+  // The app keeps the palette apart for the system's light and dark, so what
+  // it was told under the other scheme is not sent yet under this one.
+  const system = target.matchMedia("(prefers-color-scheme: dark)");
   let last = "";
   const sendAppearance = () => {
     const message = readAppearance();
     if (message === null) return;
-    const text = JSON.stringify(message);
+    const text = `${system.matches} ${JSON.stringify(message)}`;
     if (text === last) return;
     last = text;
     post(message);
   };
   sendAppearance();
   subscribeAppearance(sendAppearance);
-  target
-    .matchMedia("(prefers-color-scheme: dark)")
-    .addEventListener("change", sendAppearance);
+  system.addEventListener("change", sendAppearance);
 }
