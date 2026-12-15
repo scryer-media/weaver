@@ -336,3 +336,22 @@ fn a_requirement_reads_in_whole_gibibytes_and_a_machine_in_tenths() {
     assert_eq!(format_gibibytes(GIB / 2), "0.5 GiB");
     assert_eq!(format_gibibytes(7 * GIB + 800 * MIB), "7.8 GiB");
 }
+
+#[test]
+fn a_two_gibibyte_four_core_phone_is_held_to_efficient() {
+    let mut phone = machine(4, 2);
+    phone.cpu.logical_cores = 4;
+    phone.memory.available_bytes = GIB;
+    assert_eq!(
+        HardwareProfile::available(&phone),
+        vec![HardwareProfile::Efficient]
+    );
+    assert_eq!(
+        HardwareProfile::recommended(&phone),
+        HardwareProfile::Efficient
+    );
+    let tuning = HardwareProfile::Efficient.tuning(&phone);
+    assert_eq!(tuning.decode_threads, 2);
+    assert_eq!(tuning.extract_threads, 2);
+    assert!(tuning.memory_plan.planned_bytes() <= 2 * GIB, "{tuning:#?}");
+}

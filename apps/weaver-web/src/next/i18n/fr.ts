@@ -12,6 +12,7 @@ export const nextFr: LocaleDictionary = {
   "next.nav.monitoring": "Supervision",
   "next.nav.logs": "Journaux",
   "next.nav.analyzer": "Analyseur",
+  "next.nav.thisDevice": "Cet appareil",
   "next.shell.closeNavigation": "Fermer la navigation",
   "next.shell.openNavigation": "Ouvrir la navigation",
   "next.shell.signOut": "Se déconnecter",

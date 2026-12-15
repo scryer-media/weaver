@@ -12,6 +12,7 @@ export const nextJa: LocaleDictionary = {
   "next.nav.monitoring": "モニタリング",
   "next.nav.logs": "ログ",
   "next.nav.analyzer": "アナライザー",
+  "next.nav.thisDevice": "このデバイス",
   "next.shell.closeNavigation": "ナビゲーションを閉じる",
   "next.shell.openNavigation": "ナビゲーションを開く",
   "next.shell.signOut": "ログアウト",

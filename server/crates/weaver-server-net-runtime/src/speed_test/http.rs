@@ -178,6 +178,10 @@ impl RoutedClient {
                 .map_err(|e| e.to_string())?;
             builder = builder.tls_certs_only(roots);
         } else {
+            #[cfg(target_os = "android")]
+            {
+                builder = crate::proxies::android_tls::configure(builder);
+            }
             let extra = extra_roots(std::env::var_os(EXTRA_ROOTS_ENV).as_deref())?;
             if !extra.is_empty() {
                 builder = builder.tls_certs_merge(extra);

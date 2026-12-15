@@ -527,6 +527,89 @@
 }
 
 /*
+ * Focus on a TV, read from across a room with a remote: the same control-focus
+ * ring, heavier, and drawn inside the control so that a list, a scroller or a
+ * dialog edge never clips it. It overrides a control's own quieter focus (a
+ * field that only recolours its border) because there the ring is the only way
+ * to find the cursor. On a filled ground the accent ring would vanish, so it
+ * takes the colour drawn on that ground. Only the TV app sets the attribute.
+ */
+html[data-weaver-android="tv"] :focus-visible {
+  outline: 3px solid var(--color-wv-control-focus) !important;
+  outline-offset: -3px !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {
+  outline-color: var(--color-wv-on-accent) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-ok:focus-visible {
+  outline-color: var(--color-wv-on-ok) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-warn:focus-visible {
+  outline-color: var(--color-wv-on-warn) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-error:focus-visible {
+  outline-color: var(--color-wv-on-error) !important;
+}
+
+/*
+ * A finger on a phone: a small control keeps its drawn size and takes taps
+ * from an invisible area around it, up to 44px each way. A side stops at
+ * --wv-hit-t, -r, -b or -l from the control's edge. In a .wv-hit-pack the
+ * controls stand --wv-hit-gap from the middle of the space between them, so
+ * that neighbours split that space and never overlap; the outer sides of the
+ * first and last keep the full reach. A .wv-hit-strip inside a fixed-height
+ * bar takes the bar's height, so its controls can reach that far.
+ */
+html[data-weaver-android="phone"] .wv-hit {
+  position: relative;
+}
+
+html[data-weaver-android="phone"] .wv-hit::after {
+  content: "";
+  position: absolute;
+  top: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-t, 22px)));
+  right: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-r, 22px)));
+  bottom: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-b, 22px)));
+  left: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-l, 22px)));
+}
+
+html[data-weaver-android="phone"] .wv-hit-pack > .wv-hit {
+  --wv-hit-l: var(--wv-hit-gap);
+  --wv-hit-r: var(--wv-hit-gap);
+}
+
+html[data-weaver-android="phone"]
+  .wv-hit-pack
+  > .wv-hit:nth-child(1 of .wv-hit) {
+  --wv-hit-l: 22px;
+}
+
+html[data-weaver-android="phone"]
+  .wv-hit-pack
+  > .wv-hit:nth-last-child(1 of .wv-hit) {
+  --wv-hit-r: 22px;
+}
+
+html[data-weaver-android="phone"] .wv-hit-strip {
+  align-self: stretch;
+  overflow-y: hidden;
+}
+
+/*
+ * A phone held sideways has about 360px of height. The summary above a list
+ * gives way there, so the list keeps room for its rows.
+ */
+@media (max-height: 480px) {
+  html[data-weaver-android="phone"] .wv-summary {
+    display: none;
+  }
+}
+
+/*
  * The page itself: one dark ground, one face for everything but titles.
  */
 html,

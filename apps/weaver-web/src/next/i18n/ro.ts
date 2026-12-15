@@ -11,6 +11,7 @@ export const nextRo: LocaleDictionary = {
   "next.nav.monitoring": "Monitorizare",
   "next.nav.logs": "Jurnale",
   "next.nav.analyzer": "Analizor",
+  "next.nav.thisDevice": "Acest dispozitiv",
   "next.shell.closeNavigation": "Închide navigarea",
   "next.shell.openNavigation": "Deschide navigarea",
   "next.shell.signOut": "Deconectare",

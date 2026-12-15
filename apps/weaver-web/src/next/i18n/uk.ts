@@ -11,6 +11,7 @@ export const nextUk: LocaleDictionary = {
   "next.nav.monitoring": "Моніторинг",
   "next.nav.logs": "Журнали",
   "next.nav.analyzer": "Аналізатор",
+  "next.nav.thisDevice": "Цей пристрій",
   "next.shell.closeNavigation": "Закрити навігацію",
   "next.shell.openNavigation": "Відкрити навігацію",
   "next.shell.signOut": "Вийти",

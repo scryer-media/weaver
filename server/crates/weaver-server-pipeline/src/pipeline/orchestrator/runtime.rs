@@ -16,7 +16,12 @@ use weaver_server_base::runtime::shutdown_steps::{
 };
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
-const UU_SPOOL_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+// 4 GiB, or the whole address space where that is smaller.
+const UU_SPOOL_MAX_BYTES: usize = if (usize::MAX as u64) < (4u64 << 30) {
+    usize::MAX
+} else {
+    (4u64 << 30) as usize
+};
 const UU_SPOOL_WRITE_BACKLOG_MULTIPLIER: usize = 8;
 const UU_SPOOL_MIN_SEGMENTS: usize = 1_024;
 const UU_SPOOL_MAX_SEGMENTS: usize = 16_384;

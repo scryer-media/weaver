@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { gql, useQuery } from "urql";
+import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { AppearancePicker } from "../components/AppearancePicker";
@@ -139,6 +140,13 @@ export const RailShortcuts = memo(function RailShortcuts({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open]);
+
+  // In the Android app Back closes an open panel as Escape does.
+  useBackDismiss(themeOpen || open === "social", () => {
+    if (open === "theme") themeTrigger.current?.focus();
+    if (open === "social") socialTrigger.current?.focus();
+    setOpen(null);
+  });
 
   const followLink = () => {
     setOpen(null);

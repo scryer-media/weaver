@@ -148,6 +148,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         ) {
             let (challenge, code) = super::setup_code::SetupChallenge::generate();
             crate::logging::announce_setup_code(&code);
+            #[cfg(target_os = "android")]
+            crate::android_host::setup_code(&code);
             tracing::warn!(
                 "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
             );

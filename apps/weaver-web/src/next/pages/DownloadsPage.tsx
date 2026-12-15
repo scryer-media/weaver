@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useShortPhone } from "@/lib/android-layout";
 import {
   memo,
   useCallback,
@@ -9,9 +10,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
 } from "react";
 import { useNavigate } from "react-router";
+import {
+  androidOpenPending,
+  subscribeAndroidOpen,
+  takeAndroidOpen,
+} from "@/lib/android-bridge";
 import {
   useClient,
   useMutation,
@@ -422,6 +429,22 @@ export function DownloadsPage() {
   const [droppedFiles, setDroppedFiles] = useState<readonly File[] | null>(
     null,
   );
+  // A link the Android app handed over, for the dialog's link field.
+  const [handedLink, setHandedLink] = useState<string | null>(null);
+  // What the Android app hands over opens the Add dialog, one dialog's worth at
+  // a time; anything more waits until it closes. The person still confirms.
+  const handedOver = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenPending,
+    () => 0,
+  );
+  useEffect(() => {
+    if (handedOver === 0 || uploadOpen) return;
+    const { files, link } = takeAndroidOpen();
+    setDroppedFiles(files.length > 0 ? files : null);
+    setHandedLink(link);
+    setUploadOpen(true);
+  }, [handedOver, uploadOpen]);
   const [dropping, setDropping] = useState(false);
   // dragenter and dragleave fire for every child the pointer crosses, so the
   // highlight tracks how deep inside the pane the drag is, not the last event.
@@ -1025,6 +1048,22 @@ export function DownloadsPage() {
     [t, diskVolumes],
   );
 
+  // A phone held sideways has the pager at the end of the list, not under it.
+  const shortPhone = useShortPhone();
+  const pager = (
+    <Pagination
+      pageIndex={clampedPage}
+      pageCount={pageCount}
+      onPage={(next) =>
+        setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
+      }
+      pageSize={pageSize}
+      pageSizes={PAGE_SIZES}
+      onPageSize={(next) => reset(() => setPageSize(next))}
+      total={page.totalCount}
+    />
+  );
+
   return (
     <NextShell
       title={t("next.nav.downloads")}
@@ -1151,7 +1190,7 @@ export function DownloadsPage() {
       beforeContent={
         <>
           {/* The time to finish and the disks give way to the queue on a phone. */}
-          <div className="flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
+          <div className="wv-summary flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
@@ -1278,19 +1317,7 @@ export function DownloadsPage() {
           )}
         </>
       }
-      afterContent={
-        <Pagination
-          pageIndex={clampedPage}
-          pageCount={pageCount}
-          onPage={(next) =>
-            setPageIndex(Math.max(0, Math.min(pageCount - 1, next)))
-          }
-          pageSize={pageSize}
-          pageSizes={PAGE_SIZES}
-          onPageSize={(next) => reset(() => setPageSize(next))}
-          total={page.totalCount}
-        />
-      }
+      afterContent={shortPhone ? undefined : pager}
       statusNote={report ?? undefined}
       statusRight={
         pageCount > 1
@@ -1397,6 +1424,7 @@ export function DownloadsPage() {
               ))}
             </QueueEtaContext>
           )}
+          {shortPhone ? <div className="mt-auto flex-none">{pager}</div> : null}
         </div>
         {dropping ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center border border-dashed border-wv-accent bg-wv-selected">
@@ -1529,9 +1557,11 @@ export function DownloadsPage() {
       <AddNzbDialog
         open={uploadOpen}
         initialFiles={droppedFiles}
+        initialLink={handedLink}
         onClose={() => {
           setUploadOpen(false);
           setDroppedFiles(null);
+          setHandedLink(null);
         }}
       />
     </NextShell>
@@ -1619,6 +1649,7 @@ const QueueGroup = memo(function QueueGroup({
             })}
             checked={rows.every((job) => picked.has(job.id))}
             onChange={() => onToggleGroup(group)}
+            className="wv-hit [--wv-hit-b:8px] [--wv-hit-t:8px]"
           />
         }
         label={t(DOWNLOAD_GROUP_LABEL[group])}

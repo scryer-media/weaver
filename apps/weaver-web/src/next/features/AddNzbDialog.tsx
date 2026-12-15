@@ -26,7 +26,10 @@ import { WV } from "@/next/data/palette";
 import { countLabel } from "@/next/i18n/labels";
 import { UNPACK_CHOICES, unpackChoice, unpackOf } from "@/lib/torrents";
 import { testIds, torrentIds } from "@/next/testids";
-import { useTorrentAddsOffered } from "@/next/data/use-torrents-shown";
+import {
+  useTorrentAddsOffered,
+  useTorrentsState,
+} from "@/next/data/use-torrents-shown";
 
 const NO_CATEGORY_VALUE = "__none__";
 const OFFERED_COMPRESSION_EXTENSIONS = [".gz", ".xz", ".zst"];
@@ -75,21 +78,26 @@ export function AddNzbDialog({
   open,
   onClose,
   initialFiles = null,
+  initialLink = null,
 }: {
   open: boolean;
   onClose: () => void;
   /** Files dropped somewhere else that opened the dialog, staged as it opens. */
   initialFiles?: readonly File[] | null;
+  /** A link handed over from elsewhere, put in the link field as it opens. */
+  initialLink?: string | null;
 }) {
   const t = useTranslate();
   // While torrents are off the dialog takes NZB files only, even with torrent jobs left.
   const torrentsOn = useTorrentAddsOffered();
   const fileExtensions = torrentsOn ? ADD_FILE_EXTENSIONS : NZB_FILE_EXTENSIONS;
+  const fileTypesKnown = useTorrentsState() !== "unknown";
   const upload = useUploadNzb({
     open,
     resetOnOpen: true,
     onSubmitted: onClose,
     fileExtensions,
+    fileTypesKnown,
   });
   const { addFiles, fileInputRef } = upload;
   const blocked = upload.entries.filter(isBlocked);
@@ -140,6 +148,19 @@ export function AddNzbDialog({
       addFiles([...initialFiles]);
     }
   }, [addFiles, initialFiles, open]);
+
+  const placedLink = useRef<string | null>(null);
+  const { setText } = upload;
+  useEffect(() => {
+    if (!open) {
+      placedLink.current = null;
+      return;
+    }
+    if (initialLink && placedLink.current !== initialLink) {
+      placedLink.current = initialLink;
+      setText(initialLink);
+    }
+  }, [initialLink, open, setText]);
 
   const priorities = [
     { value: "HIGH", label: t("upload.priorityHigh") },

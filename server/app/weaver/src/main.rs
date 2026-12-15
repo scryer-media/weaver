@@ -15,6 +15,7 @@ mod allocator;
 #[cfg(not(target_os = "windows"))]
 #[path = "allocator_jemalloc.rs"]
 mod allocator;
+mod android_host;
 mod application_upgrade_helper;
 mod args;
 mod bootstrap;
@@ -22,6 +23,9 @@ mod bootstrap;
 // the two halves of the protocol cannot drift apart.
 mod bundle_relaunch;
 mod commands;
+// std's file copy without the raw system call old Android releases forbid.
+#[cfg(target_os = "android")]
+mod copy_file_range;
 #[cfg(windows)]
 mod crash_dump;
 mod heartbeat;
@@ -105,6 +109,11 @@ fn main() {
         eprintln!("failed to load {DOTENV_FILE}: {error}");
         std::process::exit(1);
     }
+    #[cfg(target_os = "android")]
+    if let Err(error) = weaver_server_core::proxies::android_tls::load() {
+        eprintln!("Cannot load Android trust store: {error}");
+        std::process::exit(1);
+    }
 
     // GUI launchers on macOS commonly hand children a 256-descriptor soft
     // limit despite a much higher hard limit. A large PAR2 set plus ordinary
@@ -168,6 +177,13 @@ async fn async_main() {
         log_format_override.as_deref(),
         std::env::var_os(logging::LOG_FORMAT_ENV).as_ref(),
     );
+    // On Android the app reads the host channel's lines from the same
+    // stdout: a JSON record keeps any text inside it on its own line.
+    #[cfg(target_os = "android")]
+    let log_format = {
+        let _ = log_format;
+        LogFormat::Json
+    };
     logging::set_console_format(log_format);
     let log_color = LogColor::resolve(std::env::var_os(logging::LOG_COLOR_ENV).as_ref());
     let stdout_ansi = log_color.should_colour(
@@ -333,6 +349,16 @@ async fn async_main() {
         )),
         _ => None,
     };
+    // On Android a server Android is still stopping may hold the same
+    // database: wait for it before anything below opens or copies it.
+    #[cfg(target_os = "android")]
+    if command.opens_database()
+        && let Err(error) = android_host::hold_instance_lock(restore_locator_dir.clone()).await
+    {
+        error!("could not take the data directory's instance lock: {error}");
+        drop(log_guards.take());
+        std::process::exit(1);
+    }
     if command.opens_database() {
         if reset_automatic_backup_settings
             && let Err(error) =

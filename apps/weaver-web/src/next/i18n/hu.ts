@@ -11,6 +11,7 @@ export const nextHu: LocaleDictionary = {
   "next.nav.monitoring": "Megfigyelés",
   "next.nav.logs": "Naplók",
   "next.nav.analyzer": "Elemző",
+  "next.nav.thisDevice": "Ez az eszköz",
   "next.shell.closeNavigation": "Navigáció bezárása",
   "next.shell.openNavigation": "Navigáció megnyitása",
   "next.shell.signOut": "Kijelentkezés",

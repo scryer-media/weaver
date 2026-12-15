@@ -33,8 +33,10 @@ memchr = { workspace = true }
 rand = { workspace = true }
 libc = { workspace = true }
 
-# s2n-tls is POSIX-only C; Windows builds use the rustls/aws-lc backend instead.
-[target.'cfg(not(windows))'.dependencies]
+# s2n-tls is POSIX-only C and does not build for 32-bit Android; Windows and
+# 32-bit Android use the rustls/aws-lc backend instead. The same condition sets
+# the `rustls_tls` cfg in build.rs; the two must name the same targets.
+[target.'cfg(not(any(windows, all(target_os = "android", target_pointer_width = "32"))))'.dependencies]
 s2n-tls = "0.3.47"
 s2n-tls-sys = "0.3.47"
 s2n-tls-tokio = "0.3.47"

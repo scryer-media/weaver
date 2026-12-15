@@ -11,6 +11,7 @@ export const nextTr: LocaleDictionary = {
   "next.nav.monitoring": "İzleme",
   "next.nav.logs": "Günlükler",
   "next.nav.analyzer": "Analiz",
+  "next.nav.thisDevice": "Bu cihaz",
   "next.shell.closeNavigation": "Gezinmeyi kapat",
   "next.shell.openNavigation": "Gezinmeyi aç",
   "next.shell.signOut": "Oturumu kapat",

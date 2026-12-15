@@ -11,6 +11,7 @@ export const nextEl: LocaleDictionary = {
   "next.nav.monitoring": "Παρακολούθηση",
   "next.nav.logs": "Αρχεία καταγραφής",
   "next.nav.analyzer": "Αναλυτής",
+  "next.nav.thisDevice": "Αυτή η συσκευή",
   "next.shell.closeNavigation": "Κλείσιμο πλοήγησης",
   "next.shell.openNavigation": "Άνοιγμα πλοήγησης",
   "next.shell.signOut": "Αποσύνδεση",

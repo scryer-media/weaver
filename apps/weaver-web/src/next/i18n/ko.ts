@@ -12,6 +12,7 @@ export const nextKo: LocaleDictionary = {
   "next.nav.monitoring": "모니터링",
   "next.nav.logs": "로그",
   "next.nav.analyzer": "분석기",
+  "next.nav.thisDevice": "이 기기",
   "next.shell.closeNavigation": "탐색 닫기",
   "next.shell.openNavigation": "탐색 열기",
   "next.shell.signOut": "로그아웃",

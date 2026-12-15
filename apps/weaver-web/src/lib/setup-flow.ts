@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
 import { formatSetupCode } from "@/lib/setup-code";
+import { claimSetupCode } from "@/lib/setup-fragment";
 
 /**
  * First-run setup, shared by both interfaces' setup pages: the same choices,
@@ -246,7 +247,10 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [setupCode, setSetupCode] = useState("");
+  // A code the Android app handed over in the address arrives filled in.
+  const [setupCode, setSetupCode] = useState(() =>
+    formatSetupCode(claimSetupCode() ?? ""),
+  );
   const [bindWide, setBindWide] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);

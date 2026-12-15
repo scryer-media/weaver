@@ -12,6 +12,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.nav.monitoring": "監控",
   "next.nav.logs": "記錄檔",
   "next.nav.analyzer": "分析器",
+  "next.nav.thisDevice": "此裝置",
   "next.shell.closeNavigation": "關閉導覽",
   "next.shell.openNavigation": "開啟導覽",
   "next.shell.signOut": "登出",

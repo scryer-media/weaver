@@ -185,8 +185,10 @@ export function AnalyzerPage() {
               testId={runtimeIds.analyzerDownloadJson}
               icon="downloadFile"
               onClick={() => {
-                downloadSupportReportJson(report);
-                setNotice(t("next.support.saved"));
+                void downloadSupportReportJson(report).then(
+                  () => setNotice(t("next.support.saved")),
+                  () => setNotice(t("next.support.failed")),
+                );
               }}
             >
               {t("next.support.downloadJson")}

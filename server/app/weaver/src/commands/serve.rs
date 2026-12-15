@@ -33,6 +33,8 @@ pub(crate) async fn run(
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
+    #[cfg(target_os = "android")]
+    crate::android_host::start();
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -471,6 +473,12 @@ pub(crate) async fn run(
         env.activity = posting.activity();
         TorrentCreateService::start(db.clone(), env, torrents.clone()).await
     };
+    #[cfg(target_os = "android")]
+    crate::android_host::follow(
+        handle.state().clone(),
+        handle.subscribe_events(),
+        torrents.clone(),
+    );
     let scheduled_resume =
         weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
 
@@ -576,9 +584,10 @@ pub(crate) async fn run(
     // build's embedded snapshot. The refresh is detached: it talks to the
     // network, and an upgrade must stay installable when that fails. With
     // release checks turned off no upgrade can ever start, so the refresh is
-    // not started either: the opt-out means no upgrade traffic at all.
+    // not started either: the opt-out means no upgrade traffic at all. On
+    // Android Weaver never upgrades itself, so it is not started there.
     weaver_server_core::application_upgrade::install_default_rustls_provider();
-    if update_check.enabled() {
+    if update_check.enabled() && !cfg!(target_os = "android") {
         weaver_server_core::application_upgrade::spawn_sigstore_trust_root_priming(proxies.clone());
     }
 

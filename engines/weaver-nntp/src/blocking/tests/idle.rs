@@ -105,7 +105,7 @@ fn rustls_idle_inspection_preserves_fragments_and_detects_close_notify() {
     inspect_fragmented_shutdown(|| transport.idle_terminal(), fixture);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn s2n_idle_inspection_preserves_fragments_and_detects_close_notify() {
     let _guard = s2n_test_guard();

@@ -15,6 +15,7 @@ import {
   SET_TORRENT_SUPER_SEEDING_MUTATION,
   UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
+import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   criticalHealthMilli,
@@ -300,6 +301,8 @@ export function DownloadInspector({
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
+  // In the Android app Back closes it too.
+  useBackDismiss(true, () => onCloseRef.current());
   const isTorrent = job.protocol === "TORRENT";
   const t = useTranslate();
   const statusLabel = useStatusLabel();

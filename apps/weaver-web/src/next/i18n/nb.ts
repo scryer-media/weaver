@@ -11,6 +11,7 @@ export const nextNb: LocaleDictionary = {
   "next.nav.monitoring": "Overvåking",
   "next.nav.logs": "Logger",
   "next.nav.analyzer": "Analyse",
+  "next.nav.thisDevice": "Denne enheten",
   "next.shell.closeNavigation": "Lukk navigasjon",
   "next.shell.openNavigation": "Åpne navigasjon",
   "next.shell.signOut": "Logg ut",

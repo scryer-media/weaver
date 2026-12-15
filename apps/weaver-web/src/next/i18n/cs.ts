@@ -12,6 +12,7 @@ export const nextCs: LocaleDictionary = {
   "next.nav.monitoring": "Monitorování",
   "next.nav.logs": "Protokoly",
   "next.nav.analyzer": "Analyzátor",
+  "next.nav.thisDevice": "Toto zařízení",
   "next.shell.closeNavigation": "Zavřít navigaci",
   "next.shell.openNavigation": "Otevřít navigaci",
   "next.shell.signOut": "Odhlásit se",

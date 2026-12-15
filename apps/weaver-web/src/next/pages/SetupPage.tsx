@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "@/lib/android-bridge";
 import {
   useLayoutEffect,
   useRef,
@@ -178,7 +179,8 @@ export default function SetupPage({
             </p>
           ) : null}
         </fieldset>
-      ) : (
+      ) : androidApp() !== null ? null : (
+        // The Android app sets the address itself; there is nothing to say.
         <p className="text-[12px] leading-[1.5] text-wv-muted">
           {form.containerized ? CONTAINER_BIND_NOTE : ENV_PINNED_BIND_NOTE}
         </p>

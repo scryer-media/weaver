@@ -11,6 +11,7 @@ export const nextFi: LocaleDictionary = {
   "next.nav.monitoring": "Valvonta",
   "next.nav.logs": "Lokit",
   "next.nav.analyzer": "Analysaattori",
+  "next.nav.thisDevice": "Tämä laite",
   "next.shell.closeNavigation": "Sulje navigointi",
   "next.shell.openNavigation": "Avaa navigointi",
   "next.shell.signOut": "Kirjaudu ulos",

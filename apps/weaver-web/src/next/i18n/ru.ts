@@ -12,6 +12,7 @@ export const nextRu: LocaleDictionary = {
   "next.nav.monitoring": "Мониторинг",
   "next.nav.logs": "Журналы",
   "next.nav.analyzer": "Анализатор",
+  "next.nav.thisDevice": "Это устройство",
   "next.shell.closeNavigation": "Закрыть навигацию",
   "next.shell.openNavigation": "Открыть навигацию",
   "next.shell.signOut": "Выйти",
