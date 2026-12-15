@@ -41,6 +41,7 @@ import {
   type WireguardConfigProblem,
 } from "@/lib/wireguard-config";
 import { Square } from "../../../components/chrome";
+import { RecordStatus } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import {
   RecordEditor,
@@ -382,6 +383,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
       kind: "table",
       id: "proxies",
       title: t("next.settings.panel.proxies"),
+      touchCards: true,
       columns: "minmax(0, 1fr) 150px minmax(0, 1fr) minmax(0, 1fr) 240px",
       headers: [
         t("next.proxies.name"),
@@ -401,6 +403,54 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
       rows: profiles.map((profile) => ({
         id: String(profile.id),
         searchText: `${profile.name} ${proxyLabels[profile.kind]} ${profile.host}`,
+        touch: {
+          name: profile.name,
+          status: (
+            <RecordStatus color={profile.enabled ? WV.ok : WV.inert}>
+              {health[profile.id] ??
+                (profile.enabled
+                  ? t("next.networking.enabled")
+                  : t("next.networking.disabled"))}
+            </RecordStatus>
+          ),
+          lines: [
+            `${proxyLabels[profile.kind]} · ${profile.host}:${profile.port}`,
+            ...(profile.dnsProfileId === SYSTEM_DNS_PROFILE_ID
+              ? []
+              : [
+                  <span
+                    key="dns"
+                    data-testid={settingsIds.proxyDnsProfile(profile.id)}
+                  >
+                    {t("next.proxies.dnsProfileDetail", {
+                      name: foundWithName(profile.dnsProfileId),
+                    })}
+                  </span>,
+                ]),
+            ...(origins.has(profile.id)
+              ? [
+                  <OriginLine
+                    key="origin"
+                    t={t}
+                    origin={origins.get(profile.id)!}
+                  />,
+                ]
+              : []),
+          ],
+          actions: (
+            <>
+              <SecondaryButton
+                icon="test"
+                onClick={() => setTestingId(profile.id)}
+              >
+                {t("next.proxies.testVia")}
+              </SecondaryButton>
+              <DangerButton icon="remove" onClick={() => setRemoving(profile)}>
+                {t("next.common.remove")}
+              </DangerButton>
+            </>
+          ),
+        },
         cells: [
           <span key="name" className="flex min-w-0 items-center gap-[10px]">
             <Square color={profile.enabled ? WV.ok : WV.inert} />

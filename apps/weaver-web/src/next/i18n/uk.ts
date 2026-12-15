@@ -2518,6 +2518,12 @@ export const nextUk: LocaleDictionary = {
     "{{profile}} перевіряє DNSSEC, а перевірити можна лише запити тунелю WireGuard, тож з'єднання цієї гілки не вдаються.",
   "next.networking.flow.dnsEditProfile": "Редагувати профіль DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Редагувати список DNS-серверів {{list}}",
+  "next.networking.flow.fallbackInUse": "Використовується запасний",
+  "next.networking.flow.fallbacks.one": "{{count}} запасний",
+  "next.networking.flow.fallbacks.other": "{{count}} запасних",
+  "next.networking.flow.fallbacks.few": "{{count}} запасні",
+  "next.networking.flow.fallbacks.many": "{{count}} запасних",
+  "next.networking.flow.noFallback": "Без запасного",
   "next.networking.flow.killSwitchNote":
     "немає проксі, а пряме з'єднання вимкнено",
   "next.networking.flow.pool": "Пул",

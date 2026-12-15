@@ -159,7 +159,12 @@ export type FieldControl =
     }
   /** A value the daemon owns and the UI only reports. */
   | { kind: "static"; value: ReactNode }
-  | { kind: "custom"; control: ReactNode };
+  | {
+      kind: "custom";
+      control: ReactNode;
+      /** At touch width the row shows this and opens the control in a sheet. */
+      summary?: string;
+    };
 
 export interface FieldSpec {
   id: string;
@@ -418,6 +423,8 @@ function sheetSummary(control: FieldControl): string | undefined {
       return control.value;
     case "slider":
       return control.display;
+    case "custom":
+      return control.summary;
     default:
       return undefined;
   }
@@ -655,6 +662,8 @@ export interface SettingsCustomModel {
   noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
+  /** At touch width the body draws its own cards, so it is not put in one. */
+  touchCards?: boolean;
 }
 
 export type SettingsBlock =
@@ -791,6 +800,8 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
         )}
         {block.kind === "table" && block.touchCards ? (
           <SettingsTable block={block} />
+        ) : block.kind === "custom" && block.touchCards ? (
+          block.body
         ) : (
           <Card>
             <div className="-mb-px flex flex-col">

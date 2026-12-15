@@ -2475,6 +2475,10 @@ export const nextEl: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Επεξεργασία προφίλ DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Επεξεργασία λίστας διακομιστών DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Χρήση εφεδρικής",
+  "next.networking.flow.fallbacks.one": "{{count}} εφεδρική",
+  "next.networking.flow.fallbacks.other": "{{count}} εφεδρικές",
+  "next.networking.flow.noFallback": "Χωρίς εφεδρική",
   "next.networking.flow.killSwitchNote":
     "χωρίς proxy, και η απευθείας σύνδεση είναι απενεργοποιημένη",
   "next.networking.flow.pool": "Δεξαμενή",

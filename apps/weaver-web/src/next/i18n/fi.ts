@@ -2423,6 +2423,10 @@ export const nextFi: LocaleDictionary = {
     "{{profile}} tarkistaa DNSSEC:n, ja vain WireGuard-tunnelin hakuja voidaan tarkistaa, joten tämän haaran yhteydet epäonnistuvat.",
   "next.networking.flow.dnsEditProfile": "Muokkaa DNS-profiilia {{profile}}",
   "next.networking.flow.dnsEditList": "Muokkaa DNS-palvelinluetteloa {{list}}",
+  "next.networking.flow.fallbackInUse": "Varareitti käytössä",
+  "next.networking.flow.fallbacks.one": "{{count}} varareitti",
+  "next.networking.flow.fallbacks.other": "{{count}} varareittiä",
+  "next.networking.flow.noFallback": "Ei varareittiä",
   "next.networking.flow.killSwitchNote":
     "ei välityspalvelinta, ja suora yhteys on pois päältä",
   "next.networking.flow.pool": "Pooli",

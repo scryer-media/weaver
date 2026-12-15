@@ -2525,6 +2525,12 @@ export const nextPl: LocaleDictionary = {
     "{{profile}} sprawdza DNSSEC, a sprawdzić można tylko wyszukiwania tunelu WireGuard, więc połączenia tej gałęzi kończą się niepowodzeniem.",
   "next.networking.flow.dnsEditProfile": "Edytuj profil DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Edytuj listę serwerów DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Używana zapasowa",
+  "next.networking.flow.fallbacks.one": "{{count}} zapasowa",
+  "next.networking.flow.fallbacks.other": "{{count}} zapasowych",
+  "next.networking.flow.fallbacks.few": "{{count}} zapasowe",
+  "next.networking.flow.fallbacks.many": "{{count}} zapasowych",
+  "next.networking.flow.noFallback": "Bez zapasowej",
   "next.networking.flow.killSwitchNote":
     "brak proxy, a połączenie bezpośrednie jest wyłączone",
   "next.networking.flow.pool": "Pula",

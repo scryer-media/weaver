@@ -2436,6 +2436,10 @@ export const nextEs: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Editar el perfil DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Editar la lista de servidores DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Usando alternativa",
+  "next.networking.flow.fallbacks.one": "{{count}} alternativa",
+  "next.networking.flow.fallbacks.other": "{{count}} alternativas",
+  "next.networking.flow.noFallback": "Sin alternativa",
   "next.networking.flow.killSwitchNote": "sin proxy y sin ruta directa",
   "next.networking.flow.pool": "Grupo",
   "next.networking.flow.poolRung": "{{name}} · grupo",

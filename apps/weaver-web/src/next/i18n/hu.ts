@@ -2421,6 +2421,10 @@ export const nextHu: LocaleDictionary = {
     "{{profile}}: DNSSEC-et ellenőriz, és csak WireGuard-alagút feloldásai ellenőrizhetők, ezért ennek az ágnak a kapcsolatai sikertelenek.",
   "next.networking.flow.dnsEditProfile": "DNS-profil szerkesztése: {{profile}}",
   "next.networking.flow.dnsEditList": "DNS-szerverlista szerkesztése: {{list}}",
+  "next.networking.flow.fallbackInUse": "Tartalék használatban",
+  "next.networking.flow.fallbacks.one": "{{count}} tartalék",
+  "next.networking.flow.fallbacks.other": "{{count}} tartalék",
+  "next.networking.flow.noFallback": "Nincs tartalék",
   "next.networking.flow.killSwitchNote":
     "nincs proxy, és a közvetlen kapcsolat ki van kapcsolva",
   "next.networking.flow.pool": "Készlet",

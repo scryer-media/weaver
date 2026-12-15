@@ -212,6 +212,7 @@ export function DnsPage() {
       kind: "table",
       id: kind === "PROXY_NAME" ? "dnsNameProfiles" : "dnsProfiles",
       title: t(words.title),
+      touchCards: true,
       note: countLabel(t, "next.dns.profiles.count", shown.length),
       columns: "minmax(0, 1fr) 112px minmax(0, 2fr) 96px",
       headers: [
@@ -237,6 +238,16 @@ export function DnsPage() {
         return {
           id: String(profile.id),
           searchText: `${name} ${summary}`,
+          touch: {
+            name,
+            status: profile.builtIn ? t(dnsWhoKey(profile.who, kind)) : summary,
+            lines: [
+              profile.builtIn
+                ? `${t("next.dns.profiles.builtIn")} · ${used}`
+                : used,
+            ],
+            fixed: profile.builtIn,
+          },
           cells: [
             <Cell key="name" title={name}>
               {name}
@@ -268,6 +279,7 @@ export function DnsPage() {
       kind: "table",
       id: "dnsLists",
       title: t("next.dns.lists.title"),
+      touchCards: true,
       note: countLabel(t, "next.dns.lists.count", lists.length),
       columns: "minmax(0, 1fr) 96px minmax(0, 1.4fr)",
       headers: [
@@ -289,6 +301,22 @@ export function DnsPage() {
         return {
           id: String(list.id),
           searchText: `${list.name} ${list.servers.map((server) => server.url ?? server.address).join(" ")} ${usedBy}`,
+          touch: {
+            name: list.name,
+            status: list.servers
+              .map((server) => server.url ?? server.address)
+              .join(", "),
+            lines: [
+              [
+                countLabel(
+                  t,
+                  "next.dns.lists.serverCount",
+                  list.servers.length,
+                ),
+                ...(usedBy ? [usedBy] : []),
+              ].join(" · "),
+            ],
+          },
           cells: [
             <Cell key="name" title={list.name}>
               {list.name}

@@ -2421,6 +2421,10 @@ export const nextCs: LocaleDictionary = {
     "{{profile}} kontroluje DNSSEC a kontrolovat lze jen překlady tunelu WireGuard, takže připojení tohoto úseku selhávají.",
   "next.networking.flow.dnsEditProfile": "Upravit profil DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Upravit seznam serverů DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Používá se záloha",
+  "next.networking.flow.fallbacks.one": "{{count}} záloha",
+  "next.networking.flow.fallbacks.other": "{{count}} záloh",
+  "next.networking.flow.noFallback": "Bez zálohy",
   "next.networking.flow.killSwitchNote":
     "bez proxy a přímé připojení je vypnuto",
   "next.networking.flow.pool": "Pool",

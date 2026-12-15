@@ -2491,6 +2491,11 @@ export const nextRo: LocaleDictionary = {
     "{{profile}} verifică DNSSEC și doar interogările unui tunel WireGuard pot fi verificate, deci conexiunile acestui tronson eșuează.",
   "next.networking.flow.dnsEditProfile": "Editează profilul DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Editează lista de servere DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Rezervă în uz",
+  "next.networking.flow.fallbacks.one": "{{count}} rezervă",
+  "next.networking.flow.fallbacks.other": "{{count}} de rezerve",
+  "next.networking.flow.fallbacks.few": "{{count}} rezerve",
+  "next.networking.flow.noFallback": "Fără rezervă",
   "next.networking.flow.killSwitchNote":
     "niciun proxy, iar conexiunea directă este dezactivată",
   "next.networking.flow.pool": "Pool",

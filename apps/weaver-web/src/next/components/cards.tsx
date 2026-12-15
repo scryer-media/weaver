@@ -271,6 +271,8 @@ export interface RecordCardModel {
   actions?: ReactNode;
   /** What tapping the record does, drawn at its end: editing it unless said otherwise. */
   mark?: IconName;
+  /** The record is shown, never opened, though the list's others are. */
+  fixed?: boolean;
 }
 
 /**
@@ -293,6 +295,7 @@ export function RecordCard({
 }) {
   const t = useTranslate();
   const [sheet, setSheet] = useState(false);
+  const opensIt = opens && !model.fixed;
   const stop = (event: { stopPropagation: () => void }) =>
     event.stopPropagation();
   return (
@@ -300,7 +303,7 @@ export function RecordCard({
       {...rowProps}
       className={cn(
         "flex min-h-[60px] items-center gap-3 border-b border-wv-hairline py-3 pr-2 pl-4 text-left",
-        opens && "cursor-pointer active:bg-wv-row-hover",
+        opensIt && "cursor-pointer active:bg-wv-row-hover",
         className,
       )}
     >
@@ -365,7 +368,7 @@ export function RecordCard({
           </Dialog>
         </span>
       )}
-      {opens && model.end === undefined && model.actions === undefined ? (
+      {opensIt && model.end === undefined && model.actions === undefined ? (
         <Icon
           name={model.mark ?? "edit"}
           size={20}

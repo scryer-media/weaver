@@ -2475,6 +2475,12 @@ export const nextRu: LocaleDictionary = {
     "{{profile}} проверяет DNSSEC, а проверить можно только запросы через туннель WireGuard, поэтому соединения этой ветви не устанавливаются.",
   "next.networking.flow.dnsEditProfile": "Изменить профиль DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Изменить список DNS-серверов {{list}}",
+  "next.networking.flow.fallbackInUse": "Используется запасной",
+  "next.networking.flow.fallbacks.one": "{{count}} запасной",
+  "next.networking.flow.fallbacks.other": "{{count}} запасных",
+  "next.networking.flow.fallbacks.few": "{{count}} запасных",
+  "next.networking.flow.fallbacks.many": "{{count}} запасных",
+  "next.networking.flow.noFallback": "Без запасного",
   "next.networking.flow.killSwitchNote":
     "нет прокси, а прямое соединение выключено",
   "next.networking.flow.pool": "Пул",

@@ -2422,6 +2422,11 @@ export const nextSr: LocaleDictionary = {
     "{{profile}} проверава DNSSEC, а могу се проверити само упити WireGuard тунела, па везе ове гране не успевају.",
   "next.networking.flow.dnsEditProfile": "Уреди DNS профил {{profile}}",
   "next.networking.flow.dnsEditList": "Уреди листу DNS сервера {{list}}",
+  "next.networking.flow.fallbackInUse": "Користи се резервни",
+  "next.networking.flow.fallbacks.one": "{{count}} резервни",
+  "next.networking.flow.fallbacks.other": "{{count}} резервних",
+  "next.networking.flow.fallbacks.few": "{{count}} резервна",
+  "next.networking.flow.noFallback": "Без резервног",
   "next.networking.flow.killSwitchNote":
     "нема проксија, а директна веза је искључена",
   "next.networking.flow.pool": "Пул",
