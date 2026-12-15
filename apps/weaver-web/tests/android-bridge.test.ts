@@ -128,9 +128,7 @@ test("files that together pass the size bound are refused", () => {
 });
 
 test("the appearance message carries every token as #rrggbb and the scheme", () => {
-  const drawn: Record<string, string> = {
-    "light-dark(#000000, #ffffff)": "#ffffff",
-  };
+  const drawn: Record<string, string> = {};
   for (const [index, token] of Object.values(APPEARANCE_TOKENS).entries())
     drawn[`var(${token})`] = `#0000${index.toString(16).padStart(2, "0")}`;
   const message = appearanceMessage((expression) => drawn[expression] ?? null);
@@ -142,7 +140,7 @@ test("the appearance message carries every token as #rrggbb and the scheme", () 
   assert.equal(message.colors.error, "#00000d");
 
   const light = appearanceMessage((expression) =>
-    expression.startsWith("light-dark") ? "#000000" : "#123456",
+    expression === "var(--color-wv-app)" ? "#f0f0f0" : "#123456",
   );
   assert.equal(light?.dark, false);
 

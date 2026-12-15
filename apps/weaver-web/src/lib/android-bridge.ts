@@ -155,6 +155,12 @@ export type AppearanceColors = Record<keyof typeof APPEARANCE_TOKENS, string>;
 
 const HEX = /^#[0-9a-f]{6}$/;
 
+/** How bright an `#rrggbb` colour looks, 0 to 255. */
+function brightness(hex: string): number {
+  const channel = (at: number) => Number.parseInt(hex.slice(at, at + 2), 16);
+  return 0.299 * channel(1) + 0.587 * channel(3) + 0.114 * channel(5);
+}
+
 /**
  * The appearance message, from a resolver that turns a CSS colour expression
  * into `#rrggbb` as the page draws it. Null while any colour fails to resolve.
@@ -162,15 +168,19 @@ const HEX = /^#[0-9a-f]{6}$/;
 export function appearanceMessage(
   resolve: (expression: string) => string | null,
 ): { type: "appearance"; dark: boolean; colors: AppearanceColors } | null {
-  const scheme = resolve("light-dark(#000000, #ffffff)");
-  if (scheme === null) return null;
   const colors = {} as AppearanceColors;
   for (const [name, token] of Object.entries(APPEARANCE_TOKENS)) {
     const value = resolve(`var(${token})`);
     if (value === null || !HEX.test(value)) return null;
     colors[name as keyof AppearanceColors] = value;
   }
-  return { type: "appearance", dark: scheme === "#ffffff", colors };
+  // Dark is lighter text on a darker page. Asking CSS for the scheme outright
+  // (`light-dark()`) needs a newer WebView than the rest of the page does.
+  return {
+    type: "appearance",
+    dark: brightness(colors.fg) > brightness(colors.app),
+    colors,
+  };
 }
 
 /**

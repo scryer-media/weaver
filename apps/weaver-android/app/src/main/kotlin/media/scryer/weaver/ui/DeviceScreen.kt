@@ -12,6 +12,7 @@ import android.widget.ScrollView
 import media.scryer.weaver.BuildConfig
 import media.scryer.weaver.R
 import media.scryer.weaver.core.Units
+import media.scryer.weaver.core.WebComponent
 import media.scryer.weaver.server.Notifications
 import media.scryer.weaver.server.Phase
 import media.scryer.weaver.server.ServerState
@@ -27,6 +28,8 @@ data class DeviceFacts(
     val notificationsBlocked: Boolean,
     val webViewVersion: String?,
     val webViewMissing: Boolean,
+    /** There is one, too old to draw the interface. */
+    val webViewOutdated: Boolean,
     /** The page kept crashing; the person may retry with "Open Weaver". */
     val rendererFailed: Boolean,
     val showSetupCode: Boolean,
@@ -63,7 +66,7 @@ object DeviceScreen {
         }
 
         val controls = ArrayList<View>()
-        if (state.ready && !facts.webViewMissing) {
+        if (state.ready && !facts.webViewMissing && !facts.webViewOutdated) {
             controls += kit.primaryButton(context.getString(R.string.action_open_weaver)) { actions.openWeaver() }.key("open")
         }
         root.addView(kit.titleBar(context.getString(R.string.device_title), context.getString(R.string.app_version, BuildConfig.VERSION_NAME), *controls.toTypedArray()))
@@ -132,6 +135,10 @@ object DeviceScreen {
         if (facts.webViewMissing) {
             body.addView(kit.formRow(context.getString(R.string.webview_missing_title), context.getString(R.string.webview_missing_body),
                 lead = kit.square(p.warn)))
+        } else if (facts.webViewOutdated) {
+            body.addView(kit.formRow(context.getString(R.string.webview_outdated_title),
+                context.getString(R.string.webview_outdated_body, WebComponent.MIN_VERSION, facts.webViewVersion.orEmpty()),
+                lead = kit.square(p.warn)))
         } else if (facts.rendererFailed) {
             body.addView(kit.formRow(context.getString(R.string.renderer_failed), context.getString(R.string.renderer_failed_help),
                 lead = kit.square(p.warn)))
@@ -174,7 +181,7 @@ object DeviceScreen {
         val note = context.getString(if (picking) R.string.storage_note else R.string.storage_note_volumes)
         body.addView(kit.section(context.getString(R.string.section_storage), note))
         if (!picking) {
-            val open = if (state.ready && !facts.webViewMissing) {
+            val open = if (state.ready && !facts.webViewMissing && !facts.webViewOutdated) {
                 kit.secondaryButton(context.getString(R.string.action_folder_settings)) { actions.openFolderSettings() }.key("folders")
             } else {
                 null

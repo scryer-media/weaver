@@ -44,6 +44,8 @@ data class Palette(
             "fg", "muted", "accent", "onAccent", "ok", "warn", "error",
         )
 
+        private val BACKGROUNDS = listOf("app", "rail", "chrome", "list", "section")
+
         val LIGHT = Palette(
             dark = false,
             app = rgb(0xf4f1e8), rail = rgb(0xdedbd0), chrome = rgb(0xeae7dc), list = rgb(0xfaf8f1),
@@ -62,10 +64,14 @@ data class Palette(
 
         fun default(dark: Boolean) = if (dark) DARK else LIGHT
 
-        /** Builds a palette from `#rrggbb` strings; null unless every key is present and valid. */
+        /**
+         * Builds a palette from `#rrggbb` strings; null unless every key is present and valid and
+         * text shows on its background. A page drawn without its styles reports black for all.
+         */
         fun fromColors(dark: Boolean, colors: Map<String, String>): Palette? {
             val values = HashMap<String, Int>()
             for (key in KEYS) values[key] = parseHex(colors[key] ?: return null) ?: return null
+            if (BACKGROUNDS.any { values[it] == values["fg"] }) return null
             return Palette(
                 dark, values.getValue("app"), values.getValue("rail"), values.getValue("chrome"),
                 values.getValue("list"), values.getValue("section"), values.getValue("hairline"),

@@ -41,6 +41,7 @@ import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.Palette
+import media.scryer.weaver.core.WebComponent
 import media.scryer.weaver.core.WebMessage
 import media.scryer.weaver.server.Phase
 import media.scryer.weaver.server.ServerModel
@@ -69,6 +70,8 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private var screen = Screen.NONE
     private var deviceRequested = false
     private var webMissing = false
+    private val webViewVersion: String? get() = WebViewCompat.getCurrentWebViewPackage(this)?.versionName
+    private val webUnusable: Boolean get() = webMissing || WebComponent.isOutdated(webViewVersion)
 
     /** Set when the page's renderer crashed too often; "Open Weaver" clears it to retry. */
     private var rendererGaveUp = false
@@ -96,7 +99,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private val back = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             when {
-                screen == Screen.DEVICE && deviceRequested && model.state.ready && !webMissing && !rendererGaveUp -> {
+                screen == Screen.DEVICE && deviceRequested && model.state.ready && !webUnusable && !rendererGaveUp -> {
                     deviceRequested = false
                     render()
                 }
@@ -216,13 +219,13 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         setSecure(state.setupCode != null)
         if (state.setupCode == null) showSetupCode = false
         val target = when {
-            state.ready && !webMissing && !rendererGaveUp && !deviceRequested -> Screen.WEB
+            state.ready && !webUnusable && !rendererGaveUp && !deviceRequested -> Screen.WEB
             !app.settings.firstRunDone && !state.running -> Screen.FIRST_RUN
             else -> Screen.DEVICE
         }
         if (target == Screen.WEB) showWeb(state) else loadedIfStale(state)
         val changed = target != screen
-        screen = if (target == Screen.WEB && (webMissing || rendererGaveUp)) Screen.DEVICE else target
+        screen = if (target == Screen.WEB && (webUnusable || rendererGaveUp)) Screen.DEVICE else target
         webHost.visibility = if (screen == Screen.WEB) View.VISIBLE else View.INVISIBLE
         nativeHost.visibility = if (screen == Screen.WEB) View.GONE else View.VISIBLE
         paintBars()
@@ -307,8 +310,9 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             batteryUnrestricted = power.isIgnoringBatteryOptimizations(packageName),
             canChangeBattery = batteryIntent.resolveActivity(packageManager) != null,
             notificationsBlocked = notificationsBlocked,
-            webViewVersion = WebViewCompat.getCurrentWebViewPackage(this)?.versionName,
+            webViewVersion = webViewVersion,
             webViewMissing = webMissing || WebViewCompat.getCurrentWebViewPackage(this) == null,
+            webViewOutdated = WebComponent.isOutdated(webViewVersion),
             rendererFailed = rendererGaveUp,
             showSetupCode = showSetupCode,
             firstRunDone = app.settings.firstRunDone,

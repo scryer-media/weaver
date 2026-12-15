@@ -94,6 +94,8 @@
     <string name="about_license_value" translatable="false">GPL-3.0-or-later</string>
     <string name="webview_missing_title">Android System WebView is missing or turned off</string>
     <string name="webview_missing_body">Weaver opens its interface in Android System WebView. Install it or turn it on in this device\'s app settings, then come back.</string>
+    <string name="webview_outdated_title">Android System WebView is too old</string>
+    <string name="webview_outdated_body">Weaver\'s interface needs version %1$d or later, and this device has %2$s. Update Android System WebView in the Play Store, then come back.</string>
 
     <!-- The first-run screen. -->
     <string name="first_run_eyebrow">This device</string>

@@ -26,6 +26,13 @@ class PaletteAndTextTest {
         assertEquals(Palette.KEYS.toSet(), Palette.DARK.toMap().keys)
     }
 
+    @Test fun aPaletteTextCannotBeReadInIsRefused() {
+        val good = Palette.DARK.toMap().mapValues { Palette.toHex(it.value) }
+        assertEquals(Palette.DARK, Palette.fromColors(true, good))
+        assertNull(Palette.fromColors(false, good.mapValues { "#000000" }))
+        assertNull(Palette.fromColors(true, good + ("list" to good.getValue("fg"))))
+    }
+
     @Test fun mix() {
         assertEquals("#7f7f7f", Palette.toHex(Palette.mix(Palette.rgb(0xffffff), Palette.rgb(0x000000), 0.5)))
         assertEquals(Palette.rgb(0x112233), Palette.mix(Palette.rgb(0x112233), Palette.rgb(0xffffff), 1.0))
