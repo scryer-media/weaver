@@ -33,6 +33,7 @@ import (
 
 	"github.com/scryer-media/weaver/e2e/internal/composeutil"
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 type weaverReleaseFlowKind string
@@ -1139,14 +1140,39 @@ func cleanupExactWeaverReleaseProject() error {
 		return errors.New("E2E_PROJECT is required for exact Weaver release cleanup")
 	}
 
+	// A tracker rig sidecar shares a service's namespace; compose does not
+	// know it, so it goes first or that service cannot be removed.
+	sidecarErr := removeTrackerRigSidecars(project)
 	firstDownErr := dockerComposeDown()
 	containerErr := removeExactWeaverReleaseProjectContainers(project)
 	finalDownErr := dockerComposeDown()
-	if containerErr != nil || finalDownErr != nil {
-		return errors.Join(firstDownErr, containerErr, finalDownErr)
+	if sidecarErr != nil || containerErr != nil || finalDownErr != nil {
+		return errors.Join(sidecarErr, firstDownErr, containerErr, finalDownErr)
 	}
 	if firstDownErr != nil {
 		log.Printf("initial exact project teardown needed a one-off-container cleanup retry: %v", firstDownErr)
+	}
+	return nil
+}
+
+// removeTrackerRigSidecars removes the containers a tracker rig started
+// outside compose for project. A killed flow leaves them; nothing else
+// removes them.
+func removeTrackerRigSidecars(project string) error {
+	listCmd := containerengine.Command(append([]string{"ps", "-aq"}, trackerrig.SidecarFilters(project)...)...)
+	listCmd.Dir = e2eDir()
+	output, err := listCmd.Output()
+	if err != nil {
+		return fmt.Errorf("list tracker rig sidecars for %s: %w", project, err)
+	}
+	ids := strings.Fields(string(output))
+	if len(ids) == 0 {
+		return nil
+	}
+	removeCmd := containerengine.Command(append([]string{"rm", "-f", "-v"}, ids...)...)
+	removeCmd.Dir = e2eDir()
+	if output, err := removeCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("remove tracker rig sidecars for %s: %w\n%s", project, err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
@@ -1656,6 +1682,9 @@ func weaverReleaseStackSetsItsOwnClock(stack int64) bool {
 // down. A volume left without its containers still holds an old clock, so
 // it counts as something to reset.
 func resetWeaverReleaseProject() error {
+	if err := removeTrackerRigSidecars(composeProject()); err != nil {
+		return err
+	}
 	ps := containerengine.Command(dockerComposeArgs("ps", "-a", "-q")...)
 	ps.Dir = e2eDir()
 	containers, psErr := ps.Output()

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -185,6 +186,8 @@ type rig struct {
 	// ownsProject: down removes the whole project. Otherwise down removes
 	// only the rig's own services and sidecars and leaves the rest.
 	ownsProject bool
+	// namespaceParents: see Config.NamespaceParents.
+	namespaceParents map[string]string
 	// waitBound bounds each awaited step when set (the hand command's
 	// -wait); zero leaves the run's context the only bound.
 	waitBound time.Duration
@@ -253,6 +256,10 @@ type Config struct {
 	// bound.
 	WaitBound time.Duration
 	Weaver    WeaverTarget
+	// NamespaceParents maps each compose service that runs in another
+	// service's network namespace to that service. Teardown removes such a
+	// service before its parent, which the engine requires.
+	NamespaceParents map[string]string
 }
 
 func newRig(ctx context.Context, cfg Config) (*rig, error) {
@@ -278,7 +285,8 @@ func newRig(ctx context.Context, cfg Config) (*rig, error) {
 		return nil, err
 	}
 	r := &rig{spec: spec, ctx: ctx, repo: repo, runDir: runDir, project: cfg.Project, composeFiles: cfg.ComposeFiles,
-		ownsProject: cfg.OwnsProject, waitBound: cfg.WaitBound, weaver: cfg.Weaver, containers: map[string]string{}}
+		ownsProject: cfg.OwnsProject, waitBound: cfg.WaitBound, weaver: cfg.Weaver, namespaceParents: cfg.NamespaceParents,
+		containers: map[string]string{}}
 	r.tracker = spec.newTracker(r)
 	return r, nil
 }
@@ -606,6 +614,44 @@ func (r *rig) proxyPort() int {
 // name so parallel rigs never meet.
 func (r *rig) sidecar(name string) string { return r.project + "-ptr-" + name }
 
+// SidecarLabel marks a container the rig started outside compose. Such a
+// container also carries its compose project's label, so every cleanup that
+// finds a project's containers by that label finds it too, and it removes
+// these first: a sidecar may share another container's network namespace,
+// and the engine refuses to remove that container while it does.
+const SidecarLabel = "media.scryer.weaver.e2e.rig-sidecar"
+
+const composeProjectLabel = "com.docker.compose.project"
+
+// sidecarLabels are the run flags that tie a sidecar to the project.
+func (r *rig) sidecarLabels() []string {
+	return []string{"--label", composeProjectLabel + "=" + r.project, "--label", SidecarLabel + "=true"}
+}
+
+// SidecarFilters are the ps filters that list a project's sidecars.
+func SidecarFilters(project string) []string {
+	return []string{"--filter", "label=" + composeProjectLabel + "=" + project, "--filter", "label=" + SidecarLabel}
+}
+
+// removeSidecars removes every sidecar of the project, whichever run or
+// stage started it. It runs on a context that the run's end does not
+// cancel, so a cancelled stage still cleans up.
+func (r *rig) removeSidecars() error {
+	ctx := context.WithoutCancel(r.ctx)
+	out, err := r.dockerOutput(ctx, append([]string{"ps", "-aq"}, SidecarFilters(r.project)...)...)
+	if err != nil {
+		return fmt.Errorf("list sidecars: %w", err)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := r.dockerOutput(ctx, append([]string{"rm", "-f", "-v"}, ids...)...); err != nil {
+		return fmt.Errorf("remove sidecars: %w", err)
+	}
+	return nil
+}
+
 func (r *rig) statePath() string { return filepath.Join(r.runDir, "state.json") }
 
 func (r *rig) loadState() error {
@@ -681,36 +727,96 @@ func (r *rig) build(ctx context.Context) error {
 	return nil
 }
 
-// images are the local images a run of the profile needs: its vendored
-// builds, the qBittorrent and tools images, and the digest-pinned images the
-// compose file starts with pull_policy never.
-func (r *rig) images() []string {
-	images := []string{envOr("PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local"), "ptr-tools:local"}
-	for _, b := range r.spec.imageBuilds {
-		images = append(images, b.tag)
+// stageImage is one image a stage's services run, as the compose config
+// names it.
+type stageImage struct {
+	Service string
+	Image   string
+	// Build: the service has a build section, so compose build can make it.
+	Build bool
+}
+
+// composeImages reads the image of each of services from the compose
+// config JSON (`compose config --format json`), in services' order.
+func composeImages(config []byte, services []string) ([]stageImage, error) {
+	var model struct {
+		Services map[string]struct {
+			Image string          `json:"image"`
+			Build json.RawMessage `json:"build"`
+		} `json:"services"`
 	}
-	return append(images, pinnedImages[r.spec.name]...)
+	if err := json.Unmarshal(config, &model); err != nil {
+		return nil, fmt.Errorf("compose config: %w", err)
+	}
+	out := make([]stageImage, 0, len(services))
+	for _, name := range services {
+		svc, ok := model.Services[name]
+		if !ok {
+			return nil, fmt.Errorf("compose config has no service %s", name)
+		}
+		if strings.TrimSpace(svc.Image) == "" {
+			return nil, fmt.Errorf("compose service %s names no image", name)
+		}
+		built := len(svc.Build) > 0 && string(svc.Build) != "null"
+		out = append(out, stageImage{Service: name, Image: svc.Image, Build: built})
+	}
+	return out, nil
 }
 
-// pinnedImages are the upstream images each profile's compose services
-// name, exactly as the compose file pins them.
-var pinnedImages = map[string][]string{
-	"private-tracker-unit3d": {
-		"docker.io/library/mysql:8.4@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69",
-		"docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417",
-	},
-	"private-tracker-ocelot": {
-		"docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417",
-		"docker.io/library/memcached:1.6.41-alpine@sha256:65c80b311a9601ef5ca8af3814e5cd06a9c4277ea139d80bd53da6b4d39eb46e",
-		"docker.io/percona/percona-server:8.4.8@sha256:eaa4cf955f8a01a43faa6ef656bf8fb69a17c17c278a3b0514212291ca0448b1",
-	},
+// imagesToHold are the images of images that must already exist before a
+// stage starts. With PTR_REBUILD=1 or vendored the rig builds the
+// profile's vendored images, and with PTR_REBUILD=1 also its build
+// services, so those are left out; every other image is pulled by no one
+// and must be present. Each image appears once.
+func imagesToHold(images []stageImage, rebuild string, vendored, buildServices []string) []stageImage {
+	var out []stageImage
+	seen := map[string]bool{}
+	for _, img := range images {
+		if (rebuild == "1" || rebuild == "vendored") && slices.Contains(vendored, img.Image) {
+			continue
+		}
+		if rebuild == "1" && img.Build && slices.Contains(buildServices, img.Service) {
+			continue
+		}
+		if seen[img.Image] {
+			continue
+		}
+		seen[img.Image] = true
+		out = append(out, img)
+	}
+	return out
 }
 
-// missingImages lists the images of images() the engine does not hold.
+// stageImages reads the images the run's services name from the compose
+// config of the run's files and profiles.
+func (r *rig) stageImages(ctx context.Context) ([]stageImage, error) {
+	full := r.composeArgs("config", "--format", "json")
+	cmd := containerengine.CommandContext(ctx, full...)
+	cmd.Dir = r.repo
+	cmd.Env = r.composeEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	config, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", containerengine.Current().CommandLine(full...), err, strings.TrimSpace(stderr.String()))
+	}
+	return composeImages(config, r.services())
+}
+
+// missingImages lists, as "image (service; how it is made)", the images the
+// run's services need now that the engine does not hold.
 func (r *rig) missingImages(ctx context.Context) ([]string, error) {
+	images, err := r.stageImages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var vendored []string
+	for _, b := range r.spec.imageBuilds {
+		vendored = append(vendored, b.tag)
+	}
 	var missing []string
-	for _, image := range r.images() {
-		cmd := containerengine.CommandContext(ctx, "image", "inspect", "--format", "{{.Id}}", image)
+	for _, img := range imagesToHold(images, os.Getenv("PTR_REBUILD"), vendored, r.spec.buildServices) {
+		cmd := containerengine.CommandContext(ctx, "image", "inspect", "--format", "{{.Id}}", img.Image)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
@@ -719,9 +825,13 @@ func (r *rig) missingImages(ctx context.Context) ([]string, error) {
 			}
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) {
-				return nil, fmt.Errorf("image inspect %s: %w", image, err)
+				return nil, fmt.Errorf("image inspect %s: %w", img.Image, err)
 			}
-			missing = append(missing, image)
+			how := "pulled; the rig pulls nothing"
+			if slices.Contains(vendored, img.Image) || img.Build {
+				how = "built with PTR_REBUILD=1"
+			}
+			missing = append(missing, fmt.Sprintf("%s (%s; %s)", img.Image, img.Service, how))
 		}
 	}
 	return missing, nil
@@ -730,6 +840,11 @@ func (r *rig) missingImages(ctx context.Context) ([]string, error) {
 func (r *rig) up() error {
 	ctx := r.ctx
 	if err := r.prepareRunDir(); err != nil {
+		return err
+	}
+	// A sidecar an earlier stage or run of this project left behind would
+	// hold a namespace the stack is about to need.
+	if err := r.removeSidecars(); err != nil {
 		return err
 	}
 	// The rig's own images (ptr-qbittorrent, ptr-tools, and the profile's
@@ -940,25 +1055,67 @@ func (r *rig) generateControlTorrent(ctx context.Context) (*torrentManifest, err
 	return &manifest, nil
 }
 
-// down removes the rig: the whole project when the rig owns it, otherwise
-// only its own services. Sidecars it started are removed by their stage.
+// down removes the rig: first the sidecars it started outside compose,
+// then the whole project when the rig owns it, otherwise only its own
+// services. It runs on a context the run's end does not cancel, so an
+// interrupted stage still takes its stack down.
 func (r *rig) down() error {
-	ctx := r.ctx
+	ctx := context.WithoutCancel(r.ctx)
 	r.detachWeaver(ctx)
+	sidecarErr := r.removeSidecars()
 	var err error
 	if r.ownsProject {
 		err = r.compose(ctx, "down", "--volumes", "--remove-orphans")
 	} else {
-		err = r.compose(ctx, append([]string{"rm", "--stop", "--force", "-v"}, r.services()...)...)
+		for _, pass := range removalPasses(r.services(), r.namespaceParents) {
+			if err = r.compose(ctx, append([]string{"rm", "--stop", "--force", "-v"}, pass...)...); err != nil {
+				break
+			}
+		}
 	}
 	r.mu.Lock()
 	r.containers = map[string]string{}
 	r.network = ""
 	r.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("compose down: %w", err)
+		err = fmt.Errorf("compose down: %w", err)
 	}
-	return nil
+	return errors.Join(sidecarErr, err)
+}
+
+// removalPasses splits services into the compose rm passes teardown runs, in
+// order: first every service that joins another listed service's network
+// namespace, then the rest. The engine refuses to remove a container while
+// another still shares its namespace, and one rm removes its services in
+// parallel. A pass with no services is left out.
+func removalPasses(services []string, parents map[string]string) [][]string {
+	var dependents, rest []string
+	for _, service := range services {
+		if parent, ok := parents[service]; ok && slices.Contains(services, parent) {
+			dependents = append(dependents, service)
+		} else {
+			rest = append(rest, service)
+		}
+	}
+	var passes [][]string
+	for _, pass := range [][]string{dependents, rest} {
+		if len(pass) > 0 {
+			passes = append(passes, pass)
+		}
+	}
+	return passes
+}
+
+// teardown takes the stage's stack down and joins a failure to the stage's
+// error, so a stack left behind fails the stage instead of only being
+// logged.
+func (r *rig) teardown(err error) error {
+	downErr := r.down()
+	if downErr == nil {
+		return err
+	}
+	logf("down: %v", downErr)
+	return errors.Join(err, fmt.Errorf("teardown: %w", downErr))
 }
 
 func (r *rig) printInfo(w io.Writer) error {

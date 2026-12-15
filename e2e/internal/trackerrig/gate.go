@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -40,14 +41,31 @@ func (g *Rig) stage(name string) (*rig, error) {
 	return newRig(g.ctx, cfg)
 }
 
-// MissingImages lists the local images the profile needs that the engine
-// does not hold. The rig pulls nothing.
+// MissingImages lists the images the profile's stages name in the compose
+// config that the engine does not hold and the run will not build
+// (PTR_REBUILD). The rig pulls nothing, so a flow checks this before its
+// first stage.
 func (g *Rig) MissingImages() ([]string, error) {
-	r, err := g.stage("images")
-	if err != nil {
-		return nil, err
+	var missing []string
+	for _, seedGoals := range []bool{false, true} {
+		r, err := g.stage("images")
+		if err != nil {
+			return nil, err
+		}
+		if seedGoals {
+			r.useSeedGoalServices()
+		}
+		found, err := r.missingImages(g.ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range found {
+			if !slices.Contains(missing, m) {
+				missing = append(missing, m)
+			}
+		}
 	}
-	return r.missingImages(g.ctx)
+	return missing, nil
 }
 
 // Smoke runs the qBittorrent-only lifecycle stage.

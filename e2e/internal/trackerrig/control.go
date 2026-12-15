@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -71,8 +71,8 @@ func sendControls(ctx context.Context, announce, infoHash string) ([]controlAnno
 	}
 	var out []controlAnnounce
 	for _, step := range steps {
-		query := "info_hash=" + url.QueryEscape(string(raw)) +
-			"&peer_id=" + url.QueryEscape(controlPeerID) +
+		query := "info_hash=" + announceEscape(raw) +
+			"&peer_id=" + announceEscape([]byte(controlPeerID)) +
 			"&port=" + strconv.Itoa(controlPort) +
 			"&uploaded=0&downloaded=0&left=0&compact=1&numwant=" + strconv.Itoa(controlNumwant)
 		if step.event != "" {
@@ -108,6 +108,28 @@ func sendControls(ctx context.Context, announce, infoHash string) ([]controlAnno
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// announceEscape percent-encodes a binary announce parameter (info_hash,
+// peer_id) the way BitTorrent clients do: every byte outside the unreserved
+// set A-Z a-z 0-9 - . _ ~ as %XX. Form encoding is wrong here: it writes a
+// 0x20 byte as '+', which a tracker decodes as the byte 0x2B, so the
+// announce names another torrent (UNIT3D-Announce answers "InfoHash not
+// found.").
+func announceEscape(raw []byte) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for _, c := range raw {
+		switch {
+		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9', c == '-', c == '.', c == '_', c == '~':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 // summariseBencode decodes a tracker answer into the shape the sniffer

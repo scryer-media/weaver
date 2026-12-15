@@ -348,3 +348,87 @@ func TestClientLeg(t *testing.T) {
 		t.Fatalf("kept %+v", got)
 	}
 }
+
+// The proxy capture of a seed-goal run, in the shape the sniffer writes it
+// (run 7, cut down, passkeys replaced): the start and stats lines before
+// the mark, Weaver's started and completed exchanges with the proxy, the
+// proxy's own leg to the tracker (opaque), and a leecher's announce under
+// another passkey. The client's announces come back, read through the mark,
+// only when the leg is chosen by the proxy's address.
+func TestWireAnnouncesReadThroughTheCaptureMark(t *testing.T) {
+	const (
+		weaverKey  = "weaverpasskey000000000000000000a"
+		leecherKey = "leecherpasskey00000000000000000b"
+		proxyIP    = "10.250.198.28"
+	)
+	request := func(at, src, event, key, left string) string {
+		conn := src + `<->` + proxyIP + ":6969"
+		return `{"time":"` + at + `","kind":"http_request","conn":"` + conn + `","src":"` + src + `","dst":"` + proxyIP + `:6969","method":"GET","uri":"/announce/` + key +
+			`?info_hash=%2F%0DP%03LS%09%28%F3%29v%99m%02%D9%11bR%B8d&peer_id=-WV0179-Xv5o29.ZsmY3&event=` + event +
+			`&port=25817&uploaded=0&downloaded=0&left=` + left + `&compact=1","headers":{"host":"unit3d-proxy:6969","user-agent":"Weaver/0.17.9"}}`
+	}
+	response := func(at, src string) string {
+		conn := src + `<->` + proxyIP + ":6969"
+		return `{"time":"` + at + `","kind":"http_response","conn":"` + conn + `","src":"` + proxyIP + `:6969","dst":"` + src + `","status":200,"answer":{"interval":300}}`
+	}
+	opaque := `{"time":"2026-12-10T02:43:13.866756736Z","kind":"opaque","conn":"10.250.198.28:55474<->10.250.198.27:6970","src":"10.250.198.28:55474","dst":"10.250.198.27:6970","plaintext":false,"first_bytes":"474554202f616e6e6f756e63652f7074"}`
+	before := []string{
+		`{"time":"2026-12-10T02:42:46.685808686Z","kind":"start","conn":"","src":"","dst":"","note":"AF_PACKET open; following ports []; tracker HTTP ports [6969]"}`,
+		`{"time":"2026-12-10T02:42:48.686920422Z","kind":"capture_stats","conn":"","src":"","dst":"","packets":19,"drops":0}`,
+	}
+	after := []string{
+		`{"time":"2026-12-10T02:42:50.687338779Z","kind":"capture_stats","conn":"","src":"","dst":"","packets":23,"drops":0}`,
+		request("2026-12-10T02:43:13.863652552Z", "10.250.198.4:38704", "started", weaverKey, "67108864"),
+		opaque,
+		response("2026-12-10T02:43:13.867264364Z", "10.250.198.4:38704"),
+		request("2026-12-10T02:43:14.153003504Z", "10.250.198.4:38714", "completed", weaverKey, "0"),
+		response("2026-12-10T02:43:14.155073349Z", "10.250.198.4:38714"),
+		request("2026-12-10T02:43:15.091678463Z", "10.250.198.21:51751", "started", leecherKey, "67108864"),
+		response("2026-12-10T02:43:15.093Z", "10.250.198.21:51751"),
+	}
+	path := filepath.Join(t.TempDir(), "sniff-proxy-sg.jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(before, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mark, err := captureMark(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mark != len(before) {
+		t.Fatalf("mark %d, want %d", mark, len(before))
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join(after, "\n") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	capture, err := readCaptureFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capture) != len(before)+len(after) {
+		t.Fatalf("read %d lines, want %d", len(capture), len(before)+len(after))
+	}
+
+	got := wireAnnounces(capture, mark, proxyIP, weaverKey, unit3dRoute)
+	var events []string
+	for _, a := range got {
+		events = append(events, a.Event+" "+strconv.Itoa(a.Status))
+	}
+	if strings.Join(events, ", ") != "started 200, completed 200" {
+		t.Fatalf("wire announces %q, want started and completed, each answered 200", events)
+	}
+	// The proxy's service name is no address: no request is sent to it.
+	if got := wireAnnounces(capture, mark, "unit3d-proxy", weaverKey, unit3dRoute); len(got) != 0 {
+		t.Fatalf("a service name selected %d announces", len(got))
+	}
+	// A mark past every line reads nothing.
+	if got := wireAnnounces(capture, len(capture)+5, proxyIP, weaverKey, unit3dRoute); len(got) != 0 {
+		t.Fatalf("a mark past the end read %d announces", len(got))
+	}
+}

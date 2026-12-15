@@ -96,20 +96,24 @@ func runWeaverTrackerReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 		// among them.
 		OwnsProject: false,
 		RunDir:      filepath.Join(absolutePath(runDir), "ptr"),
+		// Teardown removes a service that shares another's network
+		// namespace before that service.
+		NamespaceParents: composeNetworkNamespaceParents,
 	}
 	rig, err := trackerrig.New(ctx, rigConfig)
 	if err != nil {
 		return err
 	}
-	if os.Getenv("PTR_REBUILD") == "" {
-		missing, err := rig.MissingImages()
-		if err != nil {
-			return err
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("the %s flow needs local images the engine does not hold: %s; build them with PTR_REBUILD=1 (or the ptr task targets), which builds from the vendored clones in PTR_VENDOR_DIR",
-				spec.Name, strings.Join(missing, ", "))
-		}
+	// Every image the stages' services name must be in the engine before
+	// the first stage, except those this run builds (PTR_REBUILD): nothing
+	// pulls.
+	missing, err := rig.MissingImages()
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the %s flow needs images the engine does not hold: %s; a built one comes from PTR_REBUILD=1 (the vendored clones in PTR_VENDOR_DIR), a pulled one must be pulled first",
+			spec.Name, strings.Join(missing, ", "))
 	}
 	if err := startWeaverReleaseStack(spec, datastore); err != nil {
 		return err
@@ -124,41 +128,142 @@ func runWeaverTrackerReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	}); err != nil {
 		return err
 	}
-	rigConfig.Weaver = trackerrig.WeaverTarget{Base: base, Container: container}
+	// The rig calls Weaver with its own client, so it gets an API key:
+	// settings, tracker rules and the tracker-file operations are ADMIN.
+	key, err := mintTrackerRigKey(base)
+	if err != nil {
+		return err
+	}
+	rigConfig.Weaver = trackerrig.WeaverTarget{Base: base, APIKey: key, Container: container}
 	if rig, err = trackerrig.New(ctx, rigConfig); err != nil {
 		return err
 	}
 
 	out := filepath.Join(artifactsDir, "tracker")
-	stages := []struct {
-		name string
-		run  func() error
-	}{
+	stages := []trackerStage{
 		{"tracker-smoke", func() error { return rig.Smoke(filepath.Join(out, "smoke")) }},
 		{"tracker-weaver", func() error { return rig.Weaver(filepath.Join(out, "weaver")) }},
 	}
 	for _, scenario := range trackerSeedGoalScenarios {
-		stages = append(stages, struct {
-			name string
-			run  func() error
-		}{"tracker-seedgoals-" + scenario, func() error {
+		stages = append(stages, trackerStage{"tracker-seedgoals-" + scenario, func() error {
 			return rig.SeedGoals(filepath.Join(out, "seedgoals-"+scenario), scenario, trackerSeedGoalClients, trackerSeedMinutes)
 		}})
 	}
-	// Every stage runs, so one failure does not hide the others; the flow
-	// fails when any of them did.
+	results, err := runTrackerStages(ctx, spec.Name, stages, func(name string, run func() error) error {
+		return timeWeaverReleaseStage(name, weaverReleaseStageLifecycle, run)
+	})
+	if wErr := os.MkdirAll(out, 0o755); wErr != nil {
+		err = errors.Join(err, wErr)
+	} else if wErr := writeWeaverReleaseJSON(filepath.Join(out, "stages.json"), results); wErr != nil {
+		err = errors.Join(err, fmt.Errorf("write stages.json: %w", wErr))
+	}
+	return err
+}
+
+// trackerStage is one rig stage of a tracker flow.
+type trackerStage struct {
+	name string
+	run  func() error
+}
+
+// trackerStageResult is how one stage ended: passed, failed or skipped.
+type trackerStageResult struct {
+	Stage  string `json:"stage"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+// runTrackerStages runs the stages in order through run. Each stage needs
+// the stack the one before it took down: once a stage fails (its stack did
+// not come up, a check failed, or its teardown failed) or the flow's context
+// ends, the remaining stages are skipped and reported as skipped.
+func runTrackerStages(ctx context.Context, flow string, stages []trackerStage, run func(string, func() error) error) ([]trackerStageResult, error) {
+	results := make([]trackerStageResult, 0, len(stages))
 	var failed []error
+	stopped := ""
 	for _, stage := range stages {
-		log.Printf("tracker flow %s: stage %s", spec.Name, stage.name)
-		if err := timeWeaverReleaseStage(stage.name, weaverReleaseStageLifecycle, stage.run); err != nil {
-			log.Printf("tracker flow %s: stage %s failed: %v", spec.Name, stage.name, err)
-			failed = append(failed, fmt.Errorf("%s: %w", stage.name, err))
+		if stopped == "" && ctx.Err() != nil {
+			stopped = "the flow's context ended"
 		}
-		if ctx.Err() != nil {
-			break
+		if stopped != "" {
+			log.Printf("tracker flow %s: stage %s skipped: %s", flow, stage.name, stopped)
+			results = append(results, trackerStageResult{Stage: stage.name, Status: "skipped", Error: stopped})
+			continue
+		}
+		log.Printf("tracker flow %s: stage %s", flow, stage.name)
+		if err := run(stage.name, stage.run); err != nil {
+			log.Printf("tracker flow %s: stage %s failed: %v", flow, stage.name, err)
+			failed = append(failed, fmt.Errorf("%s: %w", stage.name, err))
+			results = append(results, trackerStageResult{Stage: stage.name, Status: "failed", Error: err.Error()})
+			stopped = stage.name + " failed"
+			continue
+		}
+		results = append(results, trackerStageResult{Stage: stage.name, Status: "passed"})
+	}
+	var skipped []string
+	for _, r := range results {
+		if r.Status == "skipped" {
+			skipped = append(skipped, r.Stage)
 		}
 	}
-	return errors.Join(failed...)
+	if len(skipped) > 0 {
+		failed = append(failed, fmt.Errorf("skipped after %s: %s", stopped, strings.Join(skipped, ", ")))
+	}
+	return results, errors.Join(failed...)
+}
+
+const trackerRigKeyMutation = `mutation { createApiKey(name: "tracker-rig", scope: ADMIN) { rawKey } }`
+
+// mintTrackerRigKey creates the ADMIN API key the rig's stages call Weaver
+// with, through the harness's signed-in client. The key is returned only:
+// it is never logged or written to evidence.
+func mintTrackerRigKey(base string) (string, error) {
+	payload, err := json.Marshal(map[string]any{"query": trackerRigKeyMutation})
+	if err != nil {
+		return "", err
+	}
+	resp, err := postGraphQL(base, payload)
+	if err != nil {
+		return "", fmt.Errorf("tracker rig API key: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("tracker rig API key: %w", err)
+	}
+	return parseTrackerRigKey(resp.StatusCode, raw)
+}
+
+// parseTrackerRigKey reads the key from a createApiKey answer. An error
+// names the status and Weaver's messages, never the body, which would hold
+// the key.
+func parseTrackerRigKey(status int, raw []byte) (string, error) {
+	var answer struct {
+		Data struct {
+			CreateApiKey struct {
+				RawKey string `json:"rawKey"`
+			} `json:"createApiKey"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return "", fmt.Errorf("tracker rig API key: HTTP %d, undecodable answer", status)
+	}
+	if len(answer.Errors) > 0 {
+		var msgs []string
+		for _, e := range answer.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		return "", fmt.Errorf("tracker rig API key: HTTP %d: %s", status, strings.Join(msgs, "; "))
+	}
+	key := strings.TrimSpace(answer.Data.CreateApiKey.RawKey)
+	if status/100 != 2 || key == "" {
+		return "", fmt.Errorf("tracker rig API key: HTTP %d %s, no key in the answer", status, answer.Code)
+	}
+	return key, nil
 }
 
 const trackerFlowTorrentSettings = `mutation($input: GeneralSettingsInput!) { updateSettings(input: $input) { torrent { enabled dht lsd pex upnp } } }`

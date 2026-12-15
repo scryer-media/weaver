@@ -100,21 +100,41 @@ func (w *weaverAPI) gql(ctx context.Context, label, query string, vars map[strin
 	if err != nil {
 		return reply, err
 	}
+	err = decodeReply(label, resp.StatusCode, &reply)
+	w.record(label, vars, reply)
+	return reply, err
+}
+
+// decodeReply fills reply's Data and Errors from its Body. An answer that is
+// not GraphQL (a non-2xx status, or neither data nor errors, such as
+// Weaver's authentication refusal) is an error naming the label, the status
+// and Weaver's code.
+func decodeReply(label string, status int, reply *gqlReply) error {
 	var decoded struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
 			Message string `json:"message"`
 		} `json:"errors"`
+		Code string `json:"code"`
 	}
 	if err := json.Unmarshal(reply.Body, &decoded); err != nil {
-		return reply, fmt.Errorf("%s: HTTP %d, undecodable answer %q", label, resp.StatusCode, snippet(reply.Body))
+		return fmt.Errorf("%s: HTTP %d, undecodable answer %q", label, status, snippet(reply.Body))
+	}
+	if string(decoded.Data) == "null" {
+		decoded.Data = nil
 	}
 	reply.Data = decoded.Data
 	for _, e := range decoded.Errors {
 		reply.Errors = append(reply.Errors, e.Message)
 	}
-	w.record(label, vars, reply)
-	return reply, nil
+	if status/100 != 2 || (reply.Data == nil && len(reply.Errors) == 0) {
+		code := decoded.Code
+		if code == "" {
+			code = "no code"
+		}
+		return fmt.Errorf("%s: HTTP %d %s: not a GraphQL answer", label, status, code)
+	}
+	return nil
 }
 
 // record appends one exchange to the transcript; a tracker file's bytes are
@@ -146,10 +166,19 @@ func (w *weaverAPI) must(ctx context.Context, label, query string, vars map[stri
 	if len(reply.Errors) > 0 {
 		return fmt.Errorf("%s: %s", label, strings.Join(reply.Errors, "; "))
 	}
-	if out != nil {
-		return json.Unmarshal(reply.Data, out)
+	return decodeData(label, reply, out)
+}
+
+// decodeData decodes reply's data into out (none when out is nil). A reply
+// without data is an error naming the label.
+func decodeData(label string, reply gqlReply, out any) error {
+	if out == nil {
+		return nil
 	}
-	return nil
+	if reply.Data == nil {
+		return fmt.Errorf("%s: the answer holds no data", label)
+	}
+	return json.Unmarshal(reply.Data, out)
 }
 
 // ---- the tracker file -----------------------------------------------------------
@@ -485,8 +514,13 @@ type weaverNet struct {
 }
 
 type weaverWindow struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+	// From and To are the times of the session's started and stopped
+	// lines in the tracker log; FromLine is the log's length when the
+	// session began and ToLine its stopped line.
+	From     string `json:"from"`
+	To       string `json:"to"`
+	FromLine int    `json:"from_line"`
+	ToLine   int    `json:"to_line"`
 	// TableAfter and TableThrough bound the UNIT3D announces-table rows of
 	// the window by id.
 	TableAfter   int64 `json:"table_after,omitempty"`
@@ -566,13 +600,11 @@ func (r *rig) weaverLeg(out string, cfg weaverConfig, keep bool) (err error) {
 			logf("evidence: %v", evErr)
 		}
 		leg.removeSidecars()
-		if !keep {
-			if downErr := r.down(); downErr != nil {
-				logf("down: %v", downErr)
-			}
-		}
 		if err == nil && !res.Passed {
 			err = fmt.Errorf("weaver leg failed; see %s", filepath.Join(out, "weaver.json"))
+		}
+		if !keep {
+			err = r.teardown(err)
 		}
 	}()
 	return leg.run()
@@ -679,7 +711,10 @@ func (l *weaverLeg) ocelotClientUnset() error {
 		if err != nil {
 			return err
 		}
-		from := time.Now()
+		mark, err := r.announceMark()
+		if err != nil {
+			return err
+		}
 		var added struct {
 			Added submitReply `json:"submitTorrent"`
 		}
@@ -704,8 +739,8 @@ func (l *weaverLeg) ocelotClientUnset() error {
 		}); err != nil {
 			return err
 		}
-		line, err := r.waitAnnounce(func(a announceLine) bool {
-			return a.Key == l.clientKey && !a.Time.Before(from)
+		line, _, err := r.waitAnnounceFrom(mark, func(a announceLine) bool {
+			return a.Key == l.clientKey
 		})
 		if err != nil {
 			return fmt.Errorf("Weaver's announce with the client unset: %w", err)
@@ -1104,15 +1139,19 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	if err := l.startSniffer(weaverSniffer, "container:"+l.cfg.container, hostFile, "-ports", sessionPorts(l.res.Network.WeaverBasePort)); err != nil {
 		return err
 	}
-	from := time.Now()
+	// Weaver's session in this variant is the tracker log from here on.
+	from, err := r.announceMark()
+	if err != nil {
+		return err
+	}
 
 	// The seeder is in the swarm (up waited for it in A; B starts it again).
 	if variant != "a" {
 		if err := r.within(func(ctx context.Context) error { return l.seeder.start(ctx, s.InfoHash) }); err != nil {
 			return err
 		}
-		if _, err := r.waitAnnounce(func(a announceLine) bool {
-			return a.Key == s.Keys["seeder"] && a.Event == "started" && !a.Time.Before(from) && a.Status == 200
+		if _, _, err := r.waitAnnounceFrom(from, func(a announceLine) bool {
+			return a.Key == s.Keys["seeder"] && a.Event == "started" && a.Status == 200
 		}); err != nil {
 			return fmt.Errorf("seeder back in the swarm: %w", err)
 		}
@@ -1155,8 +1194,8 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	}
 	res.check(tag+": Weaver downloaded from the seeder under the rule", t.Private && t.TrackerRule.covers(l.host) && strings.EqualFold(strText(t.Infohash), s.InfoHash),
 		"torrent %d %s state %s private %t rule %s trackers %s", t.ID, strText(t.Infohash), t.State, t.Private, t.TrackerRule, trackerText(t))
-	weaverStarted, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == l.clientKey && a.Event == "started" && !a.Time.Before(from)
+	weaverStarted, startedAt, err := r.waitAnnounceFrom(from, func(a announceLine) bool {
+		return a.Key == l.clientKey && a.Event == "started"
 	})
 	if err != nil {
 		return fmt.Errorf("Weaver's started announce: %w", err)
@@ -1186,12 +1225,15 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	}
 
 	// The seeder leaves; the leecher downloads from Weaver alone.
-	stopAt := time.Now()
+	stopAt, err := r.announceMark()
+	if err != nil {
+		return err
+	}
 	if err := r.within(func(ctx context.Context) error { return l.seeder.stop(ctx, s.InfoHash) }); err != nil {
 		return err
 	}
-	if _, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == s.Keys["seeder"] && a.Event == "stopped" && !a.Time.Before(stopAt)
+	if _, _, err := r.waitAnnounceFrom(stopAt, func(a announceLine) bool {
+		return a.Key == s.Keys["seeder"] && a.Event == "stopped"
 	}); err != nil {
 		return fmt.Errorf("seeder's stopped announce: %w", err)
 	}
@@ -1221,7 +1263,10 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 			return err
 		}
 	}
-	leechFrom := time.Now()
+	leechFrom, err := r.announceMark()
+	if err != nil {
+		return err
+	}
 	if err := r.within(func(ctx context.Context) error { return l.leecher.addTorrent(ctx, s.Torrents["leecher"], false) }); err != nil {
 		return fmt.Errorf("leecher add: %w", err)
 	}
@@ -1250,18 +1295,21 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 	res.check(tag+": Weaver's uploaded count matches what the leecher took from it", up.UploadedBytes == leeched.Downloaded && up.UploadedBytes >= s.Size,
 		"Weaver uploadedBytes %d; leecher downloaded %d; payload %d bytes", up.UploadedBytes, leeched.Downloaded, s.Size)
 	leecherKey := s.Keys["leecher"]
-	leecherStarted, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == leecherKey && a.Event == "started" && !a.Time.Before(leechFrom)
+	leecherStarted, _, err := r.waitAnnounceFrom(leechFrom, func(a announceLine) bool {
+		return a.Key == leecherKey && a.Event == "started"
 	})
 	if err != nil {
 		return err
 	}
-	stopLeech := time.Now()
+	stopLeech, err := r.announceMark()
+	if err != nil {
+		return err
+	}
 	if err := r.within(func(ctx context.Context) error { return l.leecher.stop(ctx, s.InfoHash) }); err != nil {
 		return err
 	}
-	if _, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == leecherKey && a.PeerID == leecherStarted.PeerID && a.Event == "stopped" && !a.Time.Before(stopLeech)
+	if _, _, err := r.waitAnnounceFrom(stopLeech, func(a announceLine) bool {
+		return a.Key == leecherKey && a.PeerID == leecherStarted.PeerID && a.Event == "stopped"
 	}); err != nil {
 		return fmt.Errorf("leecher's stopped announce: %w", err)
 	}
@@ -1291,14 +1339,14 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 			return err
 		}
 	}
-	weaverStopped, err := r.waitAnnounce(func(a announceLine) bool {
-		return a.Key == l.clientKey && a.PeerID == weaverStarted.PeerID && a.Event == "stopped" && !a.Time.Before(weaverStarted.Time)
+	weaverStopped, stoppedAt, err := r.waitAnnounceFrom(startedAt+1, func(a announceLine) bool {
+		return a.Key == l.clientKey && a.PeerID == weaverStarted.PeerID && a.Event == "stopped"
 	})
 	if err != nil {
 		return fmt.Errorf("Weaver's stopped announce: %w", err)
 	}
 	_ = endAt
-	win := weaverWindow{From: mdt(from), To: mdt(weaverStopped.Time)}
+	win := weaverWindow{From: mdt(weaverStarted.Time), To: mdt(weaverStopped.Time), FromLine: from, ToLine: stoppedAt}
 	if prev, ok := l.res.Windows["a"]; ok && variant != "a" {
 		win.TableAfter = prev.TableThrough
 	}
@@ -1346,7 +1394,7 @@ func (l *weaverLeg) transfer(variant, leecherCapture, leecherFile string, seedin
 		WeaverPort: portOf(peerAddr), ClientKey: l.clientKey, WeaverPeerID: weaverStarted.PeerID,
 		RequireEncryption: variant == "b", Ocelot: r.spec.name == "private-tracker-ocelot",
 		Leecher: leecherCap, Proxy: proxyCap, Host: hostCap, Lines: lines, Route: routeFor(r.spec.name),
-		From: from, Through: weaverStopped.Time,
+		From: from, Through: stoppedAt,
 	}
 	for _, c := range judgeWeaverWire(in) {
 		res.check(c.Name, c.OK, "%s", c.Detail)
@@ -1497,8 +1545,9 @@ func (l *weaverLeg) startSniffer(name, network, file string, args ...string) err
 	r := l.r
 	_, _ = r.dockerOutput(r.ctx, "rm", "-f", name)
 	_ = os.Remove(file)
-	run := []string{"run", "-d", "--name", name, "--network", network, "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
-		"-v", filepath.Join(r.runDir, "capture") + ":/ptr/capture", "ptr-tools:local", "sniff", "-out", "/ptr/capture/" + filepath.Base(file)}
+	run := append([]string{"run", "-d", "--name", name}, r.sidecarLabels()...)
+	run = append(run, "--network", network, "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
+		"-v", filepath.Join(r.runDir, "capture")+":/ptr/capture", "ptr-tools:local", "sniff", "-out", "/ptr/capture/"+filepath.Base(file))
 	if err := r.within(func(ctx context.Context) error {
 		_, err := r.dockerOutput(ctx, append(run, args...)...)
 		return err
@@ -1527,8 +1576,9 @@ func (l *weaverLeg) stopSniffer(name string) error {
 	return l.r.within(func(ctx context.Context) error { return l.r.stopGracefully(ctx, name, name) })
 }
 
-// removeSidecars removes the containers the leg started itself. It runs at
-// teardown, after the run's context may have ended.
+// removeSidecars removes the containers the leg started itself, by name,
+// before its evidence is collected. It runs at teardown, after the run's
+// context may have ended; the rig's down sweeps the rest by label.
 func (l *weaverLeg) removeSidecars() {
 	ctx := context.WithoutCancel(l.r.ctx)
 	for _, name := range l.extra {
@@ -1589,8 +1639,9 @@ func (l *weaverLeg) plaintextProbe(ctx context.Context, name, addr, infoHash str
 	name = r.sidecar(name)
 	_, _ = r.dockerOutput(ctx, "rm", "-f", name)
 	l.extra = append(l.extra, name)
-	out, err := r.dockerOutput(ctx, "run", "--name", name, "--network", network, "ptr-tools:local",
-		"probe", "-addr", addr, "-infohash", infoHash)
+	run := append([]string{"run", "--name", name}, r.sidecarLabels()...)
+	out, err := r.dockerOutput(ctx, append(run, "--network", network, "ptr-tools:local",
+		"probe", "-addr", addr, "-infohash", infoHash)...)
 	if err != nil {
 		return probeResult{}, err
 	}
@@ -1650,6 +1701,16 @@ func readProbe(buf []byte, readErr error) (probeResult, error) {
 
 // weaverWireInput is what one variant's wire verdicts read, after every
 // capture of the variant has stopped.
+// sessionLines is lines from line from through line through, both clamped
+// to the log.
+func sessionLines(lines []announceLine, from, through int) []announceLine {
+	from, through = max(from, 0), min(through+1, len(lines))
+	if from >= through {
+		return nil
+	}
+	return lines[from:through]
+}
+
 type weaverWireInput struct {
 	Variant     string
 	InfoHash    string
@@ -1669,8 +1730,10 @@ type weaverWireInput struct {
 	// Lines are the tracker proxy's request log.
 	Lines []announceLine
 	Route func([]string) (string, string)
-	// From and Through bound Weaver's session in the log.
-	From, Through time.Time
+	// From and Through bound Weaver's session in the log, by line: from
+	// line From (the log's length before the session) through line Through
+	// (its stopped announce).
+	From, Through int
 }
 
 // sessionPorts lists the base port and the seven after it.
@@ -1773,8 +1836,8 @@ func judgeWeaverWire(in weaverWireInput) []smokeCheck {
 	var numwants, crypto, others []string
 	var cryptoMissing int
 	asQbit := strings.HasPrefix(in.WeaverPeerID, "-qB")
-	for _, a := range in.Lines {
-		if a.Action != "announce" || a.Key != in.ClientKey || a.Time.Before(in.From) || a.Time.After(in.Through) {
+	for _, a := range sessionLines(in.Lines, in.From, in.Through) {
+		if a.Action != "announce" || a.Key != in.ClientKey {
 			continue
 		}
 		if a.PeerID != in.WeaverPeerID {
@@ -2094,6 +2157,17 @@ func rewriteAnnounce(raw []byte, announce string) ([]byte, string, error) {
 	}
 	sum := sha1.Sum(info)
 	return out.Bytes(), hex.EncodeToString(sum[:]), nil
+}
+
+// captureMark is how many lines readCaptureFile reads from path now, none
+// before the sniffer has written any. Taken before an action, it marks where
+// the capture's lines for the action begin.
+func captureMark(path string) (int, error) {
+	lines, err := readCaptureFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	return len(lines), err
 }
 
 func readCaptureFile(path string) ([]sniffLine, error) {

@@ -4,6 +4,8 @@
 package weaver
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,5 +110,108 @@ func TestTrackerFlowTorrentSettingsMatchTheSchema(t *testing.T) {
 	}
 	if err := schema.CheckVariable("GeneralSettingsInput!", trackerFlowTorrentSettingsInput()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Once a stage fails, the stages after it are reported as skipped and never
+// run, and the flow fails naming both.
+func TestTrackerStagesStopAtTheFirstFailure(t *testing.T) {
+	var ran []string
+	stage := func(name string, err error) trackerStage {
+		return trackerStage{name, func() error { ran = append(ran, name); return err }}
+	}
+	stages := []trackerStage{
+		stage("tracker-smoke", nil),
+		stage("tracker-weaver", errors.New("checks failed")),
+		stage("tracker-seedgoals-ratio", nil),
+		stage("tracker-seedgoals-seedtime", nil),
+	}
+	results, err := runTrackerStages(context.Background(), "tracker-unit3d", stages, func(_ string, run func() error) error { return run() })
+	if !slices.Equal(ran, []string{"tracker-smoke", "tracker-weaver"}) {
+		t.Fatalf("ran %v", ran)
+	}
+	var got []string
+	for _, r := range results {
+		got = append(got, r.Stage+"="+r.Status)
+	}
+	want := []string{"tracker-smoke=passed", "tracker-weaver=failed", "tracker-seedgoals-ratio=skipped", "tracker-seedgoals-seedtime=skipped"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("results %v, want %v", got, want)
+	}
+	if err == nil || !strings.Contains(err.Error(), "tracker-weaver: checks failed") ||
+		!strings.Contains(err.Error(), "skipped after tracker-weaver failed: tracker-seedgoals-ratio, tracker-seedgoals-seedtime") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A first stage that fails skips every other stage.
+func TestTrackerStagesSkipAllAfterTheSmokeFails(t *testing.T) {
+	calls := 0
+	stages := []trackerStage{
+		{"tracker-smoke", func() error { calls++; return errors.New("compose up: exit status 1") }},
+		{"tracker-weaver", func() error { calls++; return nil }},
+	}
+	results, err := runTrackerStages(context.Background(), "f", stages, func(_ string, run func() error) error { return run() })
+	if calls != 1 || results[1].Status != "skipped" || err == nil {
+		t.Fatalf("calls %d, results %+v, err %v", calls, results, err)
+	}
+}
+
+// Stages that all pass leave the flow passing.
+func TestTrackerStagesAllPass(t *testing.T) {
+	stages := []trackerStage{{"a", func() error { return nil }}, {"b", func() error { return nil }}}
+	results, err := runTrackerStages(context.Background(), "f", stages, func(_ string, run func() error) error { return run() })
+	if err != nil || len(results) != 2 || results[0].Status != "passed" || results[1].Status != "passed" {
+		t.Fatalf("results %+v, err %v", results, err)
+	}
+}
+
+// A flow whose context has ended runs no further stage.
+func TestTrackerStagesSkipOnceTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stages := []trackerStage{
+		{"a", func() error { cancel(); return nil }},
+		{"b", func() error { t.Fatal("b ran"); return nil }},
+	}
+	results, err := runTrackerStages(ctx, "f", stages, func(_ string, run func() error) error { return run() })
+	if results[0].Status != "passed" || results[1].Status != "skipped" || err == nil {
+		t.Fatalf("results %+v, err %v", results, err)
+	}
+}
+
+// The tracker rig's teardown order comes from this table: the rig's
+// namespace-sharing sidecar is in it, under the service it joins.
+func TestTrackerRigCaptureSharesTheLeechersNamespace(t *testing.T) {
+	if composeNetworkNamespaceParents["ptr-capture"] != "qbittorrent-leecher" {
+		t.Fatalf("ptr-capture's parent is %q", composeNetworkNamespaceParents["ptr-capture"])
+	}
+}
+
+// The rig's key is ADMIN, and its answer is read without the body reaching
+// an error.
+func TestTrackerRigKey(t *testing.T) {
+	schema, err := gqlcheck.Load(filepath.Join(weaverRepoRoot(), "api", "graphql", "schema.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Check(trackerRigKeyMutation); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(trackerRigKeyMutation, "scope: ADMIN") {
+		t.Fatalf("mutation %s", trackerRigKeyMutation)
+	}
+	key, err := parseTrackerRigKey(200, []byte(`{"data":{"createApiKey":{"rawKey":"wk_abc"}}}`))
+	if err != nil || key != "wk_abc" {
+		t.Fatalf("key %q, err %v", key, err)
+	}
+	for status, body := range map[int]string{
+		401: `{"code":"AUTHENTICATION_REQUIRED","error":"authentication required"}`,
+		200: `{"data":null,"errors":[{"message":"forbidden"}]}`,
+		502: `{"data":{"createApiKey":{"rawKey":"wk_leak"}}}`,
+	} {
+		_, err := parseTrackerRigKey(status, []byte(body))
+		if err == nil || strings.Contains(err.Error(), "wk_") {
+			t.Fatalf("HTTP %d: err %v", status, err)
+		}
 	}
 }

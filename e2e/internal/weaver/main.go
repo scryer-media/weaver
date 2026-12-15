@@ -323,7 +323,7 @@ func Run(args []string, programName string) {
 		return
 	}
 
-	startHarnessRun(args[0])
+	owner := startHarnessRun(args[0])
 
 	switch args[0] {
 	case "filesystem":
@@ -354,6 +354,9 @@ func Run(args []string, programName string) {
 	}
 	if !commandSkipsContainerPreflight(args[0]) {
 		defer mustActivateContainerEngine()()
+	}
+	if owner {
+		sweepDeadHarnessRuns(args[0])
 	}
 
 	if args[0] != "scenarios" && args[0] != "full" && args[0] != "release-gate" {
