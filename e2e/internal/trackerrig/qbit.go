@@ -150,8 +150,9 @@ func (q *qbit) addTorrentAs(ctx context.Context, torrentPath string, complete, s
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	_ = w.WriteField("savepath", "/qbittorrent-downloads")
-	_ = w.WriteField("skip_checking", fmt.Sprint(complete))
-	_ = w.WriteField("paused", fmt.Sprint(stopped))
+	// qBittorrent 5.3 reads seedMode and stopped; it no longer reads
+	// skip_checking or paused.
+	_ = w.WriteField("seedMode", fmt.Sprint(complete))
 	_ = w.WriteField("stopped", fmt.Sprint(stopped))
 	part, _ := w.CreateFormFile("torrents", filepath.Base(torrentPath))
 	_, _ = part.Write(raw)
