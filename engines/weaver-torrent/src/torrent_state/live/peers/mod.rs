@@ -852,7 +852,15 @@ impl PeerStates {
     /// going with it (libtorrent `peer_list::update_peer_port` keeps one
     /// entry per address). One being dialled stays, and the two connections
     /// settle as [`Self::keeps_incoming`] says.
-    pub(crate) fn listens_at(&self, handle: PeerHandle, listen: SocketAddr) {
+    ///
+    /// Returns the handle that left and the one that took it in, when one
+    /// did: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn listens_at(
+        &self,
+        handle: PeerHandle,
+        listen: SocketAddr,
+    ) -> Option<(PeerHandle, PeerHandle)> {
         let connected = self.with_peer_mut(handle, "update outgoing addr", |peer| {
             peer.listens_at(listen, self);
             peer.connected_out().is_some()
@@ -864,15 +872,12 @@ impl PeerStates {
                 .allow_multiple_connections_per_ip
                 .load(Ordering::Relaxed)
         {
-            return;
+            return None;
         }
         let _admission = self.admission.lock();
-        let Some((_, mut idle)) = self
+        let (_, mut idle) = self
             .states
-            .remove_if(&there, |_, peer| peer.connected_out().is_none())
-        else {
-            return;
-        };
+            .remove_if(&there, |_, peer| peer.connected_out().is_none())?;
         self.unindex(there, &idle);
         idle.set_indexed(Indexed::default());
         self.untracked_leaving.lock().remove(&there);
@@ -883,11 +888,13 @@ impl PeerStates {
         });
         if joined.is_some() {
             self.count_out(there, idle.get_state());
+            Some((there, handle))
         } else {
             // The entry left the list meanwhile: the idle one stays.
             self.smart_ban.lock().moved(handle, there);
             idle.settle_idle(self);
             self.states.insert(there, idle);
+            None
         }
     }
 
@@ -900,24 +907,27 @@ impl PeerStates {
     /// files under the address moves too. A peer already listed there takes
     /// it in ([`Peer::absorb`]). Every close of a peer on the list passes
     /// here once it has settled.
-    pub(crate) fn settle_where_it_listens(&self, handle: PeerHandle) {
+    ///
+    /// Returns the handle it left and the one it is listed at now, when it
+    /// moved: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn settle_where_it_listens(
+        &self,
+        handle: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
         if self
             .allow_multiple_connections_per_ip
             .load(Ordering::Relaxed)
         {
-            return;
+            return None;
         }
         let _admission = self.admission.lock();
         let mut to = None;
-        let Some((_, mut peer)) = self.states.remove_if(&handle, |_, peer| {
+        let (_, mut peer) = self.states.remove_if(&handle, |_, peer| {
             to = peer.moves_to();
             to.is_some()
-        }) else {
-            return;
-        };
-        let Some(to) = to else {
-            return;
-        };
+        })?;
+        let to = to?;
         self.unindex(handle, &peer);
         peer.set_indexed(Indexed::default());
         self.smart_ban.lock().moved(handle, to);
@@ -937,6 +947,7 @@ impl PeerStates {
             self.states.insert(to, peer);
         }
         self.candidates_changed.notify_one();
+        Some((handle, to))
     }
 
     /// The connection of the peer at `handle` closed at `closed_at`, in an
@@ -947,7 +958,8 @@ impl PeerStates {
         self.with_peer_mut(handle, "connection_closed", |peer| {
             self.connection_closed(peer, closed_at, failed, false)
         });
-        self.settle_where_it_listens(handle);
+        // A list with no pieces of its own: nothing else names the peer.
+        let _ = self.settle_where_it_listens(handle);
     }
 
     // `count` peers left the list as no tracker or the operator named them:

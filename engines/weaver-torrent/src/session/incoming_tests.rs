@@ -3217,3 +3217,73 @@ async fn pex_names_a_peer_once_where_it_listens_before_and_after_its_entry_moves
     );
     session.stop().await;
 }
+
+// A peer that connected to us, sent a bad block of a piece and closed is
+// listed where it listens before the piece fails its hash check; the record
+// of that block names it there, so when the piece later passes from
+// another peer, the bad block is its, and it is banned (libtorrent keeps
+// the `torrent_peer` of each block, its port changed in place by
+// `peer_list::update_peer_port`; `smart_ban_plugin::on_piece_passed`).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_moved_where_it_listens_is_blamed_for_the_bad_block_it_sent() {
+    use crate::{
+        peer_protocol::{Message, Piece},
+        tests::embedder_util::TestTorrent,
+    };
+    let t = TestTorrent::new("moved_blamed", 32768, 32768)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("moved_blamed").unwrap();
+    let (session, _dials) = dialling(&dir).await;
+    let (handle, live) = running(&session, &t, false).await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+
+    let mut liar = connected_from(&session, &live, from, Some(6881), 0x80).await;
+    liar.send(Message::Unchoke).await;
+    let asked = liar.next_block_request().await.unwrap();
+    let bad = vec![0xa5; asked.length as usize];
+    liar.send(Message::Piece(Piece::from_data(
+        asked.index,
+        asked.begin,
+        &bad,
+    )))
+    .await;
+    // The connection reads the block before the hang-up after it.
+    while live.stats_snapshot().fetched_bytes < u64::from(asked.length) {
+        tokio::task::yield_now().await;
+    }
+    drop(liar);
+    while entries_at(&live, from.ip()) != [listen] {
+        tokio::task::yield_now().await;
+    }
+
+    let content = t.content.clone();
+    let mut honest = connected_from(
+        &session,
+        &live,
+        "10.0.0.2:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    honest.send(Message::Unchoke).await;
+    let serving = tokio::spawn(async move {
+        while let Some(asked) = honest.next_block_request().await {
+            let begin = asked.begin as usize;
+            let block = &content[begin..begin + asked.length as usize];
+            honest
+                .send(Message::Piece(Piece::from_data(
+                    asked.index,
+                    asked.begin,
+                    block,
+                )))
+                .await;
+        }
+    });
+    handle.wait_until_completed().await.unwrap();
+    assert!(live.peer_states().is_banned(from.ip()));
+    assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
+    serving.abort();
+    session.stop().await;
+}

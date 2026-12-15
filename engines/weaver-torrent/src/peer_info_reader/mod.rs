@@ -1184,7 +1184,8 @@ impl PeerConnectionHandler for Handler {
             && let Some(port) = extended_handshake.port().filter(|&port| port != 0)
         {
             let listen = SocketAddr::new(self.addr.ip(), port);
-            self.peers.listens_at(self.addr.into(), listen);
+            // A fetch holds no pieces: nothing else names the peer.
+            let _ = self.peers.listens_at(self.addr.into(), listen);
         }
         // A peer that names no ut_metadata stays connected, and is not
         // asked (libtorrent `ut_metadata_peer_plugin::on_extension_handshake`

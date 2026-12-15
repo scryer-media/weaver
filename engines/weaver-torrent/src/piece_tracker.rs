@@ -661,6 +661,28 @@ impl PieceTracker {
         Some(slot.senders)
     }
 
+    /// The peer at `from` is listed at `to` now: the record of who sent each
+    /// block of the pieces not yet handed to their hash check names it
+    /// there, so a failure blames it where it is (libtorrent keeps a
+    /// block's `torrent_peer`, whose port `peer_list::update_peer_port`
+    /// changes in place). The cost is that of the pieces in progress.
+    pub fn peer_moved(&mut self, from: PeerHandle, to: PeerHandle) {
+        let rename = |senders: &mut Senders| {
+            for sender in senders.0.iter_mut().flatten() {
+                if *sender == from {
+                    *sender = to;
+                }
+            }
+        };
+        self.senders.values_mut().for_each(rename);
+        for piece in self.inflight.keys() {
+            let mut slot = self.slots.lock_also(*piece);
+            if let Some(senders) = slot.as_deref_mut().and_then(|slot| slot.senders.as_mut()) {
+                rename(senders);
+            }
+        }
+    }
+
     /// Mark piece as downloaded after successful hash verification.
     pub fn mark_piece_hash_ok(&mut self, piece: ValidPieceIndex) {
         self.chunks.mark_piece_downloaded(piece);

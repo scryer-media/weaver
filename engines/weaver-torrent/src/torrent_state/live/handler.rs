@@ -559,7 +559,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             && let Some(ip) = self.addr.ip()
         {
             let listen = SocketAddr::new(ip, port);
-            self.state.peers.listens_at(self.addr, listen);
+            if let Some((from, to)) = self.state.peers.listens_at(self.addr, listen) {
+                self.state.peer_moved(from, to);
+            }
         }
 
         Ok(())

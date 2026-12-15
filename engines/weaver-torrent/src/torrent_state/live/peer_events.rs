@@ -378,7 +378,9 @@ impl PeerHandler {
         // once a tracker answered.
         peers.untracked_closed(handle);
         // A peer that connected to us is dialled where it said it listens.
-        peers.settle_where_it_listens(handle);
+        if let Some((from, to)) = peers.settle_where_it_listens(handle) {
+            self.state.peer_moved(from, to);
+        }
         if rendezvous
             && let Some(at) = handle.addr()
             && let Some(introducer) = peers.introducer(at)
