@@ -68,6 +68,7 @@ export const nextNl: LocaleDictionary = {
   "next.attention.quotaReached": "Providerquotum bereikt",
   "next.attention.scheduleHold":
     "Downloads worden door een planning tegengehouden",
+  "next.attention.waitingForWifi": "Wacht op wifi",
   "next.attention.resumes": "hervat om {{time}}",
   "next.provider.state.healthy": "gezond",
   "next.provider.state.degraded": "verslechterd",
@@ -2686,6 +2687,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Vastgehouden door een pauze",
   "next.torrents.stated.HELD_SCHEDULED": "Vastgehouden door de planning",
   "next.torrents.stated.HELD_SPEED_TEST": "Vastgehouden voor een snelheidstest",
+  "next.torrents.stated.HELD_WIFI": "Vastgehouden tot er weer wifi is",
   "next.torrents.stated.FETCH_TRACKERS": "Trackers om peers vragen",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Trackers, DHT en LSD om peers vragen",

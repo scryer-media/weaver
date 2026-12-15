@@ -1015,17 +1015,22 @@ export function DownloadsPage() {
       ? t("jobs.serverQuotaBadge")
       : t("jobs.egressQuotaBadge");
 
-  // A speed test holds the queue on its own, apart from a pause.
+  // A speed test, and a device off Wi-Fi, hold the queue apart from a pause.
+  const offWifi = downloadBlock.kind === "WIFI";
   const heldBy =
     downloadBlock.kind === "SPEED_TEST"
       ? t("jobs.speedTestBadge")
-      : t("next.downloads.waitPaused");
+      : offWifi
+        ? t("jobs.wifiBadge")
+        : t("next.downloads.waitPaused");
+  // Resuming does not bring Wi-Fi back, so the control offers the pause.
+  const weaverPaused = isPaused && !offWifi;
 
   /** What stands in for time left while a download is held; null when it is not. */
   const heldValue = useCallback(
     (job: JobData): string | null => {
       if (statusToken(job.status) === "paused")
-        return t("next.downloads.waitPaused");
+        return offWifi ? heldBy : t("next.downloads.waitPaused");
       if (HELD_BACK_STATUSES.has(job.status)) {
         if (blocked) return blockEta;
         if (isPaused) return heldBy;
@@ -1035,7 +1040,7 @@ export function DownloadsPage() {
       }
       return null;
     },
-    [blockEta, blocked, heldBy, isPaused, t, torrentsPaused],
+    [blockEta, blocked, heldBy, isPaused, offWifi, t, torrentsPaused],
   );
   const holdValue = useCallback(
     (job: JobData): string | null =>
@@ -1086,7 +1091,7 @@ export function DownloadsPage() {
                 pauseLabel: t(WEAVER_PAUSE.pause),
                 resumeLabel: t(WEAVER_PAUSE.resume),
                 resumingInKey: WEAVER_PAUSE.resumingIn,
-                paused: isPaused,
+                paused: weaverPaused,
                 resumeAt,
                 onPause: (resumeAfterSecs) =>
                   void pauseAll({ resumeAfterSecs }),
@@ -1130,7 +1135,7 @@ export function DownloadsPage() {
           />
           <PauseControl
             target={WEAVER_PAUSE}
-            paused={isPaused}
+            paused={weaverPaused}
             resumeAt={resumeAt}
             onPause={(resumeAfterSecs) => void pauseAll({ resumeAfterSecs })}
             onResume={() => void resumeAll({})}
@@ -1417,6 +1422,7 @@ export function DownloadsPage() {
                   onCancel={askCancelRow}
                   torrents={torrents}
                   seedingColumn={seedingColumn}
+                  offWifi={offWifi}
                   heldOf={heldValue}
                   holdOf={holdValue}
                   diskOf={diskValue}
@@ -1599,6 +1605,8 @@ interface QueueGroupProps {
   statusLabel: (status: string) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
+  /** The device's Wi-Fi holds the whole queue, so no resume moves its rows. */
+  offWifi: boolean;
   heldOf: (job: JobData) => string | null;
   holdOf: (job: JobData) => string | null;
   /** What the download is doing with its disk, in full, while the row shows it. */
@@ -1627,6 +1635,7 @@ const QueueGroup = memo(function QueueGroup({
   statusLabel,
   onPause,
   onCancel,
+  offWifi,
   heldOf,
   holdOf,
   diskOf,
@@ -1657,7 +1666,9 @@ const QueueGroup = memo(function QueueGroup({
         note={
           DOWNLOAD_GROUP_NOTE[group] === null
             ? undefined
-            : t(DOWNLOAD_GROUP_NOTE[group])
+            : offWifi && group === "paused"
+              ? t("next.attention.waitingForWifi")
+              : t(DOWNLOAD_GROUP_NOTE[group])
         }
       />
       {sorted.map((job) => {

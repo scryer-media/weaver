@@ -67,6 +67,7 @@ export const nextEl: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} διαδοχικές αποτυχίες",
   "next.attention.quotaReached": "Εξαντλήθηκε η ποσόστωση του παρόχου",
   "next.attention.scheduleHold": "Οι λήψεις έχουν ανασταλεί από χρονοπρόγραμμα",
+  "next.attention.waitingForWifi": "Αναμονή για Wi-Fi",
   "next.attention.resumes": "συνέχιση {{time}}",
   "next.provider.state.healthy": "υγιής",
   "next.provider.state.degraded": "υποβαθμισμένος",
@@ -2736,6 +2737,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Σε αναμονή λόγω παύσης",
   "next.torrents.stated.HELD_SCHEDULED": "Σε αναμονή λόγω χρονοπρογράμματος",
   "next.torrents.stated.HELD_SPEED_TEST": "Σε αναμονή για δοκιμή ταχύτητας",
+  "next.torrents.stated.HELD_WIFI": "Σε αναμονή μέχρι να επανέλθει το Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Αναζήτηση peer από tracker",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Αναζήτηση peer από tracker, DHT και LSD",

@@ -98,6 +98,7 @@ const cs: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Kvóta serveru",
   "jobs.serverQuotaEta": "Čeká se na kvótu serveru",
   "jobs.speedTestBadge": "Testování",
+  "jobs.wifiBadge": "Bez Wi-Fi",
 
   // Table headers
   "table.name": "Název",

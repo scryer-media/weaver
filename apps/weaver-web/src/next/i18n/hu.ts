@@ -65,6 +65,7 @@ export const nextHu: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} egymást követő hiba",
   "next.attention.quotaReached": "Elérte a szolgáltatói kvótát",
   "next.attention.scheduleHold": "A letöltéseket egy ütemezés visszatartja",
+  "next.attention.waitingForWifi": "Várakozás Wi-Fire",
   "next.attention.resumes": "folytatás: {{time}}",
   "next.provider.state.healthy": "egészséges",
   "next.provider.state.degraded": "korlátozott",
@@ -2674,6 +2675,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Szüneteltetés tartja vissza",
   "next.torrents.stated.HELD_SCHEDULED": "Ütemezés tartja vissza",
   "next.torrents.stated.HELD_SPEED_TEST": "Sebességteszt miatt visszatartva",
+  "next.torrents.stated.HELD_WIFI": "Visszatartva, amíg nincs Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Peerek kérése a trackerektől",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",

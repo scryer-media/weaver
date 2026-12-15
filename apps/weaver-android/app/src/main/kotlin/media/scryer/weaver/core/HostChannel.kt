@@ -114,6 +114,9 @@ object HostChannel {
         return JSONObject().put("type", "storage").put("volumes", list).toString()
     }
 
+    /** Whether the device keeps Weaver to Wi-Fi and is off it. */
+    fun wifiLine(off: Boolean): String = JSONObject().put("type", "wifi").put("off", off).toString()
+
     /** The network snapshot line the app writes on the server's stdin. */
     fun networkLine(interfaces: List<NetInterface>): String {
         val list = JSONArray()

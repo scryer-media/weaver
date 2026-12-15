@@ -66,6 +66,7 @@ export const nextNb: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} feil på rad",
   "next.attention.quotaReached": "Leverandørens kvote er nådd",
   "next.attention.scheduleHold": "Nedlastinger holdes tilbake av en tidsplan",
+  "next.attention.waitingForWifi": "Venter på Wi-Fi",
   "next.attention.resumes": "fortsetter {{time}}",
   "next.provider.state.healthy": "i orden",
   "next.provider.state.degraded": "redusert",
@@ -2634,6 +2635,7 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Holdt av en pause",
   "next.torrents.stated.HELD_SCHEDULED": "Holdt av tidsplanen",
   "next.torrents.stated.HELD_SPEED_TEST": "Holdt for en hastighetstest",
+  "next.torrents.stated.HELD_WIFI": "Holdt tilbake til Wi-Fi er tilbake",
   "next.torrents.stated.FETCH_TRACKERS": "Spør sporere etter likemenn",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Spør sporere, DHT og LSD etter likemenn",

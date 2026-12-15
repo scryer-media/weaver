@@ -306,6 +306,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         return DeviceFacts(
             storage = storage,
             pickedStorage = app.settings.storageRoot,
+            wifiOnly = app.settings.wifiOnly,
             startOnBoot = app.settings.startOnBoot,
             batteryUnrestricted = power.isIgnoringBatteryOptimizations(packageName),
             canChangeBattery = batteryIntent.resolveActivity(packageManager) != null,
@@ -436,6 +437,11 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         deviceRequested = false
         render()
         if (screen == Screen.WEB) web.load(origin, FOLDER_SETTINGS_PATH)
+    }
+
+    override fun setWifiOnly(enabled: Boolean) {
+        app.settings.wifiOnly = enabled
+        renderNative(force = false)
     }
 
     override fun setStartOnBoot(enabled: Boolean) {

@@ -99,6 +99,7 @@ const el: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Ποσόστωση διακομιστή",
   "jobs.serverQuotaEta": "Αναμονή για την ποσόστωση του διακομιστή",
   "jobs.speedTestBadge": "Δοκιμή",
+  "jobs.wifiBadge": "Χωρίς Wi-Fi",
 
   // Table headers
   "table.name": "Όνομα",

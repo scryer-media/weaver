@@ -97,6 +97,7 @@ const ru: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Квота сервера",
   "jobs.serverQuotaEta": "Ожидание квоты сервера",
   "jobs.speedTestBadge": "Тест",
+  "jobs.wifiBadge": "Нет Wi-Fi",
 
   // Table headers
   "table.name": "Имя",

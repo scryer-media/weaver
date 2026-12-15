@@ -67,6 +67,7 @@ export const nextTr: LocaleDictionary = {
   "next.attention.quotaReached": "Sağlayıcı kotasına ulaşıldı",
   "next.attention.scheduleHold":
     "İndirmeler bir zamanlama tarafından bekletiliyor",
+  "next.attention.waitingForWifi": "Wi-Fi bekleniyor",
   "next.attention.resumes": "sürme zamanı: {{time}}",
   "next.provider.state.healthy": "sağlıklı",
   "next.provider.state.degraded": "sorunlu",
@@ -2636,6 +2637,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Duraklatmayla bekletiliyor",
   "next.torrents.stated.HELD_SCHEDULED": "Zamanlamayla bekletiliyor",
   "next.torrents.stated.HELD_SPEED_TEST": "Hız testi için bekletiliyor",
+  "next.torrents.stated.HELD_WIFI": "Wi-Fi geri gelene kadar bekletiliyor",
   "next.torrents.stated.FETCH_TRACKERS": "İzleyicilerden eş isteniyor",
   "next.torrents.stated.FETCH_DISCOVERY":
     "İzleyicilerden, DHT'den ve LSD'den eş isteniyor",

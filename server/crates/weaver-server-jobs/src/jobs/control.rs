@@ -54,19 +54,21 @@ pub enum DownloadBlockKind {
     Scheduled,
     EgressQuota,
     ServerQuota,
+    Wifi,
 }
 
 impl DownloadBlockKind {
     // Every variant, in gate-reason label order. The Prometheus exporter
     // renders one series per variant; deriving the label set from `ALL` keeps
     // a new gate reason from silently vanishing off `/metrics`.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::None,
         Self::ManualPause,
         Self::SpeedTest,
         Self::Scheduled,
         Self::EgressQuota,
         Self::ServerQuota,
+        Self::Wifi,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -77,6 +79,7 @@ impl DownloadBlockKind {
             Self::Scheduled => "scheduled",
             Self::EgressQuota => "egress_quota",
             Self::ServerQuota => "server_quota",
+            Self::Wifi => "wifi",
         }
     }
 }
@@ -107,16 +110,20 @@ pub enum HoldOrigin {
     Manual,
     Scheduled,
     SpeedTest,
+    // The device is off Wi-Fi and its owner lets Weaver run on Wi-Fi only.
+    Wifi,
 }
 
 impl HoldOrigin {
     // Whether a pause or resume from this origin replaces or lifts a hold
     // from `other`. The operator and the schedule share one pause, each
-    // overriding the other's; a speed test's hold is its own.
+    // overriding the other's; a speed test's hold is its own, and so is the
+    // device's.
     const fn shares(self, other: Self) -> bool {
         matches!(
             (self, other),
             (Self::SpeedTest, Self::SpeedTest)
+                | (Self::Wifi, Self::Wifi)
                 | (
                     Self::Manual | Self::Scheduled,
                     Self::Manual | Self::Scheduled
@@ -130,6 +137,7 @@ impl HoldOrigin {
             Self::Manual => "paused",
             Self::Scheduled => "scheduled",
             Self::SpeedTest => "speed test",
+            Self::Wifi => "wifi",
         }
     }
 }
@@ -175,6 +183,15 @@ impl Hold {
                 HoldOwner::Class(class) => class.hold().scope,
             },
             owner,
+        }
+    }
+
+    // The device's hold while it is off Wi-Fi: nothing moves either way.
+    pub const fn wifi() -> Self {
+        Self {
+            origin: HoldOrigin::Wifi,
+            scope: HoldScope::Everything,
+            owner: HoldOwner::All,
         }
     }
 

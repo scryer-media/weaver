@@ -68,6 +68,7 @@ export const nextRo: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} eșecuri consecutive",
   "next.attention.quotaReached": "Cota furnizorului a fost atinsă",
   "next.attention.scheduleHold": "Descărcările sunt reținute de un program",
+  "next.attention.waitingForWifi": "Se așteaptă Wi-Fi",
   "next.attention.resumes": "se reia {{time}}",
   "next.provider.state.healthy": "funcțional",
   "next.provider.state.degraded": "degradat",
@@ -2749,6 +2750,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Reținut de o întrerupere",
   "next.torrents.stated.HELD_SCHEDULED": "Reținut de program",
   "next.torrents.stated.HELD_SPEED_TEST": "Reținut pentru un test de viteză",
+  "next.torrents.stated.HELD_WIFI": "Reținut până revine Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Se cer parteneri de la trackere",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Se cer parteneri de la trackere, DHT și LSD",

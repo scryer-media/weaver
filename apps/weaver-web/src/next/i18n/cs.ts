@@ -67,6 +67,7 @@ export const nextCs: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} selhání za sebou",
   "next.attention.quotaReached": "Kvóta poskytovatele je vyčerpána",
   "next.attention.scheduleHold": "Stahování zadržuje plán",
+  "next.attention.waitingForWifi": "Čeká se na Wi-Fi",
   "next.attention.resumes": "pokračuje {{time}}",
   "next.provider.state.healthy": "v pořádku",
   "next.provider.state.degraded": "omezený",
@@ -2670,6 +2671,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Zadrženo pozastavením",
   "next.torrents.stated.HELD_SCHEDULED": "Zadrženo plánem",
   "next.torrents.stated.HELD_SPEED_TEST": "Zadrženo kvůli testu rychlosti",
+  "next.torrents.stated.HELD_WIFI": "Pozdrženo do obnovení Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Dotaz na peery u trackerů",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Dotaz na peery u trackerů, v DHT a LSD",

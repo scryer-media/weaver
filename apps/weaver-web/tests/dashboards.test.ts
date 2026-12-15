@@ -254,6 +254,11 @@ test("the downloads tile names the block and when it lifts", () => {
     downloadsState(false, block({ kind: "SERVER_QUOTA" })).state,
     "serverQuota",
   );
+  // Off Wi-Fi the queue is held as a pause holds it, under its own name.
+  assert.deepEqual(downloadsState(true, block({ kind: "WIFI" })), {
+    state: "wifi",
+    liftsAtEpochMs: null,
+  });
   // A timed pause says when it lifts; a pause by hand waits to be resumed.
   assert.deepEqual(
     downloadsState(

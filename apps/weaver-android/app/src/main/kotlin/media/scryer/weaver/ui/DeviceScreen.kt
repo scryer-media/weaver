@@ -22,6 +22,7 @@ import media.scryer.weaver.server.StorageOption
 data class DeviceFacts(
     val storage: List<StorageOption>?,
     val pickedStorage: String?,
+    val wifiOnly: Boolean,
     val startOnBoot: Boolean,
     val batteryUnrestricted: Boolean,
     val canChangeBattery: Boolean,
@@ -47,6 +48,7 @@ interface DeviceActions {
     fun toggleSetupCode()
     fun pickStorage(option: StorageOption)
     fun openFolderSettings()
+    fun setWifiOnly(enabled: Boolean)
     fun setStartOnBoot(enabled: Boolean)
     fun changeBattery()
     fun allowNotifications()
@@ -81,6 +83,13 @@ object DeviceScreen {
 
         serverSection(kit, body, state, facts, actions)
         storageSection(kit, body, state, facts, actions)
+
+        body.addView(kit.section(context.getString(R.string.section_network)))
+        body.addView(kit.formRow(
+            context.getString(R.string.wifi_only),
+            null,
+            kit.toggle(facts.wifiOnly, context.getString(R.string.wifi_only)) { actions.setWifiOnly(it) }.key("wifi"),
+        ))
 
         body.addView(kit.section(context.getString(R.string.section_start)))
         body.addView(kit.formRow(
@@ -241,7 +250,7 @@ object DeviceScreen {
         return when (state.phase) {
             Phase.STOPPED -> p.muted to c.getString(R.string.state_stopped)
             Phase.STARTING -> p.warn to c.getString(R.string.state_starting)
-            Phase.RUNNING -> (if (state.activity?.paused == true) p.warn else p.ok) to c.getString(R.string.state_running)
+            Phase.RUNNING -> (if (state.activity?.paused == true || state.offWifi) p.warn else p.ok) to c.getString(R.string.state_running)
             Phase.STOPPING -> p.warn to c.getString(R.string.state_stopping)
             Phase.RESTARTING -> p.warn to c.getString(R.string.state_restarting)
             Phase.FAILED -> p.error to c.getString(R.string.state_failed)
@@ -253,7 +262,7 @@ object DeviceScreen {
         return when (state.phase) {
             Phase.STOPPED -> c.getString(R.string.detail_stopped)
             Phase.STARTING -> c.getString(R.string.detail_starting)
-            Phase.RUNNING -> Notifications.activityText(c, state.activity)
+            Phase.RUNNING -> Notifications.activityText(c, state)
             Phase.STOPPING -> c.getString(R.string.detail_stopping)
             Phase.RESTARTING -> c.getString(R.string.detail_restarting, state.error.orEmpty(), ((state.restartInMs ?: 0) / 1000).toInt())
             Phase.FAILED -> state.error ?: c.getString(R.string.detail_stopped)

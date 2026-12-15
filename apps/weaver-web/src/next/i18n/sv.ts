@@ -66,6 +66,7 @@ export const nextSv: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} misslyckanden i rad",
   "next.attention.quotaReached": "Leverantörskvoten är nådd",
   "next.attention.scheduleHold": "Nedladdningar hålls kvar av ett schema",
+  "next.attention.waitingForWifi": "Väntar på wifi",
   "next.attention.resumes": "återupptas {{time}}",
   "next.provider.state.healthy": "felfri",
   "next.provider.state.degraded": "försämrad",
@@ -2637,6 +2638,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Hålls kvar av en paus",
   "next.torrents.stated.HELD_SCHEDULED": "Hålls kvar av schemat",
   "next.torrents.stated.HELD_SPEED_TEST": "Hålls kvar för ett hastighetstest",
+  "next.torrents.stated.HELD_WIFI": "Hålls tills wifi är tillbaka",
   "next.torrents.stated.FETCH_TRACKERS": "Frågar spårare efter jämlikar",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frågar spårare, DHT och LSD efter jämlikar",

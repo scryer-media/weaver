@@ -64,6 +64,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "連續失敗 {{count}} 次",
   "next.attention.quotaReached": "已達供應商配額",
   "next.attention.scheduleHold": "下載已被排程暫緩",
+  "next.attention.waitingForWifi": "正在等待 Wi-Fi",
   "next.attention.resumes": "{{time}} 繼續",
   "next.provider.state.healthy": "正常",
   "next.provider.state.degraded": "效能降低",
@@ -2476,6 +2477,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "因暫停而保留",
   "next.torrents.stated.HELD_SCHEDULED": "因排程而保留",
   "next.torrents.stated.HELD_SPEED_TEST": "因測速而保留",
+  "next.torrents.stated.HELD_WIFI": "Wi-Fi 恢復前保留",
   "next.torrents.stated.FETCH_TRACKERS": "正在向 Tracker 取得下載者",
   "next.torrents.stated.FETCH_DISCOVERY":
     "正在向 Tracker、DHT 與 LSD 取得下載者",

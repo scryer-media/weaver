@@ -65,6 +65,7 @@ export const nextSr: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} узастопне грешке",
   "next.attention.quotaReached": "Достигнута је квота провајдера",
   "next.attention.scheduleHold": "Преузимања су задржана по распореду",
+  "next.attention.waitingForWifi": "Чека се Wi-Fi",
   "next.attention.resumes": "наставља {{time}}",
   "next.provider.state.healthy": "исправан",
   "next.provider.state.degraded": "ослабљен",
@@ -2674,6 +2675,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Задржано паузом",
   "next.torrents.stated.HELD_SCHEDULED": "Задржано распоредом",
   "next.torrents.stated.HELD_SPEED_TEST": "Задржано због теста брзине",
+  "next.torrents.stated.HELD_WIFI": "Задржано док се Wi-Fi не врати",
   "next.torrents.stated.FETCH_TRACKERS": "Трекери се питају за учеснике",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Трекери, DHT и LSD се питају за учеснике",

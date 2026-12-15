@@ -67,6 +67,7 @@ export const nextPt: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} falhas consecutivas",
   "next.attention.quotaReached": "Cota do provedor atingida",
   "next.attention.scheduleHold": "Downloads retidos por um agendamento",
+  "next.attention.waitingForWifi": "À espera do Wi-Fi",
   "next.attention.resumes": "retoma às {{time}}",
   "next.provider.state.healthy": "saudável",
   "next.provider.state.degraded": "degradado",
@@ -2686,6 +2687,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Retido por uma pausa",
   "next.torrents.stated.HELD_SCHEDULED": "Retido pelo agendamento",
   "next.torrents.stated.HELD_SPEED_TEST": "Retido por um teste de velocidade",
+  "next.torrents.stated.HELD_WIFI": "Retido até o Wi-Fi voltar",
   "next.torrents.stated.FETCH_TRACKERS": "Pedindo pares aos rastreadores",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Pedindo pares a rastreadores, DHT e LSD",

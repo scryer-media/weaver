@@ -21,6 +21,8 @@ data class ServerState(
     /** Why the last run ended, when it ended on its own. */
     val error: String? = null,
     val restartInMs: Long? = null,
+    /** Wi-Fi only is on and the device is off Wi-Fi. */
+    val offWifi: Boolean = false,
     /** The last lines of log text, already redacted. */
     val recentLog: List<String> = emptyList(),
 ) {

@@ -67,6 +67,8 @@ function downloadsWord(
       return t("next.attention.quotaReached");
     case "schedule":
       return t("next.attention.scheduleHold");
+    case "wifi":
+      return t("next.attention.waitingForWifi");
     default:
       return t("next.overview.running");
   }
@@ -265,7 +267,7 @@ export function OverviewDashboard() {
               block.state === "running" ? "text-wv-accent" : "text-wv-warn"
             }
             note={
-              block.state === "running"
+              block.state === "running" || block.state === "wifi"
                 ? EM_DASH
                 : block.liftsAtEpochMs != null
                   ? t("next.attention.resumes", {

@@ -66,6 +66,7 @@ export const nextJa: LocaleDictionary = {
   "next.attention.quotaReached": "プロバイダーのクォータに達しました",
   "next.attention.scheduleHold":
     "スケジュールによりダウンロードが保留されています",
+  "next.attention.waitingForWifi": "Wi-Fi を待機中",
   "next.attention.resumes": "{{time}} に再開",
   "next.provider.state.healthy": "正常",
   "next.provider.state.degraded": "低下",
@@ -2654,6 +2655,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "一時停止で保留中",
   "next.torrents.stated.HELD_SCHEDULED": "スケジュールで保留中",
   "next.torrents.stated.HELD_SPEED_TEST": "速度テストのため保留中",
+  "next.torrents.stated.HELD_WIFI": "Wi-Fi に戻るまで保留中",
   "next.torrents.stated.FETCH_TRACKERS": "トラッカーにピアを問い合わせ中",
   "next.torrents.stated.FETCH_DISCOVERY":
     "トラッカー、DHT、LSD にピアを問い合わせ中",

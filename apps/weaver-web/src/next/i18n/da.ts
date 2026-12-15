@@ -65,6 +65,7 @@ export const nextDa: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} fejl i træk",
   "next.attention.quotaReached": "Udbyderens kvote er nået",
   "next.attention.scheduleHold": "Downloads holdes tilbage af en tidsplan",
+  "next.attention.waitingForWifi": "Venter på wi-fi",
   "next.attention.resumes": "genoptages {{time}}",
   "next.provider.state.healthy": "i orden",
   "next.provider.state.degraded": "nedsat",
@@ -2629,6 +2630,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Holdt tilbage af en pause",
   "next.torrents.stated.HELD_SCHEDULED": "Holdt tilbage af tidsplanen",
   "next.torrents.stated.HELD_SPEED_TEST": "Holdt tilbage til en hastighedstest",
+  "next.torrents.stated.HELD_WIFI": "Tilbageholdt, indtil wi-fi er tilbage",
   "next.torrents.stated.FETCH_TRACKERS": "Spørger trackere efter modparter",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Spørger trackere, DHT og LSD efter modparter",

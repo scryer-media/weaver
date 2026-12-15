@@ -67,6 +67,7 @@ export const nextIt: LocaleDictionary = {
   "next.attention.quotaReached": "Quota del provider raggiunta",
   "next.attention.scheduleHold":
     "I download sono sospesi da una pianificazione",
+  "next.attention.waitingForWifi": "In attesa del Wi-Fi",
   "next.attention.resumes": "riprende alle {{time}}",
   "next.provider.state.healthy": "funzionante",
   "next.provider.state.degraded": "degradato",
@@ -2694,6 +2695,7 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Trattenuto da una pausa",
   "next.torrents.stated.HELD_SCHEDULED": "Trattenuto dalla pianificazione",
   "next.torrents.stated.HELD_SPEED_TEST": "Trattenuto per un test di velocità",
+  "next.torrents.stated.HELD_WIFI": "Trattenuto fino al ritorno del Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Richiesta di peer ai tracker",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Richiesta di peer a tracker, DHT e LSD",

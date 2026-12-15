@@ -18,12 +18,14 @@ import media.scryer.weaver.core.RawAddress
 
 /**
  * Follows every network Android gives this app, VPNs included, and reports
- * the whole interface snapshot each time any of them changes.
+ * the whole interface snapshot each time any of them changes. Apart from
+ * that it knows whether the network in use is Wi-Fi or Ethernet.
  */
 class NetworkWatcher(
     context: Context,
     private val handler: Handler,
     private val onSnapshot: (List<NetInterface>) -> Unit,
+    private val onWifiChanged: () -> Unit,
 ) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val links = HashMap<Network, LinkProperties>()
@@ -43,18 +45,44 @@ class NetworkWatcher(
         }
     }
 
+    /** The network in use is Wi-Fi or Ethernet; false until Android has named one. */
+    var onWifi: Boolean = false
+        private set
+
+    private val default = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            setOnWifi(isWifi(capabilities))
+
+        override fun onLost(network: Network) = setOnWifi(false)
+    }
+
+    private fun setOnWifi(now: Boolean) {
+        if (now == onWifi) return
+        onWifi = now
+        onWifiChanged()
+    }
+
+    /** A VPN carries the transports under it, so one that may use mobile data does not count. */
+    private fun isWifi(capabilities: NetworkCapabilities): Boolean =
+        (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+
     fun start() {
         if (registered) return
         val request = NetworkRequest.Builder()
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         connectivity.registerNetworkCallback(request, callback, handler)
+        connectivity.registerDefaultNetworkCallback(default, handler)
         registered = true
     }
 
     fun stop() {
         if (!registered) return
         connectivity.unregisterNetworkCallback(callback)
+        connectivity.unregisterNetworkCallback(default)
+        onWifi = false
         registered = false
         links.clear()
     }

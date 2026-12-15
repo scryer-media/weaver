@@ -100,6 +100,7 @@ means writes wait for buffered data to reach disk.
 | `SCHEDULED` | The schedule holds or limits | `scheduleHoldReason`, `speedLimitInForce` |
 | `EGRESS_QUOTA` | A network route's data quota is spent | `egressName`, `usedBytes`, `limitBytes`, `windowEndsAtEpochMs` |
 | `SERVER_QUOTA` | A news server's data quota is spent | same |
+| `WIFI` | Android: **Wi-Fi only** is on and the device is off Wi-Fi; a resume does not lift it | |
 
 `pausedClasses` lists the job classes (`NZB`, `TORRENT`) paused on their own.
 `classResumes` gives the ones whose pause lifts by itself, and when
@@ -171,7 +172,7 @@ was over the memory profile's ceiling.
 `stateReason` (`TorrentStateReason`): `DISK_SPACE`, `DISK_TOO_SMALL`,
 `DISK_FULL` (a write found no room; fetches nothing, keeps seeding),
 `GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
-`FETCH_TRACKERS` (metadata from trackers only), `FETCH_DISCOVERY` (trackers,
+`HELD_WIFI`, `FETCH_TRACKERS` (metadata from trackers only), `FETCH_DISCOVERY` (trackers,
 DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 
 Tracker `status`: `NOT_CONTACTED`, `WORKING`, `NOT_WORKING`,

@@ -92,6 +92,7 @@ const zhTw: LocaleDictionary = {
   "jobs.serverQuotaBadge": "伺服器配額",
   "jobs.serverQuotaEta": "正在等待伺服器配額",
   "jobs.speedTestBadge": "測速中",
+  "jobs.wifiBadge": "無 Wi-Fi",
 
   // Table headers
   "table.name": "名稱",

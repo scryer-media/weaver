@@ -96,6 +96,7 @@ const ja: LocaleDictionary = {
   "jobs.serverQuotaBadge": "サーバークォータ",
   "jobs.serverQuotaEta": "サーバークォータ待ち",
   "jobs.speedTestBadge": "測定中",
+  "jobs.wifiBadge": "Wi-Fi なし",
 
   // Table headers
   "table.name": "名前",

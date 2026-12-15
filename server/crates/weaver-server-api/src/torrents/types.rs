@@ -474,6 +474,8 @@ pub enum TorrentStateReasonGql {
     HeldScheduled,
     /// Held in the queue while a speed test runs.
     HeldSpeedTest,
+    /// Held in the queue while the device is off Wi-Fi.
+    HeldWifi,
     /// Fetching its metadata from its trackers.
     FetchTrackers,
     /// Fetching its metadata from its trackers, the DHT and local discovery.
@@ -492,6 +494,7 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Held(HoldOrigin::Manual) => Self::HeldManual,
             Stated::Held(HoldOrigin::Scheduled) => Self::HeldScheduled,
             Stated::Held(HoldOrigin::SpeedTest) => Self::HeldSpeedTest,
+            Stated::Held(HoldOrigin::Wifi) => Self::HeldWifi,
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
@@ -1723,6 +1726,7 @@ mod tests {
                 "HELD_MANUAL",
                 "HELD_SCHEDULED",
                 "HELD_SPEED_TEST",
+                "HELD_WIFI",
                 "FETCH_TRACKERS",
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",

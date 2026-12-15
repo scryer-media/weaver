@@ -22,6 +22,7 @@
 
     <string name="activity_idle">Idle</string>
     <string name="activity_paused">Paused</string>
+    <string name="activity_off_wifi">Waiting for Wi-Fi</string>
     <string name="activity_paused_with">Paused · %1$s</string>
     <string name="activity_speeds">↓ %1$s ↑ %2$s</string>
     <plurals name="activity_active">
@@ -58,6 +59,7 @@
     <string name="device_title">This device</string>
     <string name="section_server">Server</string>
     <string name="section_storage">Storage</string>
+    <string name="section_network">Network</string>
     <string name="section_start">Start</string>
     <string name="section_battery">Battery</string>
     <string name="section_about">About</string>
@@ -79,6 +81,7 @@
     <string name="storage_folders_help_stopped">Weaver set its folders when it first started. Start Weaver to change them in its folder settings.</string>
     <string name="storage_folders_help_no_interface">Weaver set its folders when it first started. They are changed in Weaver\'s interface, which cannot open on this device yet.</string>
     <string name="action_folder_settings">Folder settings</string>
+    <string name="wifi_only">Wi-Fi only</string>
     <string name="start_on_boot">Start on boot</string>
     <string name="start_on_boot_help">Start Weaver again when this device turns on or the app updates, if it was running.</string>
     <string name="battery">Background running</string>

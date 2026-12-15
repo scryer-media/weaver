@@ -67,6 +67,7 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",
   "next.provider.state.degraded": "heikentynyt",
@@ -2679,6 +2680,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Pidossa keskeytyksen vuoksi",
   "next.torrents.stated.HELD_SCHEDULED": "Pidossa aikataulun vuoksi",
   "next.torrents.stated.HELD_SPEED_TEST": "Pidossa nopeustestin ajan",
+  "next.torrents.stated.HELD_WIFI": "Pidossa, kunnes Wi-Fi palaa",
   "next.torrents.stated.FETCH_TRACKERS":
     "Kysytään vertaisia seurantapalvelimilta",
   "next.torrents.stated.FETCH_DISCOVERY":

@@ -334,7 +334,14 @@ function attentionItems(
     });
   }
 
-  if (downloadBlock.kind !== "NONE" && !isPaused) {
+  if (downloadBlock.kind === "WIFI") {
+    items.push({
+      id: "download-block",
+      text: t("next.attention.waitingForWifi"),
+      meta: "",
+      color: WV.warn,
+    });
+  } else if (downloadBlock.kind !== "NONE" && !isPaused) {
     items.push({
       id: "download-block",
       text:
@@ -399,9 +406,11 @@ export const AttentionBlock = memo(function AttentionBlock() {
             <div className="text-[12.5px] leading-[1.35] text-wv-secondary">
               {item.text}
             </div>
-            <div className="font-wv-mono text-[10.5px] leading-[1.35] text-wv-faint">
-              {item.meta}
-            </div>
+            {item.meta !== "" ? (
+              <div className="font-wv-mono text-[10.5px] leading-[1.35] text-wv-faint">
+                {item.meta}
+              </div>
+            ) : null}
           </div>
         </div>
       ))}

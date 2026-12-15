@@ -93,6 +93,7 @@ pub enum DownloadBlockKindGql {
     Scheduled,
     EgressQuota,
     ServerQuota,
+    Wifi,
 }
 
 impl From<DownloadBlockKind> for DownloadBlockKindGql {
@@ -104,6 +105,7 @@ impl From<DownloadBlockKind> for DownloadBlockKindGql {
             DownloadBlockKind::Scheduled => Self::Scheduled,
             DownloadBlockKind::EgressQuota => Self::EgressQuota,
             DownloadBlockKind::ServerQuota => Self::ServerQuota,
+            DownloadBlockKind::Wifi => Self::Wifi,
         }
     }
 }

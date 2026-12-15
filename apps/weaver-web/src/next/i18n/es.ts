@@ -68,6 +68,7 @@ export const nextEs: LocaleDictionary = {
   "next.attention.quotaReached": "Se alcanzó la cuota del proveedor",
   "next.attention.scheduleHold":
     "Las descargas están retenidas por una programación",
+  "next.attention.waitingForWifi": "Esperando la Wi-Fi",
   "next.attention.resumes": "se reanuda a las {{time}}",
   "next.provider.state.healthy": "en buen estado",
   "next.provider.state.degraded": "degradado",
@@ -2692,6 +2693,7 @@ export const nextEs: LocaleDictionary = {
   "next.torrents.stated.HELD_SCHEDULED": "Retenido por la programación",
   "next.torrents.stated.HELD_SPEED_TEST":
     "Retenido por una prueba de velocidad",
+  "next.torrents.stated.HELD_WIFI": "Retenido hasta que vuelva la Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Pidiendo pares a los trackers",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Pidiendo pares a trackers, DHT y LSD",

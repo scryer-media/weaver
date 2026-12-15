@@ -34,7 +34,7 @@ pub enum Stated {
 }
 
 impl Stated {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -42,6 +42,7 @@ impl Stated {
         Self::Held(HoldOrigin::Manual),
         Self::Held(HoldOrigin::Scheduled),
         Self::Held(HoldOrigin::SpeedTest),
+        Self::Held(HoldOrigin::Wifi),
         Self::Fetching(FetchPhase::Trackers),
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
@@ -558,6 +559,7 @@ mod tests {
                 "paused",
                 "scheduled",
                 "speed test",
+                "wifi",
                 "fetch_trackers",
                 "fetch_discovery",
                 "fetch_waiting",
@@ -575,6 +577,7 @@ mod tests {
             HoldOrigin::Manual,
             HoldOrigin::Scheduled,
             HoldOrigin::SpeedTest,
+            HoldOrigin::Wifi,
         ] {
             assert_eq!(Stated::Held(origin).key(), origin.reason());
         }

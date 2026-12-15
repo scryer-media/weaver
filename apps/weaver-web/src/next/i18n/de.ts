@@ -70,6 +70,7 @@ export const nextDe: LocaleDictionary = {
   "next.attention.quotaReached": "Anbieter-Kontingent erreicht",
   "next.attention.scheduleHold":
     "Downloads werden durch einen Zeitplan angehalten",
+  "next.attention.waitingForWifi": "Warten auf WLAN",
   "next.attention.resumes": "weiter um {{time}}",
   "next.provider.state.healthy": "fehlerfrei",
   "next.provider.state.degraded": "beeinträchtigt",
@@ -2719,6 +2720,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.stated.HELD_SCHEDULED": "Durch den Zeitplan angehalten",
   "next.torrents.stated.HELD_SPEED_TEST":
     "Für einen Geschwindigkeitstest angehalten",
+  "next.torrents.stated.HELD_WIFI": "Angehalten, bis WLAN wieder da ist",
   "next.torrents.stated.FETCH_TRACKERS": "Frage Tracker nach Peers",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frage Tracker, DHT und LSD nach Peers",

@@ -1044,6 +1044,7 @@ enum DownloadBlockKindGql {
 	SCHEDULED
 	EGRESS_QUOTA
 	SERVER_QUOTA
+	WIFI
 }
 
 enum DownloadLayout {
@@ -9044,6 +9045,10 @@ enum TorrentStateReason {
 	Held in the queue while a speed test runs.
 	"""
 	HELD_SPEED_TEST
+	"""
+	Held in the queue while the device is off Wi-Fi.
+	"""
+	HELD_WIFI
 	"""
 	Fetching its metadata from its trackers.
 	"""
