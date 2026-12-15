@@ -3034,3 +3034,186 @@ async fn a_peer_that_dialled_the_fetch_is_one_entry_of_the_run_its_saved_peers_b
     downloader.stop().await;
     Ok(())
 }
+
+// Every place under `session`'s cap, held: the torrents' connect loops
+// wait for one, and dial no one, while a connection the listener accepts
+// still takes a place in the slack.
+fn held_open(session: &Session) -> Vec<crate::connection_slots::ConnectionSlot> {
+    std::iter::from_fn(|| session.connection_slots.try_open()).collect()
+}
+
+// A peer a tracker names where it listens, and that connects to us before
+// we dial it, is that one entry once it says where it listens (libtorrent
+// `peer_list::new_connection` finds the entry of its address,
+// `update_peer_port` keeps it one).
+#[tokio::test(start_paused = true)]
+async fn a_peer_named_before_it_connects_to_us_is_one_entry() {
+    use crate::{tests::embedder_util::TestTorrent, type_aliases::PeerSourceFlag};
+    let t = TestTorrent::new("named_first", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("named_first").unwrap();
+    let (session, _dials) = dialling(&dir).await;
+    let (_handle, live) = running(&session, &t, false).await;
+    let held = held_open(&session);
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    live.peer_states().add_peer(listen, PeerSourceFlag::Tracker);
+    assert_eq!(entries_at(&live, from.ip()), [listen]);
+
+    let _peer = connected_from(&session, &live, from, Some(6881), 0x80).await;
+    assert_eq!(entries_at(&live, from.ip()), [from]);
+    assert_eq!(live.peer_states().connect_candidates(), 0);
+    drop(held);
+    session.stop().await;
+}
+
+// With multiple connections per IP allowed, a peer that connects to us is
+// an entry of its own beside the one a tracker named where it listens
+// (libtorrent `peer_list::add_peer` and `new_connection` match an entry by
+// address and port only).
+#[tokio::test(start_paused = true)]
+async fn with_multiple_connections_per_ip_a_connected_peer_and_its_listen_address_stay_two() {
+    use crate::{tests::embedder_util::TestTorrent, type_aliases::PeerSourceFlag};
+    let t = TestTorrent::new("two_per_ip", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("two_per_ip").unwrap();
+    let (session, _dials) = dialling(&dir).await;
+    session
+        .allow_multiple_connections_per_ip
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (_handle, live) = running(&session, &t, false).await;
+    let held = held_open(&session);
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    live.peer_states().add_peer(listen, PeerSourceFlag::Tracker);
+    let peer = connected_from(&session, &live, from, Some(6881), 0x80).await;
+    assert_eq!(entries_at(&live, from.ip()), [listen, from]);
+    live.peer_states().add_peer(listen, PeerSourceFlag::Dht);
+    assert_eq!(entries_at(&live, from.ip()), [listen, from]);
+
+    drop(peer);
+    settles(&live, from, "dead").await;
+    assert_eq!(entries_at(&live, from.ip()), [listen, from]);
+    drop(held);
+    session.stop().await;
+}
+
+// A peer that answers each keepalive we send with its own, so a silent
+// test peer is not timed out; it hangs up when the task is aborted.
+fn kept_alive(mut peer: crate::peer_info_reader::tests::MockPeer) -> tokio::task::JoinHandle<()> {
+    use crate::peer_protocol::Message;
+    tokio::spawn(async move {
+        while peer
+            .read_until(|msg| matches!(msg, Message::KeepAlive))
+            .await
+            .1
+        {
+            peer.send(Message::KeepAlive).await;
+        }
+    })
+}
+
+// The peers at `ip` the next PEX message `peer` reads adds, as text; each
+// keepalive before it is answered.
+async fn pex_added_at(
+    peer: &mut crate::peer_info_reader::tests::MockPeer,
+    ip: &str,
+) -> Vec<String> {
+    use crate::peer_protocol::{Message, extended::ExtendedMessage};
+    let pex = loop {
+        let (read, came) = peer
+            .read_until(|msg| {
+                matches!(
+                    msg,
+                    Message::KeepAlive | Message::Extended(ExtendedMessage::UtPex(_))
+                )
+            })
+            .await;
+        assert!(came, "{read:?}");
+        let last = read.last().unwrap();
+        if last.starts_with("Extended(UtPex(") {
+            break last.clone();
+        }
+        peer.send(Message::KeepAlive).await;
+    };
+    let added = &pex[pex.find("added: [").unwrap()..pex.find("dropped").unwrap()];
+    added
+        .split([',', '[', ']'])
+        .map(str::trim)
+        .filter(|peer| peer.starts_with(&format!("{ip}:")))
+        .map(|peer| peer.split(';').next().unwrap().to_owned())
+        .collect()
+}
+
+// Our PEX names a peer once, where it listens, while its connection to
+// us is up and after its entry has moved there and been dialled
+// (libtorrent `ut_pex_plugin::tick` lists each connection's
+// `torrent_peer` at its one address, the port `update_peer_port` gave).
+#[tokio::test(start_paused = true)]
+async fn pex_names_a_peer_once_where_it_listens_before_and_after_its_entry_moves() {
+    use crate::{
+        buffers::ByteBuf,
+        core::torrent_metainfo,
+        peer_info_reader::tests::MockPeer,
+        peer_protocol::{
+            Message, extended::ExtendedMessage, extended::handshake::ExtendedHandshake,
+        },
+        tests::embedder_util::TestTorrent,
+    };
+    let t = TestTorrent::new("pex_once", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let hashes = torrent_metainfo::torrent_from_bytes(&t.torrent)
+        .unwrap()
+        .info_hashes;
+    let dir = TempDir::with_prefix("pex_once").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (_handle, live) = running(&session, &t, false).await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+
+    let peer = kept_alive(connected_from(&session, &live, from, Some(6881), 0x80).await);
+    let mut told = connected_from(
+        &session,
+        &live,
+        "10.0.0.9:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    assert_eq!(
+        pex_added_at(&mut told, "10.0.0.1").await,
+        [listen.to_string()]
+    );
+    drop(told);
+
+    peer.abort();
+    let (dialled, stream) = dials.recv().await.unwrap();
+    assert_eq!(dialled, listen);
+    let mut redialled = MockPeer::greet(stream, hashes).await;
+    redialled
+        .send(Message::Extended(ExtendedMessage::Handshake(
+            ExtendedHandshake::new(),
+        )))
+        .await;
+    redialled.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
+    let _redialled = kept_alive(redialled);
+    settles(&live, listen, "live").await;
+    assert_eq!(entries_at(&live, from.ip()), [listen]);
+
+    let mut told = connected_from(
+        &session,
+        &live,
+        "10.0.0.8:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    assert_eq!(
+        pex_added_at(&mut told, "10.0.0.1").await,
+        [listen.to_string()]
+    );
+    session.stop().await;
+}
