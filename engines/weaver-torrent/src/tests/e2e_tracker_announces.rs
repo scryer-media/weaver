@@ -1156,6 +1156,7 @@ async fn test_a_magnets_fetch_and_its_run_are_one_torrent_to_its_tracker() -> an
                 identity: Some(fetched_as),
                 initial_peers: Some(vec![seeder_addr]),
                 tracker_handover: listed.trackers.take(),
+                fetch_handover: listed.fetched.take(),
                 ..Default::default()
             }),
         )
@@ -1334,6 +1335,7 @@ async fn test_a_magnets_run_starts_from_the_peers_its_fetchs_tracker_gave() -> a
                 tracker_tiers: Some(named(vec![vec![&url]])),
                 identity: Some(fetched_as),
                 tracker_handover: listed.trackers.take(),
+                fetch_handover: listed.fetched.take(),
                 ..Default::default()
             }),
         )
@@ -3313,6 +3315,91 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
             .peers
             .contains(&dht_peer)
     );
+    serving.abort();
+    scene.session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A private magnet's list-only fetch, whose tracker refused, found its
+// metadata on a peer the DHT named: the peers it gives the run that
+// follows hold that peer marked as found elsewhere. A run that does not
+// take the fetch over begins with them as a restart does, dials that peer,
+// and keeps it while no tracker answers; once one answers, it leaves, and
+// the peer the tracker named stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_fetchs_dht_peer_is_saved_found_and_leaves_its_run_once_a_tracker_answers()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let scene = MagnetScene::new("test_private_fetch_saved_dht_peer", true).await?;
+    let (serving, dht_peer, mut delivered) = serve_metadata_then_hold(&scene.t.torrent, 4).await?;
+    let tracker_peer_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let tracker_peer = tracker_peer_listener.local_addr()?;
+
+    let (fetch, mut view) = start_fetch(
+        &scene.session,
+        magnet_of(&scene.t.torrent)?,
+        vec![vec![scene.url.clone()]],
+        false,
+    )
+    .await?;
+    let (conn, _) = read_announce_query(&scene.tracker).await?;
+    respond(conn, REFUSED).await?;
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    dht_names(&scene.node, scene.info_hash, &[dht_peer]).await?;
+    let crate::AddTorrentResponse::ListOnly(fetched) = fetch.await?? else {
+        anyhow::bail!("a list-only add lists");
+    };
+    assert_eq!(fetched.peers.peers, [dht_peer]);
+    assert_eq!(fetched.peers.found, [dht_peer]);
+    let saved = fetched.peers.clone();
+    // Not taken over: the fetch's connection closes.
+    drop(fetched);
+
+    let handle = scene
+        .session
+        .add_torrent(
+            AddTorrent::from_bytes(scene.t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                tracker_tiers: Some(named(vec![vec![scene.url.clone()]])),
+                initial_peers: Some(saved.peers.clone()),
+                found_peers: saved.found.clone(),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    assert!(handle.is_private());
+    let live = live_run(&handle).await;
+
+    // Its tracker refuses, and its connection to the DHT's peer delivers a
+    // message: the peer stays.
+    respond(next_running_announce(&scene.tracker).await?, REFUSED).await?;
+    table_until(&handle, |rows| rows.iter().any(|row| row.fails > 0)).await?;
+    delivered.recv().await.context("the DHT's peer stopped")?;
+    assert!(!tracker_answered(&handle));
+    assert!(listed(&live, dht_peer));
+
+    // Its tracker answers, naming another peer: the DHT's leaves, and the
+    // tracker's joins and stays.
+    let dropped = untracked_dropped(&live);
+    handle.force_reannounce(Duration::ZERO, None, true);
+    respond_bytes(
+        next_running_announce(&scene.tracker).await?,
+        &answer_with_peer(tracker_peer)?,
+    )
+    .await?;
+    untracked_dropped_past(|| untracked_dropped(&live), dropped).await;
+    assert_eq!(untracked_dropped(&live), dropped + 1);
+    let _dialed = tracker_peer_listener.accept().await?;
+    assert!(!listed(&live, dht_peer));
+    assert!(listed(&live, tracker_peer));
+    let saved = handle.resume_peers().context("no saved peers")?;
+    assert!(!saved.peers.contains(&dht_peer));
+    assert!(saved.found.is_empty());
     serving.abort();
     scene.session.cancellation_token().cancel();
     Ok(())

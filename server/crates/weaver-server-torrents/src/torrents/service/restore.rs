@@ -1401,15 +1401,15 @@ impl TorrentService {
         {
             return;
         }
-        let (identity, tracker_handover) = match fetched {
+        let (identity, tracker_handover, fetch_handover) = match fetched {
             Some(fetched)
                 if !paused
                     && Arc::ptr_eq(&fetched.session, &session)
                     && fetched.identity == identity =>
             {
-                (fetched.identity, Some(fetched.trackers))
+                (fetched.identity, fetched.trackers, fetched.live)
             }
-            _ => (identity, None),
+            _ => (identity, None, None),
         };
         let pieces = intake as Arc<dyn Pieces>;
         let factory = PieceStorageFactory::new(
@@ -1442,6 +1442,7 @@ impl TorrentService {
             first_last_piece_first: picking.2,
             super_seeding: picking.3,
             tracker_handover,
+            fetch_handover,
             ..Default::default()
         };
         terms.apply(&mut options);

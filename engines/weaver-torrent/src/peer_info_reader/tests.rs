@@ -710,6 +710,7 @@ fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<Writ
         incoming: false,
         peer_ut_metadata: Default::default(),
         named_size: Default::default(),
+        handshaken: Default::default(),
         standing: fetch.stand(),
     };
     (handler, writer_rx)
@@ -1026,6 +1027,7 @@ fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Fou
         incoming: false,
         peer_ut_metadata: Default::default(),
         named_size: Default::default(),
+        handshaken: Default::default(),
     };
     handler
         .on_extended_handshake(&naming(info.len().try_into().unwrap()))

@@ -10,11 +10,20 @@
 //! each is initialized and sent what the torrent has
 //! (`torrent::files_checked`, `bt_peer_connection::on_metadata`).
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::future::join_all;
 use parking_lot::Mutex;
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 use tracing::debug;
 
 use super::KeptConnection;
@@ -28,6 +37,8 @@ use crate::{
 /// torrent's, which owns them until it is stopped.
 pub(crate) struct KeptWhileChecking {
     state: Mutex<Keeping>,
+    // How many connections the task holds, as it last counted them.
+    held: Arc<AtomicUsize>,
 }
 
 enum Keeping {
@@ -36,6 +47,8 @@ enum Keeping {
     /// sent or dropped.
     Kept {
         stop: oneshot::Sender<()>,
+        // Where a connection kept later joins those the task holds.
+        join: mpsc::UnboundedSender<KeptConnection>,
         task: JoinHandle<Vec<KeptConnection>>,
     },
     /// [`KeptWhileChecking::stop`] waits for the task; the connections come
@@ -48,6 +61,7 @@ impl KeptWhileChecking {
     pub(crate) fn none() -> Self {
         Self {
             state: Mutex::new(Keeping::Held(Vec::new())),
+            held: Arc::default(),
         }
     }
 
@@ -57,16 +71,50 @@ impl KeptWhileChecking {
         if kept.is_empty() {
             return Self::none();
         }
+        Self::alive(kept, opts)
+    }
+
+    /// [`Self::keeping`], its task running however few it holds, so a
+    /// connection kept later ([`Self::add`]) is kept alive with them.
+    pub(crate) fn alive(kept: Vec<KeptConnection>, opts: &PeerConnectionOptions) -> Self {
+        let held = Arc::new(AtomicUsize::new(kept.len()));
         let (stop, stopped) = oneshot::channel();
+        let (join, joining) = mpsc::unbounded_channel();
         let task = tokio::spawn(keep_alive(
             kept,
             opts.keep_alive_interval(),
             opts.read_write_timeout(),
             stopped,
+            joining,
+            Arc::clone(&held),
         ));
         Self {
-            state: Mutex::new(Keeping::Kept { stop, task }),
+            state: Mutex::new(Keeping::Kept { stop, join, task }),
+            held,
         }
+    }
+
+    /// `kept` joins the connections held. One that comes while they are
+    /// being stopped closes.
+    pub(crate) fn add(&self, kept: KeptConnection) {
+        let mut state = self.state.lock();
+        match &mut *state {
+            Keeping::Held(held) => {
+                held.push(kept);
+                self.held.store(held.len(), Ordering::Relaxed);
+            }
+            Keeping::Kept { join, .. } => {
+                if join.send(kept).is_ok() {
+                    self.held.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Keeping::Stopping => drop(kept),
+        }
+    }
+
+    /// How many connections are held, as last counted.
+    pub(crate) fn len(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
     }
 
     /// Stops the keepalives, once a write under way is done, so the
@@ -75,7 +123,7 @@ impl KeptWhileChecking {
         let task = {
             let mut state = self.state.lock();
             match std::mem::replace(&mut *state, Keeping::Stopping) {
-                Keeping::Kept { stop, task } => {
+                Keeping::Kept { stop, task, .. } => {
                     let _ = stop.send(());
                     task
                 }
@@ -138,19 +186,32 @@ impl std::fmt::Debug for KeptWhileChecking {
 /// its peer is on the torrent's list already, to be dialled, with no
 /// failure counted. Nothing is read: what a peer sends waits in its socket
 /// for the torrent's own connection to read, bounded by the peer's send
-/// window. Ends with the connections when `stop` is sent or dropped,
-/// between two rounds of writes.
+/// window. A connection from `joining` joins the set between two rounds,
+/// and is written at the next. `held` is the set's size. Ends with the
+/// connections when `stop` is sent or dropped, between two rounds of
+/// writes.
 async fn keep_alive(
     mut kept: Vec<KeptConnection>,
     interval: Duration,
     timeout: Duration,
     mut stop: oneshot::Receiver<()>,
+    mut joining: mpsc::UnboundedReceiver<KeptConnection>,
+    held: Arc<AtomicUsize>,
 ) -> Vec<KeptConnection> {
     let mut next = tokio::time::Instant::now() + interval;
     loop {
         tokio::select! {
             biased;
-            _ = &mut stop => return kept,
+            _ = &mut stop => {
+                while let Ok(late) = joining.try_recv() {
+                    kept.push(late);
+                }
+                return kept;
+            }
+            Some(late) = joining.recv() => {
+                kept.push(late);
+                continue;
+            }
             () = tokio::time::sleep_until(next) => {}
         }
         next += interval;
@@ -177,5 +238,6 @@ async fn keep_alive(
             }
             None => true,
         });
+        held.store(kept.len(), Ordering::Relaxed);
     }
 }

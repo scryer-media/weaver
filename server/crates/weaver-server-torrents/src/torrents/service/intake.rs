@@ -287,11 +287,13 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
 
 // A magnet's metadata fetch on its route's session, for the run that
 // follows it: the session, the identity its trackers heard `started` under,
-// and its tracker task.
+// its tracker task, and its connections and peers. Dropping it lets them
+// go: the trackers hear `stopped`, the connections close.
 pub struct Fetched {
     pub(super) session: Arc<Session>,
     pub(super) identity: Identity,
-    pub(super) trackers: weaver_torrent::tracker::TrackerHandover,
+    pub(super) trackers: Option<weaver_torrent::tracker::TrackerHandover>,
+    pub(super) live: Option<weaver_torrent::FetchHandover>,
 }
 
 // A magnet's metadata fetch: running, or ended by a pause, which a resume
@@ -1034,18 +1036,25 @@ impl TorrentService {
                 return;
             }
         };
-        // The fetch's trackers go to the attach, which takes them over or
-        // lets them go.
-        let fetched = listed.trackers.map(|trackers| Fetched {
+        // The fetch's trackers, connections and peers go to the attach,
+        // which takes them over or lets them go.
+        let fetched = (listed.trackers.is_some() || listed.fetched.is_some()).then(|| Fetched {
             session,
             identity,
-            trackers,
+            trackers: listed.trackers,
+            live: listed.fetched,
         });
         // The link's web seeds are stored in the metainfo, and the levels
         // its `so=` gave its files go with it.
         let bytes = with_web_seeds(listed.torrent_bytes, &listed.web_seeds);
         match self
-            .resolved(job_id, bytes, &listed.file_priorities, fetched)
+            .resolved(
+                job_id,
+                bytes,
+                &listed.file_priorities,
+                fetched,
+                listed.peers,
+            )
             .await
         {
             Ok(()) => self.inner.counters.fetch(FetchOutcome::Resolved),
@@ -1096,13 +1105,20 @@ impl TorrentService {
 
     // A magnet's metainfo is in hand: `selected` is each file's level as
     // the link's `so=` gave it, by the metainfo's file index (libtorrent
-    // `parse_magnet_uri` keeps it as the add's file priorities).
+    // `parse_magnet_uri` keeps it as the add's file priorities). `peers` are
+    // those its fetch knew, as a run's are saved: they are written with the
+    // metainfo, and its runs begin with them as with any saved list, so a
+    // run that does not take the fetch over, or one after a restart, still
+    // knows them (libtorrent keeps the peer list across
+    // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
+    // saves it).
     pub async fn resolved(
         &self,
         job_id: JobId,
         bytes: Bytes,
         selected: &[FilePriority],
         fetched: Option<Fetched>,
+        peers: ResumePeers,
     ) -> Result<(), AddError> {
         let parsed = parse_off(&bytes).await?;
         let left_out = self.admit(&parsed.manifest).await?;
@@ -1164,11 +1180,20 @@ impl TorrentService {
         let mut trackers = torrent.trackers.to_vec();
         trackers.extend(parsed.trackers.iter().cloned());
         let trackers = tidy_trackers(trackers);
+        // A ban made while it fetched holds over the fetch's list.
+        let peers = {
+            let mut peers = peers;
+            for ip in &torrent.resume.banned {
+                peers.ban(*ip);
+            }
+            (peers != torrent.resume).then_some(peers)
+        };
         let trackers = {
             let (v1, v2) = (torrent.record.infohash_v1, torrent.record.infohash_v2);
             let (name, bytes, private) =
                 (parsed.manifest.name.clone(), bytes.clone(), parsed.private);
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
+            let peers = peers.clone();
             self.db(move |db| {
                 db.set_torrent_metainfo(
                     job_id,
@@ -1182,12 +1207,16 @@ impl TorrentService {
                     &trackers,
                     &held,
                     &adopted,
+                    peers.as_ref(),
                 )
                 .map(|_| trackers)
             })
             .await
             .map_err(|error| AddError::State(state_error(error)))?
         };
+        if let Some(peers) = peers {
+            torrent.peers_written(peers);
+        }
         // The table holds the merged list now, whatever the next write does.
         torrent.rule_id = self.rule_id(&trackers);
         torrent.trackers = in_table_order(trackers);
@@ -1223,8 +1252,47 @@ impl TorrentService {
         // An SSL torrent's trackers hear it only as it goes live, under its
         // own identity: the fetch's trackers are let go here.
         let fetched = fetched.filter(|_| !parsed.ssl);
+        // A run that would take over the fetch is judged with its disk
+        // known, so a look still out does not join it paused and send its
+        // trackers `stopped` and `started` again.
+        if fetched.is_some() {
+            self.placed_before_joining(job_id).await;
+        }
         self.attach(job_id, fetched).await;
         Ok(())
+    }
+
+    // Until the look for the disk of `job_id`'s folder, which handing it its
+    // store began, has ended, or the torrent is gone or no longer resumed.
+    // The look rings `disk_waits_moved` as it ends, a pause or a removal
+    // rings `left_running`. The look waits on its device look's deadline at
+    // the longest, so this wait is as long as one look.
+    async fn placed_before_joining(&self, job_id: JobId) {
+        let mut moved = self.inner.disk_waits_moved.subscribe();
+        loop {
+            let left = self.inner.left_running.notified();
+            tokio::pin!(left);
+            left.as_mut().enable();
+            moved.borrow_and_update();
+            {
+                let live = self.inner.live.lock().await;
+                let Some(torrent) = live.get(&job_id) else {
+                    return;
+                };
+                if !torrent.resumed()
+                    || torrent
+                        .intake
+                        .as_ref()
+                        .is_none_or(|intake| !intake.room().placing())
+                {
+                    return;
+                }
+            }
+            tokio::select! {
+                _ = moved.changed() => {}
+                () = &mut left => {}
+            }
+        }
     }
 
     // Fetch a stored magnet's metainfo again, on its route's session once

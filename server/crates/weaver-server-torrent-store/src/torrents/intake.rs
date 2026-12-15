@@ -154,7 +154,6 @@ impl Room {
     }
 
     // Whether a look for its disk is out.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn placing(&self) -> bool {
         self.placing.load(Ordering::Acquire)
     }
