@@ -274,6 +274,12 @@ pub trait PeerConnectionHandler {
     fn answers(&self) -> Option<&AnswerBacklog> {
         None
     }
+    /// Whether the connection keeps the frames that tell what the peer has
+    /// and wants ([`ReadBuf::keep_frames`]), for a handler it is handed
+    /// over to next.
+    fn keeps_frames(&self) -> bool {
+        false
+    }
 }
 
 /// The most bytes of answers to a peer's requests that may wait for the
@@ -401,6 +407,10 @@ pub enum WriterRequest {
     /// (libtorrent `peer_connection::superseed_piece`).
     Bitfield,
     Disconnect(anyhow::Result<()>),
+    /// The connection goes to another handler: the writer sends what it
+    /// holds and stops, the reader stops at the next frame's start, and the
+    /// connection's parts come back ([`HandOver`]).
+    HandOver,
     /// The torrent's files moved: the connection's upload reads take these
     /// turns, of the volume they are on now, from here on.
     ReadTurns(ReadTurns),
@@ -453,6 +463,9 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The read and write timeout when none is set.
 const DEFAULT_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A keepalive's frame: a length of zero (BEP 3).
+pub(crate) const KEEPALIVE: [u8; 4] = [0; 4];
+
 impl PeerConnectionOptions {
     /// The encryption a connection is made and kept under: these options',
     /// else the session's `session`.
@@ -464,7 +477,7 @@ impl PeerConnectionOptions {
         self.handshake_timeout.unwrap_or(DEFAULT_HANDSHAKE_TIMEOUT)
     }
 
-    fn read_write_timeout(&self) -> Duration {
+    pub(crate) fn read_write_timeout(&self) -> Duration {
         self.read_write_timeout
             .unwrap_or(DEFAULT_READ_WRITE_TIMEOUT)
     }
@@ -473,7 +486,7 @@ impl PeerConnectionOptions {
     /// timeout, so a peer that times out a silent connection as we do
     /// hears from us in time (libtorrent `peer_connection::keep_alive`:
     /// `timeout() / 2`, the `settings_pack::peer_timeout`).
-    fn keep_alive_interval(&self) -> Duration {
+    pub(crate) fn keep_alive_interval(&self) -> Duration {
         self.keep_alive_interval
             .unwrap_or_else(|| self.read_write_timeout() / 2)
     }
@@ -593,6 +606,54 @@ struct ManagePeerArgs {
     write: crate::mse::Outbound,
     meter: Meter,
     outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
+    /// What the connection is, as a hand-over carries it on.
+    opened: Opened,
+    /// What the handler before this one handed over with the connection,
+    /// when it was handed over to this one.
+    resumed: Option<Resumed>,
+}
+
+/// What a connection is once its handshakes are done.
+#[derive(Clone, Copy)]
+struct Opened {
+    kind: ConnectionKind,
+    handshake: Handshake,
+    encryption: crate::mse::Encryption,
+    opened_by_peer: bool,
+}
+
+/// What a connection handed from one handler to the next carries besides
+/// its parts ([`HandedOver`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Resumed {
+    /// The peer opened the connection.
+    pub opened_by_peer: bool,
+    pub speaks_v2: bool,
+    /// The bytes at the front of the read buffer the handler before read
+    /// already, and the next one reads again: whole frames, counted once.
+    pub replayed: usize,
+    /// The bytes the connection had sent when it was handed over: what it
+    /// sends after, before the next handler runs it, that handler counts.
+    pub sent: u64,
+    /// The keepalives among those bytes.
+    pub keepalives: u64,
+}
+
+/// A connection handed from one handler to the next, mid-stream: its
+/// halves, the writing one with its encryption state, its read buffer with
+/// the bytes read and not yet parsed, its meter, and the peer's handshake,
+/// as an incoming connection carries them, and what it was before.
+pub(crate) struct HandedOver {
+    pub checked: CheckedIncomingConnection,
+    pub resumed: Resumed,
+}
+
+/// How a connection asked to hand over ended.
+pub(crate) enum HandOver {
+    Kept(Box<HandedOver>),
+    /// The frames kept for the next handler ran past their bound
+    /// ([`crate::read_buf::FRAME_RECORD_LIMIT`]): the connection closes.
+    RecordFull,
 }
 
 /// What a connection may move one way: the bytes its limits paid for, less
@@ -614,6 +675,15 @@ impl<'a, H: PeerConnectionHandler> Quota<'a, H> {
             meter,
             paid: 0,
         }
+    }
+
+    /// A quota of a connection handed over: the `paid` bytes that crossed
+    /// under the handler before are no debt of this one, and any that
+    /// crossed since are.
+    fn resumed(handler: &'a H, channel: Channel, meter: Meter, paid: u64) -> Self {
+        let mut quota = Self::new(handler, channel, meter);
+        quota.paid = paid;
+        quota
     }
 
     fn crossed(&self) -> u64 {
@@ -890,18 +960,41 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
     // By the time this is called:
     // read_buf should start with valuable data. The handshake should be removed from it.
+    #[cfg(test)]
     pub async fn manage_peer_incoming(
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
-        mut incoming: CheckedIncomingConnection,
+        incoming: CheckedIncomingConnection,
     ) -> Result<()> {
+        self.manage_peer_resumed(outgoing_chan, incoming, None)
+            .await
+            .map(drop)
+    }
+
+    /// [`Self::manage_peer_incoming`], for a connection `resumed` from a
+    /// handler before this one too: our handshake went out already and is
+    /// not written again, the peer's is handed to
+    /// [`PeerConnectionHandler::on_handshake`] as it came, and what the
+    /// handshakes did was counted then. The connection's parts come back
+    /// when it is asked to hand over ([`WriterRequest::HandOver`]).
+    pub(crate) async fn manage_peer_resumed(
+        &self,
+        outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
+        mut incoming: CheckedIncomingConnection,
+        resumed: Option<Resumed>,
+    ) -> Result<HandOver> {
         #[cfg(test)]
-        count_on_utp_thread(false);
+        if resumed.is_none() {
+            count_on_utp_thread(false);
+        }
         // A peer speaks v2 when it greets with the truncated v2 hash or
         // offers v2, which a torrent without v2 refuses (libtorrent
         // `bt_peer_connection::on_receive_handshake`).
         let greeted = incoming.handshake.info_hash;
-        let speaks_v2 = self.info_hashes.is_v2(greeted) || incoming.handshake.offers_v2();
+        let speaks_v2 = match resumed {
+            Some(resumed) => resumed.speaks_v2,
+            None => self.info_hashes.is_v2(greeted) || incoming.handshake.offers_v2(),
+        };
         if !self.info_hashes.answers_to(greeted) || (speaks_v2 && self.info_hashes.v2.is_none()) {
             return Err(Error::WrongInfoHash);
         }
@@ -916,17 +1009,19 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         );
 
         let mut write_buf = self.frame_buf();
-        let my_handshake = self.greeting(speaks_v2);
-        let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
-        with_timeout(
-            "writing handshake",
-            self.options.handshake_timeout(),
-            incoming
-                .writer
-                .write_all(&mut write_buf[..hlen])
-                .map_err(Error::WriteHandshake),
-        )
-        .await?;
+        if resumed.is_none() {
+            let my_handshake = self.greeting(speaks_v2);
+            let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
+            with_timeout(
+                "writing handshake",
+                self.options.handshake_timeout(),
+                incoming
+                    .writer
+                    .write_all(&mut write_buf[..hlen])
+                    .map_err(Error::WriteHandshake),
+            )
+            .await?;
+        }
 
         // What the peer supports is in the peer's handshake, not in ours.
         let handshake_supports_extended = incoming.handshake.supports_extended();
@@ -935,9 +1030,18 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         self.handler
             .on_handshake(incoming.handshake, incoming.kind, speaks_v2)
             .map_err(handler_error)?;
-        self.handler.on_handshake_encryption(incoming.encryption);
+        if resumed.is_none() {
+            self.handler.on_handshake_encryption(incoming.encryption);
+        }
 
         self.manage_peer(ManagePeerArgs {
+            opened: Opened {
+                kind: incoming.kind,
+                handshake: incoming.handshake,
+                encryption: incoming.encryption,
+                opened_by_peer: resumed.is_none_or(|resumed| resumed.opened_by_peer),
+            },
+            resumed,
             handshake_supports_extended,
             speaks_v2,
             supports_fast,
@@ -951,12 +1055,22 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         .await
     }
 
+    #[cfg(test)]
     pub async fn manage_peer_outgoing(
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
     ) -> Result<()> {
+        self.run_outgoing(outgoing_chan).await.map(drop)
+    }
+
+    /// [`Self::manage_peer_outgoing`], with the connection's parts once it
+    /// is asked to hand over ([`WriterRequest::HandOver`]).
+    pub(crate) async fn run_outgoing(
+        &self,
+        outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
+    ) -> Result<HandOver> {
         let connected = self.connect_outgoing().await?;
-        self.manage_connected(connected, outgoing_chan).await
+        self.run_connected(connected, outgoing_chan).await
     }
 
     /// Connects to the peer and sends our handshake.
@@ -1029,6 +1143,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         connected: Connected,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
     ) -> Result<()> {
+        self.run_connected(connected, outgoing_chan).await.map(drop)
+    }
+
+    async fn run_connected(
+        &self,
+        connected: Connected,
+        outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
+    ) -> Result<HandOver> {
         let Connected {
             link:
                 Link {
@@ -1069,6 +1191,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 return Err(Error::ConnectingToOurselves);
             }
 
+            let opened = Opened {
+                kind: ckind,
+                handshake: h,
+                encryption,
+                opened_by_peer: false,
+            };
             self.handler
                 .on_handshake(h, ckind, speaks_v2)
                 .map_err(handler_error)?;
@@ -1090,6 +1218,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 write,
                 meter,
                 outgoing_chan,
+                opened,
+                resumed: None,
             })
             .await
         }
@@ -1114,7 +1244,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .offering_dht(self.handler.dht_port().is_some())
     }
 
-    async fn manage_peer(&self, args: ManagePeerArgs) -> Result<()> {
+    async fn manage_peer(&self, args: ManagePeerArgs) -> Result<HandOver> {
         let ManagePeerArgs {
             handshake_supports_extended,
             speaks_v2,
@@ -1125,7 +1255,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             mut write,
             meter,
             mut outgoing_chan,
+            opened,
+            resumed,
         } = args;
+        let replayed = resumed.map(|resumed| resumed.replayed);
+        // What the connection sent after its hand-over, before this handler
+        // writes anything.
+        let sent_since_handed =
+            resumed.map_or(0, |resumed| meter.sent().saturating_sub(resumed.sent));
         let mut unread = Unread {
             handler: &self.handler,
             buf: read_buf,
@@ -1134,21 +1271,58 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         if let Some(pool) = self.handler.block_pool() {
             unread.buf.receive_blocks_into(pool);
         }
+        if self.handler.keeps_frames() {
+            unread.buf.keep_frames();
+        }
 
         let rwtimeout = self.options.read_write_timeout();
 
         // The handshakes, and the encryption handshake before them, crossed
-        // already: protocol bytes, and a debt each quota pays first.
-        self.handler.on_protocol_bytes(
-            Channel::Download,
-            meter
-                .received()
-                .saturating_sub(unread.buf.buffered() as u64),
-        );
-        self.handler
-            .on_protocol_bytes(Channel::Upload, meter.sent());
-        let mut down = Quota::new(&self.handler, Channel::Download, meter.clone());
-        let mut up = Quota::new(&self.handler, Channel::Upload, meter);
+        // already: protocol bytes, and a debt each quota pays first. On a
+        // connection handed over they were counted by the handler before,
+        // as was every byte read since but those of a frame cut short, which
+        // are counted once their frame is read.
+        let (mut down, mut up) = match replayed {
+            None => {
+                self.handler.on_protocol_bytes(
+                    Channel::Download,
+                    meter
+                        .received()
+                        .saturating_sub(unread.buf.buffered() as u64),
+                );
+                self.handler
+                    .on_protocol_bytes(Channel::Upload, meter.sent());
+                (
+                    Quota::new(&self.handler, Channel::Download, meter.clone()),
+                    Quota::new(&self.handler, Channel::Upload, meter.clone()),
+                )
+            }
+            // What the connection sent after its hand-over, the keepalives
+            // that held it while the torrent checked its files, is a debt of
+            // the upload quota, as a new connection's handshakes are, and is
+            // counted once below.
+            Some(_) => (
+                Quota::resumed(
+                    &self.handler,
+                    Channel::Download,
+                    meter.clone(),
+                    meter.received(),
+                ),
+                Quota::resumed(
+                    &self.handler,
+                    Channel::Upload,
+                    meter.clone(),
+                    resumed.map_or(0, |resumed| resumed.sent),
+                ),
+            ),
+        };
+        let mut replay_left = replayed.unwrap_or(0) as u64;
+        // Asks the reader to stop at the next frame's start, once the writer
+        // is asked to hand over; the reader says when it has.
+        let stop = tokio::sync::Notify::new();
+        let stop = &stop;
+        let stopped = tokio::sync::Notify::new();
+        let stopped = &stopped;
 
         let extended_handshake: RwLock<Option<PeerExtendedMessageIds>> = RwLock::new(None);
         let extended_handshake_ref = &extended_handshake;
@@ -1216,6 +1390,26 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         if supports_extended {
             stats.sent(transport);
         }
+        // The keepalives written after a hand-over, while the torrent
+        // checked its files, are counted as the writer counts its own.
+        if let Some(resumed) = resumed {
+            if sent_since_handed > 0 {
+                self.handler
+                    .on_protocol_bytes(Channel::Upload, sent_since_handed);
+            }
+            if resumed.keepalives > 0 {
+                self.handler.on_wire_messages(
+                    Direction::Out,
+                    MessageKind::KeepAlive,
+                    resumed.keepalives,
+                );
+                for _ in 0..resumed.keepalives {
+                    stats.sent(transport);
+                }
+                self.handler
+                    .on_ip_overhead(written_overhead(KEEPALIVE.len()) * resumed.keepalives);
+            }
+        }
 
         let writer = async move {
             let keep_alive_interval = self.options.keep_alive_interval();
@@ -1252,6 +1446,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let mut batch: Vec<Framed> = Vec::new();
             let mut sent: Vec<ChunkInfo> = Vec::new();
             let mut batch_buf = BatchBuf::new(keep_alive_interval, self.spawner.stats().clone());
+            // Asked to hand over: the reader has stopped, and what is queued
+            // goes out before the writing half does.
+            let mut draining = false;
             loop {
                 let first = match carried.take() {
                     Some(req) => req,
@@ -1293,6 +1490,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let mut answered = 0;
                 let mut requests = 0u64;
                 let mut ending = None;
+                let mut handing = false;
                 let mut next = Some(first);
                 while let Some(req) = next.take() {
                     trace!("about to send: {:?}", &req);
@@ -1300,7 +1498,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         WriterRequest::ReadChunkRequest(chunk) => {
                             PIECE_MESSAGE_PREAMBLE_LEN + chunk.size as usize
                         }
-                        WriterRequest::Disconnect(_) => 0,
+                        WriterRequest::Disconnect(_) | WriterRequest::HandOver => 0,
                         // New turns are taken between two batches: the
                         // blocks framed before them read on the old ones.
                         WriterRequest::ReadTurns(_) if batch.iter().any(|framed| framed.read) => {
@@ -1416,6 +1614,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                 Ok(()) => Error::Disconnect,
                                 Err(e) => Error::DisconnectWithSource(e),
                             });
+                            break;
+                        }
+                        WriterRequest::HandOver => {
+                            trace!("hand-over requested, stopping writer");
+                            handing = true;
                             break;
                         }
                     };
@@ -1566,11 +1769,23 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 if let Some(e) = failed.or(ending) {
                     return Err(e);
                 }
+                // Asked to hand over, the writer first stops the reader, so
+                // nothing a frame it reads queues is left behind, then writes
+                // everything queued, the frames queued behind the hand-over
+                // included. Then the writing half goes on, with its
+                // encryption state, under the next handler.
+                if handing && !draining {
+                    stop.notify_one();
+                    stopped.notified().await;
+                    draining = true;
+                }
+                if draining && carried.is_none() {
+                    match outgoing_chan.try_recv() {
+                        Ok(req) => carried = Some(req),
+                        Err(_) => return Ok::<_, Error>((write, outgoing_chan)),
+                    }
+                }
             }
-
-            // For type inference.
-            #[allow(unreachable_code)]
-            Ok::<_, Error>(())
         };
 
         let reading = &mut unread.buf;
@@ -1597,10 +1812,23 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 }
                 let read_before = reading.consumed();
                 reading.expect_blocks(self.handler.expects_blocks());
-                let message = match reading
-                    .read_next(&mut read, rwtimeout, num_pieces, &mut down)
-                    .await?
-                {
+                // A frame the handler before read already is handled again
+                // here, and counted no more: replayed frames are whole, so
+                // the next message is one while any is left.
+                let replaying = replay_left > 0;
+                // A stop comes between frames: a read cut short keeps what
+                // it read in the buffer, and a message read is handled
+                // whole before the next stop is looked at.
+                let next = tokio::select! {
+                    biased;
+                    () = stop.notified() => None,
+                    next = reading.read_next(&mut read, rwtimeout, num_pieces, &mut down) => Some(next),
+                };
+                let Some(next) = next else {
+                    stopped.notify_one();
+                    return Ok::<_, Error>(read);
+                };
+                let message = match next? {
                     Incoming::Message(message) => message,
                     Incoming::Block(block) => {
                         trace!("received: {:?}", &block);
@@ -1620,8 +1848,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     }
                 };
                 trace!("received: {:?}", &message);
-                self.handler
-                    .on_wire_messages(Direction::In, MessageKind::of(&message), 1);
+                if !replaying {
+                    self.handler
+                        .on_wire_messages(Direction::In, MessageKind::of(&message), 1);
+                }
                 let payload = match &message {
                     Message::Piece(piece) => piece.len() as u64,
                     _ => 0,
@@ -1664,40 +1894,92 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             .map_err(Error::Anyhow)?;
                     }
                 }
-                self.handler.on_protocol_bytes(
-                    Channel::Download,
-                    reading.consumed() - read_before - payload,
-                );
+                let used = reading.consumed() - read_before;
+                if replaying {
+                    replay_left = replay_left.saturating_sub(used);
+                } else {
+                    self.handler
+                        .on_protocol_bytes(Channel::Download, used - payload);
+                }
             }
-
-            // For type inference.
-            #[allow(unreachable_code)]
-            Ok::<_, Error>(())
         };
 
-        let ended = tokio::select! {
-            r = reader => {
-                if let Err(e) = r.as_ref() {
+        let ended = {
+            let mut reader = std::pin::pin!(reader);
+            let mut writer = std::pin::pin!(writer);
+            let first = tokio::select! {
+                r = &mut reader => Err(r),
+                r = &mut writer => Ok(r),
+            };
+            match first {
+                // The reader stopped for a hand-over: the writer writes what
+                // is queued and gives its half back.
+                Err(Ok(read)) => match writer.await {
+                    Ok((write, outgoing_chan)) => {
+                        drop(outgoing_chan);
+                        Ok((read, write))
+                    }
+                    Err(e) => {
+                        trace!("writer finished with error: {e:#}");
+                        Err(e)
+                    }
+                },
+                Err(Err(e)) => {
                     trace!("reader finished with error: {e:#}");
-                } else {
-                    trace!("reader finished without error");
+                    Err(e)
                 }
-                r
-            }
-            r = writer => {
-                if let Err(e) = r.as_ref() {
+                Ok(Err(e)) => {
                     trace!("writer finished with error: {e:#}");
-                } else {
-                    trace!("writer finished without error");
+                    Err(e)
                 }
-                r
+                Ok(Ok((write, outgoing_chan))) => {
+                    stop.notify_one();
+                    let read = reader.await;
+                    drop(outgoing_chan);
+                    read.map(|read| (read, write))
+                }
             }
         };
         // Payload bytes copied on their way to a block buffer: the headers
         // a read cut short, and what followed a block a read guessed wrong.
         let (moved, received) = unread.buf.moved();
         debug!(moved, received, "connection's block bytes moved");
-        ended
+        let (read, write) = ended?;
+        // The frames kept go back to the front of what is read, so the next
+        // handler reads them as the peer sent them, a frame cut short by
+        // the hand-over after them.
+        let mut read_buf = std::mem::replace(&mut unread.buf, ReadBuf::new());
+        let Some(kept) = read_buf.take_kept_frames() else {
+            return Ok(HandOver::RecordFull);
+        };
+        read_buf.put_back(&kept);
+        let addr = self.addr;
+        let sent = meter.sent();
+        let Opened {
+            kind,
+            handshake,
+            encryption,
+            opened_by_peer,
+        } = opened;
+        Ok(HandOver::Kept(Box::new(HandedOver {
+            checked: CheckedIncomingConnection {
+                kind,
+                addr,
+                reader: read,
+                writer: write,
+                read_buf,
+                handshake,
+                encryption,
+                meter,
+            },
+            resumed: Resumed {
+                opened_by_peer,
+                speaks_v2,
+                replayed: kept.len(),
+                sent,
+                keepalives: 0,
+            },
+        })))
     }
 }
 
@@ -3822,6 +4104,130 @@ mod tests {
                     ..Default::default()
                 },
             ]
+        );
+    }
+
+    /// Asked for a metadata piece, asks for the hand-over and then queues
+    /// the Reject that answers the request, behind it.
+    #[derive(Default)]
+    struct Handing {
+        tx: parking_lot::Mutex<Option<mpsc::UnboundedSender<WriterRequest>>>,
+    }
+
+    impl PeerConnectionHandler for &Handing {
+        fn should_send_bitfield(&self) -> bool {
+            false
+        }
+        fn serialize_bitfield_message_to_buf(&self, _: &mut [u8]) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+        fn on_handshake(&self, _: Handshake, _: ConnectionKind, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn on_extended_handshake(&self, _: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn on_received_message(&self, msg: Message<'_>) -> anyhow::Result<()> {
+            use crate::peer_protocol::extended::{ExtendedMessage, ut_metadata::UtMetadata};
+            if let Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))) = msg
+            {
+                let tx = self.tx.lock();
+                let tx = tx.as_ref().unwrap();
+                tx.send(WriterRequest::HandOver).unwrap();
+                tx.send(WriterRequest::Message(Message::Extended(
+                    ExtendedMessage::UtMetadata(UtMetadata::Reject(piece)),
+                )))
+                .unwrap();
+            }
+            Ok(())
+        }
+        fn on_uploaded_bytes(&self, _: u32) {}
+        fn read_chunk(&self, _: &ChunkInfo, _: &mut [u8]) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    // A hand-over stops the reader first, and writes every frame queued
+    // before the writing half goes on: a Reject owed for a metadata request
+    // queued behind the hand-over goes out, under the connection it was
+    // owed on.
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_queued_behind_a_hand_over_is_written_before_the_half_is_handed_over() {
+        use crate::peer_protocol::extended::{
+            ExtendedMessage, PeerExtendedMessageIds, ut_metadata::UtMetadata,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let handing = Handing::default();
+        let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
+        let connection = PeerConnection::new(
+            connection.addr,
+            connection.info_hashes,
+            connection.peer_id,
+            &handing,
+            Some(connection.options),
+            BlockingSpawner::new(1),
+            connection.connector,
+        );
+        let (ours, mut theirs) = tokio::io::duplex(1 << 18);
+        let (reader, writer) = halves(ours);
+        let (meter, reader, writer) = Meter::wrap(reader, writer);
+        let incoming = CheckedIncomingConnection {
+            kind: ConnectionKind::Tcp,
+            addr: "127.0.0.1:6881".parse().unwrap(),
+            reader,
+            writer: writer.into(),
+            read_buf: ReadBuf::new(),
+            handshake: Handshake::new(Id20::new(HASH), Id20::new([2; 20])),
+            encryption: crate::mse::Encryption::None,
+            meter,
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        *handing.tx.lock() = Some(tx);
+
+        let peer = async {
+            let mut opening = [0; 68];
+            theirs.read_exact(&mut opening).await.unwrap();
+            let mut buf = [0u8; 256];
+            let hs = ExtendedHandshake {
+                m: PeerExtendedMessageIds {
+                    ut_metadata: Some(3),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let len = Message::Extended(ExtendedMessage::Handshake(hs))
+                .serialize(&mut buf, &PeerExtendedMessageIds::default)
+                .unwrap();
+            theirs.write_all(&buf[..len]).await.unwrap();
+            let len = Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(0)))
+                .serialize(&mut buf, &PeerExtendedMessageIds::my)
+                .unwrap();
+            theirs.write_all(&buf[..len]).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(connection.manage_peer_resumed(rx, incoming, None), peer);
+        let handed = match result {
+            Ok(super::HandOver::Kept(handed)) => handed,
+            Ok(super::HandOver::RecordFull) => panic!("the record ran full"),
+            Err(e) => panic!("{e:?}"),
+        };
+        handing.tx.lock().take();
+        drop(handed);
+
+        // Each frame we wrote, up to the close.
+        let mut frames = Vec::new();
+        while let Ok(len) = theirs.read_u32().await {
+            let mut body = vec![0; len as usize];
+            theirs.read_exact(&mut body).await.unwrap();
+            frames.push(body);
+        }
+        let rejects: Vec<_> = frames
+            .iter()
+            .filter(|body| body.starts_with(&[20, 3]))
+            .collect();
+        assert_eq!(rejects.len(), 1, "{frames:?}");
+        assert!(
+            rejects[0].windows(11).any(|w| w == b"msg_typei2e"),
+            "{frames:?}"
         );
     }
 }

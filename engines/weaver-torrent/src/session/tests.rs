@@ -44,7 +44,7 @@ fn bstr(s: &str) -> String {
 // and a v2 torrent, a torrent added and removed, and an unknown hash.
 #[test]
 fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
-    use super::{Id20, InfoHashes, TorrentIndex};
+    use super::{Id20, Indexed, InfoHashes, TorrentIndex};
     use crate::core::hash_id::Id32;
     use crate::mse::{EncryptionPolicy, Incoming, obfuscated_hash};
     let policies = [
@@ -89,10 +89,10 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
             .collect();
         let mut index = TorrentIndex::default();
         for &(id, hashes, encryption) in &held {
-            index.insert(id, hashes, encryption);
+            index.insert(Indexed::Torrent(id), hashes, encryption);
         }
-        index.insert(removed.0, removed.1, removed.2);
-        index.remove(removed.0, removed.1, removed.2);
+        index.insert(Indexed::Torrent(removed.0), removed.1, removed.2);
+        index.remove(Indexed::Torrent(removed.0), removed.1, removed.2);
 
         let candidates: Vec<Id20> = seeded
             .iter()
@@ -118,13 +118,13 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
                     hashes
                         .ids20()
                         .find(|ih| obfuscated_hash(ih) == obfuscated)
-                        .map(|ih| (ih, *id, p.unwrap_or(session)))
+                        .map(|ih| (ih, Indexed::Torrent(*id), p.unwrap_or(session)))
                 });
                 assert_eq!(index.by_obfuscated(&obfuscated, session), scanned);
                 let scanned = held
                     .iter()
                     .find(|(_, hashes, _)| hashes.answers_to(hash))
-                    .map(|(id, _, _)| *id);
+                    .map(|(id, _, _)| Indexed::Torrent(*id));
                 assert_eq!(index.by_hash(hash), scanned);
             }
         }

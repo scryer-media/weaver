@@ -204,6 +204,11 @@ impl TorrentStateLive {
             },
         );
 
+        // The connections the metadata fetch kept join before the run
+        // dials, so none of their peers is dialled again.
+        let kept = state.shared.fetch_connections.take();
+        state.admit_fetch_connections(kept);
+
         state.spawn(
             debug_span!(parent: state.shared.span.clone(), "peer_adder"),
             format!("[{}]peer_adder", state.shared.id),

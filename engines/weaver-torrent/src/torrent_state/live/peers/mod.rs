@@ -299,13 +299,7 @@ impl PeerList {
 
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
     pub fn resume_peers(&self) -> ResumePeers {
-        let owed = self.untracked_owed;
-        ResumePeers::of(
-            self.peers
-                .iter()
-                .filter_map(|peer| resume_entry(peer, owed)),
-            &self.banned,
-        )
+        ResumePeers::of(self.peers.iter().filter_map(resume_entry), &self.banned)
     }
 
     /// Bans `ip` on a list no run holds: a peer at it rejoins the next run
@@ -315,12 +309,22 @@ impl PeerList {
         self.banned.insert(ip);
     }
 
+    /// The addresses of the peers a tracker or the operator named.
+    pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<SocketAddr> {
+        self.peers
+            .iter()
+            .filter(|peer| peer.tracker_or_operator_named())
+            .filter_map(|peer| peer.addr.addr())
+            .collect()
+    }
+
     /// The list of a private torrent whose metadata a magnet's fetch found:
-    /// its peers that neither a tracker nor the operator named (the DHT's,
-    /// local discovery's, incoming ones) leave it once a tracker has
-    /// answered an announce of the torrent, at once when one already has,
-    /// else when the first does. Until then they stay, so a torrent whose
-    /// trackers never answer still downloads from them.
+    /// its peers that only the DHT, local discovery or peer exchange named
+    /// leave it once a tracker has answered an announce of the torrent, at
+    /// once when one already has, else when the first does. Until then they
+    /// stay, so a torrent whose trackers never answer still downloads from
+    /// them. A peer that connected to us stays, as libtorrent's
+    /// `torrent::attach_peer` takes a private torrent's incoming peers.
     pub fn taking_trackers_alone(mut self, answered: bool) -> Self {
         if !answered {
             self.untracked_owed = true;
@@ -329,7 +333,7 @@ impl PeerList {
         let smart_ban = &mut self.smart_ban;
         let dropped = &mut self.untracked_dropped;
         self.peers.retain(|peer| {
-            let kept = peer.tracker_or_operator_named();
+            let kept = !peer.found_elsewhere();
             if !kept {
                 smart_ban.forget(peer.addr);
                 *dropped = dropped.saturating_add(1);
@@ -394,15 +398,15 @@ pub struct ResumePeers {
 
 // What a saved list needs of a peer: its address, where we can connect to
 // it when we can, whether we were ever connected to it, and whether it was
-// found elsewhere (`Peer::found_elsewhere`), or, while the list `owed` its
-// untracked peers, whether it is one of them, as a restart is to owe it
-// again (`PeerList::owing_found`); or None when it is not to be
+// found elsewhere (`Peer::found_elsewhere`), which a list that `owed` its
+// untracked peers owes again after a restart (`PeerList::owing_found`); or
+// None when it is not to be
 // saved: we cannot connect to it (not `connectable`), its last connection
 // failed (`failcount`), or it sent bad data (`trust_points` below zero).
 // None for a peer at no address, which is on no list.
 type ResumeEntry = (IpAddr, Option<(SocketAddr, bool, bool)>);
 
-fn resume_entry(peer: &Peer, owed: bool) -> Option<ResumeEntry> {
+fn resume_entry(peer: &Peer) -> Option<ResumeEntry> {
     let failcount = peer.failcount();
     let saved = peer
         .outgoing_address
@@ -411,11 +415,7 @@ fn resume_entry(peer: &Peer, owed: bool) -> Option<ResumeEntry> {
             (
                 addr,
                 peer.ever_closed() || peer.connected_out().is_some(),
-                if owed {
-                    !peer.tracker_or_operator_named()
-                } else {
-                    peer.found_elsewhere()
-                },
+                peer.found_elsewhere(),
             )
         });
     Some((peer.addr.ip()?, saved))
@@ -711,7 +711,7 @@ impl PeerStates {
         handle: PeerHandle,
         peer: &Peer,
     ) -> bool {
-        leaving.contains(&handle) && !peer.tracker_or_operator_named()
+        leaving.contains(&handle) && peer.found_elsewhere()
     }
 
     /// Whether the peers neither a tracker nor the operator named are still
@@ -721,8 +721,10 @@ impl PeerStates {
     }
 
     /// A tracker answered an announce of the torrent: when
-    /// [`Self::owes_untracked`], every peer on the list that neither a
-    /// tracker nor the operator named leaves it, one with no connection at
+    /// [`Self::owes_untracked`], every peer on the list that only the DHT,
+    /// local discovery or peer exchange named leaves it (one that connected
+    /// to us stays, as libtorrent's `torrent::attach_peer` takes a private
+    /// torrent's incoming peers), one with no connection at
     /// once, one with a connection when its connection, asked to close, has
     /// closed ([`Self::untracked_closed`]). Runs once.
     pub fn drop_untracked(&self) {
@@ -733,7 +735,7 @@ impl PeerStates {
         let named: Vec<PeerHandle> = self
             .states
             .iter()
-            .filter(|e| e.key().is_listed() && !e.value().tracker_or_operator_named())
+            .filter(|e| e.key().is_listed() && e.value().found_elsewhere())
             .map(|e| *e.key())
             .collect();
         for handle in named {
@@ -762,7 +764,7 @@ impl PeerStates {
         }
         let _admission = self.admission.lock();
         if let Some((_, peer)) = self.states.remove_if(&handle, |_, peer| {
-            peer.connected_out().is_none() && !peer.tracker_or_operator_named()
+            peer.connected_out().is_none() && peer.found_elsewhere()
         }) {
             self.erased(handle, &peer);
             self.untracked_dropped(1);
@@ -782,14 +784,13 @@ impl PeerStates {
     /// A web seed is on no list, and is not saved.
     pub fn resume_peers(&self) -> ResumePeers {
         let leaving = self.untracked_leaving.lock().clone();
-        let owed = self.owes_untracked();
         let entries: Vec<_> = self
             .states
             .iter()
             .filter(|e| {
                 e.key().is_listed() && !self.leaves_untracked(&leaving, *e.key(), e.value())
             })
-            .filter_map(|e| resume_entry(e.value(), owed))
+            .filter_map(|e| resume_entry(e.value()))
             .collect();
         ResumePeers::of(entries.into_iter(), &self.banned.read())
     }
@@ -1021,6 +1022,39 @@ impl PeerStates {
                     kind,
                 ))
             },
+        );
+        match admitted {
+            Admitted::Known(Ok(counters)) | Admitted::New(counters) => Ok(counters),
+            Admitted::Known(Err(already)) | Admitted::Duplicate(already) => {
+                Err(IncomingRefused::AlreadyActive(already))
+            }
+            Admitted::Refused => Err(IncomingRefused::ListFull),
+            Admitted::Banned => Err(IncomingRefused::Banned),
+        }
+    }
+
+    /// A connection we opened to `addr` for the torrent's metadata, handed
+    /// over to the torrent: the peer, on the list, is connecting over it,
+    /// and goes live as its handshake is taken. Refused when the peer is not
+    /// on the list, or is connecting or connected already.
+    pub(crate) fn add_handed_outgoing(
+        &self,
+        addr: SocketAddr,
+        tx: PeerTx,
+    ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+        let admitted = self.admit(
+            addr,
+            Displace::AnyIdle,
+            None,
+            |peer| {
+                let held = peer.held();
+                if let Some(held) = held {
+                    return Err(Already::new(held, 0, addr.port(), true));
+                }
+                peer.set_state(PeerState::Connecting(tx), self);
+                Ok(peer.stats.counters.clone())
+            },
+            || None,
         );
         match admitted {
             Admitted::Known(Ok(counters)) | Admitted::New(counters) => Ok(counters),

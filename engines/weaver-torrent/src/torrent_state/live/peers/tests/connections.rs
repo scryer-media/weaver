@@ -702,11 +702,11 @@ fn a_refused_peer_leaves_the_list_once_it_has_no_connection() {
 // A save marks the peers only the DHT, local discovery or PEX named, not
 // one that connected in, and a peer it marked so comes back marked: it is
 // no operator's word, so a private torrent's list restarted with it owes
-// it. Owed, the list saves it marked again, and with it the peers that
-// connected in, which it owes too; a tracker's answer drops them all,
-// while a peer the operator named stays, and so does a found one a
-// tracker names after the restart. A list restarted with no such
-// peer owes nothing.
+// it. Owed, the list saves it marked again; a tracker's answer drops it,
+// while a peer the operator named stays, and so do a found one a tracker
+// names after the restart and one that connected in, as libtorrent's
+// `torrent::attach_peer` takes a private torrent's incoming peers. A list
+// restarted with no such peer owes nothing.
 #[test]
 fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
     let (operator, resumed_found) = (peer_addr(1), peer_addr(2));
@@ -773,20 +773,17 @@ fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
     );
     peers.add_refused_incoming(incoming, ConnectionKind::Utp);
     let saved = peers.resume_peers();
-    assert_eq!(
-        sorted(saved.found),
-        vec![resumed_found, tracker_named, incoming]
-    );
+    assert_eq!(sorted(saved.found), vec![resumed_found, tracker_named]);
     peers.add_peer(tracker_named, PeerSourceFlag::Tracker);
     let saved = peers.resume_peers();
     assert_eq!(
         sorted(saved.peers),
         vec![operator, resumed_found, tracker_named, incoming]
     );
-    assert_eq!(sorted(saved.found), vec![resumed_found, incoming]);
+    assert_eq!(sorted(saved.found), vec![resumed_found]);
     peers.drop_untracked();
     assert_eq!(state_of(&peers, resumed_found), None);
-    assert_eq!(state_of(&peers, incoming), None);
+    assert_eq!(state_of(&peers, incoming), Some("queued"));
     assert_eq!(state_of(&peers, operator), Some("queued"));
     assert_eq!(state_of(&peers, tracker_named), Some("queued"));
     assert!(peers.resume_peers().found.is_empty());
@@ -800,10 +797,11 @@ fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
 }
 
 // A private torrent's list, once a tracker answers, keeps the peers a
-// tracker or the operator named, whoever else named them too; the
-// DHT's, local discovery's, PEX's and incoming ones leave, an idle one
-// at once, a connected one once its connection, asked to close, has
-// closed. It happens once.
+// tracker or the operator named, whoever else named them too, and those
+// that connected to us (libtorrent `torrent::attach_peer` takes a private
+// torrent's incoming peers); the DHT's, local discovery's and PEX's leave,
+// an idle one at once, a connected one once its connection, asked to
+// close, has closed. It happens once.
 #[test]
 fn a_trackers_answer_drops_the_peers_no_tracker_or_operator_named() {
     let operator = peer_addr(1);
@@ -836,16 +834,10 @@ fn a_trackers_answer_drops_the_peers_no_tracker_or_operator_named() {
     for kept in [operator, tracker, both] {
         assert_eq!(state_of(&peers, kept), Some("queued"), "{kept}");
     }
+    // The incoming peer stays connected, and on the list once its
+    // connection closes.
     assert_eq!(state_of(&peers, incoming), Some("live"));
-    assert!(matches!(
-        incoming_rx.try_recv(),
-        Ok(WriterRequest::Disconnect(Ok(())))
-    ));
-    // Neither the next run's list nor a restart's keeps it meanwhile.
-    assert!(!peers.idle_list().addrs().contains(&incoming));
-    assert!(!peers.resume_peers().peers.contains(&incoming));
-
-    // Its connection closed, the incoming peer goes too.
+    assert!(incoming_rx.try_recv().is_err());
     peers
         .with_peer_mut(incoming.into(), "test", |peer| {
             peer.take_state(&peers);
@@ -853,7 +845,7 @@ fn a_trackers_answer_drops_the_peers_no_tracker_or_operator_named() {
         })
         .unwrap();
     peers.untracked_closed(incoming.into());
-    assert_eq!(state_of(&peers, incoming), None);
+    assert!(state_of(&peers, incoming).is_some());
 
     // Once only: a peer the DHT names later is not dropped by a second
     // answer.

@@ -69,7 +69,8 @@ use tokio::sync::Notify;
 use tracing::{Instrument, debug_span, info, trace};
 
 use super::{
-    ResolveMagnetResult, Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
+    FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Registered, ResolveMagnetResult,
+    Resolved, Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
 };
 
 fn compute_only_files_regex<ByteBuf: AsRef<[u8]>>(
@@ -418,6 +419,11 @@ impl Session {
         };
 
         let mut seen_peers = Vec::new();
+        // A magnet's fetch, registered while it runs, until its torrent is
+        // added in its place.
+        let mut registration = None;
+        // The connections a metadata fetch kept, handed to the torrent.
+        let mut fetch_connections = Vec::new();
 
         // The torrent's one peer list, from its first metadata connection to
         // its last connection (libtorrent `torrent::m_peer_list`, which
@@ -444,11 +450,17 @@ impl Session {
                 let sources = Discovery::added(false, &opts);
                 let discovery =
                     (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
+                // A session that listens may get the metadata from a peer
+                // that connects to it (libtorrent keeps such a magnet
+                // waiting).
                 if self.disable_trackers
                     && !discovery
                     && opts.initial_peers.as_ref().is_none_or(Vec::is_empty)
+                    && self.listen_addr.is_none()
                 {
-                    bail!("no known way to resolve peers (no DHT, no trackers, no initial_peers)");
+                    bail!(
+                        "no known way to resolve peers (no DHT, no trackers, no initial_peers, no listener)"
+                    );
                 }
                 // Whether the torrent is private is known only once its
                 // metadata arrives: until then it is taken to be, and asks
@@ -535,13 +547,21 @@ impl Session {
                             list: peer_list,
                             stream: peers,
                             order: self.connect_order(),
+                            incoming: None,
                         },
                         &unable_tx,
                         &tracker_tiers,
                         opts.peer_opts,
                     )
                     .await?;
+                let resolved_magnet = match resolved_magnet {
+                    Resolved::Fetched(resolved) => *resolved,
+                    Resolved::AlreadyManaged(id, handle) => {
+                        return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+                    }
+                };
 
+                registration = resolved_magnet.registration;
                 seen_peers = resolved_magnet.seen_peers;
                 // The fetch's own discovery ends with it; its trackers carry
                 // on into the run.
@@ -553,7 +573,28 @@ impl Session {
                 // tracker has answered, now when one already has, else at
                 // the first answer. While none has, they stay, so a torrent
                 // whose trackers never answer still downloads.
-                let peers = if resolved_magnet.metadata.info.info().private {
+                //
+                // Its connections go on with it, but for a private
+                // torrent's, only those to a peer a tracker or the operator
+                // named, or that the peer opened: one to a peer only the
+                // DHT, local discovery or peer exchange named closes.
+                // libtorrent takes a private torrent's incoming peers
+                // (`torrent::attach_peer` refuses only a peer its DHT, PEX
+                // or LSD sourced).
+                fetch_connections = resolved_magnet.kept;
+                let info = resolved_magnet.metadata.info.info();
+                if info.ssl_cert.is_some() {
+                    // An SSL torrent's connections are made under its
+                    // identity, which the fetch's were not.
+                    fetch_connections.clear();
+                } else if info.private {
+                    let named = resolved_magnet.peers.tracker_or_operator_named();
+                    fetch_connections.retain(|kept| {
+                        kept.handed.resumed.opened_by_peer
+                            || named.contains(&kept.handed.checked.addr)
+                    });
+                }
+                let peers = if info.private {
                     let answered = handover
                         .as_ref()
                         .is_some_and(|h| a_tracker_answered(&h.status().announces()));
@@ -701,6 +742,11 @@ impl Session {
 
         let (managed_torrent, metadata) = {
             let mut g = self.db.write();
+            // The fetch leaves the index in the lock its torrent enters it
+            // under: a peer connecting meanwhile finds one or the other.
+            if let Some(registration) = registration.take() {
+                registration.release_in(&mut g);
+            }
             if let Some((id, handle)) = info_hashes
                 .ids20()
                 .find_map(|hash| g.by_hash(hash))
@@ -778,6 +824,10 @@ impl Session {
                 naming: naming.clone(),
                 ssl,
                 run: Default::default(),
+                fetch_connections: crate::peer_info_reader::KeptWhileChecking::keeping(
+                    fetch_connections,
+                    &peer_opts,
+                ),
             });
 
             let initializing = Arc::new(TorrentStateInitializing::new(
@@ -832,17 +882,39 @@ impl Session {
         self: &Arc<Self>,
         fetch: Arc<peer_info_reader::MetadataFetch>,
         identity: &Identity,
-        peers: MetadataPeers<PeerStream>,
+        mut peers: MetadataPeers<PeerStream>,
         unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
         tracker_tiers: &[Vec<Tracker>],
         peer_opts: Option<PeerConnectionOptions>,
-    ) -> anyhow::Result<ResolveMagnetResult> {
+    ) -> anyhow::Result<Resolved> {
+        let peer_opts = self.merge_peer_opts(peer_opts);
+        // The fetch is registered under the link's ids while it runs, so a
+        // peer that connects to us for the magnet joins it (libtorrent
+        // keeps a magnet in the session's torrent list from its add).
+        let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
+        let registered = self.db.write().register_fetch(Arc::new(FetchingMagnet {
+            info_hashes: fetch.info_hashes,
+            peer_id: identity.peer_id,
+            peer_opts,
+            incoming: incoming_tx,
+        }));
+        let registration = match registered {
+            Registered::Fetch(key) => {
+                peers.incoming = Some(incoming_rx);
+                Some(FetchRegistration {
+                    session: Arc::downgrade(self),
+                    key: Some(key),
+                })
+            }
+            Registered::Torrent(id, handle) => return Ok(Resolved::AlreadyManaged(id, handle)),
+            Registered::Taken => None,
+        };
         match read_metainfo_from_peer_receiver(
             identity.peer_id,
             fetch,
             peers,
             unable,
-            Some(self.merge_peer_opts(peer_opts)),
+            Some(peer_opts),
             self.connector.clone(),
             identity.version.clone(),
         )
@@ -854,10 +926,11 @@ impl Session {
                 rx,
                 seen,
                 peers,
+                kept,
             } => {
                 trace!(?info, "received result from DHT");
                 let info = info.validate()?;
-                Ok(ResolveMagnetResult {
+                Ok(Resolved::Fetched(Box::new(ResolveMagnetResult {
                     metadata: TorrentMetadata::new(
                         info,
                         torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
@@ -873,7 +946,9 @@ impl Session {
                         }
                         seen
                     },
-                })
+                    registration,
+                    kept,
+                })))
             }
             ReadMetainfoResult::ChannelClosed { .. } => {
                 bail!("input address stream exhausted, no way to discover torrent metainfo")

@@ -437,6 +437,10 @@ pub struct ManagedTorrentShared {
 
     /// The gauges of the torrent's running run; none between runs.
     pub(crate) run: ArcSwapOption<RunGauges>,
+
+    /// The connections its metadata fetch handed over, taken by its first
+    /// live run; closed when the torrent does not go live once checked.
+    pub(crate) fetch_connections: crate::peer_info_reader::KeptWhileChecking,
 }
 
 /// What one live run of a torrent left as it ended, as its tracker
@@ -1002,6 +1006,11 @@ impl ManagedTorrent {
 
                             match check_result {
                                 Ok(mut paused) => {
+                                    // The connections the fetch kept stop
+                                    // being kept alive, a write under way
+                                    // done, before the live torrent takes
+                                    // them.
+                                    t.shared.fetch_connections.stop().await;
                                     let mut g = t.locked.write();
                                     let ManagedTorrentState::Initializing(checked) = &g.state
                                     else {
@@ -1055,6 +1064,7 @@ impl ManagedTorrent {
                                         // torrent it read for, so no
                                         // reader sees it end early.
                                         init.finish_check();
+                                        t.shared.fetch_connections.clear();
                                         debug!("initial check paused");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
@@ -1085,12 +1095,14 @@ impl ManagedTorrent {
                                             };
                                         }
                                         drop(g);
+                                        t.shared.fetch_connections.clear();
                                         debug!("check ended: the files were shut under it");
                                         t.state_change_notify.notify_waiters();
                                         return Ok(());
                                     }
 
                                     let result = anyhow::anyhow!("{:?}", err);
+                                    t.shared.fetch_connections.clear();
                                     t.locked.write().state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
@@ -1101,13 +1113,17 @@ impl ManagedTorrent {
                     Ok(())
                 }
                 ManagedTorrentState::Paused(_) => {
+                    // The connections the metadata fetch kept go live with
+                    // the torrent, or close.
                     if start_paused {
+                        t.shared.fetch_connections.clear();
                         return Ok(());
                     }
                     // An SSL torrent goes live only with an identity to
                     // present; until it has one it waits here, asking no
                     // peer and no tracker.
                     if t.needs_certificate() {
+                        t.shared.fetch_connections.clear();
                         return Ok(());
                     }
                     // A run handed no peer source takes the one the session
