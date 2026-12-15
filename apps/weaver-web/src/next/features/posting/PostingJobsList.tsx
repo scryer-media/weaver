@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router";
 import { useQuery } from "urql";
 import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
@@ -9,7 +9,10 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds } from "@/next/testids";
 import { EmptyState, SectionHeader } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
+import { Card, RecordCard, RecordStatus } from "../../components/cards";
 import { Cell, GridHeader, GridRow } from "../../components/rows";
+import { useTouchLayout } from "../../components/use-touch-layout";
+import { WV } from "../../data/palette";
 import { formatCount, formatSize } from "../../data/format";
 import {
   POSTING_PAGE_SIZE,
@@ -66,6 +69,20 @@ interface PostingJobsData {
 
 const COLUMNS = "minmax(0, 1.6fr) 90px 120px 140px 110px";
 
+/** The colour of a job's status square on a touch card. */
+const STATUS_COLOR: Record<UploadJobStatus, string> = {
+  QUEUED: WV.idle,
+  PREPARING: WV.info,
+  POSTING: WV.accent,
+  CHECKING: WV.info,
+  PAUSED: WV.idle,
+  HELD: WV.warn,
+  POSTED: WV.accent,
+  CREATED: WV.accent,
+  FAILED: WV.error,
+  CANCELLED: WV.idle,
+};
+
 /** One page of upload jobs: read when it opens, then whenever the list refreshes. */
 function PostingJobsPage({
   after,
@@ -84,6 +101,7 @@ function PostingJobsPage({
 }) {
   const t = useTranslate();
   const navigate = useNavigate();
+  const touch = useTouchLayout();
   const [{ data, fetching, error }, reexecute] = useQuery<PostingJobsData>({
     query: UPLOAD_JOBS_QUERY,
     variables: { first: POSTING_PAGE_SIZE, after, status },
@@ -121,11 +139,52 @@ function PostingJobsPage({
     <>
       {items.map((job) => {
         const status = job.progress?.phase ?? job.status;
+        const open = () => void navigate(`/upload/${job.id}`);
+        if (touch) {
+          return (
+            <RecordCard
+              key={job.id}
+              opens
+              model={{
+                name: job.name,
+                mark: "next",
+                status: (
+                  <RecordStatus color={STATUS_COLOR[status] ?? WV.idle}>
+                    <span data-testid={postingIds.rowStatus(status)}>
+                      {t(uploadStatusKey(job.kind, status))}
+                    </span>
+                  </RecordStatus>
+                ),
+                lines: [
+                  <span key="facts">
+                    {t(`next.posting.kind.${job.kind}`)} ·{" "}
+                    <span data-testid={postingIds.rowPosted}>
+                      {progressText(job)}
+                    </span>{" "}
+                    · {formatSize(job.totalBytes)}
+                  </span>,
+                ],
+              }}
+              rowProps={{
+                role: "button",
+                tabIndex: 0,
+                "data-testid": postingIds.row(job.id),
+                onClick: open,
+                onKeyDown: (event: KeyboardEvent) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    open();
+                  }
+                },
+              }}
+            />
+          );
+        }
         return (
           <GridRow
             key={job.id}
             columns={COLUMNS}
-            onClick={() => void navigate(`/upload/${job.id}`)}
+            onClick={open}
             className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
             testId={postingIds.row(job.id)}
           >
@@ -190,6 +249,7 @@ export function PostingJobsList({
   status: UploadJobStatus | null;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   // The `after` of each page loaded: the first page has none. A new filter
   // starts again from the first page.
   const [loaded, setLoaded] = useState<{
@@ -201,6 +261,24 @@ export function PostingJobsList({
   // query (its own `after`), so a refresh reads each loaded page once.
   const refresh = useMemo(() => createRefreshFanout(), []);
   useUploadRefresh(refresh.run, POSTING_LIST_REFRESH_MS);
+  const pages = afters.map((after, index) => (
+    <PostingJobsPage
+      key={`${status ?? ""}:${after ?? "first"}`}
+      after={after}
+      status={status}
+      last={index === afters.length - 1}
+      onMore={(next) => setLoaded({ status, afters: [...afters, next] })}
+      refresh={refresh}
+    />
+  ));
+  if (touch) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-3">
+        <SectionHeader label={t("next.posting.jobs")} sticky={false} />
+        <Card className="[&>*:last-child]:border-b-0">{pages}</Card>
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <SectionHeader label={t("next.posting.jobs")} sticky={false} />
@@ -214,16 +292,7 @@ export function PostingJobsList({
           t("next.posting.size"),
         ]}
       />
-      {afters.map((after, index) => (
-        <PostingJobsPage
-          key={`${status ?? ""}:${after ?? "first"}`}
-          after={after}
-          status={status}
-          last={index === afters.length - 1}
-          onMore={(next) => setLoaded({ status, afters: [...afters, next] })}
-          refresh={refresh}
-        />
-      ))}
+      {pages}
     </div>
   );
 }

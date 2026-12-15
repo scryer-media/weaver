@@ -23,6 +23,7 @@ import {
   TextField,
 } from "../../components/controls";
 import { RowIconButton } from "../../components/rows";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { formatCount, formatSize } from "../../data/format";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
@@ -133,6 +134,7 @@ function FirstRun({
   onSaved: () => void;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   // Newsgroups are typed as a list; the text is kept as typed between changes.
   const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
   const groupsShown =
@@ -193,9 +195,15 @@ function FirstRun({
   return (
     <DetailBlock
       title={t("next.posting.firstRunTitle")}
-      note={t(
-        admin ? "next.posting.firstRunNote" : "next.posting.firstRunNoteJob",
-      )}
+      note={
+        touch
+          ? undefined
+          : t(
+              admin
+                ? "next.posting.firstRunNote"
+                : "next.posting.firstRunNoteJob",
+            )
+      }
     >
       <FieldRows fields={fields} />
       {error ? (
@@ -226,6 +234,7 @@ function FirstRun({
  */
 export function NewPostingJob({ admin }: { admin: boolean }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const navigate = useNavigate();
   const client = useClient();
   const [{ data: layers, error: layersError }, reexecuteLayers] =
@@ -484,7 +493,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
       </DetailBlock>
       <DetailBlock
         title={t("next.posting.overrides")}
-        note={t("next.posting.overridesNote")}
+        note={touch ? undefined : t("next.posting.overridesNote")}
       >
         <LayerFields
           value={draft.overrides}
