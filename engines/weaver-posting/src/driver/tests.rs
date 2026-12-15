@@ -2356,7 +2356,7 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
     });
     let error = result.expect_err("the login is refused");
     assert!(
-        error.contains(&format!("{:?}", ServerRefusal::Account)),
+        error.contains(&ServerRefusal::Account.to_string()),
         "{error}"
     );
     assert!(!error.contains("wrong-password-2"), "{error}");

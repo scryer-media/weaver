@@ -25,7 +25,7 @@ use super::stack::{ReadyArticle, Stack};
 use super::{
     CHECK_BATCH, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, LOST_SEND_REPOSTS, LOST_SENDS_PER_ID,
     PartFailure, PostJob, PostJobError, PostProgress, PostStage, Run, ServerRefusal,
-    WholeFileHashes, reply_text,
+    WholeFileHashes, reply_line, reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
 use crate::buffer::Reservation;
@@ -2211,17 +2211,13 @@ impl State {
         let mut post = post;
         post.tries.sends = post.tries.sends.saturating_add(1);
         let disposition = verdict.disposition;
-        let error = match nntp_error {
-            // A 437 refuses the article as a 441 does: what failed it is the
-            // server's own line, not an unexpected answer.
-            NntpError::UnexpectedResponse { code, message }
-                if disposition == PostDisposition::Rejected =>
-            {
-                format!("{} {message}", code.raw())
-            }
+        let error = match (&failure.reply, nntp_error) {
+            // What failed it is the server's own line: one error stands for
+            // several codes.
+            (Some((code, text)), _) => reply_line(*code, text),
             // It may quote the whole line the server sent.
-            NntpError::MalformedResponse(_) => reply_text(&nntp_error.to_string()),
-            other => other.to_string(),
+            (None, NntpError::MalformedResponse(_)) => reply_text(&nntp_error.to_string()),
+            (None, other) => other.to_string(),
         };
         let at = At {
             server,

@@ -388,6 +388,23 @@ pub enum PartFailure {
     ServerErrors(String),
 }
 
+// Why the part failed, for the operator.
+impl std::fmt::Display for PartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(error) => write!(f, "the server refused it: {error}"),
+            Self::Missing => f.write_str("checks did not find it on the server"),
+            Self::Resends(error) => write!(f, "it was sent too many times, last: {error}"),
+            Self::ConnectionDrops(error) => {
+                write!(f, "its connection was lost too many times, last: {error}")
+            }
+            Self::ServerErrors(error) => {
+                write!(f, "the server answered with too many errors, last: {error}")
+            }
+        }
+    }
+}
+
 impl PartFailure {
     // Why the part failed, as a stable code.
     pub fn reason(&self) -> &'static str {
@@ -444,6 +461,11 @@ pub fn reply_text(text: &str) -> String {
         .collect()
 }
 
+// A server's reply as it is quoted in an error's text: its own code and text.
+fn reply_line(code: u16, text: &str) -> String {
+    format!("{code} {}", reply_text(text)).trim_end().to_owned()
+}
+
 // The last try of a part that failed: where it went and what came back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedTry {
@@ -468,6 +490,15 @@ pub enum ServerRefusal {
     Account,
     // A server does not allow posting (440, 500 or 483).
     NotPermitted,
+}
+
+impl std::fmt::Display for ServerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Account => "the account or its login",
+            Self::NotPermitted => "posting not permitted",
+        })
+    }
 }
 
 #[derive(Debug, Error)]
@@ -509,7 +540,7 @@ pub enum PostJobError {
     Buffer(OverBudget),
     // Every server the job may post to refused it: the job is held, its
     // state kept, until the servers change or it is resumed.
-    #[error("every server refused the job ({refusal:?}): {message}")]
+    #[error("every server refused the job ({refusal}): {message}")]
     ServersRefused {
         refusal: ServerRefusal,
         message: String,
@@ -517,7 +548,7 @@ pub enum PostJobError {
         // answered.
         at: Option<Box<FailedTry>>,
     },
-    #[error("part {part} of {name} was not delivered: {why:?}")]
+    #[error("part {part} of {name} was not delivered: {why}")]
     PartFailed {
         name: String,
         part: u32,

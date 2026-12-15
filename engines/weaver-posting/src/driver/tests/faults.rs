@@ -319,6 +319,8 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
         reason: &'static str,
         stage: PostStage,
         reply: Option<(u16, &'static str)>,
+        // How the error's text ends.
+        text: &'static str,
     }
     let overlong: &'static str = format!("441 {}", "x".repeat(16 * 1024)).leak();
     let cases = [
@@ -331,6 +333,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "SERVER_REFUSED",
             stage: PostStage::Login,
             reply: Some((481, "authentication failed")),
+            text: "every server refused the job (the account or its login): authentication failed (481)",
         },
         Case {
             script: Script {
@@ -340,6 +343,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "NOT_PERMITTED",
             stage: PostStage::AtPost,
             reply: Some((440, "posting not permitted")),
+            text: "every server refused the job (posting not permitted): 440 posting not permitted",
         },
         Case {
             script: Script {
@@ -349,6 +353,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "SERVER_ERRORS_EXHAUSTED",
             stage: PostStage::AwaitingReply,
             reply: Some((503, "service unavailable")),
+            text: "was not delivered: the server answered with too many errors, last: 503 service unavailable",
         },
         // An answer that cannot be read is the server's error, not a lost
         // connection: it has no code to report.
@@ -360,6 +365,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "SERVER_ERRORS_EXHAUSTED",
             stage: PostStage::AwaitingReply,
             reply: None,
+            text: "was not delivered: the server answered with too many errors, last: malformed response: invalid status code: \"2X0\"",
         },
         Case {
             script: Script {
@@ -369,6 +375,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "SERVER_ERRORS_EXHAUSTED",
             stage: PostStage::AwaitingReply,
             reply: None,
+            text: "was not delivered: the server answered with too many errors, last: malformed response: response line too long",
         },
         Case {
             script: Script {
@@ -378,6 +385,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "LOST_SENDS_EXHAUSTED",
             stage: PostStage::AwaitingReply,
             reply: None,
+            text: "was not delivered: its connection was lost too many times, last: the reply to the post was lost",
         },
     ];
     for case in cases {
@@ -395,6 +403,8 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             })
             .expect_err(case.reason);
         assert_eq!(error.reason(), case.reason, "{error:?}");
+        let text = error.to_string();
+        assert!(text.ends_with(case.text), "{}: {text}", case.reason);
         let at = error
             .failed_try()
             .unwrap_or_else(|| panic!("{}: a last try", case.reason));
