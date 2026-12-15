@@ -8,11 +8,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentType,
 } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
-import { NextShell } from "../../shell/NextShell";
+import { NextShell, type NextShellProps } from "../../shell/NextShell";
 import { PhoneIconButton, PhoneTopBar } from "../../shell/PhoneShell";
 import { usePhone } from "../../components/use-phone";
 import { useTouchLayout } from "../../components/use-touch-layout";
@@ -154,9 +155,23 @@ const PanelSlot = memo(function PanelSlot({
 });
 
 export function SettingsPage() {
-  const t = useTranslate();
   const { panel: root, "*": nested } = useParams();
-  const slug = nested ? `${root}/${nested}` : root;
+  return <SettingsScreen slug={nested ? `${root}/${nested}` : root} />;
+}
+
+/**
+ * Settings, open at the panel `slug` names, or at the list of panels with
+ * none. `Frame` draws what is around it, the app's shell by default; it is
+ * handed the bars, the notes and the content, as `NextShell` takes them.
+ */
+export function SettingsScreen({
+  slug,
+  Frame = NextShell,
+}: {
+  slug: string | undefined;
+  Frame?: ComponentType<NextShellProps>;
+}) {
+  const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
   // torrents, or posting's on one that has no uploads, where its address is
   // one no panel answers.
@@ -251,7 +266,7 @@ export function SettingsPage() {
   );
 
   return (
-    <NextShell
+    <Frame
       title={title}
       phoneBar={
         <PhoneTopBar
@@ -401,6 +416,6 @@ export function SettingsPage() {
           ) : null}
         </SettingsShellProvider>
       </div>
-    </NextShell>
+    </Frame>
   );
 }
