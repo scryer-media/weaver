@@ -541,24 +541,39 @@ async fn sessions_sharing_limits_share_one_budget_and_one_check_turn() {
 }
 
 // A connection from `addr` the listener took and checked, for the
-// torrent of `info_hash`; and our end of it.
+// torrent of `info_hash`, under a peer id of its own ([`peer_id_of`]);
+// and our end of it.
 fn incoming(
     addr: &str,
     info_hash: super::Id20,
 ) -> (super::CheckedIncomingConnection, tokio::io::DuplexStream) {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+    let addr: std::net::SocketAddr = addr.parse().unwrap();
     let checked = super::CheckedIncomingConnection {
         kind: crate::stream_connect::ConnectionKind::Tcp,
-        addr: addr.parse().unwrap(),
+        addr,
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
-        handshake: crate::peer_protocol::Handshake::new(info_hash, super::Id20::new([7; 20])),
+        handshake: crate::peer_protocol::Handshake::new(info_hash, peer_id_of(addr)),
         encryption: crate::mse::Encryption::None,
         meter: Default::default(),
     };
     (checked, theirs)
+}
+
+// The peer id of a test peer at `addr`: one per address, so two peers at
+// two addresses are two peers.
+fn peer_id_of(addr: std::net::SocketAddr) -> super::Id20 {
+    let ip = match addr.ip() {
+        std::net::IpAddr::V4(ip) => ip.to_ipv6_mapped(),
+        std::net::IpAddr::V6(ip) => ip,
+    };
+    let mut id = [7; 20];
+    id[2..18].copy_from_slice(&ip.octets());
+    id[18..].copy_from_slice(&addr.port().to_be_bytes());
+    super::Id20::new(id)
 }
 
 // libtorrent `session_impl::incoming_connection`: past `connections_limit`
@@ -1266,6 +1281,14 @@ fn ended(session: &Session, end: crate::session_stats::incoming::IncomingEnd) ->
         [end as usize]
 }
 
+// How many connections peers opened to `session` have ended their way in,
+// however they ended.
+fn ends(session: &Session) -> u64 {
+    session.stats.incoming.snapshot().ends[crate::session_stats::Transport::Tcp as usize]
+        .iter()
+        .sum()
+}
+
 // libtorrent keeps a magnet in the session's torrents from the add
 // (`session_impl::add_torrent_impl`), so a peer that connects to it is
 // attached (`peer_connection::attach_to_torrent`) and asked for the
@@ -1597,10 +1620,7 @@ async fn a_fetch_takes_one_incoming_connection_per_address_up_to_its_limit() {
     let mut ends = Vec::new();
     let mut handed = 0u64;
     let mut hand = |n: usize| {
-        let (mut checked, theirs) = incoming(&format!("10.0.{}.{}:6881", n / 200, n % 200), v1);
-        let mut peer_id = [7; 20];
-        peer_id[..8].copy_from_slice(&handed.to_be_bytes());
-        checked.handshake = crate::peer_protocol::Handshake::new(v1, super::Id20::new(peer_id));
+        let (checked, theirs) = incoming(&format!("10.0.{}.{}:6881", n / 200, n % 200), v1);
         let slot = session.connection_slots.try_accept().unwrap();
         session.hand_to_fetch(&magnet, checked, slot, None);
         ends.push(theirs);
@@ -1941,9 +1961,7 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
     let handle = add.await.unwrap().unwrap().into_handle().unwrap();
 
     // A peer that connects once the metadata is in.
-    let (mut checked, theirs) = incoming("10.0.0.2:6881", v1);
-    // Its own peer id: one already connected is turned away.
-    checked.handshake = crate::peer_protocol::Handshake::new(v1, super::Id20::new([8; 20]));
+    let (checked, theirs) = incoming("10.0.0.2:6881", v1);
     let slot = session.connection_slots.try_accept().unwrap();
     let added = handle
         .live()
@@ -2362,18 +2380,16 @@ async fn no_keepalive_is_written_when_the_check_ends_before_one_is_due() {
 }
 
 // A peer that connects for a magnet whose fetch `session` holds, from
-// `addr` under the peer id `id`; our end of it.
+// `addr`; our end of it.
 fn hand_to_fetch_from(
     session: &Session,
     addr: &str,
     info_hash: super::Id20,
-    id: u8,
 ) -> tokio::io::DuplexStream {
     let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(info_hash) else {
         panic!("the fetch is not registered");
     };
-    let (mut checked, theirs) = incoming(addr, info_hash);
-    checked.handshake = crate::peer_protocol::Handshake::new(info_hash, super::Id20::new([id; 20]));
+    let (checked, theirs) = incoming(addr, info_hash);
     let slot = session.connection_slots.try_accept().unwrap();
     session.hand_to_fetch(&magnet, checked, slot, None);
     theirs
@@ -2536,7 +2552,7 @@ async fn a_fetch_left_and_dropped_closes_its_connections_and_releases_its_hash()
         },
     )
     .await;
-    let mut first = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1, 7)).await;
+    let mut first = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1)).await;
     first
         .send_extended_handshake(u32::try_from(info.len()).unwrap())
         .await;
@@ -2548,7 +2564,7 @@ async fn a_fetch_left_and_dropped_closes_its_connections_and_releases_its_hash()
     let fetched = listed.fetched.take().expect("the fetch is left");
     assert_eq!(session.db.read().fetching_count(), 1);
 
-    let mut later = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1, 8)).await;
+    let mut later = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1)).await;
     holding(&fetched, 2).await;
     let keepalive = |msg: &Message| matches!(msg, Message::KeepAlive);
     for peer in [&mut first, &mut later] {
@@ -2612,7 +2628,7 @@ async fn a_private_fetch_left_for_a_second_add_brings_only_named_and_incoming_co
         handshake.m.ut_metadata = None;
         Message::Extended(ExtendedMessage::Handshake(handshake))
     };
-    let mut opened = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1, 7)).await;
+    let mut opened = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1)).await;
     opened.send(Message::HaveAll).await;
     opened.send(Message::Unchoke).await;
     opened.send(no_ut_metadata()).await;
@@ -2641,8 +2657,7 @@ async fn a_private_fetch_left_for_a_second_add_brings_only_named_and_incoming_co
     let fetched = listed.fetched.take().expect("the fetch is left");
 
     // A peer that connects between the two adds.
-    let mut between =
-        MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1, 8)).await;
+    let mut between = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.2:6881", v1)).await;
     between.send(Message::HaveAll).await;
     between.send(Message::Unchoke).await;
     between.send(no_ut_metadata()).await;
@@ -2999,9 +3014,22 @@ async fn a_peer_that_dialled_the_fetch_is_one_entry_of_the_run_its_saved_peers_b
     handle.wait_until_completed().await?;
     let live = handle.live().context("the run is live")?;
     assert!(storage.log.file_contents(0) == t.content, "content differs");
+    // An entry of its own where the seeder listens would be dialled: once
+    // there is none, or the one there has been dialled, the seeder has seen
+    // every connection the downloader makes to it.
+    let peers = live.peer_states();
+    let considered = || {
+        peers
+            .with_peer(seeder_listens.into(), |peer| peer.get_state().name())
+            .is_none_or(|state| !matches!(state, "queued" | "connecting"))
+    };
+    // An entry's state has nothing to wake on: yield between reads.
+    while !considered() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(ends(&seeder), 0, "the downloader dialled the seeder");
     assert_eq!(entries_at(&live, seeder_listens.ip()).len(), 1);
     assert_eq!(ended(&downloader, IncomingEnd::Accepted), 1);
-    assert_eq!(ended(&seeder, IncomingEnd::Accepted), 0);
     seeder.stop().await;
     downloader.stop().await;
     Ok(())
