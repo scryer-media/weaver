@@ -610,6 +610,9 @@ func assignWeaverReleaseNetworkSubnets(
 			}
 		}
 		if isSwarmFlow(phase.Flow) {
+			if err := swarmFlowImagesHeld(); err != nil {
+				return err
+			}
 			if err := writeSwarmFlowOverride(phase); err != nil {
 				return err
 			}

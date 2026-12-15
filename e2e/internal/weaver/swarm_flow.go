@@ -33,6 +33,10 @@ const swarmFlowName = "swarm-public"
 // which the flow does not pull.
 const swarmTransmissionImage = "lscr.io/linuxserver/transmission:4.1.4-r0-ls373@sha256:54d90761b75cac1c2af6901ce6edaac037cbd77ce8624236321e33154602f76a"
 
+// swarmNginxImage is docker-compose.swarm.yml's web seed and API stub
+// image, pinned the same way.
+const swarmNginxImage = "docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417"
+
 // swarmRunDirEnv names the run directory the compose file mounts.
 const swarmRunDirEnv = "SWARM_RUN_DIR"
 
@@ -53,11 +57,12 @@ var swarmFlowServices = []string{
 
 // swarmFlowLocalImages are the images the flow runs that the release gate
 // does not build on its own: the private-tracker flows' qBittorrent and
-// capture images, and the pinned Transmission image.
+// capture images, and the pinned Transmission and nginx images.
 var swarmFlowLocalImages = []struct{ env, fallback, how string }{
 	{"PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
 	{"", "ptr-tools:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
 	{"", swarmTransmissionImage, "pull it by its digest"},
+	{"", swarmNginxImage, "pull it by its digest"},
 }
 
 func swarmPublicReleaseFlow() weaverReleaseFlowSpec {
@@ -197,11 +202,10 @@ func (swarmHost) HostPort(service, containerPort string) (int, error) {
 	return inspectDockerHostPort(service, containerPort)
 }
 
-func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore, artifactsDir string) error {
-	runDir := strings.TrimSpace(os.Getenv("E2E_RUN_DIR"))
-	if runDir == "" {
-		return errors.New("E2E_RUN_DIR is required for the swarm flow")
-	}
+// swarmFlowImagesHeld fails, naming them, when the engine lacks an image
+// the flow runs and does not build. The gate asks before it starts the
+// flow's stack, so a missing image is named, not met as a compose error.
+func swarmFlowImagesHeld() error {
 	var missing []string
 	for _, image := range swarmFlowLocalImages {
 		name := image.fallback
@@ -215,7 +219,18 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the %s flow needs local images the engine does not hold: %s", spec.Name, strings.Join(missing, ", "))
+		return fmt.Errorf("the %s flow needs local images the engine does not hold: %s", swarmFlowName, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore, artifactsDir string) error {
+	runDir := strings.TrimSpace(os.Getenv("E2E_RUN_DIR"))
+	if runDir == "" {
+		return errors.New("E2E_RUN_DIR is required for the swarm flow")
+	}
+	if err := swarmFlowImagesHeld(); err != nil {
+		return err
 	}
 	if err := ensureLocalWeaverPlaywrightImage(); err != nil {
 		return err
