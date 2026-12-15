@@ -320,6 +320,7 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
         stage: PostStage,
         reply: Option<(u16, &'static str)>,
     }
+    let overlong: &'static str = format!("441 {}", "x".repeat(16 * 1024)).leak();
     let cases = [
         Case {
             script: Script {
@@ -348,6 +349,26 @@ fn a_stopped_job_keeps_the_servers_reply_and_stage() {
             reason: "SERVER_ERRORS_EXHAUSTED",
             stage: PostStage::AwaitingReply,
             reply: Some((503, "service unavailable")),
+        },
+        // An answer that cannot be read is the server's error, not a lost
+        // connection: it has no code to report.
+        Case {
+            script: Script {
+                article_replies: vec!["2X0 article posted"; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: None,
+        },
+        Case {
+            script: Script {
+                article_replies: vec![overlong; 40],
+                ..Script::default()
+            },
+            reason: "SERVER_ERRORS_EXHAUSTED",
+            stage: PostStage::AwaitingReply,
+            reply: None,
         },
         Case {
             script: Script {

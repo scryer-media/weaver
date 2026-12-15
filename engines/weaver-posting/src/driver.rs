@@ -383,7 +383,8 @@ pub enum PartFailure {
     // Message-IDs, the last of `LOST_SEND_REPOSTS` new ones included.
     ConnectionDrops(String),
     // As `ConnectionDrops`, but the server answered the last send with an
-    // error rather than losing it: its reply, code and text.
+    // error rather than losing it: its reply, code and text, or what was
+    // wrong with an answer that could not be read.
     ServerErrors(String),
 }
 

@@ -101,13 +101,14 @@ pub(super) enum CheckKind {
 }
 
 // What went wrong with a post, kept with the check made before it is acted
-// on: the error, the stage it came at, and the server's reply, when it gave
-// one.
+// on: the error, the stage it came at, the server's reply, when it gave
+// one, and whether it answered at all (see `At`).
 #[derive(Debug, Clone)]
 pub(super) struct Cause {
     pub(super) error: String,
     pub(super) stage: PostStage,
     pub(super) reply: Option<(u16, String)>,
+    pub(super) answered: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +217,9 @@ pub(super) struct At<'s> {
     pub(super) message_id: &'s str,
     pub(super) stage: PostStage,
     pub(super) reply: Option<(u16, &'s str)>,
+    // The server answered: `reply` holds what it said, or nothing when the
+    // answer could not be read.
+    pub(super) answered: bool,
 }
 
 impl<'s> At<'s> {
@@ -225,6 +229,7 @@ impl<'s> At<'s> {
             message_id: &check.message_id,
             stage: PostStage::Check,
             reply: None,
+            answered: false,
         }
     }
 
@@ -240,6 +245,7 @@ impl<'s> At<'s> {
                     .reply
                     .as_ref()
                     .map(|(code, text)| (*code, text.as_str())),
+                answered: cause.answered,
             },
             None => Self::check(server, check),
         }
@@ -252,6 +258,7 @@ impl Cause {
             error,
             stage: at.stage,
             reply: at.reply.map(|(code, text)| (code, reply_text(text))),
+            answered: at.answered,
         })
     }
 }
@@ -1839,7 +1846,7 @@ impl State {
     // the cause, it goes again under its id, under its next id after
     // `LOST_SENDS_PER_ID` lost sends under one id, and fails once
     // `LOST_SEND_REPOSTS` new ids have had as many: as the server's errors
-    // when it answered the last send (`at` holds its reply), else as lost.
+    // when it answered the last send, readably or not, else as lost.
     fn send_lost(
         &mut self,
         job: &PostJob,
@@ -1863,7 +1870,7 @@ impl State {
                 self.repost(post, progress);
             }
             _ => {
-                let why = if at.reply.is_some() {
+                let why = if at.answered {
                     PartFailure::ServerErrors(error)
                 } else {
                     PartFailure::ConnectionDrops(error)
@@ -2212,6 +2219,8 @@ impl State {
             {
                 format!("{} {message}", code.raw())
             }
+            // It may quote the whole line the server sent.
+            NntpError::MalformedResponse(_) => reply_text(&nntp_error.to_string()),
             other => other.to_string(),
         };
         let at = At {
@@ -2222,6 +2231,8 @@ impl State {
                 .reply
                 .as_ref()
                 .map(|(code, text)| (*code, text.as_str())),
+            answered: failure.reply.is_some()
+                || matches!(nntp_error, NntpError::MalformedResponse(_)),
         };
         // The server refuses the job (its account, or posting): it is set
         // aside (see `refuse`), and the article goes to another server,
@@ -2372,7 +2383,7 @@ impl State {
                     let mut post = check.post;
                     post.tries.reply_lost = true;
                     let error = match check.cause.as_deref() {
-                        Some(cause) if cause.reply.is_some() => cause.error.clone(),
+                        Some(cause) if cause.answered => cause.error.clone(),
                         _ => "the reply to the post was lost".into(),
                     };
                     self.send_lost(job, post, At::caused(server, &check), error, progress);

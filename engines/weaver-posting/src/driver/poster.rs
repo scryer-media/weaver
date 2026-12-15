@@ -585,6 +585,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                                 message_id: "",
                                 stage: reply.stage,
                                 reply: Some((reply.code, &reply.text)),
+                                answered: true,
                             },
                         )
                     });
