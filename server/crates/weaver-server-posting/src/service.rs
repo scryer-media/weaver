@@ -28,7 +28,6 @@ use weaver_server_base::runtime::system_profile::SystemProfile;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
-use weaver_server_jobs::jobs::control::{HoldOrigin, HoldOwner, HoldSet};
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError,
@@ -113,9 +112,6 @@ pub struct PostingEnv {
     // The live news client, and a count that moves each time it is rebuilt.
     pub nntp: NntpSource,
     pub nntp_changes: Option<watch::Receiver<u64>>,
-    // The queue's holds. Only the device's, while it is off Wi-Fi, keeps
-    // posting from running; `None` never does.
-    pub holds: Option<watch::Receiver<HoldSet>>,
     // The servers a job may choose.
     pub server_ids: ServerIdSource,
     pub memory: Arc<dyn Fn() -> RunMemory + Send + Sync>,
@@ -151,7 +147,6 @@ impl PostingEnv {
             reserve: 0,
             nntp,
             nntp_changes: None,
-            holds: None,
             server_ids,
             memory: Arc::new(RunMemory::default),
             seeds: Arc::new(fresh_seed),
@@ -469,8 +464,6 @@ pub(crate) struct Inner {
     pub(crate) env: PostingEnv,
     pub(crate) activity: UploadActivity,
     pub(crate) enabled: AtomicBool,
-    // The device is off Wi-Fi: no run starts, and queued jobs stay queued.
-    off_wifi: AtomicBool,
     pub(crate) stopping: AtomicBool,
     pub(crate) wake: Notify,
     pub(crate) control: Mutex<Control>,
@@ -483,33 +476,7 @@ pub(crate) struct Inner {
     runner: Mutex<Option<JoinHandle<()>>>,
 }
 
-fn off_wifi(holds: &HoldSet) -> bool {
-    holds.held_by(HoldOrigin::Wifi, HoldOwner::All)
-}
-
 impl Inner {
-    // Whether a run may start.
-    pub(crate) fn may_run(&self) -> bool {
-        self.enabled.load(Ordering::Acquire) && !self.off_wifi.load(Ordering::Acquire)
-    }
-
-    // The device left Wi-Fi or came back to it. Off it, a run under way
-    // stops after the article in flight, its staging kept, and its job goes
-    // back to the queue; on it, the runner is rung.
-    fn set_off_wifi(&self, off: bool) {
-        if self.off_wifi.swap(off, Ordering::AcqRel) == off {
-            return;
-        }
-        if off && let Some(live) = &self.control().running {
-            // Posting switched off holds the job instead.
-            if self.enabled.load(Ordering::Acquire) {
-                live.requeue_when_stopped(true);
-            }
-            live.stop(StopReason::Hold);
-        }
-        self.wake.notify_one();
-    }
-
     pub(crate) fn control(&self) -> MutexGuard<'_, Control> {
         self.control.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -591,18 +558,13 @@ impl PostingService {
     // The service over `db`, switched on or off. Off, it reads one `EXISTS`
     // for the presence of jobs and builds nothing else; on, it recovers the
     // jobs a run was under way for and starts its runner.
-    pub async fn start(db: Database, mut env: PostingEnv, enabled: bool) -> Self {
-        let holds = env.holds.take();
-        let held = holds
-            .as_ref()
-            .is_some_and(|holds| off_wifi(&holds.borrow()));
+    pub async fn start(db: Database, env: PostingEnv, enabled: bool) -> Self {
         let service = Self {
             inner: Arc::new(Inner {
                 store: PostingStore::new(db),
                 env,
                 activity: UploadActivity::default(),
                 enabled: AtomicBool::new(enabled),
-                off_wifi: AtomicBool::new(held),
                 stopping: AtomicBool::new(false),
                 wake: Notify::new(),
                 control: Mutex::new(Control::default()),
@@ -625,31 +587,11 @@ impl PostingService {
         if let Err(error) = started {
             tracing::warn!(%error, "posting jobs could not be read at start");
         }
-        if let Some(holds) = holds {
-            service.follow(holds);
-        }
         if enabled {
             service.ensure_runner();
             service.inner.wake.notify_one();
         }
         service
-    }
-
-    // Follow the queue's holds for as long as the service is there.
-    fn follow(&self, mut holds: watch::Receiver<HoldSet>) {
-        let inner = Arc::downgrade(&self.inner);
-        tokio::spawn(async move {
-            loop {
-                let off = off_wifi(&holds.borrow_and_update());
-                match inner.upgrade() {
-                    Some(inner) => inner.set_off_wifi(off),
-                    None => return,
-                }
-                if holds.changed().await.is_err() {
-                    return;
-                }
-            }
-        });
     }
 
     fn ensure_runner(&self) {

@@ -120,7 +120,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
         if inner.stopping.load(Ordering::Acquire) {
             break;
         }
-        if inner.may_run() {
+        if inner.enabled.load(Ordering::Acquire) {
             let turned = turn(&inner, &mut buffer, &mut disk, &mut nntp).await;
             inner
                 .looks
@@ -285,7 +285,7 @@ async fn turn(
     let (id, base) = (ready.id, ready.base);
     let started = tokio::task::spawn_blocking(move || {
         let mut control = starting.control();
-        if !starting.may_run() || starting.stopping.load(Ordering::Acquire) {
+        if !starting.enabled.load(Ordering::Acquire) || starting.stopping.load(Ordering::Acquire) {
             return Ok(None);
         }
         let began = weaver_posting::Clock::now(&*starting.env.clock);
