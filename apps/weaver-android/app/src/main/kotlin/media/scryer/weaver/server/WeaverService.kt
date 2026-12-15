@@ -55,6 +55,7 @@ class WeaverService : Service() {
     private val logTail = ArrayDeque<String>()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var locksHeld = false
     private val rearmWake = object : Runnable {
         override fun run() {
@@ -347,7 +348,8 @@ class WeaverService : Service() {
     }
 
     /**
-     * Partial wake and Wi-Fi locks, held for as long as the last activity
+     * Partial wake and Wi-Fi locks, and the one that lets multicast in from
+     * Wi-Fi for local peer discovery, held for as long as the last activity
      * report says something is active. The server reports only on change, so
      * the wake lock's timeout is re-armed from here before it can lapse.
      */
@@ -367,11 +369,17 @@ class WeaverService : Service() {
                 ?.apply { setReferenceCounted(false) }
                 ?.also { wifiLock = it }
             if (wifi != null && !wifi.isHeld) wifi.acquire()
+            val multicast = multicastLock ?: applicationContext.getSystemService(WifiManager::class.java)
+                ?.createMulticastLock("weaver:peers")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { multicastLock = it }
+            if (multicast != null && !multicast.isHeld) multicast.acquire()
         } else {
             locksHeld = false
             main.removeCallbacks(rearmWake)
             wakeLock?.takeIf { it.isHeld }?.release()
             wifiLock?.takeIf { it.isHeld }?.release()
+            multicastLock?.takeIf { it.isHeld }?.release()
         }
     }
 
