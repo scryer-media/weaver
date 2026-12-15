@@ -9,6 +9,8 @@
 #                        WEAVER_ANDROID_KEYSTORE, WEAVER_ANDROID_KEYSTORE_PASSWORD,
 #                        WEAVER_ANDROID_KEY_ALIAS and WEAVER_ANDROID_KEY_PASSWORD
 #                        and refuses to run without all four.
+#   --bundle             Also build the Android App Bundle that Google Play
+#                        takes, signed with the same key as the APKs.
 #   --abi <abi>          arm64-v8a or armeabi-v7a; repeat for both (default both).
 #   --prebuilt <dir>     Use <dir>/<abi>/libweaver.so instead of building the
 #                        server; the web UI is then not built either.
@@ -21,6 +23,7 @@
 # Gradle, and the Android SDK with NDK 29.0.14206865 and build-tools 36.0.0.
 # ANDROID_HOME names the SDK; ANDROID_NDK_HOME defaults to that NDK in it.
 # Output: target/android/weaver-<variant>-<abi|universal>.apk
+#         target/android/weaver-<variant>.aab with --bundle
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -37,16 +40,18 @@ cargo_profile=
 skip_web=0
 gradle_flags=()
 debug_key_only=0
+bundle=0
 while (($#)); do
     case "$1" in
         --release) variant=release ;;
+        --bundle) bundle=1 ;;
         --abi) abis+=("${2:?--abi needs a value}"); shift ;;
         --prebuilt) prebuilt=${2:?--prebuilt needs a directory}; shift ;;
         --cargo-profile) cargo_profile=${2:?--cargo-profile needs a value}; shift ;;
         --skip-web) skip_web=1 ;;
         --offline) gradle_flags+=(--offline) ;;
         --debug-key) debug_key_only=1 ;;
-        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -220,7 +225,9 @@ if command -v gradle >/dev/null && [[ ! -d "${GRADLE_USER_HOME:-$HOME/.gradle}/w
 else
     gradle_cmd=("$root/apps/weaver-android/gradlew" -p "$root/apps/weaver-android")
 fi
-task=assemble$( [[ $variant == release ]] && echo Release || echo Debug )
+variant_task=$( [[ $variant == release ]] && echo Release || echo Debug )
+tasks=("assemble$variant_task")
+((bundle)) && tasks+=("bundle$variant_task")
 signing=()
 if [[ $variant == debug ]]; then
     ensure_debug_key
@@ -232,7 +239,7 @@ if [[ $variant == debug ]]; then
     )
 fi
 "${gradle_cmd[@]}" "${gradle_flags[@]+"${gradle_flags[@]}"}" "-PweaverNativeDir=$native" \
-    "${signing[@]+"${signing[@]}"}" "$task"
+    "${signing[@]+"${signing[@]}"}" "${tasks[@]}"
 
 apk_dir="$root/apps/weaver-android/app/build/outputs/apk/$variant"
 shopt -s nullglob
@@ -286,4 +293,35 @@ for apk in "${built[@]}"; do
     mv "$final" "$out/"
     results+=("$out/$(basename "$final")")
 done
+
+if ((bundle)); then
+    final="$stage/weaver-$variant.aab"
+    cp "$root/apps/weaver-android/app/build/outputs/bundle/$variant/app-$variant.aab" "$final"
+    # A bundle carries a JAR signature: apksigner is for APKs only. Gradle has
+    # signed the debug one already.
+    if [[ $variant == release ]]; then
+        jarsigner -keystore "$WEAVER_ANDROID_KEYSTORE" \
+            -storepass:env WEAVER_ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env WEAVER_ANDROID_KEY_PASSWORD \
+            -sigalg SHA256withRSA -digestalg SHA-256 \
+            "$final" "$WEAVER_ANDROID_KEY_ALIAS" >/dev/null
+    fi
+    # jarsigner also succeeds on an unsigned file, so its words are read.
+    verdict=$(jarsigner -verify "$final")
+    grep -q '^jar verified' <<<"$verdict" || { echo "$final is not signed" >&2; echo "$verdict" >&2; exit 1; }
+    libs=$(unzip -Z1 "$final" 'base/lib/*' 2>/dev/null | sort || true)
+    expect=$(for a in "${abis[@]}"; do echo "base/lib/$a/libweaver.so"; done | sort)
+    [[ "$libs" == "$expect" ]] || {
+        echo "$final native contents differ from the expected ABIs." >&2
+        echo "Expected:" >&2; echo "$expect" >&2; echo "Found:" >&2; echo "$libs" >&2
+        exit 1
+    }
+    for lib in $libs; do
+        lib_abi=${lib#base/lib/}; lib_abi=${lib_abi%%/*}
+        unzip -p "$final" "$lib" > "$stage/check.so"
+        check_elf "$lib_abi" "$stage/check.so"
+    done
+    mv "$final" "$out/"
+    results+=("$out/weaver-$variant.aab")
+fi
 printf '%s\n' "${results[@]}"
