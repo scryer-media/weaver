@@ -151,6 +151,33 @@ async fn the_queues_actions_reach_a_torrent() {
     assert_eq!(rig.db.get_torrent(other).unwrap(), None);
 }
 
+// A cancel of many jobs through the queue's handle keeps a torrent's files
+// unless the caller asks for them to go; the torrent is removed either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_of_many_keeps_a_torrents_files_unless_asked() {
+    let rig = rig(set_clock());
+    let queue = queue();
+    rig.service.publish_to(queue.clone());
+    rig.service.open().await.unwrap();
+    let (kept, kept_dir) = with_every_piece_of(&rig, "kept", 1).await;
+    let (gone, gone_dir) = with_every_piece_of(&rig, "gone", 2).await;
+    let held = files_under(&kept_dir);
+
+    let outcome = queue
+        .cancel_jobs_keeping_torrent_files([kept].into(), false)
+        .await;
+    assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
+    assert_eq!(rig.db.get_torrent(kept).unwrap(), None);
+    assert_eq!(files_under(&kept_dir), held);
+
+    let outcome = queue
+        .cancel_jobs_keeping_torrent_files([gone].into(), true)
+        .await;
+    assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
+    assert_eq!(rig.db.get_torrent(gone).unwrap(), None);
+    assert_eq!(files_under(&gone_dir), Vec::<PathBuf>::new());
+}
+
 #[test]
 fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
     let view = TorrentView {

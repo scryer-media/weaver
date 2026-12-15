@@ -146,3 +146,39 @@ fn uses_secondary_when_primary_missing() {
         "Glass Harbor"
     );
 }
+
+// A `{{password}}` in the file name opens the archive and names nothing: the
+// job's display name, its title and its completed folder stop at the braces.
+#[test]
+fn a_file_names_password_is_in_no_name_title_or_folder() {
+    assert_eq!(
+        display_and_folder(Some("this_is_a_nzb_file{{this_is_a_password}}.nzb"), None),
+        (
+            "this is a nzb file".to_string(),
+            "this_is_a_nzb_file".to_string()
+        )
+    );
+    assert_eq!(
+        display_and_folder(
+            Some("Lantern.Field.2019.2160p.BluRay.x265-GRP {{field.key}}.nzb.xz"),
+            None
+        ),
+        (
+            "Lantern Field".to_string(),
+            "Lantern.Field.2019.2160p.BluRay.x265-GRP".to_string()
+        )
+    );
+    for (title, stripped) in [
+        ("Glass.Harbor{{key}}", "Glass.Harbor"),
+        ("Glass.Harbor.{{key}}", "Glass.Harbor"),
+        ("Glass.Harbor{{a}}b}}", "Glass.Harbor"),
+        // Nothing before the braces, or no closing pair: kept whole.
+        ("{{key}}", "{{key}}"),
+        (". {{key}}", ". {{key}}"),
+        ("Glass.Harbor{{key", "Glass.Harbor{{key"),
+        ("Glass.Harbor}}key{{", "Glass.Harbor}}key{{"),
+        ("Glass.Harbor", "Glass.Harbor"),
+    ] {
+        assert_eq!(super::strip_filename_password(title), stripped, "{title}");
+    }
+}

@@ -850,8 +850,8 @@ export const RESUME_QUEUE_ITEMS_MUTATION = gql`
 `;
 
 export const CANCEL_QUEUE_ITEMS_MUTATION = gql`
-  mutation CancelQueueItems($target: QueueBatchTarget!) {
-    cancelQueueItems(target: $target) {${QUEUE_BATCH_RESULT_FIELDS}}
+  mutation CancelQueueItems($target: QueueBatchTarget!, $deleteTorrentFiles: Boolean!) {
+    cancelQueueItems(target: $target, deleteTorrentFiles: $deleteTorrentFiles) {${QUEUE_BATCH_RESULT_FIELDS}}
   }
 `;
 

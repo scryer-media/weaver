@@ -190,6 +190,7 @@ export const nextIt: LocaleDictionary = {
   "next.downloads.setPriority": "Imposta priorità",
   "next.downloads.setCategory": "Imposta categoria",
   "next.downloads.cancelTitle": "Annulla download",
+  "next.downloads.cancelDeleteTorrentFiles": "Elimina anche i file dei torrent",
   "next.downloads.keepDownloading": "Continua a scaricare",
   "next.downloads.bulk.paused.one": "1 download messo in pausa",
   "next.downloads.bulk.paused.other": "{{count}} download messi in pausa",

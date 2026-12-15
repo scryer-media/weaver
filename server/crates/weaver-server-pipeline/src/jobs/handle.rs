@@ -1145,6 +1145,34 @@ impl SchedulerHandle {
             .await)
     }
 
+    // A user's cancel of every job named, each class's as one call. A
+    // torrent's files stay on disk unless `delete_torrent_files`; every other
+    // job is cancelled as `cancel_jobs` cancels it.
+    pub async fn cancel_jobs_keeping_torrent_files(
+        &self,
+        job_ids: BTreeSet<JobId>,
+        delete_torrent_files: bool,
+    ) -> CancelJobsOutcome {
+        let cancel = |origin| QueueAction::Cancel(origin);
+        let actions = job_ids
+            .into_iter()
+            .map(|job_id| (job_id, cancel(CancellationOrigin::User)))
+            .collect();
+        let mut outcome = BTreeMap::new();
+        for (protocol, mut actions) in self.by_class(actions).into_iter() {
+            if actions.is_empty() {
+                continue;
+            }
+            if protocol == Protocol::Torrent && !delete_torrent_files {
+                for (_, action) in &mut actions {
+                    *action = cancel(CancellationOrigin::UserKeepingFiles);
+                }
+            }
+            outcome.extend(self.act_class(protocol, actions).await);
+        }
+        outcome
+    }
+
     // Update a job's category and/or metadata.
     pub async fn update_job(&self, job_id: JobId, update: JobUpdate) -> Result<(), SchedulerError> {
         self.act(job_id, QueueAction::Update(update)).await

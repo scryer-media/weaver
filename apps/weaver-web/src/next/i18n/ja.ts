@@ -190,6 +190,7 @@ export const nextJa: LocaleDictionary = {
   "next.downloads.setPriority": "優先度を設定",
   "next.downloads.setCategory": "カテゴリを設定",
   "next.downloads.cancelTitle": "ダウンロードをキャンセル",
+  "next.downloads.cancelDeleteTorrentFiles": "トレントのファイルも削除",
   "next.downloads.keepDownloading": "ダウンロードを続ける",
   "next.downloads.bulk.paused.one": "1 件のダウンロードを一時停止しました",
   "next.downloads.bulk.paused.other":

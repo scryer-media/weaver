@@ -179,6 +179,7 @@ export const nextZh: LocaleDictionary = {
   "next.downloads.setPriority": "设置优先级",
   "next.downloads.setCategory": "设置分类",
   "next.downloads.cancelTitle": "取消下载",
+  "next.downloads.cancelDeleteTorrentFiles": "同时删除种子的文件",
   "next.downloads.keepDownloading": "继续下载",
   "next.downloads.bulk.paused.one": "已暂停 1 个下载",
   "next.downloads.bulk.paused.other": "已暂停 {{count}} 个下载",
