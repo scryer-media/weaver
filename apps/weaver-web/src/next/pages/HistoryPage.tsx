@@ -1161,11 +1161,13 @@ export function HistoryPage() {
           days.map((day) =>
             phone ? (
               <section key={day.key} className="flex flex-none flex-col gap-2">
-                <GroupHeading
-                  aside={`${countLabel(t, "next.completed.items", day.rows.length)} · ${t("next.completed.dayTotal", { size: formatSize(day.bytes) })}`}
-                >
-                  {day.label}
-                </GroupHeading>
+                <div className="-mx-3">
+                  <GroupHeading
+                    aside={`${countLabel(t, "next.completed.items", day.rows.length)} · ${t("next.completed.dayTotal", { size: formatSize(day.bytes) })}`}
+                  >
+                    {day.label}
+                  </GroupHeading>
+                </div>
                 {day.rows.map((row) => (
                   <HistoryCard
                     key={row.id}
