@@ -203,6 +203,10 @@ function graphql(name: string, variables: Record<string, unknown>) {
       },
     };
   }
+  // No VPN account is linked, so no proxy came from one.
+  if (name === "VpnProxyOrigins") {
+    return { data: { vpnProviderAccounts: [], vpnProxyLinks: [] } };
+  }
   if (name === "DeleteProxyProfile") {
     const id = variables.id as number;
     // As the daemon does: a pool's member stays until it leaves the pool.

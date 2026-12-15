@@ -597,13 +597,16 @@ const client = new Client({
                   ? data
                   : name === "NetworkFlow" || name === "NetworkFlowUpdates"
                     ? { networkFlow: flow }
-                    : name === "TestVia"
-                      ? {
-                          testVia: testVia(
-                            operation.variables as TestVariables,
-                          ),
-                        }
-                      : {},
+                    : name === "VpnProxyOrigins"
+                      ? // No VPN account is linked.
+                        { vpnProviderAccounts: [], vpnProxyLinks: [] }
+                      : name === "TestVia"
+                        ? {
+                            testVia: testVia(
+                              operation.variables as TestVariables,
+                            ),
+                          }
+                        : {},
             stale: false,
             hasNext: false,
           });
