@@ -165,21 +165,28 @@ enum CacheAdvice {
     DontNeed,
 }
 
+// The advice call with offsets of 64 bits: 32-bit Android's `off_t` is 32
+// bits, and a file past 2 GiB must still be advised.
+#[cfg(target_os = "linux")]
+use libc::{off_t as advice_off_t, posix_fadvise};
+#[cfg(target_os = "android")]
+use libc::{off64_t as advice_off_t, posix_fadvise64 as posix_fadvise};
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn raw_cache_advice(file: &File, offset: u64, len: u64, advice: CacheAdvice) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    let offset: libc::off_t = offset
+    let offset: advice_off_t = offset
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice offset overflow"))?;
-    let len: libc::off_t = len
+    let len: advice_off_t = len
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice length overflow"))?;
     let advice = match advice {
         CacheAdvice::Sequential => libc::POSIX_FADV_SEQUENTIAL,
         CacheAdvice::DontNeed => libc::POSIX_FADV_DONTNEED,
     };
-    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, len, advice) };
+    let rc = unsafe { posix_fadvise(file.as_raw_fd(), offset, len, advice) };
     if rc == 0 {
         Ok(())
     } else {
@@ -199,15 +206,13 @@ pub fn advise_will_need(file: &File, offset: u64, len: u64) -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use std::os::fd::AsRawFd;
-        let (Ok(offset), Ok(len)) = (libc::off_t::try_from(offset), libc::off_t::try_from(len))
+        let (Ok(offset), Ok(len)) = (advice_off_t::try_from(offset), advice_off_t::try_from(len))
         else {
             return false;
         };
         // SAFETY: the descriptor is open for as long as `file` is borrowed,
         // and the call reads no memory of ours.
-        unsafe {
-            libc::posix_fadvise(file.as_raw_fd(), offset, len, libc::POSIX_FADV_WILLNEED) == 0
-        }
+        unsafe { posix_fadvise(file.as_raw_fd(), offset, len, libc::POSIX_FADV_WILLNEED) == 0 }
     }
     #[cfg(target_os = "macos")]
     {

@@ -570,6 +570,11 @@ impl QueueInner {
         self.phased_jobs.iter().copied()
     }
 
+    // How many rows are in a phase.
+    pub(crate) fn phased_job_count(&self) -> usize {
+        self.phased_jobs.len()
+    }
+
     pub fn push_job(&mut self, row: JobRow) {
         if !row.phases.is_empty() {
             self.phased_jobs.insert(row.id);

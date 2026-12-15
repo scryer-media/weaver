@@ -3,25 +3,25 @@
 
 use crate::route_stream::BlockingSocket;
 use std::collections::VecDeque;
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[path = "s2n_io.rs"]
 mod s2n_io;
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use std::ffi::{CStr, CString};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use std::os::fd::AsRawFd;
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use bytes::BufMut;
 use bytes::BytesMut;
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use s2n_tls_sys as s2n;
 use tokio_util::codec::Decoder;
 use tracing::{debug, trace, warn};
@@ -52,7 +52,7 @@ use crate::transfer::{
 use crate::types::{ArticleId, Capabilities, Response};
 
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 const S2N_BLOCKING_IO_SLICE: Duration = Duration::from_millis(100);
 
 fn classify_active_io_error(
@@ -85,7 +85,7 @@ pub struct BlockingLaneStats {
     pub decoded_articles: u64,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 struct BlockingS2nStream {
     conn: RawS2nConnection,
     _config: RawS2nConfig,
@@ -108,16 +108,16 @@ struct BlockingManualTlsStream {
 enum BlockingTransport {
     Plain(BlockingSocket),
     Rustls(Box<BlockingManualTlsStream>),
-    #[cfg(not(windows))]
+    #[cfg(not(rustls_tls))]
     S2n(BlockingS2nStream),
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 struct RawS2nConfig {
     ptr: NonNull<s2n::s2n_config>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 struct RawS2nConnection {
     ptr: NonNull<s2n::s2n_connection>,
 }
@@ -1314,7 +1314,7 @@ impl BlockingNntpConnection {
         }
         let selected = selected_blocking_tls_backend().unwrap_or(NntpTlsBackend::ManualRustls);
         let backend = tls_backend_for_preference(selected, config.tls_cipher_preference);
-        #[cfg(not(windows))]
+        #[cfg(not(rustls_tls))]
         if backend == NntpTlsBackend::S2n && config.tls_ca_cert.is_none() {
             return NntpTlsBackend::ManualRustls;
         }
@@ -1340,7 +1340,7 @@ impl BlockingNntpConnection {
                     config.command_timeout.max(MIN_TIMEOUT),
                 )?))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             NntpTlsBackend::S2n => BlockingTransport::S2n(BlockingS2nStream::connect(
                 tcp,
                 &config.host,
@@ -1531,7 +1531,7 @@ impl BlockingNntpConnection {
         match &self.transport {
             BlockingTransport::Plain(_) => None,
             BlockingTransport::Rustls(inner) => inner.session.negotiated_cipher_suite(),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.negotiated_cipher_suite(),
         }
     }
@@ -1583,7 +1583,7 @@ impl BlockingNntpConnection {
         match &self.transport {
             BlockingTransport::Plain(_) => BlockingLaneStats::default(),
             BlockingTransport::Rustls(inner) => inner.stats,
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.stats,
         }
     }
@@ -2719,7 +2719,7 @@ impl BlockingTransport {
                 };
                 inner.tcp.set_nonblocking(false).is_err() || closed
             }
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             Self::S2n(inner) => inner.idle_terminal(),
         }
     }
@@ -2729,7 +2729,7 @@ impl BlockingTransport {
         match self {
             BlockingTransport::Plain(tcp) => tcp.tcp(),
             BlockingTransport::Rustls(inner) => inner.tcp.tcp(),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.tcp.tcp(),
         }
     }
@@ -2758,7 +2758,7 @@ impl BlockingTransport {
                 ))
             }
             BlockingTransport::Rustls(inner) => inner.read_into_buf(dst, target_read_size, timeout),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.read_into_buf(dst, target_read_size, timeout),
         }
     }
@@ -2771,7 +2771,7 @@ impl BlockingTransport {
                 tcp.write_all(bytes).map_err(NntpError::Io)
             }
             BlockingTransport::Rustls(inner) => inner.write_all(bytes, timeout),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.write_all(bytes, timeout),
         }
     }
@@ -2784,7 +2784,7 @@ impl BlockingTransport {
                 tcp.flush().map_err(NntpError::Io)
             }
             BlockingTransport::Rustls(inner) => inner.flush(timeout),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => inner.flush(timeout),
         }
     }
@@ -2793,7 +2793,7 @@ impl BlockingTransport {
         match self {
             BlockingTransport::Plain(_) => None,
             BlockingTransport::Rustls(inner) => Some(&mut inner.stats),
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             BlockingTransport::S2n(inner) => Some(&mut inner.stats),
         }
     }
@@ -2941,7 +2941,7 @@ impl BlockingManualTlsStream {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 impl BlockingS2nStream {
     fn idle_terminal(&mut self) -> bool {
         let Some(tcp) = self.tcp.tcp() else {
@@ -3229,7 +3229,7 @@ impl BlockingS2nStream {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 impl RawS2nConfig {
     fn new(ca_cert_path: Option<&std::path::Path>) -> Result<Self> {
         s2n_tls::init::init();
@@ -3284,14 +3284,14 @@ impl RawS2nConfig {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 impl Drop for RawS2nConfig {
     fn drop(&mut self) {
         let _ = unsafe { s2n::s2n_config_free(self.as_ptr()) };
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 impl RawS2nConnection {
     fn new_client() -> Result<Self> {
         s2n_tls::init::init();
@@ -3309,19 +3309,19 @@ impl RawS2nConnection {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 impl Drop for RawS2nConnection {
     fn drop(&mut self) {
         let _ = unsafe { s2n::s2n_connection_free(self.as_ptr()) };
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 unsafe impl Send for RawS2nConfig {}
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 unsafe impl Send for RawS2nConnection {}
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn check_s2n_status(context: &str, rc: libc::c_int) -> Result<()> {
     if rc < 0 {
         return Err(s2n_last_error(
@@ -3332,7 +3332,7 @@ fn check_s2n_status(context: &str, rc: libc::c_int) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_last_error(context: &str, blocked: s2n::s2n_blocked_status::Type) -> NntpError {
     let errno = unsafe { *s2n::s2n_errno_location() };
     let kind = unsafe { s2n::s2n_error_get_type(errno) as s2n::s2n_error_type::Type };
@@ -3356,7 +3356,7 @@ fn s2n_last_error(context: &str, blocked: s2n::s2n_blocked_status::Type) -> Nntp
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_retryable_blocked() -> bool {
     // s2n can leave BLOCKED_ON_READ set after a fatal transport error.
     // Only the error type determines whether the operation may be retried.
@@ -3365,17 +3365,17 @@ fn s2n_retryable_blocked() -> bool {
     kind == s2n::s2n_error_type::BLOCKED
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_error_name(errno: libc::c_int) -> String {
     unsafe_cstr_to_string(unsafe { s2n::s2n_strerror_name(errno) })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_error_message(errno: libc::c_int) -> String {
     unsafe_cstr_to_string(unsafe { s2n::s2n_strerror(errno, std::ptr::null()) })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn unsafe_cstr_to_string(ptr: *const libc::c_char) -> String {
     if ptr.is_null() {
         return "<null>".to_string();
@@ -3385,7 +3385,7 @@ fn unsafe_cstr_to_string(ptr: *const libc::c_char) -> String {
         .into_owned()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn nntp_error_to_io(error: NntpError) -> io::Error {
     match error {
         NntpError::Io(error) => error,

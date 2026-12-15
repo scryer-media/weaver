@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::BufRead;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use std::sync::{MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,8 +23,8 @@ mod socket_use;
 
 enum TestArticle {
     Body(Vec<u8>),
-    // Only the s2n socket-slice test, which does not build on Windows.
-    #[cfg(not(windows))]
+    // Only the s2n socket-slice test, which is not built under `rustls_tls`.
+    #[cfg(not(rustls_tls))]
     DelayedInitial {
         data: Vec<u8>,
         delay: Duration,
@@ -37,13 +37,13 @@ enum TestArticle {
     },
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_test_guard() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn assert_s2n_socket_timeout_slice(conn: &BlockingNntpConnection) {
     let BlockingTransport::S2n(stream) = &conn.transport else {
         panic!("expected blocking S2N transport");
@@ -238,7 +238,7 @@ fn spawn_tls_nntp_server_with_upgrade(
                                 stream.get_mut().write_all(&yenc_body(data)).await?;
                                 stream.get_mut().write_all(b".\r\n").await?;
                             }
-                            #[cfg(not(windows))]
+                            #[cfg(not(rustls_tls))]
                             Some(TestArticle::DelayedInitial { data, delay }) => {
                                 tokio::time::sleep(*delay).await;
                                 if stream
@@ -327,7 +327,7 @@ fn spawn_tls_nntp_server_with_upgrade(
     (config, handle, ca_path)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 // Forwards the session until the first large TLS record, sends half of it,
 // and then holds the connection open until the client closes it: only the
 // client's own budget can end its read of that record.
@@ -1344,7 +1344,7 @@ fn blocking_starttls_rustls_reads_a_body_after_the_upgrade() {
     starttls_lane_reads_a_body_after_the_upgrade(NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_starttls_s2n_reads_a_body_after_the_upgrade() {
     let _guard = s2n_test_guard();
@@ -1379,7 +1379,7 @@ fn blocking_rustls_reports_its_cipher_suite_and_capabilities_round_trip() {
     );
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_reports_its_cipher_suite_and_capabilities_round_trip() {
     let _guard = s2n_test_guard();
@@ -1559,49 +1559,49 @@ fn blocking_rustls_pipeline_failure_drains_transfer_permits() {
     tls_pipeline_failure_drains_permits_before_any_reuse(NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reads_single_body_response() {
     let _guard = s2n_test_guard();
     tls_lane_reads_single_body_response(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reads_pipelined_body_responses() {
     let _guard = s2n_test_guard();
     tls_lane_reads_pipelined_body_responses(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_delivers_decoded_batches_to_chunk_callback() {
     let _guard = s2n_test_guard();
     tls_lane_delivers_decoded_batches_to_chunk_callback(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_reads_large_pipelined_body_responses() {
     let _guard = s2n_test_guard();
     tls_lane_reads_large_pipelined_body_responses(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reports_missing_article() {
     let _guard = s2n_test_guard();
     tls_lane_reports_missing_article(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reports_truncated_response() {
     let _guard = s2n_test_guard();
     tls_lane_reports_truncated_response(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_delayed_initial_consumes_active_budget() {
     let _guard = s2n_test_guard();
@@ -1625,7 +1625,7 @@ fn blocking_s2n_delayed_initial_consumes_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_retries_socket_slices_within_active_budget() {
     let _guard = s2n_test_guard();
@@ -1655,7 +1655,7 @@ fn blocking_s2n_retries_socket_slices_within_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_partial_tls_record_respects_active_budget() {
     let _guard = s2n_test_guard();

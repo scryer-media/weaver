@@ -123,7 +123,7 @@ fn sample_and_record_rss() -> Option<u64> {
 // Resident set size of this process in bytes, or `None` when the platform
 // declines to report it. Never fails loudly: this is diagnostics, and a
 // refused sample must not disturb the run it is describing.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn resident_set_bytes() -> Option<u64> {
     // `/proc/self/statm` is a single line of page counts; the second field is
     // the resident set. Cheaper than `/proc/self/status`, which formats every
@@ -172,7 +172,12 @@ fn resident_set_bytes() -> Option<u64> {
     (ok != 0).then_some(counters.WorkingSetSize as u64)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 fn resident_set_bytes() -> Option<u64> {
     None
 }

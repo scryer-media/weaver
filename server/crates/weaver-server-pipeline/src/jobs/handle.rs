@@ -385,6 +385,21 @@ impl SharedPipelineState {
             .unwrap_or_else(|| self.metrics.raw_snapshot())
     }
 
+    // How many queued jobs are in a phase (downloading or processing), and
+    // the download rate the queue last published: one read of the queue,
+    // with no walk of its rows.
+    pub fn activity_summary(&self) -> (usize, u64) {
+        self.queue.read(|inner| {
+            (
+                inner.phased_job_count(),
+                inner
+                    .metrics
+                    .as_ref()
+                    .map_or(0, |metrics| metrics.current_download_speed),
+            )
+        })
+    }
+
     pub fn raw_metrics_snapshot(&self) -> MetricsSnapshot {
         self.metrics.raw_snapshot()
     }

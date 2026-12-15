@@ -55,10 +55,14 @@ fn restart_process(executable: &Path) -> Result<(), String> {
     let program_name = arguments
         .next()
         .unwrap_or_else(|| executable.as_os_str().to_os_string());
-    let error = std::process::Command::new(executable)
-        .arg0(program_name)
-        .args(arguments)
-        .exec();
+    let mut command = std::process::Command::new(executable);
+    // The Android app's pipes are this process's stdin and stdout, and stay
+    // so across the exec; what the app last said of the network is carried.
+    #[cfg(target_os = "android")]
+    crate::android_host::carry_across_exec(&mut command);
+    let error = command.arg0(program_name).args(arguments).exec();
+    #[cfg(target_os = "android")]
+    crate::android_host::exec_failed();
 
     error!(%error, executable = %executable.display(), "failed to re-execute Weaver");
     Err(format!(

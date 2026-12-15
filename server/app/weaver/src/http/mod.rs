@@ -309,10 +309,9 @@ pub async fn run_server(
     let app = routes::with_response_hardening(app);
 
     let addr = listener.local_addr()?;
-    // Tell the Android launcher when this process owns the listening socket,
-    // even when the operator has turned informational logging off.
+    // Tell the Android app when this process owns the listening socket.
     #[cfg(target_os = "android")]
-    eprintln!("WEAVER_ANDROID_READY={addr}");
+    crate::android_host::ready(addr);
     // The version is on the start line so each run's span of the log, rotated
     // files included, says which build wrote it.
     info!(
