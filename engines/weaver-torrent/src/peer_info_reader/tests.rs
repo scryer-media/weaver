@@ -95,6 +95,93 @@ impl SocketFactory for Dialed {
     }
 }
 
+/// [`Dialed`], where once `stall` is sent our end writes nothing more to
+/// `stalled`: a write waits as on a peer that stopped reading, and the test
+/// hears it wait.
+pub(crate) struct StalledDials {
+    pub(crate) dials: mpsc::UnboundedSender<(SocketAddr, DuplexStream)>,
+    pub(crate) stalled: SocketAddr,
+    pub(crate) stall: tokio::sync::watch::Receiver<bool>,
+    pub(crate) waiting: Arc<tokio::sync::Notify>,
+}
+
+impl SocketFactory for StalledDials {
+    fn connect_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+        Box::pin(async move {
+            let (ours, theirs) = tokio::io::duplex(1 << 20);
+            self.dials
+                .send((addr, theirs))
+                .map_err(|_| io::Error::from(io::ErrorKind::ConnectionRefused))?;
+            let (read, write) = halves(ours);
+            if addr != self.stalled {
+                return Ok((read, write));
+            }
+            let write: BoxAsyncWrite = Box::new(Stalling {
+                inner: write,
+                stall: self.stall.clone(),
+                waiting: Arc::clone(&self.waiting),
+            });
+            Ok((read, write))
+        })
+    }
+
+    fn listen_tcp<'a>(
+        &'a self,
+        _addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    fn bind_udp<'a>(
+        &'a self,
+        _addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async {
+            crate::test_support::sockets()
+                .bind_udp((std::net::Ipv4Addr::LOCALHOST, 0).into())
+                .await
+        })
+    }
+}
+
+// A writing half that, once stalled, takes nothing and is never woken.
+struct Stalling {
+    inner: BoxAsyncWrite,
+    stall: tokio::sync::watch::Receiver<bool>,
+    waiting: Arc<tokio::sync::Notify>,
+}
+
+impl tokio::io::AsyncWrite for Stalling {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        if *self.stall.borrow() {
+            self.waiting.notify_one();
+            return std::task::Poll::Pending;
+        }
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// [`Dialed`], with how many bytes our end of each dialed stream has read,
 /// as [`watched_halves`] counts them.
 pub(crate) struct WatchedDials(

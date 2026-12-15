@@ -1719,15 +1719,21 @@ async fn dialling(
     Arc<Session>,
     tokio::sync::mpsc::UnboundedReceiver<(std::net::SocketAddr, tokio::io::DuplexStream)>,
 ) {
-    use crate::{
-        mse::EncryptionPolicy, peer_info_reader::tests::Dialed,
-        tests::embedder_util::isolated_session_opts,
-    };
+    use crate::peer_info_reader::tests::Dialed;
     let (tx, dials) = tokio::sync::mpsc::unbounded_channel();
-    let session = Session::new_with_opts(
+    (dialling_through(dir, Arc::new(Dialed(tx))).await, dials)
+}
+
+/// A session that dials through `factory` with encryption off.
+async fn dialling_through(
+    dir: &TempDir,
+    factory: Arc<dyn crate::network::SocketFactory>,
+) -> Arc<Session> {
+    use crate::{mse::EncryptionPolicy, tests::embedder_util::isolated_session_opts};
+    Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
-            socket_factory: Arc::new(Dialed(tx)),
+            socket_factory: factory,
             encryption: EncryptionPolicy::Disabled,
             connect: Some(super::ConnectionOptions {
                 enable_tcp: true,
@@ -1739,8 +1745,7 @@ async fn dialling(
         },
     )
     .await
-    .unwrap();
-    (session, dials)
+    .unwrap()
 }
 
 fn is_extended_handshake(msg: &str) -> bool {
@@ -3285,5 +3290,83 @@ async fn a_peer_that_moved_where_it_listens_is_blamed_for_the_bad_block_it_sent(
     assert!(live.peer_states().is_banned(from.ip()));
     assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
     serving.abort();
+    session.stop().await;
+}
+
+// The check ends while a kept connection's keepalive is being written to a
+// peer that stopped reading: the torrent goes live at once, on the other
+// kept connection, and the one mid-write closes with no failure counted
+// (libtorrent writes a keepalive into the connection's send buffer and
+// never waits on it: `peer_connection::keep_alive`, `send_buffer`; on
+// `torrent::files_checked` each connection is initialized at once).
+#[tokio::test(start_paused = true)]
+async fn a_check_that_ends_mid_keepalive_goes_live_without_waiting_for_the_write() {
+    use crate::peer_info_reader::tests::{MockPeer, StalledDials, metadata};
+
+    let (info, hashes) = metadata(10);
+    let dir = TempDir::with_prefix("check_ends_mid_keepalive").unwrap();
+    let reading: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let stalled: std::net::SocketAddr = "127.0.0.1:6882".parse().unwrap();
+    let (tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
+    let (stall, stalls) = tokio::sync::watch::channel(false);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let session = dialling_through(
+        &dir,
+        Arc::new(StalledDials {
+            dials: tx,
+            stalled,
+            stall: stalls,
+            waiting: Arc::clone(&waiting),
+        }),
+    )
+    .await;
+    let held = holding_checks(&session).await;
+    let add = session.add_torrent(
+        AddTorrent::from_url(format!(
+            "magnet:?xt=urn:btih:{}",
+            hashes.v1.unwrap().as_string()
+        )),
+        Some(AddTorrentOptions {
+            initial_peers: Some(vec![reading, stalled]),
+            ..in_memory()
+        }),
+    );
+    let peers = async {
+        let mut greeted = std::collections::HashMap::new();
+        for _ in 0..2 {
+            let (addr, stream) = dials.recv().await.unwrap();
+            let mut peer = MockPeer::greet(stream, hashes).await;
+            peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
+                .await;
+            greeted.insert(addr, peer);
+        }
+        let mut reader = greeted.remove(&reading).unwrap();
+        let (_, piece) = reader.read_until_metadata_request().await;
+        reader.send_piece(&info, piece.unwrap()).await;
+        (reader, greeted.remove(&stalled).unwrap())
+    };
+    let (added, (mut reader, _stalled_peer)) = tokio::join!(add, peers);
+    let handle = added.unwrap().into_handle().unwrap();
+    while handle.shared.fetch_connections.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    stall.send(true).unwrap();
+    waiting.notified().await;
+    let at = tokio::time::Instant::now();
+    drop(held);
+    let (live, came) = reader
+        .read_until(|msg| matches!(msg, crate::peer_protocol::Message::Extended(_)))
+        .await;
+    assert!(came, "{live:?}");
+    assert!(is_extended_handshake(live.last().unwrap()), "{live:?}");
+    assert_eq!(tokio::time::Instant::now(), at);
+
+    let live = handle.live().unwrap();
+    assert_eq!(
+        live.peer_states()
+            .with_peer(stalled.into(), |peer| peer.failcount()),
+        Some(0)
+    );
     session.stop().await;
 }

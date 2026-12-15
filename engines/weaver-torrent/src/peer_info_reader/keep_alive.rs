@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use futures::future::join_all;
+use futures::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -117,8 +117,9 @@ impl KeptWhileChecking {
         self.held.load(Ordering::Relaxed)
     }
 
-    /// Stops the keepalives, once a write under way is done, so the
-    /// connections have one owner again: whoever takes them next.
+    /// Stops the keepalives at once, so the connections have one owner
+    /// again: whoever takes them next. One whose keepalive is being written
+    /// closes ([`keep_alive`]).
     pub(crate) async fn stop(&self) {
         let task = {
             let mut state = self.state.lock();
@@ -188,8 +189,9 @@ impl std::fmt::Debug for KeptWhileChecking {
 /// for the torrent's own connection to read, bounded by the peer's send
 /// window. A connection from `joining` joins the set between two rounds,
 /// and is written at the next. `held` is the set's size. Ends with the
-/// connections when `stop` is sent or dropped, between two rounds of
-/// writes.
+/// connections at once when `stop` is sent or dropped: during a round, with
+/// those whose keepalive is written, a connection whose write is under way
+/// closing as one whose write fails does, with no failure counted.
 async fn keep_alive(
     mut kept: Vec<KeptConnection>,
     interval: Duration,
@@ -202,12 +204,7 @@ async fn keep_alive(
     loop {
         tokio::select! {
             biased;
-            _ = &mut stop => {
-                while let Ok(late) = joining.try_recv() {
-                    kept.push(late);
-                }
-                return kept;
-            }
+            _ = &mut stop => return stopped(kept, &mut joining, &held),
             Some(late) = joining.recv() => {
                 kept.push(late);
                 continue;
@@ -215,29 +212,51 @@ async fn keep_alive(
             () = tokio::time::sleep_until(next) => {}
         }
         next += interval;
-        let written = join_all(kept.iter_mut().map(|kept| async move {
-            let mut frame = KEEPALIVE;
-            let writer = &mut kept.handed.checked.writer;
-            match tokio::time::timeout(timeout, writer.write_all(&mut frame)).await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(crate::Error::Write(e)),
-                Err(_) => Err(crate::Error::Timeout("writing keepalive")),
+        let mut writes: FuturesUnordered<_> = kept
+            .drain(..)
+            .map(|mut kept| async move {
+                let mut frame = KEEPALIVE;
+                let writer = &mut kept.handed.checked.writer;
+                let written =
+                    match tokio::time::timeout(timeout, writer.write_all(&mut frame)).await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(e)) => Err(crate::Error::Write(e)),
+                        Err(_) => Err(crate::Error::Timeout("writing keepalive")),
+                    };
+                (kept, written)
+            })
+            .collect();
+        loop {
+            tokio::select! {
+                biased;
+                // The writes under way are dropped with their connections.
+                _ = &mut stop => return stopped(kept, &mut joining, &held),
+                written = writes.next() => match written {
+                    Some((mut written, Ok(()))) => {
+                        written.handed.resumed.keepalives += 1;
+                        kept.push(written);
+                    }
+                    Some((mut failed, Err(e))) => {
+                        debug!(addr = %failed.handed.checked.addr, "closing a kept connection: {e:#}");
+                        failed.closing.reason = CloseReason::of(Some(&e));
+                    }
+                    None => break,
+                },
             }
-        }))
-        .await;
-        let mut written = written.into_iter();
-        kept.retain_mut(|kept| match written.next() {
-            Some(Ok(())) => {
-                kept.handed.resumed.keepalives += 1;
-                true
-            }
-            Some(Err(e)) => {
-                debug!(addr = %kept.handed.checked.addr, "closing a kept connection: {e:#}");
-                kept.closing.reason = CloseReason::of(Some(&e));
-                false
-            }
-            None => true,
-        });
+        }
         held.store(kept.len(), Ordering::Relaxed);
     }
+}
+
+// The connections held when `stop` came, with any that joined meanwhile.
+fn stopped(
+    mut kept: Vec<KeptConnection>,
+    joining: &mut mpsc::UnboundedReceiver<KeptConnection>,
+    held: &AtomicUsize,
+) -> Vec<KeptConnection> {
+    while let Ok(late) = joining.try_recv() {
+        kept.push(late);
+    }
+    held.store(kept.len(), Ordering::Relaxed);
+    kept
 }
