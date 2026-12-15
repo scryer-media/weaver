@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  androidPackageUrl,
   releaseNotification,
   type UpdateStatus,
 } from "../src/next/features/updates/update-notification.ts";
@@ -86,4 +87,19 @@ test("returns undefined on a partial status that would render a dead link", () =
     ),
     undefined,
   );
+});
+
+test("the Android app's link is the release's package, not its page", () => {
+  assert.equal(
+    androidPackageUrl(
+      "https://github.com/scryer-media/weaver/releases/tag/weaver-v1.3.0",
+    ),
+    "https://github.com/scryer-media/weaver/releases/download/weaver-v1.3.0/weaver-android.apk",
+  );
+  for (const other of [
+    "https://github.com/scryer-media/weaver/releases",
+    "https://example.invalid/releases/tag/weaver-v1.3.0",
+  ]) {
+    assert.equal(androidPackageUrl(other), other);
+  }
 });

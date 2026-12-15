@@ -26,6 +26,7 @@ import { useLoginEnabled } from "@/lib/login-required";
 import { authHeaders } from "@/graphql/client";
 import { signOut } from "@/lib/logout";
 import { cn } from "@/lib/utils";
+import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
@@ -248,7 +249,9 @@ export function NextShell({
       {update === undefined ? null : (
         <UpdateBlock
           version={update.version}
-          url={update.url}
+          url={
+            androidApp() === null ? update.url : androidPackageUrl(update.url)
+          }
           inApp={upgradeInApp}
           onNavigate={onDismiss}
         />

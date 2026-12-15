@@ -1209,6 +1209,94 @@ jobs:
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
 
+  # The Android app people install by hand: one APK, signed on a release with
+  # the app's own key. Android only updates an app from the key it was first
+  # installed with, so that key never changes. Pull requests build the same
+  # package with a throwaway key.
+  rust-package-android:
+    name: rust-package-android
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add aarch64-linux-android
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf 'JAVA_HOME=%s\n' "${JAVA_HOME_21_X64:?JDK 21 is not on this runner}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          workspaces: . -> target/android-cargo
+          key: package-android
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-linux-android/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      - name: Build app for a pull request
+        if: ${{ github.event_name != 'push' }}
+        run: |
+          packaging/android/build.sh --abi arm64-v8a --skip-web
+          mv target/android/weaver-debug-universal.apk weaver-android.apk
+      - name: Build signed app
+        if: ${{ github.event_name == 'push' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
+          WEAVER_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          WEAVER_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          WEAVER_ANDROID_KEY_ALIAS: weaver
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "ANDROID_SIGNING_KEYSTORE is not set; a release APK is signed with the app's own key" >&2
+            exit 1
+          fi
+          export WEAVER_ANDROID_KEYSTORE="$RUNNER_TEMP/weaver-android.p12"
+          trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
+          unset KEYSTORE_BASE64
+          packaging/android/build.sh --release --abi arm64-v8a --skip-web
+          mv target/android/weaver-release-universal.apk weaver-android.apk
+      - name: Show package signer
+        run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'
+      - name: Upload release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-android-${{ github.run_id }}
+          path: weaver-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
   rust-package-darwin-x86_64-portable:
     name: rust-package-darwin-x86_64-portable
     # Intel image: this artifact is built natively, never cross-arch.
@@ -2746,6 +2834,7 @@ jobs:
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - rust-package-android
       - prepare-release-provenance
       - generate-release-provenance
       - verify-container-release
@@ -2803,10 +2892,10 @@ jobs:
           RELEASE_TAG: ${{ needs.verify-release-tag.outputs.release_tag }}
         run: |
           set -euo pipefail
-          # 11 archives + 2 msi + 2 dmg + 13 SBOMs.
-          mapfile -t release_assets < <(find artifacts -maxdepth 1 -type f \( -name 'weaver-*.tar.gz' -o -name 'weaver-*.zip' -o -name 'weaver-*.msi' -o -name 'weaver-*.dmg' -o -name 'weaver-*.spdx.json' \) -printf '%f\n' | sort)
-          if [ "${#release_assets[@]}" -ne 28 ]; then
-            echo "expected 28 release assets under artifacts/, found ${#release_assets[@]}:" >&2
+          # 11 archives + 2 msi + 2 dmg + 1 apk + 13 SBOMs.
+          mapfile -t release_assets < <(find artifacts -maxdepth 1 -type f \( -name 'weaver-*.tar.gz' -o -name 'weaver-*.zip' -o -name 'weaver-*.msi' -o -name 'weaver-*.dmg' -o -name 'weaver-*.apk' -o -name 'weaver-*.spdx.json' \) -printf '%f\n' | sort)
+          if [ "${#release_assets[@]}" -ne 29 ]; then
+            echo "expected 29 release assets under artifacts/, found ${#release_assets[@]}:" >&2
             printf '  %s\n' "${release_assets[@]}" >&2
             exit 1
           fi
@@ -2841,6 +2930,7 @@ jobs:
             artifacts/weaver-windows-*.zip
             artifacts/weaver-windows-*.msi
             artifacts/weaver-darwin-*.dmg
+            artifacts/weaver-android.apk
       # The upgrade manifests are generated from the assets this release actually
       # carries — every size, hash and archive member is read out of the files
       # above — so a manifest can never describe a build that was not published.
@@ -2897,6 +2987,7 @@ jobs:
             artifacts/weaver-*.msi \
             artifacts/weaver-*.msi.json \
             artifacts/weaver-*.dmg \
+            artifacts/weaver-*.apk \
             artifacts/weaver-*.spdx.json \
             artifacts/weaver-upgrade-manifest.json \
             artifacts/weaver-upgrade-manifest.json.sigstore.json \
@@ -3344,6 +3435,7 @@ jobs:
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - rust-package-android
       - winget-prep
     permissions:
       actions: read
@@ -3377,6 +3469,7 @@ jobs:
           test "${#archives[@]}" -eq 11
           mapfile -t msi_packages < <(find artifacts -maxdepth 1 -type f -name 'weaver-*.msi' -printf '%f\n' | sort)
           test "${#msi_packages[@]}" -eq 2
+          test -s artifacts/weaver-android.apk
           # The disk images arrive finished: syft cannot read a UDZO image
           # without mounting it, and this runner is Linux. The darwin jobs ship
           # the matching bundle SBOMs alongside them instead. They are subjects
@@ -3401,6 +3494,7 @@ jobs:
             for image in "${disk_images[@]}"; do
               sha256sum "artifacts/${image}"
             done
+            sha256sum artifacts/weaver-android.apk
             for sbom in "${bundle_sboms[@]}"; do
               sha256sum "artifacts/${sbom}"
             done
@@ -3408,8 +3502,8 @@ jobs:
               sha256sum "release-inputs/${asset}"
             done
           } | sed -e 's#artifacts/##' -e 's#release-inputs/##' > slsa-subjects.txt
-          # 11 archives + 2 msi + 2 dmg + 2 darwin bundle SBOMs + 11 archive SBOMs.
-          test "$(wc -l < slsa-subjects.txt)" -eq 28
+          # 11 archives + 2 msi + 2 dmg + 1 apk + 2 darwin bundle SBOMs + 11 archive SBOMs.
+          test "$(wc -l < slsa-subjects.txt)" -eq 29
           cp slsa-subjects.txt release-inputs/
       # Upload a single directory so the artifact root is flat, like every
       # other release artifact: a multi-path upload keys off the workspace
