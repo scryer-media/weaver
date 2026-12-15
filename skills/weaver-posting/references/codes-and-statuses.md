@@ -131,7 +131,7 @@ not on `errorText`. For `POSTING_POST_FAILED`:
 | `REJECTED` | A server refused the part's article (441 or 437) again under its Message-ID and then under a new one, after a check found the first not held. |
 | `CHECK_NEVER_FOUND` | Every check for the part (STAT, then HEAD) found it missing after its reposts. |
 | `RESENDS_EXHAUSTED` | The part was resent past the limit after server errors. |
-| `SERVER_ERRORS_EXHAUSTED` | The server answered the part's article with an error (436, 4xx or 5xx, or a reply it could not read) past the limit: five sends under each of four Message-IDs. `failedTry.replyCode` and `replyText` give the last reply; both are null when it could not be read, and `errorText` says what was wrong with it. |
+| `SERVER_ERRORS_EXHAUSTED` | The server answered the part's article with an error (436, 4xx or 5xx, or a reply it could not read; or any refusal sent while the article was still going out, before the server hung up) past the limit: five sends under each of four Message-IDs. `failedTry.replyCode` and `replyText` give the last reply; both are null when it could not be read, and `errorText` says what was wrong with it. |
 | `LOST_SENDS_EXHAUSTED` | The part's connection dropped with no reply past the same limit. |
 | `INPUT_CHANGED` | An input changed during the post. |
 | `INPUT_UNREADABLE` | An input could not be opened or read during the post. |

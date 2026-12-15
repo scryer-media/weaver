@@ -10,7 +10,8 @@
 // [`PlanTiming::scaled`] copy once, at process start, before any plan or pool
 // exists. Counts (samples, connects, retries) and per-dial timeouts are not
 // part of this: they bound work, not waiting, and stay the same under any
-// scale. Nor are the two timers that bound delivery evidence: how old a pin
+// scale. The wait for a command's reply is here so a harness can set it, but
+// no scale divides it: a reply takes as long as it takes. Nor are the two timers that bound delivery evidence: how old a pin
 // may get before the next connect races again, and how long booked delivery
 // stays evidence. A race discards every candidate's delivery, and gathering
 // the samples a verdict needs is paced by the wire, not the clock, so
@@ -36,6 +37,9 @@ const SCALED_FLOOR: Duration = Duration::from_millis(1);
 const POOL_IDLE_RETIRE: Duration = Duration::from_secs(600);
 // How often a pool looks for members idle past `POOL_IDLE_RETIRE`.
 const POOL_IDLE_SWEEP: Duration = Duration::from_secs(30);
+
+// How long a command's reply is waited for before the connection is given up.
+const COMMAND_TIMEOUT: Duration = Duration::from_mins(1);
 
 // How long a server's new posting lanes wait after its first connection fault
 // in a row. Each fault after it doubles the wait, up to `POST_REDIAL_CAP`.
@@ -97,6 +101,8 @@ pub struct PlanTiming {
     pub post_fault_merge_window: Duration,
     // How long a server may take no article before it is reported unreachable.
     pub post_unreachable_after: Duration,
+    // How long a command's reply is waited for. Set as it is, never scaled.
+    pub command_timeout: Duration,
 }
 
 impl PlanTiming {
@@ -121,12 +127,13 @@ impl PlanTiming {
         post_redial_cap: POST_REDIAL_CAP,
         post_fault_merge_window: POST_FAULT_MERGE_WINDOW,
         post_unreachable_after: POST_UNREACHABLE_AFTER,
+        command_timeout: COMMAND_TIMEOUT,
     };
 
     // [`Self::PRODUCTION`] with every waiting duration divided by `scale`,
-    // none shorter than a millisecond. `replan_interval` and
-    // `delivery_evidence_age` stay at production: they bound evidence, not
-    // waiting (see the module notes).
+    // none shorter than a millisecond. `replan_interval`,
+    // `delivery_evidence_age` and `command_timeout` stay at production: they
+    // bound evidence and replies, not waiting (see the module notes).
     pub fn scaled(scale: NonZeroU32) -> PlanTiming {
         let s = |d: Duration| (d / scale.get()).max(SCALED_FLOOR);
         let p = Self::PRODUCTION;
@@ -150,6 +157,7 @@ impl PlanTiming {
             post_redial_cap: s(p.post_redial_cap),
             post_fault_merge_window: s(p.post_fault_merge_window),
             post_unreachable_after: s(p.post_unreachable_after),
+            command_timeout: p.command_timeout,
         }
     }
 }
@@ -242,6 +250,7 @@ mod tests {
             PlanTiming::PRODUCTION.delivery_evidence_age
         );
         assert_eq!(scaled.replan_interval, Duration::from_secs(600));
+        assert_eq!(scaled.command_timeout, Duration::from_mins(1));
     }
 
     #[test]

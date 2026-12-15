@@ -380,8 +380,13 @@ type fault struct {
 	onceExtra   int
 	stickyExtra int
 	// waitsOut: each send is lost only once Weaver's reply wait runs out, so
-	// the sticky case posts one article and is given the time its sends take.
+	// the sticky case posts one article.
 	waitsOut bool
+	// orCutOff: the server hangs up behind its reply while the article is
+	// still coming, so a send went out whole and was refused, or was cut
+	// off and is one more lost. Whichever budget a part spends first is its
+	// failure; the reply is reported either way.
+	orCutOff bool
 }
 
 // midArticle is where a send broken inside the article stood. The server
@@ -389,10 +394,9 @@ type fault struct {
 // article by then, and be waiting for the reply.
 const midArticle = "SENDING|AWAITING_REPLY"
 
-// A part is lost for good after 20 lost sends: five under each of four
-// Message-IDs. A stalled send is lost after Weaver's reply wait of a minute,
-// so one article takes at least 20 minutes, its checks and redials besides.
-const waitedOutSends = 40 * time.Minute
+// serverErrors is the reason of a job whose article spent its lost sends on a
+// server that answered.
+const serverErrors = "SERVER_ERRORS_EXHAUSTED"
 
 func faultCases() []Case {
 	faults := []fault{
@@ -421,7 +425,7 @@ func faultCases() []Case {
 		{id: "stall-post", claim: "a stall at POST", command: "FAULT ADD command action=stall delay=10m cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
 		{id: "stall-mid-article", claim: "a stall mid-article", command: "FAULT ADD article action=stall delay=10m bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: midArticle, waitsOut: true},
 		{id: "stall-before-reply", claim: "a stall before the reply", command: "FAULT ADD reply action=stall delay=10m store=no", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AWAITING_REPLY", waitsOut: true},
-		{id: "interject-441", claim: "an unsolicited 441 mid-article", command: "FAULT ADD article action=interject reply=441 then=close bytes=4096", sticky: "fail", reason: "REJECTED", stage: midArticle, reply: 441, checkOnce: true},
+		{id: "interject-441", claim: "an unsolicited 441 mid-article", command: "FAULT ADD article action=interject reply=441 then=close bytes=4096", sticky: "fail", reason: "REJECTED", stage: midArticle, reply: 441, orCutOff: true, checkOnce: true},
 		{id: "reply-malformed", claim: "a malformed reply", command: "FAULT ADD reply action=malformed store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
 		{id: "reply-overlong", claim: "an overlong reply", command: "FAULT ADD reply action=overlong store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
 		{id: "reply-garbage", claim: "a garbage reply", command: "FAULT ADD reply action=garbage store=no", sticky: "fail", reason: "SERVER_ERRORS_EXHAUSTED", stage: "AWAITING_REPLY"},
@@ -445,15 +449,19 @@ func faultCases() []Case {
 		case "fail":
 			sticky.final = []string{"FAILED"}
 			sticky.errorCode, sticky.errorReason = "POSTING_POST_FAILED", f.reason
-			sticky.failStage, sticky.failReply = f.stage, f.reply
+			sticky.failStage, sticky.failReply, sticky.orCutOff = f.stage, f.reply, f.orCutOff
 			sticky.asserts = []string{aStatus, aFailure, aNoDup, aBound}
 			sticky.exhausts = f.reason == "SERVER_ERRORS_EXHAUSTED" || f.reason == "LOST_SENDS_EXHAUSTED"
 			if f.waitsOut {
-				sticky.inputs, sticky.timeout = oneArticleSet, waitedOutSends
+				sticky.inputs = oneArticleSet
+			}
+			reason := f.reason
+			if f.orCutOff {
+				reason += " (or " + serverErrors + ", when the connection goes before the article is out)"
 			}
 			out = append(out, Case{
 				ID: "fault-" + f.id + "-sticky", Group: "faults",
-				Claim: fmt.Sprintf("A sticky fault, %s, fails the job with POSTING_POST_FAILED, errorReason %s and the last reply in failedTry, within the POST bound and with no duplicate.", f.claim, f.reason),
+				Claim: fmt.Sprintf("A sticky fault, %s, fails the job with POSTING_POST_FAILED, errorReason %s and the last reply in failedTry, within the POST bound and with no duplicate.", f.claim, reason),
 				Spec:  sticky,
 			})
 		case "uncharged":

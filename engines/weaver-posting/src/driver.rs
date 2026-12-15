@@ -59,6 +59,7 @@ use crate::holds::LaneHolds;
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
+use crate::send_limits::send_limits;
 
 mod checkpoint;
 mod encoder;
@@ -115,17 +116,6 @@ pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 // goes out on a lane still open; past it every lane is given back, so its
 // connection is free for downloads while the job waits.
 pub const IDLE_LANE_HOLD: Duration = Duration::from_secs(2);
-
-// Sends of an article lost under one Message-ID before the article goes out
-// under its next one. A send is lost when its connection goes after some of
-// the body was sent, or when its reply is lost and a check does not find
-// the article; both count here alike.
-pub const LOST_SENDS_PER_ID: u32 = 5;
-
-// New Message-IDs an article is given for lost sends before it fails with
-// `PartFailure::ConnectionDrops`, or `PartFailure::ServerErrors` when the
-// server answered the last of them.
-pub const LOST_SEND_REPOSTS: u32 = 3;
 
 // Where a job stood when it was last saved.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -247,8 +237,8 @@ pub struct PostLimits {
     // against no article; the server's new lanes back off instead. A lost
     // send (a
     // connection lost after some of the body was sent, or a lost reply a
-    // check does not find) counts against `LOST_SENDS_PER_ID` and
-    // `LOST_SEND_REPOSTS`, not here.
+    // check does not find) counts against `SendLimits::lost_sends_per_id` and
+    // `SendLimits::lost_send_reposts`, not here.
     pub resends: u32,
     // With no lane to be had, a worker asks again after this long, or as
     // soon as another worker gives one back.
@@ -261,7 +251,7 @@ impl PostLimits {
     pub fn max_attempt(&self) -> u32 {
         self.rejected_reposts
             .saturating_add(self.missing_reposts)
-            .saturating_add(LOST_SEND_REPOSTS)
+            .saturating_add(send_limits().lost_send_reposts)
     }
 }
 
@@ -379,8 +369,8 @@ pub enum PartFailure {
     // Its connection failed under it every time it was sent.
     Resends(String),
     // A send was lost (its connection after some of the body, or its reply
-    // with no check finding it) `LOST_SENDS_PER_ID` times under each of its
-    // Message-IDs, the last of `LOST_SEND_REPOSTS` new ones included.
+    // with no check finding it) `SendLimits::lost_sends_per_id` times under each of its
+    // Message-IDs, the last of `SendLimits::lost_send_reposts` new ones included.
     ConnectionDrops(String),
     // As `ConnectionDrops`, but the server answered the last send with an
     // error rather than losing it: its reply, code and text, or what was

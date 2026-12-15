@@ -76,20 +76,20 @@ func (p *postingGroupPhase) env(seed string) map[string]string {
 		p.Override,
 	}
 	env := map[string]string{
-		"E2E_DIR":                       e2eDir(),
-		"E2E_PROJECT":                   p.Project,
-		"E2E_RUN_DIR":                   p.RunDir,
-		"E2E_RUNTIME_PORTS_FILE":        p.PortsFile,
-		"E2E_WEAVER_DATASTORE":          string(weaverDatastoreSQLite),
-		"E2E_WEAVER_DATABASE_URL":       "",
-		"E2E_WEAVER_MODE":               "1",
-		"COMPOSE_FILE":                  composeutil.ComposeFileValue(files...),
-		"COMPOSE_PROFILES":              "cli,posting-route",
-		postingGateGroupEnv:             p.Group,
-		postingGateOnlyEnv:              strings.Join(p.Only, ","),
-		postingGateSeedEnv:              seed,
-		"E2E_WEAVER_NETWORK_TIME_SCALE": envOr("E2E_WEAVER_NETWORK_TIME_SCALE", "10"),
+		"E2E_DIR":                 e2eDir(),
+		"E2E_PROJECT":             p.Project,
+		"E2E_RUN_DIR":             p.RunDir,
+		"E2E_RUNTIME_PORTS_FILE":  p.PortsFile,
+		"E2E_WEAVER_DATASTORE":    string(weaverDatastoreSQLite),
+		"E2E_WEAVER_DATABASE_URL": "",
+		"E2E_WEAVER_MODE":         "1",
+		"COMPOSE_FILE":            composeutil.ComposeFileValue(files...),
+		"COMPOSE_PROFILES":        "cli,posting-route",
+		postingGateGroupEnv:       p.Group,
+		postingGateOnlyEnv:        strings.Join(p.Only, ","),
+		postingGateSeedEnv:        seed,
 	}
+	maps.Copy(env, postingrig.LimitsEnv())
 	if p.Group == "web" {
 		// The browser container's /artifacts, where a stage leaves its job.
 		env[postingPlaywrightDirEnv] = p.playwrightDir()

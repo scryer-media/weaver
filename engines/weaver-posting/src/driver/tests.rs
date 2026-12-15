@@ -30,6 +30,7 @@ use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::{NoLane, PoolLanes};
+use crate::send_limits::{LOST_SEND_REPOSTS, LOST_SENDS_PER_ID};
 
 const LISTS_POST: &[u8] = b"101 Capability list:\r\nVERSION 2\r\nREADER\r\nPOST\r\n.\r\n";
 
@@ -77,6 +78,9 @@ pub(crate) struct Script {
     // Hang up inside this part's articles once this many bytes of the body
     // after its yEnc header lines are read, this many times.
     pub(crate) hang_body: Option<(PartKey, usize, u32)>,
+    // What the server answers before it hangs up for `hang_body`; nothing
+    // when empty.
+    pub(crate) hang_body_reply: &'static str,
     // Read this part's articles whole, keep none, and hang up without a
     // reply, this many times. Taken before `hang_body`.
     pub(crate) lose_reply: Option<(PartKey, u32)>,
@@ -513,7 +517,12 @@ fn post(
                 if let Some((_, _, left)) = &mut state.script.hang_body {
                     *left -= 1;
                 }
+                let reply = state.script.hang_body_reply;
                 shared.push(&mut state, Event::HungUpInBody { id: id.clone() });
+                drop(state);
+                if !reply.is_empty() {
+                    let _ = socket.write_all(format!("{reply}\r\n").as_bytes());
+                }
                 return None;
             }
         }
@@ -2802,6 +2811,49 @@ fn dials_after_faults(faults: u32) -> Vec<Duration> {
         dials.push(at);
     }
     dials
+}
+
+// A server that refuses the article part way through its body and hangs up:
+// the sends are lost as any cut off are, and as many, and the job ends with
+// what the server said.
+#[test]
+fn an_article_refused_while_it_is_sent_fails_with_the_servers_words() {
+    let files = make_files(&[MAX_ARTICLE_BYTES as usize]);
+    let harness = Harness::new(
+        Script {
+            hang_body: Some((key(&files.files[0].name, 1), HANG_IN_BODY, u32::MAX)),
+            hang_body_reply: "400 service going down",
+            ..Script::default()
+        },
+        1,
+    );
+    let mut job = job(&files, 1);
+    job.article_bytes = MAX_ARTICLE_BYTES;
+    let result = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let result = harness.run(&job);
+            harness.clock.finish();
+            result
+        });
+        harness.clock.run_quiet(threads(&job));
+        running.join().unwrap()
+    });
+    match result {
+        Err(PostJobError::PartFailed {
+            why: PartFailure::ServerErrors(error),
+            at: Some(at),
+            ..
+        }) => {
+            assert_eq!(error, "400 service going down");
+            assert_eq!(at.reply, Some((400, "service going down".to_string())));
+            let ids = LOST_SEND_REPOSTS + 1;
+            assert_eq!(
+                (at.sends, at.ids),
+                (Some(LOST_SENDS_PER_ID * ids), Some(ids))
+            );
+        }
+        other => panic!("the part fails with the server's reply: {other:?}"),
+    }
 }
 
 // An article whose connection is lost part way through its body goes again

@@ -27,6 +27,7 @@ pub mod par2_sizing;
 pub mod par3_sizing;
 pub mod recovery;
 pub mod resume;
+pub mod send_limits;
 mod sevenz;
 pub mod sniff;
 mod staging;

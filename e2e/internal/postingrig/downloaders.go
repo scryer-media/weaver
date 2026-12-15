@@ -142,7 +142,7 @@ func (r *caseRun) downloadWithSABnzbd(ctx context.Context, name string, nzb []by
 		}
 		for _, raw := range history.History.Slots {
 			_ = json.Unmarshal(raw, &slot)
-			if slot.ID == nzo && (slot.Status == "Completed" || slot.Status == "Failed") {
+			if slot.ID == nzo && sabSettled(slot.Status, slot.Storage) {
 				return true, slot.Status, nil
 			}
 		}
@@ -157,6 +157,13 @@ func (r *caseRun) downloadWithSABnzbd(ctx context.Context, name string, nzb []by
 	}
 	d.Files, err = r.hashTree(ctx, "sabnzbd", d.Dir)
 	return d, err
+}
+
+// sabSettled: SABnzbd is done with a job. It calls a job Completed a moment
+// before it writes the job's history, and lists it without its folder until
+// then.
+func sabSettled(status, storage string) bool {
+	return status == "Failed" || (status == "Completed" && storage != "")
 }
 
 // ---- NZBGet ----

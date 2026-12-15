@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Assertion names. Every case lists the ones it evaluates; the runner
@@ -84,8 +83,11 @@ type spec struct {
 	errorReason string
 	failStage   string
 	failReply   int
-	refusal     bool
-	holds       []string
+	// orCutOff: the job may fail for its lost sends instead, with the same
+	// reply.
+	orCutOff bool
+	refusal  bool
+	holds    []string
 	// notHeld is a hold the job must never show: with redialDecides, the
 	// set-aside a refusal the redial overturns must not bring.
 	notHeld       string
@@ -114,8 +116,6 @@ type spec struct {
 	progress  bool
 	uncharged bool
 	pacing    bool
-	// timeout bounds the case in place of the run's own case bound.
-	timeout time.Duration
 	// custom replaces the standard flow.
 	custom  func(ctx context.Context, r *caseRun) error
 	asserts []string
@@ -526,11 +526,20 @@ func judgeStoredOnce(log storeLog, ids []string) error {
 
 func judgeFailure(job uploadJob, s spec) error {
 	var problems []string
+	if s.orCutOff && deref(job.ErrorReason) == serverErrors {
+		s.errorReason = serverErrors
+	}
 	if s.errorCode != "" && deref(job.ErrorCode) != s.errorCode {
 		problems = append(problems, fmt.Sprintf("errorCode %q, want %q", deref(job.ErrorCode), s.errorCode))
 	}
 	if s.errorReason != "" && deref(job.ErrorReason) != s.errorReason {
 		problems = append(problems, fmt.Sprintf("errorReason %q, want %q", deref(job.ErrorReason), s.errorReason))
+	}
+	// The part that failed had every send its budget allows, and no more.
+	if ft := job.FailedTry; s.exhausts && ft != nil &&
+		(deref(ft.Sends) != retryBudget || deref(ft.MessageIDs) != 1+newMessageIDs) {
+		problems = append(problems, fmt.Sprintf("failedTry after %d sends under %d Message-IDs, want %d under %d",
+			deref(ft.Sends), deref(ft.MessageIDs), retryBudget, 1+newMessageIDs))
 	}
 	if s.failStage != "" || s.failReply != 0 || s.refusal {
 		ft := job.FailedTry

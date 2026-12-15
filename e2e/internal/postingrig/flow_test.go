@@ -72,3 +72,42 @@ func TestASendBrokenMidArticleMayStandAtEitherStage(t *testing.T) {
 		}
 	}
 }
+
+func TestAReplyBehindAHangUpIsReportedEitherWay(t *testing.T) {
+	code, rejected, cutOff, lost := 441, "REJECTED", serverErrors, "LOST_SENDS_EXHAUSTED"
+	job := func(reason *string, reply *int) uploadJob {
+		return uploadJob{ErrorReason: reason, FailedTry: &failedTry{Stage: "SENDING", ReplyCode: reply}}
+	}
+	for _, c := range []struct {
+		name     string
+		job      uploadJob
+		orCutOff bool
+		ok       bool
+	}{
+		{"refused", job(&rejected, &code), true, true},
+		{"cut off", job(&cutOff, &code), true, true},
+		{"refused with no reply", job(&rejected, nil), true, false},
+		{"cut off with no reply", job(&cutOff, nil), true, false},
+		{"lost with no word of the server", job(&lost, nil), true, false},
+		{"cut off where only a refusal will do", job(&cutOff, &code), false, false},
+	} {
+		s := spec{errorReason: "REJECTED", failStage: midArticle, failReply: 441, orCutOff: c.orCutOff}
+		if err := judgeFailure(c.job, s); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestSABnzbdIsDoneOnceItsFolderIsKnown(t *testing.T) {
+	for _, c := range []struct {
+		status, storage string
+		done            bool
+	}{
+		{"Completed", "", false}, {"Completed", "/complete/x", true},
+		{"Failed", "", true}, {"Extracting", "", false},
+	} {
+		if sabSettled(c.status, c.storage) != c.done {
+			t.Errorf("%s in %q: want done %t", c.status, c.storage, c.done)
+		}
+	}
+}
