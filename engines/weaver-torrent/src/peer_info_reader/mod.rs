@@ -412,8 +412,11 @@ impl Drop for Closing {
 /// ([`MetadataFetch::make_room`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
-    /// Its handshakes are not done, or its extended handshake has not come.
+    /// Its BitTorrent handshake is not done: it is still opening.
     Nothing,
+    /// Its BitTorrent handshake, which offers the extension protocol, was
+    /// done at this time, and its extended handshake has not come.
+    Shaken(Instant),
     /// It speaks no extension protocol, or names no ut_metadata.
     NoUtMetadata,
     /// It names ut_metadata and no metadata_size, and has not answered.
@@ -437,7 +440,10 @@ impl Standing {
     /// The peer names ut_metadata and no metadata_size.
     fn names_no_size(&self) {
         let mut shown = self.shown.lock();
-        if matches!(*shown, Shown::Nothing | Shown::NoUtMetadata) {
+        if matches!(
+            *shown,
+            Shown::Nothing | Shown::Shaken(_) | Shown::NoUtMetadata
+        ) {
             *shown = Shown::NoSize;
         }
     }
@@ -551,6 +557,18 @@ impl MetadataFetch {
             .count()
     }
 
+    /// How many open connections finished their BitTorrent handshake and
+    /// sent no extended handshake yet.
+    #[cfg(test)]
+    fn shaken(&self) -> usize {
+        self.standing
+            .lock()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|standing| matches!(*standing.shown.lock(), Shown::Shaken(_)))
+            .count()
+    }
+
     /// The metadata is in: every connection of the fetch hands over.
     pub(crate) fn finish(&self) {
         self.finished.send_replace(true);
@@ -582,9 +600,13 @@ impl MetadataFetch {
     /// closed. The first closed is one that speaks no ut_metadata; then one
     /// that named no metadata_size and rejected a request, the one longest
     /// since its reject first; then one that named no metadata_size and has
-    /// not answered. One that named a metadata_size or sent a piece is never
-    /// closed for this. The peer closed keeps its place on the list, no
-    /// failure counted against it. Peers kept without metadata
+    /// not answered; then, of those whose BitTorrent handshake is done and
+    /// whose extended handshake has not come, the one longest since its
+    /// handshake (libtorrent `torrent::disconnect_peers`,
+    /// `compare_disconnect_peer`: of peers that sent no payload, the one
+    /// heard from least recently). One still opening, or that named a
+    /// metadata_size or sent a piece, is never closed for this. The peer
+    /// closed keeps its place on the list, no failure counted against it. Peers kept without metadata
     /// (libtorrent `ut_metadata_peer_plugin::on_extension_handshake` keeps
     /// them) do not hold the fetch's connections from those that have it.
     pub(crate) fn make_room(&self) -> bool {
@@ -597,6 +619,7 @@ impl MetadataFetch {
                     Shown::NoUtMetadata => (0, None),
                     Shown::Rejected(at) => (1, Some(at)),
                     Shown::NoSize => (2, None),
+                    Shown::Shaken(at) => (3, Some(at)),
                     _ => return None,
                 };
                 Some((rank, standing))
@@ -1061,7 +1084,9 @@ impl PeerConnectionHandler for Handler {
         kind: ConnectionKind,
         _speaks_v2: bool,
     ) -> anyhow::Result<()> {
-        if !handshake.supports_extended() {
+        if handshake.supports_extended() {
+            self.standing.show(Shown::Shaken(Instant::now()));
+        } else {
             self.standing.show(Shown::NoUtMetadata);
         }
         self.transport.store(kind as u8 + 1, Ordering::Relaxed);

@@ -1547,8 +1547,9 @@ async fn a_peer_without_ut_metadata_stays_connected_and_is_asked_nothing() {
 // At its connection cap the fetch closes, for a peer waiting to join, first
 // one that speaks no ut_metadata, then one that rejected a request, the one
 // longest since its reject first, then one that named no metadata_size and
-// has not answered; never one that named a size or sent a piece, nor one
-// that has shown nothing yet.
+// has not answered, then one whose extended handshake has not come, the
+// one longest since its BitTorrent handshake first; never one that named a
+// size or sent a piece, nor one still opening.
 #[tokio::test(start_paused = true)]
 async fn room_is_made_by_closing_the_peers_that_cannot_give_the_metadata_in_order() {
     let fetch = MetadataFetch::new(metadata(10).1, None);
@@ -1566,12 +1567,18 @@ async fn room_is_made_by_closing_the_peers_that_cannot_give_the_metadata_in_orde
     rejected_later.rejected(Instant::now());
     let no_ut_metadata = fetch.stand();
     no_ut_metadata.show(Shown::NoUtMetadata);
+    let shaken_later = fetch.stand();
+    shaken_later.show(Shown::Shaken(Instant::now()));
+    let shaken_first = fetch.stand();
+    shaken_first.show(Shown::Shaken(Instant::now() - Duration::from_secs(1)));
 
     for (closed, name) in [
         (&no_ut_metadata, "no ut_metadata"),
         (&rejected_first, "rejected first"),
         (&rejected_later, "rejected later"),
         (&no_size, "no size"),
+        (&shaken_first, "shaken first"),
+        (&shaken_later, "shaken later"),
     ] {
         assert!(fetch.make_room(), "{name}");
         assert_eq!(*closed.shown.lock(), Shown::Evicted, "{name}");
@@ -1584,6 +1591,92 @@ async fn room_is_made_by_closing_the_peers_that_cannot_give_the_metadata_in_orde
     source.names_no_size();
     source.rejected(Instant::now());
     assert_eq!(*source.shown.lock(), Shown::Source);
+}
+
+// The fetch's 128 connections finished their BitTorrent handshake and sent
+// no extended handshake; a 129th peer is named. The one longest since its
+// handshake closes for it (libtorrent `compare_disconnect_peer`: of peers
+// that sent nothing, the one heard from least recently), the newcomer is
+// dialled and gives the metadata, and the peer closed stays on the list
+// with no failure counted.
+#[tokio::test(start_paused = true)]
+async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_come() {
+    let (metadata, hashes) = metadata(10);
+    let (connector, mut dials) = connector().await;
+    let fetch = MetadataFetch::new(hashes, None);
+    let first: Vec<SocketAddr> = (1..=128).map(addr).collect();
+    let newcomer = addr(1000);
+    let (named_tx, named) = futures::channel::mpsc::unbounded();
+    let unable = tokio::sync::watch::Sender::new(Default::default());
+    let options = PeerConnectionOptions {
+        read_write_timeout: Some(NO_TIMEOUT),
+        ..Default::default()
+    };
+    let run = read_metainfo_from_peer_receiver(
+        Id20::new([1; 20]),
+        fetch.clone(),
+        MetadataPeers {
+            list: PeerList::resumed(first.iter().copied(), &[], []),
+            stream: named,
+            order: Default::default(),
+            incoming: None,
+        },
+        &unable,
+        Some(options),
+        connector,
+        "test".to_owned(),
+    );
+    let peers = async {
+        let mut open = std::collections::HashMap::new();
+        let mut oldest = None;
+        while open.len() < first.len() {
+            let (addr, stream) = dials.recv().await.unwrap();
+            let peer = MockPeer::greet(stream, hashes).await;
+            open.insert(addr, peer);
+            // Each handshake is a millisecond after the one before, well
+            // inside the time the dials still waiting on theirs are given.
+            while fetch.shaken() < open.len() {
+                tokio::task::yield_now().await;
+            }
+            oldest.get_or_insert(addr);
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        named_tx
+            .unbounded_send((newcomer, crate::type_aliases::PeerSourceFlag::Tracker))
+            .unwrap();
+        let (addr, stream) = dials.recv().await.unwrap();
+        assert_eq!(addr, newcomer);
+        let closed = futures::future::select_all(open.iter_mut().map(|(addr, peer)| {
+            Box::pin(async move {
+                assert_eq!(peer.next_request().await, None);
+                *addr
+            })
+        }))
+        .await
+        .0;
+        let mut peer = MockPeer::greet(stream, hashes).await;
+        peer.send_extended_handshake(u32::try_from(metadata.len()).unwrap())
+            .await;
+        let piece = peer.next_request().await.unwrap();
+        peer.send_piece(&metadata, piece).await;
+        (closed, oldest.unwrap(), open, peer)
+    };
+
+    let (found, (closed, oldest, _open, _peer)) = tokio::join!(run, peers);
+    let ReadMetainfoResult::Found {
+        info_bytes, peers, ..
+    } = found
+    else {
+        panic!("no metadata");
+    };
+    assert_eq!(info_bytes.as_ref(), metadata.as_ref());
+    assert_eq!(closed, oldest);
+    assert!(!unable.borrow().contains(&closed));
+    let list = PeerStates::founded_on(peers, Default::default(), 0);
+    assert_eq!(
+        list.with_peer(closed.into(), |peer| peer.failcount()),
+        Some(0)
+    );
 }
 
 // The fetch's 128 connections are peers that speak no ut_metadata; a 129th
