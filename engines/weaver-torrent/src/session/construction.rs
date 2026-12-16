@@ -468,7 +468,6 @@ impl Session {
                     opts.allow_multiple_connections_per_ip,
                 )),
                 allow_idna: opts.allow_idna,
-                bad_data_bans: Default::default(),
                 ip_filter: RwLock::new(opts.ip_filter),
                 allowlist,
                 lsd,

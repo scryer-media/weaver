@@ -514,13 +514,11 @@ impl TorrentStateLive {
         });
     }
 
-    /// Bans `peer` for the bad data it sent. A peer of the swarm is banned
-    /// by its host: here, and on every torrent of the session while it
-    /// runs, each closing its connections to it (see
-    /// [`PeerStates::ban_for_bad_data`]). libtorrent bans a peer on the one
-    /// torrent it sent the data to (`torrent::ban_peer`). A web seed, at no
-    /// address, is banned on this torrent alone and not connected to again
-    /// ([`web_seed::WebSeeds::ban`]).
+    /// Bans `peer` for the bad data it sent, on this torrent alone, as
+    /// libtorrent bans a peer on the one torrent it sent the data to
+    /// (`torrent::ban_peer`): a peer of the swarm by its host
+    /// ([`PeerStates::ban`]), a web seed, at no address, by its entry, not
+    /// connected to again ([`web_seed::WebSeeds::ban`]).
     pub(crate) fn ban_for_bad_data(&self, peer: PeerHandle) {
         let Some(ip) = peer.ip() else {
             if self.shared.web_seeds.ban(peer) {
@@ -532,17 +530,7 @@ impl TorrentStateLive {
             }
             return;
         };
-        if !self.peers.ban_for_bad_data(ip) {
-            return;
-        }
-        let Some(session) = self.shared.session.upgrade() else {
-            return;
-        };
-        for torrent in session.live_torrents() {
-            if !std::ptr::eq(Arc::as_ptr(&torrent), self) {
-                torrent.peers.close_session_banned(ip);
-            }
-        }
+        self.peers.ban(ip);
     }
 
     pub fn peer_id(&self) -> Id20 {

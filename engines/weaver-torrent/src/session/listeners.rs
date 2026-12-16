@@ -57,12 +57,6 @@ impl Session {
             }
             bail!("incoming connection refused: {} is {why}", addr.ip());
         }
-        // An address banned for bad data sent to any torrent is refused
-        // before a byte is read, whichever torrent it greets.
-        if self.bad_data_bans.contains(addr.ip()) {
-            refused(IncomingEnd::Banned);
-            bail!("incoming connection refused: {} is banned", addr.ip());
-        }
         // No peer on a privileged port is kept, whichever way it connects
         // (libtorrent `torrent::privileged_port_updated` disconnects one).
         if self.refuses_port(addr.port()) {
