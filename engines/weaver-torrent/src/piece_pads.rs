@@ -165,6 +165,20 @@ impl PadTails {
         })
     }
 
+    /// The pieces with no block a peer is asked for: nothing but padding.
+    /// No peer sends them, so they are had from the start (libtorrent
+    /// `piece_picker::set_pad_bytes`: a piece that is all pad file is
+    /// `piece_flushed`). One probe per pad piece, not per piece.
+    pub(crate) fn pad_only_pieces<'a>(
+        &'a self,
+        lengths: &'a Lengths,
+    ) -> impl Iterator<Item = ValidPieceIndex> + 'a {
+        self.tails.keys().filter_map(move |&piece| {
+            let piece = lengths.validate_piece_index(piece)?;
+            (self.payload_chunks(lengths, piece) == 0).then_some(piece)
+        })
+    }
+
     /// Whether `chunk` holds nothing but padding: no peer is asked for it.
     pub(crate) fn is_pad_only(&self, lengths: &Lengths, chunk: &ChunkInfo) -> bool {
         chunk.offset >= self.payload_len(lengths, chunk.piece_index)
