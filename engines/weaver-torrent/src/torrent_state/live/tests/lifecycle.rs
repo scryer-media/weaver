@@ -291,7 +291,7 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         saved,
         crate::ResumePeers {
             peers: vec![connectable],
-            banned: vec![banned.ip()],
+            banned: vec![crate::Ban::Address(banned.ip())],
             found: Vec::new(),
         }
     );

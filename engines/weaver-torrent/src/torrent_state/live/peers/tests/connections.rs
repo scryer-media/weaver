@@ -397,7 +397,7 @@ fn the_next_run_is_founded_on_the_list_a_pause_leaves() {
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
-    assert!(next.is_banned(banned.ip()));
+    assert!(next.is_address_banned(banned.ip()));
     next.add_peer(banned, PeerSourceFlag::Tracker);
     assert_eq!(state_of(&next, banned), None);
     let standing = |list: &PeerStates| {
@@ -2094,12 +2094,15 @@ fn the_saved_peers_are_the_connectable_trusted_ones_those_connected_to_first() {
         peers.resume_peers(),
         ResumePeers {
             peers: vec![connecting, never],
-            banned: vec![banned.ip()],
+            banned: vec![crate::Ban::Address(banned.ip())],
             found: Vec::new(),
         }
     );
     // The list a pause leaves saves the same.
-    assert_eq!(peers.idle_list().resume_peers().banned, vec![banned.ip()]);
+    assert_eq!(
+        peers.idle_list().resume_peers().banned,
+        vec![crate::Ban::Address(banned.ip())]
+    );
 }
 
 // libtorrent `torrent::write_resume_data`: every peer we were connected
@@ -2127,11 +2130,11 @@ fn peers_never_connected_to_fill_the_saved_list_to_a_hundred() {
 fn a_saved_ban_refuses_the_peer() {
     let banned = peer_addr(1);
     let peers = PeerStates::founded_on(
-        PeerList::resumed([], &[], [banned.ip()]),
+        PeerList::resumed([], &[], [crate::Ban::Address(banned.ip())]),
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
-    assert!(peers.is_banned(banned.ip()));
+    assert!(peers.is_address_banned(banned.ip()));
     peers.add_peer(banned, PeerSourceFlag::ResumeData);
     assert_eq!(state_of(&peers, banned), None);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2147,7 +2150,10 @@ fn a_saved_ban_refuses_the_peer() {
             .err(),
         Some(IncomingRefused::Banned)
     );
-    assert_eq!(peers.resume_peers().banned, vec![banned.ip()]);
+    assert_eq!(
+        peers.resume_peers().banned,
+        vec![crate::Ban::Address(banned.ip())]
+    );
 }
 
 // The connect loop waits on dials to swarm peers under way: a web seed's

@@ -699,6 +699,58 @@ fn a_torrents_peers_and_bans_round_trip() {
     assert_eq!(db.torrent_peers(JobId(2)).unwrap(), ResumePeers::default());
 }
 
+// Each ban is saved as what it is, an endpoint as an endpoint, and the bare
+// addresses an older save wrote read as bans of every port, on the
+// torrent's own read and the boot's.
+#[test]
+fn endpoint_bans_round_trip_and_bare_addresses_read_as_address_bans() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let saved = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![
+            Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.1:6882".parse().unwrap()),
+            Ban::Endpoint("[2001:db8::9]:51413".parse().unwrap()),
+        ],
+        found: Vec::new(),
+    };
+    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), saved);
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "UPDATE torrent_counters SET banned_peers = {} WHERE job_id = {}",
+            &[
+                SqlArg::Text(r#"["10.0.0.9","2001:db8::9"]"#.to_owned()),
+                SqlArg::I64(1),
+            ],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    let old = ResumePeers {
+        banned: vec![
+            Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Address("2001:db8::9".parse().unwrap()),
+        ],
+        ..saved
+    };
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), old);
+    let boot = db.restored_torrents(&[JobId(1)]).unwrap();
+    assert_eq!(
+        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap(),
+        &old
+    );
+}
+
 // A saved peer mark that does not read costs the marks alone: the
 // torrent's peers and bans still restore, on its own read and the boot's.
 #[test]

@@ -39,6 +39,65 @@ async fn the_sender_of_a_bad_block_is_banned_once_the_piece_passes_and_the_other
     assert!(h.peers.piece_passed(h.piece(0)).is_empty());
 }
 
+// With `allow_multiple_connections_per_ip` on, the sender of the bad block
+// is banned by the endpoint of its entry, as libtorrent's flag sits on that
+// one `torrent_peer` (`torrent::ban_peer`, `peer_list::ban_peer`): the peer
+// at another port of its address stays connected, and a connection from
+// the address at another source port is taken, as `new_connection` matches
+// the source port. Once the setting is off the ban is read by its address,
+// as `new_connection` then finds the entry by address alone.
+#[tokio::test]
+async fn with_multiple_connections_per_ip_bad_data_bans_the_endpoint_of_its_entry() {
+    let opts = SessionOptions {
+        allow_multiple_connections_per_ip: true,
+        ..isolated_session_opts(false)
+    };
+    let h = Harness::build_on(
+        "smart_ban_endpoint",
+        0x00,
+        opts,
+        MemoryStorageFactory::default().clone_box(),
+    )
+    .await;
+    tokio::time::pause();
+    let (bad, mut bad_rx) = h.peer("127.0.0.1:6881");
+    let (sibling, mut sibling_rx) = h.peer("127.0.0.1:6882");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let (third, _third_rx) = h.peer("127.0.0.3:6881");
+
+    h.fail_shared(&bad, &good).await;
+    h.take(&third, 0);
+    for chunk in 0..CHUNKS_PER_PIECE {
+        h.send(&third, (0, chunk), false).await.unwrap();
+    }
+    assert!(h.missing_chunks(0).is_empty());
+    let banned: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    assert!(h.peers.is_banned(banned));
+    assert!(!h.peers.is_address_banned(banned.ip()));
+    assert!(!h.peers.is_banned(sibling.addr.addr().unwrap()));
+    assert!(told_to_disconnect(&mut bad_rx));
+    assert!(!told_to_disconnect(&mut sibling_rx));
+    assert_eq!(h.resume_peers().banned, [peers::Ban::Endpoint(banned)]);
+    assert!(h.refused("127.0.0.1:6881"));
+    assert!(!h.refused("127.0.0.1:50000"));
+
+    h._session.set_allow_multiple_connections_per_ip(false);
+    assert!(h.peers.is_banned(sibling.addr.addr().unwrap()));
+    let (tx, _rx) = unbounded_channel();
+    assert_eq!(
+        h.peers
+            .add_incoming(
+                "127.0.0.1:50001".parse().unwrap(),
+                Id20::default(),
+                tx,
+                ConnectionKind::Tcp,
+                6881,
+            )
+            .err(),
+        Some(peers::IncomingRefused::Banned)
+    );
+}
+
 // A peer that sent a bad block and whose entry then moved to where it
 // listens, before the piece's check named whoever sent it, is still that
 // block's sender: the failure records the block, and strikes the peer,
@@ -75,14 +134,14 @@ async fn a_sender_that_moved_before_its_piece_failed_is_struck_and_banned_where_
         (trust.points(), trust.hashfails(), trust.on_parole())
     };
     assert_eq!(h.peers.with_peer(listen.into(), moved), Some((-2, 1, true)));
-    assert!(!h.peers.is_banned(listen.ip()));
+    assert!(!h.peers.is_address_banned(listen.ip()));
 
     h.take(&third, 0);
     for chunk in 0..CHUNKS_PER_PIECE {
         h.send(&third, (0, chunk), false).await.unwrap();
     }
     assert!(h.missing_chunks(0).is_empty());
-    assert!(h.peers.is_banned(listen.ip()));
+    assert!(h.peers.is_address_banned(listen.ip()));
     assert!(h.refused("127.0.0.1:50001"));
     assert!(!h.banned(&good) && !h.banned(&third));
 }

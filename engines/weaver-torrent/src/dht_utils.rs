@@ -708,7 +708,7 @@ mod tests {
         let (tx, rx) = futures::channel::mpsc::unbounded();
         tx.unbounded_send((banned, PeerSourceFlag::Tracker))
             .unwrap();
-        let list = PeerList::resumed([addr(1)], &[], [banned.ip()]);
+        let list = PeerList::resumed([addr(1)], &[], [crate::Ban::Address(banned.ip())]);
         let (found, _, _, _) = first_answer(list, Default::default(), rx, &unable, ask).await;
 
         assert_eq!(found.map(|(found, _)| found), Some(addr(1)));

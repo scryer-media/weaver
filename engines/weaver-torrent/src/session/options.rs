@@ -9,7 +9,7 @@ use super::peer_sources::MetadataFetch;
 use std::{
     borrow::Cow,
     collections::HashSet,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
@@ -107,11 +107,12 @@ pub struct AddTorrentOptions {
     /// Initial peers to start of with.
     pub initial_peers: Option<Vec<SocketAddr>>,
 
-    /// Addresses banned from the start, as a restart saved them (libtorrent
-    /// `add_torrent_params::banned_peers`): no peer at one joins the peer
-    /// list. See [`ManagedTorrent::resume_peers`].
+    /// Bans from the start, as a restart saved them (libtorrent
+    /// `add_torrent_params::banned_peers`): no peer one covers joins the
+    /// peer list. A bare address bans every port of it. See
+    /// [`ManagedTorrent::resume_peers`].
     #[serde(default)]
-    pub banned_peers: Vec<IpAddr>,
+    pub banned_peers: Vec<crate::Ban>,
 
     /// Of `initial_peers`, those a save found elsewhere than the torrent's
     /// trackers and the operator (see

@@ -553,7 +553,7 @@ async fn the_leaves_blame_a_bad_sender_where_its_entry_moved() {
     v2_peer
         .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
         .unwrap();
-    assert!(h.peers.is_banned(listen.ip()));
+    assert!(h.peers.is_address_banned(listen.ip()));
     assert_eq!(
         h.peers.with_peer(moved, |p| {
             let trust = p.trust();

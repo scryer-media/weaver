@@ -351,8 +351,11 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
         .await
         .resume_peers()
         .unwrap();
-    assert_eq!(held.banned, [in_session]);
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned, [in_session]);
+    assert_eq!(held.banned, [weaver_torrent::Ban::Address(in_session)]);
+    assert_eq!(
+        rig.db.torrent_peers(job_id).unwrap().banned,
+        [weaver_torrent::Ban::Address(in_session)]
+    );
     rig.service.stop().await;
     // Two peers it knows of when it next starts, beside the ban written.
     let mut known = rig.db.torrent_peers(job_id).unwrap();
@@ -371,7 +374,7 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
             .resume_peers()
             .unwrap()
             .banned,
-        [in_session]
+        [weaver_torrent::Ban::Address(in_session)]
     );
 
     // In no session: torrents are off.
@@ -383,7 +386,10 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
     again.ban_peers(job_id, &[off]).await.unwrap();
     let saved = ResumePeers {
         peers: vec!["127.0.0.5:6881".parse().unwrap()],
-        banned: vec![in_session, off],
+        banned: vec![
+            weaver_torrent::Ban::Address(in_session),
+            weaver_torrent::Ban::Address(off),
+        ],
         found: Vec::new(),
     };
     assert_eq!(rig.db.torrent_peers(job_id).unwrap(), saved);
@@ -419,7 +425,10 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
         .unwrap();
     let early: IpAddr = "127.0.0.6".parse().unwrap();
     rig.service.ban_peers(job_id, &[early]).await.unwrap();
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned, [early]);
+    assert_eq!(
+        rig.db.torrent_peers(job_id).unwrap().banned,
+        [weaver_torrent::Ban::Address(early)]
+    );
     rig.routes.set_down(None);
     on_loopback(&rig.routes);
     rig.service.attach(job_id).await;
@@ -429,7 +438,7 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
             .resume_peers()
             .unwrap()
             .banned,
-        [early]
+        [weaver_torrent::Ban::Address(early)]
     );
     rig.service.stop().await;
 }

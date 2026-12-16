@@ -3519,8 +3519,12 @@ async fn a_peer_that_moved_where_it_listens_is_blamed_for_the_bad_block_it_sent(
         }
     });
     handle.wait_until_completed().await.unwrap();
-    assert!(live.peer_states().is_banned(from.ip()));
-    assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
+    assert!(live.peer_states().is_address_banned(from.ip()));
+    assert!(
+        !live
+            .peer_states()
+            .is_address_banned("10.0.0.2".parse().unwrap())
+    );
     serving.abort();
     session.stop().await;
 }
@@ -3761,8 +3765,12 @@ async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
         }
     });
     handle.wait_until_completed().await.unwrap();
-    assert!(live.peer_states().is_banned(from.ip()));
-    assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
+    assert!(live.peer_states().is_address_banned(from.ip()));
+    assert!(
+        !live
+            .peer_states()
+            .is_address_banned("10.0.0.2".parse().unwrap())
+    );
 
     // Its next connection, from another port, is refused by the torrent
     // that banned it (libtorrent `peer_list::new_connection`).
