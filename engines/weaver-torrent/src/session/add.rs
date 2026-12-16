@@ -648,7 +648,9 @@ impl Session {
                                 .is_some_and(|h| a_tracker_answered(&h.status().announces())),
                         );
                         fetch_connections = kept;
-                        held_fetch = Some(held);
+                        // The announce table, read again as the fetch lets
+                        // go, after an SSL torrent took the task.
+                        held_fetch = Some((held, handover.as_ref().map(|h| h.status().clone())));
                         (metadata, list)
                     }
                     None => {
@@ -899,9 +901,12 @@ impl Session {
                 ),
                 held_trackers: parking_lot::Mutex::new(held_trackers.take()),
             });
-            // A torrent that will check its files keeps a peer that
-            // connects from its registration, as libtorrent attaches a peer
-            // to a torrent queued for its check (`torrent::attach_peer`).
+            // A torrent that will check its files keeps the fetch's
+            // connections through the check, those that finish opening
+            // meanwhile among them, as libtorrent keeps the connections a
+            // torrent has while it checks (`torrent::set_metadata`,
+            // `torrent::files_checked`). A peer that connects to it anew is
+            // refused until it is live (`torrent::attach_peer`).
             if !opts.paused {
                 minfo.fetch_connections.open();
             }
@@ -939,13 +944,27 @@ impl Session {
         // finds the torrent. An SSL torrent's took none of them.
         // Those still opening go on to be the torrent's as their handshakes
         // end (libtorrent `torrent::set_metadata` keeps every connection,
-        // the half-open ones among them).
-        if let Some(held) = held_fetch.take() {
-            let (late, opening) = held.finish().await;
+        // the half-open ones among them). The peers the fetch listed since
+        // the build join the torrent's list as its own did, filtered as they
+        // were; the torrent has not started, so its list is the one its
+        // first run is founded on.
+        if let Some((held, status)) = held_fetch.take() {
+            let (late, opening, list) = held.finish().await;
             fetch_opening = opening;
-            if metadata.info.info().ssl_cert.is_none() {
-                self.take_fetch_connections(&managed_torrent, late);
-            }
+            let (late, list) = carried_over(
+                late,
+                list,
+                metadata.info.info(),
+                status
+                    .as_ref()
+                    .is_some_and(|s| a_tracker_answered(&s.announces())),
+            );
+            managed_torrent.with_state(|state| {
+                if let ManagedTorrentState::Initializing(init) = state {
+                    init.join_peers(list);
+                }
+            });
+            self.take_fetch_connections(&managed_torrent, late);
         }
         if metadata.info.info().ssl_cert.is_none() && !fetch_opening.0.is_empty() {
             self.spawn_opening(&managed_torrent, fetch_opening, opening_named);
@@ -1194,6 +1213,40 @@ fn own_peers(
 #[cfg(test)]
 mod tests {
     use super::selected_files;
+
+    // A private magnet whose tracker answered: a peer its fetch listed that
+    // no tracker or the operator named is not on the torrent's list, neither
+    // from the list the torrent was built on nor from the fetch's later one,
+    // filtered as the build's was before it joins. A named peer is on it
+    // once.
+    #[test]
+    fn a_private_magnets_late_peers_join_filtered_as_its_own() {
+        use crate::{
+            buffers::ByteBufOwned, core::torrent_metainfo::TorrentMetaV1Info,
+            torrent_state::live::peers::PeerList,
+        };
+        let info = TorrentMetaV1Info::<ByteBufOwned> {
+            private: true,
+            ..Default::default()
+        };
+        let named: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+        let found: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+        let late_found: std::net::SocketAddr = "127.0.0.3:6881".parse().unwrap();
+        let (_, mut list) = super::carried_over(
+            Vec::new(),
+            PeerList::resumed([named, found], &[found], []),
+            &info,
+            true,
+        );
+        let (_, late) = super::carried_over(
+            Vec::new(),
+            PeerList::resumed([named, found, late_found], &[found, late_found], []),
+            &info,
+            true,
+        );
+        list.join(late);
+        assert_eq!(list.addrs(), vec![named]);
+    }
 
     // The flags built once say what searching the list for each file said,
     // over seeded lists with repeats, gaps and indexes past the files.
