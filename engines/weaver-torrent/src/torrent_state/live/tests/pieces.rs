@@ -39,6 +39,54 @@ async fn the_sender_of_a_bad_block_is_banned_once_the_piece_passes_and_the_other
     assert!(h.peers.piece_passed(h.piece(0)).is_empty());
 }
 
+// A peer that sent a bad block and whose entry then moved to where it
+// listens, before the piece's check named whoever sent it, is still that
+// block's sender: the failure records the block, and strikes the peer,
+// under the entry that holds it now, and the pass bans it (libtorrent
+// changes the port of the one `torrent_peer` in place,
+// `peer_list::update_peer_port`; the smart ban finds the sender by its
+// address, `smart_ban_plugin::on_read_failed_block`).
+#[tokio::test]
+async fn a_sender_that_moved_before_its_piece_failed_is_struck_and_banned_where_it_is_listed() {
+    let h = Harness::new("smart_ban_moved_sender").await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:50000");
+    let listen: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let (third, _third_rx) = h.peer("127.0.0.3:6881");
+
+    h.take(&bad, 0);
+    h.send(&bad, (0, 0), false).await.unwrap();
+    h.send(&bad, (0, 1), true).await.unwrap();
+    bad.on_i_am_choked().unwrap();
+    // The peer said where it listens, and its connection closed: its entry
+    // moves there, and the piece's record of who sent each block is not
+    // told, as when the piece was taken for its check before.
+    assert_eq!(h.peers.listens_at(bad.addr, listen), None);
+    h.peers.close(bad.addr, tokio::time::Instant::now(), false);
+    assert!(!h.knows("127.0.0.1:50000") && h.knows("127.0.0.1:6881"));
+
+    h.take(&good, 0);
+    h.send(&good, (0, 2), false).await.unwrap();
+    h.send(&good, (0, 3), false).await.unwrap();
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
+    let moved = |p: &peer::Peer| {
+        let trust = p.trust();
+        (trust.points(), trust.hashfails(), trust.on_parole())
+    };
+    assert_eq!(h.peers.with_peer(listen.into(), moved), Some((-2, 1, true)));
+    assert!(!h.peers.is_banned(listen.ip()));
+
+    h.take(&third, 0);
+    for chunk in 0..CHUNKS_PER_PIECE {
+        h.send(&third, (0, chunk), false).await.unwrap();
+    }
+    assert!(h.missing_chunks(0).is_empty());
+    assert!(h.peers.is_banned(listen.ip()));
+    assert!(h.refused("127.0.0.1:50001"));
+    assert!(!h.banned(&good) && !h.banned(&third));
+}
+
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_piece_is_banned_at_once() {
     let h = Harness::new("sole_sender_banned").await;
