@@ -303,6 +303,65 @@ async fn test_prefer_downloader_payload_follows_the_seeders_pick() -> anyhow::Re
     Ok(())
 }
 
+// Weaver as responder: under Prefer a peer that offers both methods is
+// selected RC4 and one that offers plaintext alone gets plaintext, kept;
+// under Allow both get plaintext after the handshake. The peers listing
+// shows the method each connection runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_seeders_policy_picks_the_payload_method_its_listing_shows() -> anyhow::Result<()> {
+    use crate::mse::{CRYPTO_PLAINTEXT, CRYPTO_RC4, Encryption};
+    use tokio::io::AsyncReadExt;
+    setup_test_logging();
+    let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
+    for (policy, offer, expected) in [
+        (EncryptionPolicy::Prefer, both, Encryption::Rc4),
+        (
+            EncryptionPolicy::Prefer,
+            CRYPTO_PLAINTEXT,
+            Encryption::HeaderOnly,
+        ),
+        (EncryptionPolicy::Allow, both, Encryption::HeaderOnly),
+        (
+            EncryptionPolicy::Allow,
+            CRYPTO_PLAINTEXT,
+            Encryption::HeaderOnly,
+        ),
+    ] {
+        let t = TestTorrent::new("test_mse_responder_pick", FILE_SIZE, PIECE_LENGTH).await?;
+        let (seeder, seeder_addr) = seed(&t, policy).await?;
+        let handle = seeder
+            .with_torrents(|torrents| torrents.next().map(|(_, handle)| handle.clone()))
+            .context("the seeder holds the torrent")?;
+        let info_hash = handle.info_hash();
+        let (read, write) = crate::test_support::tcp(seeder_addr).await?;
+        let mut hs = [0u8; 68];
+        let len = Handshake::new(info_hash, Id20::new([7; 20])).serialize_unchecked_len(&mut hs);
+        let mut established =
+            crate::mse::initiate(read, write, &info_hash, offer, false, &hs[..len]).await?;
+        assert_eq!(established.encryption, expected, "{policy:?} {offer}");
+        let mut answer = Vec::new();
+        (&mut established.reader)
+            .take(68)
+            .read_to_end(&mut answer)
+            .await?;
+        assert_eq!(answer.len(), 68, "{policy:?} {offer}: the seeder hung up");
+        while handle
+            .peers()
+            .iter()
+            .all(|peer| peer.encryption == Encryption::None)
+        {
+            tokio::task::yield_now().await;
+        }
+        let [peer] = <[_; 1]>::try_from(handle.peers())
+            .ok()
+            .context("one peer")?;
+        assert_eq!(peer.encryption, expected, "{policy:?} {offer}");
+        drop(established);
+        seeder.stop().await;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_require_downloader_against_disabled_seeder_is_refused() -> anyhow::Result<()> {
     setup_test_logging();
