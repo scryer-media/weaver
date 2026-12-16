@@ -16,6 +16,9 @@
 #   --abi <abi>          arm64-v8a or armeabi-v7a; repeat for both (default both).
 #   --prebuilt <dir>     Use <dir>/<abi>/libweaver.so instead of building the
 #                        server; the web UI is then not built either.
+#   --server-only        Stop after the server: leave each stripped binary at
+#                        target/android/server/<abi>/libweaver.so, the layout
+#                        --prebuilt takes. Needs no signing key.
 #   --cargo-profile <p>  Cargo profile for the server (default rc; release for --release).
 #   --skip-web           Reuse the existing apps/weaver-web/dist.
 #   --offline            Pass --offline to Gradle.
@@ -43,6 +46,7 @@ skip_web=0
 gradle_flags=()
 debug_key_only=0
 bundle=0
+server_only=0
 while (($#)); do
     case "$1" in
         --release) variant=release ;;
@@ -54,9 +58,10 @@ while (($#)); do
         --prebuilt) prebuilt=${2:?--prebuilt needs a directory}; shift ;;
         --cargo-profile) cargo_profile=${2:?--cargo-profile needs a value}; shift ;;
         --skip-web) skip_web=1 ;;
+        --server-only) server_only=1 ;;
         --offline) gradle_flags+=(--offline) ;;
         --debug-key) debug_key_only=1 ;;
-        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -89,7 +94,7 @@ ensure_debug_key() {
 }
 if ((debug_key_only)); then ensure_debug_key; exit 0; fi
 
-if [[ $variant == release ]]; then
+if [[ $variant == release ]] && ((!server_only)); then
     missing=()
     for name in WEAVER_ANDROID_KEYSTORE WEAVER_ANDROID_KEYSTORE_PASSWORD \
         WEAVER_ANDROID_KEY_ALIAS WEAVER_ANDROID_KEY_PASSWORD; do
@@ -169,12 +174,25 @@ else
             ln -sf "$bin/llvm-ranlib" "$compat/$prefix-ranlib"
         done
         flags=("-Lnative=$compat" "--remap-path-prefix=$HOME=/build")
+        # LLVM schedules its machine outliner on every ARM build, 64-bit and
+        # 32-bit. It only outlines minsize functions, which these profiles
+        # never make, but it keeps every compiled function in memory until
+        # the end of the module, which roughly doubles the peak of a fat-LTO
+        # final compile and takes a 16 GB build machine down.
+        flags+=("-Cllvm-args=-enable-machine-outliner=never")
         if [[ $abi == arm64-v8a ]]; then
             # 64-bit devices may run 16 KB pages: align every LOAD segment to
             # 16 KB and fix jemalloc's compile-time page size to match.
             flags+=("-Clink-arg=-Wl,-z,max-page-size=16384")
+            # Atomics use the LSE instructions where the CPU has them, as the
+            # NDK's C code and Rust's Linux arm64 targets already do.
+            flags+=("-Ctarget-feature=+outline-atomics")
             lg_page=14
         else
+            # Every device that shipped with Android 5 or later has NEON, and
+            # the NDK compiles the C libraries in this binary for it. Rust's
+            # armv7 target leaves it off.
+            flags+=("-Ctarget-feature=+neon")
             # 32-bit ARM Android runs 4 KB pages only.
             lg_page=12
         fi
@@ -224,6 +242,15 @@ check_elf() {
     fi
 }
 for abi in "${abis[@]}"; do check_elf "$abi" "$native/$abi/libweaver.so"; done
+
+if ((server_only)); then
+    for abi in "${abis[@]}"; do
+        mkdir -p "$out/server/$abi"
+        mv "$native/$abi/libweaver.so" "$out/server/$abi/libweaver.so"
+        echo "$out/server/$abi/libweaver.so"
+    done
+    exit 0
+fi
 
 if command -v gradle >/dev/null && [[ ! -d "${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/gradle-$(sed -n 's/.*gradle-\([0-9.]*\)-bin.zip/\1/p' apps/weaver-android/gradle/wrapper/gradle-wrapper.properties)-bin" ]]; then
     gradle_cmd=(gradle -p "$root/apps/weaver-android")
