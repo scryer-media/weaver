@@ -399,8 +399,9 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     assert_eq!(h.trust(&bad), (-2, 1, true));
     h.layer_fetch.forget(v2_peer.addr);
 
-    // The leaves come: the sender of the block that differs is
-    // penalised again and banned; the other is not.
+    // The leaves come: the sender of the block that differs is banned,
+    // with no more points lost for the piece than at its failure; the
+    // other is not touched.
     let (other, mut other_rx) = h.peer_speaking("127.0.0.4:6881", true);
     let mut other_fetch: Task<'_> = Box::pin(other.fetch_layers());
     assert_eq!(
@@ -410,7 +411,7 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     other
         .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
         .unwrap();
-    assert_eq!(h.trust(&bad), (-4, 2, true));
+    assert_eq!(h.trust(&bad), (-2, 1, true));
     assert!(h.banned(&bad) && told_to_disconnect(&mut bad_rx));
     assert_eq!(h.trust(&good), (-2, 1, true));
     assert!(!h.banned(&good) && !told_to_disconnect(&mut good_rx));
@@ -474,7 +475,8 @@ async fn a_failed_v2_piece_that_passes_before_its_leaves_come_blames_by_the_good
 
 // libtorrent torrent::piece_failed: a piece one peer sent all of names
 // that peer as known bad at once, and its block hashes are asked for
-// all the same (verify_block_hashes).
+// all the same (verify_block_hashes). When they come, the peer loses no
+// more points for the piece.
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
     let torrent = two_pieces(false);
@@ -501,6 +503,66 @@ async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
             .unwrap()
     );
     assert_eq!(shape(request), (0, 0, CHUNKS_PER_PIECE, 1));
+    v2_peer
+        .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
+        .unwrap();
+    assert_eq!(h.trust(&peer), (-2, 1, true));
+    assert!(h.banned(&peer));
+}
+
+// A peer that sent a bad block of a failed v2 piece and whose entry moved
+// before the leaves came, as a peer that connected to us moves to where
+// it listens when its connection closes (libtorrent's blocks keep their
+// `torrent_peer`, `peer_list::update_peer_port`): the leaves blame it
+// where it is now, it is banned there, and its next connection is
+// refused.
+#[tokio::test]
+async fn the_leaves_blame_a_bad_sender_where_its_entry_moved() {
+    let torrent = two_pieces(false);
+    let h = Harness::v2("leaves_blame_a_moved_sender", &torrent).await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:50000");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let listen: SocketAddr = "127.0.0.1:7000".parse().unwrap();
+    h.peers.listens_at(bad.addr, listen);
+    h.fail_shared(&bad, &good).await;
+    assert_eq!(h.trust(&bad), (-2, 1, true));
+    let piece = h.lengths.validate_piece_index(0).unwrap();
+    assert!(h.layer_fetch.failed_senders(piece).contains(&bad.addr));
+
+    // Its connection closes: its entry moves to where it listens, and the
+    // records of its blocks go with it.
+    let was = bad.addr;
+    bad.on_peer_died(None).unwrap();
+    assert!(h.peers.with_peer(was, |_| ()).is_none());
+    let moved = PeerHandle::from(listen);
+    assert_eq!(
+        h.peers.with_peer(moved, |p| {
+            let trust = p.trust();
+            (trust.points(), trust.hashfails(), trust.on_parole())
+        }),
+        Some((-2, 1, true))
+    );
+    let senders = h.layer_fetch.failed_senders(piece);
+    assert!(senders.contains(&moved) && !senders.contains(&was));
+
+    // The leaves come: it is banned where it is, with no more points lost.
+    let (v2_peer, mut v2_rx) = h.peer_speaking("127.0.0.3:6881", true);
+    let mut fetch: Task<'_> = Box::pin(v2_peer.fetch_layers());
+    let request = next_hash_request(&mut fetch, &mut v2_rx).await;
+    v2_peer
+        .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
+        .unwrap();
+    assert!(h.peers.is_banned(listen.ip()));
+    assert_eq!(
+        h.peers.with_peer(moved, |p| {
+            let trust = p.trust();
+            (trust.points(), trust.hashfails(), trust.on_parole())
+        }),
+        Some((-2, 1, true))
+    );
+    assert!(h.refused("127.0.0.1:50001"));
+    assert!(!h.banned(&good));
 }
 
 #[tokio::test]

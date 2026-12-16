@@ -471,11 +471,13 @@ impl TorrentStateLive {
     /// the blocks it sent to pieces in progress name it there, so a piece
     /// that fails blames it (libtorrent's blocks keep their `torrent_peer`,
     /// `peer_list::update_peer_port`). Taken under the torrent's write lock
-    /// alone, after the list let go of its own.
+    /// alone, after the list let go of its own. So do the blocks of failed
+    /// pieces whose block hashes are wanted, under the fetch's lock alone.
     pub(crate) fn peer_moved(&self, from: PeerHandle, to: PeerHandle) {
         if let Ok(pieces) = self.lock_write("peer_moved").get_pieces_mut() {
             pieces.peer_moved(from, to);
         }
+        self.layer_fetch.peer_moved(from, to);
     }
 
     /// The torrent's peer list, for tests outside the run's own module.
