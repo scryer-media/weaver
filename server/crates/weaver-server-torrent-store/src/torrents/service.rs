@@ -121,14 +121,7 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
 pub fn finish_retiring<D: TorrentDatabase + 'static>(
     db: &D,
     work: &Path,
-) -> Result<
-    Vec<(
-        JobId,
-        weaver_server_history::history::record::JobHistoryRow,
-        Vec<HistoryFile>,
-    )>,
-    StateError,
-> {
+) -> Result<Vec<crate::torrents::history_persistence::RetiringHistory>, StateError> {
     let rows = db.retiring_torrents()?;
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -159,7 +152,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
             spare_held(&mut deletion, held, row.job_id);
             delete_written(&deletion);
         }
-        finished.push((row.job_id, row.history, listed_files(&deletion)));
+        finished.push((row.job_id, row.history, row.status, listed_files(&deletion)));
     }
     Ok(finished)
 }

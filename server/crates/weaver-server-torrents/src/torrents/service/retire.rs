@@ -10,7 +10,7 @@ use super::{
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
-use crate::jobs::model::job_status_from_persisted_str;
+use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
 use crate::post_processing::events::EventContext;
@@ -188,6 +188,7 @@ impl TorrentService {
         let (report, row) = self.history_of(&torrent, status, error);
         Retired {
             row,
+            status: status.status(),
             leaving,
             job: report.job_info(),
             files,
@@ -212,6 +213,7 @@ impl TorrentService {
                 let Some(one) = retired.pop() else { return };
                 let Retired {
                     row,
+                    status,
                     leaving,
                     job,
                     files,
@@ -220,8 +222,17 @@ impl TorrentService {
                     short,
                     ended,
                 } = one;
-                self.write_history(row, true, job, files, completed, shown, Some(leaving))
-                    .await;
+                self.write_history(
+                    row,
+                    status.into(),
+                    true,
+                    job,
+                    files,
+                    completed,
+                    shown,
+                    Some(leaving),
+                )
+                .await;
                 self.after_history(short, ended);
             }
             _ => self.write_histories(retired).await,
@@ -248,6 +259,7 @@ impl TorrentService {
         for one in retired {
             let Retired {
                 row,
+                status,
                 leaving,
                 job,
                 files,
@@ -257,7 +269,7 @@ impl TorrentService {
                 ended,
             } = one;
             let turn = self.history_turn(job.job_id);
-            rows.push((job.job_id, row, true, files, completed));
+            rows.push((job.job_id, row, status.into(), true, files, completed));
             after.push((turn, job, shown, short, ended, leaving));
         }
         let mut queued = match self.inner.db.queue_torrent_histories(rows) {
@@ -314,6 +326,7 @@ impl TorrentService {
     async fn write_history(
         &self,
         row: crate::history::JobHistoryRow,
+        status: CopiedHistoryStatus,
         retires: bool,
         job: JobInfo,
         files: Vec<HistoryFile>,
@@ -325,7 +338,7 @@ impl TorrentService {
         let queued = self
             .inner
             .db
-            .queue_torrent_history(job.job_id, row, retires, files, completed);
+            .queue_torrent_history(job.job_id, row, status, retires, files, completed);
         self.land_history(queued, turn, retires, job, shown, leaving)
             .await;
     }
@@ -494,12 +507,12 @@ impl TorrentService {
                 return;
             }
         };
-        for (_, history, files) in rows {
+        for (_, history, status, files) in rows {
             let mut job = crate::operations::backup::job_info_from_history(history.clone());
             job.protocol = crate::jobs::Protocol::Torrent;
             // Its file list is gone with its live state: what it held whole
             // is not known.
-            self.write_history(history, true, job, files, None, Shown::Now, None)
+            self.write_history(history, status, true, job, files, None, Shown::Now, None)
                 .await;
         }
     }
@@ -830,6 +843,8 @@ impl TorrentService {
 // (`TorrentService::ready_history`, `TorrentService::to_history`).
 pub(super) struct Retired {
     row: crate::history::JobHistoryRow,
+    // The status its row is written with.
+    status: HistoryStatus,
     // On its way to the finished jobs until this goes.
     leaving: Leaving,
     job: JobInfo,

@@ -7069,6 +7069,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "unicode-normalization",
+ "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-jobs",

@@ -2961,6 +2961,7 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
         h.db.queue_torrent_history(
             weaver_server_core::JobId(7_301),
             row,
+            weaver_server_core::jobs::model::HistoryStatus::Complete.into(),
             false,
             Vec::new(),
             Some(list),
@@ -3000,6 +3001,7 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
         h.db.queue_torrent_history(
             weaver_server_core::JobId(7_301),
             row,
+            weaver_server_core::jobs::model::HistoryStatus::Complete.into(),
             false,
             Vec::new(),
             None,

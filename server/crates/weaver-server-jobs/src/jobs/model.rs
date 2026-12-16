@@ -927,6 +927,51 @@ impl HistoryStatus {
     }
 }
 
+// The status a write that copies a history row a database already holds
+// writes it with: the stored word parsed, or, when it is none of the four,
+// the word kept as it is. A kept word is written back unchanged and moves
+// no duplicate identity; nothing reads it but the write.
+#[derive(Debug, Clone)]
+pub enum CopiedHistoryStatus {
+    Parsed(HistoryStatus),
+    Kept(KeptHistoryWord),
+}
+
+// A stored history status word that is none of the four, as a copy of its
+// row writes it back. It offers no comparison: it is only written.
+#[derive(Debug, Clone)]
+pub struct KeptHistoryWord(String);
+
+impl KeptHistoryWord {
+    pub fn as_stored(&self) -> &str {
+        &self.0
+    }
+}
+
+impl CopiedHistoryStatus {
+    // The status of a copy of a row that stores `word`.
+    pub fn of_stored(word: String) -> Self {
+        match HistoryStatus::parse(&word) {
+            Some(status) => Self::Parsed(status),
+            None => Self::Kept(KeptHistoryWord(word)),
+        }
+    }
+
+    // The word the row is written with.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Parsed(status) => status.as_str(),
+            Self::Kept(word) => word.as_stored(),
+        }
+    }
+}
+
+impl From<HistoryStatus> for CopiedHistoryStatus {
+    fn from(status: HistoryStatus) -> Self {
+        Self::Parsed(status)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DownloadState {
     Queued,
