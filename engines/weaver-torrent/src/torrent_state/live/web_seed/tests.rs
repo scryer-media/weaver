@@ -187,6 +187,8 @@ struct Fake {
     pieces: Mutex<Vec<(u32, u32, Vec<u8>)>>,
     // How many bytes of each block delivered came over HTTP.
     moved: Mutex<Vec<u32>>,
+    // The blocks handed back part read.
+    cut: Mutex<Vec<PartialBlock>>,
     arrived: Notify,
 }
 
@@ -252,6 +254,9 @@ impl PeerConnectionHandler for &Fake {
     fn on_uploaded_bytes(&self, _: u32) {}
     fn read_chunk(&self, _: &ChunkInfo, _: &mut [u8]) -> anyhow::Result<()> {
         anyhow::bail!("a web seed uploads nothing")
+    }
+    fn on_partial_block(&self, block: PartialBlock) {
+        self.cut.lock().push(block);
     }
 }
 
@@ -1159,6 +1164,16 @@ async fn a_truncated_body_fails_after_its_whole_blocks() {
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(fake.pieces.lock().len(), 1);
     assert!(entry(&seeds, |e| e.lacks.files.is_empty() && !e.disabled));
+    // The rest of the body is handed back as the second block cut short.
+    assert_eq!(
+        fake.cut.lock().clone(),
+        [PartialBlock {
+            index: 0,
+            begin: CHUNK_SIZE,
+            len: CHUNK_SIZE,
+            received: 20000 - CHUNK_SIZE,
+        }]
+    );
 }
 
 // A web seed's URL can carry a credential in its user, its path or its
@@ -2506,5 +2521,88 @@ async fn a_v2_torrent_reports_its_files_bytes_from_a_url_seed_and_a_peer() -> an
     assert_eq!(announced, want);
     let (announced, _) = download(torrent, root.path(), files, Source::Peer).await?;
     assert_eq!(announced, want);
+    Ok(())
+}
+
+// A body cut short half way through a block: libtorrent counts the bytes
+// as they arrive (`web_peer_connection::incoming_payload`) and, when they
+// are not used, as redundant, so `downloaded` nets them out
+// (`torrent::add_redundant_bytes`). Weaver does not keep a part read block
+// for the next connection, so the half block is not used: the next
+// connection fetches the block whole, and the `completed` announce reports
+// the half in `redundant` and the whole block in `downloaded`.
+#[tokio::test(start_paused = true)]
+async fn a_url_seed_body_cut_short_is_reported_redundant() -> anyhow::Result<()> {
+    use crate::{
+        AddTorrent, AddTorrentOptions, Session,
+        storage::StorageFactory,
+        tests::{
+            e2e_tracker_announces::tracker_session_opts,
+            embedder_util::{MemoryStorageFactory, TestTorrent},
+        },
+    };
+
+    let t = TestTorrent::new("web_seed_cut_short", CHUNK_SIZE as usize, CHUNK_SIZE).await?;
+    let content = t.content.clone();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = {
+        let asked = asked.clone();
+        Server::start(move |head| {
+            if !head.target.ends_with("/0.data") {
+                return Reply::status(404);
+            }
+            let mut reply = Reply::ranged(&content, head);
+            if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                reply.sent = Some(content.len() / 2);
+            }
+            reply
+        })
+    };
+    let (url, mut heard) = tracker(None).await;
+    let out = tempfile::TempDir::with_prefix("web_seed_cut_short_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                trackers: Some(vec![url]),
+                web_seeds: vec![WebSeed {
+                    url: server.url("/seed/"),
+                    kind: WebSeedKind::Url,
+                    named_by: NamedBy::Operator,
+                }],
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    // The `started` announce answered, so none is in flight as time moves.
+    handle.wait_until_initialized().await?;
+    handle
+        .tracker_status()
+        .context("a live run has a table")?
+        .subscribe()
+        .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
+        .await?;
+    // The cut short connection ended and the seed waits to retry.
+    while session.stats.web_seeds.snapshot().failed == 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(URLSEED_WAIT_RETRY).await;
+    let announced = completed(&mut heard).await;
+    let half = u64::from(CHUNK_SIZE / 2);
+    assert_eq!(server.served(), half + u64::from(CHUNK_SIZE));
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: server.served() - half,
+            left: 0,
+            corrupt: 0,
+            redundant: half
+        }
+    );
+    session.stop().await;
     Ok(())
 }

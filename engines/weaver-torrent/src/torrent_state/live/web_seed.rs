@@ -31,6 +31,7 @@ use tracing::debug;
 
 use crate::{
     buffers::ByteBuf,
+    peer_protocol::PartialBlock,
     core::{
         hash_id::Id20,
         lengths::{Lengths, ValidPieceIndex},
@@ -762,6 +763,38 @@ struct Fetched {
     moved: u32,
 }
 
+/// What a connection hands back to the torrent as it ends: the bytes it
+/// read and never delivered, each block's as a block cut short, which the
+/// torrent counts as received and not used (libtorrent counts a web seed's
+/// body as it arrives, `web_peer_connection::incoming_payload`, and what is
+/// dropped as redundant, `torrent::add_redundant_bytes`).
+struct Undelivered<'a, H: PeerConnectionHandler> {
+    handler: &'a H,
+    // The blocks read whole and not yet delivered.
+    rx: mpsc::Receiver<Fetched>,
+    // The blocks part read when their fetch ended.
+    cut: &'a Mutex<Vec<PartialBlock>>,
+}
+
+impl<H: PeerConnectionHandler> Drop for Undelivered<'_, H> {
+    fn drop(&mut self) {
+        while let Ok(f) = self.rx.try_recv() {
+            if f.moved == 0 {
+                continue;
+            }
+            self.handler.on_partial_block(PartialBlock {
+                index: f.request.index,
+                begin: f.request.begin,
+                len: f.request.length,
+                received: f.moved,
+            });
+        }
+        for block in self.cut.lock().drain(..) {
+            self.handler.on_partial_block(block);
+        }
+    }
+}
+
 /// A connection to one web seed.
 pub(crate) struct WebSeedConnection<'a> {
     // Builds a client for each address a request is checked at.
@@ -849,7 +882,15 @@ impl<'a> WebSeedConnection<'a> {
             .await
             .map_err(anyhow)?;
 
-        let (blocks_tx, mut blocks_rx) = mpsc::channel::<Fetched>(BLOCKS_BUFFERED);
+        let (blocks_tx, blocks_rx) = mpsc::channel::<Fetched>(BLOCKS_BUFFERED);
+        // Declared before the fetches, so it is dropped after them, and
+        // hands back what each one read and did not deliver.
+        let cut = Mutex::new(Vec::new());
+        let mut undelivered = Undelivered {
+            handler: &handler,
+            rx: blocks_rx,
+            cut: &cut,
+        };
         let mut queue: VecDeque<Request> = VecDeque::new();
         let mut fetches = FuturesUnordered::new();
         let deliver = async |f: Fetched| {
@@ -864,12 +905,12 @@ impl<'a> WebSeedConnection<'a> {
                 let Some(run) = self.take_run(&mut queue) else {
                     break;
                 };
-                fetches.push(self.fetch(run, blocks_tx.clone()));
+                fetches.push(self.fetch(run, blocks_tx.clone(), &cut));
             }
             tokio::select! {
                 biased;
                 _ = self.link.cancel.cancelled() => return Ok(()),
-                Some(block) = blocks_rx.recv() => deliver(block).await?,
+                Some(block) = undelivered.rx.recv() => deliver(block).await?,
                 msg = rx.recv() => {
                     // Every message queued, so the requests that follow
                     // each other are fetched together.
@@ -891,7 +932,7 @@ impl<'a> WebSeedConnection<'a> {
                 Some(fetched) = fetches.next(), if !fetches.is_empty() => {
                     if let Err(e) = fetched {
                         // The blocks read before the failure are good.
-                        while let Ok(block) = blocks_rx.try_recv() {
+                        while let Ok(block) = undelivered.rx.try_recv() {
                             deliver(block).await?;
                         }
                         return Err(anyhow(e));
@@ -925,13 +966,19 @@ impl<'a> WebSeedConnection<'a> {
         Some(run)
     }
 
-    async fn fetch(&self, run: Run, out: mpsc::Sender<Fetched>) -> anyhow::Result<()> {
+    async fn fetch(
+        &self,
+        run: Run,
+        out: mpsc::Sender<Fetched>,
+        cut: &Mutex<Vec<PartialBlock>>,
+    ) -> anyhow::Result<()> {
         let first = *run.requests.front().context("bug: an empty run")?;
         let mut blocks = Blocks {
             requests: run.requests,
             buf: BytesMut::new(),
             made: Vec::new(),
             out,
+            cut,
         };
         match self.link.seed.kind {
             WebSeedKind::Url => {
@@ -1155,7 +1202,7 @@ impl<'a> WebSeedConnection<'a> {
 
     // BEP 19: the slice's bytes of its file, by range (libtorrent
     // `web_peer_connection::write_request`, `on_receive`).
-    async fn fetch_slice(&self, slice: &Slice, blocks: &mut Blocks) -> anyhow::Result<()> {
+    async fn fetch_slice(&self, slice: &Slice, blocks: &mut Blocks<'_>) -> anyhow::Result<()> {
         let asked = self.file_target(slice.file)?;
         let first_url = asked.url.clone();
         let last = slice.offset + slice.len - 1;
@@ -1208,7 +1255,7 @@ impl<'a> WebSeedConnection<'a> {
         &self,
         first: Request,
         len: u64,
-        blocks: &mut Blocks,
+        blocks: &mut Blocks<'_>,
     ) -> anyhow::Result<()> {
         let piece = self
             .layout
@@ -1268,7 +1315,7 @@ impl<'a> WebSeedConnection<'a> {
         &self,
         mut response: reqwest::Response,
         len: u64,
-        blocks: &mut Blocks,
+        blocks: &mut Blocks<'_>,
     ) -> anyhow::Result<()> {
         let url = response.url().clone();
         let mut left = len;
@@ -1390,17 +1437,20 @@ fn content_length(response: &reqwest::Response) -> Option<u64> {
         .ok()
 }
 
-/// Cuts the bytes of a run into its requests' blocks as they arrive.
-struct Blocks {
+/// Cuts the bytes of a run into its requests' blocks as they arrive. A
+/// block part read when the fetch ends is handed back as cut short, with
+/// the bytes of it that came over HTTP.
+struct Blocks<'a> {
     requests: VecDeque<Request>,
     buf: BytesMut,
     // The runs of `buf` made here, as pad files' zeros, by their offsets in
     // it: a run holds one per pad file it spans.
     made: Vec<(usize, usize)>,
     out: mpsc::Sender<Fetched>,
+    cut: &'a Mutex<Vec<PartialBlock>>,
 }
 
-impl Blocks {
+impl Blocks<'_> {
     // Bytes that came over HTTP.
     async fn push(&mut self, data: &[u8]) -> anyhow::Result<()> {
         self.buf.extend_from_slice(data);
@@ -1454,6 +1504,27 @@ fn take_made(made: &mut Vec<(usize, usize)>, n: usize) -> usize {
         end > start
     });
     count
+}
+
+impl Drop for Blocks<'_> {
+    fn drop(&mut self) {
+        let Some(r) = self.requests.front().copied() else {
+            return;
+        };
+        // Less than the block: whole blocks are taken as they fill.
+        let held = self.buf.len().min(r.length as usize);
+        let made = take_made(&mut self.made, held);
+        #[allow(clippy::cast_possible_truncation)]
+        let received = (held - made) as u32;
+        if received > 0 {
+            self.cut.lock().push(PartialBlock {
+                index: r.index,
+                begin: r.begin,
+                len: r.length,
+                received,
+            });
+        }
+    }
 }
 
 #[cfg(test)]
