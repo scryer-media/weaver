@@ -8,7 +8,11 @@ import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds } from "@/next/testids";
 import { EmptyState, SectionHeader } from "../../components/chrome";
-import { SecondaryButton, Select } from "../../components/controls";
+import {
+  PrimaryButton,
+  SecondaryButton,
+  Select,
+} from "../../components/controls";
 import { Card, RecordCard, RecordStatus } from "../../components/cards";
 import { Cell, GridHeader, GridRow } from "../../components/rows";
 import { useTouchLayout } from "../../components/use-touch-layout";
@@ -90,6 +94,7 @@ function PostingJobsPage({
   last,
   onMore,
   refresh,
+  onAdd,
 }: {
   after: number | null;
   status: UploadJobStatus | null;
@@ -98,6 +103,8 @@ function PostingJobsPage({
   onMore: (after: number) => void;
   /** The list's one refresh; this page reads again each time it runs. */
   refresh: RefreshFanout;
+  /** Opens a new job; absent where this key may not make one. */
+  onAdd?: () => void;
 }) {
   const t = useTranslate();
   const navigate = useNavigate();
@@ -130,8 +137,20 @@ function PostingJobsPage({
   if (items.length === 0 && after === null) {
     return (
       <EmptyState
+        centered
         title={t("next.posting.emptyTitle")}
         body={t("next.posting.emptyBody")}
+        action={
+          onAdd ? (
+            <PrimaryButton
+              icon="add"
+              onClick={onAdd}
+              testId={postingIds.addOpen}
+            >
+              {t("next.addNzb.title")}
+            </PrimaryButton>
+          ) : undefined
+        }
       />
     );
   }
@@ -245,8 +264,11 @@ export function PostingStatusFilter({
 /** The upload jobs of `status`, newest first, a page at a time. */
 export function PostingJobsList({
   status,
+  onAdd,
 }: {
   status: UploadJobStatus | null;
+  /** Opens a new job, offered while the list is empty; absent where this key may not make one. */
+  onAdd?: () => void;
 }) {
   const t = useTranslate();
   const touch = useTouchLayout();
@@ -269,6 +291,7 @@ export function PostingJobsList({
       last={index === afters.length - 1}
       onMore={(next) => setLoaded({ status, afters: [...afters, next] })}
       refresh={refresh}
+      onAdd={onAdd}
     />
   ));
   if (touch) {
