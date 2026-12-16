@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::completion::{Placing, UnpackStep};
+use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::intake::Resolving;
 use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
 use crate::jobs::JobId;
@@ -25,10 +25,24 @@ use weaver_torrent::{Identity, Session};
 // torrent at most: each a write queued on its torrent's lane, which a held
 // graph checkpoint of its job can stand before. Only torrents whose
 // unpacking is ending are here, and each for one write.
-// Each with whether a settle passed its torrent by while it was out.
-#[derive(Default)]
+// Each with whether a settle passed its torrent by while it was out. Every
+// step's write answers on one channel these own (`landings`), so a step
+// that lands is one receive and one removal.
 pub(super) struct UnpackSteps {
     out: HashMap<JobId, (UnpackStep, bool)>,
+    to: Landings,
+    answers: tokio::sync::mpsc::UnboundedReceiver<Landing>,
+}
+
+impl Default for UnpackSteps {
+    fn default() -> Self {
+        let (to, answers) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            out: HashMap::new(),
+            to,
+            answers,
+        }
+    }
 }
 
 impl UnpackSteps {
@@ -36,7 +50,12 @@ impl UnpackSteps {
         self.out.is_empty()
     }
 
-    fn hold(&mut self, step: UnpackStep) {
+    // Where a step queued for these answers.
+    pub(super) fn landings(&self) -> Landings {
+        self.to.clone()
+    }
+
+    pub(super) fn hold(&mut self, step: UnpackStep) {
         self.hold_again(step, false);
     }
 
@@ -60,29 +79,17 @@ impl UnpackSteps {
 
     // The next step whose write answered, taken out, with whether its
     // torrent was passed by and the answer.
-    async fn landed(
-        &mut self,
-    ) -> (
-        UnpackStep,
-        bool,
-        Result<Result<(), crate::StateError>, tokio::sync::oneshot::error::RecvError>,
-    ) {
-        std::future::poll_fn(|cx| {
-            let ready =
-                self.out
-                    .iter_mut()
-                    .find_map(|(&job_id, (step, _))| match step.poll_landed(cx) {
-                        std::task::Poll::Ready(recorded) => Some((job_id, recorded)),
-                        std::task::Poll::Pending => None,
-                    });
-            match ready.and_then(|(job_id, recorded)| Some((self.out.remove(&job_id)?, recorded))) {
-                Some(((step, passed_by), recorded)) => {
-                    std::task::Poll::Ready((step, passed_by, recorded))
-                }
-                None => std::task::Poll::Pending,
+    // An answer for no step out is not one of these, and is passed over.
+    pub(super) async fn landed(&mut self) -> (UnpackStep, bool, Recorded) {
+        loop {
+            // These hold a sender, so the channel never closes under them.
+            let Some(Landing { job_id, recorded }) = self.answers.recv().await else {
+                return std::future::pending().await;
+            };
+            if let Some((step, passed_by)) = self.out.remove(&job_id) {
+                return (step, passed_by, recorded);
             }
-        })
-        .await
+        }
     }
 }
 
@@ -222,7 +229,8 @@ impl TorrentService {
                     (step, passed_by, recorded) = steps.landed(), if !steps.is_empty() => {
                         service.settling(true);
                         let job_id = step.job_id;
-                        match service.step_landed(job_id, step.into_stage(), recorded).await {
+                        let to = steps.landings();
+                        match service.step_landed(job_id, step.into_stage(), recorded, &to).await {
                             Some(next) => steps.hold_again(next, passed_by),
                             None => {
                                 // Its unpacking's end is kept: what the settle
@@ -273,12 +281,27 @@ impl TorrentService {
         self.settling(true);
         let mut steps = UnpackSteps::default();
         self.settle_with(&mut steps).await;
-        for (step, _) in std::mem::take(&mut steps.out).into_values() {
-            let job_id = step.job_id;
-            self.run_step(step).await;
-            self.settle_over(&BTreeSet::from([job_id])).await;
-        }
+        self.run_steps(&mut steps, true).await;
         self.settled(false);
+    }
+
+    // The steps out in `steps` waited on in place, each torrent's to its
+    // last write, as a settle run on its own does, and what its settle did
+    // after them done then when `settle_over`.
+    pub(super) async fn run_steps(&self, steps: &mut UnpackSteps, settle_over: bool) {
+        while !steps.is_empty() {
+            let (step, _, recorded) = steps.landed().await;
+            let job_id = step.job_id;
+            let to = steps.landings();
+            match self
+                .step_landed(job_id, step.into_stage(), recorded, &to)
+                .await
+            {
+                Some(next) => steps.hold(next),
+                None if settle_over => self.settle_over(&BTreeSet::from([job_id])).await,
+                None => {}
+            }
+        }
     }
 
     // What the torrents that spoke did: a write the store could not make
@@ -359,7 +382,7 @@ impl TorrentService {
                 // one with nothing to unpack: done downloading with every
                 // file it wants, downloading on otherwise.
                 if let Some(step) = self
-                    .unpack_ended(job_id, UnpackEnd::refused(error), whole)
+                    .unpack_ended(job_id, UnpackEnd::refused(error), whole, &steps.landings())
                     .await
                 {
                     steps.hold(step);
@@ -371,8 +394,9 @@ impl TorrentService {
             }
             if whole && tee.done() {
                 let delivered = tee.delivery(wanted);
-                if let Placing::Recording(step) =
-                    self.unpacked(job_id, &store, &tee, delivered, true).await
+                if let Placing::Recording(step) = self
+                    .unpacked(job_id, &store, &tee, delivered, true, &steps.landings())
+                    .await
                 {
                     steps.hold(step);
                 }

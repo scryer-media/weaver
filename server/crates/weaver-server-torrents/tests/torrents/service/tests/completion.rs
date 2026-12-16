@@ -3648,3 +3648,72 @@ async fn a_torrent_removed_with_its_files_or_short_lists_no_completed_file() {
     );
     rig.service.stop().await;
 }
+
+// Every write of a step of a torrent's unpacking ending answers once on
+// the channel it was queued with, for its torrent: its own result when it
+// runs, through the queue or in place, and that it never ran when it is
+// dropped unrun, as a queue that refuses it drops it, or ends in a panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steps_write_answers_once_whether_it_runs_is_dropped_or_panics() {
+    use crate::torrents::service::{Answer, StepLanding as Landing, answering};
+
+    let rig = rig(set_clock());
+    let (to, mut answers) = tokio::sync::mpsc::unbounded_channel::<Landing>();
+
+    // Through the queue: its own answer.
+    let ran = answering(Answer::new(JobId(7), &to), |_| Ok(()));
+    rig.db
+        .try_queue_job_write(JobId(7), "test_step", ran)
+        .unwrap();
+    let failed = answering(Answer::new(JobId(7), &to), |_| {
+        Err(crate::StateError::Database("refused".to_owned()))
+    });
+    rig.db
+        .try_queue_job_write(JobId(7), "test_step", failed)
+        .unwrap();
+    let first = answers.recv().await.unwrap();
+    assert!(matches!(
+        first,
+        Landing {
+            job_id: JobId(7),
+            recorded: Ok(Ok(()))
+        }
+    ));
+    let second = answers.recv().await.unwrap();
+    assert!(matches!(
+        second,
+        Landing {
+            job_id: JobId(7),
+            recorded: Ok(Err(_))
+        }
+    ));
+    rig.db.flush_write_queue().await.unwrap();
+    assert!(answers.try_recv().is_err(), "one answer a write");
+
+    // Dropped unrun.
+    drop(answering(Answer::new(JobId(8), &to), |_| Ok(())));
+    let dropped = answers.try_recv().unwrap();
+    assert!(matches!(
+        dropped,
+        Landing {
+            job_id: JobId(8),
+            recorded: Err(_)
+        }
+    ));
+
+    // Ended in a panic.
+    let write = answering(Answer::new(JobId(9), &to), |_| panic!("a step's write"));
+    let db = rig.db.clone();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || write(&db)));
+    assert!(panicked.is_err());
+    let unwound = answers.try_recv().unwrap();
+    assert!(matches!(
+        unwound,
+        Landing {
+            job_id: JobId(9),
+            recorded: Err(_)
+        }
+    ));
+    assert!(answers.try_recv().is_err(), "one answer a write");
+    rig.service.stop().await;
+}

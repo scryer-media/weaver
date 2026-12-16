@@ -61,6 +61,9 @@ mod completion;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use completion::placing_end;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use completion::{Answer, Landing as StepLanding, answering};
 pub mod disk_room;
 pub mod intake;
 pub mod live;
