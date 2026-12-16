@@ -49,7 +49,7 @@ use weaver_server_torrent_store::torrents::metainfo::same_web_seed_url;
 use weaver_server_torrent_store::torrents::metainfo::{self, tracker};
 pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_web_seeds};
 use weaver_server_torrent_store::torrents::model::{
-    MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
 };
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
@@ -328,21 +328,46 @@ enum Prepared {
     Gone,
 }
 
+/// The longest magnet link an add takes, in bytes: the bound on any text a
+/// submission gives, so every intake takes the same links. The links
+/// indexers and trackers write run to a few kilobytes.
+pub const MAX_MAGNET_LINK_BYTES: usize =
+    weaver_server_composition::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
+
+/// The most trackers (`tr=`) an added magnet keeps, the first in its link's
+/// order. Indexers write a few tens.
+pub const MAX_MAGNET_TRACKERS: usize = 1_000;
+
+// The trackers a magnet's link names (`tr=`), as its add keeps them: the
+// first `MAX_MAGNET_TRACKERS`, in the link's order. The add is never refused
+// for them: those left out are told in one line, with how many and no URL.
+fn link_trackers(urls: &[String]) -> &[String] {
+    if urls.len() > MAX_MAGNET_TRACKERS {
+        tracing::warn!(
+            named = urls.len(),
+            kept = MAX_MAGNET_TRACKERS,
+            left_out = urls.len() - MAX_MAGNET_TRACKERS,
+            "a magnet's trackers past the limit were left out"
+        );
+    }
+    &urls[..urls.len().min(MAX_MAGNET_TRACKERS)]
+}
+
 // The web seeds a magnet's link names (`ws=`), as it holds them until its
 // metainfo is in: each that reads as a web seed URL (`web_seed_url`) and is
-// within `MAX_PENDING_WEB_SEED_URL_BYTES`, as written, once, the first
-// `MAX_PENDING_WEB_SEEDS` of them. The add is never refused for them: those
+// within `MAX_ADDED_WEB_SEED_URL_BYTES`, as written, once, the first
+// `MAX_ADDED_WEB_SEEDS` of them. The add is never refused for them: those
 // left out are told in one line, with how many and why and no URL.
 fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
     let (mut long, mut invalid, mut past) = (0_usize, 0_usize, 0_usize);
     let mut kept: Vec<PendingWebSeed> = Vec::new();
     for url in urls {
-        if url.len() > MAX_PENDING_WEB_SEED_URL_BYTES {
+        if url.len() > MAX_ADDED_WEB_SEED_URL_BYTES {
             long += 1;
         } else if super::trackers::web_seed_url(url).is_err() {
             invalid += 1;
         } else if kept.iter().any(|seed| same_web_seed_url(&seed.url, url)) {
-        } else if kept.len() == MAX_PENDING_WEB_SEEDS {
+        } else if kept.len() == MAX_ADDED_WEB_SEEDS {
             past += 1;
         } else {
             kept.push(PendingWebSeed {
@@ -357,8 +382,8 @@ fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
             too_long = long,
             not_a_web_seed_url = invalid,
             past_the_limit = past,
-            max_url_bytes = MAX_PENDING_WEB_SEED_URL_BYTES,
-            max_web_seeds = MAX_PENDING_WEB_SEEDS,
+            max_url_bytes = MAX_ADDED_WEB_SEED_URL_BYTES,
+            max_web_seeds = MAX_ADDED_WEB_SEEDS,
             "a magnet's web seeds were left out"
         );
     }
@@ -614,17 +639,27 @@ impl TorrentService {
                 Ok(job_id)
             }
             AddSource::Magnet(uri) => {
+                // Measured before it is read: a link past the bound costs
+                // no parse.
+                if uri.len() > MAX_MAGNET_LINK_BYTES {
+                    return Err(AddError::Invalid(
+                        weaver_server_composition::ingest::classify::magnet_too_long(),
+                    ));
+                }
                 let magnet = Magnet::parse(&uri)
                     .map_err(|error| AddError::Invalid(format!("not a magnet: {error}")))?;
                 let hashes = magnet.info_hashes();
                 self.duplicate(hashes).await?;
                 let (settings, category) = self.made(settings, category).await?;
-                let trackers: Vec<TrackerEntry> = magnet
-                    .trackers
+                let trackers: Vec<TrackerEntry> = link_trackers(&magnet.trackers)
                     .iter()
                     .enumerate()
                     .filter_map(|(tier, url)| tracker(tier as u32, url.as_bytes()))
                     .collect();
+                // A link past the tracker bound fetches from those it kept
+                // alone, not from the whole link.
+                let tiers = (magnet.trackers.len() > MAX_MAGNET_TRACKERS)
+                    .then(|| super::tracker_tiers(&trackers));
                 let rules = self.rules();
                 let rule = rules.rule_for(trackers.iter().map(|tracker| tracker.url.as_str()));
                 let scope = settings.scope(category.as_ref().map(|category| category.id), rule);
@@ -683,7 +718,7 @@ impl TorrentService {
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
                 self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
                 self.enqueue(torrent).await;
-                self.spawn_resolve(job_id, plan, uri, None, identity, terms)
+                self.spawn_resolve(job_id, plan, uri, tiers, identity, terms)
                     .await;
                 self.inner.counters.event(TorrentEvent::Added);
                 self.publish_added(job_id).await;
@@ -1054,6 +1089,16 @@ impl TorrentService {
         identity: Identity,
         terms: PeerTerms,
     ) {
+        #[cfg(any(test, feature = "test-support"))]
+        super::locked(&super::RESOLVE_TIERS).push((
+            job_id,
+            tracker_tiers.as_ref().map(|tiers| {
+                tiers
+                    .iter()
+                    .map(|tier| tier.iter().map(|tracker| tracker.url.to_string()).collect())
+                    .collect()
+            }),
+        ));
         let service = self.clone();
         let mut live = self.inner.live.lock().await;
         let Some(torrent) = live.get_mut(&job_id) else {
@@ -1456,14 +1501,24 @@ impl TorrentService {
         // `url-list`, in their order, each once, and their rows go in the
         // metainfo's transaction. Read under the lock their edits take, so
         // none lands between; the rewrite runs off the runtime.
+        // The operator's among them are kept as theirs, those the rewrite
+        // listed.
         let web_seeds = session_seeds(&torrent.pending_web_seeds);
-        let bytes = if web_seeds.is_empty() {
-            bytes
+        let (bytes, operator) = if web_seeds.is_empty() {
+            (bytes, Vec::new())
         } else {
             let added = web_seeds.clone();
-            tokio::task::spawn_blocking(move || with_web_seeds(bytes, &added))
-                .await
-                .map_err(|error| AddError::State(error.to_string()))?
+            tokio::task::spawn_blocking(move || {
+                let bytes = with_web_seeds(bytes, &added);
+                let operator = super::trackers::listed_of(&bytes, |url| {
+                    added.iter().any(|seed| {
+                        seed.named_by == weaver_torrent::NamedBy::Operator && seed.url == url
+                    })
+                });
+                (bytes, operator)
+            })
+            .await
+            .map_err(|error| AddError::State(error.to_string()))?
         };
         torrent.record.metainfo = Some(bytes.clone());
         torrent.record.private = parsed.private;
@@ -1487,6 +1542,7 @@ impl TorrentService {
                 (parsed.manifest.name.clone(), bytes.clone(), parsed.private);
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
             let peers = peers.clone();
+            let operator = operator.clone();
             self.db(move |db| {
                 db.set_torrent_metainfo(
                     job_id,
@@ -1501,6 +1557,7 @@ impl TorrentService {
                     &held,
                     &adopted,
                     peers.as_ref(),
+                    &operator,
                 )
                 .map(|_| trackers)
             })
@@ -1511,6 +1568,7 @@ impl TorrentService {
             torrent.peers_written(peers);
         }
         torrent.pending_web_seeds = Vec::new();
+        torrent.operator_web_seeds = Arc::from(operator);
         // The table holds the merged list now, whatever the next write does.
         torrent.rule_id = self.rule_id(&trackers);
         torrent.trackers = in_table_order(trackers);

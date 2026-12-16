@@ -6827,3 +6827,43 @@ async fn encryption_maps_to_qbittorrents_three_modes_both_ways() {
         TorrentEncryption::Allowed
     );
 }
+
+// A magnet link of exactly `bytes` bytes naming `hash`, padded with a key
+// its reader passes over.
+fn magnet_of_length(hash: &str, bytes: usize) -> String {
+    let head = format!("magnet:?xt=urn:btih:{hash}&dn=long&x.pad=");
+    format!("{head}{}", "a".repeat(bytes - head.len()))
+}
+
+// A magnet link past the submission text bound fails its add as invalid,
+// naming the bound, given as a url or as a file, never read as a file that
+// is no torrent; one at the bound is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_past_the_text_bound_fails_its_add() {
+    use weaver_server_core::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
+    let rig = rig().await;
+    let bound = SUBMISSION_TEXT_LIMIT_BYTES.to_string();
+    let over = magnet_of_length(&"bc".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES + 1);
+    let refused = rig
+        .post(
+            "/api/v2/torrents/add",
+            &format!("urls={}", url_encode(&over)),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(refused.body.contains(&bound), "{}", refused.body);
+    let refused = rig.add_file(over.as_bytes(), &[]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(refused.body.contains(&bound), "{}", refused.body);
+    assert!(rig.torrents().await.is_empty());
+
+    let at = magnet_of_length(&"ab".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES);
+    let taken = rig
+        .post("/api/v2/torrents/add", &format!("urls={}", url_encode(&at)))
+        .await;
+    assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
+    let file = magnet_of_length(&"cd".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES);
+    let taken = rig.add_file(file.as_bytes(), &[]).await;
+    assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
+    assert_eq!(rig.torrents().await.len(), 2);
+}

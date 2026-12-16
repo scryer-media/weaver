@@ -138,16 +138,43 @@ pub fn with_web_seeds(metainfo: Bytes, added: &[WebSeed]) -> Bytes {
 // torrent file may hold (`torrent_from_bytes`: `MAX_TORRENT_FILE_BYTES`,
 // `MAX_TORRENT_TOKENS`).
 pub fn with_web_seeds_edited(metainfo: Bytes, removed: &[String], added: &[WebSeed]) -> Bytes {
+    match try_web_seeds_edited(&metainfo, removed, added) {
+        Ok(Some(out)) => out,
+        Ok(None) => metainfo,
+        Err(WouldNotHold) => {
+            tracing::warn!(
+                removed = removed.len(),
+                added = added.len(),
+                "a torrent's web seeds were not changed: its metainfo would not hold them"
+            );
+            metainfo
+        }
+    }
+}
+
+/// A metainfo rewrite that would pass what any torrent file may hold
+/// (`MAX_TORRENT_FILE_BYTES`, `MAX_TORRENT_TOKENS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WouldNotHold;
+
+// As `with_web_seeds_edited`: the rewritten metainfo, None when it would
+// not change or its root does not parse, and `WouldNotHold` when the
+// rewrite would pass what any torrent file may hold.
+pub fn try_web_seeds_edited(
+    metainfo: &Bytes,
+    removed: &[String],
+    added: &[WebSeed],
+) -> Result<Option<Bytes>, WouldNotHold> {
     let added: Vec<&[u8]> = added
         .iter()
         .filter(|seed| seed.kind == WebSeedKind::Url && !seed.url.is_empty())
         .map(|seed| seed.url.as_bytes())
         .collect();
     if added.is_empty() && removed.is_empty() {
-        return metainfo;
+        return Ok(None);
     }
-    let Some((listed, string)) = url_list(&metainfo) else {
-        return metainfo;
+    let Some((listed, string)) = url_list(metainfo) else {
+        return Ok(None);
     };
     let same = |url: &[u8], named: &str| {
         url == named.as_bytes()
@@ -164,7 +191,7 @@ pub fn with_web_seeds_edited(metainfo: Bytes, removed: &[String], added: &[WebSe
         }
     }
     if next == listed {
-        return metainfo;
+        return Ok(None);
     }
     let mut value = Vec::new();
     let bencode = |url: &[u8], value: &mut Vec<u8>| {
@@ -182,23 +209,14 @@ pub fn with_web_seeds_edited(metainfo: Bytes, removed: &[String], added: &[WebSe
             value.push(b'e');
         }
     }
-    let written = with_root_value(
-        &metainfo,
+    with_root_value(
+        metainfo,
         b"url-list",
         (!value.is_empty()).then_some(&value[..]),
     )
-    .filter(|out| torrent_from_bytes(out).is_ok());
-    match written {
-        Some(out) => Bytes::from(out),
-        None => {
-            tracing::warn!(
-                removed = removed.len(),
-                added = next.len(),
-                "a torrent's web seeds were not changed: its metainfo would not hold them"
-            );
-            metainfo
-        }
-    }
+    .filter(|out| torrent_from_bytes(out).is_ok())
+    .map(|out| Some(Bytes::from(out)))
+    .ok_or(WouldNotHold)
 }
 
 // The URLs of the metainfo's BEP 19 `url-list`, each once and none empty,

@@ -153,6 +153,11 @@ pub struct Live {
     // this torrent. The metainfo's `url-list` takes them, and from then
     // this is empty.
     pub(super) pending_web_seeds: Vec<PendingWebSeed>,
+    // The web seeds of its metainfo's `url-list` the operator named, as
+    // written there, as `torrent_operator_web_seeds` keys them: each change
+    // is written there with the metainfo first, then here, under the lock
+    // that holds this torrent. Its session asks them as the operator's.
+    pub(super) operator_web_seeds: Arc<[String]>,
     // Its wait for its route's session to open, off the add or action that
     // asked for it, until the wait ends.
     pub(super) attaching: Option<tokio::task::AbortHandle>,
@@ -322,6 +327,7 @@ impl Live {
             fetching: None,
             resolving: None,
             pending_web_seeds: Vec::new(),
+            operator_web_seeds: Arc::from([]),
             attaching: None,
             route: RouteSlot::default(),
             held: None,

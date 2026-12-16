@@ -11,15 +11,28 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{NamedBy, PeerInfo, TorrentTracker, TrackerEntry};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 use weaver_server_torrent_store::torrents::metainfo::{
-    same_web_seed_url, url_list, web_seed_without_secrets, with_web_seeds_edited,
+    WouldNotHold, same_web_seed_url, try_web_seeds_edited, url_list, web_seed_without_secrets,
 };
 use weaver_server_torrent_store::torrents::model::{
-    MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
 };
+use weaver_torrent::core::torrent_metainfo::{MAX_TORRENT_FILE_BYTES, MAX_TORRENT_TOKENS};
 use weaver_torrent::tracker::redacted_tracker_url;
 use weaver_torrent::{WebSeed, WebSeedKind};
+
+// How a web seed edit of a stored metainfo came out.
+enum Edited {
+    Unchanged,
+    WouldNotHold,
+    TooMany,
+    Gone,
+    // The metainfo, the seeds of it the operator named, and the seeds its
+    // session held before and holds now.
+    Written(bytes::Bytes, Vec<String>, (Vec<WebSeed>, Vec<WebSeed>)),
+}
 
 /// Whether a torrent may use the DHT, peer exchange and local discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +121,14 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
 // The web seeds a session reads from `metainfo`, as it reads them at its
 // start: none when it does not read.
 pub(super) fn session_web_seeds(metainfo: &[u8]) -> Vec<WebSeed> {
+    tagged_web_seeds(metainfo, &[])
+}
+
+// The web seeds a torrent's session holds of `metainfo`, whose `url-list`
+// entries `operator` the operator named: those as theirs, as its join hands
+// them (`operator_seeds`), the others as the torrent's. None when it does
+// not read.
+pub(super) fn tagged_web_seeds(metainfo: &[u8], operator: &[String]) -> Vec<WebSeed> {
     let Ok(meta) = weaver_torrent::torrent_from_bytes(metainfo) else {
         return Vec::new();
     };
@@ -115,7 +136,41 @@ pub(super) fn session_web_seeds(metainfo: &[u8]) -> Vec<WebSeed> {
         return Vec::new();
     };
     let multi_file = info.iter_file_details().nth(1).is_some();
-    meta.web_seeds(multi_file)
+    let operator: HashSet<String> = operator
+        .iter()
+        .map(|url| WebSeed::new(url.as_bytes(), WebSeedKind::Url, multi_file).url)
+        .collect();
+    let mut seeds = meta.web_seeds(multi_file);
+    for seed in &mut seeds {
+        if seed.kind == WebSeedKind::Url && operator.contains(&seed.url) {
+            seed.named_by = NamedBy::Operator;
+        }
+    }
+    seeds
+}
+
+// The operator's web seeds `urls`, as a torrent's join hands them to its
+// session: each as its metainfo would name it, but as theirs.
+pub(super) fn operator_seeds(urls: &[String]) -> Vec<WebSeed> {
+    urls.iter()
+        .map(|url| WebSeed {
+            named_by: NamedBy::Operator,
+            ..WebSeed::new(url.as_bytes(), WebSeedKind::Url, false)
+        })
+        .collect()
+}
+
+// The `url-list` entries of `metainfo` that `kept` keeps, as written, in
+// their order.
+pub(super) fn listed_of(metainfo: &[u8], kept: impl Fn(&str) -> bool) -> Vec<String> {
+    url_list(metainfo)
+        .map(|(urls, _)| urls)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|url| std::str::from_utf8(url).ok())
+        .filter(|url| kept(url))
+        .map(str::to_owned)
+        .collect()
 }
 
 // Ban each of `ips` from the torrent, in its session and in the peers and
@@ -156,8 +211,8 @@ fn edited(
 // out and then `added` put in, the operator's, as `with_web_seeds_edited`
 // edits a metainfo's `url-list`: in order, each once, a URL removed when it
 // is the one listed or reads as the same URL. None when nothing changes.
-// An added URL longer than `MAX_PENDING_WEB_SEED_URL_BYTES`, or a list
-// past `MAX_PENDING_WEB_SEEDS`, refuses the edit whole.
+// An added URL longer than `MAX_ADDED_WEB_SEED_URL_BYTES`, or a list
+// past `MAX_ADDED_WEB_SEEDS`, refuses the edit whole.
 fn pending_edited(
     pending: &[PendingWebSeed],
     removed: &[String],
@@ -166,11 +221,10 @@ fn pending_edited(
     let added: Vec<String> = added.into_iter().filter(|url| !url.is_empty()).collect();
     if added
         .iter()
-        .any(|url| url.len() > MAX_PENDING_WEB_SEED_URL_BYTES)
+        .any(|url| url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
     {
         return Err(ActionError::Invalid(format!(
-            "a web seed URL is at most {MAX_PENDING_WEB_SEED_URL_BYTES} bytes before the \
-             torrent's metadata is in"
+            "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
         )));
     }
     let same = |url: &str, named: &str| url == named || same_web_seed_url(url, named);
@@ -187,9 +241,9 @@ fn pending_edited(
             });
         }
     }
-    if next.len() > MAX_PENDING_WEB_SEEDS {
+    if next.len() > MAX_ADDED_WEB_SEEDS {
         return Err(ActionError::Invalid(format!(
-            "a torrent holds at most {MAX_PENDING_WEB_SEEDS} web seeds before its metadata is in"
+            "a torrent holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metadata is in"
         )));
     }
     Ok((next != pending).then_some(next))
@@ -385,10 +439,14 @@ impl TorrentService {
     /// already lists (libtorrent `torrent_handle::add_url_seed`, as
     /// qBittorrent's merge of a duplicate add calls it). They are kept in its
     /// stored metainfo, outside its info dictionary, and its session fetches
-    /// from them at once. A magnet with no metainfo yet holds them until its
-    /// metainfo is in, which then lists them: an add that would take it
-    /// past `MAX_PENDING_WEB_SEEDS`, or a URL longer than
-    /// `MAX_PENDING_WEB_SEED_URL_BYTES`, is refused whole.
+    /// from them at once, as the operator's: at any address, across a
+    /// restart. A magnet with no metainfo yet holds them until its
+    /// metainfo is in, which then lists them. An add that would take the
+    /// seeds the operator named past `MAX_ADDED_WEB_SEEDS`, before or after
+    /// the metainfo, is refused whole; a torrent's own seeds do not count.
+    /// An add naming a URL longer than `MAX_ADDED_WEB_SEED_URL_BYTES`, or
+    /// one its stored metainfo would not hold, is refused whole, before and
+    /// after the metainfo.
     pub async fn add_web_seeds(&self, job_id: JobId, urls: Vec<String>) -> Result<(), ActionError> {
         self.edit_web_seeds(job_id, |_| Ok((Vec::new(), urls)))
             .await
@@ -512,27 +570,63 @@ impl TorrentService {
                     named_by: weaver_torrent::NamedBy::Operator,
                 })
                 .collect();
+            if added
+                .iter()
+                .any(|seed| seed.url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
+            {
+                return Err(ActionError::Invalid(format!(
+                    "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
+                )));
+            }
             // The rewrite, its write and the reads of the seeds before and
-            // after it run off the runtime: a metainfo may be large.
+            // after it run off the runtime: a metainfo may be large. A seed
+            // the edit lists that the metainfo did not is the operator's; one
+            // it listed keeps who named it.
             let db = self.inner.db.clone();
+            let held = Arc::clone(&torrent.operator_web_seeds);
             let edited = tokio::task::spawn_blocking(move || {
-                let edited = with_web_seeds_edited(metainfo.clone(), &removed, &added);
-                if edited == metainfo {
-                    return Ok(None);
+                let edited = match try_web_seeds_edited(&metainfo, &removed, &added) {
+                    Ok(Some(edited)) => edited,
+                    Ok(None) => return Ok(Edited::Unchanged),
+                    Err(WouldNotHold) => return Ok(Edited::WouldNotHold),
+                };
+                let before: HashSet<String> = listed_of(&metainfo, |_| true).into_iter().collect();
+                let operator = listed_of(&edited, |url| {
+                    held.iter().any(|held| held == url) || !before.contains(url)
+                });
+                if operator.len() > MAX_ADDED_WEB_SEEDS {
+                    return Ok(Edited::TooMany);
                 }
-                if !db.set_torrent_metainfo_bytes(job_id, &edited)? {
-                    return Ok(Some(None));
+                if !db.set_torrent_metainfo_bytes(job_id, &edited, &operator)? {
+                    return Ok(Edited::Gone);
                 }
-                let seeds = (session_web_seeds(&metainfo), session_web_seeds(&edited));
-                Ok(Some(Some((edited, seeds))))
+                let seeds = (
+                    tagged_web_seeds(&metainfo, &held),
+                    tagged_web_seeds(&edited, &operator),
+                );
+                Ok(Edited::Written(edited, operator, seeds))
             })
             .await
             .map_err(|error| ActionError::State(error.to_string()))?
             .map_err(|error| ActionError::State(state_error(error)))?;
-            let (edited, (was, now)) = match edited {
-                None => return Ok(()),
-                Some(None) => return Err(ActionError::NotFound(job_id)),
-                Some(Some(edited)) => edited,
+            let (edited, operator, (was, now)) = match edited {
+                Edited::Unchanged => return Ok(()),
+                Edited::TooMany => {
+                    return Err(ActionError::Invalid(format!(
+                        "a torrent may list at most {MAX_ADDED_WEB_SEEDS} web seeds the \
+                         operator named"
+                    )));
+                }
+                // A rewrite the metainfo would not hold changes nothing,
+                // and is told, not answered as done.
+                Edited::WouldNotHold => {
+                    return Err(ActionError::Invalid(format!(
+                        "the torrent's metainfo would pass {MAX_TORRENT_FILE_BYTES} bytes or \
+                         {MAX_TORRENT_TOKENS} tokens with these web seeds"
+                    )));
+                }
+                Edited::Gone => return Err(ActionError::NotFound(job_id)),
+                Edited::Written(edited, operator, seeds) => (edited, operator, seeds),
             };
             if let Some(attached) = &torrent.attached {
                 for seed in was.iter().filter(|seed| !now.contains(seed)) {
@@ -543,6 +637,7 @@ impl TorrentService {
                 }
             }
             torrent.record.metainfo = Some(edited);
+            torrent.operator_web_seeds = Arc::from(operator);
         }
         self.publish().await;
         Ok(())

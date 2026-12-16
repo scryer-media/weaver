@@ -2241,3 +2241,20 @@ kind = "sql"
 file = "migrations/0151_torrent_encryption_allowed/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 152
+description = "web seeds the operator named for a torrent with its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_torrent_operator_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0152_torrent_operator_web_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"

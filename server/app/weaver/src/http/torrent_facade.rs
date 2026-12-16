@@ -34,6 +34,7 @@ use weaver_server_core::categories::{
     CategoryConfig, Made, category_writes, completion_parent, make_category,
     validate_category_path_component,
 };
+use weaver_server_core::ingest::classify::{magnet_too_long, oversized_magnet};
 use weaver_server_core::ingest::{Kind, classify};
 use weaver_server_core::jobs::handle::QueueAction;
 use weaver_server_core::jobs::ids::JobId;
@@ -3053,6 +3054,9 @@ fn web_seeds_changed(result: Result<(), ActionError>) -> Response {
         Ok(()) => ok(),
         Err(ActionError::NotFound(_)) => not_found(),
         Err(error @ ActionError::Conflict(_)) => text(StatusCode::CONFLICT, error.to_string()),
+        // A change past a bound is the caller's, answered as an invalid
+        // URL is.
+        Err(error @ ActionError::Invalid(_)) => text(StatusCode::BAD_REQUEST, error.to_string()),
         Err(error) => internal(error),
     }
 }
@@ -3321,6 +3325,12 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
         };
     let mut sources = Vec::with_capacity(params.files.len());
     for (name, body) in &params.files {
+        // A magnet link past the text bound fails as the add would fail it,
+        // not as a file that is no torrent.
+        if oversized_magnet(body) {
+            sources.push(Err(magnet_too_long()));
+            continue;
+        }
         match AddSource::of(classify(body), body.clone()) {
             Ok(source) => sources.push(Ok(source)),
             Err(_) => {
@@ -3454,6 +3464,10 @@ async fn fetched_source(
     params: &Params,
     line: &str,
 ) -> Result<AddSource, String> {
+    // A magnet link past the text bound fails as the add would fail it.
+    if oversized_magnet(line.as_bytes()) {
+        return Err(magnet_too_long());
+    }
     let body = match classify(line.as_bytes()) {
         Kind::Url(url) => match ctx.inner.handle.proxy_runtime() {
             Some(runtime) => torrents
@@ -3464,6 +3478,9 @@ async fn fetched_source(
         },
         _ => Ok(line.as_bytes().to_vec()),
     }?;
+    if oversized_magnet(&body) {
+        return Err(magnet_too_long());
+    }
     AddSource::of(classify(&body), body)
         .map_err(|_| format!("{} is not a torrent", redacted_article_link(line)))
 }

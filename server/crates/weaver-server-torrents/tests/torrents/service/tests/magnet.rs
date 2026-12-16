@@ -151,3 +151,107 @@ async fn a_link_before_the_metadata_has_no_trackers_and_no_length() {
     assert_eq!(known.trackers, [OWN]);
     rig.service.stop().await;
 }
+
+// A magnet link of exactly `bytes` bytes naming `hash`, padded with a key
+// the link's reader passes over.
+fn link_of_length(hash: &str, bytes: usize) -> String {
+    let head = format!("magnet:?xt=urn:btih:{hash}&dn=long&x.pad=");
+    format!("{head}{}", "a".repeat(bytes - head.len()))
+}
+
+// A link at the length bound is taken; one a byte longer is refused whole,
+// as invalid input that names the bound, and leaves nothing behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_link_past_its_length_bound_is_refused() {
+    use crate::torrents::service::intake::MAX_MAGNET_LINK_BYTES;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let at = link_of_length(
+        "abababababababababababababababababababab",
+        MAX_MAGNET_LINK_BYTES,
+    );
+    assert_eq!(at.len(), MAX_MAGNET_LINK_BYTES);
+    let taken = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(at))
+        })
+        .await
+        .unwrap();
+    let over = link_of_length(
+        "bcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbc",
+        MAX_MAGNET_LINK_BYTES + 1,
+    );
+    let Err(AddError::Invalid(message)) = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(over))
+        })
+        .await
+    else {
+        panic!("a link past the bound was not refused as invalid");
+    };
+    assert!(message.contains(&MAX_MAGNET_LINK_BYTES.to_string()));
+    let held: Vec<JobId> = rig
+        .db
+        .list_torrents()
+        .unwrap()
+        .into_iter()
+        .map(|record| record.job_id)
+        .collect();
+    assert_eq!(held, [taken]);
+    rig.service.stop().await;
+}
+
+// A link naming more trackers than the bound is added, never refused: it
+// keeps the first of them, in the link's order, in its stored list and the
+// list it is shown by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_keeps_the_first_trackers_up_to_its_bound() {
+    use crate::torrents::service::intake::MAX_MAGNET_TRACKERS;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let url = |n: usize| format!("http://t{n}.invalid/announce");
+    let mut link = "magnet:?xt=urn:btih:dededededededededededededededededededede".to_owned();
+    for n in 0..MAX_MAGNET_TRACKERS + 5 {
+        link.push_str(&format!("&tr=http%3A%2F%2Ft{n}.invalid%2Fannounce"));
+    }
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(link))
+        })
+        .await
+        .unwrap();
+    let kept: Vec<String> = (0..MAX_MAGNET_TRACKERS).map(url).collect();
+    let mut stored = rig.db.list_torrent_trackers(job_id).unwrap();
+    stored.sort_by_key(|tracker| tracker.tier);
+    assert_eq!(
+        stored
+            .into_iter()
+            .map(|tracker| tracker.url)
+            .collect::<Vec<_>>(),
+        kept
+    );
+    let mut shown = rig.service.trackers(job_id).await.unwrap();
+    shown.sort_by_key(|tracker| tracker.tier);
+    assert_eq!(
+        shown
+            .into_iter()
+            .map(|tracker| tracker.url)
+            .collect::<Vec<_>>(),
+        kept
+    );
+    // Its fetch is handed those it kept, one to a tier, not the link's own.
+    let handed: Vec<_> = crate::torrents::service::locked(&crate::torrents::service::RESOLVE_TIERS)
+        .iter()
+        .filter(|(job, _)| *job == job_id)
+        .map(|(_, tiers)| tiers.clone())
+        .collect();
+    let tiers: Vec<Vec<String>> = kept.iter().map(|url| vec![url.clone()]).collect();
+    assert_eq!(handed, [Some(tiers)]);
+    rig.service.stop().await;
+}

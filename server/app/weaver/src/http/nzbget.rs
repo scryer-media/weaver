@@ -1224,6 +1224,7 @@ fn append_rejection_kind(error: &SubmitNzbError) -> &'static str {
         SubmitNzbError::State(_) => "state",
         SubmitNzbError::Fetch(_) => "fetch",
         SubmitNzbError::NotXml => "not xml",
+        SubmitNzbError::Invalid(_) => "invalid",
         SubmitNzbError::InvalidCategory(_) => "invalid category",
         SubmitNzbError::DuplicateBlocked { .. } => "duplicate",
         SubmitNzbError::IdempotencyConflict { .. } => "idempotency conflict",

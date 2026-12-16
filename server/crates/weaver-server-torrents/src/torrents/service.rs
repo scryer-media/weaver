@@ -1817,6 +1817,12 @@ pub static MOVE_CHECK_FAILS: std::sync::atomic::AtomicBool =
 pub static MOVE_RECORD_FAILS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+// Test seam: the tracker URLs, by tier, each magnet's fetch was handed, by
+// its job, in the order the fetches were asked for. `None` is a fetch that
+// announces to the link's own trackers.
+#[cfg(any(test, feature = "test-support"))]
+pub static RESOLVE_TIERS: Mutex<Vec<(JobId, Option<Vec<Vec<String>>>)>> = Mutex::new(Vec::new());
+
 // Test seam: a write of what a torrent holds is refused, 1 once its files
 // moved (`sync_held`), 2 before they move (`hold_destination`).
 #[cfg(any(test, feature = "test-support"))]
