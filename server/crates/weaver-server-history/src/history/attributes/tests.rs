@@ -3,6 +3,69 @@
 
 use super::*;
 
+// Each bound refuses one past it and names itself; Weaver's own keys, in any
+// case, are not counted.
+#[test]
+fn attribute_bounds_count_only_what_a_client_gives() {
+    let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
+    let list = |count: usize| {
+        (0..count)
+            .map(|at| pair(&format!("k{at}"), "v"))
+            .collect::<Vec<_>>()
+    };
+    let check = |pairs: &[(String, String)]| {
+        check_attribute_bounds(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    };
+    assert_eq!(check(&list(MAX_ATTRIBUTES)), Ok(()));
+    assert_eq!(check(&list(MAX_ATTRIBUTES + 1)), Err(AttributeLimit::Count));
+    let long_key = "k".repeat(MAX_ATTRIBUTE_KEY_BYTES + 1);
+    assert_eq!(check(&[pair(&long_key, "")]), Err(AttributeLimit::KeyBytes));
+    assert_eq!(
+        check(&[pair("k", &"v".repeat(MAX_ATTRIBUTE_BYTES))]),
+        Err(AttributeLimit::TotalBytes)
+    );
+    let mut own = list(MAX_ATTRIBUTES);
+    own.push(pair(
+        "WEAVER.full_file_names",
+        &"x".repeat(MAX_ATTRIBUTE_BYTES),
+    ));
+    own.push(pair("__Weaver_client_request_id", "id"));
+    assert_eq!(check(&own), Ok(()));
+    assert!(is_weaver_attribute_key("weaver."));
+    assert!(!is_weaver_attribute_key("weaver"));
+    assert!(!is_weaver_attribute_key("*unpack:password"));
+}
+
+// An edit is refused only on a bound it grows past: a list stored past a
+// bound may shrink, or change beside it.
+#[test]
+fn attribute_edits_are_refused_only_when_they_grow_past_a_bound() {
+    let list = |count: usize, value: &str| {
+        (0..count)
+            .map(|at| (format!("k{at}"), value.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let over = list(MAX_ATTRIBUTES + 2, "v");
+    assert_eq!(check_attribute_edit(&over, &over), Ok(()));
+    assert_eq!(
+        check_attribute_edit(&over, &list(MAX_ATTRIBUTES + 1, "v")),
+        Ok(())
+    );
+    assert_eq!(
+        check_attribute_edit(&over, &list(MAX_ATTRIBUTES + 3, "v")),
+        Err(AttributeLimit::Count)
+    );
+    // Values grown on a list past the count bound but inside the byte bound.
+    assert_eq!(
+        check_attribute_edit(&over, &list(MAX_ATTRIBUTES + 2, "vv")),
+        Ok(())
+    );
+    assert_eq!(
+        check_attribute_edit(&[], &list(MAX_ATTRIBUTES + 1, "v")),
+        Err(AttributeLimit::Count)
+    );
+}
+
 #[test]
 fn internal_metadata_is_hidden_from_history_attributes() {
     let metadata = vec![

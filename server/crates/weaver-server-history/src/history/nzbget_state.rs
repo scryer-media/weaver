@@ -181,10 +181,13 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                         || !update.metadata_edits.is_empty()
                         || update.name.is_some()
                     {
-                        let mut metadata = super::attributes::parse_history_metadata(
+                        let stored = super::attributes::parse_history_metadata(
                             row.opt_text("metadata")?.as_deref(),
                         );
+                        let mut metadata = stored.clone();
                         update.apply_to_metadata(&mut metadata);
+                        super::attributes::check_attribute_edit(&stored, &metadata)
+                            .map_err(|limit| StateError::Refused(limit.into()))?;
                         if let Some(name) = &update.name {
                             weaver_server_base::ingest::metadata::set_renamed_title(&mut metadata, name);
                         }

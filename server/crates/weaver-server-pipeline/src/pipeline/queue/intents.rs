@@ -232,7 +232,8 @@ fn update_row(
     if update.is_empty() {
         return Ok(false);
     }
-    let pending = row.intents.update.get_or_insert_with(JobUpdate::default);
+    let edits_metadata = !update.metadata.is_unchanged() || !update.metadata_edits.is_empty();
+    let mut pending = row.intents.update.clone().unwrap_or_default();
     if !update.category.is_unchanged() {
         pending.category = update.category;
     }
@@ -249,10 +250,23 @@ fn update_row(
             .retain(|(existing, _)| !existing.eq_ignore_ascii_case(&key));
         pending.metadata_edits.push((key, value));
     }
+    if edits_metadata {
+        // The list as it stands with the edits already pending, against the
+        // list these edits would leave.
+        let mut before = row.report.job.metadata.clone();
+        if let Some(previous) = &row.intents.update {
+            previous.apply_to_metadata(&mut before);
+        }
+        let mut after = row.report.job.metadata.clone();
+        pending.apply_to_metadata(&mut after);
+        weaver_server_jobs::jobs::attributes::check_attribute_edit(&before, &after)
+            .map_err(|limit| SchedulerError::InvalidInput(limit.to_string()))?;
+    }
     if update.name.is_some() {
         row.intents.rename_to = update.name.clone();
         pending.name = update.name;
     }
+    row.intents.update = Some(pending);
     row.intents.seq = row.intents.seq.wrapping_add(1);
     Ok(true)
 }

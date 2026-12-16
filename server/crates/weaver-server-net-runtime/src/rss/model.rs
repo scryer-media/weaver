@@ -162,11 +162,15 @@ pub(crate) fn rule_matches(rule: &CompiledRule, item: &FeedItem) -> bool {
     true
 }
 
+// The attributes an accepted item's job is added with: the feed's template,
+// the rule's over it, then the item's own. The two templates together are
+// held to the attribute bounds, as one client's attributes are; the item's
+// keys come from the feed and are not.
 pub fn build_submission_metadata(
     feed: &RssFeedRow,
     rule: &RssRuleRow,
     item: &FeedItem,
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, weaver_server_jobs::jobs::attributes::AttributeLimit> {
     let mut merged = BTreeMap::new();
     for (key, value) in &feed.default_metadata {
         merged.insert(key.clone(), value.clone());
@@ -174,6 +178,11 @@ pub fn build_submission_metadata(
     for (key, value) in &rule.metadata {
         merged.insert(key.clone(), value.clone());
     }
+    weaver_server_jobs::jobs::attributes::check_attribute_bounds(
+        merged
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )?;
     merged.insert("rss.feed_id".to_string(), feed.id.to_string());
     merged.insert("rss.feed_name".to_string(), feed.name.clone());
     merged.insert("rss.item_id".to_string(), item.item_id.clone());
@@ -185,7 +194,7 @@ pub fn build_submission_metadata(
     {
         merged.insert("rss.item_url".to_string(), url);
     }
-    merged.into_iter().collect()
+    Ok(merged.into_iter().collect())
 }
 
 pub fn parse_feed_items(xml: &[u8]) -> Result<Vec<FeedItem>, String> {

@@ -27,9 +27,9 @@ use crate::jobs::types::{
     PersistedQueueEvent, ProtocolGql, QueueBatchResult, QueueBatchTarget, QueueCommandResult,
     QueueEventKind, QueueMoveKind, QueuePriority, SemanticDuplicateAdmissionInfo,
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
-    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitNzbInput,
-    SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state, normalize_priority_value,
-    queue_item_from_job, queue_item_from_submission, submit_metadata,
+    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
+    SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
+    normalize_priority_value, queue_item_from_job, queue_item_from_submission, submit_metadata,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
@@ -312,7 +312,7 @@ impl JobsMutation {
         let caller_identity = caller_identity(ctx)?;
         let client_request_id = input.client_request_id.clone();
         let mut metadata = submit_metadata(input.attributes, client_request_id.clone())
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+            .map_err(SubmitMetadataError::into_graphql)?;
         if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
         {
             metadata.push((
@@ -1663,7 +1663,7 @@ async fn submit_from_facade_input(
     options.supplied_password_candidates = supplied_password_candidates;
     options.tags = input.tags;
     let mut metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-        .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+        .map_err(SubmitMetadataError::into_graphql)?;
     if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await? {
         metadata.push((
             weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),

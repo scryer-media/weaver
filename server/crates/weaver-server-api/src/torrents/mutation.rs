@@ -23,7 +23,8 @@ use crate::auth::{CallerScope, ControlGuard, graphql_error, invalid_input, not_f
 use crate::jobs::batch::MAX_QUEUE_BATCH_IDS;
 use crate::jobs::staging::{classify_upload, upload_refusal};
 use crate::jobs::types::{
-    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, submit_metadata,
+    CLIENT_REQUEST_ID_ATTRIBUTE_KEY, QueueBatchRefusal, QueueBatchResult, SubmitMetadataError,
+    submit_metadata,
 };
 use crate::settings::types::SeedingPolicyInput;
 
@@ -131,7 +132,7 @@ impl TorrentsMutation {
             .map(SeedingPolicyInput::into_policy)
             .transpose()?;
         let metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+            .map_err(SubmitMetadataError::into_graphql)?;
         let request = AddRequest {
             source,
             category: input.category,

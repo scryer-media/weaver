@@ -40,6 +40,7 @@ impl RssMutation {
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_feed(&self, ctx: &Context<'_>, input: RssFeedInput) -> Result<RssFeed> {
         validate_feed_input(&input)?;
+        check_template_input(&[], input.default_metadata.as_deref())?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -111,6 +112,10 @@ impl RssMutation {
                         "database error: RSS feed {id} not found"
                     )));
                 };
+                check_template_input(
+                    &existing.default_metadata,
+                    input.default_metadata.as_deref(),
+                )?;
                 let row = rss_feed_row_from_update(existing, input);
                 weaver_server_core::post_processing::feed::validate_feed_script_selection(
                     &db,
@@ -158,6 +163,7 @@ impl RssMutation {
         input: RssRuleInput,
     ) -> Result<RssRule> {
         validate_rule_input(&input)?;
+        check_template_input(&[], input.metadata.as_deref())?;
 
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
@@ -194,6 +200,7 @@ impl RssMutation {
                         "database error: RSS rule {id} not found"
                     )));
                 };
+                check_template_input(&existing.metadata, input.metadata.as_deref())?;
                 let row = rss_rule_row_from_input(id, existing.feed_id, input);
                 db.update_rss_rule(&row).map_err(state_error)?;
                 Ok(RssRule::from_row(&row))
@@ -351,6 +358,23 @@ fn rss_rule_row_from_input(id: u32, feed_id: u32, input: RssRuleInput) -> RssRul
     }
 }
 
+// A template an add or update sends, held to the attribute bounds as an edit
+// of the one it replaces: refused only when it grows past a bound.
+fn check_template_input(
+    existing: &[(String, String)],
+    input: Option<&[MetadataInput]>,
+) -> Result<()> {
+    let Some(input) = input else {
+        return Ok(());
+    };
+    let template = input
+        .iter()
+        .map(|entry| (entry.key.clone(), entry.value.clone()))
+        .collect::<Vec<_>>();
+    weaver_server_core::history::attributes::check_attribute_edit(existing, &template)
+        .map_err(crate::jobs::types::attribute_limit_error)
+}
+
 fn metadata_input_to_pairs(entries: Option<Vec<MetadataInput>>) -> Vec<(String, String)> {
     entries
         .unwrap_or_default()
@@ -421,5 +445,45 @@ mod tests {
                 Some(&async_graphql::Value::from(code))
             );
         }
+    }
+
+    // A template past a bound is refused whole on add; one already stored
+    // past it may be sent back as it is, or smaller, but not grown.
+    #[test]
+    fn rss_templates_are_held_to_the_attribute_bounds() {
+        use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+        let inputs = |count: usize| {
+            (0..count)
+                .map(|at| MetadataInput {
+                    key: format!("key{at}"),
+                    value: "v".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let pairs = |count: usize| {
+            (0..count)
+                .map(|at| (format!("key{at}"), "v".to_string()))
+                .collect::<Vec<_>>()
+        };
+        let reason = |error: async_graphql::Error| {
+            let extensions = error.extensions.expect("extensions");
+            (
+                extensions.get("code").cloned(),
+                extensions.get("reason").cloned(),
+            )
+        };
+        assert!(check_template_input(&[], None).is_ok());
+        assert!(check_template_input(&[], Some(&inputs(MAX_ATTRIBUTES))).is_ok());
+        assert_eq!(
+            reason(check_template_input(&[], Some(&inputs(MAX_ATTRIBUTES + 1))).unwrap_err()),
+            (
+                Some(async_graphql::Value::from("INVALID_INPUT")),
+                Some(async_graphql::Value::from("ATTRIBUTE_COUNT"))
+            )
+        );
+        let stored = pairs(MAX_ATTRIBUTES + 2);
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 2))).is_ok());
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 1))).is_ok());
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 3))).is_err());
     }
 }

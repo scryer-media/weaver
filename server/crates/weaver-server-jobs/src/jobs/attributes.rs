@@ -130,6 +130,133 @@ pub const UNPACK_PASSWORD_PARAMETER: &str = "*unpack:password";
 // `Database::rss_link_attributes`. They are never a public attribute.
 pub const RSS_LINK_ATTRIBUTE_KEYS: [&str; 2] = ["rss.item_url", "rss.item_id"];
 
+// The most attributes a client may give one job, the longest key, and the
+// most bytes of keys and values together. Weaver's own keys are not counted.
+pub const MAX_ATTRIBUTES: usize = 256;
+pub const MAX_ATTRIBUTE_KEY_BYTES: usize = 256;
+pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
+// The bound an attribute list went past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeLimit {
+    Count,
+    KeyBytes,
+    TotalBytes,
+}
+
+impl AttributeLimit {
+    // The refusal's reason, stable for clients to decide on.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Count => "ATTRIBUTE_COUNT",
+            Self::KeyBytes => "ATTRIBUTE_KEY_BYTES",
+            Self::TotalBytes => "ATTRIBUTE_BYTES",
+        }
+    }
+}
+
+impl std::fmt::Display for AttributeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Count => write!(f, "a job holds at most {MAX_ATTRIBUTES} attributes"),
+            Self::KeyBytes => write!(
+                f,
+                "an attribute key is at most {MAX_ATTRIBUTE_KEY_BYTES} bytes"
+            ),
+            Self::TotalBytes => write!(
+                f,
+                "a job's attribute keys and values are at most {MAX_ATTRIBUTE_BYTES} bytes together"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AttributeLimit {}
+
+impl From<AttributeLimit> for weaver_server_db::persistence::error::Refusal {
+    // Refused as invalid input, with the limit under `reason`.
+    fn from(limit: AttributeLimit) -> Self {
+        let mut params = serde_json::Map::new();
+        params.insert("reason".into(), limit.reason().into());
+        Self {
+            code: "INVALID_INPUT",
+            message: limit.to_string(),
+            params,
+        }
+    }
+}
+
+// Whether `key` is one Weaver keeps for itself.
+pub fn is_weaver_attribute_key(key: &str) -> bool {
+    let prefixed = |prefix: &str| {
+        key.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    prefixed("weaver.") || prefixed("__weaver_")
+}
+
+// What a list measures against the bounds: pairs, longest key, total bytes.
+fn attribute_measure<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> [usize; 3] {
+    let mut measure = [0usize; 3];
+    for (key, value) in pairs {
+        if is_weaver_attribute_key(key) {
+            continue;
+        }
+        measure[0] += 1;
+        measure[1] = measure[1].max(key.len());
+        measure[2] = measure[2]
+            .saturating_add(key.len())
+            .saturating_add(value.len());
+    }
+    measure
+}
+
+const ATTRIBUTE_LIMITS: [(AttributeLimit, usize); 3] = [
+    (AttributeLimit::Count, MAX_ATTRIBUTES),
+    (AttributeLimit::KeyBytes, MAX_ATTRIBUTE_KEY_BYTES),
+    (AttributeLimit::TotalBytes, MAX_ATTRIBUTE_BYTES),
+];
+
+// The first bound `pairs` goes past, if any.
+pub fn check_attribute_bounds<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), AttributeLimit> {
+    let measure = attribute_measure(pairs);
+    match ATTRIBUTE_LIMITS
+        .iter()
+        .zip(measure)
+        .find(|((_, max), value)| value > max)
+    {
+        Some(((limit, _), _)) => Err(*limit),
+        None => Ok(()),
+    }
+}
+
+// An edit from `before` to `after`: refused only when `after` is past a
+// bound it grew on. A list stored past a bound before the bounds existed
+// may still be edited down, or beside the bound it is past.
+pub fn check_attribute_edit(
+    before: &[(String, String)],
+    after: &[(String, String)],
+) -> Result<(), AttributeLimit> {
+    let pairs = |list: &[(String, String)]| {
+        attribute_measure(
+            list.iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (before, after) = (pairs(before), pairs(after));
+    match ATTRIBUTE_LIMITS
+        .iter()
+        .enumerate()
+        .find(|(at, (_, max))| after[*at] > *max && after[*at] > before[*at])
+    {
+        Some((_, (limit, _))) => Err(*limit),
+        None => Ok(()),
+    }
+}
+
 pub fn is_public_history_attribute_key(key: &str) -> bool {
     let key = key.trim().to_ascii_lowercase();
     !key.starts_with("weaver.")

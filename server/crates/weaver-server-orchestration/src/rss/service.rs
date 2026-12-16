@@ -215,7 +215,8 @@ impl RssService {
             return Err("accepted item has no download URL".to_string().into());
         };
         let category = self.category(feed, rule).await;
-        let metadata = build_submission_metadata(feed, rule, item);
+        let metadata = build_submission_metadata(feed, rule, item)
+            .map_err(|limit| format!("the feed and rule attributes are refused: {limit}"))?;
 
         let classes = self.inner.handle.state().classes();
         let (kind, body, supplied_password_candidates) = match classify(download_url.as_bytes()) {

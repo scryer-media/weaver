@@ -166,6 +166,71 @@ fn history_metadata_edits_and_rename_preserve_intervening_updates() {
     );
 }
 
+// An edit is refused whole when it grows the list past a bound; a row stored
+// past a bound before the bounds existed stays editable as long as the edit
+// does not grow it.
+#[test]
+fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
+    use crate::history::attributes::{AttributeLimit, MAX_ATTRIBUTE_KEY_BYTES, MAX_ATTRIBUTES};
+    let db = database_with_history();
+    let mut row = db.get_job_history(41).unwrap().unwrap();
+    row.job_id = 43;
+    let oversized = (0..MAX_ATTRIBUTES + 4)
+        .map(|at| (format!("key{at}"), "v".to_string()))
+        .collect::<Vec<_>>();
+    row.metadata = Some(serde_json::to_string(&oversized).unwrap());
+    db.insert_job_history(&row).unwrap();
+    let stored = |db: &Database, id| {
+        crate::history::parse_history_metadata(
+            db.get_job_history(id).unwrap().unwrap().metadata.as_deref(),
+        )
+    };
+
+    let refusal = |error: crate::StateError| match error {
+        crate::StateError::Refused(refusal) => (refusal.code, refusal.params["reason"].clone()),
+        other => panic!("not a refusal: {other}"),
+    };
+    let grow = JobUpdate {
+        metadata_edits: vec![("one-more".into(), Some("v".into()))],
+        ..Default::default()
+    };
+    assert_eq!(
+        refusal(db.update_job_history_fields(43, &grow).unwrap_err()),
+        ("INVALID_INPUT", AttributeLimit::Count.reason().into())
+    );
+    assert_eq!(stored(&db, 43), oversized);
+
+    // A value changed in place and a key taken away are both taken.
+    db.update_job_history_fields(
+        43,
+        &JobUpdate {
+            metadata_edits: vec![("key0".into(), Some("w".into())), ("key1".into(), None)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stored(&db, 43).len(), MAX_ATTRIBUTES + 3);
+
+    // On a row inside the bounds a key past its bound is refused.
+    let long_key = JobUpdate {
+        metadata_edits: vec![("k".repeat(MAX_ATTRIBUTE_KEY_BYTES + 1), Some("v".into()))],
+        ..Default::default()
+    };
+    assert_eq!(
+        refusal(db.update_job_history_fields(41, &long_key).unwrap_err()),
+        ("INVALID_INPUT", AttributeLimit::KeyBytes.reason().into())
+    );
+    // Weaver's own keys are not counted: a rename always goes through.
+    db.update_job_history_fields(
+        43,
+        &JobUpdate {
+            name: Some("renamed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
 #[test]
 fn history_rename_only_and_metadata_replacement_keep_their_semantics() {
     let db = database_with_history();

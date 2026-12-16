@@ -1096,8 +1096,12 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
         });
     }
 
-    let mut metadata = submit_metadata(Some(attributes), client_request_id)
-        .map_err(|error| append_refused(&requested_name, RpcError::invalid_parameter(error)))?;
+    let mut metadata = submit_metadata(Some(attributes), client_request_id).map_err(|error| {
+        append_refused(
+            &requested_name,
+            RpcError::invalid_parameter(error.to_string()),
+        )
+    })?;
     metadata.push((
         weaver_server_core::post_processing::scan::ADD_TO_TOP_KEY.into(),
         i32::from(request.add_to_top).to_string(),
@@ -1110,6 +1114,18 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
             metadata.push((name.clone(), value.clone()));
         }
     }
+    // The parameters are held to the same bounds as the attributes they join.
+    weaver_server_core::history::attributes::check_attribute_bounds(
+        metadata
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+    .map_err(|limit| {
+        append_refused(
+            &requested_name,
+            RpcError::invalid_parameter(limit.to_string()),
+        )
+    })?;
     // An unresolvable category is refused by the submission itself; only a
     // category that resolves carries a label.
     let canonical_category = weaver_server_core::ingest::resolve_submission_category(

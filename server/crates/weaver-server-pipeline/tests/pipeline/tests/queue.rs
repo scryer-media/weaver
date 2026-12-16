@@ -423,6 +423,66 @@ async fn metadata_intents_preserve_later_script_parameters_and_merge_per_key() {
     assert_metadata(installed_spec(&pipeline, id).unwrap().metadata.clone());
 }
 
+// An edit that would grow a job's attributes past a bound is refused whole,
+// counting the edits already pending, and leaves the pending edits as they
+// were; one that keeps the list inside the bounds is taken.
+#[tokio::test]
+async fn metadata_intents_past_the_attribute_bounds_are_refused_whole() {
+    use weaver_server_composition::history::attributes::{MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES};
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let handle = handle(&pipeline);
+    let id = JobId(9013);
+    add(&handle, id).await;
+    apply_intents(&mut pipeline).await;
+    let edit = |edits: Vec<(String, Option<String>)>| weaver_server_composition::JobUpdate {
+        metadata_edits: edits,
+        ..Default::default()
+    };
+    let half = "v".repeat(MAX_ATTRIBUTE_BYTES / 2);
+    handle
+        .update_job(id, edit(vec![("first".into(), Some(half.clone()))]))
+        .await
+        .unwrap();
+    // Pending with the first, the second would pass the byte bound.
+    let refused = handle
+        .update_job(id, edit(vec![("second".into(), Some(half.clone()))]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            weaver_server_composition::SchedulerError::InvalidInput(_)
+        ),
+        "{refused:?}"
+    );
+    // Weaver's own keys are not counted.
+    handle
+        .update_job(
+            id,
+            edit(vec![("weaver.nzbget.priority".into(), Some(half.clone()))]),
+        )
+        .await
+        .unwrap();
+    // Too many keys at once are refused whole.
+    let many = (0..MAX_ATTRIBUTES)
+        .map(|at| (format!("key{at}"), Some("v".to_string())))
+        .collect();
+    assert!(handle.update_job(id, edit(many)).await.is_err());
+    apply_intents(&mut pipeline).await;
+    let mut keys = handle
+        .get_job(id)
+        .unwrap()
+        .metadata
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| key == "first" || key == "second" || key.starts_with("key"))
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(keys, ["first"]);
+    retire_pipeline_database(pipeline).await;
+}
+
 #[tokio::test]
 async fn superseded_admission_never_installs_a_queue_row() {
     let temp = tempfile::tempdir().unwrap();

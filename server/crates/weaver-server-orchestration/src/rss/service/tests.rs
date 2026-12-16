@@ -165,6 +165,78 @@ fn first_matching_rule_wins() {
     assert_eq!(decision.row.action, RssRuleAction::Reject);
 }
 
+// The feed's and the rule's templates together are held to the attribute
+// bounds; the item's own keys, from the feed, are not counted.
+#[test]
+fn an_items_attributes_hold_the_templates_to_the_bounds() {
+    use weaver_server_composition::history::attributes::{AttributeLimit, MAX_ATTRIBUTE_BYTES};
+    let item = FeedItem {
+        item_id: "guid-1".to_string(),
+        title: "t".repeat(MAX_ATTRIBUTE_BYTES),
+        published_at: None,
+        size_bytes: None,
+        categories: vec![],
+        download_url: Some("https://example.com/download.nzb".to_string()),
+        display_url: None,
+        declared: None,
+    };
+    let feed = |template: Vec<(String, String)>| RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "Feed".to_string(),
+        url: "https://example.com/feed".to_string(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: template,
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        consecutive_failures: 0,
+    };
+    let rule = |template: Vec<(String, String)>| RssRuleRow {
+        id: 1,
+        feed_id: 1,
+        sort_order: 0,
+        enabled: true,
+        action: RssRuleAction::Accept,
+        title_regex: None,
+        item_categories: vec![],
+        min_size_bytes: None,
+        max_size_bytes: None,
+        category_override: None,
+        metadata: template,
+    };
+    let half = |key: &str| vec![(key.to_string(), "v".repeat(MAX_ATTRIBUTE_BYTES / 2))];
+    // A long item title is the feed's, and is taken.
+    let taken = build_submission_metadata(&feed(vec![]), &rule(half("a")), &item).unwrap();
+    assert_eq!(
+        taken
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "a",
+            "rss.feed_id",
+            "rss.feed_name",
+            "rss.item_id",
+            "rss.item_title",
+            "rss.item_url"
+        ]
+    );
+    // Two templates each inside the bound, past it together, are refused.
+    assert_eq!(
+        build_submission_metadata(&feed(half("a")), &rule(half("b")), &item).unwrap_err(),
+        AttributeLimit::TotalBytes
+    );
+    // The rule's value for a key replaces the feed's, and is counted once.
+    assert!(build_submission_metadata(&feed(half("a")), &rule(half("a")), &item).is_ok());
+}
+
 #[tokio::test]
 async fn run_sync_submits_matching_items_and_dedupes_across_restart() {
     let temp = TempDir::new().unwrap();

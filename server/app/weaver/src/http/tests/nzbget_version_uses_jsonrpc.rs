@@ -676,6 +676,58 @@ async fn nzbget_append_accepts_arr_v16_base64_payload_and_preserves_drone() {
 }
 
 #[tokio::test]
+async fn nzbget_append_refuses_parameters_past_the_attribute_bounds_whole() {
+    use base64::Engine as _;
+    use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+
+    let handle = scheduler_handle_with_jobs(vec![]).await;
+    let app = nzbget_test_router(
+        Database::open_in_memory().unwrap(),
+        handle.clone(),
+        test_config(),
+        api_key_cache("control-key", "control"),
+    );
+    let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Bounded.Release"));
+    // The facade adds priority and the dupe mode; with these the list is
+    // one past the bound.
+    let parameters = (0..MAX_ATTRIBUTES - 1)
+        .flat_map(|at| [format!("param{at}"), "x".to_string()])
+        .collect::<Vec<_>>();
+    let (status, payload) = post_nzbget(
+        app,
+        serde_json::json!({
+            "method": "append",
+            "params": [
+                "Bounded.Release.nzb",
+                nzb_b64,
+                "tv",
+                0,
+                false,
+                false,
+                "",
+                0,
+                "all",
+                parameters
+            ],
+            "id": "append"
+        }),
+        "Bearer control-key",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payload["error"]["code"], 2, "{payload}");
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("at most 256 attributes"),
+        "{payload}"
+    );
+    assert!(handle.list_jobs().is_empty());
+}
+
+#[tokio::test]
 async fn nzbget_append_takes_a_script_switch_as_a_plain_parameter_and_still_runs_instances() {
     use base64::Engine as _;
     use weaver_server_core::post_processing::instances::{InstanceTrigger, ScriptInstanceDraft};
