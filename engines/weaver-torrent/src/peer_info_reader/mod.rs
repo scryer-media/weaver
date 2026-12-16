@@ -536,6 +536,9 @@ enum Shown {
 struct Standing {
     shown: Mutex<Shown>,
     evict: Notify,
+    /// Where the peer is, once its extended handshake named ut_metadata:
+    /// set under the fetch's `standing` hold.
+    named_ut_metadata: std::sync::OnceLock<SocketAddr>,
 }
 
 impl Standing {
@@ -671,6 +674,28 @@ impl MetadataFetch {
         self.unable.send_if_modified(|unable| unable.remove(&addr))
     }
 
+    /// `standing`'s connection, to `addr`, named ut_metadata: `addr` is
+    /// able, and stays so while that connection stands
+    /// ([`Self::found_unable_by_failure`]). Decided under the same hold.
+    fn names_ut_metadata(&self, standing: &Standing, addr: SocketAddr) -> bool {
+        let _all = self.standing.lock();
+        let _ = standing.named_ut_metadata.set(addr);
+        self.found_able(addr)
+    }
+
+    /// A connection to `addr` ended without the metadata: `addr` is found
+    /// unable, unless a connection to it standing now named ut_metadata,
+    /// which says more of the peer than one that ended. Decided under the
+    /// hold that [`Self::names_ut_metadata`] takes, so the two cannot cross.
+    pub(crate) fn found_unable_by_failure(&self, addr: SocketAddr) -> bool {
+        let all = self.standing.lock();
+        let named = all
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|standing| standing.named_ut_metadata.get() == Some(&addr));
+        !named && self.found_unable(addr)
+    }
+
     /// How many open connections show `shown`.
     #[cfg(test)]
     fn shown(&self, shown: Shown) -> usize {
@@ -713,6 +738,7 @@ impl MetadataFetch {
         let standing = Arc::new(Standing {
             shown: Mutex::new(Shown::Nothing),
             evict: Notify::new(),
+            named_ut_metadata: std::sync::OnceLock::new(),
         });
         let mut all = self.standing.lock();
         all.retain(|standing| standing.strong_count() > 0);
@@ -1368,7 +1394,7 @@ impl PeerConnectionHandler for Handler {
         }
         // One that named none in an earlier handshake may serve it now: the
         // fetch finds it unable no more.
-        self.fetch.found_able(self.addr);
+        self.fetch.names_ut_metadata(&self.standing, self.addr);
         self.peer_ut_metadata.store(true, Ordering::Relaxed);
         // A peer with no metadata_size, or one of zero, stays connected and
         // is asked as any other, for the first piece while the size is
