@@ -151,7 +151,8 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
                 CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
                 "req-42".to_string(),
             ),
-        ],
+        ]
+        .into(),
         output_dir: Some("/tmp/out".to_string()),
         error,
         download_wait_reason: None,
@@ -229,16 +230,18 @@ fn queue_item_maps_moving_to_finalizing() {
 #[test]
 fn internal_metadata_is_not_projected_to_readers() {
     let mut info = base_job(JobStatus::Queued);
-    info.metadata.extend([
-        (
-            "weaver.submission.source_url".into(),
-            "https://example.invalid/nzb?token=private".into(),
-        ),
-        (
-            "weaver.post_processing.script_override".into(),
-            "disabled.sh".into(),
-        ),
-    ]);
+    weaver_server_core::ingest::metadata::edit_shared(&mut info.metadata, |list| {
+        list.extend([
+            (
+                "weaver.submission.source_url".into(),
+                "https://example.invalid/nzb?token=private".into(),
+            ),
+            (
+                "weaver.post_processing.script_override".into(),
+                "disabled.sh".into(),
+            ),
+        ])
+    });
     let detail = Job::from(&info);
     assert_eq!(detail.metadata.len(), 1);
     assert_eq!(detail.metadata[0].key, "source");
@@ -661,8 +664,9 @@ fn persisted_queue_event_replays_pre_lane_payloads() {
 #[test]
 fn queue_filter_supports_exact_attribute_matches() {
     let mut job = base_job(JobStatus::Downloading);
-    job.metadata
-        .push(("*scryer_title_id".to_string(), "title-42".to_string()));
+    weaver_server_core::ingest::metadata::edit_shared(&mut job.metadata, |list| {
+        list.push(("*scryer_title_id".to_string(), "title-42".to_string()))
+    });
     let item = queue_item_from_job(&job);
 
     let matches = QueueFilterInput {

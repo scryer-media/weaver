@@ -7,6 +7,21 @@ pub const ORIGINAL_TITLE_METADATA_KEY: &str = "weaver.original_title";
 // restart because the NZB is parsed again on restore.
 pub const RENAMED_TITLE_METADATA_KEY: &str = "weaver.renamed_title";
 
+/// A job's attribute list, shared by every holder: a copy is a pointer.
+pub type SharedAttributes = std::sync::Arc<[(String, String)]>;
+
+/// Edits a shared attribute list by building a new one, so every other
+/// holder of the old list keeps it as it was.
+pub fn edit_shared<R>(
+    metadata: &mut SharedAttributes,
+    edit: impl FnOnce(&mut Vec<(String, String)>) -> R,
+) -> R {
+    let mut list = metadata.to_vec();
+    let answer = edit(&mut list);
+    *metadata = list.into();
+    answer
+}
+
 pub fn renamed_title(metadata: &[(String, String)]) -> Option<&str> {
     metadata
         .iter()

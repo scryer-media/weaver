@@ -108,15 +108,12 @@ impl TrackerSummary {
 
 impl TorrentRow {
     // The row of `view`, read with its trackers, its tags and the bytes of
-    // each file, with the totals of its files and its prints.
+    // each file, with the totals of its files and its prints. Its
+    // attributes are in its prints, not in the row: no reader of the rows
+    // shows them.
     fn of(view: &TorrentView, totals: FileTotals, (steady, whole): (u64, u64)) -> Self {
         Self {
-            view: TorrentView {
-                files: Vec::new(),
-                file_have: Vec::new(),
-                trackers: Vec::new(),
-                ..view.clone()
-            },
+            view: view.listed(),
             totals,
             trackers: TrackerSummary::of(view),
             listed: 0,
@@ -533,17 +530,9 @@ impl Rows {
         }
         let before = self.rows.get(&job_id).cloned();
         let tagged = before.as_ref().filter(|_| stamps.tagged > stamp);
-        let retagged;
-        let view = match tagged {
-            Some(row) if row.view.tags != view.tags => {
-                retagged = TorrentView {
-                    tags: row.view.tags.clone(),
-                    ..view.clone()
-                };
-                &retagged
-            }
-            _ => view,
-        };
+        // The tags the row keeps. The prints leave tags out, so only the
+        // row's own copy of the view takes them.
+        let tags = tagged.map_or(&view.tags, |row| &row.view.tags);
         // The reading is newer than any the row came from, whether or not
         // the row moved: an older reading that lands later does not set it.
         let kept = Stamps {
@@ -557,12 +546,15 @@ impl Rows {
         self.stamps.insert(job_id, kept);
         let prints = prints(view, totals);
         let listed = match &before {
-            Some(row) if row.view.tags != view.tags => next,
+            Some(row) if &row.view.tags != tags => next,
             Some(row) if row.whole == prints.1 => return false,
             Some(row) if row.steady == prints.0 => row.listed,
             _ => next,
         };
         let mut row = TorrentRow::of(view, totals, prints);
+        if &row.view.tags != tags {
+            row.view.tags.clone_from(tags);
+        }
         row.listed = listed;
         row.moved = next;
         row.files_moved = before.as_ref().map_or(0, |row| row.files_moved);

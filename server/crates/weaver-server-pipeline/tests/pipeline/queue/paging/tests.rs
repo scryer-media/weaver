@@ -37,7 +37,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
         remaining_par_files: 0,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         error: None,
@@ -49,7 +49,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
     });
     job.name = format!("Release.{id}.1080p");
     job.category = Some("tv".into());
-    job.metadata = vec![("weaver.priority".into(), "HIGH".into())];
+    job.metadata = vec![("weaver.priority".into(), "HIGH".into())].into();
     job.file_remaining_bytes = vec![10, 20, 30];
     job
 }

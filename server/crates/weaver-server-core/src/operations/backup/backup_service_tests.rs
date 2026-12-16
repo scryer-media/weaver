@@ -218,7 +218,7 @@ fn populate_source_db(db: &Database) {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -480,6 +480,8 @@ async fn logical_backup_preserves_only_terminal_duplicate_identity_graphs() {
             "INSERT INTO semantic_duplicate_candidates
                 (job_id, group_id, score, candidate_state, created_at, updated_at)
              VALUES (20002, 1, 90, 'active', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (20001, 0, 'b', '2'), (20001, 1, 'a', '1'), (20002, 0, 'c', '3')",
             "INSERT INTO forgotten_duplicate_identities (job_id, forgotten_at)
              VALUES (19999, 1)",
         ],
@@ -530,6 +532,11 @@ async fn logical_backup_preserves_only_terminal_duplicate_identity_graphs() {
     ] {
         assert_eq!(query_count(&restored, table), 1, "{table}");
     }
+    // The terminal candidate's two attributes, not the active one's.
+    assert_eq!(
+        query_count(&restored, "semantic_duplicate_candidate_attributes"),
+        2
+    );
     assert!(restored.initialize_next_job_id_counter().unwrap() > 20001);
 }
 
@@ -722,7 +729,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                     nzb_path: None,
                     created_at: 1,
                     completed_at: 2,
-                    metadata: None,
+                    metadata: Default::default(),
                     server_attribution: None,
                     archived_at: None,
                 })
@@ -2479,7 +2486,7 @@ fn finished_job(job_id: u64) -> JobHistoryRow {
         nzb_path: Some(format!("/nzbs/job-{job_id}.nzb")),
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
         protocol: crate::jobs::Protocol::Nzb,
@@ -2614,4 +2621,118 @@ fn a_finished_jobs_stored_nzb_travels_with_its_history() {
         .unwrap();
     assert_eq!(none, None);
     assert_eq!(query_count(&restored, "job_nzbs"), 1);
+}
+
+// Every duplicate candidate's attribute row, in key order.
+fn candidate_attribute_rows(db: &Database) -> Vec<(i64, i64, String, String)> {
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        SqlRuntime::fetch_all(
+            store.read_exec(),
+            "SELECT job_id, position, key, value FROM semantic_duplicate_candidate_attributes
+              ORDER BY job_id, position",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.i64("job_id")?,
+                row.i64("position")?,
+                row.text("key")?,
+                row.text("value")?,
+            ))
+        })
+        .collect()
+    })
+    .unwrap()
+}
+
+// A finished duplicate candidate's attributes travel with it in a backup,
+// and the lists of a bundle written while they sat on the candidate row
+// restore to their rows: pairs in order, duplicates kept, any other element
+// passed over and text that is not a list as none.
+#[test]
+fn a_duplicate_candidates_attributes_travel_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Database::open(&root.path().join("source.db")).unwrap();
+    execute_sql(
+        &source,
+        vec![
+            "INSERT INTO duplicate_job_snapshots
+                (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at)
+             VALUES (51, 'succeeded', 'a', 'accept', 'api', 1, 1),
+                    (52, 'failed', 'b', 'accept', 'api', 1, 1),
+                    (53, 'cancelled', 'c', 'accept', 'api', 1, 1)",
+            "INSERT INTO semantic_duplicate_groups (group_id, normalized_key, created_at, updated_at)
+             VALUES (1, 'group', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidates
+                (job_id, group_id, score, candidate_state, created_at, updated_at)
+             VALUES (51, 1, 100, 'active', 1, 1),
+                    (52, 1, 90, 'nonblocking', 1, 1),
+                    (53, 1, 80, 'suppressed', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (51, 0, 'b', '2'), (51, 1, 'a', '1'), (51, 2, 'b', '2'), (52, 0, 'c', '3')",
+        ],
+    );
+    let held = |rows: &[(i64, i64, &str, &str)]| {
+        rows.iter()
+            .map(|(job, position, key, value)| {
+                (*job, *position, (*key).to_owned(), (*value).to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let export = source.export_logical_backup().unwrap();
+    let staging = export.staging.path();
+    let tables = staging.join("tables");
+    let restored = Database::open(&root.path().join("restored.db")).unwrap();
+    restored
+        .import_logical_backup(&tables, &export.tables, export.schema_version)
+        .unwrap();
+    assert_eq!(
+        candidate_attribute_rows(&restored),
+        held(&[
+            (51, 0, "b", "2"),
+            (51, 1, "a", "1"),
+            (51, 2, "b", "2"),
+            (52, 0, "c", "3"),
+        ])
+    );
+
+    // The same bundle as a build below schema 159 wrote it: each list on its
+    // candidate row, and no table of its own.
+    std::fs::remove_file(tables.join("semantic_duplicate_candidate_attributes.ndjson")).unwrap();
+    let mut older = export.tables.clone();
+    older.remove("semantic_duplicate_candidate_attributes");
+    let candidates_path = tables.join("semantic_duplicate_candidates.ndjson");
+    let rows = std::fs::read_to_string(&candidates_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut row: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(line).unwrap();
+            let list = match row.get("job_id").and_then(|id| id.as_i64()) {
+                Some(51) => r#"[["b","2"],["broken"],["a","1"],7,["b","2"]]"#.into(),
+                Some(52) => "not a list".into(),
+                _ => serde_json::Value::Null,
+            };
+            row.insert("source_metadata_json".into(), list);
+            serde_json::to_string(&row).unwrap()
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(&candidates_path, rows.join("\n") + "\n").unwrap();
+    older
+        .get_mut("semantic_duplicate_candidates")
+        .unwrap()
+        .columns
+        .push("source_metadata_json".into());
+    let restored = Database::open(&root.path().join("older.db")).unwrap();
+    restored
+        .import_logical_backup(&tables, &older, 158)
+        .unwrap();
+    assert_eq!(query_count(&restored, "semantic_duplicate_candidates"), 3);
+    assert_eq!(
+        candidate_attribute_rows(&restored),
+        held(&[(51, 0, "b", "2"), (51, 1, "a", "1"), (51, 2, "b", "2")])
+    );
 }

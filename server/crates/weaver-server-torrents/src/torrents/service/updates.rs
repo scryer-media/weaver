@@ -87,6 +87,7 @@ impl TorrentService {
                 files: false,
                 trackers: true,
                 tags: true,
+                attributes: false,
             },
         ))
     }

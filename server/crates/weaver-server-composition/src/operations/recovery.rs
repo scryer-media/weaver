@@ -147,7 +147,7 @@ fn unread_spec(recovered: &crate::RecoveredJob) -> crate::JobSpec {
         files: Vec::new(),
         total_bytes: 0,
         category: recovered.category.clone(),
-        metadata: recovered.metadata.clone(),
+        metadata: recovered.metadata.as_slice().into(),
     }
 }
 
@@ -337,7 +337,7 @@ pub async fn recover_server_state_with(
             wanted_bytes: 0,
             password: None,
             category: recovered.category,
-            metadata: recovered.metadata,
+            metadata: recovered.metadata.into(),
             output_dir: Some(recovered.output_dir.display().to_string()),
             // Recovered from the active-job snapshot, which carries no
             // attribution: the ledger lives with the finished job's
@@ -468,6 +468,7 @@ pub async fn recover_server_state_with(
     // Also load archived job history from SQLite so the UI can show completed/failed jobs.
     match db.list_job_history(&HistoryFilter {
         limit: Some(FINISHED_JOBS_RUNTIME_CAP as u32),
+        attributes: true,
         ..HistoryFilter::default()
     }) {
         Ok(history_rows) => {
@@ -534,10 +535,7 @@ pub async fn recover_server_state_with(
                     wanted_bytes: 0,
                     password: None,
                     category: row.category,
-                    metadata: row
-                        .metadata
-                        .and_then(|metadata| serde_json::from_str(&metadata).ok())
-                        .unwrap_or_default(),
+                    metadata: row.metadata,
                     output_dir: row.output_dir,
                     server_attribution: crate::jobs::server_attribution::contributions_from_storage(
                         row.server_attribution.as_deref(),
@@ -690,7 +688,7 @@ fn try_archive_unfinished_terminal_job(
         nzb_path: None,
         created_at: recovered.created_at as i64,
         completed_at,
-        metadata: crate::jobs::persistence::metadata_json(&recovered.metadata).unwrap_or(None),
+        metadata: recovered.metadata.as_slice().into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -1050,7 +1048,7 @@ mod tests {
             nzb_path: None,
             created_at: 1_700_000_000,
             completed_at: 1_700_000_100,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })
@@ -1101,7 +1099,7 @@ mod tests {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })
@@ -1340,7 +1338,7 @@ mod tests {
             nzb_path: None,
             created_at: 1_700_000_000,
             completed_at: 1_700_000_100,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })

@@ -321,13 +321,11 @@ async fn the_no_memory_limit_flag_is_kept_with_the_job_and_dropped_by_a_plain_re
         row.error_message =
             Some("lantern.7z needs 4.0 GiB of decode memory, 512.0 MiB allowed".into());
         // A row from a run that already carried the flag.
-        row.metadata = Some(
-            serde_json::to_string(&vec![
-                (NO_MEMORY_LIMIT_ATTRIBUTE_KEY, "1"),
-                (FAILED_FOR_MEMORY_ATTRIBUTE_KEY, "1"),
-            ])
-            .unwrap(),
-        );
+        row.metadata = [
+            (NO_MEMORY_LIMIT_ATTRIBUTE_KEY.to_string(), "1".to_string()),
+            (FAILED_FOR_MEMORY_ATTRIBUTE_KEY.to_string(), "1".to_string()),
+        ]
+        .into();
         insert_history_row_with_nzb_zstd(pipeline_database(&pipeline), &row, &sample_nzb_zstd());
         if lifted {
             reprocess_job_with_no_memory_limit(&mut pipeline, job_id, None)
@@ -402,7 +400,7 @@ async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: &str
         row.error_message = Some("boom".to_string());
     }
     row.category = Some("tv".to_string());
-    row.metadata = Some(serde_json::to_string(&vec![("source", "history")]).unwrap());
+    row.metadata = [("source".to_string(), "history".to_string())].into();
     insert_history_row_with_nzb_zstd(pipeline_database(&pipeline), &row, &sample_nzb_zstd());
 
     reprocess_job(&mut pipeline, job_id).await.unwrap();
@@ -415,7 +413,7 @@ async fn reprocess_rebuilds_from_history(job_id: JobId, name: &str, status: &str
     assert_eq!(spec.files.len(), 1);
     assert_eq!(spec.category.as_deref(), Some("tv"));
     assert_eq!(
-        spec.metadata,
+        spec.metadata.to_vec(),
         vec![
             ("source".to_string(), "history".to_string()),
             (

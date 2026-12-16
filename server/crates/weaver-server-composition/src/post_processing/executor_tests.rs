@@ -1163,7 +1163,7 @@ async fn a_waited_script_that_cannot_start_is_listed_among_the_jobs_runs() {
         nzb_path: None,
         created_at: 1,
         completed_at: 1,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })

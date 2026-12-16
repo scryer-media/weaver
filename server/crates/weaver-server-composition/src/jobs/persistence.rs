@@ -246,6 +246,136 @@ mod tests {
         assert_eq!(crate::ingest::renamed_title(&metadata), Some("new title"));
     }
 
+    // An edit writes only the rows from the first one it changes, and a
+    // rename adds its file name's row alone: no row before is deleted or
+    // written again, and the list reads back as it was set.
+    #[test]
+    fn an_edit_writes_only_the_rows_it_changes() {
+        use crate::persistence::sql_runtime::SqlRuntime;
+        use weaver_server_base::ingest::metadata::FULL_FILE_NAMES_METADATA_KEY;
+        let db = Database::open_in_memory().unwrap();
+        // Every row written or deleted since the last look, in the order
+        // they were: (table, write, position).
+        {
+            let datastore = db.datastore();
+            db.run_sql_blocking(async move {
+                SqlRuntime::execute(
+                    datastore.write_exec(),
+                    "CREATE TABLE written (tab TEXT, op TEXT, position INTEGER)",
+                    &[],
+                )
+                .await?;
+                for table in ["job_attributes", "job_full_file_names"] {
+                    for (op, row) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+                        SqlRuntime::execute(
+                            datastore.write_exec(),
+                            &format!(
+                                "CREATE TRIGGER {table}_{op} AFTER {op} ON {table} BEGIN \
+                                 INSERT INTO written VALUES ('{table}', '{op}', {row}.position); \
+                                 END"
+                            ),
+                            &[],
+                        )
+                        .await?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        let written = || -> Vec<(String, String, i64)> {
+            let datastore = db.datastore();
+            db.run_sql_blocking(async move {
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT tab, op, position FROM written ORDER BY rowid",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| Ok((row.text("tab")?, row.text("op")?, row.i64("position")?)))
+                .collect::<Result<Vec<_>, crate::StateError>>()?;
+                SqlRuntime::execute(datastore.write_exec(), "DELETE FROM written", &[]).await?;
+                Ok(rows)
+            })
+            .unwrap()
+        };
+        let row =
+            |table: &str, op: &str, position: i64| (table.to_owned(), op.to_owned(), position);
+        let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        let names = |count: usize| {
+            let entries: Vec<_> = (0..count)
+                .map(|index| weaver_server_base::ingest::metadata::FullFileName {
+                    name: format!("{index}.mkv"),
+                    full_name: format!("A long name {index}.mkv"),
+                })
+                .collect();
+            pair(
+                FULL_FILE_NAMES_METADATA_KEY,
+                &serde_json::to_string(&entries).unwrap(),
+            )
+        };
+        let set = |list: &[(String, String)]| {
+            db.update_active_job(
+                JobId(44),
+                &JobUpdate {
+                    metadata: FieldUpdate::Set(list.to_vec()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(db.load_active_jobs().unwrap()[&JobId(44)].metadata, list);
+        };
+        let mut job = sample_active_job(44);
+        job.metadata = vec![pair("a", "1"), pair("b", "2"), pair("c", "3"), names(1)];
+        db.create_active_job(&job).unwrap();
+        assert_eq!(written().len(), 4);
+
+        // A rename: one name row more, nothing else.
+        set(&[pair("a", "1"), pair("b", "2"), pair("c", "3"), names(2)]);
+        assert_eq!(written(), [row("job_full_file_names", "INSERT", 1)]);
+
+        // One value changed: the rows from it on, none before.
+        set(&[pair("a", "1"), pair("b", "X"), pair("c", "3"), names(2)]);
+        assert_eq!(
+            written(),
+            [
+                row("job_attributes", "DELETE", 1),
+                row("job_attributes", "DELETE", 2),
+                row("job_attributes", "INSERT", 1),
+                row("job_attributes", "INSERT", 2),
+            ]
+        );
+
+        // A pair appended: its row alone.
+        set(&[
+            pair("a", "1"),
+            pair("b", "X"),
+            pair("c", "3"),
+            names(2),
+            pair("d", "4"),
+        ]);
+        assert_eq!(written(), [row("job_attributes", "INSERT", 4)]);
+
+        // Set again as it is: nothing written.
+        set(&[
+            pair("a", "1"),
+            pair("b", "X"),
+            pair("c", "3"),
+            names(2),
+            pair("d", "4"),
+        ]);
+        assert!(written().is_empty());
+
+        // Cleared: every row goes.
+        set(&[]);
+        assert_eq!(written().len(), 6);
+        assert_eq!(
+            db.load_active_jobs().unwrap()[&JobId(44)].metadata,
+            Vec::<(String, String)>::new()
+        );
+    }
+
     #[test]
     fn metadata_replacement_and_clear_apply_edits_after_the_replacement() {
         use crate::post_processing::effects::JobScriptEffects;

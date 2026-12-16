@@ -362,11 +362,13 @@ impl Pipeline {
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
         };
-        if !crate::ingest::record_file_renames(&mut state.spec.metadata, renames) {
+        let mut metadata = state.spec.metadata.to_vec();
+        if !crate::ingest::record_file_renames(&mut metadata, renames) {
             return;
         }
+        state.spec.metadata = metadata.as_slice().into();
         let update = crate::jobs::JobUpdate {
-            metadata: crate::jobs::FieldUpdate::Set(state.spec.metadata.clone()),
+            metadata: crate::jobs::FieldUpdate::Set(metadata),
             ..Default::default()
         };
         if self.db.update_active_job(job_id, &update).is_err() {

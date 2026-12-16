@@ -61,17 +61,14 @@ pub fn history_metadata_has_password(metadata: &[(String, String)]) -> bool {
 
 // The full release name of a history row: the name the History page shows
 // and sorts by. It is stored on the row as `release_name`, so every write of
-// a row's name or metadata sets it from this.
-pub fn history_release_name(name: &str, metadata: Option<&str>) -> String {
-    weaver_server_base::ingest::metadata::original_release_title(
-        name,
-        &parse_history_metadata(metadata),
-    )
+// a row's name or attributes sets it from this.
+pub fn history_release_name(name: &str, metadata: &[(String, String)]) -> String {
+    weaver_server_base::ingest::metadata::original_release_title(name, metadata)
 }
 
 // The stored columns a history row is sorted and searched by, from its name
-// and metadata: `release_name` and `search_key`.
-pub fn history_search_columns(name: &str, metadata: Option<&str>) -> (String, String) {
+// and attributes: `release_name` and `search_key`.
+pub fn history_search_columns(name: &str, metadata: &[(String, String)]) -> (String, String) {
     let release_name = history_release_name(name, metadata);
     let display_title =
         weaver_server_base::ingest::naming::derive_release_name(Some(&release_name), Some(name));
@@ -114,12 +111,6 @@ pub fn normalize_history_search_text(text: &str) -> String {
     out
 }
 
-pub fn parse_history_metadata(metadata: Option<&str>) -> Vec<(String, String)> {
-    metadata
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
-        .unwrap_or_default()
-}
-
 // The parameter name clients use to hand over an archive password. Its
 // value is a password, so it is never kept or listed as an attribute.
 pub const UNPACK_PASSWORD_PARAMETER: &str = "*unpack:password";
@@ -130,8 +121,25 @@ pub const UNPACK_PASSWORD_PARAMETER: &str = "*unpack:password";
 // `Database::rss_link_attributes`. They are never a public attribute.
 pub const RSS_LINK_ATTRIBUTE_KEYS: [&str; 2] = ["rss.item_url", "rss.item_id"];
 
-// The most attributes a client may give one job, the longest key, and the
-// most bytes of keys and values together. Weaver's own keys are not counted.
+// The pairs an RSS add appends for one item, over the feed's and rule's
+// templates. Wherever they appear, whoever gave them, they do not count
+// toward the client bounds below; they are held together to their own
+// bound of `MAX_ATTRIBUTE_BYTES` of keys and values.
+pub const RSS_ADDED_ATTRIBUTE_KEYS: [&str; 5] = [
+    "rss.feed_id",
+    "rss.feed_name",
+    "rss.item_id",
+    "rss.item_title",
+    "rss.item_url",
+];
+
+// The most attributes one job holds, the longest key, and the most bytes of
+// keys and values together, not counting Weaver's own keys or the keys in
+// `RSS_ADDED_ATTRIBUTE_KEYS`. Those RSS keys are held to a second
+// `MAX_ATTRIBUTE_BYTES` of their own, so a list is at most
+// `MAX_ATTRIBUTES` pairs plus the five RSS pairs, and at most
+// 2 * `MAX_ATTRIBUTE_BYTES` (128 KiB) of keys and values, besides Weaver's
+// own keys.
 pub const MAX_ATTRIBUTES: usize = 256;
 pub const MAX_ATTRIBUTE_KEY_BYTES: usize = 256;
 pub const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
@@ -195,11 +203,18 @@ pub fn is_weaver_attribute_key(key: &str) -> bool {
     prefixed("weaver.") || prefixed("__weaver_")
 }
 
-// What a list measures against the bounds: pairs, longest key, total bytes.
-fn attribute_measure<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> [usize; 3] {
-    let mut measure = [0usize; 3];
+// What a list measures against the bounds: the client part's pairs, longest
+// key and total bytes, then the total bytes of the RSS add's keys.
+fn attribute_measure<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> [usize; 4] {
+    let mut measure = [0usize; 4];
     for (key, value) in pairs {
         if is_weaver_attribute_key(key) {
+            continue;
+        }
+        if RSS_ADDED_ATTRIBUTE_KEYS.contains(&key) {
+            measure[3] = measure[3]
+                .saturating_add(key.len())
+                .saturating_add(value.len());
             continue;
         }
         measure[0] += 1;
@@ -211,9 +226,10 @@ fn attribute_measure<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) ->
     measure
 }
 
-const ATTRIBUTE_LIMITS: [(AttributeLimit, usize); 3] = [
+const ATTRIBUTE_LIMITS: [(AttributeLimit, usize); 4] = [
     (AttributeLimit::Count, MAX_ATTRIBUTES),
     (AttributeLimit::KeyBytes, MAX_ATTRIBUTE_KEY_BYTES),
+    (AttributeLimit::TotalBytes, MAX_ATTRIBUTE_BYTES),
     (AttributeLimit::TotalBytes, MAX_ATTRIBUTE_BYTES),
 ];
 

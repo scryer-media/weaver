@@ -1135,7 +1135,7 @@ async fn the_scan_floors_hand_out_what_a_whole_walk_does() {
                     password: None,
                     total_bytes: index.len() as u64 + 40 * 128,
                     category: None,
-                    metadata: vec![],
+                    metadata: Default::default(),
                     files: vec![
                         FileSpec {
                             filename: "00-index.par2".to_string(),

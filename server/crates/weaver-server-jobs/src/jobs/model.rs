@@ -147,8 +147,10 @@ pub struct JobSpec {
     pub total_bytes: u64,
     // Optional category (e.g. "tv", "movies") for organizing downloads.
     pub category: Option<String>,
-    // Arbitrary key-value metadata attached by the submitting client.
-    pub metadata: Vec<(String, String)>,
+    // Arbitrary key-value metadata attached by the submitting client, shared
+    // with each report of the job: a report copies a pointer, and an edit
+    // builds a new list.
+    pub metadata: std::sync::Arc<[(String, String)]>,
 }
 
 impl JobSpec {
@@ -271,7 +273,7 @@ impl JobUpdate {
             FieldUpdate::Set(category) => spec.category = Some(category.clone()),
         }
 
-        self.apply_to_metadata(&mut spec.metadata);
+        self.apply_to_shared_metadata(&mut spec.metadata);
 
         match &self.password {
             FieldUpdate::Unchanged => {}
@@ -281,8 +283,24 @@ impl JobUpdate {
 
         if let Some(name) = &self.name {
             spec.name = name.clone();
-            weaver_server_base::ingest::metadata::set_renamed_title(&mut spec.metadata, name);
+            weaver_server_base::ingest::metadata::edit_shared(&mut spec.metadata, |list| {
+                weaver_server_base::ingest::metadata::set_renamed_title(list, name)
+            });
         }
+    }
+
+    /// `apply_to_metadata` on a shared list: a new list when the update
+    /// changes it, the same one when it does not.
+    pub fn apply_to_shared_metadata(
+        &self,
+        metadata: &mut weaver_server_base::ingest::metadata::SharedAttributes,
+    ) {
+        if self.metadata.is_unchanged() && self.metadata_edits.is_empty() {
+            return;
+        }
+        weaver_server_base::ingest::metadata::edit_shared(metadata, |list| {
+            self.apply_to_metadata(list)
+        });
     }
 
     pub fn apply_to_metadata(&self, metadata: &mut Vec<(String, String)>) {

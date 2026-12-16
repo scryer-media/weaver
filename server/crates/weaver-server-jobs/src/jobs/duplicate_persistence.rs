@@ -15,6 +15,9 @@ use crate::jobs::duplicate::{
 };
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::attribute_rows::{
+    self, AttributeReader, SEMANTIC_DUPLICATE_CANDIDATE_ATTRIBUTES,
+};
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
 
@@ -1069,9 +1072,9 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         self.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT job_id, raw_job_hash, nzb_zstd, lifecycle, created_at, metadata FROM (
+                "SELECT job_id, raw_job_hash, nzb_zstd, lifecycle, created_at FROM (
                      SELECT a.job_id, a.nzb_hash AS raw_job_hash, n.nzb_zstd,
-                            'active' AS lifecycle, a.created_at, a.metadata
+                            'active' AS lifecycle, a.created_at
                        FROM active_jobs AS a
                        LEFT JOIN job_nzbs AS n ON n.job_id = a.job_id
                       WHERE NOT EXISTS (
@@ -1084,7 +1087,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                                 WHEN h.status = 'cancelled' THEN 'cancelled'
                                 ELSE 'failed'
                             END AS lifecycle,
-                            h.created_at, h.metadata
+                            h.created_at
                        FROM job_history AS h
                        LEFT JOIN job_nzbs AS hn ON hn.job_id = h.job_id
                  ) AS source
@@ -1098,8 +1101,40 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                 &[SqlArg::I64(after), SqlArg::I64(limit)],
             )
             .await?;
+            // The jobs' attributes, read by their own key for the page: a
+            // queued job's from its rows, a finished job's from its history
+            // rows.
+            let mut active = Vec::new();
+            let mut finished = Vec::new();
+            for row in &rows {
+                if row.text("lifecycle")? == "active" {
+                    active.push(row.i64("job_id")?);
+                } else {
+                    finished.push(row.i64("job_id")?);
+                }
+            }
+            let mut lists = crate::jobs::attribute_store::load_lists(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                &active,
+            )
+            .await?;
+            let mut history = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+                .load(
+                    weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                        &datastore,
+                    ),
+                    &finished,
+                )
+                .await?;
             rows.into_iter()
                 .map(|row| {
+                    let job_id = row.i64("job_id")?;
+                    let metadata = match lists.remove(&job_id) {
+                        Some(list) => list,
+                        None => weaver_server_db::persistence::attribute_rows::list_of(
+                            history.remove(&job_id).unwrap_or_default(),
+                        ),
+                    };
                     let lifecycle = row
                         .text("lifecycle")
                         .ok()
@@ -1111,14 +1146,12 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                         .opt_bytes("raw_job_hash")?
                         .and_then(|bytes| bytes.try_into().ok());
                     Ok(DuplicateBackfillSource {
-                        job_id: JobId(row.i64("job_id")? as u64),
+                        job_id: JobId(job_id as u64),
                         raw_job_hash,
                         nzb_zstd: row.opt_bytes("nzb_zstd")?,
                         lifecycle,
                         created_at: row.i64("created_at")?,
-                        metadata: crate::jobs::attributes::parse_history_metadata(
-                            row.opt_text("metadata")?.as_deref(),
-                        ),
+                        metadata,
                     })
                 })
                 .collect()
@@ -1217,7 +1250,7 @@ impl JobsDuplicatePersistenceReclaimSemanticPromotionClaimLocalQueries for SqlDa
                     let Some(candidate) = tx
                         .fetch_optional(
                             "SELECT job_id, source_nzb_zstd, source_filename, source_password,
-                                    source_category, source_metadata_json
+                                    source_category
                              FROM semantic_duplicate_candidates AS c
                              WHERE c.job_id = {} AND c.promotion_state = {}
                                AND c.promotion_generation = {} AND c.promotion_lease_expires_at <= {}
@@ -1233,7 +1266,7 @@ impl JobsDuplicatePersistenceReclaimSemanticPromotionClaimLocalQueries for SqlDa
                     else {
                         return Ok(None);
                     };
-                    let source = semantic_candidate_source_from_row(candidate, key.as_ref())?;
+                    let source = semantic_candidate_source(tx, candidate, key.as_ref()).await?;
                     let generation = expected_generation + 1;
                     let changed = tx
                         .execute(
@@ -2041,14 +2074,12 @@ async fn admit_semantic_candidate_tx(
     };
 
     let materialization_generation = matches!(state, SemanticCandidateState::Active) as i64;
-    let metadata_json = serde_json::to_string(&source.metadata)
-        .map_err(|error| StateError::Database(format!("semantic source metadata: {error}")))?;
     tx.execute(
         "INSERT INTO semantic_duplicate_candidates
             (job_id, group_id, score, candidate_state, source_nzb_zstd, source_filename,
-             source_password, source_category, source_metadata_json, materialization_generation,
+             source_password, source_category, materialization_generation,
              created_at, updated_at)
-         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
         &[
             SqlArg::I64(job_id.0 as i64),
             SqlArg::I64(group_id),
@@ -2058,13 +2089,19 @@ async fn admit_semantic_candidate_tx(
             SqlArg::OptText(source.filename.clone()),
             SqlArg::OptText(source.password.clone()),
             SqlArg::OptText(source.category.clone()),
-            SqlArg::Text(metadata_json),
             SqlArg::I64(materialization_generation),
             SqlArg::I64(now),
             SqlArg::I64(now),
         ],
     )
     .await?;
+    SEMANTIC_DUPLICATE_CANDIDATE_ATTRIBUTES
+        .insert(
+            tx,
+            job_id.0 as i64,
+            &attribute_rows::rows_of(&source.metadata),
+        )
+        .await?;
 
     Ok(SemanticAdmission {
         group_id,
@@ -2149,7 +2186,7 @@ async fn claim_semantic_promotion_tx(
         .fetch_optional(
             &format!(
                 "SELECT c.job_id, c.promotion_generation, c.source_nzb_zstd, c.source_filename,
-                        c.source_password, c.source_category, c.source_metadata_json
+                        c.source_password, c.source_category
                  FROM semantic_duplicate_candidates AS c
                  INNER JOIN duplicate_job_snapshots AS s ON s.job_id = c.job_id
                  WHERE c.group_id = {{}} AND c.candidate_state = {{}}
@@ -2194,7 +2231,7 @@ async fn claim_semantic_promotion_tx(
     };
     let job_id = JobId(candidate.i64("job_id")? as u64);
     let generation = candidate.i64("promotion_generation")? + 1;
-    let source = semantic_candidate_source_from_row(candidate, key)?;
+    let source = semantic_candidate_source(tx, candidate, key).await?;
     tx.execute(
         "UPDATE semantic_duplicate_candidates
          SET candidate_state = {}, promotion_state = {}, promotion_generation = {},
@@ -2233,18 +2270,18 @@ async fn claim_semantic_promotion_tx(
     }))
 }
 
-fn semantic_candidate_source_from_row(
+// A candidate's row and its attribute rows, read in the promotion's own
+// transaction by its job id.
+async fn semantic_candidate_source(
+    tx: &mut SqlTx<'_>,
     row: weaver_server_db::persistence::sql_runtime::SqlRow,
     key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
 ) -> Result<SemanticCandidateSource, StateError> {
-    let metadata = row
-        .opt_text("source_metadata_json")?
-        .map(|value| serde_json::from_str(&value))
-        .transpose()
-        .map_err(|error| {
-            StateError::Database(format!("invalid semantic source metadata: {error}"))
-        })?
-        .unwrap_or_default();
+    let metadata = attribute_rows::list_of(
+        SEMANTIC_DUPLICATE_CANDIDATE_ATTRIBUTES
+            .load_one(AttributeReader::Tx(tx), row.i64("job_id")?)
+            .await?,
+    );
     Ok(SemanticCandidateSource {
         nzb_zstd: row.bytes("source_nzb_zstd").map_err(|_| {
             StateError::Database("semantic candidate source NZB is missing".to_string())

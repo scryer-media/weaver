@@ -827,7 +827,7 @@ mod tests {
                 .collect(),
             total_bytes: 0,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
         }
     }
 
@@ -894,7 +894,8 @@ mod tests {
             Vec::new(),
             Some(title),
             None,
-        );
+        )
+        .into();
         job
     }
 
@@ -938,10 +939,9 @@ mod tests {
         let job = spec(vec![vec![("plain@Id", 1)]]);
         assert_eq!(duplicate_name(&job), "a release name");
         let mut renamed = posted("Harbor.Lights.S01E01.1080p.WEB-GRP");
-        weaver_server_base::ingest::metadata::set_renamed_title(
-            &mut renamed.metadata,
-            "Harbor Lights Pilot",
-        );
+        weaver_server_base::ingest::metadata::edit_shared(&mut renamed.metadata, |list| {
+            weaver_server_base::ingest::metadata::set_renamed_title(list, "Harbor Lights Pilot")
+        });
         assert_eq!(duplicate_name(&renamed), "harbor lights pilot");
     }
 

@@ -91,9 +91,9 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                 let state = state.clone();
                 Box::pin(async move {
                     tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
-                    let Some(active) = tx.fetch_optional("SELECT metadata FROM active_jobs WHERE job_id = {}", &[SqlArg::I64(job_id as i64)]).await? else {
+                    if tx.fetch_optional("SELECT 1 AS found FROM active_jobs WHERE job_id = {}", &[SqlArg::I64(job_id as i64)]).await?.is_none() {
                         return Err(StateError::Database("script job is no longer active".into()));
-                    };
+                    }
                     let mut current: JobScriptEffects = tx.fetch_optional("SELECT state FROM script_job_state WHERE job_id = {}", &[SqlArg::I64(job_id as i64)]).await?
                         .map(|row| serde_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.to_string()))).transpose()?.unwrap_or_default();
                     let change: JobScriptEffects = serde_json::from_str(&state).map_err(|error| StateError::Database(error.to_string()))?;
@@ -105,10 +105,11 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                     }
                     current.final_directory = change.final_directory.or(current.final_directory);
                     current.marked_bad |= change.marked_bad;
-                    let mut metadata: Vec<(String, String)> = active.opt_text("metadata")?.map(|value| serde_json::from_str(&value).map_err(|error| StateError::Database(error.to_string()))).transpose()?.unwrap_or_default();
+                    let stored = weaver_server_jobs::jobs::attribute_store::load_one(weaver_server_db::persistence::attribute_rows::AttributeReader::Tx(&mut *tx), job_id as i64).await?;
+                    let mut metadata = stored.clone().list();
                     current.merge_parameters(&mut metadata);
                     super::directives::validate_parameter_size(metadata.iter().map(|(name, value)| (name.as_str(), value.as_str()))).map_err(StateError::Database)?;
-                    tx.execute("UPDATE active_jobs SET metadata = {} WHERE job_id = {}", &[SqlArg::Text(serde_json::to_string(&metadata).map_err(|error| StateError::Database(error.to_string()))?), SqlArg::I64(job_id as i64)]).await?;
+                    weaver_server_jobs::jobs::attribute_store::write(tx, job_id as i64, &stored, &metadata).await?;
                     if let Some(directory) = &current.directory {
                         tx.execute("UPDATE active_jobs SET output_dir = {} WHERE job_id = {}", &[SqlArg::Text(directory.to_string_lossy().into_owned()), SqlArg::I64(job_id as i64)]).await?;
                     }

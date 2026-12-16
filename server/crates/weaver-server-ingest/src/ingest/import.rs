@@ -74,7 +74,7 @@ pub fn nzb_to_spec(
         files,
         total_bytes,
         category,
-        metadata,
+        metadata: metadata.into(),
     }
 }
 

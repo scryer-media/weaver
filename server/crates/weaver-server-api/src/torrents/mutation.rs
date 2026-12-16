@@ -729,6 +729,7 @@ fn torrent_batch_result(
                 id: id.0,
                 code: code.to_owned(),
                 message,
+                reason: None,
             })
         })
         .collect();

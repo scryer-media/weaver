@@ -577,7 +577,7 @@ fn view(state: TorrentState) -> TorrentView {
         super_seeding: false,
         file_have: Vec::new(),
         trackers: Vec::new(),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         tags: Vec::new(),
         clock: Default::default(),
     }

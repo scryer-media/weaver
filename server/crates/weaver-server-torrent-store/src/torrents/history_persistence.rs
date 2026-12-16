@@ -130,8 +130,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                         t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
-                        h.downloaded_bytes AS had_downloaded, h.category AS had_category, \
-                        h.metadata AS had_metadata \
+                        h.downloaded_bytes AS had_downloaded, h.category AS had_category \
                    FROM torrents t LEFT JOIN job_history h ON h.job_id = t.job_id \
                   WHERE t.retiring IS NOT NULL",
                 &[],
@@ -144,6 +143,17 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let mut metainfo = HashMap::new();
             let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
             let mut renamed: HashMap<JobId, super::model::Renamed> = HashMap::new();
+            // The attributes of the history rows their jobs have, which
+            // the row written for each keeps.
+            let stored_ids: Vec<i64> = ids.iter().map(|id| *id as i64).collect();
+            let mut attributes = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+                .load(
+                    weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                        &datastore,
+                    ),
+                    &stored_ids,
+                )
+                .await?;
             for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
                 let among = vec!["{}"; chunk.len()].join(", ");
                 let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
@@ -161,6 +171,9 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                     let job_id = JobId(id);
                     retiring_row(
                         row,
+                        weaver_server_db::persistence::attribute_rows::list_of(
+                            attributes.remove(&(id as i64)).unwrap_or_default(),
+                        ),
                         metainfo.remove(&job_id),
                         outputs.remove(&job_id).unwrap_or_default(),
                         renamed.remove(&job_id).unwrap_or_default(),
@@ -310,6 +323,7 @@ pub struct RetiringRow {
 // unpacking placed for it.
 fn retiring_row(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+    attributes: Vec<(String, String)>,
     metainfo: Option<Vec<u8>>,
     outputs: Vec<String>,
     renamed: super::model::Renamed,
@@ -361,7 +375,7 @@ fn retiring_row(
         nzb_path: None,
         created_at: added / 1000,
         completed_at: completed.unwrap_or(added) / 1000,
-        metadata: row.opt_text("had_metadata")?,
+        metadata: attributes.into(),
         server_attribution: None,
         protocol: weaver_server_jobs::jobs::model::Protocol::Torrent,
         archived_at: None,

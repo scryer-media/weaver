@@ -154,7 +154,7 @@ impl NzbOutline {
                 files,
                 total_bytes,
                 category,
-                metadata,
+                metadata: metadata.into(),
             },
             FileSummaries(summaries),
         )

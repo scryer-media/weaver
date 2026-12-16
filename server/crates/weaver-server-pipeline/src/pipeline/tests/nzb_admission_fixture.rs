@@ -177,7 +177,7 @@ pub async fn deliver_fetch_failure(
 pub fn mark_reprocess(pipeline: &mut Pipeline, id: JobId) {
     // Model the prepared history-reprocess ticket before the actor installs it.
     pipeline.shared_state.queue.write(|inner| {
-        let row = inner.jobs.iter_mut().find(|row| row.id == id).unwrap();
+        let mut row = inner.job_mut(id).unwrap();
         let prepared = row.admission.as_mut().unwrap();
         prepared.restart = Some(crate::pipeline::queue::RestartAdmission {
             reprocess: true,

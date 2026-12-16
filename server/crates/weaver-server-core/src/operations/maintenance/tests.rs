@@ -209,7 +209,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_001_000,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol: crate::jobs::Protocol::Nzb,
         archived_at: None,

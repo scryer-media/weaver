@@ -21,7 +21,10 @@ pub struct JobHistoryRow {
     pub nzb_path: Option<String>,
     pub created_at: i64,
     pub completed_at: i64,
-    pub metadata: Option<String>,
+    // The job's attributes in its list's order, from the history row's
+    // attribute rows. Shared, so the cache hands a row out without copying
+    // its pairs. Empty when the read that made the row did not ask for them.
+    pub metadata: std::sync::Arc<[(String, String)]>,
     // Compact per-server article and byte counts for this job, as written by
     // [`crate::jobs::server_attribution::JobServerAttribution::to_storage_json`].
     //

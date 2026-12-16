@@ -267,7 +267,7 @@ fn history(db: &Database, job_id: u64) {
         nzb_path: None,
         created_at: 1,
         completed_at: 1,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -1124,7 +1124,7 @@ async fn a_mark_raises_the_marked_event_of_its_jobs_kind() {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             protocol,
             archived_at: None,

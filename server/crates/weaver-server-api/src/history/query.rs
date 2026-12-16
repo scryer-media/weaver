@@ -68,6 +68,8 @@ impl HistoryQuery {
         };
         let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
         let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
+        history_filter.attributes =
+            crate::history::types::history_items_read_attributes(&ctx.look_ahead());
         let items = spawn_blocking_with(
             move || {
                 // Live rows are left out in SQL, before the page is cut, so a page
@@ -533,6 +535,7 @@ struct HistoryPageFields {
     protocol_counts: bool,
     delete_operation: bool,
     duplicate_summary: bool,
+    attributes: bool,
 }
 
 impl HistoryPageFields {
@@ -544,6 +547,7 @@ impl HistoryPageFields {
         protocol_counts: true,
         delete_operation: true,
         duplicate_summary: true,
+        attributes: true,
     };
 
     fn selected(ctx: &Context<'_>) -> Self {
@@ -556,6 +560,7 @@ impl HistoryPageFields {
             protocol_counts: page.field("protocolCounts").exists(),
             delete_operation: items.field("deleteOperation").exists(),
             duplicate_summary: items.field("duplicateSummary").exists(),
+            attributes: crate::history::types::history_items_read_attributes(&items),
         }
     }
 }
@@ -596,7 +601,10 @@ fn build_history_page_rust(
     live_in_history: &HashSet<u64>,
     input: HistoryPageInput,
 ) -> Result<HistoryPage, weaver_server_core::StateError> {
-    let mut rows = db.list_job_history(&weaver_server_core::HistoryFilter::default())?;
+    let mut rows = db.list_job_history(&weaver_server_core::HistoryFilter {
+        attributes: true,
+        ..Default::default()
+    })?;
     if let Some(tag) = input.tag.as_deref() {
         let tags = db.tag_snapshot()?;
         rows.retain(|row| tags.passes(weaver_server_core::jobs::ids::JobId(row.job_id), tag));
@@ -833,6 +841,7 @@ fn build_history_page_sql(
     };
 
     items_filter.order = plan.order;
+    items_filter.attributes = fields.attributes;
     items_filter.limit = Some(plan.page_size as u32);
     items_filter.offset =
         Some(u32::try_from(plan.page_index.saturating_mul(plan.page_size)).unwrap_or(u32::MAX));
@@ -1283,11 +1292,7 @@ fn history_state_key(state: QueueItemState) -> &'static str {
 }
 
 pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
-    let metadata = row
-        .metadata
-        .as_deref()
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
-        .unwrap_or_default();
+    let metadata = std::sync::Arc::clone(&row.metadata);
     let error = row.error_message.clone();
     let status = weaver_server_core::job_status_from_persisted_str(
         &row.status,
@@ -1378,7 +1383,7 @@ mod tests {
             nzb_path: None,
             created_at: completed_at - 10,
             completed_at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         }
@@ -1682,6 +1687,7 @@ mod tests {
             protocol_counts: false,
             delete_operation: false,
             duplicate_summary: false,
+            attributes: false,
         };
         for status in [
             HistoryStatusFilter::All,
@@ -1857,28 +1863,24 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut original = history_row(1, "complete", 1_000);
         original.name = "The Movie".to_string();
-        original.metadata = Some(
-            serde_json::to_string(&vec![(
-                "weaver.original_title".to_string(),
-                "Zeta.The.Movie.2024.2160p.WEB".to_string(),
-            )])
-            .unwrap(),
-        );
+        original.metadata = [(
+            "weaver.original_title".to_string(),
+            "Zeta.The.Movie.2024.2160p.WEB".to_string(),
+        )]
+        .into();
         let mut renamed = history_row(2, "complete", 1_000);
         renamed.name = "Zz Renamed".to_string();
-        renamed.metadata = Some(
-            serde_json::to_string(&vec![
-                (
-                    "weaver.original_title".to_string(),
-                    "Before.Rename.1080p".to_string(),
-                ),
-                (
-                    "weaver.renamed_title".to_string(),
-                    "Beta.Renamed".to_string(),
-                ),
-            ])
-            .unwrap(),
-        );
+        renamed.metadata = [
+            (
+                "weaver.original_title".to_string(),
+                "Before.Rename.1080p".to_string(),
+            ),
+            (
+                "weaver.renamed_title".to_string(),
+                "Beta.Renamed".to_string(),
+            ),
+        ]
+        .into();
         let mut plain = history_row(3, "complete", 1_000);
         plain.name = "Alpha.Plain.720p".to_string();
         for row in [&original, &renamed, &plain] {
@@ -2004,37 +2006,27 @@ mod tests {
             row.total_bytes = 1_000 * (job_id % 9);
             row.health = 100 * (job_id % 4) as u32;
             if job_id.is_multiple_of(13) {
-                row.metadata = Some(
-                    serde_json::to_string(&vec![(
-                        "title".to_string(),
-                        format!("Gâteau Spécial {job_id}"),
-                    )])
-                    .unwrap(),
-                );
+                row.metadata = [("title".to_string(), format!("Gâteau Spécial {job_id}"))].into();
             } else if job_id.is_multiple_of(7) {
                 // The stored name is the shortened title; the full release
                 // name the page sorts and searches by is the original title.
-                row.metadata = Some(
-                    serde_json::to_string(&vec![(
-                        "weaver.original_title".to_string(),
-                        format!("Zz.Original.Search.Me.{job_id}.2160p"),
-                    )])
-                    .unwrap(),
-                );
+                row.metadata = [(
+                    "weaver.original_title".to_string(),
+                    format!("Zz.Original.Search.Me.{job_id}.2160p"),
+                )]
+                .into();
             } else if job_id.is_multiple_of(11) {
-                row.metadata = Some(
-                    serde_json::to_string(&vec![
-                        (
-                            "weaver.original_title".to_string(),
-                            format!("Aa.Before.Rename.{job_id}"),
-                        ),
-                        (
-                            "weaver.renamed_title".to_string(),
-                            format!("Mm.Renamed.{job_id}"),
-                        ),
-                    ])
-                    .unwrap(),
-                );
+                row.metadata = [
+                    (
+                        "weaver.original_title".to_string(),
+                        format!("Aa.Before.Rename.{job_id}"),
+                    ),
+                    (
+                        "weaver.renamed_title".to_string(),
+                        format!("Mm.Renamed.{job_id}"),
+                    ),
+                ]
+                .into();
             }
             rows.push(row);
         }
@@ -2116,8 +2108,11 @@ mod tests {
         let mut matched = 0;
         for live in &lives {
             let rows = exclude_live_rows(
-                db.list_job_history(&weaver_server_core::HistoryFilter::default())
-                    .unwrap(),
+                db.list_job_history(&weaver_server_core::HistoryFilter {
+                    attributes: true,
+                    ..Default::default()
+                })
+                .unwrap(),
                 live,
             );
             for search in searches {

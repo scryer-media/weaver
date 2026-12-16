@@ -163,14 +163,16 @@ pub(crate) fn rule_matches(rule: &CompiledRule, item: &FeedItem) -> bool {
 }
 
 // The attributes an accepted item's job is added with: the feed's template,
-// the rule's over it, then the item's own. The two templates together are
-// held to the attribute bounds, as one client's attributes are; the item's
-// keys come from the feed and are not.
+// the rule's over it, then the item's own. The whole list is held to the
+// attribute bounds, which count the templates as one client's attributes
+// and hold the item's pairs to their own bound, so an item whose title, id
+// or link carries them past it is refused, never cut short.
 pub fn build_submission_metadata(
     feed: &RssFeedRow,
     rule: &RssRuleRow,
     item: &FeedItem,
 ) -> Result<Vec<(String, String)>, weaver_server_jobs::jobs::attributes::AttributeLimit> {
+    use weaver_server_jobs::jobs::attributes::{RSS_ADDED_ATTRIBUTE_KEYS, check_attribute_bounds};
     let mut merged = BTreeMap::new();
     for (key, value) in &feed.default_metadata {
         merged.insert(key.clone(), value.clone());
@@ -178,22 +180,24 @@ pub fn build_submission_metadata(
     for (key, value) in &rule.metadata {
         merged.insert(key.clone(), value.clone());
     }
-    weaver_server_jobs::jobs::attributes::check_attribute_bounds(
+    let [feed_id, feed_name, item_id, item_title, item_url] = RSS_ADDED_ATTRIBUTE_KEYS;
+    let url = item.download_url.as_deref().or(item.display_url.as_deref());
+    let feed_id_value = feed.id.to_string();
+    let added = [
+        Some((feed_id, feed_id_value.as_str())),
+        Some((feed_name, feed.name.as_str())),
+        Some((item_id, item.item_id.as_str())),
+        Some((item_title, item.title.as_str())),
+        url.map(|url| (item_url, url)),
+    ];
+    for (key, value) in added.into_iter().flatten() {
+        merged.insert(key.to_string(), value.to_string());
+    }
+    check_attribute_bounds(
         merged
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())),
     )?;
-    merged.insert("rss.feed_id".to_string(), feed.id.to_string());
-    merged.insert("rss.feed_name".to_string(), feed.name.clone());
-    merged.insert("rss.item_id".to_string(), item.item_id.clone());
-    merged.insert("rss.item_title".to_string(), item.title.clone());
-    if let Some(url) = item
-        .download_url
-        .clone()
-        .or_else(|| item.display_url.clone())
-    {
-        merged.insert("rss.item_url".to_string(), url);
-    }
     Ok(merged.into_iter().collect())
 }
 

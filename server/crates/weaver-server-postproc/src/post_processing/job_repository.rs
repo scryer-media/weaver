@@ -99,7 +99,7 @@ async fn delete_active_job_rows(tx: &mut SqlTx<'_>, id: i64) -> Result<(), State
 
 fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<SqlArg> {
     let (release_name, search_key) =
-        history::attributes::history_search_columns(&history.name, history.metadata.as_deref());
+        history::attributes::history_search_columns(&history.name, &history.metadata);
     vec![
         SqlArg::I64(job_id.0 as i64),
         SqlArg::OptBytes(history.job_hash.clone()),
@@ -119,7 +119,6 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
         SqlArg::I64(job_id.0 as i64),
         SqlArg::I64(history.created_at),
         SqlArg::I64(history.completed_at),
-        SqlArg::OptText(history.metadata.clone()),
         SqlArg::Text(release_name),
         SqlArg::Text(search_key),
         SqlArg::I64(job_id.0 as i64),
@@ -132,16 +131,14 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
     ]
 }
 
-fn mark_submitted_password(metadata: Option<&str>) -> Result<String, StateError> {
+fn mark_submitted_password(metadata: &[(String, String)]) -> std::sync::Arc<[(String, String)]> {
     let key = weaver_server_history::history::attributes::SUBMITTED_PASSWORD_ATTRIBUTE_KEY;
-    let mut parameters: Vec<(String, String)> = metadata
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?
-        .unwrap_or_default();
-    parameters.retain(|(name, _)| name != key);
-    parameters.push((key.to_string(), "1".to_string()));
-    serde_json::to_string(&parameters).map_err(|error| StateError::Database(error.to_string()))
+    metadata
+        .iter()
+        .filter(|(name, _)| name != key)
+        .cloned()
+        .chain(std::iter::once((key.to_string(), "1".to_string())))
+        .collect()
 }
 
 pub async fn archive_job_sql(
@@ -162,9 +159,9 @@ pub async fn archive_job_sql(
             lock_active_job_for_delete_tx(tx, job_id).await?;
             if let Some(row) = tx.fetch_optional("SELECT state FROM script_job_state WHERE job_id = {}", &[SqlArg::I64(job_id.0 as i64)]).await? {
                 let effects: JobScriptEffects = serde_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.to_string()))?;
-                let mut parameters: Vec<(String, String)> = history.metadata.as_deref().map(serde_json::from_str).transpose().map_err(|error| StateError::Database(error.to_string()))?.unwrap_or_default();
+                let mut parameters: Vec<(String, String)> = history.metadata.to_vec();
                 effects.merge_parameters(&mut parameters);
-                history.metadata = Some(serde_json::to_string(&parameters).map_err(|error| StateError::Database(error.to_string()))?);
+                history.metadata = parameters.into();
                 if history.status == "cancelled" && let Some(directory) = effects.directory {
                     history.output_dir = Some(directory.to_string_lossy().into_owned());
                 }
@@ -179,7 +176,7 @@ pub async fn archive_job_sql(
                 .flatten()
                 .is_some_and(|password| !password.is_empty());
             if submitted_password {
-                history.metadata = Some(mark_submitted_password(history.metadata.as_deref())?);
+                history.metadata = mark_submitted_password(&history.metadata);
             }
             let args = history_args(&history, job_id);
             let archived = tx
@@ -188,13 +185,13 @@ pub async fn archive_job_sql(
                  (job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
                   optional_recovery_bytes, optional_recovery_downloaded_bytes,
                   failed_bytes, health, category, output_dir, nzb_path,
-                  created_at, completed_at, metadata, release_name, search_key,
+                  created_at, completed_at, release_name, search_key,
                   post_processing_summary, script_results_json, server_attribution, support_facts,
                   protocol, archived_at, download_summary)
                  VALUES ({}, COALESCE({}, (SELECT nzb_hash FROM active_jobs WHERE job_id = {})),
                          {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
                          COALESCE({}, (SELECT nzb_path FROM active_jobs WHERE job_id = {})),
-                         {}, {}, {}, {}, {},
+                         {}, {}, {}, {},
                          COALESCE((SELECT post_processing_summary FROM active_jobs WHERE job_id = {}), 'not_run'),
                          (SELECT script_results_json FROM active_jobs WHERE job_id = {}),
                          COALESCE({}, (SELECT server_attribution FROM active_jobs WHERE job_id = {})),
@@ -218,7 +215,6 @@ pub async fn archive_job_sql(
                     nzb_path = excluded.nzb_path,
                     created_at = excluded.created_at,
                     completed_at = excluded.completed_at,
-                    metadata = excluded.metadata,
                     release_name = excluded.release_name,
                     search_key = excluded.search_key,
                     post_processing_summary = excluded.post_processing_summary,
@@ -240,12 +236,17 @@ pub async fn archive_job_sql(
                  RETURNING job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
                     failed_bytes, health, category, output_dir, nzb_path,
-                    created_at, completed_at, metadata, server_attribution, protocol, archived_at",
+                    created_at, completed_at, server_attribution, protocol, archived_at",
                 &args,
             )
             .await?
             .map(history::job_history_queries::job_history_row_from_sql)
-            .transpose()?;
+            .transpose()?
+            .map(|mut row| {
+                // The list just written: shared with the row it was built in.
+                row.metadata = history.metadata.clone();
+                row
+            });
             if let Some(row) = &archived {
                 weaver_server_history::history::persistence::clear_archived_history_files_tx(tx, job_id.0 as i64)
                     .await?;

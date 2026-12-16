@@ -366,7 +366,7 @@ pub fn stored_spec(pipeline: &Pipeline, id: JobId) -> JobSpec {
         &pipeline.db,
         id,
         spec.category.clone(),
-        spec.metadata.clone(),
+        spec.metadata.to_vec(),
     )
     .unwrap()
 }

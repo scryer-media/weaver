@@ -875,6 +875,7 @@ pub async fn delete_torrent_tx(tx: &mut SqlTx<'_>, id: i64) -> Result<bool, Stat
         &[SqlArg::I64(id)],
     )
     .await?;
+    weaver_server_jobs::jobs::attribute_store::delete(tx, &[id]).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         tx.execute(
             &format!("DELETE FROM {table} WHERE job_id = {{}}"),
@@ -891,6 +892,7 @@ pub async fn delete_torrents_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<u64, 
     use weaver_server_history::history::persistence::delete_by_job_tx;
     let changed = delete_by_job_tx(tx, "torrents", ids).await?;
     delete_by_job_tx(tx, "torrent_held_paths", ids).await?;
+    weaver_server_jobs::jobs::attribute_store::delete(tx, ids).await?;
     for table in weaver_server_base::jobs::graph_checkpoint::TABLES {
         delete_by_job_tx(tx, table, ids).await?;
     }
@@ -997,10 +999,6 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
         .map(|policy| serde_json::to_string(&policy))
         .transpose()
         .map_err(|error| StateError::Database(error.to_string()))?;
-    let metadata = (!torrent.metadata.is_empty())
-        .then(|| serde_json::to_string(&torrent.metadata))
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?;
     Ok(vec![
         SqlArg::I64(stored(torrent.job_id.0)?),
         SqlArg::OptBytes(torrent.infohash_v1.map(|hash| hash.to_vec())),
@@ -1017,7 +1015,6 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
         SqlArg::OptText(policy_override),
         SqlArg::OptBool(torrent.unpack),
         SqlArg::OptBool(torrent.unpack_in_force),
-        SqlArg::OptText(metadata),
         SqlArg::OptI64(torrent.upload_limit.map(stored).transpose()?),
         SqlArg::OptI64(torrent.download_limit.map(stored).transpose()?),
         SqlArg::Bool(torrent.sequential),
@@ -2009,9 +2006,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             Some(peers) => resume_update(job_id, None, Some(peers))?,
             None => None,
         };
+        let attributes = torrent.metadata.clone();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "insert_torrent", |tx| {
+                let attributes = attributes.clone();
                 let infohashes = infohashes.clone();
                 let torrent_args = torrent_args.clone();
                 let trackers = trackers.clone();
@@ -2033,6 +2032,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &torrent_args,
                     )
                     .await?;
+                    weaver_server_jobs::jobs::attribute_store::insert(tx, id, &attributes).await?;
                     if let Some(metainfo) = metainfo {
                         tx.execute(
                             "INSERT INTO torrent_metainfo (job_id, metainfo) VALUES ({}, {})",

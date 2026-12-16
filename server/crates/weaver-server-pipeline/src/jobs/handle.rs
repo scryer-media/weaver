@@ -326,13 +326,7 @@ impl SharedPipelineState {
                 .job(job_id)
                 .map(|row| row.info(&inner.globals))
                 .or_else(|| inner.owned_job(job_id).cloned())
-                .or_else(|| {
-                    self.queue
-                        .history()
-                        .iter()
-                        .find(|job| job.job_id == job_id)
-                        .cloned()
-                })
+                .or_else(|| self.queue.history().get(job_id).cloned())
         })
     }
 
@@ -533,14 +527,14 @@ impl SharedPipelineState {
                 .map(crate::pipeline::queue::JobRow::new)
                 .collect();
             inner.reindex_jobs();
-            self.queue.replace_history(inner, Arc::from(Vec::new()));
+            self.queue.set_history(inner, Vec::new());
             crate::pipeline::queue::Change::changed(())
         });
     }
 
     pub fn load_history(&self, history: Vec<JobInfo>) {
         self.queue.write(|inner| {
-            self.queue.replace_history(inner, history.into());
+            self.queue.set_history(inner, history);
             Change::changed(())
         });
     }
@@ -1328,15 +1322,7 @@ impl SchedulerHandle {
             let job_id = info.job_id;
             let protocol = inner.class_of(job_id);
             inner.owned_mut(protocol).remove(job_id);
-            let mut history: Vec<_> = queue
-                .history()
-                .iter()
-                .filter(|job| job.job_id != job_id)
-                .cloned()
-                .collect();
-            history.insert(0, info);
-            history.truncate(FINISHED_JOBS_RUNTIME_CAP);
-            queue.replace_history(inner, history.into());
+            queue.add_history(inner, info);
             if let Some(event) = ended {
                 let _ = self.event_tx.send(event);
             }
@@ -1524,7 +1510,7 @@ impl SchedulerHandle {
     }
 
     // The finished jobs the queue publishes, shared rather than copied.
-    pub fn diagnostic_history_rows(&self) -> std::sync::Arc<[JobInfo]> {
+    pub fn diagnostic_history_rows(&self) -> crate::pipeline::queue::HistoryList {
         self.state.history_rows()
     }
 

@@ -45,7 +45,7 @@ pub fn index_and_payload_spec(par3: bool) -> JobSpec {
             password: None,
             total_bytes: (index.len() + payload.len()) as u64,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
             files: vec![
                 FileSpec {
                     filename: if par3 {
@@ -323,7 +323,7 @@ impl DispatchFixture {
 
     pub fn set_job_intent(&self, id: JobId, paused: Option<bool>, cancelled: bool) {
         self.0.shared_state.queue.write(|inner| {
-            let row = inner.jobs.iter_mut().find(|row| row.id == id).unwrap();
+            let mut row = inner.job_mut(id).unwrap();
             row.intents.paused = paused;
             row.intents.cancelled =
                 cancelled.then_some(crate::jobs::handle::CancellationOrigin::User);

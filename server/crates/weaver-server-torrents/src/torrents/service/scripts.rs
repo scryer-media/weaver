@@ -52,7 +52,7 @@ pub(crate) fn torrent_event(
             par_status: 0,
             unpack_status: 0,
             compatibility: CompatibilityFacts {
-                parameters: view.metadata.clone(),
+                parameters: view.metadata.to_vec(),
                 total_bytes: view.wanted_bytes,
                 downloaded_bytes: view.wanted_have_bytes,
                 data_dir: dirs.data.clone(),

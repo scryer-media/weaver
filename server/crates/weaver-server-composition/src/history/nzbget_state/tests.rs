@@ -29,14 +29,13 @@ fn database_with_history() -> Database {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: Some(
-            serde_json::to_string(&[
-                ("priority", "NORMAL"),
-                ("obsolete", "remove me"),
-                ("untouched", "original"),
-            ])
-            .unwrap(),
-        ),
+        metadata: [
+            ("priority", "NORMAL"),
+            ("obsolete", "remove me"),
+            ("untouched", "original"),
+        ]
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .into(),
         server_attribution: None,
         archived_at: None,
     })
@@ -144,7 +143,7 @@ fn history_metadata_edits_and_rename_preserve_intervening_updates() {
 
     let row = db.get_job_history(41).unwrap().unwrap();
     assert_eq!(row.name, "renamed history");
-    let metadata = crate::history::parse_history_metadata(row.metadata.as_deref());
+    let metadata = row.metadata.to_vec();
     assert!(metadata.contains(&("untouched".into(), "original".into())));
     assert!(metadata.contains(&("later".into(), "other client".into())));
     assert!(metadata.contains(&("PRIORITY".into(), "HIGH".into())));
@@ -178,13 +177,9 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     let oversized = (0..MAX_ATTRIBUTES + 4)
         .map(|at| (format!("key{at}"), "v".to_string()))
         .collect::<Vec<_>>();
-    row.metadata = Some(serde_json::to_string(&oversized).unwrap());
+    row.metadata = oversized.as_slice().into();
     db.insert_job_history(&row).unwrap();
-    let stored = |db: &Database, id| {
-        crate::history::parse_history_metadata(
-            db.get_job_history(id).unwrap().unwrap().metadata.as_deref(),
-        )
-    };
+    let stored = |db: &Database, id| db.get_job_history(id).unwrap().unwrap().metadata.to_vec();
 
     let refusal = |error: crate::StateError| match error {
         crate::StateError::Refused(refusal) => (refusal.code, refusal.params["reason"].clone()),
@@ -231,6 +226,73 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     .unwrap();
 }
 
+// An RSS job from a full template is edited as a client job with that
+// template would be: the pairs the RSS add appended are not counted.
+#[test]
+fn an_rss_jobs_history_edit_does_not_count_the_appended_pairs() {
+    use crate::history::attributes::{AttributeLimit, MAX_ATTRIBUTES, RSS_ADDED_ATTRIBUTE_KEYS};
+    let db = database_with_history();
+    let rss_job = |job_id: u64, template: usize| {
+        let mut row = db.get_job_history(41).unwrap().unwrap();
+        row.job_id = job_id;
+        let mut metadata = (0..template)
+            .map(|at| (format!("key{at}"), "v".to_string()))
+            .collect::<Vec<_>>();
+        metadata.extend(
+            RSS_ADDED_ATTRIBUTE_KEYS
+                .iter()
+                .map(|key| (key.to_string(), "x".repeat(200))),
+        );
+        row.metadata = metadata.as_slice().into();
+        db.insert_job_history(&row).unwrap();
+    };
+    let edit = |job_id, edits: Vec<(String, Option<String>)>| {
+        db.update_job_history_fields(
+            job_id,
+            &JobUpdate {
+                metadata_edits: edits,
+                ..Default::default()
+            },
+        )
+    };
+    let stored = |job_id| {
+        db.get_job_history(job_id)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .to_vec()
+    };
+
+    // A full template: a value changed in place, a key swapped for another.
+    rss_job(44, MAX_ATTRIBUTES);
+    edit(44, vec![("key0".into(), Some("w".into()))]).unwrap();
+    edit(
+        44,
+        vec![("key1".into(), None), ("swapped".into(), Some("v".into()))],
+    )
+    .unwrap();
+    assert_eq!(
+        stored(44).len(),
+        MAX_ATTRIBUTES + RSS_ADDED_ATTRIBUTE_KEYS.len()
+    );
+    // One more client key is past the client bound.
+    match edit(44, vec![("one-more".into(), Some("v".into()))]).unwrap_err() {
+        crate::StateError::Refused(refusal) => assert_eq!(
+            refusal.params["reason"],
+            serde_json::Value::from(AttributeLimit::Count.reason())
+        ),
+        other => panic!("not a refusal: {other}"),
+    }
+
+    // A template one short of full takes one more key beside the RSS pairs.
+    rss_job(45, MAX_ATTRIBUTES - 1);
+    edit(45, vec![("one-more".into(), Some("v".into()))]).unwrap();
+    assert_eq!(
+        stored(45).len(),
+        MAX_ATTRIBUTES + RSS_ADDED_ATTRIBUTE_KEYS.len()
+    );
+}
+
 #[test]
 fn history_rename_only_and_metadata_replacement_keep_their_semantics() {
     let db = database_with_history();
@@ -243,7 +305,7 @@ fn history_rename_only_and_metadata_replacement_keep_their_semantics() {
     )
     .unwrap();
     let row = db.get_job_history(41).unwrap().unwrap();
-    let metadata = crate::history::parse_history_metadata(row.metadata.as_deref());
+    let metadata = row.metadata.to_vec();
     assert!(metadata.contains(&("untouched".into(), "original".into())));
     assert_eq!(crate::ingest::renamed_title(&metadata), Some("rename only"));
 
@@ -258,7 +320,7 @@ fn history_rename_only_and_metadata_replacement_keep_their_semantics() {
     )
     .unwrap();
     let row = db.get_job_history(41).unwrap().unwrap();
-    let metadata = crate::history::parse_history_metadata(row.metadata.as_deref());
+    let metadata = row.metadata.to_vec();
     assert_eq!(metadata.len(), 2);
     assert!(metadata.contains(&("REPLACEMENT".into(), "final".into())));
     assert_eq!(
@@ -277,11 +339,60 @@ fn history_rename_only_and_metadata_replacement_keep_their_semantics() {
     .unwrap();
     let row = db.get_job_history(41).unwrap().unwrap();
     assert_eq!(
-        crate::history::parse_history_metadata(row.metadata.as_deref()),
+        row.metadata.to_vec(),
         vec![("after-clear".into(), "value".into())]
     );
     assert!(
         !db.update_job_history_fields(42, &JobUpdate::default())
             .unwrap()
     );
+}
+
+// An NZBGet edit of a history row changes what the attribute filters find:
+// a pair taken away or changed is no longer found, and a pair added is.
+#[test]
+fn history_edits_change_what_the_attribute_filters_find() {
+    use crate::history::model::{HistoryFilter, HistoryMetadataEquals};
+    let db = database_with_history();
+    let equals = |db: &Database, key: &str, value: &str| {
+        db.list_job_history(&HistoryFilter {
+            metadata_equals: Some(HistoryMetadataEquals {
+                key: key.to_string(),
+                value: value.to_string(),
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|row| row.job_id)
+        .collect::<Vec<_>>()
+    };
+    let has_key = |db: &Database, key: &str| {
+        db.count_job_history(&HistoryFilter {
+            metadata_has_key: Some(key.to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    assert_eq!(equals(&db, "priority", "NORMAL"), vec![41]);
+    assert_eq!(has_key(&db, "obsolete"), 1);
+
+    db.update_job_history_fields(
+        41,
+        &JobUpdate {
+            metadata_edits: vec![
+                ("priority".into(), Some("HIGH".into())),
+                ("obsolete".into(), None),
+                ("added".into(), Some("yes".into())),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(equals(&db, "priority", "NORMAL").is_empty());
+    assert_eq!(equals(&db, "priority", "HIGH"), vec![41]);
+    assert_eq!(has_key(&db, "obsolete"), 0);
+    assert_eq!(equals(&db, "added", "yes"), vec![41]);
+    assert_eq!(equals(&db, "untouched", "original"), vec![41]);
 }

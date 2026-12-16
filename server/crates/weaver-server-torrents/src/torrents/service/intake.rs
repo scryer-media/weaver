@@ -1034,7 +1034,7 @@ impl TorrentService {
             unpack_over: false,
             unpack_end: None,
             download_ends: 0,
-            metadata: request.metadata.clone(),
+            metadata: request.metadata.as_slice().into(),
             upload_limit: request.upload_limit,
             download_limit: request.download_limit,
             sequential: false,

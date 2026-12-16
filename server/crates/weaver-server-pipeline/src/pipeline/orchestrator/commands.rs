@@ -586,11 +586,7 @@ impl Pipeline {
             nzb_path: None,
             created_at,
             completed_at: now,
-            metadata: if state.spec.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&state.spec.metadata).ok()
-            },
+            metadata: std::sync::Arc::clone(&state.spec.metadata),
             // A cancelled job keeps whatever it managed to pull
             // before the cancel: the servers did the work, and the
             // row is the only place left to say so.
@@ -653,11 +649,7 @@ impl Pipeline {
             nzb_path: None,
             created_at: (info.created_at_epoch_ms / 1000.0) as i64,
             completed_at: timestamp_secs() as i64,
-            metadata: if info.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&info.metadata).ok()
-            },
+            metadata: info.metadata.into(),
             server_attribution: None,
             protocol: info.protocol,
             archived_at: None,

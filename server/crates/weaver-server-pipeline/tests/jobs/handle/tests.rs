@@ -107,7 +107,7 @@ fn make_spec(name: &str) -> JobSpec {
         }],
         total_bytes: 10,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
     }
 }
 
@@ -365,7 +365,7 @@ async fn update_job_applies_explicit_patch() {
     let info = handle.get_job(JobId(1)).unwrap();
     assert_eq!(info.category.as_deref(), Some("movies"));
     assert_eq!(
-        info.metadata,
+        info.metadata.to_vec(),
         vec![("priority".to_string(), "high".to_string())]
     );
 
@@ -586,7 +586,7 @@ fn job_download_rates_report_only_transferring_download_phases() {
             wanted_bytes: 0,
             password: None,
             category: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             output_dir: None,
             error: None,
             download_wait_reason: None,
@@ -698,7 +698,7 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
         remaining_par_files: 0,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -1202,7 +1202,8 @@ fn a_job_s_debug_text_never_shows_its_password() {
                 SECRET.into(),
             ),
             ("source".into(), "rss".into()),
-        ],
+        ]
+        .into(),
         output_dir: None,
         error: None,
         download_wait_reason: None,

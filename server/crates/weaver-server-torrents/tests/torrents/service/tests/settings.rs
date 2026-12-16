@@ -840,7 +840,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         storage_dir: None,
         policy_override: None,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         sequential: false,

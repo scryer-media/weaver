@@ -21,6 +21,7 @@ pub mod units {
 }
 mod counters;
 mod history;
+mod history_list;
 mod intents;
 pub(crate) mod order;
 pub mod paging;
@@ -39,12 +40,13 @@ pub(crate) use history::SweepPlaces;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(crate) use history::between_sweeps;
 pub(crate) use history::{MoveOut, clear_left_working_dirs, clear_restart_artifacts};
+pub use history_list::HistoryList;
 
 /// The control plane's shared facts. A guard never leaves a synchronous
 /// closure, so callers copy inputs out before doing asynchronous work.
 pub struct Queue {
     inner: Mutex<QueueInner>,
-    history: std::sync::RwLock<Arc<[JobInfo]>>,
+    history: std::sync::RwLock<HistoryList>,
     revision: watch::Sender<u64>,
     intent_wake: tokio::sync::Notify,
     // The actor's word on whether anything is there for a periodic driver
@@ -106,8 +108,14 @@ pub struct QueueInner {
     // The rows in a phase, the only ones the metrics tick samples.
     phased_jobs: std::collections::HashSet<JobId>,
     // How many rows have work waiting (see [`JobRow::work_waits`]), moved
-    // by `push_job`, `remove_job`, `reindex_jobs` and every [`RowMut`].
+    // by `push_job`, `remove_job`, `reindex_jobs` and every [`RowMut`]. A
+    // write of a row's reported fields goes through one of those.
     pub waiting: usize,
+    // The rows whose reported fields say they may have ended (see
+    // [`JobRow::reports_ended`]), kept by the same steps as `waiting`, so a
+    // reader of ended rows visits these and not the queue. Ids only, at most
+    // one per row.
+    ended_jobs: std::collections::HashSet<JobId>,
     pub history_summary: crate::operations::metrics_store::JobStatusCounts,
     pub(crate) admissions: std::collections::HashSet<JobId>,
     pub(crate) history_operations: std::collections::HashSet<JobId>,
@@ -412,6 +420,26 @@ impl JobRow {
         )
     }
 
+    /// Whether the row's reported fields say it may have ended: its download
+    /// or its post-processing failed, or its download is complete and either
+    /// its post-processing completed or its status is an ended one. Read
+    /// from those reported fields alone: a pause, a newer byte and the
+    /// globals only ever keep a row from reading as ended, never make one.
+    /// The queue keeps the ids of these rows beside its position index.
+    pub fn reports_ended(&self) -> bool {
+        let job = &self.report.job;
+        job.download_state == crate::DownloadState::Failed
+            || job.post_state == crate::PostState::Failed
+            || (job.download_state == crate::DownloadState::Complete
+                && (job.post_state == crate::PostState::Completed
+                    || matches!(
+                        job.status,
+                        crate::JobStatus::Complete
+                            | crate::JobStatus::Partial
+                            | crate::JobStatus::Failed { .. }
+                    )))
+    }
+
     // Whether the row's restore waits for its stored NZB outline to be read:
     // until then the row says nothing of the job's files, its bytes still to
     // fetch among them.
@@ -524,8 +552,10 @@ impl QueueInner {
         (
             RowMut {
                 waited: row.work_waits(),
+                ended: row.reports_ended(),
                 row,
                 waiting: &mut self.waiting,
+                ended_jobs: &mut self.ended_jobs,
             },
             &self.globals,
         )
@@ -551,6 +581,26 @@ impl QueueInner {
             "the count of jobs with work waiting is out of step with the rows"
         );
         self.waiting > 0
+    }
+
+    /// The rows whose reported fields say they may have ended (see
+    /// [`JobRow::reports_ended`]), in queue order, read from the ids kept
+    /// beside the position index and not by a walk of the rows. A reader
+    /// classifies each as it does any row: a pause or a newer byte can keep
+    /// one from reading as ended.
+    pub fn ended_rows(&self) -> impl Iterator<Item = &JobRow> + '_ {
+        debug_assert_eq!(
+            self.ended_jobs.len(),
+            self.jobs.iter().filter(|row| row.reports_ended()).count(),
+            "the ids of the rows that may have ended are out of step with the rows"
+        );
+        let mut positions: Vec<usize> = self
+            .ended_jobs
+            .iter()
+            .filter_map(|id| self.job_position(*id))
+            .collect();
+        positions.sort_unstable();
+        positions.into_iter().map(|position| &self.jobs[position])
     }
 
     pub(crate) fn contains_job(&self, id: JobId) -> bool {
@@ -596,6 +646,9 @@ impl QueueInner {
         }
         self.job_positions.insert(row.id, self.jobs.len());
         self.waiting += usize::from(row.work_waits());
+        if row.reports_ended() {
+            self.ended_jobs.insert(row.id);
+        }
         self.jobs.push(row);
     }
 
@@ -604,6 +657,7 @@ impl QueueInner {
         let position = self.job_position(id)?;
         self.job_positions.remove(&id);
         self.phased_jobs.remove(&id);
+        self.ended_jobs.remove(&id);
         let row = self.jobs.remove(position);
         self.waiting -= usize::from(row.work_waits());
         for (offset, later) in self.jobs[position..].iter().enumerate() {
@@ -683,18 +737,27 @@ impl QueueInner {
             .filter(|row| !row.phases.is_empty())
             .map(|row| row.id)
             .collect();
-        // This walk already visits every row, so the count is taken again
-        // in it: rows may have been dropped.
+        // This walk already visits every row, so the count and the ended
+        // rows are taken again in it: rows may have been dropped.
         self.waiting = self.jobs.iter().filter(|row| row.work_waits()).count();
+        self.ended_jobs = self
+            .jobs
+            .iter()
+            .filter(|row| row.reports_ended())
+            .map(|row| row.id)
+            .collect();
     }
 }
 
 // A queue row borrowed to change. Letting it go moves the queue's count of
-// rows with work waiting by what the change did to this row: one compare.
+// rows with work waiting, and its ids of rows that may have ended, by what
+// the change did to this row: two compares.
 pub struct RowMut<'a> {
     row: &'a mut JobRow,
     waiting: &'a mut usize,
     waited: bool,
+    ended_jobs: &'a mut std::collections::HashSet<JobId>,
+    ended: bool,
 }
 
 impl std::ops::Deref for RowMut<'_> {
@@ -716,6 +779,15 @@ impl Drop for RowMut<'_> {
         match (self.waited, self.row.work_waits()) {
             (false, true) => *self.waiting += 1,
             (true, false) => *self.waiting -= 1,
+            _ => {}
+        }
+        match (self.ended, self.row.reports_ended()) {
+            (false, true) => {
+                self.ended_jobs.insert(self.row.id);
+            }
+            (true, false) => {
+                self.ended_jobs.remove(&self.row.id);
+            }
             _ => {}
         }
     }
@@ -748,7 +820,7 @@ impl Queue {
         read(&self.inner.lock().expect("queue lock poisoned"))
     }
 
-    pub fn history(&self) -> Arc<[JobInfo]> {
+    pub fn history(&self) -> HistoryList {
         self.history.read().expect("history lock poisoned").clone()
     }
 
@@ -757,13 +829,48 @@ impl Queue {
         self.read(|inner| inner.job(id).map(|row| row.counters.clone()))
     }
 
-    // Called while changing queue membership, so retirement, summary and
-    // the terminal event share one revision. History readers own this view.
-    pub(crate) fn replace_history(&self, inner: &mut QueueInner, rows: Arc<[JobInfo]>) {
+    // The one writer of the history list. Called while changing queue
+    // membership, so retirement, summary and the terminal event share one
+    // revision. History readers own the view they were handed.
+    fn publish_history(&self, inner: &mut QueueInner, rows: HistoryList) {
         inner.history_summary = crate::operations::metrics_store::JobStatusCounts::from_statuses(
             rows.iter().map(|job| &job.status),
         );
         *self.history.write().expect("history lock poisoned") = rows;
+    }
+
+    // The history list replaced whole by `rows`, newest first.
+    pub(crate) fn set_history(&self, inner: &mut QueueInner, rows: Vec<JobInfo>) {
+        self.publish_history(inner, HistoryList::of(rows));
+    }
+
+    // `id`'s history row changed by `edit`. Whether it was there.
+    pub(crate) fn edit_history(
+        &self,
+        inner: &mut QueueInner,
+        id: JobId,
+        edit: impl FnOnce(&mut JobInfo),
+    ) -> bool {
+        let Some(rows) = self.history().edited(id, edit) else {
+            return false;
+        };
+        self.publish_history(inner, rows);
+        true
+    }
+
+    // The history rows whose id `gone` names taken out.
+    pub(crate) fn remove_history(&self, inner: &mut QueueInner, gone: impl Fn(JobId) -> bool) {
+        let rows = self.history().without(gone);
+        self.publish_history(inner, rows);
+    }
+
+    // `job` first in history, any older row of its id taken out, and the
+    // list held to the runtime cap.
+    pub(crate) fn add_history(&self, inner: &mut QueueInner, job: JobInfo) {
+        let rows = self
+            .history()
+            .with_newest(job, crate::jobs::FINISHED_JOBS_RUNTIME_CAP);
+        self.publish_history(inner, rows);
     }
 
     /// Mutate control-plane facts synchronously. An asynchronous closure cannot

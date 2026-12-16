@@ -66,6 +66,76 @@ fn attribute_edits_are_refused_only_when_they_grow_past_a_bound() {
     );
 }
 
+// The keys an RSS add appends are not counted toward the client bounds,
+// whoever gave them, and are held together to their own byte bound, with
+// the same reason; an edit beside them is not refused for them.
+#[test]
+fn the_rss_added_keys_are_bounded_apart_from_a_clients() {
+    let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
+    let check = |pairs: &[(String, String)]| {
+        check_attribute_bounds(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    };
+    let full = (0..MAX_ATTRIBUTES)
+        .map(|at| pair(&format!("k{at}"), "v"))
+        .collect::<Vec<_>>();
+    let rss = |title: &str| {
+        RSS_ADDED_ATTRIBUTE_KEYS
+            .iter()
+            .map(|key| {
+                let value = if *key == "rss.item_title" { title } else { "x" };
+                pair(key, value)
+            })
+            .collect::<Vec<_>>()
+    };
+    let rss_bytes = |list: &[(String, String)]| {
+        list.iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum::<usize>()
+    };
+
+    // Five pairs over a full client list are not counted.
+    let mut job = full.clone();
+    job.extend(rss("Title"));
+    assert_eq!(check(&job), Ok(()));
+
+    // At their own bound they pass; one byte past it they are refused.
+    let small = rss("");
+    let at_bound = "t".repeat(MAX_ATTRIBUTE_BYTES - rss_bytes(&small));
+    assert_eq!(check(&rss(&at_bound)), Ok(()));
+    let past = format!("{at_bound}t");
+    assert_eq!(check(&rss(&past)), Err(AttributeLimit::TotalBytes));
+
+    // A client list carrying them past their bound has the same reason.
+    let mut client = vec![pair("source", "api")];
+    client.push(pair("rss.feed_name", &"f".repeat(MAX_ATTRIBUTE_BYTES)));
+    assert_eq!(
+        check(&client).map_err(AttributeLimit::reason),
+        Err("ATTRIBUTE_BYTES")
+    );
+
+    // A client byte bound and the RSS byte bound are apart: each full.
+    let mut both = vec![pair("k", &"v".repeat(MAX_ATTRIBUTE_BYTES - 1))];
+    both.extend(rss(&at_bound));
+    assert_eq!(check(&both), Ok(()));
+
+    // Editing a client attribute of a job with a full list and the RSS
+    // pairs is not refused for them.
+    let mut edited = job.clone();
+    edited[0].1 = "w".to_string();
+    assert_eq!(check_attribute_edit(&job, &edited), Ok(()));
+    // Growing the RSS pairs past their bound is refused.
+    let mut grown = full.clone();
+    grown.extend(rss(&past));
+    assert_eq!(
+        check_attribute_edit(&job, &grown),
+        Err(AttributeLimit::TotalBytes)
+    );
+    // Other rss. keys count as a client's.
+    let mut other = full;
+    other.push(pair("rss.other", "x"));
+    assert_eq!(check(&other), Err(AttributeLimit::Count));
+}
+
 #[test]
 fn internal_metadata_is_hidden_from_history_attributes() {
     let metadata = vec![

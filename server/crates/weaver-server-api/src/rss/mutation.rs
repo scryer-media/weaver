@@ -40,6 +40,7 @@ impl RssMutation {
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_feed(&self, ctx: &Context<'_>, input: RssFeedInput) -> Result<RssFeed> {
         validate_feed_input(&input)?;
+        check_feed_name(&input.name, None)?;
         check_template_input(&[], input.default_metadata.as_deref())?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
@@ -112,6 +113,7 @@ impl RssMutation {
                         "database error: RSS feed {id} not found"
                     )));
                 };
+                check_feed_name(&input.name, Some(&existing.name))?;
                 check_template_input(
                     &existing.default_metadata,
                     input.default_metadata.as_deref(),
@@ -252,6 +254,22 @@ impl RssMutation {
     }
 
     // ── Schedules ───────────────────────────────────────────────────────
+}
+
+// The longest feed name, in bytes. An item's job carries it as
+// `rss.feed_name`.
+const MAX_RSS_FEED_NAME_BYTES: usize = 256;
+
+// A feed name being set or changed is at most `MAX_RSS_FEED_NAME_BYTES`. A
+// feed keeping the name it has is not refused for it, so a feed saved with
+// a longer name can still have its other fields edited.
+fn check_feed_name(name: &str, existing: Option<&str>) -> Result<()> {
+    if name.len() > MAX_RSS_FEED_NAME_BYTES && existing != Some(name) {
+        return Err(invalid_input(format!(
+            "an RSS feed name is at most {MAX_RSS_FEED_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
@@ -485,5 +503,36 @@ mod tests {
         assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 2))).is_ok());
         assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 1))).is_ok());
         assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 3))).is_err());
+    }
+
+    // A feed's name is bounded where it is set or changed, refused as
+    // invalid input as the feed's other inputs are. A feed keeping a longer
+    // name it already has is not refused for it.
+    #[test]
+    fn an_rss_feed_name_is_bounded() {
+        let code = |error: async_graphql::Error| {
+            error.extensions.expect("extensions").get("code").cloned()
+        };
+        let fits = "n".repeat(MAX_RSS_FEED_NAME_BYTES);
+        let long = "n".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
+        let longer = "m".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
+
+        // Create.
+        assert!(check_feed_name(&fits, None).is_ok());
+        assert_eq!(
+            code(check_feed_name(&long, None).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        // Update: kept, changed to a long name, shortened.
+        assert!(check_feed_name(&long, Some(&long)).is_ok());
+        assert_eq!(
+            code(check_feed_name(&longer, Some(&long)).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        assert_eq!(
+            code(check_feed_name(&long, Some("Short")).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        assert!(check_feed_name(&fits, Some(&long)).is_ok());
     }
 }

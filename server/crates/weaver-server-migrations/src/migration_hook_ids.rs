@@ -24,6 +24,10 @@ pub fn is_known_migration_hook_id(hook_id: &str) -> bool {
             | "dns_profiles_from_proxies_v125"
             | "fill_torrent_private_v126"
             | "move_torrent_metainfo_outputs_v140"
+            | "move_job_attributes_v156"
+            | "move_rss_attributes_v157"
+            | "move_history_attributes_v158"
+            | "move_candidate_attributes_v159"
     )
 }
 

@@ -30,7 +30,7 @@ fn sample_history_row(job_id: u64, name: &str) -> JobHistoryRow {
         nzb_path: Some(format!("/nzb/{name}.nzb")),
         created_at: 1_717_171_700,
         completed_at: 1_717_171_760,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }

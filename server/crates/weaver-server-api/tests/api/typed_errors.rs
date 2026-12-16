@@ -188,3 +188,170 @@ async fn an_open_bind_under_strict_security_is_strict_security() {
         "STRICT_SECURITY",
     );
 }
+
+// The first error's `extensions.code` and `extensions.reason`.
+fn bound(resp: &async_graphql::Response) -> (Option<Value>, Option<Value>) {
+    let extensions = resp
+        .errors
+        .first()
+        .expect("an error")
+        .extensions
+        .as_ref()
+        .expect("extensions");
+    (
+        extensions.get("code").cloned(),
+        extensions.get("reason").cloned(),
+    )
+}
+
+fn attribute_inputs(count: usize) -> String {
+    (0..count)
+        .map(|at| format!(r#"{{ key: "key{at}", value: "v" }}"#))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// Every GraphQL intake of job attributes refuses a list past a bound with
+// `INVALID_INPUT` and the bound under `reason`: a submission, an edit of a
+// queued job, and an RSS feed's and rule's template. A batch edit refuses
+// the job under `INVALID_INPUT`.
+#[tokio::test]
+async fn attributes_past_a_bound_are_refused_with_the_bound_as_reason() {
+    use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+    let h = TestHarness::new().await;
+    let past = (
+        Some(Value::from("INVALID_INPUT")),
+        Some(Value::from("ATTRIBUTE_COUNT")),
+    );
+    let nzb = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        crate::common::make_test_nzb("bounded").as_bytes(),
+    );
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ submitNzb(input: {{ nzbBase64: "{nzb}", filename: "bounded.nzb", attributes: [{}] }}) {{ accepted }} }}"#,
+            attribute_inputs(MAX_ATTRIBUTES + 1)
+        ))
+        .await;
+    assert_eq!(bound(&resp), past);
+
+    // A job at the bound takes no further attribute, the priority among
+    // them.
+    let pairs: Vec<(String, String)> = (0..MAX_ATTRIBUTES)
+        .map(|at| (format!("key{at}"), "v".to_string()))
+        .collect();
+    let pairs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let id = h
+        .submit_test_nzb_with_options("at-the-bound", None, None, &pairs)
+        .await;
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ updateJobs(ids: [{id}], priority: "high") }}"#
+        ))
+        .await;
+    assert_eq!(bound(&resp), past);
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ setQueueItemsPriority(target: {{ ids: [{id}] }}, priority: HIGH) {{
+                matched applied refused {{ id code reason }}
+            }} }}"#
+        ))
+        .await;
+    assert_no_errors(&resp);
+    assert_eq!(
+        crate::common::response_data(&resp)["setQueueItemsPriority"],
+        serde_json::json!({
+            "matched": 1,
+            "applied": 0,
+            "refused": [{ "id": id, "code": "INVALID_INPUT", "reason": "ATTRIBUTE_COUNT" }],
+        })
+    );
+    // Any other refusal carries no reason.
+    let resp = h
+        .execute(
+            r#"mutation { setQueueItemsPriority(target: { ids: [987654] }, priority: HIGH) {
+                refused { id code reason }
+            } }"#,
+        )
+        .await;
+    assert_no_errors(&resp);
+    assert_eq!(
+        crate::common::response_data(&resp)["setQueueItemsPriority"]["refused"],
+        serde_json::json!([{ "id": 987654, "code": "NOT_FOUND", "reason": null }])
+    );
+
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ addRssFeed(input: {{ name: "bounded", url: "https://example.com/rss", enabled: true, defaultMetadata: [{}] }}) {{ id }} }}"#,
+            attribute_inputs(MAX_ATTRIBUTES + 1)
+        ))
+        .await;
+    assert_eq!(bound(&resp), past);
+    let resp = h
+        .execute(
+            r#"mutation { addRssFeed(input: { name: "plain", url: "https://example.com/rss", enabled: true }) { id } }"#,
+        )
+        .await;
+    assert_no_errors(&resp);
+    let feed_id = crate::common::response_data(&resp)["addRssFeed"]["id"]
+        .as_u64()
+        .unwrap();
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ addRssRule(feedId: {feed_id}, input: {{ enabled: true, action: ACCEPT, sortOrder: 0, metadata: [{}] }}) {{ id }} }}"#,
+            attribute_inputs(MAX_ATTRIBUTES + 1)
+        ))
+        .await;
+    assert_eq!(bound(&resp), past);
+}
+
+// The keys an RSS add appends are not counted toward a client's bounds,
+// whoever gives them, and are refused past their own byte bound with the
+// same reason as any other list past a byte bound.
+#[tokio::test]
+async fn the_rss_added_keys_are_bounded_on_their_own() {
+    use weaver_server_core::history::attributes::{MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES};
+    let h = TestHarness::new().await;
+    let nzb = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        crate::common::make_test_nzb("rss-bounded").as_bytes(),
+    );
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ submitNzb(input: {{ nzbBase64: "{nzb}", filename: "rss-bounded.nzb", attributes: [{{ key: "rss.feed_name", value: "{}" }}] }}) {{ accepted }} }}"#,
+            "f".repeat(MAX_ATTRIBUTE_BYTES)
+        ))
+        .await;
+    assert_eq!(
+        bound(&resp),
+        (
+            Some(Value::from("INVALID_INPUT")),
+            Some(Value::from("ATTRIBUTE_BYTES")),
+        )
+    );
+
+    // One short of the client bound with three RSS keys beside it: the
+    // priority edit makes the client part full and is taken.
+    let mut pairs: Vec<(String, String)> = (0..MAX_ATTRIBUTES - 1)
+        .map(|at| (format!("key{at}"), "v".to_string()))
+        .collect();
+    for key in ["rss.feed_id", "rss.feed_name", "rss.item_title"] {
+        pairs.push((key.to_string(), "x".repeat(200)));
+    }
+    let pairs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let id = h
+        .submit_test_nzb_with_options("rss-at-the-bound", None, None, &pairs)
+        .await;
+    let resp = h
+        .execute(&format!(
+            r#"mutation {{ updateJobs(ids: [{id}], priority: "high") }}"#
+        ))
+        .await;
+    assert_no_errors(&resp);
+}

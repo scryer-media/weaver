@@ -253,14 +253,21 @@ fn update_row(
     if edits_metadata {
         // The list as it stands with the edits already pending, against the
         // list these edits would leave.
-        let mut before = row.report.job.metadata.clone();
+        let mut before = row.report.job.metadata.to_vec();
         if let Some(previous) = &row.intents.update {
             previous.apply_to_metadata(&mut before);
         }
-        let mut after = row.report.job.metadata.clone();
+        let mut after = row.report.job.metadata.to_vec();
         pending.apply_to_metadata(&mut after);
-        weaver_server_jobs::jobs::attributes::check_attribute_edit(&before, &after)
-            .map_err(|limit| SchedulerError::InvalidInput(limit.to_string()))?;
+        // Refused as a history edit is: `INVALID_INPUT`, the bound under
+        // `reason`.
+        weaver_server_jobs::jobs::attributes::check_attribute_edit(&before, &after).map_err(
+            |limit| {
+                SchedulerError::State(weaver_server_db::persistence::StateError::Refused(
+                    limit.into(),
+                ))
+            },
+        )?;
     }
     if update.name.is_some() {
         row.intents.rename_to = update.name.clone();
@@ -282,9 +289,13 @@ pub(super) fn apply_update(job: &mut crate::JobInfo, update: &JobUpdate) {
         FieldUpdate::Clear => job.password = None,
         FieldUpdate::Set(value) => job.password = Some(value.clone()),
     }
-    update.apply_to_metadata(&mut job.metadata);
+    // The list is shared with every earlier report of the job: an edit
+    // builds a new one and leaves theirs as it was.
+    update.apply_to_shared_metadata(&mut job.metadata);
     if let Some(name) = &update.name {
         job.name = name.clone();
-        crate::ingest::set_renamed_title(&mut job.metadata, name);
+        weaver_server_base::ingest::metadata::edit_shared(&mut job.metadata, |list| {
+            crate::ingest::set_renamed_title(list, name)
+        });
     }
 }

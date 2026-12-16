@@ -57,7 +57,7 @@ fn history_row(job_id: u64) -> JobHistoryRow {
         nzb_path: None,
         created_at: 1_767_000_000,
         completed_at: 1_767_000_090,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }

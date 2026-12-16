@@ -64,6 +64,80 @@ fn rss_feed_and_rule_roundtrip() {
     assert!(db.list_rss_rules(1).unwrap().is_empty());
 }
 
+fn attribute_rows(db: &Database, table: &'static str, owner: &'static str) -> Vec<(i64, i64)> {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        let rows = SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            &format!("SELECT {owner} AS owner, position FROM {table} ORDER BY {owner}, position"),
+            &[],
+        )
+        .await?;
+        rows.iter()
+            .map(|row| Ok((row.i64("owner")?, row.i64("position")?)))
+            .collect()
+    })
+    .unwrap()
+}
+
+// A feed's and a rule's attributes keep their order and duplicates through
+// an edit and a list read, a rule's removal takes its rows, and a feed's
+// removal takes its own rows and its rules'.
+#[test]
+fn rss_attributes_are_rows_of_their_owner() {
+    let db = Database::open_in_memory().unwrap();
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let mut feed = sample_feed(1);
+    feed.default_metadata = pairs(&[("a", "1"), ("a", "1"), ("b", "2")]);
+    db.insert_rss_feed(&feed).unwrap();
+    db.insert_rss_feed(&sample_feed(2)).unwrap();
+    let mut rule = sample_rule(10, 1);
+    rule.metadata = pairs(&[("x", "1"), ("y", "2"), ("z", "3")]);
+    db.insert_rss_rule(&rule).unwrap();
+    db.insert_rss_rule(&sample_rule(11, 1)).unwrap();
+    db.insert_rss_rule(&sample_rule(20, 2)).unwrap();
+
+    rule.metadata = pairs(&[("x", "1"), ("w", "9")]);
+    db.update_rss_rule(&rule).unwrap();
+    feed.default_metadata = Vec::new();
+    db.update_rss_feed(&feed).unwrap();
+    assert_eq!(db.get_rss_feed(1).unwrap(), Some(feed.clone()));
+    assert_eq!(db.list_rss_rules(1).unwrap()[0].metadata, rule.metadata);
+    assert_eq!(
+        db.list_rss_feeds().unwrap()[1].default_metadata,
+        sample_feed(2).default_metadata
+    );
+    assert_eq!(
+        attribute_rows(&db, "rss_rule_attributes", "rule_id"),
+        vec![(10, 0), (10, 1), (11, 0), (20, 0)]
+    );
+
+    assert!(db.delete_rss_rule(11).unwrap());
+    assert_eq!(
+        attribute_rows(&db, "rss_rule_attributes", "rule_id"),
+        vec![(10, 0), (10, 1), (20, 0)]
+    );
+    assert!(db.delete_rss_feed(2).unwrap());
+    assert_eq!(
+        attribute_rows(&db, "rss_feed_attributes", "feed_id"),
+        vec![]
+    );
+    assert_eq!(
+        attribute_rows(&db, "rss_rule_attributes", "rule_id"),
+        vec![(10, 0), (10, 1)]
+    );
+    assert!(db.delete_rss_feed(1).unwrap());
+    assert_eq!(
+        attribute_rows(&db, "rss_rule_attributes", "rule_id"),
+        vec![]
+    );
+}
+
 #[test]
 fn rss_seen_items_dedupe_and_purge() {
     let db = Database::open_in_memory().unwrap();

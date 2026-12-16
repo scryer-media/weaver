@@ -15,7 +15,10 @@ use sqlx::{
 use crate::StateError;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlConn, SqlRuntime, StoreDatastore};
-use crate::schema_migrations::history_search_key_v88::fill_history_search_columns;
+use crate::schema_migrations::history_attributes_v158;
+use crate::schema_migrations::history_search_key_v88::{
+    HistoryAttributesAt, fill_history_search_columns,
+};
 
 pub mod archive;
 pub mod automatic;
@@ -51,6 +54,8 @@ pub const LEGACY_V1_STABLE_TABLES: &[&str] = &[
     "bandwidth_usage_minute_buckets",
     "rss_feeds",
     "rss_rules",
+    "rss_feed_attributes",
+    "rss_rule_attributes",
     "rss_seen_items",
 ];
 
@@ -60,6 +65,8 @@ const LEGACY_V1_CLEAR_IMPORT_TABLES: &[&str] = &[
     "proxy_profiles",
     "metrics_history_chunks",
     "rss_seen_items",
+    "rss_rule_attributes",
+    "rss_feed_attributes",
     "rss_rules",
     "rss_feeds",
     "integration_events",
@@ -76,36 +83,12 @@ const LEGACY_V1_CLEAR_IMPORT_TABLES: &[&str] = &[
 
 const MIGRATION_LEDGER_TABLE: &str = "_sqlx_migrations";
 
-const SANITIZE_JOB_HISTORY_METADATA_SQL: &str = "UPDATE job_history
-        SET metadata = CASE
-            WHEN metadata IS NULL OR NOT json_valid(metadata) THEN metadata
-            ELSE (
-                SELECT COALESCE(json_group_array(json(attr.value)), '[]')
-                  FROM json_each(metadata) AS attr
-                 WHERE COALESCE(json_extract(attr.value, '$[0]'), '') NOT IN (
-                    '__weaver_diagnostic_source_job_id',
-                    '__weaver_diagnostic_include_server_hostnames'
-                 )
-            )
-        END";
-
-const REBUILD_JOB_HISTORY_ATTRIBUTES_SQL: &str =
-    "INSERT OR IGNORE INTO job_history_attributes (job_id, key, value, completed_at)
-     SELECT
-         h.job_id,
-         json_extract(attr.value, '$[0]') AS key,
-         json_extract(attr.value, '$[1]') AS value,
-         h.completed_at
-     FROM job_history h,
-          json_each(CASE WHEN json_valid(h.metadata) THEN h.metadata ELSE '[]' END) AS attr
-     WHERE h.metadata IS NOT NULL
-       AND json_valid(h.metadata)
-       AND json_type(attr.value) = 'array'
-       AND json_array_length(attr.value) = 2
-       AND json_type(attr.value, '$[0]') = 'text'
-       AND json_type(attr.value, '$[1]') = 'text'
-       AND json_extract(attr.value, '$[0]') != '__weaver_client_request_id'
-       AND json_extract(attr.value, '$[0]') NOT IN ('rss.item_url', 'rss.item_id')";
+// The history attributes a restore leaves out: those a diagnostics bundle
+// marks its jobs with.
+const UNRESTORED_HISTORY_ATTRIBUTES: &str = "key IN (
+        '__weaver_diagnostic_source_job_id',
+        '__weaver_diagnostic_include_server_hostnames'
+    )";
 
 #[derive(Debug, Clone)]
 pub struct StableStateExport {
@@ -138,6 +121,58 @@ async fn table_has_column(
     Ok(false)
 }
 
+// The statements that give a bundle from before the RSS attribute tables
+// those tables, filled from the JSON lists on its feeds and rules: each
+// list's key and value pairs as rows, in order, any other element passed
+// over, and text that is not a list as none, as the migration carries it. A
+// bundle that has the tables needs none.
+async fn legacy_rss_attributes_sql(
+    conn: &mut SqliteConnection,
+    schema: &'static str,
+) -> Result<String, StateError> {
+    let mut sql = String::new();
+    for (target, owner, table, column) in [
+        (
+            "rss_feed_attributes",
+            "feed_id",
+            "rss_feeds",
+            "default_metadata",
+        ),
+        ("rss_rule_attributes", "rule_id", "rss_rules", "metadata"),
+    ] {
+        if table_has_column(conn, schema, target, owner).await? {
+            continue;
+        }
+        sql.push_str(&format!(
+            "CREATE TABLE {schema}.{target} (
+                 {owner} INTEGER NOT NULL,
+                 position INTEGER NOT NULL,
+                 key TEXT NOT NULL,
+                 value TEXT NOT NULL,
+                 PRIMARY KEY ({owner}, position)
+             );"
+        ));
+        if table_has_column(conn, schema, table, column).await? {
+            sql.push_str(&format!(
+                "INSERT INTO {schema}.{target} ({owner}, position, key, value)
+                 SELECT o.id,
+                        ROW_NUMBER() OVER (PARTITION BY o.id ORDER BY CAST(a.key AS INTEGER)) - 1,
+                        json_extract(a.value, '$[0]'), json_extract(a.value, '$[1]')
+                   FROM {schema}.{table} o,
+                        json_each(CASE WHEN json_valid(o.{column}) THEN o.{column} ELSE '[]' END) a
+                  WHERE o.{column} IS NOT NULL
+                    AND json_valid(o.{column})
+                    AND json_type(o.{column}) = 'array'
+                    AND json_type(a.value) = 'array'
+                    AND json_array_length(a.value) = 2
+                    AND json_type(a.value, '$[0]') = 'text'
+                    AND json_type(a.value, '$[1]') = 'text';"
+            ));
+        }
+    }
+    Ok(sql)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "writer gate: writes a backup file on its own connection, never the live database"
@@ -166,17 +201,12 @@ async fn copy_stable_tables_to_backup(
         .copied()
         .chain(std::iter::once(MIGRATION_LEDGER_TABLE))
     {
-        if table == "job_history_attributes" {
-            continue;
-        }
-
         let sql = format!("INSERT INTO {table} SELECT * FROM src.{table}");
         sqlx::raw_sql(AssertSqlSafe(sql.as_str()))
             .execute(&mut export_conn)
             .await
             .map_err(db_err)?;
     }
-    rebuild_job_history_attributes(&mut export_conn).await?;
     create_backup_indexes(&mut export_conn).await?;
 
     sqlx::raw_sql("DETACH DATABASE src")
@@ -343,11 +373,21 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         .connect()
         .await
         .map_err(db_err)?;
-    sqlx::raw_sql(SANITIZE_JOB_HISTORY_METADATA_SQL)
-        .execute(&mut source)
-        .await
-        .map_err(db_err)?;
-    rebuild_job_history_attributes(&mut source).await?;
+    history_attributes_v158::carry_bundle(&mut source, "main").await?;
+    sqlx::raw_sql(AssertSqlSafe(
+        format!("DELETE FROM job_history_attributes WHERE {UNRESTORED_HISTORY_ATTRIBUTES}")
+            .as_str(),
+    ))
+    .execute(&mut source)
+    .await
+    .map_err(db_err)?;
+    let rss_attributes = legacy_rss_attributes_sql(&mut source, "main").await?;
+    if !rss_attributes.is_empty() {
+        sqlx::raw_sql(AssertSqlSafe(rss_attributes.as_str()))
+            .execute(&mut source)
+            .await
+            .map_err(db_err)?;
+    }
     let mut tx = pool.begin().await.map_err(db_err)?;
 
     for table in LEGACY_V1_CLEAR_IMPORT_TABLES {
@@ -487,7 +527,11 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         }
     }
     copy_legacy_history_nzbs_to_postgres(&mut source, &mut tx).await?;
-    fill_history_search_columns(&mut SqlConn::Postgres(&mut tx)).await?;
+    fill_history_search_columns(
+        &mut SqlConn::Postgres(&mut tx),
+        HistoryAttributesAt::AttributeRows,
+    )
+    .await?;
 
     for (table, column) in [
         ("api_keys", "id"),
@@ -611,40 +655,6 @@ async fn create_backup_indexes(conn: &mut SqliteConnection) -> Result<(), StateE
                 .map_err(db_err)?;
         }
     }
-    Ok(())
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "writer gate: writes a backup file on its own connection, never the live database"
-)]
-async fn rebuild_job_history_attributes(conn: &mut SqliteConnection) -> Result<(), StateError> {
-    sqlx::raw_sql("DELETE FROM job_history_attributes")
-        .execute(&mut *conn)
-        .await
-        .map_err(db_err)?;
-    sqlx::raw_sql(REBUILD_JOB_HISTORY_ATTRIBUTES_SQL)
-        .execute(conn)
-        .await
-        .map_err(db_err)?;
-    Ok(())
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "writer gate: runs under run_serialized_sqlite_connection, which holds the gate"
-)]
-async fn rebuild_job_history_attributes_tx(
-    tx: &mut Transaction<'_, Sqlite>,
-) -> Result<(), StateError> {
-    sqlx::raw_sql("DELETE FROM job_history_attributes")
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err)?;
-    sqlx::raw_sql(REBUILD_JOB_HISTORY_ATTRIBUTES_SQL)
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err)?;
     Ok(())
 }
 
@@ -784,6 +794,15 @@ impl OperationsBackupQueries for SqlDatabase {
                             .map_err(db_err)?;
 
                         let import_result = async {
+                            history_attributes_v158::carry_bundle(&mut conn, "src").await?;
+                            let rss_attributes =
+                                legacy_rss_attributes_sql(&mut conn, "src").await?;
+                            if !rss_attributes.is_empty() {
+                                sqlx::raw_sql(AssertSqlSafe(rss_attributes.as_str()))
+                                    .execute(&mut *conn)
+                                    .await
+                                    .map_err(db_err)?;
+                            }
                             let src_optional_recovery_bytes = if table_has_column(
                                 &mut conn,
                                 "src",
@@ -1037,37 +1056,35 @@ impl OperationsBackupQueries for SqlDatabase {
                                      (job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
                                       optional_recovery_bytes, optional_recovery_downloaded_bytes,
                                       failed_bytes, health, category, output_dir, nzb_path, created_at,
-                                      completed_at, metadata, post_processing_summary,
+                                      completed_at, post_processing_summary,
                                       server_attribution)
                                      SELECT job_id, {src_job_hash}, name, status, error_message, total_bytes, downloaded_bytes,
                                             {src_optional_recovery_bytes}, {src_optional_recovery_downloaded_bytes},
                                             failed_bytes, health, category, output_dir, nzb_path, created_at, completed_at,
-                                            CASE
-                                                WHEN metadata IS NULL OR NOT json_valid(metadata) THEN metadata
-                                                ELSE (
-                                                    SELECT COALESCE(json_group_array(json(attr.value)), '[]')
-                                                      FROM json_each(metadata) AS attr
-                                                     WHERE COALESCE(json_extract(attr.value, '$[0]'), '') NOT IN (
-                                                        '__weaver_diagnostic_source_job_id',
-                                                        '__weaver_diagnostic_include_server_hostnames'
-                                                     )
-                                                )
-                                            END AS metadata,
                                             {src_post_processing_summary},
                                             {src_server_attribution}
                                      FROM src.job_history;
+                                 INSERT INTO job_history_attributes
+                                     (job_id, position, key, value, public, completed_at)
+                                     SELECT job_id, position, key, value, public, completed_at
+                                       FROM src.job_history_attributes
+                                      WHERE NOT ({UNRESTORED_HISTORY_ATTRIBUTES});
                                  INSERT INTO job_events (id, job_id, timestamp, kind, message, file_id)
                                      SELECT id, job_id, timestamp, kind, message, file_id FROM src.job_events;
                                  INSERT INTO bandwidth_usage_minute_buckets (bucket_epoch_minute, metered, payload_bytes)
                                      SELECT bucket_epoch_minute, {src_bandwidth_metered}, payload_bytes FROM src.bandwidth_usage_minute_buckets;
                                  INSERT INTO rss_feeds
-                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, default_metadata, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures)
-                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, default_metadata, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures
+                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures)
+                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures
                                      FROM src.rss_feeds;
                                  INSERT INTO rss_rules
-                                     (id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override, metadata)
-                                     SELECT id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override, metadata
+                                     (id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override)
+                                     SELECT id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override
                                      FROM src.rss_rules;
+                                 INSERT INTO rss_feed_attributes (feed_id, position, key, value)
+                                     SELECT feed_id, position, key, value FROM src.rss_feed_attributes;
+                                 INSERT INTO rss_rule_attributes (rule_id, position, key, value)
+                                     SELECT rule_id, position, key, value FROM src.rss_rule_attributes;
                                  INSERT INTO rss_seen_items
                                      (feed_id, item_id, item_title, published_at, size_bytes, decision, seen_at, job_id, item_url, error)
                                      SELECT feed_id, item_id, item_title, published_at, size_bytes, decision, seen_at, job_id, item_url, error
@@ -1079,8 +1096,11 @@ impl OperationsBackupQueries for SqlDatabase {
                             .execute(&mut *tx)
                             .await
                             .map_err(db_err)?;
-                            rebuild_job_history_attributes_tx(&mut tx).await?;
-                            fill_history_search_columns(&mut SqlConn::Sqlite(&mut tx)).await?;
+                            fill_history_search_columns(
+                                &mut SqlConn::Sqlite(&mut tx),
+                                HistoryAttributesAt::AttributeRows,
+                            )
+                            .await?;
 
                             // Archives created before proxy routing omit these tables.
                             // Restore both together so a restricted consumer cannot lose its policy.

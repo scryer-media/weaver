@@ -701,12 +701,17 @@ pub struct QueueBatchTarget {
 
 /// One job a batch did not change, and why: `NOT_FOUND` for an id the queue
 /// does not hold, `CONFLICT` for a job that refuses the change now,
-/// `INTERNAL` otherwise.
+/// `INVALID_INPUT` for a change past a job's attribute bounds, `INTERNAL`
+/// otherwise.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct QueueBatchRefusal {
     pub id: u64,
     pub code: String,
     pub message: String,
+    /// The bound an `INVALID_INPUT` refusal names, as the error extension
+    /// `reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
+    /// `ATTRIBUTE_BYTES`. Null for any other refusal.
+    pub reason: Option<String>,
 }
 
 /// What a batch did: how many jobs it named, how many took the change, and

@@ -124,7 +124,7 @@ fn fixture(saved: Saved) -> Fixture {
                 .map(|part| u64::from(part.bytes))
                 .sum(),
             category: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             files,
         },
         sources,

@@ -202,7 +202,7 @@ fn every_name_table_reaches_its_job() {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: Some(r#"[["request","History Attribute"]]"#.to_string()),
+            metadata: [("request".to_string(), "History Attribute".to_string())].into(),
             server_attribution: None,
             archived_at: None,
         },

@@ -469,7 +469,7 @@ mod tests {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         }
@@ -608,7 +608,7 @@ mod tests {
                     name: "Active fixture".into(),
                     password: None,
                     category: None,
-                    metadata: vec![],
+                    metadata: Default::default(),
                     files: vec![],
                     total_bytes: 0,
                 },

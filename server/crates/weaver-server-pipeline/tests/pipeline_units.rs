@@ -261,6 +261,7 @@ mod pipeline {
         use weaver_server_pipeline::jobs::JobId;
         use weaver_server_pipeline::jobs::handle::JobInfo;
 
+        mod history_list_tests;
         mod label_tests;
 
         mod admission {

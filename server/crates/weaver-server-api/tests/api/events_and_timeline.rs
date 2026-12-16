@@ -172,7 +172,7 @@ async fn job_detail_snapshot_names_the_servers_that_served_an_archived_job() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_060,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: Some(format!(
             r#"[{{"s":{stale_server_id},"a":2,"b":2048}},{{"s":{server_id},"a":7,"b":7168}}]"#
         )),
@@ -417,7 +417,7 @@ async fn job_detail_snapshot_carries_the_newest_100_events_and_the_count() {
         nzb_path: None,
         created_at: 1_000,
         completed_at: 2_000,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol: weaver_server_core::Protocol::Nzb,
         archived_at: None,

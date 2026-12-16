@@ -6,7 +6,10 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
-use super::repository::{decode_categories, decode_metadata, map_seen_item_row, parse_action_sql};
+use super::repository::{decode_categories, map_seen_item_row, parse_action_sql};
+use weaver_server_db::persistence::attribute_rows::{
+    AttributeReader, AttributeTable, RSS_FEED_ATTRIBUTES, RSS_RULE_ATTRIBUTES, list_of,
+};
 
 pub trait ScheduleStore: std::ops::Deref<Target = Database> {
     fn schedule_cache(&self) -> &ScheduleCache;
@@ -32,14 +35,29 @@ impl Default for ScheduleCache {
 
 const RSS_FEED_SELECT: &str =
     "SELECT id, name, url, enabled, poll_interval_secs, username, password,
-        default_category, default_metadata, etag, last_modified, last_polled_at,
+        default_category, etag, last_modified, last_polled_at,
         last_success_at, last_error, consecutive_failures
    FROM rss_feeds";
 
 const RSS_RULE_SELECT: &str =
     "SELECT id, feed_id, sort_order, enabled, action, title_regex, item_categories,
-        min_size_bytes, max_size_bytes, category_override, metadata
+        min_size_bytes, max_size_bytes, category_override
    FROM rss_rules";
+
+// The attributes of each of `owners`, from `table`'s rows: one statement
+// per bind-safe chunk.
+async fn attributes_of(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    table: AttributeTable,
+    owners: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<(String, String)>>, StateError> {
+    Ok(table
+        .load(AttributeReader::Store(datastore), owners)
+        .await?
+        .into_iter()
+        .map(|(owner, rows)| (owner, list_of(rows)))
+        .collect())
+}
 
 const RSS_SEEN_SELECT: &str =
     "SELECT feed_id, item_id, item_title, published_at, size_bytes, decision,
@@ -132,6 +150,11 @@ impl RssQueries for Database {
                     .or_default()
                     .push(row.text("instance_id")?);
             }
+            let ids = rows
+                .iter()
+                .map(|row| row.i64("id"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut attributes = attributes_of(&datastore, RSS_FEED_ATTRIBUTES, &ids).await?;
             rows.into_iter()
                 .map(|row| {
                     let mut feed = rss_feed_from_sql(row)?;
@@ -139,6 +162,8 @@ impl RssQueries for Database {
                     feed.url =
                         maybe_decrypt(encryption_key.as_ref(), Some(feed.url)).unwrap_or_default();
                     feed.scripts = attached.remove(&feed.id).unwrap_or_default();
+                    feed.default_metadata =
+                        attributes.remove(&i64::from(feed.id)).unwrap_or_default();
                     Ok(feed)
                 })
                 .collect()
@@ -173,6 +198,11 @@ impl RssQueries for Database {
             .into_iter()
             .map(|row| row.text("instance_id"))
             .collect::<Result<_, _>>()?;
+            feed.default_metadata = list_of(
+                RSS_FEED_ATTRIBUTES
+                    .load_one(AttributeReader::Store(&datastore), i64::from(id))
+                    .await?,
+            );
             Ok(Some(feed))
         })
     }
@@ -186,21 +216,40 @@ impl RssQueries for Database {
                 &[SqlArg::I64(i64::from(feed_id))],
             )
             .await?;
-            rows.into_iter().map(rss_rule_from_sql).collect()
+            let ids = rows
+                .iter()
+                .map(|row| row.i64("id"))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut attributes = attributes_of(&datastore, RSS_RULE_ATTRIBUTES, &ids).await?;
+            rows.into_iter()
+                .map(|row| {
+                    let mut rule = rss_rule_from_sql(row)?;
+                    rule.metadata = attributes.remove(&i64::from(rule.id)).unwrap_or_default();
+                    Ok(rule)
+                })
+                .collect()
         })
     }
 
     fn get_rss_rule(&self, id: u32) -> Result<Option<RssRuleRow>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
+            let Some(row) = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!("{RSS_RULE_SELECT} WHERE id = {{}}"),
                 &[SqlArg::I64(i64::from(id))],
             )
             .await?
-            .map(rss_rule_from_sql)
-            .transpose()
+            else {
+                return Ok(None);
+            };
+            let mut rule = rss_rule_from_sql(row)?;
+            rule.metadata = list_of(
+                RSS_RULE_ATTRIBUTES
+                    .load_one(AttributeReader::Store(&datastore), i64::from(id))
+                    .await?,
+            );
+            Ok(Some(rule))
         })
     }
 
@@ -451,7 +500,8 @@ fn rss_feed_from_sql(row: SqlRow) -> Result<RssFeedRow, StateError> {
         username: row.opt_text("username")?,
         password: row.opt_text("password")?,
         default_category: row.opt_text("default_category")?,
-        default_metadata: decode_metadata(row.opt_text("default_metadata")?),
+        // Read from its own rows by the caller.
+        default_metadata: Vec::new(),
         etag: row.opt_text("etag")?,
         last_modified: row.opt_text("last_modified")?,
         last_polled_at: row.opt_i64("last_polled_at")?,
@@ -474,6 +524,7 @@ fn rss_rule_from_sql(row: SqlRow) -> Result<RssRuleRow, StateError> {
         min_size_bytes: row.opt_i64("min_size_bytes")?.map(|value| value as u64),
         max_size_bytes: row.opt_i64("max_size_bytes")?.map(|value| value as u64),
         category_override: row.opt_text("category_override")?,
-        metadata: decode_metadata(row.opt_text("metadata")?),
+        // Read from its own rows by the caller.
+        metadata: Vec::new(),
     })
 }

@@ -58,6 +58,13 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
     record.unpack_in_force = Some(true);
     record.upload_limit = Some(0);
     record.download_limit = Some(5_000_000_000);
+    // Attributes in their order, one key twice.
+    record.metadata = vec![
+        ("tier".to_owned(), "1".to_owned()),
+        ("rss.feed_name".to_owned(), "feed".to_owned()),
+        ("tier".to_owned(), "2".to_owned()),
+    ]
+    .into();
 
     assert_eq!(
         db.insert_torrent(&record, &trackers()).unwrap(),
@@ -65,6 +72,17 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
     );
 
     assert_eq!(db.get_torrent(JobId(7)).unwrap(), Some(record.clone()));
+    assert_eq!(
+        db.torrent_metadata(JobId(7)).unwrap(),
+        record.metadata.to_vec()
+    );
+    assert_eq!(db.list_torrents().unwrap(), vec![record.clone()]);
+    assert_eq!(
+        db.restored_torrents(&[JobId(7)]).unwrap()[0]
+            .record
+            .metadata,
+        record.metadata
+    );
     assert_eq!(
         db.torrent_job_by_infohash(&[Infohash::V1([1; 20])])
             .unwrap(),
@@ -386,6 +404,7 @@ fn deleting_a_torrent_removes_its_rows() {
     let db = Database::open_in_memory().unwrap();
     let mut record = torrent(5, Some([5; 20]), None);
     record.metainfo = Some(bytes::Bytes::from_static(b"d4:infodee"));
+    record.metadata = vec![("tier".to_owned(), "1".to_owned())].into();
     db.insert_torrent(&record, &trackers()).unwrap();
     assert!(
         db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], None, false)
@@ -393,6 +412,7 @@ fn deleting_a_torrent_removes_its_rows() {
     );
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 1);
     assert_eq!(rows_of(&db, "torrent_outputs", 5), 1);
+    assert_eq!(rows_of(&db, "job_attributes", 5), 1);
 
     assert!(db.delete_torrent(JobId(5)).unwrap());
     assert_eq!(db.get_torrent(JobId(5)).unwrap(), None);
@@ -400,6 +420,7 @@ fn deleting_a_torrent_removes_its_rows() {
     assert_eq!(db.get_torrent_counters(JobId(5)).unwrap(), None);
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 0);
     assert_eq!(rows_of(&db, "torrent_outputs", 5), 0);
+    assert_eq!(rows_of(&db, "job_attributes", 5), 0);
     assert!(!db.delete_torrent(JobId(5)).unwrap());
 
     // The hash is free again once the job is gone.
@@ -1377,7 +1398,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
     const REMOVED: u64 = 150;
     let db = Database::open_in_memory().unwrap();
     let kept = |job_id: u64| {
-        serde_json::to_string(&[
+        [
             ("rss.feed_name", "feed".to_owned()),
             ("rss.item_id", format!("guid-{job_id}")),
             (
@@ -1385,10 +1406,11 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
                 format!("https://tracker.example/dl/{job_id}?passkey=0123abcd"),
             ),
             ("label", "kept".to_owned()),
-        ])
-        .unwrap()
+        ]
+        .map(|(key, value)| (key.to_owned(), value))
+        .to_vec()
     };
-    let row = |job_id: u64, protocol, metadata: Option<String>| crate::JobHistoryRow {
+    let row = |job_id: u64, protocol, metadata: Vec<(String, String)>| crate::JobHistoryRow {
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
@@ -1405,61 +1427,36 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata,
+        metadata: metadata.into(),
         server_attribution: None,
         protocol,
         archived_at: None,
     };
     // More than two pages of removed torrents, none with a torrent row.
     for job_id in 1..=REMOVED {
-        db.insert_job_history(&row(
-            job_id,
-            crate::jobs::Protocol::Torrent,
-            Some(kept(job_id)),
-        ))
-        .unwrap();
+        db.insert_job_history(&row(job_id, crate::jobs::Protocol::Torrent, kept(job_id)))
+            .unwrap();
     }
     let usenet = REMOVED + 1;
-    db.insert_job_history(&row(usenet, crate::jobs::Protocol::Nzb, Some(kept(usenet))))
+    db.insert_job_history(&row(usenet, crate::jobs::Protocol::Nzb, kept(usenet)))
         .unwrap();
     let plain = REMOVED + 2;
-    let none = serde_json::to_string(&[("label", "kept")]).unwrap();
-    db.insert_job_history(&row(
-        plain,
-        crate::jobs::Protocol::Torrent,
-        Some(none.clone()),
-    ))
-    .unwrap();
+    let none = vec![("label".to_owned(), "kept".to_owned())];
+    db.insert_job_history(&row(plain, crate::jobs::Protocol::Torrent, none.clone()))
+        .unwrap();
 
     db.seal_stored_secrets().unwrap();
-    let after: std::collections::HashMap<u64, Option<String>> = {
-        use crate::persistence::sql_runtime::SqlRuntime;
-        let datastore = db.datastore();
-        db.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                "SELECT job_id, metadata FROM job_history",
-                &[],
-            )
-            .await?
-            .iter()
-            .map(|row| Ok((row.i64("job_id")? as u64, row.opt_text("metadata")?)))
-            .collect::<Result<_, crate::StateError>>()
-        })
-        .unwrap()
-    };
+    let after: std::collections::HashMap<u64, Vec<(String, String)>> =
+        job_metadata(&db, "job_history").into_iter().collect();
     let stored = |job_id: u64| after[&job_id].clone();
-    let stripped = serde_json::to_string(&[("rss.feed_name", "feed"), ("label", "kept")]).unwrap();
+    let stripped = [("rss.feed_name", "feed"), ("label", "kept")]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .to_vec();
     for job_id in 1..=REMOVED {
-        assert_eq!(
-            stored(job_id).as_deref(),
-            Some(stripped.as_str()),
-            "{job_id}"
-        );
+        assert_eq!(stored(job_id), stripped, "{job_id}");
     }
-    let usenet_pairs: Vec<(String, String)> =
-        serde_json::from_str(stored(usenet).as_deref().unwrap()).unwrap();
-    let kept_pairs: Vec<(String, String)> = serde_json::from_str(&kept(usenet)).unwrap();
+    let usenet_pairs = stored(usenet);
+    let kept_pairs = kept(usenet);
     assert_eq!(usenet_pairs.len(), kept_pairs.len());
     for ((key, value), (kept_key, kept_value)) in usenet_pairs.iter().zip(&kept_pairs) {
         assert_eq!(key, kept_key);
@@ -1469,7 +1466,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
             assert_eq!(value, kept_value);
         }
     }
-    assert_eq!(stored(plain), Some(none));
+    assert_eq!(stored(plain), none);
 }
 
 // The stored metadata of every usenet job, queued or in history: what is
@@ -1478,33 +1475,64 @@ fn job_metadata(db: &Database, table: &'static str) -> Vec<(u64, Vec<(String, St
     use crate::persistence::sql_runtime::SqlRuntime;
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
-        SqlRuntime::fetch_all(
+        if table == "active_jobs" {
+            let ids = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT job_id FROM active_jobs ORDER BY job_id",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| row.i64("job_id"))
+            .collect::<Result<Vec<_>, _>>()?;
+            let mut lists = weaver_server_jobs::jobs::attribute_store::load_lists(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
+            return Ok(ids
+                .into_iter()
+                .map(|id| (id as u64, lists.remove(&id).unwrap_or_default()))
+                .collect());
+        }
+        let ids = SqlRuntime::fetch_all(
             datastore.read_exec(),
-            &format!("SELECT job_id, metadata FROM {table} ORDER BY job_id"),
+            &format!("SELECT job_id FROM {table} ORDER BY job_id"),
             &[],
         )
         .await?
         .iter()
-        .map(|row| {
-            Ok((
-                row.i64("job_id")? as u64,
-                crate::history::parse_history_metadata(row.opt_text("metadata")?.as_deref()),
-            ))
-        })
-        .collect::<Result<_, crate::StateError>>()
+        .map(|row| row.i64("job_id"))
+        .collect::<Result<Vec<_>, _>>()?;
+        let mut lists = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+            .load(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                let rows = lists.remove(&id).unwrap_or_default();
+                (
+                    id as u64,
+                    weaver_server_db::persistence::attribute_rows::list_of(rows),
+                )
+            })
+            .collect())
     })
     .unwrap()
 }
 
 // A usenet RSS job stored before links were sealed: its item's link and id
 // are sealed by the one pass, queued and in history, a page at a time, and
-// every other pair stays as it was. The history's attribute rows lose them.
+// every other pair stays as it was. No history filter finds them.
 // An admin reads them back; any other caller, and a start under another
 // key, reads none, and they never make a start need the key.
 #[test]
 fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
     use crate::persistence::encryption::{EncryptionKey, is_encrypted};
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use crate::persistence::sql_runtime::SqlRuntime;
     use weaver_server_auth::auth::CallerScope;
 
     const JOBS: u64 = 70;
@@ -1570,7 +1598,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: Some(serde_json::to_string(&pairs(job_id)).unwrap()),
+        metadata: pairs(job_id).into(),
         server_attribution: None,
         protocol: crate::jobs::Protocol::Nzb,
         archived_at: None,
@@ -1579,33 +1607,6 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
     for job_id in done.clone() {
         db.insert_job_history(&history(job_id)).unwrap();
     }
-    // The attribute rows an older start listed the link and id under.
-    let datastore = db.datastore();
-    db.run_sql_blocking(async move {
-        let mut args = Vec::new();
-        for job_id in 1000..1000 + JOBS {
-            for key in ["rss.item_id", "rss.item_url"] {
-                args.extend([
-                    SqlArg::I64(job_id as i64),
-                    SqlArg::Text(key.to_owned()),
-                    SqlArg::Text(format!(
-                        "https://tracker.example/dl/{job_id}?passkey={PASSKEY}"
-                    )),
-                ]);
-            }
-        }
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            &format!(
-                "INSERT INTO job_history_attributes (job_id, key, value, completed_at) VALUES {}",
-                vec!["({}, {}, {}, 2)"; args.len() / 3].join(", ")
-            ),
-            &args,
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
 
     db.seal_stored_secrets().unwrap();
 
@@ -1666,7 +1667,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT COUNT(*) AS n FROM job_history_attributes \
-                  WHERE key IN ('rss.item_id', 'rss.item_url')",
+                  WHERE public = 1 AND key IN ('rss.item_id', 'rss.item_url')",
                 &[],
             )
             .await?[0]
@@ -1951,10 +1952,12 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                 nzb_path: None,
                 created_at: n as i64,
                 completed_at: 1_000 + n as i64,
-                metadata: Some(format!(
-                    r#"[["show","s{n}"],["show","s{n}"],["season","{}"]]"#,
-                    n % 9
-                )),
+                metadata: [
+                    ("show".to_owned(), format!("s{n}")),
+                    ("show".to_owned(), format!("s{n}")),
+                    ("season".to_owned(), format!("{}", n % 9)),
+                ]
+                .into(),
                 server_attribution: None,
                 protocol: crate::jobs::model::Protocol::Torrent,
                 archived_at: n.is_multiple_of(7).then_some(9),
@@ -2008,11 +2011,11 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             for (sql, columns) in [
                 (
                     "SELECT job_id, name, status, error_message, total_bytes, health, category, \
-                     completed_at, metadata, release_name, search_key, archived_at \
+                     completed_at, release_name, search_key, archived_at \
                      FROM job_history ORDER BY job_id",
-                    &["job_id", "name", "status", "error_message", "total_bytes", "health", "category", "completed_at", "metadata", "release_name", "search_key", "archived_at"][..],
+                    &["job_id", "name", "status", "error_message", "total_bytes", "health", "category", "completed_at", "release_name", "search_key", "archived_at"][..],
                 ),
-                ("SELECT job_id, key, value, completed_at FROM job_history_attributes ORDER BY job_id, key, value", &["job_id", "key", "value", "completed_at"][..]),
+                ("SELECT job_id, position, key, value, public, completed_at FROM job_history_attributes ORDER BY job_id, position", &["job_id", "position", "key", "value", "public", "completed_at"][..]),
                 ("SELECT job_id, path, whole FROM job_history_files ORDER BY job_id, path", &["job_id", "path", "whole"][..]),
                 ("SELECT job_id, lifecycle, updated_at, reservation_expires_at FROM duplicate_job_snapshots ORDER BY job_id", &["job_id", "lifecycle", "updated_at", "reservation_expires_at"][..]),
                 ("SELECT job_id, candidate_state, terminal_cause, promotion_state, promotion_claimed_at, updated_at FROM semantic_duplicate_candidates ORDER BY job_id", &["job_id", "candidate_state", "terminal_cause", "promotion_state", "promotion_claimed_at", "updated_at"][..]),

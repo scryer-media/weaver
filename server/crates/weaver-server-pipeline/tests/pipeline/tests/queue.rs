@@ -408,11 +408,11 @@ async fn metadata_intents_preserve_later_script_parameters_and_merge_per_key() {
             ]
         );
     };
-    assert_metadata(handle.get_job(id).unwrap().metadata);
+    assert_metadata(handle.get_job(id).unwrap().metadata.to_vec());
     apply_intents(&mut pipeline).await;
     database(&pipeline).flush_write_queue().await.unwrap();
-    assert_metadata(installed_spec(&pipeline, id).unwrap().metadata.clone());
-    assert_metadata(handle.get_job(id).unwrap().metadata);
+    assert_metadata(installed_spec(&pipeline, id).unwrap().metadata.to_vec());
+    assert_metadata(handle.get_job(id).unwrap().metadata.to_vec());
     assert_metadata(
         database(&pipeline).load_active_jobs().unwrap()[&id]
             .metadata
@@ -420,7 +420,7 @@ async fn metadata_intents_preserve_later_script_parameters_and_merge_per_key() {
     );
     // Replaying persisted script effects cannot resurrect a removed parameter.
     assert!(!apply_script_effects(&mut pipeline, id));
-    assert_metadata(installed_spec(&pipeline, id).unwrap().metadata.clone());
+    assert_metadata(installed_spec(&pipeline, id).unwrap().metadata.to_vec());
 }
 
 // An edit that would grow a job's attributes past a bound is refused whole,
@@ -449,13 +449,15 @@ async fn metadata_intents_past_the_attribute_bounds_are_refused_whole() {
         .update_job(id, edit(vec![("second".into(), Some(half.clone()))]))
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            weaver_server_composition::SchedulerError::InvalidInput(_)
+    match &refused {
+        weaver_server_composition::SchedulerError::State(
+            weaver_server_composition::StateError::Refused(refusal),
+        ) => assert_eq!(
+            (refusal.code, refusal.params.get("reason")),
+            ("INVALID_INPUT", Some(&"ATTRIBUTE_BYTES".into()))
         ),
-        "{refused:?}"
-    );
+        other => panic!("{other:?}"),
+    }
     // Weaver's own keys are not counted.
     handle
         .update_job(
@@ -474,12 +476,133 @@ async fn metadata_intents_past_the_attribute_bounds_are_refused_whole() {
         .get_job(id)
         .unwrap()
         .metadata
-        .into_iter()
-        .map(|(key, _)| key)
+        .iter()
+        .map(|(key, _)| key.clone())
         .filter(|key| key == "first" || key == "second" || key.starts_with("key"))
         .collect::<Vec<_>>();
     keys.sort();
     assert_eq!(keys, ["first"]);
+    retire_pipeline_database(pipeline).await;
+}
+
+// Every report of a job shares the job's one attribute list with its spec;
+// an edit, pending or applied, gives the job a new list and leaves the list
+// an earlier reader holds as it was.
+#[tokio::test]
+async fn reports_share_the_jobs_attribute_list_and_an_edit_makes_a_new_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let handle = handle(&pipeline);
+    let id = JobId(9014);
+    add(&handle, id).await;
+    apply_intents(&mut pipeline).await;
+    let tier = |value: &str| weaver_server_composition::JobUpdate {
+        metadata_edits: vec![("tier".into(), Some(value.into()))],
+        ..Default::default()
+    };
+    handle.update_job(id, tier("gold")).await.unwrap();
+    apply_intents(&mut pipeline).await;
+    let gold = ("tier".to_string(), "gold".to_string());
+    let silver = ("tier".to_string(), "silver".to_string());
+
+    report_job(&mut pipeline, id);
+    let first = handle.get_job(id).unwrap().metadata;
+    report_job(&mut pipeline, id);
+    let second = handle.get_job(id).unwrap().metadata;
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert!(std::sync::Arc::ptr_eq(
+        &first,
+        &installed_spec(&pipeline, id).unwrap().metadata
+    ));
+    assert!(first.contains(&gold));
+    let held = first.to_vec();
+
+    // Pending, the edit shows in a new list; the reported one is untouched.
+    handle.update_job(id, tier("silver")).await.unwrap();
+    let pending = handle.get_job(id).unwrap().metadata;
+    assert!(!std::sync::Arc::ptr_eq(&first, &pending));
+    assert!(pending.contains(&silver) && !pending.contains(&gold));
+    assert_eq!(*first, *held);
+
+    // Applied and reported, the job holds a new list; the old one is as it
+    // was for whoever still holds it.
+    apply_intents(&mut pipeline).await;
+    report_job(&mut pipeline, id);
+    let edited = handle.get_job(id).unwrap().metadata;
+    assert!(!std::sync::Arc::ptr_eq(&first, &edited));
+    assert!(edited.contains(&silver) && !edited.contains(&gold));
+    assert_eq!(*first, *held);
+    retire_pipeline_database(pipeline).await;
+}
+
+// An RSS job from a full template is edited as a client job with that
+// template would be: the pairs the RSS add appended are not counted.
+#[tokio::test]
+async fn an_rss_jobs_edit_does_not_count_the_appended_pairs() {
+    use weaver_server_composition::history::attributes::{
+        MAX_ATTRIBUTES, RSS_ADDED_ATTRIBUTE_KEYS,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let handle = handle(&pipeline);
+    let id = JobId(9014);
+    let mut spec = segmented_job_spec("rss fixture", "payload.bin", &[100]);
+    spec.metadata = (0..MAX_ATTRIBUTES)
+        .map(|at| (format!("key{at}"), "v".to_string()))
+        .chain(
+            RSS_ADDED_ATTRIBUTE_KEYS
+                .iter()
+                .map(|key| (key.to_string(), "x".repeat(200))),
+        )
+        .collect();
+    let nzb_zstd = nzb_zstd_for(&spec);
+    handle
+        .add_job(id, spec, PathBuf::from("rss-fixture.nzb"), nzb_zstd)
+        .await
+        .unwrap();
+    apply_intents(&mut pipeline).await;
+    let edit = |edits: Vec<(String, Option<String>)>| weaver_server_composition::JobUpdate {
+        metadata_edits: edits,
+        ..Default::default()
+    };
+    // A key taken away, then another in its place.
+    handle
+        .update_job(id, edit(vec![("key0".into(), None)]))
+        .await
+        .unwrap();
+    handle
+        .update_job(id, edit(vec![("swapped".into(), Some("v".into()))]))
+        .await
+        .unwrap();
+    // One more client key is past the client bound.
+    let refused = handle
+        .update_job(id, edit(vec![("one-more".into(), Some("v".into()))]))
+        .await
+        .unwrap_err();
+    match &refused {
+        weaver_server_composition::SchedulerError::State(
+            weaver_server_composition::StateError::Refused(refusal),
+        ) => assert_eq!(
+            (refusal.code, refusal.params.get("reason")),
+            ("INVALID_INPUT", Some(&"ATTRIBUTE_COUNT".into()))
+        ),
+        other => panic!("{other:?}"),
+    }
+    apply_intents(&mut pipeline).await;
+    let metadata = handle.get_job(id).unwrap().metadata;
+    assert!(metadata.iter().any(|(key, _)| key == "swapped"));
+    assert!(
+        !metadata
+            .iter()
+            .any(|(key, _)| key == "key0" || key == "one-more")
+    );
+    assert_eq!(
+        metadata
+            .iter()
+            .filter(|(key, _)| RSS_ADDED_ATTRIBUTE_KEYS.contains(&key.as_str()))
+            .count(),
+        RSS_ADDED_ATTRIBUTE_KEYS.len()
+    );
     retire_pipeline_database(pipeline).await;
 }
 

@@ -1158,7 +1158,7 @@ mod tests {
             remaining_par_files: 0,
             password: None,
             category: category.map(str::to_string),
-            metadata: Vec::new(),
+            metadata: Default::default(),
             output_dir: None,
             server_attribution: Vec::new(),
             error: None,
@@ -1211,13 +1211,15 @@ mod tests {
                     10,
                 );
                 if id.is_multiple_of(4) {
-                    info.metadata = vec![("tvdbId".to_string(), format!("{}", id % 8))];
+                    info.metadata = vec![("tvdbId".to_string(), format!("{}", id % 8))].into();
                 }
                 if id.is_multiple_of(7) {
-                    info.metadata.push((
-                        weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
-                        format!("request-{id}"),
-                    ));
+                    weaver_server_core::ingest::metadata::edit_shared(&mut info.metadata, |list| {
+                        list.push((
+                            weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
+                            format!("request-{id}"),
+                        ))
+                    });
                 }
                 info
             })
@@ -1502,7 +1504,8 @@ mod tests {
                     job.metadata = vec![(
                         super::super::types::PRIORITY_ATTRIBUTE_KEY.to_string(),
                         priority.to_string(),
-                    )];
+                    )]
+                    .into();
                 }
                 job
             })

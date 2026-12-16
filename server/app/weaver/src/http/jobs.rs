@@ -363,15 +363,9 @@ async fn load_job_nzb_download(
     let Some((_, nzb_zstd)) = history.1 else {
         return Ok(None);
     };
-    let metadata = row
-        .metadata
-        .as_deref()
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
-        .unwrap_or_default();
-
     Ok(Some(JobNzbDownload {
         nzb_zstd,
-        title: original_release_title(&row.name, &metadata),
+        title: original_release_title(&row.name, &row.metadata),
     }))
 }
 

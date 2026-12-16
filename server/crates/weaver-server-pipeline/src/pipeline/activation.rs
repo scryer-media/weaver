@@ -395,7 +395,7 @@ impl Pipeline {
             JobArticles::Activating(..) | JobArticles::Active(_) => return,
         };
         let category = state.spec.category.clone();
-        let metadata = state.spec.metadata.clone();
+        let metadata = state.spec.metadata.to_vec();
         let working_dir = state.working_dir.clone();
         let staging_dir = state.staging_dir.clone();
         let spec_password = state.spec.password.clone();

@@ -190,11 +190,7 @@ impl Pipeline {
             nzb_path: None,
             created_at,
             completed_at: now,
-            metadata: if state.spec.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&state.spec.metadata).ok()
-            },
+            metadata: std::sync::Arc::clone(&state.spec.metadata),
             server_attribution: state.server_attribution.to_storage_json(),
             archived_at: None,
         };
@@ -361,15 +357,7 @@ impl Pipeline {
             queue.write(|inner| {
                 inner.remove_job(job_id);
                 if let Some(job) = finished {
-                    let mut history: Vec<_> = queue
-                        .history()
-                        .iter()
-                        .filter(|job| job.job_id != job_id)
-                        .cloned()
-                        .collect();
-                    history.insert(0, job);
-                    history.truncate(crate::jobs::FINISHED_JOBS_RUNTIME_CAP);
-                    queue.replace_history(inner, history.into());
+                    queue.add_history(inner, job);
                 }
                 if let Some(event) = terminal_event {
                     let _ = event_tx.send(event);

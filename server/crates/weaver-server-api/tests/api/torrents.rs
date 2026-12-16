@@ -240,6 +240,38 @@ fn code(response: &Response) -> Option<String> {
         .map(str::to_owned)
 }
 
+// A torrent's attributes past a bound refuse its submission whole, with
+// `INVALID_INPUT` and the bound under `reason`, and add nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrents_attributes_past_a_bound_refuse_it() {
+    use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+    let rig = rig().await;
+    let attributes = (0..=MAX_ATTRIBUTES)
+        .map(|at| format!(r#"{{ key: "key{at}", value: "v" }}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let response = rig
+        .execute(&submit(
+            &metainfo("bounded.mkv", 3000, false),
+            &format!("attributes: [{attributes}]"),
+        ))
+        .await;
+    let error = response.errors.first().expect("an error");
+    let extensions = serde_json::to_value(&error.extensions).unwrap();
+    assert_eq!(
+        (extensions.get("code"), extensions.get("reason")),
+        (
+            Some(&serde_json::json!("INVALID_INPUT")),
+            Some(&serde_json::json!("ATTRIBUTE_COUNT"))
+        )
+    );
+    let listed = rig.execute("{ torrents { items { id } } }").await;
+    assert_eq!(
+        listed.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::json!([])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_metainfo_is_added_and_read_back() {
     let rig = rig().await;
@@ -452,6 +484,7 @@ async fn torrent_updates_read_only_what_the_subscription_selects() {
                 files: true,
                 trackers: true,
                 tags: true,
+                attributes: false,
             },
         ))
         .unwrap();

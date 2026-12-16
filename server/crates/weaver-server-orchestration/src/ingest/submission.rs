@@ -62,7 +62,7 @@ impl SubmittedJobSummary {
             name: spec.name.clone(),
             password: spec.password.clone(),
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             total_bytes: spec.total_bytes,
             wanted_bytes: spec.wanted_bytes(),
             file_count: spec.files.len() as u32,
@@ -137,7 +137,7 @@ pub fn nzb_to_submission_spec(
         files,
         total_bytes,
         category,
-        metadata,
+        metadata: metadata.into(),
     }
 }
 
@@ -252,7 +252,7 @@ async fn submit_prepared_nzb(
                     filename: filename.clone(),
                     password: spec.password.clone(),
                     category: spec.category.clone(),
-                    metadata: spec.metadata.clone(),
+                    metadata: spec.metadata.to_vec(),
                 }),
             origin: options.origin.clone(),
             idempotency: options.idempotency.clone(),
@@ -1154,7 +1154,7 @@ pub async fn submit_staged_prepared_nzb_with_options(
             filename,
             preparation.spec.password,
             category,
-            preparation.spec.metadata,
+            preparation.spec.metadata.to_vec(),
             options,
         )
         .await;
@@ -1746,7 +1746,7 @@ mod tests {
         );
         let nzb = weaver_nzb::parse_nzb(xml.as_bytes()).unwrap();
         let submitted = nzb_to_submission_spec(&nzb, None, None, None, Vec::new());
-        let mut metadata = submitted.metadata.clone();
+        let mut metadata = submitted.metadata.to_vec();
         let disk_name = submitted.files[0].filename.clone();
         assert!(disk_name.starts_with("Harbor Harbor"));
         crate::ingest::record_file_renames(

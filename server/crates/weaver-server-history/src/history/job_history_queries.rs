@@ -16,7 +16,7 @@ pub use super::queries::HistoryFileState;
 use super::queries::{
     HistoryIdSplit, append_history_from_clause, append_history_pagination,
     append_history_row_filter_predicates, archived_history_files_sql, count_history_rows,
-    count_history_rows_by_category, count_history_rows_by_protocol, history_order_sql,
+    count_history_rows_by_category, count_history_rows_by_protocol, history_list_order_sql,
     split_history_ids,
 };
 
@@ -28,15 +28,15 @@ const JOB_HISTORY_SELECT: &str =
     "SELECT job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
-        created_at, completed_at, metadata, server_attribution, protocol, archived_at
+        created_at, completed_at, server_attribution, protocol, archived_at
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
     "SELECT h.job_id, h.job_hash, h.name, h.status, h.error_message, h.total_bytes, h.downloaded_bytes,
         h.optional_recovery_bytes, h.optional_recovery_downloaded_bytes,
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
-        h.created_at, h.completed_at, h.metadata, h.server_attribution, h.protocol,
-        h.archived_at
+        h.created_at, h.completed_at, h.server_attribution, h.protocol,
+        h.archived_at, h.release_name
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -434,9 +434,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                 ..base.clone()
             };
             let mut page = match &ids {
-                HistoryIdSplit::Whole => {
-                    return fetch_history_rows(&datastore, &base).await;
-                }
+                HistoryIdSplit::Whole => fetch_history_rows(&datastore, &base).await?,
                 HistoryIdSplit::In(chunks) => {
                     let mut page = Vec::new();
                     for chunk in chunks {
@@ -447,19 +445,21 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                         page.extend(fetch_history_rows(&datastore, &filter).await?);
                     }
                     sort_history_rows(base.order, &mut page);
+                    cut_page(&mut page, offset, limit);
                     page
                 }
                 HistoryIdSplit::NotIn(excluded, _) => {
                     let mut page = fetch_history_rows(&datastore, &through(excluded.len())).await?;
-                    page.retain(|row| excluded.binary_search(&row.job_id).is_err());
+                    page.retain(|(row, _)| excluded.binary_search(&row.job_id).is_err());
+                    cut_page(&mut page, offset, limit);
                     page
                 }
             };
-            page.drain(..offset.min(page.len()));
-            if let Some(limit) = limit {
-                page.truncate(limit);
+            let mut rows: Vec<JobHistoryRow> = page.drain(..).map(|(row, _)| row).collect();
+            if base.attributes {
+                fill_history_attributes(&datastore, &mut rows).await?;
             }
-            Ok(page)
+            Ok(rows)
         })
     }
 
@@ -562,22 +562,30 @@ impl<D: HistoryDatabase> HistoryQueries for D {
     ) -> Result<Option<HistoryEditFields>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
+            use weaver_server_db::persistence::attribute_rows::{
+                AttributeReader, JOB_HISTORY_ATTRIBUTES, list_of,
+            };
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT name, category, metadata, archived_at FROM job_history
+                "SELECT name, category, archived_at FROM job_history
                   WHERE job_id = {}",
                 &[SqlArg::I64(job_id as i64)],
             )
             .await?;
-            row.map(|row| {
-                Ok(HistoryEditFields {
-                    name: row.text("name")?,
-                    category: row.opt_text("category")?,
-                    metadata: row.opt_text("metadata")?,
-                    archived_at: row.opt_i64("archived_at")?,
-                })
-            })
-            .transpose()
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let metadata = list_of(
+                JOB_HISTORY_ATTRIBUTES
+                    .load_one(AttributeReader::Store(&datastore), job_id as i64)
+                    .await?,
+            );
+            Ok(Some(HistoryEditFields {
+                name: row.text("name")?,
+                category: row.opt_text("category")?,
+                metadata,
+                archived_at: row.opt_i64("archived_at")?,
+            }))
         })
     }
 
@@ -738,14 +746,21 @@ impl<D: HistoryDatabase> HistoryLocalQueries for D {
         self.history_row_read();
         let datastore = self.borrow().datastore();
         let row = self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
+            let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 &format!("{JOB_HISTORY_SELECT} WHERE job_id = {{}} LIMIT 1"),
                 &[SqlArg::I64(job_id as i64)],
             )
             .await?
             .map(job_history_row_from_sql)
-            .transpose()
+            .transpose()?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let mut rows = [row];
+            fill_history_attributes(&datastore, &mut rows).await?;
+            let [row] = rows;
+            Ok(Some(row))
         })?;
         if let Some(row) = &row {
             self.cache_job_history_at(row.clone(), observed_generation);
@@ -800,20 +815,49 @@ fn history_state_rank(status: &str) -> i64 {
     }
 }
 
-// Sorts `rows` into `order`, comparing the stored column values the way the
-// database orders them. Each row's key is built once, not per comparison.
-pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<JobHistoryRow>) {
-    let value = |row: &JobHistoryRow| -> (i64, String) {
+// The page of `rows` from `offset`, at most `limit` of them.
+fn cut_page<T>(rows: &mut Vec<T>, offset: usize, limit: Option<usize>) {
+    rows.drain(..offset.min(rows.len()));
+    if let Some(limit) = limit {
+        rows.truncate(limit);
+    }
+}
+
+// Fill each of `rows` with its attributes, in list order: one statement per
+// bind-safe chunk of the rows' ids, along the table's primary key.
+pub async fn fill_history_attributes(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    rows: &mut [JobHistoryRow],
+) -> Result<(), StateError> {
+    use weaver_server_db::persistence::attribute_rows::{
+        AttributeReader, JOB_HISTORY_ATTRIBUTES, list_of,
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = rows.iter().map(|row| row.job_id as i64).collect();
+    let mut lists = JOB_HISTORY_ATTRIBUTES
+        .load(AttributeReader::Store(datastore), &ids)
+        .await?;
+    for row in rows {
+        if let Some(list) = lists.remove(&(row.job_id as i64)) {
+            row.metadata = list_of(list).into();
+        }
+    }
+    Ok(())
+}
+
+// Sorts `rows`, each with its stored full release name, into `order`,
+// comparing the stored column values the way the database orders them. Each
+// row's key is built once, not per comparison.
+pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<(JobHistoryRow, String)>) {
+    let value = |(row, release_name): &(JobHistoryRow, String)| -> (i64, String) {
         match order.key {
             HistoryOrderKey::CompletedAt => (row.completed_at, String::new()),
             HistoryOrderKey::TotalBytes => (row.total_bytes as i64, String::new()),
             HistoryOrderKey::Health => (i64::from(row.health as i32), String::new()),
             HistoryOrderKey::State => (history_state_rank(&row.status), String::new()),
-            HistoryOrderKey::Name => (
-                0,
-                super::attributes::history_release_name(&row.name, row.metadata.as_deref())
-                    .to_ascii_lowercase(),
-            ),
+            HistoryOrderKey::Name => (0, release_name.to_ascii_lowercase()),
             HistoryOrderKey::Category => (
                 0,
                 row.category
@@ -828,7 +872,7 @@ pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<JobHistoryRow>) {
         .map(|row| (value(&row), row))
         .collect::<Vec<_>>();
     keyed.sort_by(|(a_key, a), (b_key, b)| {
-        let ascending = a_key.cmp(b_key).then_with(|| a.job_id.cmp(&b.job_id));
+        let ascending = a_key.cmp(b_key).then_with(|| a.0.job_id.cmp(&b.0.job_id));
         if order.descending {
             ascending.reverse()
         } else {
@@ -841,18 +885,23 @@ pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<JobHistoryRow>) {
 async fn fetch_history_rows(
     datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
     filter: &HistoryFilter,
-) -> Result<Vec<JobHistoryRow>, StateError> {
+) -> Result<Vec<(JobHistoryRow, String)>, StateError> {
     let mut sql = String::from(JOB_HISTORY_SELECT_ALIASED);
     let mut args = Vec::new();
 
     append_history_from_clause(&mut sql, &mut args, filter);
     append_history_row_filter_predicates(&mut sql, &mut args, filter, datastore.engine());
-    sql.push_str(&history_order_sql(filter.order, datastore.engine()));
+    sql.push_str(&history_list_order_sql(filter, datastore.engine()));
 
     append_history_pagination(&mut sql, &mut args, filter);
 
     let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
-    rows.into_iter().map(job_history_row_from_sql).collect()
+    rows.into_iter()
+        .map(|row| {
+            let release_name = row.text("release_name")?;
+            Ok((job_history_row_from_sql(row)?, release_name))
+        })
+        .collect()
 }
 
 pub fn job_history_row_from_sql(
@@ -875,7 +924,7 @@ pub fn job_history_row_from_sql(
         nzb_path: row.opt_text("nzb_path")?,
         created_at: row.i64("created_at")?,
         completed_at: row.i64("completed_at")?,
-        metadata: row.opt_text("metadata")?,
+        metadata: std::sync::Arc::from([]),
         server_attribution: row.opt_text("server_attribution")?,
         protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,

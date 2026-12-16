@@ -131,15 +131,32 @@ pub(crate) fn batch_result(outcome: BatchOutcome) -> QueueBatchResult {
     let refused: Vec<QueueBatchRefusal> = outcome
         .into_iter()
         .filter_map(|(id, result)| {
-            result.err().map(|error| QueueBatchRefusal {
-                id: id.0,
-                code: match error {
-                    SchedulerError::JobNotFound(_) => "NOT_FOUND",
-                    SchedulerError::Conflict(_) => "CONFLICT",
-                    _ => "INTERNAL",
+            result.err().map(|error| match error {
+                // A refusal of the change itself, an attribute bound among
+                // them, under its own code and words.
+                SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
+                    QueueBatchRefusal {
+                        id: id.0,
+                        code: refusal.code.to_string(),
+                        reason: refusal
+                            .params
+                            .get("reason")
+                            .and_then(|reason| reason.as_str())
+                            .map(str::to_owned),
+                        message: refusal.message,
+                    }
                 }
-                .to_string(),
-                message: error.to_string(),
+                error => QueueBatchRefusal {
+                    id: id.0,
+                    code: match error {
+                        SchedulerError::JobNotFound(_) => "NOT_FOUND",
+                        SchedulerError::Conflict(_) => "CONFLICT",
+                        _ => "INTERNAL",
+                    }
+                    .to_string(),
+                    message: error.to_string(),
+                    reason: None,
+                },
             })
         })
         .collect();

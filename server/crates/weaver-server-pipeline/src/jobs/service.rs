@@ -473,7 +473,7 @@ impl Pipeline {
             output_dir: working_dir.clone(),
             created_at,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: initial_status.persisted_status(),
             download_state: initial_download_state.as_str(),
             post_state: initial_post_state.as_str(),
@@ -826,13 +826,7 @@ impl Pipeline {
             }
             let mut changes = self.shared_state.queue.subscribe();
             self.record_job_history(job_id, None);
-            while !self
-                .shared_state
-                .queue
-                .history()
-                .iter()
-                .any(|job| job.job_id == job_id)
-            {
+            while !self.shared_state.queue.history().contains(job_id) {
                 changes
                     .changed()
                     .await
@@ -1955,7 +1949,7 @@ async fn read_restored(
             Read(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>),
         }
         let category = spec.category.clone();
-        let metadata = spec.metadata.clone();
+        let metadata = spec.metadata.to_vec();
         let summaries = restart
             .map(|read| read.summaries.clone())
             .filter(|summaries| fresh && summaries.0.len() == spec.files.len());

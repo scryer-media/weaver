@@ -127,7 +127,8 @@ fn spec_for_posts(posts: &[Post], existing_dir: &Path) -> JobSpec {
         metadata: vec![(
             EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
             canonical.to_str().unwrap().to_owned(),
-        )],
+        )]
+        .into(),
     }
 }
 
@@ -156,7 +157,7 @@ async fn insert_queued_job(
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: "downloading",
             download_state: "downloading",
             post_state: "idle",

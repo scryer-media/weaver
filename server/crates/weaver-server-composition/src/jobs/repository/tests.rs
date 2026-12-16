@@ -209,7 +209,23 @@ fn set_runtime_state_roundtrip() {
 #[test]
 fn archive_job_moves_to_history() {
     let db = Database::open_in_memory().unwrap();
-    db.create_active_job(&sample_job(1)).unwrap();
+    let mut job = sample_job(1);
+    job.metadata = vec![
+        ("drone".to_owned(), "1".to_owned()),
+        (
+            weaver_server_base::ingest::metadata::FULL_FILE_NAMES_METADATA_KEY.to_owned(),
+            r#"[{"name":"a.mkv","full_name":"A long name.mkv"}]"#.to_owned(),
+        ),
+    ];
+    db.create_active_job(&job).unwrap();
+    assert_eq!(
+        db.load_active_jobs().unwrap()[&JobId(1)].metadata,
+        job.metadata
+    );
+    assert_eq!(
+        fetch_i64(&db, "SELECT COUNT(*) FROM job_full_file_names", vec![]),
+        1
+    );
     db.save_job_script_effects(
         1,
         &crate::post_processing::effects::JobScriptEffects {
@@ -239,31 +255,41 @@ fn archive_job_moves_to_history() {
         nzb_path: Some("/tmp/test_1.nzb".to_string()),
         created_at: 1700000001,
         completed_at: 1700001000,
-        metadata: Some(
-            serde_json::to_string(&vec![
-                ("archive_key".to_string(), "archive-value".to_string()),
-                (
-                    crate::history::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
-                    "req-archive".to_string(),
-                ),
-            ])
-            .unwrap(),
-        ),
+        metadata: [
+            ("archive_key".to_string(), "archive-value".to_string()),
+            (
+                crate::history::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
+                "req-archive".to_string(),
+            ),
+        ]
+        .into(),
         server_attribution: None,
         archived_at: None,
     };
     db.archive_job(JobId(1), &history).unwrap();
 
-    // Active tables should be empty.
+    // Active tables should be empty, the job's attributes with them.
     let jobs = db.load_active_jobs().unwrap();
     assert!(jobs.is_empty());
+    for table in ["job_attributes", "job_full_file_names"] {
+        assert_eq!(
+            fetch_i64(&db, format!("SELECT COUNT(*) FROM {table}"), vec![]),
+            0,
+            "{table}"
+        );
+    }
 
     // History should have the entry.
-    let hist = db.list_job_history(&HistoryFilter::default()).unwrap();
+    let hist = db
+        .list_job_history(&HistoryFilter {
+            attributes: true,
+            ..Default::default()
+        })
+        .unwrap();
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].name, "test.nzb");
     assert_eq!(hist[0].output_dir, history.output_dir);
-    assert!(hist[0].metadata.as_ref().unwrap().contains("script-value"));
+    assert!(hist[0].metadata.iter().any(|(_, value)| value == "script-value"));
     assert!(db.job_script_effects(1).unwrap().marked_bad);
     assert_eq!(
         db.count_job_history(&HistoryFilter {
@@ -456,7 +482,11 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: Some(r#"[["chain","stale"],["keep","input"]]"#.into()),
+        metadata: [
+            ("chain".to_string(), "stale".to_string()),
+            ("keep".to_string(), "input".to_string()),
+        ]
+        .into(),
         server_attribution: None,
         archived_at: None,
     };
@@ -468,11 +498,7 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
     db.save_job_script_effects(42, &effects).unwrap();
     db.archive_job(JobId(42), &history).unwrap();
     let archived = db.get_job_history(42).unwrap().unwrap();
-    let parameters: HashMap<String, String> =
-        serde_json::from_str::<Vec<(String, String)>>(&archived.metadata.unwrap())
-            .unwrap()
-            .into_iter()
-            .collect();
+    let parameters: HashMap<String, String> = archived.metadata.iter().cloned().collect();
     assert_eq!(parameters["chain"], "emitted");
     assert_eq!(parameters["keep"], "input");
     assert_eq!(archived.output_dir.as_deref(), Some("/tmp/moved-output"));
@@ -502,7 +528,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
         nzb_path: Some("/tmp/original.nzb".to_string()),
         created_at: 1_700_000_001,
         completed_at: 1_700_000_010,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     };
@@ -538,7 +564,7 @@ fn finished(job_id: u64) -> JobHistoryRow {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
         protocol: crate::jobs::Protocol::Nzb,
@@ -572,7 +598,7 @@ fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
                     row.protocol = protocol;
                     row.archived_at = archived_at;
                     if id % 2 == 0 {
-                        row.metadata = Some(r#"{"attributes":{"k":"v"}}"#.to_string());
+                        row.metadata = [("k".to_string(), "v".to_string())].into();
                         row.server_attribution = Some("{}".to_string());
                     }
                     db.insert_job_history(&row).unwrap();
@@ -732,7 +758,7 @@ fn max_job_id_all_spans_both_tables() {
         nzb_path: None,
         created_at: 0,
         completed_at: 0,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     };
@@ -883,7 +909,7 @@ fn archive_job_uses_requested_job_id_for_history_row() {
             nzb_path: Some("/tmp/test_7.nzb".to_string()),
             created_at: 1_700_000_001,
             completed_at: 1_700_000_010,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         },
@@ -921,7 +947,7 @@ fn late_active_state_writes_noop_after_archive() {
             nzb_path: Some("/tmp/test_1.nzb".to_string()),
             created_at: 1_700_000_001,
             completed_at: 1_700_000_010,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         },
@@ -1205,24 +1231,14 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
             nzb_path: None,
             created_at: 1700000001,
             completed_at: 1700001000,
-            metadata: Some(
-                serde_json::to_string(&vec![("Origin".to_string(), "e2e".to_string())]).unwrap(),
-            ),
+            metadata: [("Origin".to_string(), "e2e".to_string())].into(),
             server_attribution: None,
             archived_at: None,
         };
         db.archive_job(JobId(job_id), &history).unwrap();
     }
 
-    let metadata = |job_id| {
-        crate::parse_history_metadata(
-            db.get_job_history(job_id)
-                .unwrap()
-                .unwrap()
-                .metadata
-                .as_deref(),
-        )
-    };
+    let metadata = |job_id| db.get_job_history(job_id).unwrap().unwrap().metadata.to_vec();
     let first = metadata(1);
     assert!(history_metadata_has_password(&first));
     assert!(first.contains(&("Origin".to_string(), "e2e".to_string())));
@@ -1337,14 +1353,18 @@ fn the_orphan_finder_finds_what_the_distinct_read_did() {
 }
 
 // The start-up credential reads, each with the index it must walk.
-fn credential_reads() -> [(&'static str, &'static [(&'static str, &'static str)]); 3] {
+fn credential_reads() -> [(&'static str, &'static [(&'static str, &'static str)]); 4] {
     [
         (
-            crate::jobs::archive_password::VALIDATED_ARCHIVE_PASSWORD_METADATA_SQL,
-            &[
-                ("active_jobs", "idx_active_jobs_validated_archive_password"),
-                ("job_history", "idx_job_history_validated_archive_password"),
-            ],
+            crate::jobs::archive_password::VALIDATED_ARCHIVE_PASSWORD_ACTIVE_SQL,
+            &[("job_attributes", "idx_job_attributes_key")],
+        ),
+        (
+            crate::jobs::archive_password::VALIDATED_ARCHIVE_PASSWORD_HISTORY_SQL,
+            &[(
+                "job_history_attributes",
+                "idx_job_history_attributes_validated_archive_password",
+            )],
         ),
         (
             crate::operations::recovery::credentials::ACTIVE_JOB_PASSWORDS_SQL,
@@ -1357,7 +1377,8 @@ fn credential_reads() -> [(&'static str, &'static [(&'static str, &'static str)]
     ]
 }
 
-// Each credential read walks its partial index, never the whole table.
+// Each credential read walks its partial index, or seeks its key's index,
+// never the whole table.
 #[test]
 fn the_credential_reads_walk_only_the_rows_that_hold_one() {
     let db = Database::open_in_memory().unwrap();
@@ -1366,7 +1387,10 @@ fn the_credential_reads_walk_only_the_rows_that_hold_one() {
         for (table, index) in tables {
             let scans = plan
                 .iter()
-                .filter(|line| line.starts_with(&format!("SCAN {table}")))
+                .filter(|line| {
+                    line.starts_with(&format!("SCAN {table}"))
+                        || line.starts_with(&format!("SEARCH {table}"))
+                })
                 .collect::<Vec<_>>();
             assert!(
                 !scans.is_empty() && scans.iter().all(|line| line.contains(index)),
@@ -1388,20 +1412,20 @@ fn the_credential_reads_find_what_the_table_reads_did() {
         db.insert_job_history(&finished(id)).unwrap();
     }
     for id in (1..=60).filter(|id| id % 3 == 0) {
-        let table = if id <= 30 {
-            "active_jobs"
-        } else {
-            "job_history"
-        };
+        if id <= 30 {
+            execute_sql(
+                &db,
+                "INSERT INTO job_attributes (job_id, position, key, value) \
+                 VALUES ({}, 1000, '__weaver_validated_archive_password', {})",
+                vec![SqlArg::I64(id), SqlArg::Text(format!("sealed-{id}"))],
+            );
+            continue;
+        }
         execute_sql(
             &db,
-            format!("UPDATE {table} SET metadata = {{}} WHERE job_id = {{}}"),
-            vec![
-                SqlArg::Text(format!(
-                    "[[\"__weaver_validated_archive_password\",\"sealed-{id}\"]]"
-                )),
-                SqlArg::I64(id),
-            ],
+            "INSERT INTO job_history_attributes (job_id, position, key, value, public, completed_at) \
+             VALUES ({}, 0, '__weaver_validated_archive_password', {}, 0, 2)",
+            vec![SqlArg::I64(id), SqlArg::Text(format!("sealed-{id}"))],
         );
     }
     for id in (1..=30).filter(|id| id % 4 == 0) {
@@ -1442,8 +1466,8 @@ fn the_credential_reads_find_what_the_table_reads_did() {
             plan.iter().all(|line| !line.contains("INDEX")),
             "the old read used an index: {plan:?}"
         );
-        let column = if sql.starts_with("SELECT metadata") {
-            "metadata"
+        let column = if sql.starts_with("SELECT value") {
+            "value"
         } else {
             "password"
         };

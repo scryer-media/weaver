@@ -1054,7 +1054,7 @@ mod restore_ticket_tests {
                         name: format!("restore-{}", job_id.0),
                         password: None,
                         category: None,
-                        metadata: vec![],
+                        metadata: Default::default(),
                         files: vec![],
                         total_bytes: 0,
                     },

@@ -71,7 +71,7 @@ async fn add_job_with_priority(
     priority: &str,
 ) {
     let mut spec = segmented_job_spec(name, "payload.bin", &vec![512u32; segments]);
-    spec.metadata = vec![("priority".to_string(), priority.to_string())];
+    spec.metadata = vec![("priority".to_string(), priority.to_string())].into();
     pipeline.add_job(job_id, spec).await;
 }
 

@@ -824,17 +824,20 @@ async fn archive_password_sources_are_ordered_and_validated_password_is_private(
     let graph = run(&scenario).await;
     assert_members(&graph);
     assert_eq!(graph.validated_password.as_deref(), Some(SECRET));
-    let stored = graph
+    let metadata = graph
         .history_metadata
         .as_deref()
         .expect("the history row keeps the job's metadata");
-    assert!(!stored.contains(SECRET), "{stored}");
-    let metadata =
-        weaver_server_pipeline::history::attributes::parse_history_metadata(Some(stored));
+    assert!(
+        !metadata
+            .iter()
+            .any(|(key, value)| key.contains(SECRET) || value.contains(SECRET)),
+        "{metadata:?}"
+    );
     assert!(metadata.iter().any(|(key, _)| key
         == weaver_server_pipeline::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY));
     assert!(
-        !weaver_server_composition::public_history_attributes(&metadata)
+        !weaver_server_composition::public_history_attributes(metadata)
             .iter()
             .any(|(key, _)| key.contains("validated_archive_password"))
     );

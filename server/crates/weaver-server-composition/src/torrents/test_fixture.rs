@@ -25,7 +25,7 @@ pub fn torrent(job_id: u64, v1: Option<[u8; 20]>, v2: Option<[u8; 32]>) -> Torre
         storage_dir: None,
         policy_override: None,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         sequential: false,

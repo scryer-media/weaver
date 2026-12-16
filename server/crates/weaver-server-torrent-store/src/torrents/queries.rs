@@ -8,6 +8,7 @@ use crate::torrents::model::{
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
@@ -16,7 +17,7 @@ use weaver_server_settings::settings::SeedingPolicy;
 
 pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custom_name, source, \
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
-     policy_override, unpack, unpack_in_force, metadata, upload_limit, download_limit, \
+     policy_override, unpack, unpack_in_force, upload_limit, download_limit, \
      sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
      queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause";
 
@@ -252,11 +253,6 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
             .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("policy", error)))
             .transpose()?,
     );
-    let metadata = row
-        .opt_text("metadata")?
-        .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
-        .transpose()?
-        .unwrap_or_default();
     Ok(TorrentRecord {
         job_id: JobId(count(row, "job_id")?),
         infohash_v1: hash(row, "infohash_v1")?,
@@ -274,7 +270,8 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         policy_override,
         unpack: row.opt_bool("unpack")?,
         unpack_in_force: row.opt_bool("unpack_in_force")?,
-        metadata,
+        // Read by the callers that use it, from its own rows.
+        metadata: Default::default(),
         upload_limit: opt_u64(row, "upload_limit")?,
         download_limit: opt_u64(row, "download_limit")?,
         sequential: row.bool("sequential")?,
@@ -979,7 +976,19 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(7, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(9, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The attributes of the page, its rows and its file names in
+                // one read each by key.
+                for (job_id, list) in weaver_server_jobs::jobs::attribute_store::load_lists(
+                    AttributeReader::Store(&datastore),
+                    chunk,
+                )
+                .await?
+                {
+                    if let Some(&index) = at.get(&(job_id as u64)) {
+                        restored[index].record.metadata = list.into();
+                    }
                 }
                 // The stored metainfo is given up as it is opened: no page
                 // holds its torrents' sealed and opened bytes both.
@@ -1176,7 +1185,14 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             else {
                 return Ok(None);
             };
-            let record = torrent_from_row(&row)?;
+            let mut record = torrent_from_row(&row)?;
+            record.metadata = weaver_server_jobs::jobs::attribute_store::load_one(
+                AttributeReader::Store(&datastore),
+                job_id.0 as i64,
+            )
+            .await?
+            .list()
+            .into();
             let stored = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
@@ -1226,23 +1242,16 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
     }
 
     // The metadata the torrent of `job_id` was added with, and nothing else
-    // of its row; none for no such torrent. One read by key.
+    // of its row; none for no such torrent. One read of its rows by key.
     fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            let row = SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT metadata FROM torrents WHERE job_id = {}",
-                &[SqlArg::I64(job_id.0 as i64)],
+            Ok(weaver_server_jobs::jobs::attribute_store::load_one(
+                AttributeReader::Store(&datastore),
+                job_id.0 as i64,
             )
-            .await?;
-            Ok(row
-                .map(|row| row.opt_text("metadata"))
-                .transpose()?
-                .flatten()
-                .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
-                .transpose()?
-                .unwrap_or_default())
+            .await?
+            .list())
         })
     }
 
@@ -1301,9 +1310,22 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                     .collect();
                 stored.extend(metainfo_among(&datastore, &among, &args).await?);
             }
+            let ids: Vec<i64> = records
+                .iter()
+                .map(|record| record.job_id.0 as i64)
+                .collect();
+            let mut lists = weaver_server_jobs::jobs::attribute_store::load_lists(
+                AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
             Ok(records
                 .into_iter()
-                .map(|record| {
+                .map(|mut record| {
+                    record.metadata = lists
+                        .remove(&(record.job_id.0 as i64))
+                        .unwrap_or_default()
+                        .into();
                     let held = stored.remove(&record.job_id);
                     with_metainfo(record, held, key.as_ref())
                 })
