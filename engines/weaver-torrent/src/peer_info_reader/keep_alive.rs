@@ -16,7 +16,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -79,6 +79,9 @@ pub(crate) struct KeptWhileChecking {
     // The addresses of the connections held, as the task last left them.
     members: Arc<Mutex<Members>>,
     listening: Arc<Mutex<Listening>>,
+    // The block payload of the Piece messages read from the connections
+    // held, none of it asked for: see [`KeptWhileChecking::unasked_bytes`].
+    unasked: Arc<AtomicU64>,
 }
 
 struct State {
@@ -173,7 +176,26 @@ impl KeptWhileChecking {
             }),
             members: Arc::new(Mutex::new(members)),
             listening: Arc::default(),
+            unasked: Arc::default(),
         }
+    }
+
+    /// The block payload of the Piece messages read from the connections
+    /// held and not yet taken ([`Self::take_unasked_bytes`]), each at its
+    /// block's whole length. Nothing was asked of a peer while the torrent
+    /// checks, so each block is received and unused: the torrent counts
+    /// these bytes as payload received and as redundant, as libtorrent
+    /// counts a block that is not in its request queue
+    /// (`peer_connection::incoming_piece`: `add_redundant_bytes(p.length,
+    /// waste_reason::piece_unknown)`, after `bt_peer_connection::on_piece`
+    /// counted it in `received_bytes`).
+    pub(crate) fn unasked_bytes(&self) -> u64 {
+        self.unasked.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::unasked_bytes`], from now counted by whoever takes them.
+    pub(crate) fn take_unasked_bytes(&self) -> u64 {
+        self.unasked.swap(0, Ordering::Relaxed)
     }
 
     /// From now `to` is told where the peer of each connection held that
@@ -228,6 +250,7 @@ impl KeptWhileChecking {
             joining,
             Arc::clone(&self.members),
             Arc::clone(&self.listening),
+            Arc::clone(&self.unasked),
         ));
         Keeping::Kept { stop, join, task }
     }
@@ -419,6 +442,7 @@ async fn keep_alive(
     mut joining: mpsc::UnboundedReceiver<KeptConnection>,
     members: Arc<Mutex<Members>>,
     listening: Arc<Mutex<Listening>>,
+    unasked: Arc<AtomicU64>,
 ) -> Vec<KeptConnection> {
     let start = Instant::now();
     // The first round after `now`.
@@ -436,6 +460,7 @@ async fn keep_alive(
             timeout,
             stopped_rx.clone(),
             Arc::clone(&listening),
+            Arc::clone(&unasked),
         )
     };
     let mut holding: FuturesUnordered<_> = kept.into_iter().map(|kept| held(kept, start)).collect();
@@ -483,8 +508,10 @@ async fn hold(
     timeout: Duration,
     stop: watch::Receiver<bool>,
     listening: Arc<Mutex<Listening>>,
+    unasked: Arc<AtomicU64>,
 ) -> Held {
-    match read_and_keep_alive(&mut kept, due, interval, timeout, stop, &listening).await {
+    match read_and_keep_alive(&mut kept, due, interval, timeout, stop, &listening, &unasked).await
+    {
         None => Held::Kept(kept),
         Some(reason) => {
             kept.closing.reason = reason;
@@ -509,6 +536,7 @@ async fn read_and_keep_alive(
     timeout: Duration,
     mut stop: watch::Receiver<bool>,
     listening: &Mutex<Listening>,
+    unasked: &AtomicU64,
 ) -> Option<CloseReason> {
     let KeptConnection {
         handed: HandedOver { checked, resumed },
@@ -563,6 +591,7 @@ async fn read_and_keep_alive(
                     counted_before = counted_before.saturating_sub(size);
                 } else {
                     swarm.messages(Direction::In, kind, 1);
+                    unasked.fetch_add(payload, Ordering::Relaxed);
                     if let Some(transport) = transport {
                         swarm.bytes(transport, Direction::In, ByteKind::Protocol, size - payload);
                         swarm.bytes(transport, Direction::In, ByteKind::Payload, payload);

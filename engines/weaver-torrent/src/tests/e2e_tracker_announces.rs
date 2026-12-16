@@ -1839,6 +1839,150 @@ async fn serve_metadata_over(
     }
 }
 
+/// A peer that serves `torrent`'s metadata, then, once `send` comes, sends
+/// `block` as piece 0 at offset 0, unasked, over the same connection.
+/// Returns its task and its address.
+async fn serve_metadata_then_a_block(
+    torrent: &[u8],
+    block: Vec<u8>,
+    send: tokio::sync::oneshot::Receiver<()>,
+) -> anyhow::Result<(tokio::task::JoinHandle<anyhow::Result<()>>, SocketAddr)> {
+    use crate::buffers::ByteBuf;
+    use crate::peer_protocol::{
+        Handshake, Message, Piece,
+        extended::{
+            ExtendedMessage, PeerExtendedMessageIds,
+            handshake::ExtendedHandshake,
+            ut_metadata::{UtMetadata, UtMetadataData},
+        },
+    };
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(torrent)?;
+    let info_hash = parsed.info_hashes.v1.context("a v1 torrent")?;
+    let info = parsed.info.raw_bytes.as_ref().to_vec();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await?;
+        let size = u32::try_from(info.len())?;
+        let mut theirs = [0u8; 68];
+        conn.read_exact(&mut theirs).await?;
+        let mut out = vec![0u8; 64 * 1024];
+        let len = Handshake::new(info_hash, crate::core::hash_id::Id20::new([0x56; 20]))
+            .serialize_unchecked_len(&mut out);
+        conn.write_all(&out[..len]).await?;
+        let mut ours = ExtendedHandshake::new();
+        ours.metadata_size = Some(size);
+        let len = Message::Extended(ExtendedMessage::Handshake(ours))
+            .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+        conn.write_all(&out[..len]).await?;
+        // The metadata is one piece: served once asked for.
+        loop {
+            let frame = conn.read_u32().await?;
+            let mut message = frame.to_be_bytes().to_vec();
+            message.resize(4 + frame as usize, 0);
+            conn.read_exact(&mut message[4..]).await?;
+            if let Ok((Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))), _)) =
+                Message::deserialize(&message, &[], None)
+            {
+                let data = UtMetadataData::from_bytes(piece, size, ByteBuf(&info));
+                let len = Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Data(data)))
+                    .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+                conn.write_all(&out[..len]).await?;
+                break;
+            }
+        }
+        send.await?;
+        let len = Message::Piece(Piece::from_data(0, 0, &block))
+            .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+        conn.write_all(&out[..len]).await?;
+        // What the torrent sends from now is read and let be.
+        let mut sink = vec![0u8; 64 * 1024];
+        while conn.read(&mut sink).await? > 0 {}
+        Ok(())
+    });
+    Ok((task, addr))
+}
+
+// libtorrent reads a checking torrent's connections
+// (`peer_connection::can_read`), and counts a block no request asked for as
+// payload received (`bt_peer_connection::on_piece` into `received_bytes`,
+// src/bt_peer_connection.cpp:1066) and as redundant, at its whole length
+// (`peer_connection::incoming_piece`: `add_redundant_bytes(p.length,
+// waste_reason::piece_unknown)`, src/peer_connection.cpp:2911-2929,
+// RC_2_1). A magnet's announces carry on through its first check
+// (`torrent::start_announcing` returns while announcing,
+// src/torrent.cpp:10784): the block counts in the first announce after the
+// torrent goes live, and nowhere in `downloaded`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_redundant()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    const BLOCK: usize = 16384;
+    let t = TestTorrent::new("test_kept_block", 4 * BLOCK, BLOCK as u32).await?;
+    let (send_block, block_sent) = tokio::sync::oneshot::channel();
+    let (peer, peer_addr) =
+        serve_metadata_then_a_block(&t.torrent, t.content[..BLOCK].to_vec(), block_sent).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let out = TempDir::with_prefix("test_kept_block_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let storage = super::e2e_peers::GatedStorageFactory::default();
+    storage.gate.hold();
+
+    let add = session.add_torrent(
+        AddTorrent::from_url(magnet_of(&t.torrent)?),
+        Some(AddTorrentOptions {
+            storage_factory: Some(storage.clone_box()),
+            tracker_tiers: Some(named(vec![vec![url]])),
+            identity: Some(identity_of(b'k')),
+            ..Default::default()
+        }),
+    );
+    let tracker_side = async {
+        let (conn, query) = read_announce_query(&tracker).await?;
+        assert_eq!(param(&query, "event"), Some("started"));
+        respond_bytes(conn, &answer_with_peer(peer_addr)?).await
+    };
+    let (added, answered) = tokio::join!(add, tracker_side);
+    answered?;
+    let handle = added?.into_handle().context("expected a handle")?;
+
+    // The check waits at the gate, the fetch's connection held.
+    storage.gate.reached.notified().await;
+    anyhow::ensure!(
+        handle.with_state(|s| matches!(s, crate::ManagedTorrentState::Initializing(_)))
+    );
+    assert_eq!(handle.shared.fetch_connections.len(), 1);
+    send_block
+        .send(())
+        .map_err(|()| anyhow::anyhow!("the peer stopped"))?;
+    // Counted as it is read, while the torrent checks.
+    while handle.totals().redundant_bytes == 0 {
+        tokio::task::yield_now().await;
+    }
+    let totals = handle.totals();
+    assert_eq!(totals.redundant_bytes, BLOCK as u64);
+    assert_eq!(totals.fetched_bytes, BLOCK as u64);
+    assert_eq!(totals.announced_downloaded(), 0);
+    assert!(storage.gate.is_held());
+
+    storage.gate.open();
+    handle.wait_until_initialized().await?;
+    anyhow::ensure!(handle.live().is_some(), "not live after the check");
+    session.pause(&handle).await?;
+    let (conn, query) = read_announce_query(&tracker).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    assert_eq!(param(&query, "peer_id"), Some("k".repeat(20).as_str()));
+    assert_eq!(param(&query, "redundant"), Some("16384"));
+    assert_eq!(param(&query, "downloaded"), Some("0"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    // Counted once: the run that took the connection did not count it
+    // again.
+    assert_eq!(handle.totals().redundant_bytes, BLOCK as u64);
+    peer.abort();
+    Ok(())
+}
+
 /// A peer that serves `torrent`'s metadata over its first connection, as
 /// [`serve_metadata`] does, then takes the next one, the torrent's own once
 /// its metadata is known, answers its handshake and hands it over, open.

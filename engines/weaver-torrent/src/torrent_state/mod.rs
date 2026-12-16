@@ -449,6 +449,15 @@ pub struct ManagedTorrentShared {
     pub(crate) held_trackers: parking_lot::Mutex<Option<crate::tracker::TrackerTask>>,
 }
 
+/// `totals` with `unasked` bytes of blocks received and not used: payload
+/// received, and redundant (libtorrent `peer_connection::incoming_piece`,
+/// src/peer_connection.cpp:2911-2929, RC_2_1).
+fn with_unasked(mut totals: TorrentTotals, unasked: u64) -> TorrentTotals {
+    totals.fetched_bytes += unasked;
+    totals.redundant_bytes += unasked;
+    totals
+}
+
 /// What one live run of a torrent left as it ended, as its tracker
 /// announces report it (see `TrackerCommsStats`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -464,7 +473,24 @@ impl ManagedTorrentShared {
     /// torrent's goes with the peer source it was started with.
     pub(crate) fn not_going_live(&self) {
         self.fetch_connections.clear();
+        self.take_unasked();
         drop(self.held_trackers.lock().take());
+    }
+
+    /// What the torrent moved before its running run, the blocks its kept
+    /// connections received while it checked and that no run took yet
+    /// among them.
+    fn moved_before_run(&self) -> TorrentTotals {
+        let moved = self.moved.lock();
+        with_unasked(*moved, self.fetch_connections.unasked_bytes())
+    }
+
+    /// The blocks the connections kept while the torrent checked received
+    /// are from now in what it moved before its running run: they count in
+    /// the announces of the presence they arrived in, and in no later one.
+    fn take_unasked(&self) {
+        let mut moved = self.moved.lock();
+        *moved = with_unasked(*moved, self.fetch_connections.take_unasked_bytes());
     }
 
     /// The most peers the torrent connects with at once (libtorrent
@@ -1195,6 +1221,12 @@ impl ManagedTorrent {
                         *t.shared.announced_from.lock() = *t.shared.moved.lock();
                         t.shared.announcing.forget();
                     }
+                    // What the connections kept while it checked received
+                    // is this run's to announce: libtorrent counts it on
+                    // arrival, in the stats a magnet's announces carry on
+                    // with as it goes live (`torrent::start_announcing`
+                    // returns early while announcing, src/torrent.cpp:10784).
+                    t.shared.take_unasked();
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let live = TorrentStateLive::new(paused, tx, token.clone())?;
                     g.state = ManagedTorrentState::Live(live.clone());
@@ -1692,7 +1724,7 @@ impl ManagedTorrent {
     /// and the one running.
     pub fn totals(&self) -> TorrentTotals {
         let g = self.locked.read();
-        let moved = *self.shared.moved.lock();
+        let moved = self.shared.moved_before_run();
         match &g.state {
             ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
             _ => moved,
