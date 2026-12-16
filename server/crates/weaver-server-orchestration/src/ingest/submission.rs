@@ -498,6 +498,7 @@ pub async fn materialize_semantic_promotion(
         source,
         ..
     } = claim;
+    db.nzb_parsed();
     let nzb = match persisted_nzb::parse_persisted_nzb_bytes(&source.nzb_zstd) {
         Ok(nzb) => nzb,
         Err(persisted_nzb::PersistedNzbError::Io(error)) => {
@@ -671,14 +672,16 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
     let scanned = sources.len();
     let next_cursor = sources.last().map(|source| source.job_id);
     let completed = scanned < BATCH_SIZE;
-    let (entries, skipped) = tokio::task::spawn_blocking(move || {
+    let (entries, skipped, parsed) = tokio::task::spawn_blocking(move || {
         let mut entries = Vec::with_capacity(sources.len());
         let mut skipped = 0;
+        let mut parsed = 0usize;
         for source in sources {
             let Some(nzb_zstd) = source.nzb_zstd else {
                 skipped += 1;
                 continue;
             };
+            parsed += 1;
             let Ok(nzb) = persisted_nzb::parse_persisted_nzb_bytes(&nzb_zstd) else {
                 skipped += 1;
                 continue;
@@ -700,7 +703,7 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
                 evidence: FingerprintEvidence::from_validated_spec(&spec, raw_job_hash),
             });
         }
-        (entries, skipped)
+        (entries, skipped, parsed)
     })
     .await
     .map_err(|error| {
@@ -708,6 +711,9 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
             "duplicate backfill parser worker panicked: {error}"
         )))
     })?;
+    for _ in 0..parsed {
+        db.nzb_parsed();
+    }
     let backfilled = entries.len();
     let db_for_commit = db.clone();
     tokio::task::spawn_blocking(move || {
@@ -1033,6 +1039,7 @@ pub async fn submit_staged_nzb_zstd_with_options(
         )
         .await;
     }
+    db.nzb_parsed();
     let (nzb, raw_job_hash) = match persisted_nzb::parse_and_hash_persisted_nzb_bytes(&nzb_zstd) {
         Ok(parsed) => parsed,
         Err(persisted_nzb::PersistedNzbError::Io(error)) => {

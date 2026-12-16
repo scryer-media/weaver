@@ -257,6 +257,7 @@ pub fn read_job_password_candidates(
 ) -> Result<(Vec<ArchivePasswordCandidate>, bool), crate::LoadError> {
     Ok(match db.load_active_job_password_sources(job_id)? {
         Some(((nzb_path, Some(nzb_zstd)), supplied)) => {
+            db.nzb_parsed();
             match persisted_nzb_password_candidates(&nzb_path, &nzb_zstd) {
                 Ok(nzb) => (job_carried_password_candidates(&supplied, nzb), true),
                 Err(error) => {

@@ -335,6 +335,7 @@ impl Queue {
                     let bytes = bytes.ok_or_else(|| {
                         SchedulerError::InvalidInput("persisted NZB is missing".into())
                     })?;
+                    db.nzb_parsed();
                     let nzb =
                         crate::ingest::parse_persisted_nzb_bytes(&bytes).map_err(|error| {
                             SchedulerError::InvalidInput(format!("invalid persisted NZB: {error}"))

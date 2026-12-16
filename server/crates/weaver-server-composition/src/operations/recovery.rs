@@ -120,7 +120,10 @@ pub fn read_stored_files(
         .and_then(|(_, nzb_zstd)| nzb_zstd)
         .filter(|nzb_zstd| !nzb_zstd.is_empty())
         .ok_or_else(missing)
-        .and_then(|nzb_zstd| ingest::outline::read_stored_outline(&nzb_zstd, &recovered.nzb_path));
+        .and_then(|nzb_zstd| {
+            db.nzb_parsed();
+            ingest::outline::read_stored_outline(&nzb_zstd, &recovered.nzb_path)
+        });
     let read = match read {
         Ok(read) => read,
         Err(error) => return Ok(Err(error)),
@@ -873,14 +876,10 @@ mod tests {
             db.create_active_job(&job).unwrap();
             db.set_nzb_admitted(JobId(id), true).unwrap();
         }
-        let parses = crate::ingest::NZB_PARSES.load(std::sync::atomic::Ordering::Relaxed);
         let recovered = recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
             .await
             .unwrap();
-        assert_eq!(
-            crate::ingest::NZB_PARSES.load(std::sync::atomic::Ordering::Relaxed),
-            parses
-        );
+        assert_eq!(db.nzb_parses(), 0);
         assert!(recovered.initial_history.is_empty());
         assert_eq!(recovered.to_restore.len(), 2);
         for candidate in &recovered.to_restore {
@@ -892,6 +891,8 @@ mod tests {
             let read = super::read_stored_files(&db, candidate.job_id, &row, None).unwrap();
             assert!(read.is_err(), "job {}", candidate.job_id.0);
         }
+        // Only the job with stored bytes parsed them, once.
+        assert_eq!(db.nzb_parses(), 1);
         assert_eq!(db.load_nzb_admissions().unwrap().len(), 2);
         assert_eq!(db.load_active_jobs().unwrap().len(), 2);
     }

@@ -231,8 +231,9 @@ pub fn turn_completes(pipeline: &mut Pipeline) -> bool {
 pub const RESTORE_BATCH: usize = crate::pipeline::orchestrator::RESTORE_BATCH;
 pub const NEXT_UP_DEPTH: usize = crate::pipeline::next_up::NEXT_UP_DEPTH;
 
-pub fn nzb_parses() -> u64 {
-    crate::ingest::NZB_PARSES.load(Ordering::Relaxed)
+// Stored NZBs parsed with this pipeline's database in hand.
+pub fn nzb_parses(pipeline: &Pipeline) -> u64 {
+    pipeline.db.nzb_parses() as u64
 }
 
 pub fn runtime_writes() -> u64 {

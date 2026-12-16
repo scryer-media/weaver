@@ -508,6 +508,7 @@ impl Pipeline {
                 // NZB to learn them and a restart reads no NZB to rebuild it. A
                 // parse failure leaves the harvest to read the row itself, and
                 // the outline to the job's first read of its NZB, as before.
+                db.nzb_parsed();
                 let read = crate::ingest::outline::read_stored_outline(
                     &active_job.nzb_zstd,
                     &active_job.nzb_path,
@@ -2053,6 +2054,7 @@ async fn read_restored(
         off_thread(db, move |db| {
             match db.load_active_job_password_sources(job_id) {
                 Ok(Some(((nzb_path, Some(nzb_zstd)), supplied))) => {
+                    db.nzb_parsed();
                     crate::pipeline::persisted_nzb_password_candidates(&nzb_path, &nzb_zstd)
                         .ok()
                         .map(|nzb| crate::pipeline::job_carried_password_candidates(&supplied, nzb))

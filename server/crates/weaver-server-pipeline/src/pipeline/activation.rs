@@ -1152,6 +1152,7 @@ pub(crate) fn read_stored_lists(
         .map_err(|error| format!("stored NZB could not be loaded: {error}"))?
         .ok_or_else(|| "the job has no stored row".to_string())?;
     let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+    db.nzb_parsed();
     let read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
         .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
     Ok((nzb_path, read))
@@ -1183,6 +1184,7 @@ pub(crate) fn read_stored_spec_and_passwords(
     let ((nzb_path, nzb_zstd), supplied) =
         sources.ok_or_else(|| "the job has no stored row".to_string())?;
     let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+    db.nzb_parsed();
     let mut read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
         .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
     drop(nzb_zstd);
