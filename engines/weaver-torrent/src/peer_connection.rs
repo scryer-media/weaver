@@ -1368,7 +1368,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             self.handler
                 .update_my_extended_handshake(&mut my_extended)
                 .map_err(Error::Anyhow)?;
+            let earlier = unread.buf.advertised();
             unread.buf.set_advertised(my_extended.m);
+            // A connection handed over sent its earlier handler's extended
+            // handshake: what that one offered and this one does not is
+            // withdrawn (BEP 10's later handshakes add to the one before).
+            if resumed.is_some() {
+                my_extended.m = my_extended.m.withdrawing(&earlier);
+            }
             let my_extended = Message::Extended(ExtendedMessage::Handshake(my_extended));
             trace!("sending extended handshake: {:?}", &my_extended);
             let esz = my_extended.serialize(&mut write_buf, &Default::default)?;
