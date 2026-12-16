@@ -2374,13 +2374,20 @@ fn existing_idempotency_outcome(
     }
 }
 
+// The admissions whose reservation ran out with no job behind them, bound by
+// the two live lifecycles (reserved, active) and `now`. Only a job not yet
+// finished holds a reservation time, so this is a range search of
+// `idx_duplicate_job_snapshots_reservation` (migration 161), never a scan of
+// every snapshot.
+pub const STALE_ADMISSIONS_SQL: &str = "SELECT s.job_id FROM duplicate_job_snapshots AS s
+     WHERE s.lifecycle IN ({}, {}) AND s.reservation_expires_at IS NOT NULL
+       AND s.reservation_expires_at <= {}
+       AND NOT EXISTS (SELECT 1 FROM active_jobs AS a WHERE a.job_id = s.job_id)";
+
 async fn cleanup_stale_admissions_tx(tx: &mut SqlTx<'_>, now: i64) -> Result<usize, StateError> {
     let rows = tx
         .fetch_all(
-            "SELECT s.job_id FROM duplicate_job_snapshots AS s
-             WHERE s.lifecycle IN ({}, {}) AND s.reservation_expires_at IS NOT NULL
-               AND s.reservation_expires_at <= {}
-               AND NOT EXISTS (SELECT 1 FROM active_jobs AS a WHERE a.job_id = s.job_id)",
+            STALE_ADMISSIONS_SQL,
             &[
                 SqlArg::Text(DuplicateJobLifecycle::Reserved.as_str().to_string()),
                 SqlArg::Text(DuplicateJobLifecycle::Active.as_str().to_string()),

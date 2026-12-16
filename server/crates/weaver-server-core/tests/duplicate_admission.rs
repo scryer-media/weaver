@@ -376,6 +376,144 @@ fn batched_history_delete_sweeps_every_emptied_group_and_keeps_the_rest() {
     assert_ne!(refounded_group, group_b);
 }
 
+// The job ids `sql` (the stale admissions read, or a variant of it) answers
+// at `now`.
+fn stale_ids(db: &Database, sql: String, now: i64) -> Vec<i64> {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    let mut ids = db
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_all(
+                store.read_exec(),
+                &sql,
+                &[
+                    SqlArg::Text("reserved".into()),
+                    SqlArg::Text("active".into()),
+                    SqlArg::I64(now),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.i64("job_id"))
+            .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    ids.sort_unstable();
+    ids
+}
+
+// The stale admissions read is a range search of the reservation index, not
+// a scan of every snapshot, and answers the rows the unindexed read answers:
+// live reservations that ran out by `now` with no job behind them.
+#[test]
+fn stale_admissions_search_the_reservation_index_and_answer_as_a_scan_does() {
+    use weaver_server_core::jobs::duplicate_persistence::STALE_ADMISSIONS_SQL;
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let db = Database::open_in_memory().unwrap();
+    db.create_active_job(&active_backfill_job(2, vec![0]))
+        .unwrap();
+    let store = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&store, "test.seed_reservations", |tx| {
+            Box::pin(async move {
+                for (job_id, lifecycle, expires_at) in [
+                    (1, "reserved", Some(100)),
+                    (2, "active", Some(100)),
+                    (3, "active", Some(100)),
+                    (4, "reserved", Some(4_000_000_000)),
+                    (5, "succeeded", None),
+                    (6, "parked", None),
+                    (7, "failed", Some(100)),
+                    (8, "reserved", Some(1_000)),
+                ] {
+                    tx.execute(
+                        "INSERT INTO duplicate_job_snapshots
+                            (job_id, lifecycle, normalized_name, admission_action, origin,
+                             created_at, updated_at, reservation_expires_at)
+                         VALUES ({}, {}, 'seeded', 'accept', 'api', 1, 1, {})",
+                        &[
+                            SqlArg::I64(job_id),
+                            SqlArg::Text(lifecycle.into()),
+                            SqlArg::OptI64(expires_at),
+                        ],
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    })
+    .unwrap();
+
+    let store = db.datastore();
+    let plan = db
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_all(
+                store.read_exec(),
+                &format!("EXPLAIN QUERY PLAN {STALE_ADMISSIONS_SQL}"),
+                &[
+                    SqlArg::Text("reserved".into()),
+                    SqlArg::Text("active".into()),
+                    SqlArg::I64(1_000),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.text("detail"))
+            .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step.starts_with("SEARCH s")
+            && step.contains("USING INDEX idx_duplicate_job_snapshots_reservation")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.starts_with("SCAN s")),
+        "{plan:?}"
+    );
+
+    let unindexed = STALE_ADMISSIONS_SQL.replace(
+        "duplicate_job_snapshots AS s",
+        "duplicate_job_snapshots AS s NOT INDEXED",
+    );
+    assert_ne!(unindexed, STALE_ADMISSIONS_SQL);
+    for now in [99, 100, 999, 1_000, 5_000_000_000] {
+        assert_eq!(
+            stale_ids(&db, STALE_ADMISSIONS_SQL.to_string(), now),
+            stale_ids(&db, unindexed.clone(), now),
+            "at {now}"
+        );
+    }
+    assert_eq!(
+        stale_ids(&db, STALE_ADMISSIONS_SQL.to_string(), 1_000),
+        vec![1, 3, 8]
+    );
+
+    // An admission clears exactly those; the rest keep their snapshots.
+    accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("fresh@example", 10)]]), 61))
+            .unwrap(),
+    );
+    for (job_id, kept) in [
+        (1, false),
+        (2, true),
+        (3, false),
+        (4, true),
+        (5, true),
+        (6, true),
+        (7, true),
+        (8, false),
+    ] {
+        assert_eq!(
+            db.duplicate_snapshot(JobId(job_id)).unwrap().is_some(),
+            kept,
+            "job {job_id}"
+        );
+    }
+}
+
 // Whether `job_id` has a `forgotten_duplicate_identities` tombstone.
 fn tombstoned(db: &Database, job_id: JobId) -> bool {
     use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
