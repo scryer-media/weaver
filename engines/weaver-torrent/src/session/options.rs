@@ -273,6 +273,10 @@ pub struct FetchedMetadata {
     /// keeps the torrent's peer list across `torrent::set_metadata`, and
     /// `torrent::write_resume_data` saves it).
     pub peers: crate::ResumePeers,
+    /// The hashes another add of this torrent named, one the session ended
+    /// as a duplicate ([`crate::AddEnded`]) so this one goes on: a hybrid
+    /// added once by each of its hashes.
+    pub ended_add: Option<crate::core::hash_id::InfoHashes>,
 }
 
 /// What a magnet's add goes on with once its metadata is in, answered by

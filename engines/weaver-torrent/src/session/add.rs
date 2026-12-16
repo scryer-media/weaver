@@ -70,9 +70,20 @@ use tokio::sync::Notify;
 use tracing::{Instrument, debug_span, info, trace};
 
 use super::{
-    FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Registered, ResolveMagnetResult,
-    Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
+    AddEnded, FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Grown, Registered,
+    ResolveMagnetResult, Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
 };
+
+// `step`, raced against the session ending a magnet's add (`ending`).
+async fn unless_ended<T>(
+    ending: Option<&FetchingMagnet>,
+    step: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    match ending {
+        Some(magnet) => magnet.end.unless_ended(step).await,
+        None => step.await,
+    }
+}
 
 fn compute_only_files_regex<ByteBuf: AsRef<[u8]>>(
     torrent: &ValidatedTorrentMetaV1Info<ByteBuf>,
@@ -431,6 +442,9 @@ impl Session {
         // that connects for the magnet joins. A listing whose metadata is
         // known reaches nothing, and claims nothing.
         let mut fetch_incoming = None;
+        // A magnet's end signal: the session may end the add from its claim
+        // until its torrent goes in, and each wait between races it.
+        let mut ending = None;
         let claimed = if metadata.is_none() {
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
@@ -440,7 +454,9 @@ impl Session {
                 peer_id: identity.peer_id,
                 peer_opts,
                 incoming: incoming_tx,
+                end: Default::default(),
             });
+            ending = Some(magnet.clone());
             Some(
                 self.db
                     .write()
@@ -587,8 +603,12 @@ impl Session {
                     Some(first) => merge_streams(first, then).boxed(),
                     None => then,
                 };
-                let resolved_magnet = self
-                    .resolve_magnet(
+                // Ended while it fetches, the fetch is dropped where it
+                // waits, its connections with it, and the tracker task as
+                // the add returns.
+                let resolved_magnet = unless_ended(
+                    ending.as_deref(),
+                    self.resolve_magnet(
                         peer_info_reader::MetadataFetch::counted_in(
                             info_hashes,
                             fetch_dht,
@@ -605,8 +625,9 @@ impl Session {
                         },
                         &tracker_tiers,
                         opts.peer_opts,
-                    )
-                    .await?;
+                    ),
+                )
+                .await?;
 
                 seen_peers = resolved_magnet.seen_peers;
                 // The fetch's own discovery ends with it; its trackers carry
@@ -630,6 +651,19 @@ impl Session {
                 // a peer while the torrent checks its files
                 // (`torrent_not_ready`, src/torrent.cpp:8576-8580, RC_2_1).
                 let metadata = resolved_magnet.metadata;
+                // The metadata's hashes the link did not name, a hybrid's
+                // other one, are claimed before the torrent goes on under
+                // them ([`SessionDatabase::grow_claim`]).
+                let mut ended_add = None;
+                if let Some(key) = registration.as_ref().and_then(FetchRegistration::key) {
+                    let mut db = self.db.write();
+                    if let Grown::Ended(why) =
+                        db.grow_claim(key, info_hashes, metadata.info_hashes)
+                    {
+                        return Err(why.into());
+                    }
+                    ended_add = db.ended_for(key);
+                }
                 if metadata.info.info().private {
                     opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
                 }
@@ -666,11 +700,14 @@ impl Session {
                             torrent_bytes: metadata.torrent_bytes(),
                             web_seeds: opts.web_seeds.clone(),
                             peers: peers.resume_peers(),
+                            ended_add,
                         };
                         // The fetch goes on as it was while the hook runs:
                         // its connections kept alive, a peer that connects
                         // for the magnet taken. An error drops it and the
-                        // tracker task, which stops the torrent there.
+                        // tracker task, which stops the torrent there. So
+                        // does the session ending the add, dropping the hook
+                        // or the wait for the connections where it waits.
                         let mut held = FetchHandover::new(
                             registration.take(),
                             kept,
@@ -679,8 +716,14 @@ impl Session {
                             resolved_magnet.late,
                             resolved_magnet.opening,
                         );
-                        hook(learned).await?.apply(&mut opts, &mut tracker_tiers);
-                        let (fetch_registration, kept, list) = held.before_build().await;
+                        unless_ended(ending.as_deref(), hook(learned))
+                            .await?
+                            .apply(&mut opts, &mut tracker_tiers);
+                        let (fetch_registration, kept, list) =
+                            unless_ended(ending.as_deref(), async {
+                                Ok(held.before_build().await)
+                            })
+                            .await?;
                         registration = fetch_registration;
                         let (kept, list) = carried_over(
                             kept,
@@ -867,6 +910,17 @@ impl Session {
             let mut g = self.db.write();
             // The fetch leaves the index in the lock its torrent enters it
             // under: a peer connecting meanwhile finds one or the other.
+            // One the session ended since its last wait goes no further:
+            // its claim is gone already.
+            if registration
+                .as_ref()
+                .is_some_and(|registration| !registration.stands_in(&g))
+            {
+                return Err(ending
+                    .as_deref()
+                    .map_or(AddEnded::Duplicate, |magnet| magnet.end.why())
+                    .into());
+            }
             if let Some(registration) = registration.take() {
                 registration.release_in(&mut g);
             }

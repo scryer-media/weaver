@@ -1691,6 +1691,7 @@ async fn a_fetch_with_its_queue_full_or_ended_refuses_the_next_connection() {
         peer_id: super::Id20::new([1; 20]),
         peer_opts: Default::default(),
         incoming: tx,
+        end: Default::default(),
     };
     let mut ends = Vec::new();
     let mut hand = |n: usize| {
@@ -4332,6 +4333,7 @@ async fn a_peer_handed_to_a_fetch_that_let_go_is_refused_by_its_checking_torrent
         peer_id: handle.shared.peer_id,
         peer_opts: Default::default(),
         incoming: tx,
+        end: Default::default(),
     };
     let (checked, mut theirs) = incoming("10.0.0.1:6881", handle.info_hash());
     let slot = session.connection_slots.try_accept().unwrap();

@@ -813,6 +813,30 @@ impl TorrentService {
         }
     }
 
+    // The magnet whose add its session ended as a duplicate so that the
+    // add of `job_id` goes on, the one going by `ended`, fails with that
+    // error before `job_id` takes the hashes it holds: a hybrid added once
+    // by each of its hashes. Only a magnet still without its metainfo is
+    // one; its own add's end finds it gone.
+    async fn ended_as_duplicate(&self, job_id: JobId, ended: InfoHashes) {
+        let hashes = infohashes(ended);
+        let Ok(Some(other)) = self.db(move |db| db.torrent_job_by_infohash(&hashes)).await else {
+            return;
+        };
+        let magnet = other != job_id
+            && self
+                .inner
+                .live
+                .lock()
+                .await
+                .get(&other)
+                .is_some_and(|torrent| torrent.record.metainfo.is_none());
+        if magnet {
+            self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
+                .await;
+        }
+    }
+
     // Why an add of a torrent that is already `job_id` is refused: still
     // being removed when a removal has marked it, a duplicate otherwise.
     // The add never waits on that removal.
@@ -1280,6 +1304,7 @@ impl TorrentService {
                 fetched.torrent_bytes,
                 &fetched.file_priorities,
                 fetched.peers,
+                fetched.ended_add,
             )
             .await
         {
@@ -1411,7 +1436,7 @@ impl TorrentService {
         peers: ResumePeers,
     ) -> Result<(), AddError> {
         if matches!(
-            self.prepare(job_id, bytes, selected, peers).await?,
+            self.prepare(job_id, bytes, selected, peers, None).await?,
             Prepared::Ready(_)
         ) {
             self.attach(job_id).await;
@@ -1428,15 +1453,21 @@ impl TorrentService {
     // with them as with any saved list, so a run after a pause or a restart
     // still knows them (libtorrent keeps the peer list across
     // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
-    // saves it).
+    // saves it). `ended` names the hashes of another magnet's add its
+    // session ended so this one goes on: a hybrid added once by each of its
+    // hashes.
     async fn prepare(
         &self,
         job_id: JobId,
         bytes: Bytes,
         selected: &[FilePriority],
         peers: ResumePeers,
+        ended: Option<InfoHashes>,
     ) -> Result<Prepared, AddError> {
         let parsed = parse_off(&bytes).await?;
+        if let Some(ended) = ended {
+            self.ended_as_duplicate(job_id, ended).await;
+        }
         let left_out = self.admit(&parsed.manifest).await?;
         let settings = self.settings();
         let Some(record) = self
