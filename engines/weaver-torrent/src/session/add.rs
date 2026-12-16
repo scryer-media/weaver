@@ -623,10 +623,12 @@ impl Session {
                 // Its connections go on with it, but for a private
                 // torrent's, only those to a peer a tracker or the operator
                 // named, or that the peer opened: one to a peer only the
-                // DHT, local discovery or peer exchange named closes.
-                // libtorrent takes a private torrent's incoming peers
-                // (`torrent::attach_peer` refuses only a peer its DHT, PEX
-                // or LSD sourced).
+                // DHT, local discovery or peer exchange named closes. That
+                // filter on a peer's source is Weaver's own rule for a
+                // private torrent, stricter than libtorrent:
+                // `torrent::attach_peer` checks no peer source, and refuses
+                // a peer while the torrent checks its files
+                // (`torrent_not_ready`, src/torrent.cpp:8576-8580, RC_2_1).
                 let metadata = resolved_magnet.metadata;
                 if metadata.info.info().private {
                     opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
@@ -1204,9 +1206,11 @@ impl Session {
 /// Its connections go on with it, but for a private torrent's, only those
 /// to a peer a tracker or the operator named, or that the peer opened: one
 /// to a peer only the DHT, local discovery or peer exchange named closes.
-/// libtorrent takes a private torrent's incoming peers
-/// (`torrent::attach_peer` refuses only a peer its DHT, PEX or LSD
-/// sourced). An SSL torrent's connections are made under its identity,
+/// That filter on a peer's source is Weaver's own rule for a private
+/// torrent, stricter than libtorrent: `torrent::attach_peer` checks no peer
+/// source, and refuses a peer while the torrent checks its files
+/// (`torrent_not_ready`, src/torrent.cpp:8576-8580, RC_2_1). An SSL
+/// torrent's connections are made under its identity,
 /// which the fetch's were not: none goes on.
 fn carried_over(
     mut kept: Vec<KeptConnection>,
