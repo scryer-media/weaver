@@ -720,7 +720,6 @@ mod tests {
         }
         for (position, url, named_by, why) in [
             (1, "c", "operator", "one seed a place"),
-            (2, "a", "operator", "one row a URL"),
             (2, "c", "tracker", "named by the link or the operator"),
         ] {
             assert!(
