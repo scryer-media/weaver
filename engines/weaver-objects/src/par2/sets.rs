@@ -1416,6 +1416,10 @@ fn validate_par2_geometry(set: &Par2FileSet, output_limit: u64) -> par2_rs::Resu
     if set.slice_size > output_limit {
         return Err(par2_resource_error("slice size exceeds the output budget"));
     }
+    // A slice is held and handed to par2-rs as one buffer.
+    if isize::try_from(set.slice_size).is_err() {
+        return Err(par2_resource_error("slice size exceeds the address space"));
+    }
     let mut described_bytes = 0u64;
     let mut tracked_slices = 0u64;
     for description in set.files.values() {
@@ -1482,6 +1486,30 @@ mod tests {
             _ => 2,
         });
         packets
+    }
+
+    // A slice no buffer of this target can hold is refused with the set's
+    // geometry, before a repair sizes anything by it; one that fits is not.
+    #[test]
+    fn a_slice_past_the_address_space_is_refused() {
+        let set = |slice_size: u64| par2_rs::Par2FileSet {
+            recovery_set_id: par2_rs::RecoverySetId::from_bytes([0xE1; 16]),
+            slice_size,
+            recovery_file_ids: Vec::new(),
+            non_recovery_file_ids: Vec::new(),
+            files: Default::default(),
+            slice_checksums: Default::default(),
+            recovery_slices: Default::default(),
+            creator: None,
+            unicode_names: Default::default(),
+            extension: Default::default(),
+        };
+        let past = (isize::MAX as u64).checked_add(1);
+        if let Some(past) = past {
+            assert!(super::validate_par2_geometry(&set(past), u64::MAX).is_err());
+        }
+        assert!(super::validate_par2_geometry(&set(isize::MAX as u64), u64::MAX).is_ok());
+        assert!(super::validate_par2_geometry(&set(1 << 20), u64::MAX).is_ok());
     }
 
     // The name index is built where the index is, from it alone: a later

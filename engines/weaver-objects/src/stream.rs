@@ -199,7 +199,9 @@ impl<D: Decoder> Object for Stream<D> {
         _: &mut dyn FnMut(&Placement, &mut Vec<u8>) -> bool,
         _out: &mut Vec<Emit>,
     ) {
-        let at = delivery.offset as usize;
+        let Ok(at) = usize::try_from(delivery.offset) else {
+            return;
+        };
         if delivery.volume != VolumeIndex(0) || at > self.first.len() || at >= FIRST {
             return;
         }

@@ -123,7 +123,10 @@ impl Volume {
         let mut packets = Vec::new();
         for span in readable(&self.arrived) {
             let end = span.end.min(self.front.len() as u64);
-            if let Some(bytes) = self.front.get(span.start as usize..end as usize) {
+            if let Some(bytes) = usize::try_from(span.start)
+                .ok()
+                .and_then(|start| self.front.get(start..end as usize))
+            {
                 scan(bytes, &mut packets);
             }
         }

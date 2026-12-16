@@ -355,3 +355,64 @@ fn a_scan_below_the_floor_gives_up_on_the_span() {
         assert_eq!(read(&mut store, at), (0, (1, 0)), "{at}");
     }
 }
+
+// Carried blocks are written a stripe at a time as wide as the grant: under
+// a grant narrower than a block, the stripes not dividing it and a payload
+// shorter than its block, the files come out as under a grant wider than
+// the block.
+#[test]
+fn carried_blocks_write_the_same_bytes_under_a_narrow_grant() {
+    const BLOCK: u64 = 1024;
+    let mut body = payload(71, 5 * BLOCK as usize + 300);
+    // Block 1 ends in zeros its payload leaves out.
+    body[2 * BLOCK as usize - 200..2 * BLOCK as usize].fill(0);
+    let mut files = par3_set("narrow", &[("narrow.bin", &body)], BLOCK, 1);
+    let id = par3_rs::scan_packets(&files[0].1).unwrap()[0]
+        .1
+        .input_set_id();
+    for (index, data) in [
+        (1, &body[BLOCK as usize..2 * BLOCK as usize - 200]),
+        (3, &body[3 * BLOCK as usize..4 * BLOCK as usize]),
+    ] {
+        let packet = par3_rs::Packet::new(
+            id,
+            par3_rs::PacketBody::Data(par3_rs::DataPacket {
+                block_index: index,
+                data: data.to_vec(),
+            }),
+        );
+        files[0].1.extend_from_slice(&packet.to_bytes());
+    }
+    let repaired = |grant: u64| {
+        let mut job = Job::new(Par3::new(OWN), OWN);
+        for (name, bytes) in &files {
+            job.volume(name, bytes, 700, false);
+        }
+        let mut wrong = body.clone();
+        wrong[BLOCK as usize + 5] ^= 0x42;
+        wrong[3 * BLOCK as usize + 1000] ^= 0x42;
+        let member = job.member("narrow.bin", &wrong);
+        let mut renamed = Vec::new();
+        job.object.bind(&mut job.namespace, &mut renamed);
+        let writes = job.store.writes;
+        let budget = Budget {
+            memory_bytes: Some(grant),
+            ..Budget::default()
+        };
+        let outcome = job.object.repair(&mut job.store, budget);
+        assert!(
+            matches!(outcome, RepairOutcome::Repaired { .. }),
+            "{grant}: {outcome:?}"
+        );
+        (
+            job.store.members.remove(&member).unwrap(),
+            job.store.writes - writes,
+        )
+    };
+    let (wide, wide_writes) = repaired(MIB);
+    let (narrow, narrow_writes) = repaired(300);
+    assert_eq!(wide, body);
+    assert_eq!(narrow, wide);
+    // Four stripes of 300, 300, 300 and 124 bytes for each block.
+    assert_eq!((wide_writes, narrow_writes), (2, 8));
+}

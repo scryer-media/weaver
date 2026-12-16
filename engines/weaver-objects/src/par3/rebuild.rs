@@ -1044,19 +1044,35 @@ impl Solve<'_> {
         self.volumes.read(payload, offset, out, access)
     }
 
-    // Each carried block, into every damaged file that names it. `None`
-    // once one does not read back.
+    // Each carried block, into every damaged file that names it, a stripe
+    // at a time as wide as the memory limit; past its payload a block is
+    // zero. `None` once one does not read back.
     fn write_carried(&self, access: &mut dyn MemberAccess) -> Option<()> {
-        let whole = 0..self.set.block_size();
-        let mut block = Vec::new();
+        let size = self.set.block_size();
+        let width = size.min(self.limits.max_buffer_bytes).max(1);
+        let mut stripe = Vec::new();
         for (&index, data) in self.carried {
-            block.clear();
-            block.resize(whole.end as usize, 0);
-            let len = usize::try_from(data.len()).ok()?;
-            if !self.volumes.read(data, 0, block.get_mut(..len)?, access) {
-                return None;
+            let mut start = 0;
+            while start < size {
+                let end = size.min(start + width);
+                stripe.clear();
+                stripe.resize(usize::try_from(end - start).ok()?, 0);
+                let inside = data.len().saturating_sub(start).min(end - start);
+                // The first stripe reads even an empty payload, as a read
+                // of the whole block did.
+                if (start == 0 || inside > 0)
+                    && !self.volumes.read(
+                        data,
+                        start,
+                        stripe.get_mut(..usize::try_from(inside).ok()?)?,
+                        access,
+                    )
+                {
+                    return None;
+                }
+                self.put(index, &(start..end), &stripe, access);
+                start = end;
             }
-            self.put(index, &whole, &block, access);
         }
         Some(())
     }

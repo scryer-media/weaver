@@ -214,4 +214,58 @@ impl Evidence {
             other => *other,
         })
     }
+
+    // The vetoed verdict of slice `at`, none past the member's slices: one
+    // slice read, not a walk to it.
+    pub(super) fn vetoed_at(&self, at: u64) -> Option<SliceVerdict> {
+        let slice = *self.slices.get(usize::try_from(at).ok()?)?;
+        let veto = self.whole == SliceVerdict::Damaged && self.vouched;
+        Some(match slice {
+            SliceVerdict::Intact if veto => SliceVerdict::Unknown,
+            other => other,
+        })
+    }
+}
+
+#[cfg(test)]
+mod vetoed_at_tests {
+    use super::*;
+
+    // One slice read gives the verdict the whole walk gives at that slice,
+    // with and without the veto, and none past the member's slices.
+    #[test]
+    fn one_slice_read_is_the_walks_verdict_at_that_slice() {
+        let slices = vec![
+            SliceVerdict::Intact,
+            SliceVerdict::Damaged,
+            SliceVerdict::Unknown,
+            SliceVerdict::Intact,
+        ];
+        for (whole, vouched) in [
+            (SliceVerdict::Damaged, true),
+            (SliceVerdict::Damaged, false),
+            (SliceVerdict::Intact, true),
+            (SliceVerdict::Unknown, false),
+        ] {
+            let evidence = Evidence {
+                slices: slices.clone(),
+                damaged: 1,
+                whole,
+                vouched,
+                exact: true,
+                marks: Vec::new(),
+                lost: 0,
+            };
+            let walked: Vec<SliceVerdict> = evidence.vetoed().collect();
+            for at in 0..slices.len() as u64 + 2 {
+                assert_eq!(
+                    evidence.vetoed_at(at),
+                    walked.get(at as usize).copied(),
+                    "slice {at}, whole {whole:?}, vouched {vouched}"
+                );
+            }
+            assert_eq!(evidence.vetoed_at(1 << 32), None);
+            assert_eq!(evidence.vetoed_at(u64::MAX), None);
+        }
+    }
 }

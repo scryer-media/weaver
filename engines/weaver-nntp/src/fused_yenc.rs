@@ -21,6 +21,8 @@ const MAX_CONTROL_LINE: usize = 16 * 1024;
 // Trailing bytes tolerated between the yEnc trailer and the NNTP terminator.
 const MAX_TRAILER_JUNK: u64 = 64 * 1024;
 const MAX_ARTICLE_RESERVE: usize = 16 * 1024 * 1024;
+// The most decoded bytes one article body may hold, whatever its header says.
+const MAX_ARTICLE_BODY_BYTES: u64 = 128 * 1024 * 1024;
 const OUTPUT_BATCH_TARGET: usize = 512 * 1024;
 // Wire bytes handed to the kernel once a sized batch has less room than this.
 // The truthful continuation is the part's last few bytes and the trailer, so
@@ -288,6 +290,8 @@ pub struct FusedYencArticleDecoder {
     // Where a short sized batch's next input decodes: the part's last few
     // bytes for a truthful header, the lie's first bytes otherwise.
     tail_scratch: Vec<u8>,
+    // The most decoded bytes the body may come to.
+    body_limit: u64,
     // Room below which a sized batch decodes through the probe. Tests set it
     // to one to compare with decoding through the batch until it is full.
     #[cfg(test)]
@@ -317,6 +321,7 @@ impl FusedYencArticleDecoder {
             batch_target: OUTPUT_BATCH_TARGET,
             output_sized: false,
             tail_scratch: Vec::new(),
+            body_limit: MAX_ARTICLE_BODY_BYTES,
             #[cfg(test)]
             short_room_limit: TAIL_PROBE_INPUT,
             #[cfg(test)]
@@ -602,6 +607,7 @@ impl FusedYencArticleDecoder {
             progress
         };
         self.advance_src(src, progress.source_consumed);
+        self.check_body_limit(self.decode_state.bytes_decoded)?;
         self.flush_ready_output();
 
         match progress.end {
@@ -707,6 +713,8 @@ impl FusedYencArticleDecoder {
                 if !decoder.output().is_empty() {
                     self.output.extend_from_slice(&decoder.take_output());
                 }
+                let decoded = decoder.decoded_len();
+                self.check_body_limit(decoded)?;
             }
             self.line_buf.clear();
             self.flush_ready_output();
@@ -838,6 +846,22 @@ impl FusedYencArticleDecoder {
             return Err(NntpError::MalformedResponse("control line too large".to_string()).into());
         }
         Ok(())
+    }
+
+    // A body that decodes past the limit is malformed: what it holds goes at
+    // once.
+    fn check_body_limit(&mut self, decoded: u64) -> Result<()> {
+        if decoded <= self.body_limit {
+            return Ok(());
+        }
+        self.output = Vec::new();
+        self.output_chunks = Vec::new();
+        self.tail_scratch = Vec::new();
+        Err(NntpError::MalformedResponse(format!(
+            "article body decodes past {} bytes",
+            self.body_limit
+        ))
+        .into())
     }
 
     fn reserve_output_if_known(&mut self) {
@@ -1866,6 +1890,121 @@ mod tests {
             weaver_yenc::CrcVerification::Verified
         );
         assert!(decoder.stats.output_grow_events >= 1);
+    }
+
+    // ── A body decodes to at most the body limit ─────────────────────────
+
+    // `transcript` fed `chunk` bytes at a time to a decoder whose body may
+    // decode to `limit` bytes, to the first error, and the decoder after it.
+    fn decode_to_limit(
+        transcript: &[u8],
+        chunk: usize,
+        limit: u64,
+    ) -> (FusedYencError, FusedYencArticleDecoder) {
+        let mut decoder = FusedYencArticleDecoder::new();
+        decoder.body_limit = limit;
+        let mut src = BytesMut::new();
+        for piece in transcript.chunks(chunk) {
+            src.extend_from_slice(piece);
+            match decoder.decode_available(&mut src) {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("an article past the limit finished"),
+                Err(error) => return (error, decoder),
+            }
+        }
+        panic!("an article past the limit never failed");
+    }
+
+    fn assert_refused_and_empty(error: FusedYencError, decoder: &FusedYencArticleDecoder) {
+        assert!(
+            matches!(
+                &error,
+                FusedYencError::Nntp(NntpError::MalformedResponse(reason))
+                    if reason == "article body decodes past 4096 bytes"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(decoder.output.capacity(), 0);
+        assert!(decoder.output_chunks.is_empty());
+        assert_eq!(decoder.tail_scratch.capacity(), 0);
+    }
+
+    // A yEnc body that declares its size and decodes past the limit fails
+    // as malformed and holds nothing after.
+    #[test]
+    fn a_sized_yenc_body_past_the_limit_is_refused() {
+        let original: Vec<u8> = (0..10_000usize).map(|idx| (idx % 251) as u8).collect();
+        let mut article = Vec::new();
+        encode(&original, &mut article, 128, "big.bin").unwrap();
+        let transcript = transcript(&dot_stuff_lines(&article), b"223 next\r\n");
+        for chunk in [1024, transcript.len()] {
+            let (error, decoder) = decode_to_limit(&transcript, chunk, 4096);
+            assert_refused_and_empty(error, &decoder);
+        }
+    }
+
+    // A yEnc body with no size to go by fails past the limit the same way.
+    #[test]
+    fn an_unsized_yenc_body_past_the_limit_is_refused() {
+        let original: Vec<u8> = (0..10_000usize).map(|idx| (idx % 251) as u8).collect();
+        let mut article = Vec::new();
+        encode(&original, &mut article, 128, "big.bin").unwrap();
+        let size = article
+            .windows(b"size=10000 ".len())
+            .position(|window| window == b"size=10000 ")
+            .expect("encoder declared a size");
+        article.drain(size..size + b"size=10000 ".len());
+        let transcript = transcript(&dot_stuff_lines(&article), b"223 next\r\n");
+        let mut decoder = FusedYencArticleDecoder::new();
+        let mut src = BytesMut::from(transcript.as_slice());
+        let whole = decoder.decode_available(&mut src).unwrap().unwrap();
+        assert!(whole.yenc_result().defects.missing_size);
+        assert_eq!(whole.to_data(), original);
+        for chunk in [1024, transcript.len()] {
+            let (error, decoder) = decode_to_limit(&transcript, chunk, 4096);
+            assert_refused_and_empty(error, &decoder);
+        }
+    }
+
+    // A uuencode body fails past the limit the same way.
+    #[test]
+    fn a_uu_body_past_the_limit_is_refused() {
+        let original: Vec<u8> = (0..10_000u32).map(|i| (i * 31 + 7) as u8).collect();
+        let transcript = transcript(&uu_body(&original, Some("big.bin")), b"");
+        for chunk in [1024, transcript.len()] {
+            let (error, decoder) = decode_to_limit(&transcript, chunk, 4096);
+            assert_refused_and_empty(error, &decoder);
+        }
+    }
+
+    // A body longer than its header says, under the limit, is delivered
+    // whole and verified, as it always was; one that reaches the limit
+    // exactly is not refused.
+    #[test]
+    fn an_over_long_body_under_the_limit_is_delivered_whole() {
+        let original: Vec<u8> = (0..5000usize).map(|idx| (idx % 251) as u8).collect();
+        let mut article = Vec::new();
+        encode(&original, &mut article, 128, "short.bin").unwrap();
+        let declared = article
+            .windows(b"size=5000".len())
+            .position(|window| window == b"size=5000")
+            .expect("encoder declared a size");
+        article[declared..declared + b"size=5000".len()].copy_from_slice(b"size=4000");
+        let transcript = transcript(&dot_stuff_lines(&article), b"223 next\r\n");
+        for limit in [MAX_ARTICLE_BODY_BYTES, 5000] {
+            let mut decoder = FusedYencArticleDecoder::new();
+            decoder.body_limit = limit;
+            let mut src = BytesMut::from(transcript.as_slice());
+            let article = decoder.decode_available(&mut src).unwrap().unwrap();
+            assert_eq!(article.to_data(), original, "{limit}");
+            assert!(article.yenc_result().defects.ybegin_size_mismatch);
+            assert_eq!(
+                article.yenc_result().crc_status,
+                CrcVerification::Verified,
+                "{limit}"
+            );
+            assert_eq!(&src[..], b"223 next\r\n");
+        }
     }
 
     // ── A sized batch with little room left reads probe-sized input ─

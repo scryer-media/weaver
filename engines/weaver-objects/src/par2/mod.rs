@@ -434,9 +434,9 @@ impl Par2 {
         };
         let slice = index.slice_size;
         let intact = |member: MemberId, at: u64| {
-            self.evidence.get(&(*key, member)).is_some_and(|evidence| {
-                evidence.vetoed().nth(at as usize) == Some(SliceVerdict::Intact)
-            })
+            self.evidence
+                .get(&(*key, member))
+                .is_some_and(|evidence| evidence.vetoed_at(at) == Some(SliceVerdict::Intact))
         };
         // Walked by the refused members, each by the files the set binds it
         // to: a set none of whose members was refused walks nothing.
@@ -470,7 +470,7 @@ impl Par2 {
             state.members().get(&file).is_some_and(|member| {
                 !refused.contains_key(&(file, at))
                     && self.evidence.get(&(*key, *member)).is_none_or(|evidence| {
-                        evidence.vetoed().nth(at as usize) != Some(SliceVerdict::Damaged)
+                        evidence.vetoed_at(at) != Some(SliceVerdict::Damaged)
                     })
             })
         };

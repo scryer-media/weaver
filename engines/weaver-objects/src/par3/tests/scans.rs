@@ -248,3 +248,26 @@ fn a_volume_changed_after_settling_is_read_afresh() {
     );
     assert_eq!(scanned(), 0);
 }
+
+// A span arrived 4 GiB into a volume lies past its kept front, whatever the
+// width of an index: the front's packets are read once.
+#[test]
+fn a_span_four_gib_in_reads_nothing_of_the_front() {
+    let body = payload(7, 3_000);
+    let files = crate::testing::par3_set("far", &[("far.bin", &body)], 1024, 1);
+    let (_, front) = &files[0];
+    let mut volume = super::super::Volume {
+        front: front.clone(),
+        ..Default::default()
+    };
+    let len = front.len() as u64;
+    volume
+        .arrived
+        .write(ByteRange::at(0, len), weaver_graph::Provenance::Fresh);
+    let near = volume.front_packets().len();
+    assert!(near > 0);
+    volume
+        .arrived
+        .write(ByteRange::at(1 << 32, len), weaver_graph::Provenance::Fresh);
+    assert_eq!(volume.front_packets().len(), near);
+}
