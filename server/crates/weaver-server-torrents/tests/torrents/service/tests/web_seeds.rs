@@ -507,6 +507,73 @@ async fn a_torrent_files_own_web_seed_on_loopback_is_not_asked() {
     rig.service.stop().await;
 }
 
+// Web seeds added as the torrent's own, as a tracker's copy with the same
+// info hash adds its `url-list`, are the torrent's: listed, kept with no
+// row as the operator's, and on loopback never asked, in the run they join
+// nor after a restart. Only the operator's own add of that URL makes it
+// theirs, and then it is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_seeds_a_trackers_copy_names_are_the_torrents_across_a_restart() {
+    let data: Vec<u8> = (0..40_000u32).map(|at| (at % 229) as u8).collect();
+    let mut double = seed_double(vec![("/copy.bin", data.clone())]).await;
+    let copy = format!("http://{}/copy.bin", double.addr);
+    let public = "http://public.invalid/copy.bin".to_owned();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "copy.bin",
+            &[("copy.bin", &data)],
+            16_384,
+            false,
+        ))))
+        .await
+        .unwrap();
+    rig.service
+        .add_torrent_named_web_seeds(job_id, vec![copy.clone(), public.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    assert_eq!(
+        listed(&rig.service, job_id).await,
+        [copy.clone(), public.clone()]
+    );
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    assert_eq!(listed(&again, job_id).await, [copy.clone(), public.clone()]);
+    assert_eq!(job_have(&again, job_id).await, 0);
+    assert!(double.paths.try_recv().is_err());
+
+    // The operator naming the URL the torrent lists leaves it the
+    // torrent's; taken out and named again by them, it is theirs.
+    again
+        .add_web_seeds(job_id, vec![copy.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    again
+        .remove_web_seeds(job_id, vec![copy.clone()])
+        .await
+        .unwrap();
+    again
+        .add_web_seeds(job_id, vec![copy.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 1);
+    assert_eq!(double.paths.recv().await.unwrap(), "/copy.bin");
+    handle_of(&again, job_id)
+        .await
+        .wait_until_completed()
+        .await
+        .unwrap();
+    again.stop().await;
+}
+
 // After the metadata, an add or edit that would take the web seeds the
 // operator named past `MAX_ADDED_WEB_SEEDS` is refused whole, naming the
 // bound; one that keeps them at it is taken.

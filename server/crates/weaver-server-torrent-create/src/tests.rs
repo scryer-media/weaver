@@ -632,6 +632,12 @@ async fn a_trackers_copy_with_the_same_info_hash_adds_its_trackers() {
         .map(|seed| seed.url)
         .collect();
     assert_eq!(seeds, ["https://seed.invalid/files/"]);
+    // They are the copy's, named by the tracker's file: none is kept as the
+    // operator's.
+    assert_eq!(
+        rig.db.torrent_operator_web_seed_rows(JobId(seed)).unwrap(),
+        0
+    );
 }
 
 // A tracker's copy that describes other data is refused: nothing is added,

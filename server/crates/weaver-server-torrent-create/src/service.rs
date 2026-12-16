@@ -853,13 +853,15 @@ impl TorrentCreateService {
         let added = match (sameness, added) {
             (Sameness::SameInfoHash, Err(AddError::Duplicate(existing))) => {
                 // qBittorrent's merge of a duplicate add: the copy's trackers
-                // and its web seeds join the torrent already seeding.
+                // and its web seeds join the torrent already seeding. The
+                // seeds are the copy's, named by the tracker's file, never
+                // the operator's.
                 torrents
                     .add_trackers(existing, tiers)
                     .await
                     .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
                 torrents
-                    .add_web_seeds(existing, web_seeds)
+                    .add_torrent_named_web_seeds(existing, web_seeds)
                     .await
                     .map_err(|error| TorrentCreateError::CopyNotAdded(error.to_string()))?;
                 return Ok(TrackerCopyOutcome::AlreadySeeding(existing));

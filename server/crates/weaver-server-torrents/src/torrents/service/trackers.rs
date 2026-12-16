@@ -208,15 +208,17 @@ fn edited(
 }
 
 // The web seeds a magnet holds until its metainfo, with `removed` taken
-// out and then `added` put in, the operator's, as `with_web_seeds_edited`
-// edits a metainfo's `url-list`: in order, each once, a URL removed when it
-// is the one listed or reads as the same URL. None when nothing changes.
+// out and then `added` put in, named by `named_by`, as
+// `with_web_seeds_edited` edits a metainfo's `url-list`: in order, each
+// once, a URL removed when it is the one listed or reads as the same URL.
+// A URL it holds already keeps who named it. None when nothing changes.
 // An added URL longer than `MAX_ADDED_WEB_SEED_URL_BYTES`, or a list
 // past `MAX_ADDED_WEB_SEEDS`, refuses the edit whole.
 fn pending_edited(
     pending: &[PendingWebSeed],
     removed: &[String],
     added: Vec<String>,
+    named_by: NamedBy,
 ) -> Result<Option<Vec<PendingWebSeed>>, ActionError> {
     let added: Vec<String> = added.into_iter().filter(|url| !url.is_empty()).collect();
     if added
@@ -235,10 +237,7 @@ fn pending_edited(
         .collect();
     for url in added {
         if !next.iter().any(|seed| seed.url == url) {
-            next.push(PendingWebSeed {
-                url,
-                named_by: NamedBy::Operator,
-            });
+            next.push(PendingWebSeed { url, named_by });
         }
     }
     if next.len() > MAX_ADDED_WEB_SEEDS {
@@ -448,7 +447,22 @@ impl TorrentService {
     /// one its stored metainfo would not hold, is refused whole, before and
     /// after the metainfo.
     pub async fn add_web_seeds(&self, job_id: JobId, urls: Vec<String>) -> Result<(), ActionError> {
-        self.edit_web_seeds(job_id, |_| Ok((Vec::new(), urls)))
+        self.edit_web_seeds(job_id, NamedBy::Operator, |_| Ok((Vec::new(), urls)))
+            .await
+    }
+
+    /// Add `urls` to the torrent's BEP 19 web seeds as `add_web_seeds`
+    /// does, but as the torrent's own: named by a torrent file, a magnet
+    /// link or a tracker, not by the operator. They are asked only at a
+    /// public address, across a restart, and do not count toward the bound
+    /// on the seeds the operator named. One the operator named already
+    /// stays theirs; the URL and metainfo bounds still refuse the add.
+    pub async fn add_torrent_named_web_seeds(
+        &self,
+        job_id: JobId,
+        urls: Vec<String>,
+    ) -> Result<(), ActionError> {
+        self.edit_web_seeds(job_id, NamedBy::Torrent, |_| Ok((Vec::new(), urls)))
             .await
     }
 
@@ -461,7 +475,7 @@ impl TorrentService {
         job_id: JobId,
         urls: Vec<String>,
     ) -> Result<(), ActionError> {
-        self.edit_web_seeds(job_id, |_| Ok((urls, Vec::new())))
+        self.edit_web_seeds(job_id, NamedBy::Operator, |_| Ok((urls, Vec::new())))
             .await
     }
 
@@ -478,7 +492,7 @@ impl TorrentService {
         if orig == new {
             return self.ensure_known(job_id).await;
         }
-        self.edit_web_seeds(job_id, |listed| {
+        self.edit_web_seeds(job_id, NamedBy::Operator, |listed| {
             if !listed
                 .iter()
                 .any(|url| std::str::from_utf8(url).is_ok_and(|url| same_web_seed_url(url, &orig)))
@@ -504,7 +518,8 @@ impl TorrentService {
     }
 
     // Write the web seeds `edit` makes of the torrent's listed ones: those
-    // it removes, then those it adds, the operator's. The torrent stays held
+    // it removes, then those it adds, named by `named_by`; a seed listed
+    // already keeps who named it. The torrent stays held
     // from its read to its session's change, so no other change of it
     // lands between; the write runs off the runtime, and one publish tells
     // of it. Its session stops fetching from a seed no longer listed and
@@ -514,6 +529,7 @@ impl TorrentService {
     async fn edit_web_seeds(
         &self,
         job_id: JobId,
+        named_by: NamedBy,
         edit: impl FnOnce(&[&[u8]]) -> Result<(Vec<String>, Vec<String>), ActionError>,
     ) -> Result<(), ActionError> {
         self.ensure(&[job_id]).await;
@@ -537,7 +553,8 @@ impl TorrentService {
                         .collect();
                     edit(&listed)?
                 };
-                let Some(next) = pending_edited(&torrent.pending_web_seeds, &removed, added)?
+                let Some(next) =
+                    pending_edited(&torrent.pending_web_seeds, &removed, added, named_by)?
                 else {
                     return Ok(());
                 };
@@ -567,7 +584,7 @@ impl TorrentService {
                 .map(|url| WebSeed {
                     url,
                     kind: WebSeedKind::Url,
-                    named_by: weaver_torrent::NamedBy::Operator,
+                    named_by,
                 })
                 .collect();
             if added
@@ -580,10 +597,11 @@ impl TorrentService {
             }
             // The rewrite, its write and the reads of the seeds before and
             // after it run off the runtime: a metainfo may be large. A seed
-            // the edit lists that the metainfo did not is the operator's; one
-            // it listed keeps who named it.
+            // the edit lists that the metainfo did not is named by
+            // `named_by`; one it listed keeps who named it.
             let db = self.inner.db.clone();
             let held = Arc::clone(&torrent.operator_web_seeds);
+            let by_operator = named_by == NamedBy::Operator;
             let edited = tokio::task::spawn_blocking(move || {
                 let edited = match try_web_seeds_edited(&metainfo, &removed, &added) {
                     Ok(Some(edited)) => edited,
@@ -592,7 +610,7 @@ impl TorrentService {
                 };
                 let before: HashSet<String> = listed_of(&metainfo, |_| true).into_iter().collect();
                 let operator = listed_of(&edited, |url| {
-                    held.iter().any(|held| held == url) || !before.contains(url)
+                    held.iter().any(|held| held == url) || (by_operator && !before.contains(url))
                 });
                 if operator.len() > MAX_ADDED_WEB_SEEDS {
                     return Ok(Edited::TooMany);
