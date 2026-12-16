@@ -1985,9 +1985,10 @@ async fn test_a_fetch_whose_tracker_names_only_a_peer_without_extensions_goes_on
     assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
     assert!(!asked_for_peers(&node, info_hash));
 
-    // The peer cannot serve metadata: the trackers named no peer that may,
-    // and the fetch goes on to the DHT.
-    let _conn = answer_without_extensions(conn, info_hash).await?;
+    // The peer speaks no extension protocol and closes: the fetch found it
+    // unable, the trackers named no peer that may serve the metadata, and
+    // the fetch goes on to the DHT.
+    drop(answer_without_extensions(conn, info_hash).await?);
     view.phase
         .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
         .await?;
@@ -2611,11 +2612,12 @@ async fn test_a_private_magnet_answered_before_its_metadata_drops_its_dht_peer_a
 
     let (add, mut view) =
         add_running_magnet(&scene.session, magnet_of(&scene.t.torrent)?, &scene.url).await?;
-    // The tracker answers, naming a peer that cannot serve the metadata.
+    // The tracker answers, naming a peer that cannot serve the metadata: it
+    // speaks no extension protocol, and closes.
     let (conn, _) = read_announce_query(&scene.tracker).await?;
     respond_bytes(conn, &answer_with_peer(tracker_peer_addr)?).await?;
     let conn = accept_handshake(&tracker_peer).await?;
-    let _conn = answer_without_extensions(conn, scene.info_hash).await?;
+    drop(answer_without_extensions(conn, scene.info_hash).await?);
     view.phase
         .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
         .await?;
@@ -2635,13 +2637,13 @@ async fn test_a_private_magnet_answered_before_its_metadata_drops_its_dht_peer_a
 async fn test_a_public_magnets_dht_peer_stays_once_its_tracker_answers() -> anyhow::Result<()> {
     setup_test_logging();
     let scene = MagnetScene::new("test_public_dht_peer_stays", false).await?;
-    let (from_dht, dht_peer) = serve_metadata_then_hand_over(&scene.t.torrent).await?;
+    // The fetch's connection to it goes on with the run, open.
+    let (_server, dht_peer) = serve_metadata(&scene.t.torrent).await?;
     let tracker_peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let tracker_peer = tracker_peer.local_addr()?;
 
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(!handle.is_private());
-    let _conn = from_dht.await??;
     let live = live_run(&handle).await;
     scene.tracker_names(&handle, tracker_peer).await?;
 
