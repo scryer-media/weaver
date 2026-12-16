@@ -25,6 +25,7 @@ import {
   FAILED_STATES,
   legEnds,
   legWays,
+  linkThickness,
   linkWords,
   publicLine,
   routeFooter,
@@ -48,11 +49,6 @@ const END_WIDTH = 232;
 const LINK_MIN = 54;
 /** What a card adds around its boxes: its margin on the page and its padding. */
 const CARD_FRAME = 24 + 32;
-
-/** How thick a carrying line is for the connections open on it. */
-export function linkThickness(open: number): number {
-  return Math.min(16, Math.round(3 + (open * 2) / 9));
-}
 
 /** How many boxes a way passes between its egress and where it ends. */
 function rungBoxes(way: Way | undefined): number {

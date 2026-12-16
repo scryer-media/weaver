@@ -1023,11 +1023,18 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
       }
       return null;
     };
+    // A sideways line is as thick as it is tall, a line down the card as it is wide.
     const line = (words) => {
-      const drawn = words.previousElementSibling;
+      const drawn = words.previousElementSibling.getBoundingClientRect();
+      const style = getComputedStyle(words.previousElementSibling);
+      const across = drawn.width > drawn.height;
       return {
-        height: Math.round(drawn.getBoundingClientRect().height),
-        dashed: getComputedStyle(drawn).borderTopStyle === "dashed",
+        thickness: Math.round(across ? drawn.height : drawn.width),
+        dashed:
+          style.borderTopStyle === "dashed" ||
+          style.borderLeftStyle === "dashed",
+        centre: across ? null : drawn.left + drawn.width / 2,
+        clear: Math.round(words.getBoundingClientRect().left - drawn.right),
       };
     };
     const backup = wordsOf("flow-public-check-server:2-0", "8/20 open");
@@ -1066,8 +1073,10 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
   // Sideways, the server's box with its check stands right of the line out of the egress.
   assert.ok(wide.checkX > wide.wordsX + 196);
   // The line is as thick as the connections open on it.
-  assert.deepEqual(wide.backupLine, { height: 5, dashed: false });
-  assert.deepEqual(wide.primaryLine, { height: 8, dashed: false });
+  assert.equal(wide.backupLine.thickness, 5);
+  assert.equal(wide.backupLine.dashed, false);
+  assert.equal(wide.primaryLine.thickness, 8);
+  assert.equal(wide.primaryLine.dashed, false);
   // A leg with nothing open is a dashed line.
   assert.equal(wide.downDashed, true);
   // The feed's chain of three proxies does not fit: its card runs top to bottom.
@@ -1077,6 +1086,13 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
   await page.setViewportSize({ width: 560, height: 2600 });
   const narrow = await settled(false);
   assert.ok(narrow.checkX < narrow.wordsX);
+  // Down the card too, each line is as thick as the connections open on
+  // it, all of them centred on one line, and their words clear of them.
+  assert.equal(narrow.backupLine.thickness, 5);
+  assert.equal(narrow.primaryLine.thickness, 8);
+  assert.equal(narrow.downDashed, true);
+  assert.equal(narrow.backupLine.centre, narrow.primaryLine.centre);
+  assert.ok(narrow.backupLine.clear >= 6 && narrow.primaryLine.clear >= 6);
   // And a wider one brings the sideways cards back.
   await page.setViewportSize({ width: 1000, height: 2600 });
   await settled(true);

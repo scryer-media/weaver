@@ -27,6 +27,7 @@ import {
   FAILED_STATES,
   legEnds,
   legWays,
+  linkThickness,
   linkWords,
   publicLine,
   routeFooter,
@@ -132,31 +133,42 @@ function Hop({
   );
 }
 
-/** The link between two boxes: a bar in the leg's colour, solid while it carries, and what it says. */
+/**
+ * The link between two boxes: a bar in the leg's colour, as thick as the
+ * connections open on it while it carries, dashed while it carries none,
+ * and what it says. The bar is centred on one line down the card whatever
+ * its thickness, and its words start at one place.
+ */
 function Link({
   state,
   carrying,
+  open,
   text,
   testId,
 }: {
   state: string;
   carrying: boolean;
+  open: number;
   text?: string;
   testId?: string;
 }) {
+  const width = carrying ? linkThickness(open) : 4;
   return (
-    <div className="flex min-h-[36px] items-stretch gap-3 pl-[30px]">
+    <div className="flex min-h-[36px] items-stretch pl-[30px]">
       <span
         aria-hidden="true"
         className={cn(
-          "w-[4px] flex-none",
+          "flex-none",
           carrying ? "" : "border-l-2 border-dashed bg-transparent",
         )}
-        style={
-          carrying
+        style={{
+          width,
+          marginLeft: 2 - width / 2,
+          marginRight: 14 - width / 2,
+          ...(carrying
             ? { background: stateColor(state) }
-            : { borderColor: stateColor(state) }
-        }
+            : { borderColor: stateColor(state) }),
+        }}
       />
       {text ? (
         <span
@@ -405,7 +417,14 @@ function LegWay({
   const linked = (boxes: ReactNode[], state: string, open: boolean) =>
     boxes.flatMap((box, index) => [
       ...(index > 0
-        ? [<Link key={`to:${index}`} state={state} carrying={open} />]
+        ? [
+            <Link
+              key={`to:${index}`}
+              state={state}
+              carrying={open}
+              open={leg.open}
+            />,
+          ]
         : []),
       box,
     ]);
@@ -434,7 +453,12 @@ function LegWay({
       {failed.map((lost) => (
         <div key={`lost:${lost.index}`} className="flex flex-col">
           {egressHop(false)}
-          <Link state={lost.status} carrying={false} text={linkText(false)} />
+          <Link
+            state={lost.status}
+            carrying={false}
+            open={0}
+            text={linkText(false)}
+          />
           {linked(rungHops(lost), lost.status, false)}
           <div className="flex min-h-[36px] items-center gap-3 pl-[28px] font-wv-mono text-[13px] text-wv-warn">
             <Icon name="moveDown" size={16} className="flex-none" />
@@ -446,6 +470,7 @@ function LegWay({
       <Link
         state={leg.state}
         carrying={carrying}
+        open={leg.open}
         text={linkText(carrying)}
         testId={networkIds.flowLeg(leg.position, leg.state)}
       />
@@ -463,6 +488,7 @@ function LegWay({
             <Link
               state={leg.state}
               carrying={carrying}
+              open={leg.open}
               text={linkText(carrying)}
             />
           ) : null}

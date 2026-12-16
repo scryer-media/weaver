@@ -641,3 +641,8 @@ export function routeHead(
     color: state === "IDLE" ? "var(--color-wv-secondary)" : stateColor(shown),
   };
 }
+
+/** How thick a carrying line is for the connections open on it. */
+export function linkThickness(open: number): number {
+  return Math.min(16, Math.round(3 + (open * 2) / 9));
+}
