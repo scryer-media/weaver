@@ -50,7 +50,11 @@ pub fn runs(tier: Tier) -> bool {
     {
         matches!(tier, Tier::Scalar | Tier::Neon)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        tier == Tier::Scalar || (tier == Tier::Neon && arm::neon_available())
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         tier == Tier::Scalar
     }
@@ -248,7 +252,7 @@ fn run_tier(
             Tier::Avx2 => decode_kernel_avx2(input, output, st, d, p, s),
             #[cfg(target_arch = "x86_64")]
             Tier::Avx512Vbmi2 => decode_kernel_avx512_vbmi2(input, output, st, d, p, s),
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
             Tier::Neon => decode_kernel_neon(input, output, st, d, p, s),
             _ => decode_kernel_scalar(input, output, st, d, p, s),
         }

@@ -65,6 +65,8 @@ use std::sync::OnceLock;
 mod scalar;
 mod tables;
 
+#[cfg(target_arch = "arm")]
+mod arm;
 #[cfg(target_arch = "x86_64")]
 mod avx;
 #[cfg(target_arch = "x86_64")]
@@ -82,6 +84,11 @@ mod x86_common;
 
 #[cfg(test)]
 mod tests;
+
+// Whether this 32-bit ARM CPU has NEON, read once; the decoder's tier
+// selection uses the same answer.
+#[cfg(target_arch = "arm")]
+pub(crate) use arm::neon_available as arm_neon_available;
 
 // Largest accepted line size: `i32::MAX - 1`. rapidyenc holds the column in a
 // C `int` and can raise it to `line_size + 1` (a two-byte escape ending the
@@ -193,7 +200,11 @@ impl EncoderTier {
                 {
                     std::arch::is_aarch64_feature_detected!("neon")
                 }
-                #[cfg(not(target_arch = "aarch64"))]
+                #[cfg(target_arch = "arm")]
+                {
+                    arm::neon_available()
+                }
+                #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
                 {
                     false
                 }
@@ -294,7 +305,9 @@ fn raw_fn(tier: EncoderTier) -> Option<RawEncodeFn> {
         EncoderTier::Scalar => Some(scalar::encode_raw as RawEncodeFn),
         #[cfg(target_arch = "aarch64")]
         EncoderTier::Neon => Some(neon::encode_raw as RawEncodeFn),
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "arm")]
+        EncoderTier::Neon => Some(arm::encode_raw as RawEncodeFn),
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
         EncoderTier::Neon => None,
         #[cfg(target_arch = "x86_64")]
         EncoderTier::Sse2 => Some(sse2::encode_raw as RawEncodeFn),

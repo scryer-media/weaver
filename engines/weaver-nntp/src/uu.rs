@@ -655,7 +655,7 @@ impl UuDecoder {
 // kernel's final store.
 #[inline]
 fn decode_kernel(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTES]) {
-    // Exactly one of the three blocks below survives `cfg` on any given target.
+    // Exactly one of the four blocks below survives `cfg` on any given target.
     #[cfg(target_arch = "x86_64")]
     {
         if dispatch_x86_ssse3() {
@@ -672,7 +672,17 @@ fn decode_kernel(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTE
         unsafe { decode_kernel_neon(input, output) }
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        if arm_neon_available() {
+            // SAFETY: the CPU reported NEON.
+            unsafe { decode_kernel_arm_neon(input, output) }
+        } else {
+            decode_kernel_scalar(input, output);
+        }
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         decode_kernel_scalar(input, output);
     }
@@ -775,6 +785,109 @@ unsafe fn decode_kernel_neon(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU
         );
         vst3q_u8(output.as_mut_ptr(), packed);
     }
+}
+
+// NEON on a 32-bit ARM CPU (AT_HWCAP bit 12), read once. Other 32-bit ARM
+// systems report none and take the scalar kernel.
+#[cfg(target_arch = "arm")]
+fn arm_neon_available() -> bool {
+    use std::sync::OnceLock;
+
+    static NEON: OnceLock<bool> = OnceLock::new();
+    *NEON.get_or_init(|| {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            const HWCAP_NEON: libc::c_ulong = 1 << 12;
+            // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+            let features = unsafe { libc::getauxval(libc::AT_HWCAP) };
+            features & HWCAP_NEON != 0
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            false
+        }
+    })
+}
+
+// The FPU state the build assembles for, restored after the kernel so its
+// `.fpu neon` does not reach later code.
+#[cfg(all(target_arch = "arm", target_feature = "neon"))]
+macro_rules! uu_fpu_restore {
+    () => {
+        ".fpu neon"
+    };
+}
+#[cfg(all(
+    target_arch = "arm",
+    not(target_feature = "neon"),
+    target_feature = "d32"
+))]
+macro_rules! uu_fpu_restore {
+    () => {
+        ".fpu vfpv3"
+    };
+}
+#[cfg(all(
+    target_arch = "arm",
+    not(target_feature = "neon"),
+    not(target_feature = "d32")
+))]
+macro_rules! uu_fpu_restore {
+    () => {
+        ".fpu vfpv3-d16"
+    };
+}
+
+// 32-bit ARM NEON kernel: the AArch64 kernel's shape in assembly (stable Rust
+// has no 32-bit ARM NEON intrinsics). Two `vld4` deinterleave the 64
+// characters into the four positions of 16 groups, then mask, three
+// shift-or pairs and two `vst3` write the 48 bytes in order.
+//
+// # Safety
+// The CPU must have NEON.
+#[cfg(target_arch = "arm")]
+#[unsafe(naked)]
+unsafe extern "C" fn arm_uu_decode(input: *const u8, output: *mut u8) {
+    core::arch::naked_asm!(
+        ".fpu neon",
+        "vld4.8 {{d0, d2, d4, d6}}, [r0]!",
+        "vld4.8 {{d1, d3, d5, d7}}, [r0]",
+        "vmov.i8 q8, #32",
+        "vmov.i8 q9, #0x3f",
+        "vsub.i8 q0, q0, q8",
+        "vsub.i8 q1, q1, q8",
+        "vsub.i8 q2, q2, q8",
+        "vsub.i8 q3, q3, q8",
+        "vand q0, q0, q9",
+        "vand q1, q1, q9",
+        "vand q2, q2, q9",
+        "vand q3, q3, q9",
+        "vshl.i8 q10, q0, #2",
+        "vshr.u8 q11, q1, #4",
+        "vorr q10, q10, q11",
+        "vshl.i8 q11, q1, #4",
+        "vshr.u8 q12, q2, #2",
+        "vorr q11, q11, q12",
+        "vshl.i8 q12, q2, #6",
+        "vorr q12, q12, q3",
+        "vst3.8 {{d20, d22, d24}}, [r1]!",
+        "vst3.8 {{d21, d23, d25}}, [r1]",
+        "bx lr",
+        uu_fpu_restore!(),
+    )
+}
+
+// # Safety
+// The CPU must have NEON.
+#[cfg(target_arch = "arm")]
+#[inline]
+unsafe fn decode_kernel_arm_neon(
+    input: &[u8; UU_KERNEL_CHARS],
+    output: &mut [u8; UU_KERNEL_BYTES],
+) {
+    // SAFETY: NEON is the caller's guarantee; the kernel reads 64 bytes of
+    // `input` and writes 48 of `output`.
+    unsafe { arm_uu_decode(input.as_ptr(), output.as_mut_ptr()) }
 }
 
 #[cfg(test)]
@@ -1554,6 +1667,15 @@ mod tests {
             kernels.push(("neon", neon));
         }
 
+        #[cfg(target_arch = "arm")]
+        if arm_neon_available() {
+            fn neon(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTES]) {
+                // SAFETY: guarded by the detection check above.
+                unsafe { decode_kernel_arm_neon(input, output) }
+            }
+            kernels.push(("neon", neon));
+        }
+
         kernels
     }
 
@@ -1573,6 +1695,15 @@ mod tests {
             labels.contains(&"neon"),
             "NEON is baseline on aarch64, so it must always be under test: {labels:?}"
         );
+
+        #[cfg(target_arch = "arm")]
+        assert_eq!(
+            labels.contains(&"neon"),
+            arm_neon_available(),
+            "the NEON kernel must be under test exactly when the dispatcher would pick it: {labels:?}"
+        );
+        #[cfg(target_arch = "arm")]
+        eprintln!("uu kernels under test: {labels:?}");
 
         #[cfg(target_arch = "x86_64")]
         assert_eq!(
@@ -1640,5 +1771,46 @@ mod tests {
         decode_kernel(&chars, &mut decoded);
 
         assert_eq!(&decoded[..45], &payload[..]);
+    }
+
+    #[test]
+    fn kernel_matches_scalar_at_every_alignment() {
+        // Every kernel against the scalar twin with its input and output at
+        // every offset 0..15, over the charset and the whole byte range.
+        let kernels = kernels_under_test();
+        let mut source = vec![0u8; UU_KERNEL_CHARS + 16];
+        for (i, slot) in source.iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_mul(97).wrapping_add(13);
+        }
+        for charset_only in [false, true] {
+            let mut input_buf = source.clone();
+            if charset_only {
+                for slot in input_buf.iter_mut() {
+                    *slot = UU_CHAR_MIN + *slot % (UU_CHAR_MAX - UU_CHAR_MIN + 1);
+                }
+            }
+            for in_align in 0..16 {
+                let input: &[u8; UU_KERNEL_CHARS] = input_buf[in_align..in_align + UU_KERNEL_CHARS]
+                    .try_into()
+                    .unwrap();
+                let mut expected = [0u8; UU_KERNEL_BYTES];
+                decode_kernel_scalar(input, &mut expected);
+                for out_align in 0..16 {
+                    for (label, kernel) in &kernels {
+                        let mut out_buf = [0u8; UU_KERNEL_BYTES + 16];
+                        let output: &mut [u8; UU_KERNEL_BYTES] = (&mut out_buf
+                            [out_align..out_align + UU_KERNEL_BYTES])
+                            .try_into()
+                            .unwrap();
+                        kernel(input, output);
+                        assert_eq!(
+                            expected[..48],
+                            output[..48],
+                            "{label} kernel mismatch at input offset {in_align}, output offset {out_align}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

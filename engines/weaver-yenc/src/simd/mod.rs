@@ -432,7 +432,7 @@ fn decode_kernel(
         );
     }
 
-    // Exactly one of the three blocks below survives `cfg` on any given target,
+    // Exactly one of the four blocks below survives `cfg` on any given target,
     // and it is this function's tail expression there.
     #[cfg(target_arch = "x86_64")]
     {
@@ -462,7 +462,33 @@ fn decode_kernel(
         }
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        if arm::neon_available() {
+            // SAFETY: NEON was detected, and `output` holds the input's length.
+            unsafe {
+                decode_kernel_neon(
+                    input,
+                    output,
+                    state,
+                    dot_unstuffing,
+                    preserve_pending,
+                    search_end,
+                )
+            }
+        } else {
+            decode_kernel_scalar(
+                input,
+                output,
+                state,
+                dot_unstuffing,
+                preserve_pending,
+                search_end,
+            )
+        }
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         decode_kernel_scalar(
             input,
@@ -579,7 +605,16 @@ pub fn selected_decoder_tier() -> SelectedDecoderTier {
         SelectedDecoderTier::Neon
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        if arm::neon_available() {
+            SelectedDecoderTier::Neon
+        } else {
+            SelectedDecoderTier::Scalar
+        }
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         SelectedDecoderTier::Scalar
     }
@@ -706,7 +741,7 @@ fn final_state_after_block(
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm"))]
 fn compact_table_16() -> &'static [[u8; 16]; 32768] {
     use std::sync::OnceLock;
 
@@ -764,6 +799,12 @@ pub fn decode_normal_run(
         return unsafe { decode_normal_run_neon(input, start, output, dst_start) };
     }
 
+    #[cfg(target_arch = "arm")]
+    if arm::neon_available() {
+        // SAFETY: NEON was detected.
+        return unsafe { decode_normal_run_neon(input, start, output, dst_start) };
+    }
+
     #[cfg(target_arch = "riscv64")]
     {
         return decode_normal_run_riscv64(input, start, output, dst_start);
@@ -786,6 +827,9 @@ mod x86_sse;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+
+#[cfg(target_arch = "arm")]
+pub(crate) mod arm;
 
 #[cfg(test)]
 mod tests;
@@ -817,6 +861,8 @@ fn avx2_raw_asm() -> bool {
     cfg!(weaver_yenc_raw_asm)
 }
 
+#[cfg(target_arch = "arm")]
+use arm::{decode_kernel_neon, decode_normal_run_neon};
 #[cfg(target_arch = "aarch64")]
 use neon::*;
 use scalar::*;

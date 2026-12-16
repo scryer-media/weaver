@@ -223,15 +223,19 @@ fn small_article() -> Vec<u8> {
     out
 }
 
-// An article far larger than both sockets' buffers, so its write is still
-// under way when the server goes.
-fn huge_article() -> Vec<u8> {
-    let mut huge = Vec::with_capacity(64 << 20);
-    while huge.len() < 64 << 20 {
-        huge.extend_from_slice(&[b'a'; 126]);
-        huge.extend_from_slice(b"\r\n");
+// What the server that hangs up part way through an article reads of it.
+const PART: [u8; 4096] = [b'a'; 4096];
+
+// Post an article that never ends to a server that hangs up part way
+// through it: sent until a write fails, as one must once the server is
+// gone, however much the sockets and the system take before then.
+fn post_until_hung_up(lane: &mut BlockingPostLane) -> PostFailure {
+    let mut article = lane.begin_post(64 << 20).unwrap();
+    loop {
+        if let Err(failure) = article.write(&PART) {
+            return failure;
+        }
     }
-    huge
 }
 
 fn finish(lane: BlockingPostLane, server: JoinHandle<Seen>) -> Seen {
@@ -682,10 +686,8 @@ fn a_reply_while_sending_resends_under_the_same_id() {
                 Step::AnswerMidArticleThenHangUp(4096, sent),
             ],
         );
-        let huge = huge_article();
-
         let mut lane = BlockingPostLane::connect(&config).unwrap();
-        let failure = lane.post(&huge).unwrap_err();
+        let failure = post_until_hung_up(&mut lane);
         assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
         // Windows may discard the refusal with the connection.
         if cfg!(not(windows)) || failure.reply.is_some() {
@@ -708,7 +710,7 @@ fn a_reply_while_sending_resends_under_the_same_id() {
         assert_dropped(&mut lane);
 
         let seen = finish(lane, server);
-        assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
+        assert_eq!(seen.articles, vec![PART.to_vec()]);
         server_caps::forget(&config.host, config.port);
     }
 }
@@ -728,14 +730,13 @@ fn a_drop_on_a_lost_route_is_booked_as_route_loss() {
                 Step::AnswerMidArticleThenHangUp(4096, b"400 service going down\r\n"),
             ],
         );
-        let huge = huge_article();
         let mut lane = BlockingPostLane::connect(&config).unwrap();
         let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
         if lost {
             route.route_lost();
         }
         lane.conn.route_outcome = Some(route);
-        let failure = lane.post(&huge).unwrap_err();
+        let failure = post_until_hung_up(&mut lane);
         assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
         assert_eq!(failure.route_lost, lost);
         assert_eq!(
@@ -828,9 +829,7 @@ fn a_hang_up_before_the_340_resends_under_the_same_id() {
     server_caps::forget(&config.host, config.port);
 }
 
-// B: the server hangs up while the article is still being written. The
-// article is far larger than both sockets' buffers, so the write is still
-// under way when the server goes.
+// B: the server hangs up while the article is still being written.
 #[test]
 fn a_hang_up_while_sending_resends_under_the_same_id() {
     let (config, server) = spawn_server(
@@ -840,10 +839,9 @@ fn a_hang_up_while_sending_resends_under_the_same_id() {
             Step::HangUpMidArticle(4096),
         ],
     );
-    let huge = huge_article();
 
     let mut lane = BlockingPostLane::connect(&config).unwrap();
-    let failure = lane.post(&huge).unwrap_err();
+    let failure = post_until_hung_up(&mut lane);
     assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
     assert_eq!(
         failure.verdict(),
@@ -856,7 +854,7 @@ fn a_hang_up_while_sending_resends_under_the_same_id() {
     assert_dropped(&mut lane);
 
     let seen = finish(lane, server);
-    assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
+    assert_eq!(seen.articles, vec![PART.to_vec()]);
     server_caps::forget(&config.host, config.port);
 }
 

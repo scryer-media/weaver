@@ -107,7 +107,12 @@ pub(crate) const fn speaks_pex(session_pex: bool, private: bool, disable_pex: bo
 /// Where a magnet's metadata fetch asks for peers. Until its metadata says
 /// whether it is private, it asks its own trackers alone, and goes on to
 /// the DHT and local discovery only once they named no peer that may still
-/// serve it.
+/// serve it. A named peer may not once its connection ended without the
+/// metadata, it showed no extension bit or named no ut_metadata, it named
+/// no metadata_size and rejected a request, or it showed the extension bit
+/// and sent no extended handshake within the BitTorrent handshake's bound;
+/// the last two stay connected and may show later that they can serve it
+/// (`MetadataFetch::unable` in `peer_info_reader`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchPhase {
     /// Its own trackers, until one answers or every one fails, and then

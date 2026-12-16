@@ -7,7 +7,7 @@
 // reading while a job waits for room. A look that finds nothing to run
 // writes nothing and publishes nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -27,7 +27,7 @@ use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
 use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure, failure_detail};
-use crate::sizing::PlanSize;
+use crate::sizing::{PlanSize, staging_left};
 
 // What a look at the queue came to.
 enum Turn {
@@ -48,6 +48,9 @@ struct Ready {
     base: UploadCounters,
     // The job never started before: nothing under its id on disk is its.
     first: bool,
+    // What its staging must still take, and what its row says of that.
+    need: u64,
+    recorded: u64,
     client: Arc<NntpClient>,
     connections: usize,
     // The ids of the servers the job chose, in its order; empty for every
@@ -234,7 +237,7 @@ async fn turn(
                 return Turn::Idle;
             }
         };
-        let need = PlanSize::of(&ready.plan).staging_bytes();
+        let need = ready.need;
         let Some(capacity) = &disk.capacity else {
             break (ready, (0, 0));
         };
@@ -257,6 +260,20 @@ async fn turn(
                     "a posting job waits for room for its staging"
                 );
                 disk.wait.kept(capacity, disk.rule, refused);
+                // What a job that ran before still needs is known now: the
+                // pick passes it over by it until it starts again.
+                if need != ready.recorded {
+                    let writing = Arc::clone(inner);
+                    let id = ready.id;
+                    let written = tokio::task::spawn_blocking(move || {
+                        writing.store.set_staging_left(id, need)
+                    })
+                    .await;
+                    if !matches!(written, Ok(Ok(()))) {
+                        tracing::warn!(id, "a posting job's staging need could not be saved");
+                        return Turn::WaitDisk;
+                    }
+                }
                 let bound = match refused {
                     StartRefused::Short {
                         room: Some(room), ..
@@ -459,15 +476,28 @@ fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
             return Ok(Pick::Again);
         }
     };
-    let (base, first) = row
-        .map(|row| (row.counters, row.staging_dir.is_none()))
+    let (base, staging, recorded) = row
+        .map(|row| (row.counters, row.staging_dir, row.staging_bytes))
         .unwrap_or_default();
+    let need = match &staging {
+        // A recovery run cut short by a hard kill leaves its in-progress
+        // outputs behind. None of them is resumed from, so they go before
+        // the room on the disk is read.
+        Some(dir) => {
+            let dir = Path::new(dir);
+            files::remove_recovery_residue(dir);
+            staging_left(&plan, checkpoint.as_ref(), dir)
+        }
+        None => PlanSize::of(&plan).staging_bytes(),
+    };
     Ok(Pick::Ready(Box::new(Ready {
         id,
         plan,
         checkpoint,
         base,
-        first,
+        first: staging.is_none(),
+        need,
+        recorded,
         client,
         connections,
         chosen,
@@ -569,9 +599,6 @@ fn execute(
             ],
         );
     }
-    // A recovery run cut short by a hard kill leaves its in-progress
-    // outputs behind; none of them is resumed from.
-    files::remove_recovery_residue(&folders.staging);
     let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
     options.resume_from = checkpoint;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));

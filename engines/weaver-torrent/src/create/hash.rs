@@ -21,7 +21,7 @@ use futures::future::{Either, select};
 use parking_lot::Mutex;
 
 use super::CreateError;
-use super::listing::Listing;
+use super::listing::{Listing, modified_ms};
 use super::plan::Plan;
 use super::write::{self, Hashes, TorrentMeta};
 use crate::clone_to_owned::CloneToOwned;
@@ -128,7 +128,8 @@ pub struct NoHints;
 impl ReadHints for NoHints {}
 
 /// The hashes of `plan` over the files of `listing`. Blocks: call it off
-/// the async runtime.
+/// the async runtime. A file whose length or modified time is no longer
+/// the listing's once all are read is a source that changed.
 ///
 /// On a volume that reads whole pieces the pieces are read in order, as a
 /// check reads them, each read in a turn of its own. On any other the run
@@ -151,7 +152,8 @@ pub fn hash(listing: &Listing, plan: &Plan, run: &HashRun<'_>) -> Result<Hashes,
     };
     for file in &listing.files {
         let now = std::fs::metadata(&file.disk).map_err(|e| CreateError::io(&file.disk, e))?;
-        if now.len() != file.length {
+        let rewritten = file.modified_ms.is_some() && modified_ms(&now) != file.modified_ms;
+        if now.len() != file.length || rewritten {
             return Err(CreateError::SourceChanged);
         }
     }

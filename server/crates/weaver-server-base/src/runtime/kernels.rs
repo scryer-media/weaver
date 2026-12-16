@@ -139,6 +139,7 @@ fn selection(
     }
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn env_is(read_env: bool, name: &str, value: &str) -> bool {
     read_env && std::env::var_os(name).is_some_and(|set| set == value)
 }
@@ -164,7 +165,11 @@ fn yenc_decode_ladder() -> Vec<&'static str> {
     {
         vec!["NEON"]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        vec!["NEON", SCALAR]
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         vec![SCALAR]
     }
@@ -542,7 +547,11 @@ fn aes_ladder() -> Vec<&'static str> {
     {
         vec!["ARMv8 AES", "VPAES NEON"]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        vec!["ARMv8 AES", "VPAES NEON", "Constant-time software"]
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         vec!["Constant-time software"]
     }
@@ -569,9 +578,46 @@ fn aes_kernel(_read_env: bool) -> &'static str {
             "VPAES NEON"
         }
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // On 32-bit ARM, AWS-LC reads the AES bit of AT_HWCAP2 only when AT_HWCAP
+    // reports NEON.
+    #[cfg(target_arch = "arm")]
+    {
+        let (hwcap, hwcap2) = arm_hwcaps();
+        if hwcap & ARM_HWCAP_NEON == 0 {
+            "Constant-time software"
+        } else if hwcap2 & ARM_HWCAP2_AES != 0 {
+            "ARMv8 AES"
+        } else {
+            "VPAES NEON"
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         "Constant-time software"
+    }
+}
+
+#[cfg(target_arch = "arm")]
+const ARM_HWCAP_NEON: u64 = 1 << 12;
+#[cfg(target_arch = "arm")]
+const ARM_HWCAP2_AES: u64 = 1 << 0;
+
+// AT_HWCAP and AT_HWCAP2 on 32-bit ARM Linux and Android; nothing elsewhere.
+#[cfg(target_arch = "arm")]
+fn arm_hwcaps() -> (u64, u64) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+        unsafe {
+            (
+                u64::from(libc::getauxval(libc::AT_HWCAP)),
+                u64::from(libc::getauxval(libc::AT_HWCAP2)),
+            )
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        (0, 0)
     }
 }
 
