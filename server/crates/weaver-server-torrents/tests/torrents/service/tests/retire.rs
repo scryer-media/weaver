@@ -38,6 +38,139 @@ async fn a_failed_torrent_reaches_the_finished_jobs() {
     assert!(rig.service.torrent(job_id).await.is_none());
 }
 
+// A torrent of `set.rar` whose tee's checkpoint is held: the database
+// refuses it for good, and the tee never hears so, so it never lets the
+// checkpoint go itself. With `attached`, the torrent is in its session
+// first; otherwise it is never handed to one.
+async fn held_tee_checkpoint(attached: bool) -> (Rig, JobId, Arc<crate::torrents::tee::Tee>) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let clock = set_clock();
+    let rig = rig(clock.clone());
+    if !attached {
+        rig.routes.set_down(Some("down"));
+    }
+    rig.service.open().await.unwrap();
+    rig.service.stop_hearing();
+    let mut attaches = rig.service.attaches();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set.rar",
+            &[("set.rar", archive)],
+            128,
+            false,
+        ))))
+        .await
+        .unwrap();
+    if attached {
+        attaches.wait_for(|ended| *ended > 0).await.unwrap();
+        assert!(
+            rig.service.inner.live.lock().await[&job_id]
+                .attached
+                .is_some()
+        );
+    }
+    let datastore = rig.db.datastore();
+    let refuse = move |sql: &'static str| {
+        let datastore = datastore.clone();
+        move || async move {
+            for event in ["INSERT", "UPDATE"] {
+                SqlRuntime::execute(datastore.write_exec(), &sql.replace("{event}", event), &[])
+                    .await?;
+            }
+            Ok(())
+        }
+    };
+    rig.db
+        .run_sql_blocking(refuse(
+            "CREATE TRIGGER refuse_graph_nodes_{event} BEFORE {event} ON graph_nodes \
+             BEGIN SELECT RAISE(ABORT, 'refused for good'); END",
+        )())
+        .unwrap();
+    let tee = tee_of(&rig.service, job_id).await;
+    rig.service
+        .checkpoint_tee(job_id, Arc::clone(&tee), true)
+        .await;
+    // A flush answers the held checkpoint's failure once it is held.
+    assert!(rig.db.flush_write_queue().await.is_err());
+    // Held, it is tried again only when resumed, which nothing does.
+    rig.db
+        .run_sql_blocking(refuse("DROP TRIGGER refuse_graph_nodes_{event}")())
+        .unwrap();
+    // Time in its session since its ledger was written: leaving it saves
+    // its ledger on its lane.
+    clock.advance(std::time::Duration::from_secs(60));
+    (rig, job_id, tee)
+}
+
+// Nothing of the torrent of `job_id` holds its lane or stands in a flush's
+// way: a write on its lane lands, and a flush finds no failure of its
+// checkpoint.
+async fn nothing_of_it_left(rig: &Rig, job_id: JobId) {
+    let (landed, landing) = tokio::sync::oneshot::channel();
+    rig.db
+        .try_queue_job_write(job_id, "after", move |_| {
+            let _ = landed.send(());
+            Ok(())
+        })
+        .unwrap();
+    landing.await.unwrap();
+    rig.db.flush_write_queue().await.unwrap();
+}
+
+// A torrent that fails while its tee's checkpoint is held leaves nothing
+// of it in the writer: the checkpoint ends, the torrent's lane is free
+// behind it, and no failure of it stands in a flush's way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_torrent_leaves_no_checkpoint_of_its_tee_behind() {
+    let (rig, job_id, _) = held_tee_checkpoint(false).await;
+    rig.service.fail(job_id, "no room".into()).await;
+    assert!(rig.service.torrent(job_id).await.is_none());
+    nothing_of_it_left(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
+// A torrent in its session that fails, or is removed, while its tee's
+// checkpoint is held, ends: its tee is stopped before the saves it makes
+// on leaving its session, which wait on its lane, so they land.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_torrent_that_fails_with_its_tee_held_ends() {
+    let (rig, job_id, _) = held_tee_checkpoint(true).await;
+    rig.service.fail(job_id, "no room".into()).await;
+    assert!(rig.service.torrent(job_id).await.is_none());
+    nothing_of_it_left(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attached_torrent_removed_with_its_tee_held_ends() {
+    let (rig, job_id, _) = held_tee_checkpoint(true).await;
+    rig.service.remove(job_id, false).await.unwrap();
+    assert!(rig.service.torrent(job_id).await.is_none());
+    nothing_of_it_left(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
+// A torrent whose unpacking ends while its tee's checkpoint is held, here
+// with nothing it delivered: placing stops the tee's checkpoints, which
+// ends the hold with a failure, and letting go of the tee lets that go, so
+// a flush after is answered Ok.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_after_an_unpacking_that_ended_a_held_checkpoint_is_ok() {
+    let (rig, job_id, _) = held_tee_checkpoint(false).await;
+    assert!(rig.service.place_unpacked(job_id).await);
+    let live = rig.service.inner.live.lock().await;
+    assert!(live[&job_id].store.as_ref().unwrap().tee().is_none());
+    drop(live);
+    nothing_of_it_left(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
 // The attributes a torrent is added with stay with its job, from the queue
 // to history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1894,6 +1894,17 @@ impl Sessions {
             .collect()
     }
 
+    /// The session the route `key` runs now, if it runs one. Nothing is
+    /// built or asked to open for it.
+    pub async fn running_on(&self, key: &RouteKey) -> Option<Arc<Session>> {
+        self.slots
+            .lock()
+            .await
+            .get(key)
+            .and_then(Slot::running)
+            .cloned()
+    }
+
     /// Every running session with the paths its live TCP peer connections
     /// ride, on a leg whose sockets are its dialer's.
     pub async fn running_on_tunnels(&self) -> BTreeMap<RouteKey, (Arc<Session>, Arc<PeerTunnels>)> {

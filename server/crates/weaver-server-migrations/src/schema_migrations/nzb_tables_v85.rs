@@ -94,8 +94,8 @@ pub async fn move_nzbs_in_committed_batches(pool: &SqlitePool) -> Result<(), Sta
 }
 
 // A move that runs before its migration's transaction, a batch at a time,
-// each batch committed: this migration's NZBs, migration 158's history
-// attributes and migration 159's duplicate candidates' attributes.
+// each batch committed: this migration's NZBs, migration 159's history
+// attributes and migration 160's duplicate candidates' attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommittedBatches {
     Nzbs(NzbSource),
@@ -125,16 +125,16 @@ pub async fn run_committed_batches(
             CommittedBatches::HistoryAttributes => {
                 let from = match after {
                     Some(after) => after,
-                    None => super::history_attributes_v158::prepare(conn).await?,
+                    None => super::history_attributes_v159::prepare(conn).await?,
                 };
-                super::history_attributes_v158::move_page(conn, from).await?
+                super::history_attributes_v159::move_page(conn, from).await?
             }
             CommittedBatches::CandidateAttributes => {
                 let from = match after {
                     Some(after) => after,
-                    None => super::candidate_attributes_v159::prepare(conn).await?,
+                    None => super::candidate_attributes_v160::prepare(conn).await?,
                 };
-                super::candidate_attributes_v159::move_page(conn, from).await?
+                super::candidate_attributes_v160::move_page(conn, from).await?
             }
         };
         tx.commit()

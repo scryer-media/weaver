@@ -4619,6 +4619,42 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
     );
 }
 
+// A ban that would hold more addresses the operator banned on a torrent
+// than it may is refused as refused input is, 400 with the reason, before
+// anything is banned: on no torrent, and not in the session-wide list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_past_the_operators_bound_is_refused_whole() {
+    use weaver_server_core::torrents::saved_peers::MAX_OPERATOR_BANS;
+
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    rig.add_file(&metainfo("two.mkv", 3000, false), &[]).await;
+    let views = rig.context.views().await.ok().unwrap();
+    let jobs: Vec<_> = views.iter().map(|view| view.job_id).collect();
+    let ip = |n: usize| -> std::net::IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let held: Vec<std::net::IpAddr> = (0..MAX_OPERATOR_BANS).map(ip).collect();
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    torrents.ban_peers(jobs[0], &held).await.unwrap();
+
+    let refused = rig
+        .post("/api/v2/transfer/banPeers", "peers=192.0.2.1%3A6881")
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.body.contains(&MAX_OPERATOR_BANS.to_string()),
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        rig.db.torrent_peers(jobs[0]).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    assert!(rig.db.torrent_peers(jobs[1]).unwrap().banned.is_empty());
+    assert!(rig.config.read().await.torrent.banned_ips.is_empty());
+}
+
 // A ban saved while `WEAVER_TORRENT_PORT` pins the listen port saves the
 // banned addresses and leaves the saved port as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

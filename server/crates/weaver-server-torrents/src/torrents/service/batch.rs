@@ -7,7 +7,7 @@
 
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
-use super::retire::{Shown, mark_hold};
+use super::retire::Shown;
 use super::scripts::{Ending, StoppedSeeding};
 use super::{ActionError, Asked, TorrentService, locked, state_error};
 use crate::StateError;
@@ -659,7 +659,7 @@ impl TorrentService {
             }
         }
         // Their rows are marked retiring, as one removal's is, in one write.
-        mark_hold().await;
+        self.mark_hold().await;
         let marks = begun.clone();
         let marked = self.db(move |db| db.mark_torrents_retiring(&marks)).await;
         match marked {

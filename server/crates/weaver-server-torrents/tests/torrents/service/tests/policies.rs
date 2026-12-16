@@ -1570,10 +1570,20 @@ async fn a_completion_whose_write_failed_keeps_its_count_through_its_checkpoint(
     rig.db.enable_queue_scripts_for_test(rig.dir.path());
     rig.service.open().await.unwrap();
     let (job_id, bytes) = two_with_one_aside(&rig).await;
-    super::super::COMPLETION_FAILS.store(true, Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .completion_fails
+        .store(true, Release);
     first_file_had(&rig, job_id, &bytes, |stored| stored.download_ends == 1).await;
     assert!(
-        !super::super::COMPLETION_FAILS.swap(false, AcqRel),
+        !rig.service
+            .inner
+            .holds
+            .seams
+            .completion_fails
+            .swap(false, AcqRel),
         "the completion's own write was refused"
     );
     // Its time is not written again: a reopen's write may have gone since.

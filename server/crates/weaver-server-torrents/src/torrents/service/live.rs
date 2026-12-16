@@ -14,6 +14,7 @@ use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
@@ -21,8 +22,8 @@ use crate::torrents::{
     FilePriority, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord, TorrentState,
     TrackerEntry, status,
 };
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use weaver_server_torrent_store::torrents::model::PendingWebSeed;
 use weaver_torrent::{ResumePeers, TorrentTotals, TrackerAnnounce};
 
@@ -232,7 +233,7 @@ pub struct Live {
     pub(super) removing: bool,
     // A failure that came while `removing` was set, for the removal to
     // act on if it does not go ahead (`fail`).
-    pub(super) failed_removing: Option<String>,
+    pub failed_removing: Option<String>,
     // A change of its files' levels that copies bytes out of its side
     // store, while it is under way.
     pub leveling: Option<Leveling>,
@@ -315,6 +316,7 @@ impl Live {
                 times_at_ms,
                 lost: Arc::default(),
                 row_owed: Arc::default(),
+                saved: Arc::new(std::sync::Mutex::new(PeersSaved::written(&resume))),
             },
             resume,
             names: Vec::new(),
@@ -501,13 +503,27 @@ impl Live {
     // they were last taken, or at once when `at_once`; they are the
     // session's while it runs the torrent, and one stopped by an error
     // keeps those last taken.
-    // The peers and bans its next start begins with, as just written to the
-    // database: the next take writes them only once they change.
+    // The peers and bans its next start begins with, as just written whole
+    // to the database (`set_torrent_metainfo`): the next take writes them
+    // only once they change. What the database holds of them moved with
+    // that write, on the torrent's lane (`checkpoints::save_peers_whole`).
     pub(super) fn peers_written(&mut self, peers: ResumePeers) {
         if let Some((_, written)) = &mut self.ledger.written {
             written.clone_from(&peers);
         }
         self.resume = peers;
+    }
+
+    // What the database holds of its saved peers and bans, moved by each
+    // write of them on the torrent's lane.
+    pub(super) fn peers_saved(&self) -> Arc<Mutex<PeersSaved>> {
+        Arc::clone(&self.ledger.saved)
+    }
+
+    // What the database holds of its saved peers and bans, as a restore
+    // read it: its next save reckons from it.
+    pub(super) fn peers_saved_as(&mut self, saved: PeersSaved) {
+        *super::locked(&self.ledger.saved) = saved;
     }
 
     pub fn take_resume(&mut self, now: i64, at_once: bool) -> Option<Resume> {
@@ -549,6 +565,7 @@ impl Live {
             counters,
             peers,
             lost: Arc::clone(&self.ledger.lost),
+            saved: Arc::clone(&self.ledger.saved),
         })
     }
 

@@ -113,9 +113,8 @@ pub use peer_connection::PeerConnectionOptions;
 pub use piece_priority::{FilePriority, PiecePriority};
 pub use session::{
     AddEnded, AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
-    Discovery,
-    FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange, ListOnlyResponse, MetadataFetch,
-    MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
+    Discovery, FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange, ListOnlyResponse,
+    MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use ssl::SslIdentity;
@@ -129,7 +128,7 @@ pub use torrent_state::{
     live::RunGauges,
     live::UploadWatch,
     live::peer::info::{PeerFlags, PeerInfo},
-    live::peers::{Ban, ResumePeers},
+    live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
 pub use url::Url;

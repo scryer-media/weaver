@@ -102,7 +102,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
 ) -> ReadMetainfoResult<A> {
-    let unable = &fetch.unable.clone();
+    let unable = fetch.clone();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_METADATA_CONNECTIONS));
 
     let slots = peers.slots.clone();
@@ -232,7 +232,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         peers.list,
         peers.order,
         peers.stream,
-        unable,
+        &*unable,
         read_info_guarded,
         peers.incoming,
         take_incoming,
@@ -291,6 +291,9 @@ pub(crate) struct LateIncoming {
     pub incoming: tokio::sync::mpsc::Receiver<IncomingForFetch>,
     pub peer_id: Id20,
     pub fetch: Arc<MetadataFetch>,
+    /// The metadata's hashes, which a late connection answers to: the
+    /// session hands it one that greets any hash the add's claim holds.
+    pub info_hashes: crate::core::hash_id::InfoHashes,
     pub peer_opts: PeerConnectionOptions,
     pub connector: Arc<StreamConnector>,
     pub client_name_and_version: String,
@@ -374,6 +377,7 @@ pub(crate) async fn keep_late_incoming(
                     peers.clone(),
                     late.peer_id,
                     late.fetch.clone(),
+                    late.info_hashes,
                     Some(late.peer_opts),
                     BlockingSpawner::new(1),
                     late.connector.clone(),
@@ -391,7 +395,7 @@ pub(crate) async fn keep_late_incoming(
             Ok(Fetched::Metadata(_, None) | Fetched::Evicted | Fetched::LetGo) => {
                 peers.close(PeerHandle::from(addr), Instant::now(), false);
             }
-            Err(e) => failed(&peers, addr, &e, &|_| false),
+            Err(e) => failed(&peers, addr, &e, &()),
         }
     }
 }
@@ -418,7 +422,7 @@ async fn first_answer<A, T, P, F, Fut>(
     list: PeerList,
     order: ConnectOrder,
     addrs: A,
-    unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
+    unable: &impl Unable,
     ask: F,
 ) -> (Option<(T, Vec<P>)>, A, HashSet<SocketAddr>, PeerList)
 where
@@ -455,7 +459,7 @@ async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     list: PeerList,
     order: ConnectOrder,
     mut addrs: A,
-    unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
+    unable: &impl Unable,
     ask: F,
     mut incoming: Option<tokio::sync::mpsc::Receiver<In>>,
     take: G,
@@ -483,12 +487,11 @@ where
             .ordering_connects_by(order),
     );
     let mut seen = HashSet::<SocketAddr>::new();
-    let found_unable = |addr| unable.send_if_modified(|unable| unable.insert(addr));
     let mut name = |addr, source| {
         seen.insert(addr);
         peers.add_peer(addr, source);
         if peers.with_peer(addr.into(), |_| ()).is_none() {
-            found_unable(addr);
+            unable.refused(addr);
         }
     };
 
@@ -547,7 +550,7 @@ where
             (addr, Ok(Fetched::Evicted | Fetched::LetGo)) => {
                 peers.close(addr.into(), Instant::now(), false);
             }
-            (addr, Err(e)) => failed(&peers, addr, &e, &found_unable),
+            (addr, Err(e)) => failed(&peers, addr, &e, unable),
         }
     };
     // Every connection still open is handed over once its writer has sent
@@ -566,7 +569,7 @@ where
                 Ok(Fetched::Kept(handed)) => kept.push(handed),
                 Ok(Fetched::Opening(rest)) => opening.push((addr, rest)),
                 Ok(Fetched::Evicted | Fetched::LetGo) => {}
-                Err(e) => failed(&peers, addr, &e, &found_unable),
+                Err(e) => failed(&peers, addr, &e, unable),
             }
         }
     }
@@ -581,18 +584,54 @@ where
 
 // A connection that ended with `e`, counted against its peer as the
 // torrent's own connections are (`crate::Error::is_failure`).
-fn failed(
-    peers: &PeerStates,
-    addr: SocketAddr,
-    e: &anyhow::Error,
-    found_unable: &impl Fn(SocketAddr) -> bool,
-) {
+fn failed(peers: &PeerStates, addr: SocketAddr, e: &anyhow::Error, unable: &impl Unable) {
     debug!("{e:#}");
     let failed = e
         .downcast_ref::<crate::Error>()
         .is_none_or(crate::Error::is_failure);
     peers.close(addr.into(), Instant::now(), failed);
-    found_unable(addr);
+    unable.failed(addr);
+}
+
+/// Where a fetch records the peers it finds unable to serve the metadata.
+pub(crate) trait Unable {
+    /// The list did not take `addr`.
+    fn refused(&self, addr: SocketAddr) -> bool;
+    /// A connection to `addr` ended without the metadata.
+    fn failed(&self, addr: SocketAddr) -> bool;
+}
+
+impl Unable for MetadataFetch {
+    fn refused(&self, addr: SocketAddr) -> bool {
+        self.found_unable(addr)
+    }
+
+    fn failed(&self, addr: SocketAddr) -> bool {
+        self.found_unable_by_failure(addr)
+    }
+}
+
+/// Nowhere: the metadata is in, and no peer is found unable.
+impl Unable for () {
+    fn refused(&self, _: SocketAddr) -> bool {
+        false
+    }
+
+    fn failed(&self, _: SocketAddr) -> bool {
+        false
+    }
+}
+
+/// A bare record, with no connections to weigh a failure against.
+#[cfg(test)]
+impl Unable for tokio::sync::watch::Sender<HashSet<SocketAddr>> {
+    fn refused(&self, addr: SocketAddr) -> bool {
+        self.send_if_modified(|unable| unable.insert(addr))
+    }
+
+    fn failed(&self, addr: SocketAddr) -> bool {
+        self.refused(addr)
+    }
 }
 
 #[cfg(test)]
@@ -693,6 +732,84 @@ mod tests {
             HashSet::from([banned, addr(1)])
         );
         drop(tx);
+    }
+
+    // A peer whose connection failed is found unable; a later connection to
+    // the same address whose extended handshake names ut_metadata finds it
+    // able again.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_found_unable_by_a_failed_connection_is_able_once_a_later_one_names_ut_metadata()
+    {
+        use crate::peer_info_reader::{
+            MetadataFetch,
+            tests::{metadata, names_ut_metadata},
+        };
+        let fetch = MetadataFetch::new(metadata(10).1, None);
+        let mut found_unable = fetch.unable.subscribe();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let ask = {
+            let (fetch, asked) = (fetch.clone(), asked.clone());
+            move |addr, _: &Arc<PeerStates>| {
+                let mut asked = asked.lock().unwrap();
+                asked.push(fetch.unable.borrow().contains(&addr));
+                std::future::ready(if asked.len() == 1 {
+                    Err(anyhow::anyhow!("{addr} closed"))
+                } else {
+                    names_ut_metadata(&fetch, addr);
+                    Ok(Fetched::<_, ()>::Metadata(addr, None))
+                })
+            }
+        };
+        let (found, _, _, _) = first_answer(
+            listing([addr(1)]),
+            Default::default(),
+            futures::stream::pending(),
+            &*fetch,
+            ask,
+        )
+        .await;
+
+        assert_eq!(found.map(|(found, _)| found), Some(addr(1)));
+        // Unable when asked again, after the failure; able since.
+        assert_eq!(*asked.lock().unwrap(), [false, true]);
+        assert!(found_unable.has_changed().unwrap());
+        assert!(found_unable.borrow_and_update().is_empty());
+    }
+
+    // The mark goes with the evidence in either order: a connection that
+    // names ut_metadata withdraws an earlier failure's mark, and a stale
+    // connection to the same address that fails while it stands marks
+    // nothing. Once it no longer stands, a failure marks the address again.
+    #[tokio::test]
+    async fn a_stale_connection_that_fails_after_another_named_ut_metadata_marks_nothing() {
+        use crate::peer_info_reader::{
+            MetadataFetch,
+            tests::{metadata, names_ut_metadata},
+        };
+        let fetch = MetadataFetch::new(metadata(10).1, None);
+        let mut found_unable = fetch.unable.subscribe();
+
+        // Fail, then name.
+        assert!(Unable::failed(&*fetch, addr(1)));
+        assert_eq!(*found_unable.borrow_and_update(), HashSet::from([addr(1)]));
+        let named = names_ut_metadata(&fetch, addr(1));
+        assert!(found_unable.has_changed().unwrap());
+        assert!(found_unable.borrow_and_update().is_empty());
+
+        // Name, then a stale failure: nothing marked, nothing sent. Another
+        // address is marked as before.
+        assert!(!Unable::failed(&*fetch, addr(1)));
+        assert!(!found_unable.has_changed().unwrap());
+        assert!(Unable::failed(&*fetch, addr(2)));
+        assert_eq!(*found_unable.borrow_and_update(), HashSet::from([addr(2)]));
+
+        // The naming connection gone, a failure marks again.
+        drop(named);
+        assert!(Unable::failed(&*fetch, addr(1)));
+        assert_eq!(
+            *found_unable.borrow_and_update(),
+            HashSet::from([addr(1), addr(2)])
+        );
     }
 
     #[tokio::test(start_paused = true)]

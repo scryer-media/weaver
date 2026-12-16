@@ -44,8 +44,8 @@ use self::{
     stats::{AggregatePeerStats, AggregatePeerStatsAtomic},
 };
 
-pub use self::bans::Ban;
 use self::bans::Bans;
+pub use self::bans::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, TooManyBans, operator_room};
 
 use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
@@ -205,6 +205,9 @@ pub(crate) struct PeerStates {
     // What connect candidates are ordered by beyond the peers themselves;
     // see [`Self::connect_next`].
     connect_order: ConnectOrder,
+    // The peers never connected to that the last saved list picked; see
+    // [`ResumePicks`].
+    resume_picks: ResumePicks,
 }
 
 /// Where a test holds a move of an entry, and learns that a reader waits
@@ -239,6 +242,8 @@ pub(crate) struct PeerList {
     // How many peers [`Self::taking_trackers_alone`] dropped; the run
     // founded on the list counts them.
     untracked_dropped: u32,
+    // See [`ResumePicks`]; they cross a pause with the list.
+    resume_picks: ResumePicks,
 }
 
 impl PeerList {
@@ -272,7 +277,11 @@ impl PeerList {
 
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
     pub fn resume_peers(&self) -> ResumePeers {
-        ResumePeers::of(self.peers.iter().filter_map(resume_entry), &self.banned)
+        ResumePeers::of(
+            self.peers.iter().filter_map(resume_entry),
+            &self.banned,
+            &mut self.resume_picks.0.lock(),
+        )
     }
 
     /// The peers of `late`, a later list of the same torrent's peers, join
@@ -357,6 +366,11 @@ impl PeerList {
     /// ban (libtorrent `peer_list::ban_peer`).
     pub fn ban(&mut self, ip: IpAddr) {
         self.banned.insert(Ban::Operator(ip));
+    }
+
+    /// Whether the operator may ban `ips` on the list too.
+    pub(crate) fn operator_room(&self, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+        self.banned.operator_room(ips)
     }
 
     // Each peer that said it listens at another port of its address is
@@ -475,6 +489,15 @@ impl PeerList {
 // to fill the saved list up to this many.
 pub(crate) const RESUME_PEERS: usize = 100;
 
+// The peers never connected to that the last saved list picked, where we
+// connect to each, at most [`RESUME_PEERS`]. The next list keeps each one
+// still listed and still never connected to, and picks at random only to
+// fill the room left, so a list that did not change saves the same peers
+// and the saved value is not written again for a new draw. Weaver's own
+// saved state: no tracker or peer sees it.
+#[derive(Debug, Default)]
+struct ResumePicks(Mutex<Vec<SocketAddr>>);
+
 /// The peers and bans a restart begins with (libtorrent
 /// `add_torrent_params::peers` and `banned_peers`, which
 /// `torrent::write_resume_data` writes). The peers come back as the
@@ -527,38 +550,68 @@ impl ResumePeers {
     /// oldest the torrent made is forgotten (libtorrent
     /// `torrent::write_resume_data` saves a banned peer as its ban).
     pub fn ban(&mut self, ban: impl Into<Ban>) {
-        let ban = ban.into();
-        self.peers.retain(|addr| !ban.covers(*addr, true));
-        self.found.retain(|addr| !ban.covers(*addr, true));
-        let mut bans: Bans = self.banned.iter().copied().collect();
-        if bans.insert(ban) {
-            self.banned = bans.held();
+        self.ban_all([ban.into()]);
+    }
+
+    /// Bans each of `bans` on a saved list, as [`ResumePeers::ban`] bans
+    /// one, the set built once.
+    pub fn ban_all(&mut self, bans: impl IntoIterator<Item = Ban>) {
+        let mut held: Bans = self.banned.iter().copied().collect();
+        let mut added = Bans::default();
+        let mut changed = false;
+        for ban in bans {
+            changed |= held.insert(ban);
+            added.insert(ban);
+        }
+        // The peers a ban given covers by its endpoint leave the list.
+        self.peers.retain(|addr| !added.covers(*addr, true));
+        self.found.retain(|addr| !added.covers(*addr, true));
+        if changed {
+            self.banned = held.held();
         }
     }
 
+    /// The peers the list saves at most: every peer its peer list holds
+    /// (libtorrent `max_peerlist_size`).
+    pub const MAX_PEERS: usize = MAX_PEERLIST_SIZE;
+
     // libtorrent `torrent::write_resume_data`: a banned peer is saved as
     // its ban; every other peer to be saved that we were connected to is;
-    // and of those we never were, the first [`RESUME_PEERS`], at random,
-    // until that many are saved in all. A peer is banned when a ban covers
-    // where it is listed or where it listens by its endpoint, as the flag
-    // sits on its own entry ([`PeerStates::is_entry_banned`]).
-    fn of(entries: impl Iterator<Item = ResumeEntry>, banned: &Bans) -> Self {
+    // and of those we never were, until [`RESUME_PEERS`] are saved in all,
+    // those `picks` holds from the last list that are still to be saved
+    // and never connected to, then of the first [`RESUME_PEERS`] others,
+    // at random (libtorrent draws them all anew each time). `picks` is
+    // left holding this list's. A peer is banned when a ban covers where
+    // it is listed or where it listens by its endpoint, as the flag sits on
+    // its own entry ([`PeerStates::is_entry_banned`]).
+    fn of(
+        entries: impl Iterator<Item = ResumeEntry>,
+        banned: &Bans,
+        picks: &mut Vec<SocketAddr>,
+    ) -> Self {
+        let last: HashSet<SocketAddr> = picks.drain(..).collect();
         let mut saved = Vec::new();
+        let mut kept = Vec::new();
         let mut never = Vec::new();
         for (listed, entry) in entries {
             match entry {
                 _ if banned.covers(listed, true) => {}
                 Some((addr, ..)) if banned.covers(addr, true) => {}
                 Some((addr, true, found)) => saved.push((addr, found)),
+                Some((addr, false, found)) if last.contains(&addr) => kept.push((addr, found)),
                 Some((addr, false, found)) if never.len() < RESUME_PEERS => {
                     never.push((addr, found));
                 }
                 Some(_) | None => {}
             }
         }
-        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
         let room = RESUME_PEERS.saturating_sub(saved.len());
-        saved.extend(never.into_iter().take(room));
+        kept.truncate(room);
+        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
+        let left = room - kept.len();
+        kept.extend(never.into_iter().take(left));
+        picks.extend(kept.iter().map(|(addr, _)| *addr));
+        saved.extend(kept);
         let found = saved
             .iter()
             .filter(|(_, found)| *found)
@@ -707,6 +760,7 @@ impl PeerStates {
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
             connect_order,
+            resume_picks: list.resume_picks,
         };
         for mut peer in list.peers {
             peer.rejoin(&peers);
@@ -824,6 +878,7 @@ impl PeerStates {
             smart_ban,
             untracked_owed: self.untracked_owed.load(Ordering::Relaxed),
             untracked_dropped: 0,
+            resume_picks: ResumePicks(Mutex::new(self.resume_picks.0.lock().clone())),
         }
     }
 
@@ -1116,7 +1171,11 @@ impl PeerStates {
             })
             .filter_map(|e| resume_entry(e.value()))
             .collect();
-        ResumePeers::of(entries.into_iter(), &self.banned.read())
+        ResumePeers::of(
+            entries.into_iter(),
+            &self.banned.read(),
+            &mut self.resume_picks.0.lock(),
+        )
     }
 
     // Whether peers at one address each have an entry, so that an endpoint
@@ -1165,6 +1224,11 @@ impl PeerStates {
             .flatten()
             .filter(|listen| listen.ip() == listed.ip());
         Some(listens.unwrap_or(listed))
+    }
+
+    /// Whether the operator may ban `ips` too.
+    pub(crate) fn operator_room(&self, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+        self.banned.read().operator_room(ips)
     }
 
     /// Bans the entry at `handle` for the torrent's own reason (bad data, a

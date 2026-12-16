@@ -2699,7 +2699,7 @@ fn a_duplicate_candidates_attributes_travel_with_it() {
         ])
     );
 
-    // The same bundle as a build below schema 159 wrote it: each list on its
+    // The same bundle as a build below schema 160 wrote it: each list on its
     // candidate row, and no table of its own.
     std::fs::remove_file(tables.join("semantic_duplicate_candidate_attributes.ndjson")).unwrap();
     let mut older = export.tables.clone();
@@ -2728,7 +2728,7 @@ fn a_duplicate_candidates_attributes_travel_with_it() {
         .push("source_metadata_json".into());
     let restored = Database::open(&root.path().join("older.db")).unwrap();
     restored
-        .import_logical_backup(&tables, &older, 158)
+        .import_logical_backup(&tables, &older, 159)
         .unwrap();
     assert_eq!(query_count(&restored, "semantic_duplicate_candidates"), 3);
     assert_eq!(

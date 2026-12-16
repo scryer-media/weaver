@@ -254,7 +254,7 @@ mod tests {
             // `release_name`, `search_key`, the archive columns, the download
             // summary, the swept stamp, the protocol, the incomplete files'
             // mark and the completed files' root are added after 85 and filled
-            // by their own steps; `metadata` moves to its own rows at 158.
+            // by their own steps; `metadata` moves to its own rows at 159.
             "SELECT name FROM pragma_table_info('job_history')
               WHERE name NOT IN ('nzb_zstd', 'metadata', 'release_name', 'search_key', 'archived_at',
                                  'archived_file_count', 'archived_file_bytes',

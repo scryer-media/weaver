@@ -223,7 +223,7 @@ fn intent_and_counters_update_in_place() {
         found: Vec::new(),
     };
     assert!(
-        db.save_torrent_resume(JobId(3), None, Some(&peers))
+        db.save_torrent_resume(JobId(3), None, Some(&whole(3, &peers)))
             .unwrap()
     );
     assert_eq!(db.get_torrent_counters(JobId(3)).unwrap(), Some(counters));
@@ -703,29 +703,97 @@ fn a_torrents_peers_and_bans_round_trip() {
             "10.0.0.1:6881".parse().unwrap(),
             "[2001:db8::1]:51413".parse().unwrap(),
         ],
-        banned: vec!["10.0.0.9".parse().unwrap(), "2001:db8::9".parse().unwrap()],
+        banned: vec![
+            weaver_torrent::Ban::Operator("10.0.0.9".parse().unwrap()),
+            weaver_torrent::Ban::Operator("2001:db8::9".parse().unwrap()),
+        ],
         found: vec!["[2001:db8::1]:51413".parse().unwrap()],
     };
-    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
     assert_eq!(db.torrent_peers(JobId(1)).unwrap(), saved);
 
     let unbanned = ResumePeers {
         banned: Vec::new(),
         ..saved.clone()
     };
-    assert!(db.save_torrent_peers(JobId(1), &unbanned).unwrap());
+    assert!(
+        db.save_torrent_peers(JobId(1), &whole(1, &unbanned))
+            .unwrap()
+    );
     assert_eq!(db.torrent_peers(JobId(1)).unwrap(), unbanned);
 
-    assert!(!db.save_torrent_peers(JobId(2), &saved).unwrap());
+    assert!(!db.save_torrent_peers(JobId(2), &whole(2, &saved)).unwrap());
     assert_eq!(db.torrent_peers(JobId(2)).unwrap(), ResumePeers::default());
 }
 
-// Each ban is saved as what it is, an endpoint as an endpoint, and the bare
-// addresses an older save wrote read as bans of every port, on the
+// The save of `peers` as all of torrent `job_id`'s, as one over nothing
+// known writes it.
+fn whole(
+    job_id: i64,
+    peers: &weaver_torrent::ResumePeers,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersDelta {
+    use weaver_server_torrent_store::torrents::saved_peers::PeersSaved;
+    PeersSaved::unknown().delta(job_id, peers).unwrap().0
+}
+
+// `sql` run on `db` with `args`, outside any save.
+fn run_sql(db: &Database, sql: &'static str, args: Vec<crate::persistence::sql_runtime::SqlArg>) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(datastore.write_exec(), sql, &args).await?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn count_of(db: &Database, sql: &'static str) -> i64 {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        let rows = SqlRuntime::fetch_all(datastore.read_exec(), sql, &[]).await?;
+        rows[0].i64_at(0)
+    })
+    .unwrap()
+}
+
+// `deltas` written in one transaction, as a save writes them, and what
+// that wrote.
+fn write_deltas(
+    db: &Database,
+    deltas: Vec<weaver_server_torrent_store::torrents::saved_peers::PeersDelta>,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersWrite {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_torrent_store::torrents::saved_peers::write_peers;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+            let deltas = deltas.clone();
+            Box::pin(async move { write_peers(&mut tx.conn(), &deltas).await })
+        })
+        .await
+    })
+    .unwrap()
+}
+
+// `peers` written as job 1's from what `saved` says the database holds,
+// as a save writes them, and what that wrote; `saved` moves to what it
+// wrote.
+fn write_peers_of(
+    db: &Database,
+    saved: &mut weaver_server_torrent_store::torrents::saved_peers::PeersSaved,
+    peers: &weaver_torrent::ResumePeers,
+) -> weaver_server_torrent_store::torrents::saved_peers::PeersWrite {
+    let (delta, after) = saved.delta(1, peers).unwrap();
+    let written = write_deltas(db, vec![delta]);
+    *saved = after;
+    written
+}
+
+// Each kind of ban is saved as what it is and reads back so, on the
 // torrent's own read and the boot's.
 #[test]
-fn endpoint_bans_round_trip_and_bare_addresses_read_as_address_bans() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+fn each_kind_of_ban_round_trips() {
     use weaver_torrent::{Ban, ResumePeers};
 
     let db = Database::open_in_memory().unwrap();
@@ -735,81 +803,765 @@ fn endpoint_bans_round_trip_and_bare_addresses_read_as_address_bans() {
         peers: vec!["10.0.0.1:6881".parse().unwrap()],
         banned: vec![
             Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Operator("10.0.0.8".parse().unwrap()),
             Ban::Endpoint("10.0.0.1:6882".parse().unwrap()),
             Ban::Endpoint("[2001:db8::9]:51413".parse().unwrap()),
+            Ban::Operator("2001:db8::8".parse().unwrap()),
         ],
         found: Vec::new(),
     };
-    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
+    // In the order made, which is the order listed.
     assert_eq!(db.torrent_peers(JobId(1)).unwrap(), saved);
-
-    let datastore = db.datastore();
-    db.run_sql_blocking(async move {
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            "UPDATE torrent_counters SET banned_peers = {} WHERE job_id = {}",
-            &[
-                SqlArg::Text(r#"["10.0.0.9","2001:db8::9"]"#.to_owned()),
-                SqlArg::I64(1),
-            ],
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
-    let old = ResumePeers {
-        banned: vec![
-            Ban::Address("10.0.0.9".parse().unwrap()),
-            Ban::Address("2001:db8::9".parse().unwrap()),
-        ],
-        ..saved
-    };
-    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), old);
     let boot = db.restored_torrents(&[JobId(1)]).unwrap();
     assert_eq!(
-        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap(),
-        &old
+        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap().0,
+        saved
     );
 }
 
-// A saved peer mark that does not read costs the marks alone: the
-// torrent's peers and bans still restore, on its own read and the boot's.
+// A save writes only the bans and peers that changed since the last, by
+// key and reckoned in memory, and nothing when none did. A ban whose owner
+// changed is written again, as the newest made.
 #[test]
-fn a_mark_that_does_not_read_keeps_the_peers_and_bans() {
-    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+fn a_save_writes_only_what_changed() {
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, PeersWrite};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let saved = &mut PeersSaved::default();
+    let first = ResumePeers {
+        peers: vec![
+            "10.0.0.1:6881".parse().unwrap(),
+            "10.0.0.2:6881".parse().unwrap(),
+        ],
+        banned: vec![
+            Ban::Address("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+        ],
+        found: vec!["10.0.0.2:6881".parse().unwrap()],
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &first),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: 2,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    // What memory holds is what a restore reads.
+    assert_eq!(
+        db.torrent_saved_peers(JobId(1)).unwrap(),
+        (first.clone(), saved.clone())
+    );
+    assert_eq!(write_peers_of(&db, saved, &first), PeersWrite::default());
+    // The same peers in another order are the same peers.
+    let reordered = ResumePeers {
+        peers: first.peers.iter().rev().copied().collect(),
+        ..first.clone()
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &reordered),
+        PeersWrite::default()
+    );
+
+    let next = ResumePeers {
+        banned: vec![
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        ..first.clone()
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &next),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: 2,
+            peers_written: 0,
+            statements: 1,
+        }
+    );
+    // The bans kept keep their place; those new follow, in the order
+    // listed.
+    let made = ResumePeers {
+        banned: vec![
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        ..next.clone()
+    };
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), made);
+    assert_eq!(db.torrent_saved_peers(JobId(1)).unwrap().1, *saved);
+
+    let fewer = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![Ban::Endpoint("10.0.0.7:1".parse().unwrap())],
+        found: Vec::new(),
+    };
+    assert_eq!(
+        write_peers_of(&db, saved, &fewer),
+        PeersWrite {
+            bans_deleted: 2,
+            bans_written: 0,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), fewer);
+
+    assert_eq!(
+        write_peers_of(&db, saved, &ResumePeers::default()),
+        PeersWrite {
+            bans_deleted: 1,
+            bans_written: 0,
+            peers_written: 1,
+            statements: 2,
+        }
+    );
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 0);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 0);
+}
+
+// The saves of many torrents written together take one statement of each
+// kind for every chunk the bind limit allows across all of them, never one
+// a torrent or a ban.
+#[test]
+fn the_saves_of_many_torrents_are_written_in_chunks() {
+    use crate::persistence::sql_runtime::{SqlEngine, max_rows_for_engine};
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, PeersWrite};
+    use weaver_torrent::{Ban, MAX_OWN_BANS, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    let torrents = 3u64;
+    for id in 1..=torrents {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    let endpoint = |id: u64, n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(((id as u32) << 24) + n as u32).into(),
+            6881,
+        )
+    };
+    let full = |id: u64| ResumePeers {
+        peers: vec![endpoint(id, 0)],
+        banned: (0..MAX_OWN_BANS)
+            .map(|n| Ban::Endpoint(endpoint(id, n)))
+            .collect(),
+        found: Vec::new(),
+    };
+    // All of each, as over nothing known: their bans go by torrent in one
+    // statement, then are put in chunks.
+    let mut saved: Vec<PeersSaved> = Vec::new();
+    let mut deltas = Vec::new();
+    for id in 1..=torrents {
+        let (delta, after) = PeersSaved::unknown().delta(id as i64, &full(id)).unwrap();
+        deltas.push(delta);
+        saved.push(after);
+    }
+    let bans = torrents as usize * MAX_OWN_BANS;
+    let put_statements = bans.div_ceil(max_rows_for_engine(SqlEngine::Sqlite, 5)) as u64;
+    assert!(put_statements > 1);
+    assert_eq!(
+        write_deltas(&db, deltas),
+        PeersWrite {
+            bans_deleted: 0,
+            bans_written: bans as u64,
+            peers_written: torrents,
+            statements: 1 + put_statements + 1,
+        }
+    );
+    for id in 1..=torrents {
+        assert_eq!(db.torrent_peers(JobId(id)).unwrap(), full(id));
+    }
+
+    // Then the difference of each: a ban gone and one new on the first,
+    // the second's peers gone, other peers on the third.
+    let mut first = full(1);
+    first.banned.remove(0);
+    first.banned.push(Ban::Address("10.9.9.9".parse().unwrap()));
+    let second = ResumePeers {
+        peers: Vec::new(),
+        ..full(2)
+    };
+    let third = ResumePeers {
+        peers: vec![endpoint(3, 1)],
+        ..full(3)
+    };
+    let next = [first, second, third];
+    let deltas = saved
+        .iter()
+        .zip(&next)
+        .zip(1..)
+        .map(|((saved, peers), id)| saved.delta(id, peers).unwrap().0)
+        .collect();
+    assert_eq!(
+        write_deltas(&db, deltas),
+        PeersWrite {
+            bans_deleted: 1,
+            bans_written: 1,
+            peers_written: 2,
+            statements: 4,
+        }
+    );
+    for (id, peers) in (1..).zip(&next) {
+        assert_eq!(db.torrent_peers(JobId(id)).unwrap(), *peers);
+    }
+}
+
+// The checkpoints of many torrents are written together: each part is one
+// statement for every chunk its binds allow across all of them, never one
+// a torrent, and each torrent reads back what its own checkpoint gave. A
+// torrent gone meanwhile takes no row.
+#[test]
+fn the_checkpoints_of_many_torrents_are_written_together() {
+    use crate::persistence::sql_runtime::{SqlEngine, max_rows_for_engine};
+    use crate::torrents::{UnpackEnd, UnpackResult};
+    use weaver_server_torrent_store::torrents::persistence::TorrentCheckpoint;
+    use weaver_server_torrent_store::torrents::pieces::Kept;
     use weaver_torrent::ResumePeers;
+
+    let db = Database::open_in_memory().unwrap();
+    // Past one statement's binds for the stamps (three a row, two a file).
+    let torrents = 1000u64;
+    let files = 3u32;
+    for id in 1..=torrents {
+        db.insert_torrent(&torrent(id, Some(infohash(id)), None), &[])
+            .unwrap();
+    }
+    let counters = |id: u64| TorrentCounters {
+        uploaded_bytes: id * 10,
+        downloaded_bytes: id * 20,
+        active_duration_s: id,
+        last_seen_complete_ms: Some(id as i64),
+        finished_duration_s: id + 1,
+        last_activity_ms: None,
+        consecutive_seeding_s: id + 2,
+        failed_bytes: id + 3,
+        redundant_bytes: id + 4,
+    };
+    let peers = |id: u64| ResumePeers {
+        peers: vec![std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(id as u32).into(),
+            6881,
+        )],
+        banned: Vec::new(),
+        found: Vec::new(),
+    };
+    let end = UnpackEnd {
+        result: UnpackResult::Whole,
+        why: None,
+        cause: None,
+    };
+    // Each torrent its own pieces, ledger, peers and owed row; one past
+    // the last is gone; the stamps of every file timed but the last.
+    let checkpoint = |id: u64| TorrentCheckpoint {
+        job_id: JobId(id),
+        pieces: Some(Kept {
+            bits: vec![id as u8; 4],
+            checking: id % 2 == 0,
+        }),
+        stamps: (0..files)
+            .map(|file| {
+                (
+                    file,
+                    (file + 1 < files).then_some(id as i64 * 100 + i64::from(file)),
+                )
+            })
+            .collect(),
+        counters: Some(counters(id)),
+        peers: Some(whole(id as i64, &peers(id))),
+        row: Some((id, true, (id % 2 == 0).then(|| end.clone()))),
+    };
+    let first: Vec<TorrentCheckpoint> = (1..=torrents + 1).map(checkpoint).collect();
+    let rows = |binds: usize| max_rows_for_engine(SqlEngine::Sqlite, binds);
+    let all = torrents as usize + 1;
+    let timed = all * (files as usize - 1);
+    let half = all / 2;
+    // Each row of an update binds its id twice and each value's binds.
+    let expected = all.div_ceil(rows(5)) // pieces and their checking
+        + timed.div_ceil(rows(3)) // stamps with a time
+        + all.div_ceil(rows(2)) // stamps without one
+        + all.div_ceil(rows(19)) // the ledger
+        + all.div_ceil(rows(1)) + all.div_ceil(rows(2)) // bans gone by torrent, peers' values
+        + all.div_ceil(rows(4)) // ends
+        + half.div_ceil(rows(9)) // unpacking over, with how
+        + (all - half).div_ceil(rows(3)); // unpacking over, how unknown
+    assert!(timed > rows(3));
+    assert_eq!(db.save_torrent_checkpoints(first).unwrap(), expected as u64);
+    assert!(expected * 10 < all);
+
+    for id in 1..=torrents {
+        let job = JobId(id);
+        let kept = db.torrent_pieces(job).unwrap().unwrap();
+        assert_eq!((kept.bits, kept.checking), (vec![id as u8; 4], id % 2 == 0));
+        let stamps = db.torrent_file_stamps(job).unwrap();
+        assert_eq!(stamps.len(), files as usize - 1);
+        assert_eq!(stamps[&0], id as i64 * 100);
+        assert_eq!(db.get_torrent_counters(job).unwrap(), Some(counters(id)));
+        assert_eq!(db.torrent_peers(job).unwrap(), peers(id));
+        let record = db.get_torrent(job).unwrap().unwrap();
+        assert_eq!(record.download_ends, id);
+        assert!(record.unpack_over);
+        assert_eq!(record.unpack_end, (id % 2 == 0).then(|| end.clone()));
+    }
+    assert_eq!(rows_of(&db, "torrent_counters", torrents as i64 + 1), 0);
+    assert_eq!(rows_of(&db, "torrent_file_stamps", torrents as i64 + 1), 0);
+    assert_eq!(rows_of(&db, "torrent_saved_peers", torrents as i64 + 1), 0);
+
+    // A file with no time loses its row; ends never go back; nothing given
+    // writes nothing.
+    let second = vec![
+        TorrentCheckpoint {
+            job_id: JobId(1),
+            pieces: None,
+            stamps: vec![(0, None)],
+            counters: None,
+            peers: None,
+            row: Some((0, false, None)),
+        },
+        TorrentCheckpoint {
+            job_id: JobId(2),
+            pieces: None,
+            stamps: Vec::new(),
+            counters: None,
+            peers: None,
+            row: None,
+        },
+    ];
+    assert_eq!(db.save_torrent_checkpoints(second).unwrap(), 2);
+    assert_eq!(
+        db.torrent_file_stamps(JobId(1)).unwrap(),
+        std::collections::HashMap::from([(1, 101)])
+    );
+    assert_eq!(db.get_torrent(JobId(1)).unwrap().unwrap().download_ends, 1);
+    assert_eq!(db.torrent_file_stamps(JobId(2)).unwrap().len(), 2);
+    assert_eq!(db.save_torrent_checkpoints(Vec::new()).unwrap(), 0);
+}
+
+// A distinct v1 infohash for torrent `id`.
+fn infohash(id: u64) -> [u8; 20] {
+    let mut hash = [0; 20];
+    hash[..8].copy_from_slice(&id.to_be_bytes());
+    hash
+}
+
+// A save whose transaction failed writes nothing, and the save after it,
+// over nothing known, writes all of it: the rows end as that save says,
+// whatever the failed one would have changed.
+#[test]
+fn a_failed_save_leaves_nothing_and_the_whole_save_after_it_lands() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_torrent_store::torrents::saved_peers::{PeersSaved, write_peers};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let first = ResumePeers {
+        peers: vec!["10.0.0.1:6881".parse().unwrap()],
+        banned: vec![
+            Ban::Operator("10.0.0.9".parse().unwrap()),
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+        ],
+        found: Vec::new(),
+    };
+    let saved = &mut PeersSaved::default();
+    write_peers_of(&db, saved, &first);
+
+    let next = ResumePeers {
+        peers: vec!["10.0.0.2:6881".parse().unwrap()],
+        banned: vec![
+            Ban::Endpoint("10.0.0.7:1".parse().unwrap()),
+            Ban::Address("10.0.0.6".parse().unwrap()),
+        ],
+        found: Vec::new(),
+    };
+    let (delta, _) = saved.delta(1, &next).unwrap();
+    let datastore = db.datastore();
+    let failed: Result<(), _> = db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+            let delta = delta.clone();
+            Box::pin(async move {
+                write_peers(&mut tx.conn(), std::slice::from_ref(&delta)).await?;
+                Err(crate::StateError::Database("failed".into()))
+            })
+        })
+        .await
+    });
+    assert!(failed.is_err());
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), first);
+
+    let saved = &mut PeersSaved::unknown();
+    write_peers_of(&db, saved, &next);
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), next);
+    assert_eq!(db.torrent_saved_peers(JobId(1)).unwrap().1, *saved);
+}
+
+// A restore's read of a page of torrents' bans searches the table by
+// torrent; it never scans it.
+#[test]
+fn the_restore_read_of_bans_searches_by_torrent() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_torrent_store::torrents::saved_peers::{BANS_AMONG, MAX_BAN_ROWS};
+
+    let db = Database::open_in_memory().unwrap();
+    // As `peers_among` runs it: its page of torrents, and the bound.
+    let sql = format!(
+        "EXPLAIN QUERY PLAN {}",
+        BANS_AMONG
+            .replace("{among}", "{}, {}")
+            .replace("{limit}", "{}")
+    );
+    let datastore = db.datastore();
+    let plan: Vec<String> = db
+        .run_sql_blocking_read(async move {
+            let args = [
+                SqlArg::I64(1),
+                SqlArg::I64(2),
+                SqlArg::I64(MAX_BAN_ROWS as i64),
+            ];
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            rows.iter().map(|row| row.text("detail")).collect()
+        })
+        .unwrap();
+    println!("plan: {plan:#?}");
+    let reads: Vec<&String> = plan
+        .iter()
+        .filter(|line| line.contains("torrent_bans"))
+        .collect();
+    assert!(!reads.is_empty(), "{plan:#?}");
+    assert!(
+        reads.iter().all(|line| line.as_str()
+            == "SEARCH torrent_bans USING INDEX idx_torrent_bans_job_made (job_id=?)"),
+        "{plan:#?}"
+    );
+    // The window reads the index's order and sorts nothing; one sort
+    // stays, the outer ORDER BY's over the bounded result, as the last
+    // line of the plan.
+    let sorts: Vec<usize> = plan
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("TEMP B-TREE"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(sorts, [plan.len() - 1], "{plan:#?}");
+}
+
+// The restore read of a page of torrents' bans returns each torrent's
+// newest up to the bound, in the order made, with how many it holds: over
+// torrents under the bound, past it, with one ban and with none.
+#[test]
+fn the_restore_read_of_bans_keeps_the_newest_in_the_order_made() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    use weaver_server_torrent_store::torrents::saved_peers::{BANS_AMONG, MAX_BAN_ROWS};
+
+    let db = Database::open_in_memory().unwrap();
+    for id in 1..=4u64 {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    // Made in an order other than the keys', so the read must sort by made.
+    for (job_id, count) in [(1, 3), (2, MAX_BAN_ROWS + 5), (4, 1)] {
+        run_sql(
+            &db,
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < {})
+             INSERT INTO torrent_bans (job_id, addr, port, operator, made)
+             SELECT {}, CAST(printf('%08d', i) AS BLOB), i % 3, i % 2, (i * 7919) % {} FROM n",
+            vec![
+                SqlArg::I64(count as i64),
+                SqlArg::I64(job_id),
+                SqlArg::I64(count as i64 + 1),
+            ],
+        );
+    }
+    let read = |statement: &'static str| {
+        let datastore = db.datastore();
+        db.run_sql_blocking_read(async move {
+            let sql = statement
+                .replace("{among}", "{}, {}, {}, {}")
+                .replace("{limit}", "{}");
+            let args: Vec<SqlArg> = (1..=4)
+                .map(SqlArg::I64)
+                .chain([SqlArg::I64(MAX_BAN_ROWS as i64)])
+                .collect();
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            rows.iter()
+                .map(|row| {
+                    Ok((
+                        row.i64("job_id")?,
+                        row.bytes("addr")?,
+                        row.i64("port")?,
+                        row.i64("operator")?,
+                        row.i64("made")?,
+                        row.i64("held")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, crate::StateError>>()
+        })
+        .unwrap()
+    };
+    let read = read(BANS_AMONG);
+    let per_job = |job_id: i64| read.iter().filter(|row| row.0 == job_id).count();
+    assert_eq!(
+        (per_job(1), per_job(2), per_job(3), per_job(4)),
+        (3, MAX_BAN_ROWS, 0, 1)
+    );
+    // In the order of torrent and made, each torrent's count of all it holds.
+    assert!(
+        read.windows(2)
+            .all(|pair| (pair[0].0, pair[0].4) < (pair[1].0, pair[1].4))
+    );
+    let held: Vec<(i64, i64)> = read.iter().map(|row| (row.0, row.5)).collect();
+    assert!(held.iter().all(|&(job_id, held)| held
+        == match job_id {
+            1 => 3,
+            2 => (MAX_BAN_ROWS + 5) as i64,
+            _ => 1,
+        }));
+    // Past the bound, the newest made.
+    let count = (MAX_BAN_ROWS + 5) as i64;
+    let mut made: Vec<i64> = (0..count).map(|i| (i * 7919) % (count + 1)).collect();
+    made.sort_unstable();
+    let newest = &made[made.len() - MAX_BAN_ROWS..];
+    let read_made: Vec<i64> = read
+        .iter()
+        .filter(|row| row.0 == 2)
+        .map(|row| row.4)
+        .collect();
+    assert_eq!(read_made, newest);
+}
+
+// Past the bound a save keeps the newest bans and refuses more peers than
+// a torrent saves; a restore reads no more bans than the bound.
+#[test]
+fn the_bans_and_peers_are_bounded_at_write_and_read() {
+    use crate::persistence::sql_runtime::SqlArg;
+    use weaver_server_torrent_store::torrents::saved_peers::{MAX_BAN_ROWS, MAX_SAVED_PEERS};
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let endpoint = |n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(0x0a00_0000 + n as u32).into(),
+            6881,
+        )
+    };
+    let banned: Vec<Ban> = (0..MAX_BAN_ROWS + 3)
+        .map(|n| Ban::Endpoint(endpoint(n)))
+        .collect();
+    let many = ResumePeers {
+        banned: banned.clone(),
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &many)).unwrap());
+    let read = db.torrent_peers(JobId(1)).unwrap();
+    assert_eq!(read.banned.len(), MAX_BAN_ROWS);
+    assert!(!read.banned.contains(&banned[2]));
+    assert!(read.banned.contains(&banned[3]));
+
+    // Refused before anything is written, from what memory holds as from
+    // nothing known.
+    let crowded = ResumePeers {
+        peers: (0..=MAX_SAVED_PEERS).map(endpoint).collect(),
+        ..ResumePeers::default()
+    };
+    let (_, held) = db.torrent_saved_peers(JobId(1)).unwrap();
+    assert!(held.delta(1, &crowded).is_err());
+    assert!(
+        weaver_server_torrent_store::torrents::saved_peers::PeersSaved::unknown()
+            .delta(1, &crowded)
+            .is_err()
+    );
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), read);
+
+    // Rows past the bound, as no save writes them, read to the bound: the
+    // newest made, in the order made, and no other torrent's go for them.
+    run_sql(
+        &db,
+        "INSERT INTO torrent_bans (job_id, addr, port, operator, made)
+         SELECT job_id, addr, port + 1, operator, made + {} FROM torrent_bans WHERE port = {}",
+        vec![SqlArg::I64(MAX_BAN_ROWS as i64), SqlArg::I32(6881)],
+    );
+    assert_eq!(
+        count_of(&db, "SELECT COUNT(*) FROM torrent_bans"),
+        2 * MAX_BAN_ROWS as i64
+    );
+    db.insert_torrent(&torrent(2, Some([2; 20]), None), &[])
+        .unwrap();
+    let other = ResumePeers {
+        banned: vec![Ban::Endpoint(endpoint(0))],
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(2), &whole(2, &other)).unwrap());
+    let newest: Vec<Ban> = read
+        .banned
+        .iter()
+        .map(|ban| match ban {
+            Ban::Endpoint(addr) => Ban::Endpoint(std::net::SocketAddr::new(addr.ip(), 6882)),
+            ban => *ban,
+        })
+        .collect();
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap().banned, newest);
+    let boot = db.restored_torrents(&[JobId(1), JobId(2)]).unwrap();
+    let banned_of = |job_id: u64| {
+        boot.iter()
+            .find(|torrent| torrent.record.job_id == JobId(job_id))
+            .unwrap()
+            .counters
+            .as_ref()
+            .unwrap()
+            .peers
+            .as_ref()
+            .unwrap()
+            .0
+            .banned
+            .clone()
+    };
+    assert_eq!(banned_of(1), newest);
+    assert_eq!(banned_of(2), other.banned);
+}
+
+// The torrent's own bans come back in the order they were made, not in the
+// order of their keys, so past its bound the session forgets the oldest
+// made first, across a save, a restore and a save of the difference.
+#[test]
+fn bans_restore_in_the_order_made_and_the_oldest_goes_first() {
+    use weaver_torrent::{Ban, MAX_OWN_BANS, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    // Made from the highest address down, the reverse of the key order.
+    let endpoint = |n: usize| -> std::net::SocketAddr {
+        std::net::SocketAddr::new(
+            std::net::Ipv4Addr::from(0x0aff_ffff - n as u32).into(),
+            6881,
+        )
+    };
+    let held = ResumePeers {
+        banned: (0..MAX_OWN_BANS)
+            .map(|n| Ban::Endpoint(endpoint(n)))
+            .collect(),
+        ..ResumePeers::default()
+    };
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &held)).unwrap());
+
+    // The save of the difference reckons from what the restore read.
+    let (mut restored, saved) = db.torrent_saved_peers(JobId(1)).unwrap();
+    assert_eq!(restored, held);
+    restored.ban(Ban::Endpoint(endpoint(MAX_OWN_BANS)));
+    assert!(!restored.banned.contains(&Ban::Endpoint(endpoint(0))));
+    assert!(restored.banned.contains(&Ban::Endpoint(endpoint(1))));
+    let (difference, _) = saved.delta(1, &restored).unwrap();
+    assert!(db.save_torrent_peers(JobId(1), &difference).unwrap());
+
+    let mut again = db.restored_torrents(&[JobId(1)]).unwrap()[0]
+        .counters
+        .as_ref()
+        .unwrap()
+        .peers
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(again, restored);
+    again.ban(Ban::Endpoint(endpoint(MAX_OWN_BANS + 1)));
+    assert!(!again.banned.contains(&Ban::Endpoint(endpoint(1))));
+    assert!(again.banned.contains(&Ban::Endpoint(endpoint(2))));
+    assert_eq!(
+        again.banned.last(),
+        Some(&Ban::Endpoint(endpoint(MAX_OWN_BANS + 1)))
+    );
+}
+
+// Saved peers that do not read cost the peers alone, and a ban row that is
+// no ban costs itself alone: the torrent starts with its bans and no
+// saved peers, on its own read and the boot's.
+#[test]
+fn a_value_that_does_not_read_costs_only_itself() {
+    use crate::persistence::sql_runtime::SqlArg;
+    use weaver_torrent::{Ban, ResumePeers};
 
     let db = Database::open_in_memory().unwrap();
     db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
         .unwrap();
     let saved = ResumePeers {
         peers: vec!["10.0.0.1:6881".parse().unwrap()],
-        banned: vec!["10.0.0.9".parse().unwrap()],
+        banned: vec![Ban::Operator("10.0.0.9".parse().unwrap())],
         found: vec!["10.0.0.1:6881".parse().unwrap()],
     };
-    assert!(db.save_torrent_peers(JobId(1), &saved).unwrap());
-    let datastore = db.datastore();
-    db.run_sql_blocking(async move {
-        SqlRuntime::execute(
-            datastore.write_exec(),
-            "UPDATE torrent_counters SET found_peers = {} WHERE job_id = {}",
-            &[SqlArg::Text("not a list".to_owned()), SqlArg::I64(1)],
-        )
-        .await?;
-        Ok(())
-    })
-    .unwrap();
-
-    let unmarked = ResumePeers {
-        found: Vec::new(),
-        ..saved
+    assert!(db.save_torrent_peers(JobId(1), &whole(1, &saved)).unwrap());
+    run_sql(
+        &db,
+        "UPDATE torrent_saved_peers SET peers = {} WHERE job_id = 1",
+        vec![SqlArg::Bytes(vec![9, 1, 2, 3])],
+    );
+    run_sql(
+        &db,
+        "INSERT INTO torrent_bans (job_id, addr, port, operator, made) VALUES (1, {}, 0, 1, 7)",
+        vec![SqlArg::Bytes(vec![1, 2, 3])],
+    );
+    let banned_only = ResumePeers {
+        banned: saved.banned.clone(),
+        ..ResumePeers::default()
     };
-    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), unmarked);
+    assert_eq!(db.torrent_peers(JobId(1)).unwrap(), banned_only);
     let boot = db.restored_torrents(&[JobId(1)]).unwrap();
     assert_eq!(
-        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap(),
-        &unmarked
+        boot[0].counters.as_ref().unwrap().peers.as_ref().unwrap().0,
+        banned_only
     );
+    // What did not read is not known, so the next save writes all of it
+    // and the row that is no ban goes.
+    let (_, held) = db.torrent_saved_peers(JobId(1)).unwrap();
+    let (next, _) = held.delta(1, &banned_only).unwrap();
+    assert_eq!(next, whole(1, &banned_only));
+    assert!(db.save_torrent_peers(JobId(1), &next).unwrap());
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 1);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 0);
+}
+
+// Deleting a torrent deletes its bans and saved peers.
+#[test]
+fn deleting_a_torrent_deletes_its_bans_and_peers() {
+    use weaver_torrent::{Ban, ResumePeers};
+
+    let db = Database::open_in_memory().unwrap();
+    for id in [1, 2] {
+        db.insert_torrent(&torrent(id, Some([id as u8; 20]), None), &[])
+            .unwrap();
+        let saved = ResumePeers {
+            peers: vec!["10.0.0.1:6881".parse().unwrap()],
+            banned: vec![Ban::Operator("10.0.0.9".parse().unwrap())],
+            found: Vec::new(),
+        };
+        assert!(
+            db.save_torrent_peers(JobId(id), &whole(id as i64, &saved))
+                .unwrap()
+        );
+    }
+    assert!(db.delete_torrent(JobId(1)).unwrap());
+    assert_eq!(
+        count_of(&db, "SELECT COUNT(*) FROM torrent_bans WHERE job_id = 1"),
+        0
+    );
+    assert_eq!(
+        count_of(
+            &db,
+            "SELECT COUNT(*) FROM torrent_saved_peers WHERE job_id = 1"
+        ),
+        0
+    );
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_bans"), 1);
+    assert_eq!(count_of(&db, "SELECT COUNT(*) FROM torrent_saved_peers"), 1);
 }
 
 #[test]

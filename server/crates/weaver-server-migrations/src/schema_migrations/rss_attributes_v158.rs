@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 157, upgrade step: each feed's default attributes move from the
+// Migration 158, upgrade step: each feed's default attributes move from the
 // JSON list on its row to rows of `rss_feed_attributes`, and each rule's to
 // rows of `rss_rule_attributes`, before the step after this one drops both
 // columns.
@@ -16,7 +16,7 @@
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlEngine, max_rows_for_engine};
 
-pub const HOOK_ID: &str = "move_rss_attributes_v157";
+pub const HOOK_ID: &str = "move_rss_attributes_v158";
 
 // The rows a page reads, and the list bytes it reads at most.
 const PAGE_ROWS: i64 = 256;

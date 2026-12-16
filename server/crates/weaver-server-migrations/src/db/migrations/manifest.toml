@@ -2312,136 +2312,170 @@ scope = "all"
 
 [[migration]]
 version = 156
-description = "a queued job's and a torrent's attributes leave their rows for rows of their own"
+description = "a torrent's saved peers and bans leave its ledger row for tables of their own"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0156_job_attributes/sqlite_tables.sql"
+file = "migrations/0156_torrent_saved_peers/sqlite_tables.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0156_job_attributes/postgres_tables.sql"
+file = "migrations/0156_torrent_saved_peers/postgres_tables.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration.steps]]
 kind = "rust"
-hook_id = "move_job_attributes_v156"
+hook_id = "move_torrent_saved_peers_v156"
 scope = "upgrade_only"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0156_job_attributes/sqlite_drop.sql"
+file = "migrations/0156_torrent_saved_peers/sqlite_drop.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0156_job_attributes/postgres_drop.sql"
+file = "migrations/0156_torrent_saved_peers/postgres_drop.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 157
-description = "a feed's and a rule's attributes leave their rows for rows of their own"
+description = "a queued job's and a torrent's attributes leave their rows for rows of their own"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0157_rss_attributes/sqlite_tables.sql"
+file = "migrations/0157_job_attributes/sqlite_tables.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0157_rss_attributes/postgres_tables.sql"
+file = "migrations/0157_job_attributes/postgres_tables.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration.steps]]
 kind = "rust"
-hook_id = "move_rss_attributes_v157"
+hook_id = "move_job_attributes_v157"
 scope = "upgrade_only"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0157_rss_attributes/sqlite_drop.sql"
+file = "migrations/0157_job_attributes/sqlite_drop.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0157_rss_attributes/postgres_drop.sql"
+file = "migrations/0157_job_attributes/postgres_drop.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 158
-description = "a finished job's attributes leave its row for rows of their own, every pair in order"
+description = "a feed's and a rule's attributes leave their rows for rows of their own"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0158_history_attributes/sqlite_tables.sql"
+file = "migrations/0158_rss_attributes/sqlite_tables.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0158_history_attributes/postgres_tables.sql"
+file = "migrations/0158_rss_attributes/postgres_tables.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration.steps]]
 kind = "rust"
-hook_id = "move_history_attributes_v158"
+hook_id = "move_rss_attributes_v158"
 scope = "upgrade_only"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0158_history_attributes/sqlite_drop.sql"
+file = "migrations/0158_rss_attributes/sqlite_drop.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0158_history_attributes/postgres_drop.sql"
+file = "migrations/0158_rss_attributes/postgres_drop.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 159
-description = "a duplicate candidate's attributes leave its row for rows of their own"
+description = "a finished job's attributes leave its row for rows of their own, every pair in order"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0159_candidate_attributes/sqlite_tables.sql"
+file = "migrations/0159_history_attributes/sqlite_tables.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0159_candidate_attributes/postgres_tables.sql"
+file = "migrations/0159_history_attributes/postgres_tables.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration.steps]]
 kind = "rust"
-hook_id = "move_candidate_attributes_v159"
+hook_id = "move_history_attributes_v159"
 scope = "upgrade_only"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0159_candidate_attributes/sqlite_drop.sql"
+file = "migrations/0159_history_attributes/sqlite_drop.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0159_candidate_attributes/postgres_drop.sql"
+file = "migrations/0159_history_attributes/postgres_drop.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 160
+description = "a duplicate candidate's attributes leave its row for rows of their own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/sqlite_tables.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/postgres_tables.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "move_candidate_attributes_v160"
+scope = "upgrade_only"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/sqlite_drop.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0160_candidate_attributes/postgres_drop.sql"
 engine = "postgres"
 scope = "all"

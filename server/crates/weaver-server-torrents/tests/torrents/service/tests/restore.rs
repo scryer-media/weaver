@@ -1066,6 +1066,63 @@ async fn a_removal_while_restoring_waits_for_the_restore() {
     again.stop().await;
 }
 
+// A torrent that fails while its restore makes its store, as a failure
+// does not wait for the restore: the store made, its tee among it, finds
+// the torrent gone and is let go of as a leaving torrent's is. The restore
+// ends without handing it in, and nothing of it holds the torrent's lane
+// or stands in a flush's way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_made_for_a_torrent_failed_meanwhile_is_let_go_of() {
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set.rar",
+            &[("set.rar", archive)],
+            128,
+            false,
+        ))))
+        .await
+        .unwrap();
+    // Its store has a tee, so a store made for it again has one.
+    tee_of(&rig.service, job_id).await;
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.open().await.unwrap();
+    let mut written = again.written();
+    again.hold_made_stores(true);
+    let restoring = {
+        let again = again.clone();
+        tokio::spawn(async move { again.restore_job(job_id).await })
+    };
+    written
+        .wait_for(|written| written.checkpoints_read == 1)
+        .await
+        .unwrap();
+    again.fail(job_id, "no room".into()).await;
+    assert!(again.torrent(job_id).await.is_none());
+    again.hold_made_stores(false);
+    assert!(!restoring.await.unwrap());
+    assert!(again.inner.restoring.lock().unwrap().is_empty());
+    let (landed, landing) = tokio::sync::oneshot::channel();
+    rig.db
+        .try_queue_job_write(job_id, "after", move |_| {
+            let _ = landed.send(());
+            Ok(())
+        })
+        .unwrap();
+    landing.await.unwrap();
+    rig.db.flush_write_queue().await.unwrap();
+    again.stop().await;
+}
+
 // What a partly fetched torrent of files `sizes` has in hand: pieces 3, 4
 // and 5, the first file's last half piece and the second file whole, which
 // is all it wants.

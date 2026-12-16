@@ -338,6 +338,62 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     assert_eq!(paused_list, saved);
 }
 
+// The operator holds at most MAX_OPERATOR_BANS addresses banned on a
+// torrent, live or paused: a call that would pass it is refused whole, and
+// nothing of it is banned. An address already theirs counts once.
+#[tokio::test]
+async fn the_operators_bans_past_the_bound_are_refused_whole() {
+    use crate::{MAX_OPERATOR_BANS, TooManyBans};
+
+    let h = Harness::seeding("operator_bans_bounded").await;
+    let ip = |n: usize| -> std::net::IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<std::net::IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    let handle = h.handle();
+    let held = handle.try_ban_peers(&first).unwrap().unwrap();
+    assert_eq!(held.banned.len(), MAX_OPERATOR_BANS - 1);
+    let refused = Err(TooManyBans {
+        limit: MAX_OPERATOR_BANS,
+    });
+    let two = [ip(MAX_OPERATOR_BANS), ip(MAX_OPERATOR_BANS + 1)];
+    assert_eq!(handle.try_ban_peers(&two), refused);
+    assert_eq!(handle.resume_peers().unwrap(), held);
+    let full = handle
+        .try_ban_peers(&[two[0], first[0], two[0]])
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.banned.len(), MAX_OPERATOR_BANS);
+    assert_eq!(handle.try_ban_peers(&[two[1]]), refused);
+    assert_eq!(handle.try_ban_peers(&[first[1]]), Ok(Some(full.clone())));
+
+    // Restarted paused with those bans, the bound holds there too.
+    let session = h._session.clone();
+    let bytes = h._torrent.as_ref().unwrap().torrent.clone();
+    session
+        .delete(crate::api::TorrentIdOrHash::Id(h.shared.id), false)
+        .await
+        .unwrap();
+    let paused = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                paused: true,
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                banned_peers: full.banned.clone(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    paused.wait_until_initialized().await.unwrap();
+    assert!(paused.with_state(|s| matches!(s, crate::ManagedTorrentState::Paused(_))));
+    assert_eq!(paused.try_ban_peers(&[two[1]]), refused);
+    assert_eq!(paused.resume_peers().unwrap().banned, full.banned);
+}
+
 // libtorrent keeps a torrent's peer list in the torrent itself through every
 // state, so `torrent::write_resume_data` reads it whenever it is asked. The
 // list stays with a torrent being checked and moves on only with the change
@@ -354,7 +410,7 @@ async fn a_checked_torrent_keeps_its_peer_list_until_its_state_changes() {
         .unwrap();
     let saved = crate::ResumePeers {
         peers: vec!["127.0.0.3:6881".parse().unwrap()],
-        banned: vec!["127.0.0.4".parse().unwrap()],
+        banned: vec![crate::Ban::Address("127.0.0.4".parse().unwrap())],
         found: Vec::new(),
     };
     // Every check waits here, so the session's own check of the torrent

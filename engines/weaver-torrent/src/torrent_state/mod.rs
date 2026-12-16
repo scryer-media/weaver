@@ -942,25 +942,57 @@ impl ManagedTorrent {
     /// across a pause and a restart (libtorrent `torrent::ban_peer`).
     /// Returns the peers and bans its next start begins with, to be saved;
     /// None while the torrent is stopped by an error and holds no list.
-    pub fn ban_peers(&self, ips: &[std::net::IpAddr]) -> Option<live::peers::ResumePeers> {
+    /// Refused whole, with nothing banned, when the torrent would hold more
+    /// than [`live::peers::MAX_OPERATOR_BANS`] addresses the operator banned.
+    pub fn try_ban_peers(
+        &self,
+        ips: &[std::net::IpAddr],
+    ) -> Result<Option<live::peers::ResumePeers>, live::peers::TooManyBans> {
         // Under the state lock, so a pause or start moves the list with the
-        // bans in it.
+        // bans in it, and no other ban of the operator's comes between the
+        // check and the bans.
         let mut g = self.locked.write();
-        match &mut g.state {
+        Ok(match &mut g.state {
             ManagedTorrentState::Initializing(init) => {
+                init.operator_room(ips)?;
                 ips.iter().for_each(|ip| init.ban_peer(*ip));
                 Some(init.resume_peers())
             }
             ManagedTorrentState::Paused(paused) => {
+                paused.peers.operator_room(ips)?;
                 ips.iter().for_each(|ip| paused.peers.ban(*ip));
                 Some(paused.peers.resume_peers())
             }
             ManagedTorrentState::Live(live) => {
+                live.operator_room(ips)?;
                 ips.iter().for_each(|ip| live.ban_peer(*ip));
                 Some(live.resume_peers())
             }
             ManagedTorrentState::Error(_) | ManagedTorrentState::None => None,
-        }
+        })
+    }
+
+    /// Whether the torrent's list has room for the operator to ban each of
+    /// `ips`, as [`ManagedTorrent::try_ban_peers`] checks it, banning
+    /// nothing; None while the torrent is stopped by an error and holds no
+    /// list.
+    pub fn operator_room(
+        &self,
+        ips: &[std::net::IpAddr],
+    ) -> Option<Result<(), live::peers::TooManyBans>> {
+        self.with_state(|s| match s {
+            ManagedTorrentState::Initializing(init) => Some(init.operator_room(ips)),
+            ManagedTorrentState::Paused(paused) => Some(paused.peers.operator_room(ips)),
+            ManagedTorrentState::Live(live) => Some(live.operator_room(ips)),
+            ManagedTorrentState::Error(_) | ManagedTorrentState::None => None,
+        })
+    }
+
+    /// [`ManagedTorrent::try_ban_peers`] within the bound, for tests.
+    #[cfg(test)]
+    pub(crate) fn ban_peers(&self, ips: &[std::net::IpAddr]) -> Option<live::peers::ResumePeers> {
+        self.try_ban_peers(ips)
+            .expect("within the operator's bound")
     }
 
     /// Get the live state if the torrent is live.

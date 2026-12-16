@@ -1567,14 +1567,18 @@ fn postgres_lane_tails_keep_only_lanes_with_unfinished_writes() {
     // A writer that never fully drains still forgets lanes whose last write
     // finished: one job's finished tail, one whose write panicked and dropped
     // its sender, and one still running, which alone stays.
+    let tail = |done| LaneTail {
+        done,
+        earlier: None,
+    };
     let mut tails = HashMap::new();
-    let (finished_tx, finished_rx) = watch::channel(false);
-    let (panicked_tx, panicked_rx) = watch::channel(false);
-    let (running_tx, running_rx) = watch::channel(false);
-    tails.insert(WriteLane::Job(1), finished_rx);
-    tails.insert(WriteLane::Job(2), panicked_rx);
-    tails.insert(WriteLane::Events, running_rx);
-    finished_tx.send(true).unwrap();
+    let (finished_tx, finished_rx) = watch::channel(LaneSignal::Waiting);
+    let (panicked_tx, panicked_rx) = watch::channel(LaneSignal::Waiting);
+    let (running_tx, running_rx) = watch::channel(LaneSignal::Waiting);
+    tails.insert(WriteLane::Job(1), tail(finished_rx));
+    tails.insert(WriteLane::Job(2), tail(panicked_rx));
+    tails.insert(WriteLane::Events, tail(running_rx));
+    finished_tx.send(LaneSignal::Freed).unwrap();
     drop(panicked_tx);
 
     prune_finished_lane_tails(&mut tails);
@@ -1584,15 +1588,56 @@ fn postgres_lane_tails_keep_only_lanes_with_unfinished_writes() {
     // Across many jobs, each finishing before the next is taken, the table
     // never holds more than the lane still running beside them.
     for job in 10..1_000 {
-        let (done_tx, done_rx) = watch::channel(false);
+        let (done_tx, done_rx) = watch::channel(LaneSignal::Waiting);
         prune_finished_lane_tails(&mut tails);
-        tails.insert(WriteLane::Job(job), done_rx);
+        tails.insert(WriteLane::Job(job), tail(done_rx));
         assert!(tails.len() <= 2, "{} tails after job {job}", tails.len());
-        done_tx.send(true).unwrap();
+        done_tx.send(LaneSignal::Freed).unwrap();
     }
-    running_tx.send(true).unwrap();
+    running_tx.send(LaneSignal::Freed).unwrap();
     prune_finished_lane_tails(&mut tails);
     assert!(tails.is_empty());
+}
+
+#[test]
+fn a_lane_left_out_time_after_time_keeps_one_tail() {
+    // Job 1's last write is held and never ends. Writes of several lanes,
+    // each taken once the one before it has left job 1 out, are handed its
+    // tail and then hand it back: the lane's tail stays that write and the
+    // newest one, never a chain, and once they are gone it is the held
+    // write's again.
+    let counts = WriterCounts::default();
+    let lane = WriteLane::Job(1);
+    let (_held_tx, held) = watch::channel(LaneSignal::Waiting);
+    let mut tails = HashMap::from([(
+        lane,
+        LaneTail {
+            done: held.clone(),
+            earlier: None,
+        },
+    )]);
+    for _ in 0..1_000 {
+        prune_finished_lane_tails(&mut tails);
+        let turn = take_turn(&mut tails, lane, &counts);
+        assert!(turn.earlier.as_ref().unwrap().done.same_channel(&held));
+        assert_eq!(tails[&lane].depth(), 2);
+        turn.signal.send(LaneSignal::LeftOut).unwrap();
+    }
+    prune_finished_lane_tails(&mut tails);
+    assert!(tails[&lane].done.same_channel(&held));
+    assert_eq!(tails[&lane].depth(), 1);
+    assert_eq!(counts.deepest_tail.load(Ordering::Relaxed), 2);
+
+    // Taken before the last has ended, they carry each other until each
+    // ends; a later write waits for the held one through all of them.
+    let first = take_turn(&mut tails, lane, &counts);
+    let second = take_turn(&mut tails, lane, &counts);
+    assert_eq!(tails[&lane].depth(), 3);
+    first.signal.send(LaneSignal::LeftOut).unwrap();
+    second.signal.send(LaneSignal::LeftOut).unwrap();
+    assert!(tails[&lane].unlanded().unwrap().done.same_channel(&held));
+    prune_finished_lane_tails(&mut tails);
+    assert_eq!(tails[&lane].depth(), 1);
 }
 
 #[tokio::test]

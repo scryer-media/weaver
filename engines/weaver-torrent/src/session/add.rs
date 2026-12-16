@@ -450,7 +450,6 @@ impl Session {
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
             fetch_incoming = Some(incoming_rx);
             let magnet = Arc::new(FetchingMagnet {
-                info_hashes,
                 peer_id: identity.peer_id,
                 peer_opts,
                 incoming: incoming_tx,
@@ -1220,13 +1219,15 @@ impl Session {
             } => {
                 trace!(?info, "received result from DHT");
                 let info = info.validate()?;
+                let metadata = TorrentMetadata::new(
+                    info,
+                    torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
+                    info_bytes.0,
+                    Vec::new(),
+                )?;
+                let info_hashes = metadata.info_hashes;
                 Ok(ResolveMagnetResult {
-                    metadata: TorrentMetadata::new(
-                        info,
-                        torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
-                        info_bytes.0,
-                        Vec::new(),
-                    )?,
+                    metadata,
                     peer_rx: rx,
                     peers,
                     seen_peers: {
@@ -1243,6 +1244,7 @@ impl Session {
                         incoming,
                         peer_id: identity.peer_id,
                         fetch: late_fetch,
+                        info_hashes,
                         peer_opts,
                         connector: self.connector.clone(),
                         client_name_and_version: identity.version.clone(),

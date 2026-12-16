@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 158: each finished job's attributes move from the JSON list on
+// Migration 159: each finished job's attributes move from the JSON list on
 // its history row to rows of `job_history_attributes_next`, every pair at
 // its index, duplicates and order kept, each marked public or not as the
 // History filters judge it. The step after this drops the old table, which
@@ -25,14 +25,14 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlEngine, max_rows_for_engine};
 use weaver_server_history::history::attributes::is_public_history_attribute_key;
 
-pub const HOOK_ID: &str = "move_history_attributes_v158";
+pub const HOOK_ID: &str = "move_history_attributes_v159";
 
 // The rows a page reads, and the list bytes it reads at most.
 pub const PAGE_ROWS: i64 = 256;
 pub const PAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 const SQLITE_TABLE: &str =
-    include_str!("../db/migrations/0158_history_attributes/sqlite_tables.sql");
+    include_str!("../db/migrations/0159_history_attributes/sqlite_tables.sql");
 
 // Run the step on a connection that is already inside the transaction it
 // belongs to.

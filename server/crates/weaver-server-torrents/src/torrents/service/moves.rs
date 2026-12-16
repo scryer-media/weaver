@@ -459,14 +459,12 @@ impl TorrentService {
         }
         #[cfg(any(test, feature = "test-support"))]
         if forgot {
-            let held = super::locked(&super::MOVE_FORGOT_HOLD).take();
-            if let Some((reached, release)) = held {
-                let _ = reached.send(());
-                let _ = release.await;
-            }
+            self.inner.holds.move_forgot.wait().await;
         }
         let from = from.to_path_buf();
         let db = self.inner.db.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         let outcome = tokio::task::spawn_blocking(move || {
             let not_begun = |error: StateError| {
                 NotMoved::from(MoveError {
@@ -518,7 +516,7 @@ impl TorrentService {
             db.set_torrent_made(job_id, &[], Some(&aside), true)
                 .map_err(not_begun)?;
             #[cfg(any(test, feature = "test-support"))]
-            if let Some(meets) = super::locked(&super::MOVE_BEGIN_MEETS).take() {
+            if let Some(meets) = super::locked(&seams.move_begin_meets).take() {
                 meets();
             }
             let moving = Listed {
@@ -540,15 +538,15 @@ impl TorrentService {
                     store.unvouch();
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                if let Some(meets) = super::locked(&super::MOVE_RECORD_MEETS).take() {
+                if let Some(meets) = super::locked(&seams.move_record_meets).take() {
                     meets();
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                if super::MOVE_RECORD_DIES.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                if seams.move_record_dies.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     panic!("the run ends here, as a crash would end it");
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                if super::MOVE_RECORD_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                if seams.move_record_fails.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     return Err(StateError::Database("refused".to_owned()));
                 }
                 // A file this move found at one of the torrent's names and
@@ -579,7 +577,7 @@ impl TorrentService {
                     store.unvouched(),
                 );
                 #[cfg(any(test, feature = "test-support"))]
-                if let Some(meets) = super::locked(&super::MOVE_RECORDED_MEETS).take() {
+                if let Some(meets) = super::locked(&seams.move_recorded_meets).take() {
                     meets();
                 }
                 recorded
@@ -598,7 +596,7 @@ impl TorrentService {
                     dirs: adopted.dirs.clone(),
                 });
                 #[cfg(any(test, feature = "test-support"))]
-                let refused = super::MOVE_UNDO_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel);
+                let refused = seams.move_undo_fails.swap(false, std::sync::atomic::Ordering::AcqRel);
                 #[cfg(not(any(test, feature = "test-support")))]
                 let refused = false;
                 let written = match refused {
@@ -971,13 +969,7 @@ impl TorrentService {
     // nothing.
     async fn check_kept(&self, job_id: JobId, store: &Arc<TorrentStore>) {
         #[cfg(any(test, feature = "test-support"))]
-        {
-            let held = super::locked(&super::MOVE_CHECK_HOLD).take();
-            if let Some((reached, release)) = held {
-                let _ = reached.send(());
-                let _ = release.await;
-            }
-        }
+        self.inner.holds.move_check.wait().await;
         let attached = self
             .inner
             .live
@@ -989,17 +981,22 @@ impl TorrentService {
                 Some((Arc::clone(&attached.session), Arc::clone(&attached.handle)))
             });
         #[cfg(any(test, feature = "test-support"))]
-        let attached =
-            match super::MOVE_CHECK_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel) {
-                true => {
-                    tracing::warn!(
-                        job_id = job_id.0,
-                        "the check after a move is refused by its test"
-                    );
-                    return;
-                }
-                false => attached,
-            };
+        let attached = match self
+            .inner
+            .holds
+            .seams
+            .move_check_fails
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            true => {
+                tracing::warn!(
+                    job_id = job_id.0,
+                    "the check after a move is refused by its test"
+                );
+                return;
+            }
+            false => attached,
+        };
         let checked = match attached {
             // A check under way read some of the files where they were: it
             // is stopped and begun again, so no piece it passed there

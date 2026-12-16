@@ -820,6 +820,8 @@ pub struct LoadSeam {
     // The page read that fails, once, counted from the next as 1; 0 for
     // none.
     pub fail_in: std::sync::atomic::AtomicUsize,
+    // Held, a restore's store once made is not handed in.
+    made_held: watch::Sender<bool>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -827,6 +829,7 @@ impl Default for LoadSeam {
     fn default() -> Self {
         Self {
             held: watch::channel(false).0,
+            made_held: watch::channel(false).0,
             page_rows: std::sync::atomic::AtomicUsize::new(0),
             fail_in: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -979,6 +982,13 @@ pub struct Inner {
     // latest, and does nothing.
     history_turns: Mutex<HashMap<JobId, u64>>,
     next_history_turn: AtomicU64,
+    // The torrents taken out of the live ones whose job has not yet gone
+    // to the finished jobs: in from `unlive`, under the live lock, out when
+    // the `Leaving` it gave goes, or in `finished` for one with none, just
+    // before `retired` rings. One not live and not here
+    // whose row is still stored lost its history write: nothing more comes
+    // of it in this run.
+    leaving: Mutex<BTreeSet<JobId>>,
     pub queue: Mutex<Option<SchedulerHandle>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1091,6 +1101,9 @@ pub struct Inner {
     sweep_held: watch::Sender<bool>,
     #[cfg(any(test, feature = "test-support"))]
     sweeps_held: watch::Sender<u64>,
+    // The points where a test holds this service's steps.
+    #[cfg(any(test, feature = "test-support"))]
+    pub holds: Holds,
 }
 
 #[derive(Clone)]
@@ -1137,6 +1150,7 @@ impl TorrentService {
                 retiring: Mutex::default(),
                 history_turns: Mutex::default(),
                 next_history_turn: AtomicU64::new(0),
+                leaving: Mutex::default(),
                 queue: Mutex::new(None),
                 tasks: Mutex::new(Vec::new()),
                 tick: Mutex::new(None),
@@ -1185,6 +1199,8 @@ impl TorrentService {
                 sweep_held: watch::channel(false).0,
                 #[cfg(any(test, feature = "test-support"))]
                 sweeps_held: watch::channel(0).0,
+                #[cfg(any(test, feature = "test-support"))]
+                holds: Holds::default(),
                 start_held: Mutex::default(),
                 relook: Mutex::default(),
                 entering: Mutex::default(),
@@ -1413,6 +1429,15 @@ impl TorrentService {
         Arc::clone(&self.inner.tick_hold).lock_owned().await
     }
 
+    /// Ends the service's hearing of the mail no pipeline hears, as a stop
+    /// does: a tee hears nothing of its runs or checkpoints after.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stop_hearing(&self) {
+        if let Some(hearing) = locked(&self.inner.hearing).take() {
+            hearing.abort();
+        }
+    }
+
     /// Counts the ticks run so far.
     pub fn ticks(&self) -> watch::Receiver<u64> {
         self.inner.ticks.subscribe()
@@ -1484,17 +1509,23 @@ impl TorrentService {
             .map_or(NotReady::Loading, NotReady::Faulted))
     }
 
-    // `job_id` taken out of the live torrents. Under a load, and while a
-    // read begun under it is in flight, a page read before it went does
-    // not bring it back.
-    fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<Live> {
+    // `job_id` taken out of the live torrents, and on its way to the
+    // finished jobs until the `Leaving` given with it goes. Under a load,
+    // and while a read begun under it is in flight, a page read before it
+    // went does not bring it back.
+    fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<(Live, Leaving)> {
         let torrent = live.remove(&job_id)?;
+        locked(&self.inner.leaving).insert(job_id);
+        let leaving = Leaving {
+            inner: Some(self.inner.clone()),
+            job_id,
+        };
         self.inner.left_running.notify_waiters();
         let mut marks = locked(&self.inner.load_marks);
         if self.loading() || marks.readers > 0 {
             marks.gone.insert(job_id);
         }
-        Some(torrent)
+        Some((torrent, leaving))
     }
 
     /// Hold the load of the stored torrents before its next page, or let
@@ -1502,6 +1533,13 @@ impl TorrentService {
     #[cfg(any(test, feature = "test-support"))]
     pub fn hold_load(&self, held: bool) {
         self.inner.load_seam.held.send_replace(held);
+    }
+
+    /// Hold a restore's store, once made, from being handed in, or let it
+    /// go.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_made_stores(&self, held: bool) {
+        self.inner.load_seam.made_held.send_replace(held);
     }
 
     /// Start as the server starts: the stored torrents are read on a task
@@ -1735,137 +1773,145 @@ pub fn files_dir(torrent: &Live) -> PathBuf {
 
 pub use weaver_server_pipeline::torrents::service::unpacking_dir;
 
-// Test seam: a removal's mark waits, once, until the test lets it go,
-// saying first that it has reached that point.
-#[cfg(any(test, feature = "test-support"))]
-pub static MARK_HOLD: Mutex<
-    Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
+/// A torrent taken out of the live ones whose job has not yet gone to the
+/// finished jobs. Its going takes the job out of those on their way and
+/// rings `retired`, however the work that held it ends: done, failed, or
+/// dropped part way by a caller that was cancelled.
+pub(super) struct Leaving {
+    inner: Option<Arc<Inner>>,
+    job_id: JobId,
+}
 
-// Test seam: a move, shown moving, waits once before it holds its
-// destination, until the test lets it go, saying first that it has reached
-// that point.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_HOLD: Mutex<
-    Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
+impl Leaving {
+    /// A newer history row of the job took the place of the one this went
+    /// with: that row's waiter finishes the job, and this goes with nothing.
+    pub(super) fn handed_on(mut self) {
+        self.inner = None;
+    }
+}
 
-// Test seam: the write that ends a failed move of placed files, of what the
-// torrent made as the move left it, is refused once.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_UNDO_FAILS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            left(&inner, self.job_id);
+        }
+    }
+}
 
-// Test seam: holds a move of placed files that forgot the torrent's pieces,
-// before any file moves, until the test lets it go, saying first that it has
-// reached that point.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_FORGOT_HOLD: Mutex<
-    Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
+/// `job_id` is no longer on its way to the finished jobs: `retired` rings.
+pub(super) fn left(inner: &Inner, job_id: JobId) {
+    locked(&inner.leaving).remove(&job_id);
+    inner.retired.send_modify(|retired| *retired += 1);
+}
 
-// Test seam: a magnet's metainfo, its folder placed, waits once before it is
-// kept, until the test lets it go, saying first that it has reached that
-// point.
+// Test seam: a point where a step of one service waits, once, until the
+// test lets it go, saying first that it has reached that point. Each
+// service holds its own, so a test holds only the service it made.
 #[cfg(any(test, feature = "test-support"))]
-pub static PREPARE_HOLD: Mutex<
-    Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
+#[derive(Default)]
+pub struct Hold(
+    Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+);
 
-// Test seam: run with the name each of a torrent's unpacked files is about
-// to move to, the look having found it free, right before the move.
 #[cfg(any(test, feature = "test-support"))]
-pub static OUTPUT_MEETS: Mutex<Option<OutputMeets>> = Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) type OutputMeets = Box<dyn FnMut(&Path) + Send>;
+impl Hold {
+    // The next step to reach the point says so on `reached` and waits for
+    // `release`.
+    pub fn set(
+        &self,
+        reached: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        *locked(&self.0) = Some((reached, release));
+    }
 
-// Test seam: the next placing of a torrent's unpacked files panics once
-// its files have moved, before its row is written.
-#[cfg(any(test, feature = "test-support"))]
-pub static PLACE_PANICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // At the point: wait if a test holds it.
+    pub(crate) async fn wait(&self) {
+        let held = locked(&self.0).take();
+        if let Some((reached, release)) = held {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
+    }
+}
 
-// Test seam: the next write of a torrent's unpacked names to its row is
-// refused.
+// Test seam: the holds of one service.
 #[cfg(any(test, feature = "test-support"))]
-pub static KEEP_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[derive(Default)]
+pub struct Holds {
+    // A removal's mark, before it is written.
+    pub mark: Hold,
+    // A failure, just after its torrent left the live ones.
+    pub fail: Hold,
+    // A move, shown moving, before it holds its destination.
+    pub moving: Hold,
+    // A move of placed files that forgot the torrent's pieces, before any
+    // file moves.
+    pub move_forgot: Hold,
+    // A magnet's metainfo, its folder placed, before it is kept.
+    pub prepare: Hold,
+    // A move of placed files that will check the torrent again, once the
+    // move is over and before any piece is forgotten.
+    pub move_check: Hold,
+    // The refusals and callbacks a test sets on this service's steps.
+    pub seams: Arc<Seams>,
+}
 
-// Test seam: the next write of a torrent's completion is refused.
+// Test seam: the refusals and callbacks of one service, so that tests that
+// share a process never trip each other's.
 #[cfg(any(test, feature = "test-support"))]
-pub static COMPLETION_FAILS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+#[derive(Default)]
+pub struct Seams {
+    // The write that ends a failed move of placed files, of what the
+    // torrent made as the move left it, is refused once.
+    pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // Run with the name each of a torrent's unpacked files is about to
+    // move to, the look having found it free, right before the move.
+    pub output_meets: Mutex<Option<OutputMeets>>,
+    // The next placing of a torrent's unpacked files panics once its files
+    // have moved, before its row is written.
+    pub place_panics: std::sync::atomic::AtomicBool,
+    // The next write of a torrent's unpacked names to its row is refused.
+    pub keep_fails: std::sync::atomic::AtomicBool,
+    // The next write of a torrent's completion is refused.
+    pub completion_fails: std::sync::atomic::AtomicBool,
+    // The next write of the mark that a torrent's unpacking ended short is
+    // refused.
+    pub unpack_over_fails: std::sync::atomic::AtomicBool,
+    // Run once a move of a torrent's placed files has moved them, right
+    // before the write of the move to its row.
+    pub move_record_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Run once a move of a torrent's placed files has written the move to
+    // its row, the files still held by the move.
+    pub move_recorded_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Run as a move of a torrent's placed files begins, after its look at
+    // the new place and before any file moves.
+    pub move_begin_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // The next move of a torrent's placed files ends as a crash would end
+    // it, its files moved and its row not written.
+    pub move_record_dies: std::sync::atomic::AtomicBool,
+    // The next check a move owes the torrent once it is over is not begun,
+    // as when its pieces could not be forgotten.
+    pub move_check_fails: std::sync::atomic::AtomicBool,
+    // The next write of a move of a torrent's placed files to its row is
+    // refused.
+    pub move_record_fails: std::sync::atomic::AtomicBool,
+    // The tracker URLs, by tier, each magnet's fetch was handed, by its
+    // job, in the order the fetches were asked for. `None` is a fetch that
+    // announces to the link's own trackers.
+    pub resolve_tiers: Mutex<Vec<(JobId, Option<Vec<Vec<String>>>)>>,
+    // A write of what a torrent holds is refused, 1 once its files moved
+    // (`sync_held`), 2 before they move (`hold_destination`).
+    pub sync_held_fails: std::sync::atomic::AtomicU8,
+}
 
-// Test seam: the next write of the mark that a torrent's unpacking ended
-// short is refused.
 #[cfg(any(test, feature = "test-support"))]
-pub static UNPACK_OVER_FAILS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-// Test seam: run once a move of a torrent's placed files has moved them,
-// right before the write of the move to its row.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_RECORD_MEETS: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-
-// Test seam: run once a move of a torrent's placed files has written the
-// move to its row, the files still held by the move.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_RECORDED_MEETS: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-
-// Test seam: run as a move of a torrent's placed files begins, after its
-// look at the new place and before any file moves.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_BEGIN_MEETS: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-
-// Test seam: the next move of a torrent's placed files ends as a crash
-// would end it, its files moved and its row not written.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_RECORD_DIES: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-// Test seam: holds a move of placed files that will check the torrent
-// again, once the move is over and before any piece is forgotten, until the
-// test lets it go, saying first that it has reached that point.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_CHECK_HOLD: Mutex<
-    Option<(
-        tokio::sync::oneshot::Sender<()>,
-        tokio::sync::oneshot::Receiver<()>,
-    )>,
-> = Mutex::new(None);
-
-// Test seam: the next check a move owes the torrent once it is over is not
-// begun, as when its pieces could not be forgotten.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_CHECK_FAILS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-// Test seam: the next write of a move of a torrent's placed files to its
-// row is refused.
-#[cfg(any(test, feature = "test-support"))]
-pub static MOVE_RECORD_FAILS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-// Test seam: the tracker URLs, by tier, each magnet's fetch was handed, by
-// its job, in the order the fetches were asked for. `None` is a fetch that
-// announces to the link's own trackers.
-#[cfg(any(test, feature = "test-support"))]
-pub static RESOLVE_TIERS: Mutex<Vec<(JobId, Option<Vec<Vec<String>>>)>> = Mutex::new(Vec::new());
-
-// Test seam: a write of what a torrent holds is refused, 1 once its files
-// moved (`sync_held`), 2 before they move (`hold_destination`).
-#[cfg(any(test, feature = "test-support"))]
-pub static SYNC_HELD_FAILS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub type OutputMeets = Box<dyn FnMut(&Path) + Send>;
 
 // Why a torrent's unpacked files are not all beside its own, and where
 // they are.

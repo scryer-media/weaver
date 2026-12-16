@@ -5005,15 +5005,23 @@ async fn ban_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     {
         return not_ready(why);
     }
+    // Every torrent under one hold, their writes queued together. A torrent
+    // that would hold more addresses the operator banned than it may
+    // refuses the call before anything is banned, as refused input.
+    let banned = match &ctx.inner.torrents {
+        Some(torrents) => {
+            let job_ids = torrents.job_ids().await;
+            match torrents.ban_peers_many(&job_ids, &ips).await {
+                Err(ActionError::Invalid(why)) => return text(StatusCode::BAD_REQUEST, why),
+                banned => banned,
+            }
+        }
+        None => Ok(()),
+    };
     if let Err(error) = ban_session_wide(ctx, &ips).await {
         return internal(error);
     }
-    let Some(torrents) = &ctx.inner.torrents else {
-        return ok();
-    };
-    // Every torrent under one hold, their writes queued together.
-    let job_ids = torrents.job_ids().await;
-    match torrents.ban_peers_many(&job_ids, &ips).await {
+    match banned {
         Ok(()) => ok(),
         Err(error) => internal(error),
     }

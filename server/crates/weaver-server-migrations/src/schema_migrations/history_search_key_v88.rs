@@ -47,9 +47,9 @@ const NO_FUZZY: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryAttributesAt {
     // The JSON list in the row's `metadata` column, which the schema keeps
-    // until migration 158 moves it to rows.
+    // until migration 159 moves it to rows.
     MetadataColumn,
-    // The row's attribute rows, in position order: the schema from 158 on.
+    // The row's attribute rows, in position order: the schema from 159 on.
     AttributeRows,
 }
 

@@ -251,6 +251,10 @@ pub enum AddError {
     Refused(#[from] Refusal),
     #[error("already added as job {}", .0.0)]
     Duplicate(JobId),
+    // A hybrid added once by each of its hashes, on two routes: this add,
+    // by its v1 hash, ends so that the add of `.0`, by its v2 hash, goes on.
+    #[error("{}", weaver_torrent::AddEnded::Duplicate)]
+    EndedFor(JobId),
     #[error("no network for this torrent: {0}")]
     NoNetwork(String),
     #[error("{}", status::TORRENTS_OFF)]
@@ -813,15 +817,97 @@ impl TorrentService {
         }
     }
 
-    // The magnet whose add its session ended as a duplicate so that the
-    // add of `job_id` goes on, the one going by `ended`, fails with that
-    // error before `job_id` takes the hashes it holds: a hybrid added once
-    // by each of its hashes. Only a magnet still without its metainfo is
-    // one. Its own add's end fails it too, and may have begun to: one that
-    // has left the live torrents and whose row is still stored is on its
-    // way to history, and is waited for, so the hashes it holds are free
-    // before `job_id` takes them.
-    async fn ended_as_duplicate(&self, job_id: JobId, ended: InfoHashes) {
+    // The duplicate check of the metainfo of the magnet of `job_id`, by the
+    // hashes its link did not name, `unknown`, beside those it `named`. A
+    // hybrid added once by each of its hashes on two routes resolves as
+    // one session resolves it (`weaver_torrent::Session::end_add`, the
+    // operator's ruling of 2026-12-15): when the other is a magnet whose
+    // add is under way on another session than `on`, the add that named
+    // the v2 hash goes on and the other ends with the duplicate error. The
+    // add by the v2 hash ends the other's add on its session while that
+    // add still fetches, before its metadata hook begins, then fails it
+    // and waits for it to leave (`ended_as_duplicate`); the add by the v1
+    // hash ends itself. Anything else the duplicate check refuses.
+    async fn duplicate_of_magnet(
+        &self,
+        job_id: JobId,
+        unknown: InfoHashes,
+        named: InfoHashes,
+        on: Option<&Arc<Session>>,
+    ) -> Result<(), AddError> {
+        let hashes = infohashes(unknown);
+        let other = match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
+            Ok(Some(other)) => other,
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(AddError::State(state_error(error))),
+        };
+        let elsewhere = match on {
+            Some(on) if other != job_id => self.adding_elsewhere(other, on).await,
+            _ => None,
+        };
+        let Some((other_named, key, session)) = elsewhere else {
+            return Err(self.already(other).await);
+        };
+        if named.v2.is_none() {
+            return Err(AddError::EndedFor(other));
+        }
+        {
+            let live = self.inner.live.lock().await;
+            // Under the live lock: its metadata hook, which takes this lock
+            // first, has done nothing yet, and is dropped where it waits.
+            if live.get(&other).is_some_and(|torrent| {
+                matches!(torrent.resolving, Some(Resolving::Fetching(_)))
+                    && torrent.route.key() == Some(&key)
+            }) {
+                session.end_add(other_named, weaver_torrent::AddEnded::Duplicate);
+            }
+        }
+        self.ended_as_duplicate(job_id, other_named).await;
+        self.duplicate(unknown).await
+    }
+
+    // The hashes `job_id` named, its route and that route's session, while
+    // it is a magnet without its metainfo whose add is under way on a
+    // session other than `on`.
+    async fn adding_elsewhere(
+        &self,
+        job_id: JobId,
+        on: &Arc<Session>,
+    ) -> Option<(
+        InfoHashes,
+        crate::torrents::sessions::RouteKey,
+        Arc<Session>,
+    )> {
+        let (named, key) = {
+            let live = self.inner.live.lock().await;
+            let torrent = live.get(&job_id)?;
+            let adding = matches!(
+                torrent.resolving,
+                Some(Resolving::Fetching(_) | Resolving::Adding)
+            );
+            if !adding || torrent.removing || torrent.record.metainfo.is_some() {
+                return None;
+            }
+            (hashes_of(&torrent.record), torrent.route.key()?.clone())
+        };
+        let session = self.inner.sessions.running_on(&key).await?;
+        (!Arc::ptr_eq(&session, on)).then_some((named, key, session))
+    }
+
+    /// The magnet whose add its session ended as a duplicate so that the
+    /// add of `job_id` goes on, the one going by `ended`, fails with that
+    /// error before `job_id` takes the hashes it holds: a hybrid added once
+    /// by each of its hashes. Only a magnet still without its metainfo is
+    /// one. Its own add's end fails it too, and may have begun to: one that
+    /// has left the live torrents and whose job has not reached the
+    /// finished jobs is on its way to history, and is waited for, so the
+    /// hashes it holds are free before `job_id` takes them. One being
+    /// removed is failed too, which its removal keeps for itself: it ends
+    /// retired by the removal, or failed with this when the removal's mark
+    /// is refused. Every wait ends when `retired` rings for it; one whose
+    /// history write was lost leaves its row stored with no ring to come,
+    /// and is not waited for: the duplicate check refuses then.
+    pub async fn ended_as_duplicate(&self, job_id: JobId, ended: InfoHashes) {
         let mut retired = self.inner.retired.subscribe();
         loop {
             retired.borrow_and_update();
@@ -833,17 +919,19 @@ impl TorrentService {
             if other == job_id {
                 return;
             }
-            let leaving = match self.inner.live.lock().await.get(&other) {
-                None => true,
-                Some(torrent) if torrent.removing => true,
-                Some(torrent) if torrent.record.metainfo.is_none() => false,
+            let fails = match self.inner.live.lock().await.get(&other) {
+                None if locked(&self.inner.leaving).contains(&other) => false,
+                // Stored, and nothing more comes of it in this run.
+                None => return,
                 // A torrent with its metainfo: the duplicate check refuses.
-                Some(_) => return,
+                Some(torrent) if torrent.record.metainfo.is_some() => return,
+                Some(_) => true,
             };
-            if !leaving {
+            if fails {
                 self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
                     .await;
-            } else if retired.changed().await.is_err() {
+            }
+            if retired.changed().await.is_err() {
                 return;
             }
         }
@@ -1126,7 +1214,7 @@ impl TorrentService {
         terms: PeerTerms,
     ) {
         #[cfg(any(test, feature = "test-support"))]
-        super::locked(&super::RESOLVE_TIERS).push((
+        super::locked(&self.inner.holds.seams.resolve_tiers).push((
             job_id,
             tracker_tiers.as_ref().map(|tiers| {
                 tiers
@@ -1317,6 +1405,7 @@ impl TorrentService {
                 &fetched.file_priorities,
                 fetched.peers,
                 fetched.ended_add,
+                Some(&fetch.session),
             )
             .await
         {
@@ -1448,7 +1537,8 @@ impl TorrentService {
         peers: ResumePeers,
     ) -> Result<(), AddError> {
         if matches!(
-            self.prepare(job_id, bytes, selected, peers, None).await?,
+            self.prepare(job_id, bytes, selected, peers, None, None)
+                .await?,
             Prepared::Ready(_)
         ) {
             self.attach(job_id).await;
@@ -1467,7 +1557,7 @@ impl TorrentService {
     // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
     // saves it). `ended` names the hashes of another magnet's add its
     // session ended so this one goes on: a hybrid added once by each of its
-    // hashes.
+    // hashes. `on` is the session whose add fetched the metainfo.
     async fn prepare(
         &self,
         job_id: JobId,
@@ -1475,6 +1565,7 @@ impl TorrentService {
         selected: &[FilePriority],
         peers: ResumePeers,
         ended: Option<InfoHashes>,
+        on: Option<&Arc<Session>>,
     ) -> Result<Prepared, AddError> {
         let parsed = parse_off(&bytes).await?;
         if let Some(ended) = ended {
@@ -1495,10 +1586,15 @@ impl TorrentService {
         let known = hashes_of(&record);
         // A hash only the metainfo names may be another torrent's: a hybrid
         // added once by each of its hashes.
-        self.duplicate(InfoHashes {
-            v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
-            v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
-        })
+        self.duplicate_of_magnet(
+            job_id,
+            InfoHashes {
+                v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
+                v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
+            },
+            known,
+            on,
+        )
         .await?;
         let category = settings.category(record.category_id).cloned();
         let (dir, files_dir, adopted) = self
@@ -1521,12 +1617,7 @@ impl TorrentService {
             .await
         };
         #[cfg(any(test, feature = "test-support"))]
-        let hold = locked(&super::PREPARE_HOLD).take();
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some((reached, release)) = hold {
-            let _ = reached.send(());
-            let _ = release.await;
-        }
+        self.inner.holds.prepare.wait().await;
         // One being removed is gone already: its row is retiring, and
         // nothing of the metainfo is written onto it.
         let mut live = self.inner.live.lock().await;
@@ -1574,9 +1665,7 @@ impl TorrentService {
         // A ban made while it fetched holds over the fetch's list.
         let peers = {
             let mut peers = peers;
-            for ip in &torrent.resume.banned {
-                peers.ban(*ip);
-            }
+            peers.ban_all(torrent.resume.banned.iter().copied());
             (peers != torrent.resume).then_some(peers)
         };
         let trackers = {
@@ -1586,25 +1675,30 @@ impl TorrentService {
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
             let peers = peers.clone();
             let operator = operator.clone();
-            self.db(move |db| {
-                db.set_torrent_metainfo(
-                    job_id,
-                    v1,
-                    v2,
-                    &name,
-                    &bytes,
-                    private,
-                    &dir,
-                    files_dir.as_deref(),
-                    &trackers,
-                    &held,
-                    &adopted,
-                    peers.as_ref(),
-                    &operator,
-                )
+            // On the torrent's lane, as each save of its peers is.
+            let saved = torrent.peers_saved();
+            self.queue_save(job_id, "torrent_metainfo", move |db| {
+                super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
+                    db.set_torrent_metainfo(
+                        job_id,
+                        v1,
+                        v2,
+                        &name,
+                        &bytes,
+                        private,
+                        &dir,
+                        files_dir.as_deref(),
+                        &trackers,
+                        &held,
+                        &adopted,
+                        peers.as_ref(),
+                        &operator,
+                    )
+                })
                 .map(|_| trackers)
             })
             .await
+            .map_err(|error| AddError::State(error.to_string()))?
             .map_err(|error| AddError::State(state_error(error)))?
         };
         if let Some(peers) = peers {

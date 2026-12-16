@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+#[cfg(any(test, feature = "test-support"))]
+use super::locked;
 use super::moves::Moving;
 use super::policy::goal_met;
 use super::retire::{held_tops, resolved};
-#[cfg(any(test, feature = "test-support"))]
-use super::{COMPLETION_FAILS, KEEP_FAILS, OUTPUT_MEETS, PLACE_PANICS, UNPACK_OVER_FAILS, locked};
 use super::{MemoryRelease, TorrentService, unpacking_dir, unplaced};
 use crate::StateError;
 use crate::jobs::JobId;
@@ -162,6 +162,8 @@ impl TorrentService {
         }
         let work = tee.work().to_path_buf();
         let (placing, tee, db) = (Arc::clone(store), Arc::clone(tee), self.inner.db.clone());
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         let placed = tokio::task::spawn_blocking(move || {
             let _job = JobScope::enter(job_id);
             let files = placing.files();
@@ -181,11 +183,15 @@ impl TorrentService {
             };
             let moves = JobMoves::of(job_id.0);
             let placed = place_outputs(tee.work(), &dir, &listed, &spent, &kept, |from, to| {
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(meets) = locked(&seams.output_meets).as_mut() {
+                    meets(to);
+                }
                 move_output(&moves, from, to)
             });
             #[cfg(any(test, feature = "test-support"))]
             assert!(
-                !PLACE_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+                !seams.place_panics.swap(false, std::sync::atomic::Ordering::AcqRel),
                 "placing a torrent's unpacked files"
             );
             let held = match placed.names.is_empty() {
@@ -216,9 +222,14 @@ impl TorrentService {
         // the torrent holds gains them, and the job's checkpoint goes.
         let (names, gone) = (placed.names.clone(), placed.gone.clone());
         let ending = end.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         let recorded = self.queue_save(job_id, "finish_torrent_unpack", move |db| {
             #[cfg(any(test, feature = "test-support"))]
-            if KEEP_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            if seams
+                .keep_fails
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
                 return Err(StateError::Database("refused".to_owned()));
             }
             db.finish_torrent_unpack(job_id, &names, &gone, &held, &ending)
@@ -355,6 +366,30 @@ impl TorrentService {
         }
     }
 
+    /// Places what the torrent's unpacking delivered as it stands, every
+    /// file wanted, as a settle does once the torrent is whole and its
+    /// unpacking done: whether its unpacking ended.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn place_unpacked(&self, job_id: JobId) -> bool {
+        let found = {
+            let live = self.inner.live.lock().await;
+            live.get(&job_id).and_then(|torrent| {
+                let store = Arc::clone(torrent.store.as_ref()?);
+                let tee = store.tee()?;
+                Some((store, tee))
+            })
+        };
+        let Some((store, tee)) = found else {
+            return false;
+        };
+        let delivered = tee.delivery(|_| true);
+        let Placing::Ended(end) = self.unpacked(job_id, &store, &tee, delivered).await else {
+            return false;
+        };
+        self.unpack_ended(job_id, end).await;
+        true
+    }
+
     // Its unpacking is over, as `end` says, as the placing written for it
     // keeps on its row (`finish_torrent_unpack`).
     async fn unpack_over(&self, job_id: JobId, end: UnpackEnd) {
@@ -370,8 +405,9 @@ impl TorrentService {
 
     // Its unpacking is over, so its store lets go of its tee: a piece it
     // has after, as a reopen fetches, goes to no job, in this run as after
-    // a restart, which makes its store with none. The tee's runs are
-    // stopped and waited on, and it gives back what it holds.
+    // a restart, which makes its store with none. The tee is stopped as a
+    // leaving torrent's is, a checkpoint it ended let go of with it, and it
+    // gives back what it holds. The store stays: the torrent goes on.
     async fn let_go_of_tee(&self, job_id: JobId) {
         let tee = self
             .with_torrent(job_id, |torrent| {
@@ -382,8 +418,7 @@ impl TorrentService {
             })
             .await;
         if let Ok(Some(tee)) = tee {
-            tee.stop().await;
-            tee.stop_checkpoints();
+            self.stop_tee(job_id, &tee).await;
             tee.forget();
         }
     }
@@ -492,7 +527,11 @@ impl TorrentService {
             }
             self.inner.counters.event(TorrentEvent::Completed);
             #[cfg(any(test, feature = "test-support"))]
-            let refused = COMPLETION_FAILS
+            let refused = self
+                .inner
+                .holds
+                .seams
+                .completion_fails
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
                 .then(|| StateError::Database("refused".to_owned()));
             #[cfg(not(any(test, feature = "test-support")))]
@@ -570,9 +609,14 @@ impl TorrentService {
             })
             .await;
         if matches!(marks, Ok(true)) {
+            #[cfg(any(test, feature = "test-support"))]
+            let seams = Arc::clone(&self.inner.holds.seams);
             let marked = self.queue_save(job_id, "torrent_unpack_over", move |db| {
                 #[cfg(any(test, feature = "test-support"))]
-                if UNPACK_OVER_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                if seams
+                    .unpack_over_fails
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
                     return Err(StateError::Database("refused".to_owned()));
                 }
                 db.set_torrent_unpack_end(job_id, &end).map(|_| ())
@@ -612,10 +656,6 @@ pub(super) enum Placing {
 
 // The move every output is placed by: never over what is there.
 pub(super) fn move_output(moves: &JobMoves, from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(meets) = locked(&OUTPUT_MEETS).as_mut() {
-        meets(to);
-    }
     moves.move_file(from, to)
 }
 

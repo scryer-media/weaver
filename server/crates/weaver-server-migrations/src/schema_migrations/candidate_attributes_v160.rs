@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Migration 159: the attributes a parked duplicate candidate's job is added
+// Migration 160: the attributes a parked duplicate candidate's job is added
 // with move from the JSON list on its candidate row to rows of
 // `semantic_duplicate_candidate_attributes`, every pair at its index,
 // duplicates and order kept. The step after this drops the column.
@@ -21,14 +21,14 @@
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlEngine, max_rows_for_engine};
 
-pub const HOOK_ID: &str = "move_candidate_attributes_v159";
+pub const HOOK_ID: &str = "move_candidate_attributes_v160";
 
 // The rows a page reads, and the list bytes it reads at most.
 pub const PAGE_ROWS: i64 = 256;
 pub const PAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 const SQLITE_TABLE: &str =
-    include_str!("../db/migrations/0159_candidate_attributes/sqlite_tables.sql");
+    include_str!("../db/migrations/0160_candidate_attributes/sqlite_tables.sql");
 
 const CANDIDATES: &str = "semantic_duplicate_candidates";
 const ATTRIBUTES: &str = "semantic_duplicate_candidate_attributes";

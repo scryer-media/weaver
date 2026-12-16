@@ -407,6 +407,7 @@ impl std::fmt::Debug for KeptWhileChecking {
 /// Each connection of the set read and written keepalives, neither waiting
 /// on the other, until `stop` is sent or dropped.
 ///
+/// Each connection is read and written on the thread its stream runs on.
 /// Each `interval`, one keepalive written through each connection's own
 /// writing half, under its encryption, all on one schedule, each within
 /// `timeout`. A connection from `joining` joins the set at once, and is
@@ -452,8 +453,13 @@ async fn keep_alive(
         start + interval.saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
     };
     let (stopping, stopped_rx) = watch::channel(false);
-    let held = |kept, now| {
-        hold(
+    // Each connection is held on the thread its stream runs on, a uTP
+    // connection's on its uTP thread. One whose task there panics, or whose
+    // runtime ends, is lost alone, and leaves the set.
+    let held = |kept: KeptConnection, now| {
+        let addr = kept.handed.checked.addr;
+        let home = kept.home.clone();
+        let holding = hold(
             kept,
             due(now),
             interval,
@@ -461,7 +467,16 @@ async fn keep_alive(
             stopped_rx.clone(),
             Arc::clone(&listening),
             Arc::clone(&unasked),
-        )
+        );
+        async move {
+            match crate::spawn_utils::on_home_thread(home.as_ref(), holding).await {
+                Ok(held) => held,
+                Err(error) => {
+                    debug!(%addr, "a kept connection was lost: {error}");
+                    Held::Lost(addr)
+                }
+            }
+        }
     };
     let mut holding: FuturesUnordered<_> = kept.into_iter().map(|kept| held(kept, start)).collect();
     let mut kept = Vec::new();
@@ -486,15 +501,23 @@ enum Held {
     Kept(KeptConnection),
     /// Closed, why already said.
     Closed(KeptConnection),
+    /// Gone with the task that held it on its stream's thread, which
+    /// panicked or whose runtime ended: the connection's address.
+    Lost(SocketAddr),
 }
 
 impl Held {
-    // The connection, unless it closed: then it leaves `members`.
+    // The connection, unless it closed or was lost: then it leaves
+    // `members`.
     fn kept(self, members: &Mutex<Members>) -> Option<KeptConnection> {
         match self {
             Self::Kept(kept) => Some(kept),
             Self::Closed(closed) => {
                 members.lock().remove(closed.handed.checked.addr);
+                None
+            }
+            Self::Lost(addr) => {
+                members.lock().remove(addr);
                 None
             }
         }
@@ -618,6 +641,8 @@ async fn read_and_keep_alive(
                 }
                 writing.store(false, Ordering::Relaxed);
                 *keepalives += 1;
+                #[cfg(test)]
+                count_keepalive(addr);
             }
         };
         tokio::select! {
@@ -647,6 +672,28 @@ async fn read_and_keep_alive(
     read_buf.put_back(&frames);
     resumed.replayed = frames.len() + usize::try_from(counted_before).unwrap_or(usize::MAX);
     None
+}
+
+/// The keepalives written to kept connections so far, by the connection's
+/// address: off the uTP threads, and on one.
+#[cfg(test)]
+static KEEPALIVES_BY_THREAD: Mutex<std::collections::BTreeMap<SocketAddr, [usize; 2]>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// The keepalives [`KEEPALIVES_BY_THREAD`] counted for `addr`.
+#[cfg(test)]
+pub(crate) fn keepalives_by_thread(addr: SocketAddr) -> [usize; 2] {
+    KEEPALIVES_BY_THREAD
+        .lock()
+        .get(&addr)
+        .copied()
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+fn count_keepalive(addr: SocketAddr) {
+    KEEPALIVES_BY_THREAD.lock().entry(addr).or_default()
+        [usize::from(weaver_utp::on_shard_thread())] += 1;
 }
 
 // The connections held when `stop` came, with any that joined meanwhile.

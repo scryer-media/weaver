@@ -1484,7 +1484,7 @@ fn carried_attribute_column(table: &str, source: &TablePartMetadata) -> Option<&
         .then_some(column)
 }
 
-// A bundle written before migration 158 holds the public pairs of each
+// A bundle written before migration 159 holds the public pairs of each
 // finished job, once each, in a table of another shape; the history rows'
 // own lists give every pair, so that table is not restored.
 fn left_for_older_shape(table: &str, source: &TablePartMetadata) -> bool {

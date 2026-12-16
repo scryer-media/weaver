@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 156, upgrade step: each queued job and each torrent moves its
+// Migration 157, upgrade step: each queued job and each torrent moves its
 // attributes from the JSON list on its row to rows of `job_attributes`, and
 // a queued job's record of full file names to rows of
 // `job_full_file_names`, before the step after this one drops both columns.
@@ -16,7 +16,7 @@
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlEngine, max_rows_for_engine};
 
-pub const HOOK_ID: &str = "move_job_attributes_v156";
+pub const HOOK_ID: &str = "move_job_attributes_v157";
 
 // The rows a page reads, and the list bytes it reads at most.
 const PAGE_ROWS: i64 = 256;

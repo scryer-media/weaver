@@ -21,7 +21,7 @@ pub const HOOK_ID: &str = "fill_history_release_names_v87";
 // Three binds a row in the update, well under either engine's bind limit.
 pub const PAGE_ROWS: i64 = 1_000;
 
-// A history row's attributes as the JSON list it kept until migration 158;
+// A history row's attributes as the JSON list it kept until migration 159;
 // a list that does not read is none.
 pub fn stored_attributes(metadata: Option<&str>) -> Vec<(String, String)> {
     metadata

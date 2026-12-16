@@ -15,7 +15,7 @@ use sqlx::{
 use crate::StateError;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlConn, SqlRuntime, StoreDatastore};
-use crate::schema_migrations::history_attributes_v158;
+use crate::schema_migrations::history_attributes_v159;
 use crate::schema_migrations::history_search_key_v88::{
     HistoryAttributesAt, fill_history_search_columns,
 };
@@ -373,7 +373,7 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
         .connect()
         .await
         .map_err(db_err)?;
-    history_attributes_v158::carry_bundle(&mut source, "main").await?;
+    history_attributes_v159::carry_bundle(&mut source, "main").await?;
     sqlx::raw_sql(AssertSqlSafe(
         format!("DELETE FROM job_history_attributes WHERE {UNRESTORED_HISTORY_ATTRIBUTES}")
             .as_str(),
@@ -794,7 +794,7 @@ impl OperationsBackupQueries for SqlDatabase {
                             .map_err(db_err)?;
 
                         let import_result = async {
-                            history_attributes_v158::carry_bundle(&mut conn, "src").await?;
+                            history_attributes_v159::carry_bundle(&mut conn, "src").await?;
                             let rss_attributes =
                                 legacy_rss_attributes_sql(&mut conn, "src").await?;
                             if !rss_attributes.is_empty() {

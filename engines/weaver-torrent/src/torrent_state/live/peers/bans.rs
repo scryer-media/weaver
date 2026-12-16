@@ -13,13 +13,13 @@
 //!
 //! The bans the torrent makes are bounded as libtorrent's are by its peer
 //! list: past [`MAX_OWN_BANS`] the oldest is forgotten. An operator's ban is
-//! never forgotten for room, and counts toward no bound.
+//! never forgotten for room; the operator's are bounded apart, by
+//! [`MAX_OPERATOR_BANS`], and a ban past it is refused, not made.
 
 use std::{
     collections::{HashMap, HashSet},
     fmt,
     net::{IpAddr, SocketAddr},
-    str::FromStr,
 };
 
 use indexmap::IndexSet;
@@ -27,13 +27,52 @@ use indexmap::IndexSet;
 /// The most bans a torrent makes for itself (for bad data, or for a
 /// connection to ourselves) that it holds at once, as libtorrent's live on
 /// its peer list of `max_peerlist_size` entries.
-pub(crate) const MAX_OWN_BANS: usize = super::MAX_PEERLIST_SIZE;
+pub const MAX_OWN_BANS: usize = super::MAX_PEERLIST_SIZE;
+
+/// The most addresses the operator may hold banned on one torrent. A ban
+/// that would pass it is refused whole ([`TooManyBans`]).
+pub const MAX_OPERATOR_BANS: usize = super::MAX_PEERLIST_SIZE;
+
+/// A ban of the operator's refused: it would hold more than
+/// [`MAX_OPERATOR_BANS`] addresses banned on the torrent. Nothing of it was
+/// made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a torrent holds at most {limit} addresses the operator banned")]
+pub struct TooManyBans {
+    /// The bound, [`MAX_OPERATOR_BANS`].
+    pub limit: usize,
+}
+
+/// Whether the operator may ban `ips` beside the operator's bans among
+/// `held`: refused when more than [`MAX_OPERATOR_BANS`] addresses would be
+/// banned. An address already banned by the operator, or named twice,
+/// counts once.
+pub fn operator_room<'a>(
+    held: impl IntoIterator<Item = &'a Ban>,
+    ips: &[IpAddr],
+) -> Result<(), TooManyBans> {
+    let held = held.into_iter().filter_map(|ban| match ban {
+        Ban::Operator(ip) => Some(*ip),
+        _ => None,
+    });
+    room(held, ips)
+}
+
+// Whether the operator's bans `held`, each address once, leave room for
+// `ips` too.
+fn room(held: impl IntoIterator<Item = IpAddr>, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+    let mut banned: HashSet<IpAddr> = held.into_iter().collect();
+    banned.extend(ips.iter().copied());
+    match banned.len() > MAX_OPERATOR_BANS {
+        true => Err(TooManyBans {
+            limit: MAX_OPERATOR_BANS,
+        }),
+        false => Ok(()),
+    }
+}
 
 /// One ban: every port of an address, or one endpoint, made by the torrent;
-/// or every port of an address, by the operator. Saved as the address
-/// (`192.0.2.1`, `::1`), the endpoint (`192.0.2.1:6881`, `[::1]:6881`), or
-/// `{"operator": "192.0.2.1"}`, so a save that listed bare addresses reads as
-/// address bans the torrent made.
+/// or every port of an address, by the operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Ban {
     /// Every port of the address.
@@ -79,65 +118,6 @@ impl fmt::Display for Ban {
             Ban::Address(ip) | Ban::Operator(ip) => ip.fmt(f),
             Ban::Endpoint(addr) => addr.fmt(f),
         }
-    }
-}
-
-/// Reads an address or an endpoint as a ban the torrent made.
-impl FromStr for Ban {
-    type Err = std::net::AddrParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.parse::<SocketAddr>() {
-            Ok(addr) => Ok(Ban::Endpoint(addr)),
-            Err(_) => s.parse::<IpAddr>().map(Ban::Address),
-        }
-    }
-}
-
-impl serde::Serialize for Ban {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        match self {
-            Ban::Operator(ip) => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("operator", &ip.to_string())?;
-                map.end()
-            }
-            _ => serializer.collect_str(self),
-        }
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for Ban {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Ban;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an address, an endpoint, or {\"operator\": address}")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Ban, E> {
-                s.parse().map_err(E::custom)
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Ban, A::Error> {
-                use serde::de::Error;
-                let mut ip = None;
-                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-                    let value = map.next_value::<std::borrow::Cow<'de, str>>()?;
-                    if key == "operator" {
-                        ip = Some(value.parse::<IpAddr>().map_err(A::Error::custom)?);
-                    }
-                }
-                ip.map(Ban::Operator)
-                    .ok_or_else(|| A::Error::missing_field("operator"))
-            }
-        }
-
-        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -220,6 +200,11 @@ impl Bans {
             }
             Ban::Operator(_) => {}
         }
+    }
+
+    /// Whether the operator may ban `ips` too; see [`operator_room`].
+    pub(crate) fn operator_room(&self, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+        room(self.operator.iter().copied(), ips)
     }
 
     /// Whether a ban covers `addr`; see [`Ban::covers`].
