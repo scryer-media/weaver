@@ -1417,8 +1417,9 @@ mod tests {
             history_row(6, "complete", 1_500),
             history_row(7, "failed", 1_600),
         ];
+        // As stored: no writer uses `paused`.
         for row in &rows {
-            db.insert_job_history(row).unwrap();
+            db.insert_stored_job_history(row).unwrap();
         }
     }
 
@@ -1493,7 +1494,7 @@ mod tests {
             history_row(3, "complete", 1_200),
             history_row(4, "paused", 1_300),
         ] {
-            db.insert_job_history(&row).unwrap();
+            db.insert_stored_job_history(&row).unwrap();
         }
         let mut input = page_input(0, 25, None);
         input.completed_since_epoch_sec = Some(1_100);
@@ -2045,8 +2046,9 @@ mod tests {
             }
             rows.push(row);
         }
+        // As stored: no writer uses `paused`.
         for row in &rows {
-            db.insert_job_history(row).unwrap();
+            db.insert_stored_job_history(row).unwrap();
         }
     }
 

@@ -14,6 +14,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
+use weaver_server_jobs::jobs::model::HistoryStatus;
 
 fn build_integration_events_pg_sql(row_count: usize) -> String {
     let mut values = String::new();
@@ -191,6 +192,27 @@ pub async fn insert_job_history_tx(
     tx: &mut SqlTx<'_>,
     entry: &JobHistoryRow,
 ) -> Result<(), StateError> {
+    let status = HistoryStatus::for_write(&entry.status)?;
+    write_job_history_row_tx(tx, entry).await?;
+    weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
+        tx,
+        JobId(entry.job_id),
+        status,
+        entry.error_message.as_deref(),
+        None,
+        entry.health,
+        entry.failed_bytes,
+        entry.completed_at,
+    )
+    .await?;
+    Ok(())
+}
+
+// The job's history row and its attributes, written in `tx` as they are.
+async fn write_job_history_row_tx(
+    tx: &mut SqlTx<'_>,
+    entry: &JobHistoryRow,
+) -> Result<(), StateError> {
     tx.execute(
         &format!("{HISTORY_INSERT}{HISTORY_ROW}{HISTORY_UPSERT}"),
         &job_history_args(entry),
@@ -201,19 +223,7 @@ pub async fn insert_job_history_tx(
     if entry.archived_at.is_none() {
         clear_archived_history_files_tx(tx, entry.job_id as i64).await?;
     }
-    replace_job_history_attributes_tx(tx, entry).await?;
-    weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
-        tx,
-        JobId(entry.job_id),
-        &entry.status,
-        entry.error_message.as_deref(),
-        None,
-        entry.health,
-        entry.failed_bytes,
-        entry.completed_at,
-    )
-    .await?;
-    Ok(())
+    replace_job_history_attributes_tx(tx, entry).await
 }
 
 /// `insert_job_history_tx` of each of `entries`, in order, in few
@@ -257,6 +267,10 @@ async fn insert_unique_job_histories_tx(
     if entries.is_empty() {
         return Ok(());
     }
+    let statuses = entries
+        .iter()
+        .map(|entry| HistoryStatus::for_write(&entry.status))
+        .collect::<Result<Vec<_>, _>>()?;
     for chunk in entries.chunks(max_rows_for_tx(tx, HISTORY_ARGS)) {
         let rows = vec![HISTORY_ROW; chunk.len()].join(", ");
         let args: Vec<SqlArg> = chunk
@@ -280,17 +294,18 @@ async fn insert_unique_job_histories_tx(
     write_history_attributes_tx(tx, &lists).await?;
     let moves: Vec<_> = entries
         .iter()
-        .map(
-            |entry| weaver_server_jobs::jobs::duplicate_persistence::HistoryTransition {
+        .zip(statuses)
+        .map(|(entry, history_status)| {
+            weaver_server_jobs::jobs::duplicate_persistence::HistoryTransition {
                 job_id: JobId(entry.job_id),
-                history_status: &entry.status,
+                history_status,
                 raw_error: entry.error_message.as_deref(),
                 typed_terminal_cause: None,
                 health: entry.health,
                 failed_bytes: entry.failed_bytes,
                 now: entry.completed_at,
-            },
-        )
+            }
+        })
         .collect();
     weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshots_for_history_tx(
         tx, &moves,
@@ -322,6 +337,11 @@ pub async fn delete_by_job_tx(
 
 pub trait HistoryPersistenceInsertJobHistoryQueries {
     fn insert_job_history(&self, entry: &JobHistoryRow) -> Result<(), StateError>;
+    // A history row as a database may already hold it, its status word
+    // stored as given even when no writer uses it, and no duplicate
+    // identity moved: for tests of what readers make of such rows.
+    #[cfg(any(test, feature = "test-support"))]
+    fn insert_stored_job_history(&self, entry: &JobHistoryRow) -> Result<(), StateError>;
     fn delete_job_history(&self, job_id: u64) -> Result<bool, StateError>;
     fn delete_job_history_and_forget_duplicate_identity(
         &self,
@@ -359,6 +379,22 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
             self.cache_job_history_at(cache_entry, observed_generation);
         }
         result
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn insert_stored_job_history(&self, entry: &JobHistoryRow) -> Result<(), StateError> {
+        let datastore = self.borrow().datastore();
+        let observed_generation = self.job_history_cache_generation();
+        let entry_in_tx = entry.clone();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "insert_stored_job_history", |tx| {
+                let entry = entry_in_tx.clone();
+                Box::pin(async move { write_job_history_row_tx(tx, &entry).await })
+            })
+            .await
+        })?;
+        self.cache_job_history_at(entry.clone(), observed_generation);
+        Ok(())
     }
 
     fn delete_job_history(&self, job_id: u64) -> Result<bool, StateError> {

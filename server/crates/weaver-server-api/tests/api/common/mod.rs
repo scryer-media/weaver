@@ -459,6 +459,14 @@ impl TestHarness {
             .expect("failed to insert history row");
     }
 
+    // A history row as a database may already hold it, its status word
+    // stored as given.
+    pub fn insert_stored_history_row(&self, row: &JobHistoryRow) {
+        self.db
+            .insert_stored_job_history(row)
+            .expect("failed to insert history row");
+    }
+
     // Submit a test NZB with options, returning the job ID.
     pub async fn submit_test_nzb_with_options(
         &self,

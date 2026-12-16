@@ -246,7 +246,8 @@ fn sort_history_rows_matches_the_database_order() {
         Some("anime"),
     ];
     for job_id in 1..=48u64 {
-        db.insert_job_history(&JobHistoryRow {
+        // As stored: no writer uses most of these words.
+        db.insert_stored_job_history(&JobHistoryRow {
             job_id,
             job_hash: None,
             name: names[(job_id % 8) as usize].to_string(),

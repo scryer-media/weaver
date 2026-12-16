@@ -387,7 +387,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
 fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(12)).unwrap();
-    db.archive_job(JobId(12), &history_row(12, "completed"))
+    db.archive_job(JobId(12), &history_row(12, "complete"))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
     let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
@@ -593,7 +593,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         JobId(22),
         &JobHistoryRow {
             job_hash: None,
-            ..torrent_history_row(22, hash, "completed", None)
+            ..torrent_history_row(22, hash, "complete", None)
         },
     )
     .unwrap();

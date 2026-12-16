@@ -606,7 +606,8 @@ fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
                         row.metadata = [("k".to_string(), "v".to_string())].into();
                         row.server_attribution = Some("{}".to_string());
                     }
-                    db.insert_job_history(&row).unwrap();
+                    // As stored: no writer uses `odd`.
+                    db.insert_stored_job_history(&row).unwrap();
                 }
             }
         }

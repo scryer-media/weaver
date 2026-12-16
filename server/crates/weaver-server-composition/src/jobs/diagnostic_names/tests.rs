@@ -189,7 +189,7 @@ fn every_name_table_reaches_its_job() {
             protocol: Default::default(),
             job_hash: None,
             name: "History.Name".to_string(),
-            status: "completed".to_string(),
+            status: "complete".to_string(),
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

@@ -2682,7 +2682,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         db
     }
 
-    let statuses = ["complete", "failed", "cancelled", "partial", "queued"];
+    let statuses = ["complete", "failed", "cancelled", "partial"];
     let rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)> = (1..=COUNT)
         .map(|n| {
             let entry = JobHistoryRow {

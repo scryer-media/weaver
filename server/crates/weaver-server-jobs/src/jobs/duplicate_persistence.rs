@@ -36,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::job_id_reservation::reserve_next_job_id_tx;
+use super::model::HistoryStatus;
 use crate::jobs::duplicate::{
     CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
     DuplicateJobSnapshot, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
@@ -1102,9 +1103,9 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         self.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT job_id, raw_job_hash, nzb_zstd, lifecycle, created_at FROM (
+                "SELECT job_id, raw_job_hash, nzb_zstd, history_status, created_at FROM (
                      SELECT a.job_id, a.nzb_hash AS raw_job_hash, n.nzb_zstd,
-                            'active' AS lifecycle, a.created_at
+                            CAST(NULL AS TEXT) AS history_status, a.created_at
                        FROM active_jobs AS a
                        LEFT JOIN job_nzbs AS n ON n.job_id = a.job_id
                       WHERE NOT EXISTS (
@@ -1112,12 +1113,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                         )
                      UNION ALL
                      SELECT h.job_id, h.job_hash AS raw_job_hash, hn.nzb_zstd,
-                            CASE
-                                WHEN h.status IN ('complete', 'succeeded') THEN 'succeeded'
-                                WHEN h.status = 'cancelled' THEN 'cancelled'
-                                ELSE 'failed'
-                            END AS lifecycle,
-                            h.created_at
+                            h.status AS history_status, h.created_at
                        FROM job_history AS h
                        LEFT JOIN job_nzbs AS hn ON hn.job_id = h.job_id
                  ) AS source
@@ -1137,7 +1133,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
             let mut active = Vec::new();
             let mut finished = Vec::new();
             for row in &rows {
-                if row.text("lifecycle")? == "active" {
+                if row.opt_text("history_status")?.is_none() {
                     active.push(row.i64("job_id")?);
                 } else {
                     finished.push(row.i64("job_id")?);
@@ -1165,13 +1161,15 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                             history.remove(&job_id).unwrap_or_default(),
                         ),
                     };
-                    let lifecycle = row
-                        .text("lifecycle")
-                        .ok()
-                        .and_then(|value| DuplicateJobLifecycle::from_persisted(&value))
-                        .ok_or_else(|| {
-                            StateError::Database("invalid duplicate backfill lifecycle".to_string())
-                        })?;
+                    let lifecycle = match row.opt_text("history_status")? {
+                        None => DuplicateJobLifecycle::Active,
+                        Some(status) => match HistoryStatus::parse(&status) {
+                            Some(status) => history_lifecycle(status),
+                            // A word no writer uses reads as failed, as every
+                            // reader of a history row takes it.
+                            None => DuplicateJobLifecycle::Failed,
+                        },
+                    };
                     let raw_job_hash = row
                         .opt_bytes("raw_job_hash")?
                         .and_then(|bytes| bytes.try_into().ok());
@@ -1359,10 +1357,11 @@ async fn backfill_duplicate_evidence_tx(
         )
         .await?
     {
-        match row.text("status")?.as_str() {
-            "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-            "cancelled" => DuplicateJobLifecycle::Cancelled,
-            _ => DuplicateJobLifecycle::Failed,
+        match HistoryStatus::parse(&row.text("status")?) {
+            Some(status) => history_lifecycle(status),
+            // A word no writer uses reads as failed, as every reader of a
+            // history row takes it (`job_status_from_persisted_str`).
+            None => DuplicateJobLifecycle::Failed,
         }
     } else if tx
         .fetch_optional(
@@ -1513,24 +1512,30 @@ impl JobsDuplicatePersistenceApplySemanticTerminalCauseQueries for SqlDatabase {
     }
 }
 
+/// The lifecycle a job's duplicate identity takes when its history row is
+/// written with `status`. Every status ends the identity's run, so each
+/// clears its reservation.
+pub fn history_lifecycle(status: HistoryStatus) -> DuplicateJobLifecycle {
+    match status {
+        HistoryStatus::Complete => DuplicateJobLifecycle::Succeeded,
+        // A partial delivery reads as failed outside the engine.
+        HistoryStatus::Failed | HistoryStatus::Partial => DuplicateJobLifecycle::Failed,
+        HistoryStatus::Cancelled => DuplicateJobLifecycle::Cancelled,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn transition_duplicate_snapshot_for_history_tx(
     tx: &mut SqlTx<'_>,
     job_id: JobId,
-    history_status: &str,
+    history_status: HistoryStatus,
     raw_error: Option<&str>,
     typed_terminal_cause: Option<SemanticTerminalCause>,
     health: u32,
     failed_bytes: u64,
     now: i64,
 ) -> Result<(), StateError> {
-    let lifecycle = match history_status {
-        "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-        // A partial delivery reads as failed outside the engine.
-        "failed" | "partial" => DuplicateJobLifecycle::Failed,
-        "cancelled" => DuplicateJobLifecycle::Cancelled,
-        _ => return Ok(()),
-    };
+    let lifecycle = history_lifecycle(history_status);
     tx.execute(
         "UPDATE duplicate_job_snapshots
          SET lifecycle = {}, reservation_expires_at = NULL, updated_at = {}
@@ -1557,10 +1562,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
             ],
         )
         .await?;
-    } else if matches!(
-        lifecycle,
-        DuplicateJobLifecycle::Failed | DuplicateJobLifecycle::Cancelled
-    ) {
+    } else {
         let cause = typed_terminal_cause.unwrap_or_else(|| {
             classify_semantic_terminal_cause(history_status, raw_error, health, failed_bytes)
         });
@@ -1593,7 +1595,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryTransition<'a> {
     pub job_id: JobId,
-    pub history_status: &'a str,
+    pub history_status: HistoryStatus,
     pub raw_error: Option<&'a str>,
     pub typed_terminal_cause: Option<SemanticTerminalCause>,
     pub health: u32,
@@ -1614,13 +1616,7 @@ pub async fn transition_duplicate_snapshots_for_history_tx(
     let mut succeeded = Vec::new();
     let mut ended: BTreeMap<(String, String), Vec<(i64, i64)>> = BTreeMap::new();
     for one in moves {
-        let lifecycle = match one.history_status {
-            "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-            // A partial delivery reads as failed outside the engine.
-            "failed" | "partial" => DuplicateJobLifecycle::Failed,
-            "cancelled" => DuplicateJobLifecycle::Cancelled,
-            _ => continue,
-        };
+        let lifecycle = history_lifecycle(one.history_status);
         let row = (one.job_id.0 as i64, one.now);
         snapshots.entry(lifecycle.as_str()).or_default().push(row);
         if matches!(lifecycle, DuplicateJobLifecycle::Succeeded) {

@@ -337,6 +337,9 @@ fn retiring_row(
         .opt_bytes("infohash_v1")?
         .or(row.opt_bytes("infohash_v2")?);
     let had = row.opt_text("had_status")?;
+    // The row its job already has keeps its status word as stored: one no
+    // writer uses is refused where the row is written, which leaves this
+    // torrent retiring and its row as it is.
     let status = had.clone().unwrap_or_else(|| {
         if completed.is_some() {
             HistoryEnd::Complete

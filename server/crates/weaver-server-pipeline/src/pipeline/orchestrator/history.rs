@@ -106,17 +106,16 @@ impl Pipeline {
             .as_ref()
             .map(|(stage, _)| *stage)
             .or_else(|| state.status.shortfall_stage());
-        let (status_str, error_message) = match &state.status {
-            JobStatus::Complete => ("complete".to_string(), None),
-            JobStatus::Partial => (
-                "partial".to_string(),
-                graph_shortfall.and_then(|(_, message)| message),
-            ),
-            JobStatus::Failed { error } => ("failed".to_string(), Some(error.clone())),
-            _ => {
-                return;
-            }
+        // A job that has not finished is not written to history.
+        let Some(history_status) = state.status.history_status() else {
+            return;
         };
+        let error_message = match &state.status {
+            JobStatus::Partial => graph_shortfall.and_then(|(_, message)| message),
+            JobStatus::Failed { error } => Some(error.clone()),
+            _ => None,
+        };
+        let status_str = history_status.as_str().to_string();
         let completed = matches!(state.status, JobStatus::Complete | JobStatus::Partial);
         // What a delivered graph job left in its output that is not whole,
         // under the names the final move gave it: every other file there is

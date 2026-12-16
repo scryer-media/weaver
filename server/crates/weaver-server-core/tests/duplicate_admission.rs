@@ -1014,28 +1014,196 @@ fn semantic_keys_use_nfkc_and_full_case_folding() {
 
 #[test]
 fn semantic_terminal_causes_are_typed_and_deterministic() {
+    use weaver_server_core::jobs::model::HistoryStatus;
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("PAR2 repair failed"), 1_000, 0),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
         SemanticTerminalCause::RepairFailure
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("disk full while moving"), 1_000, 0),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("disk full while moving"),
+            1_000,
+            0
+        ),
         SemanticTerminalCause::DiskOrPermissionFailure
     );
     assert_eq!(
-        classify_semantic_terminal_cause("cancelled", Some("missing article"), 0, 100),
+        classify_semantic_terminal_cause(HistoryStatus::Cancelled, Some("missing article"), 0, 100),
         SemanticTerminalCause::UserCancelled
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("NNTP connection timed out"), 0, 100),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("NNTP connection timed out"),
+            0,
+            100
+        ),
         SemanticTerminalCause::ServerAuthQuotaOrOutage
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("NNTP access denied"), 0, 100),
+        classify_semantic_terminal_cause(HistoryStatus::Failed, Some("NNTP access denied"), 0, 100),
         SemanticTerminalCause::ServerAuthQuotaOrOutage
+    );
+    // A partial delivery is classified by what went wrong, as a failure is;
+    // a complete one is a success whatever its text says.
+    assert_eq!(
+        classify_semantic_terminal_cause(
+            HistoryStatus::Partial,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
+        SemanticTerminalCause::RepairFailure
+    );
+    assert_eq!(
+        classify_semantic_terminal_cause(
+            HistoryStatus::Complete,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
+        SemanticTerminalCause::Success
     );
     assert!(SemanticTerminalCause::PasswordFailure.is_promotable());
     assert!(!SemanticTerminalCause::Shutdown.is_promotable());
+}
+
+// Each status a history row is written with moves the job's identity to one
+// lifecycle.
+#[test]
+fn every_history_status_maps_to_one_lifecycle() {
+    use weaver_server_core::jobs::duplicate::DuplicateJobLifecycle;
+    use weaver_server_core::jobs::duplicate_persistence::history_lifecycle;
+    use weaver_server_core::jobs::model::HistoryStatus;
+    let table = [
+        (HistoryStatus::Complete, DuplicateJobLifecycle::Succeeded),
+        (HistoryStatus::Partial, DuplicateJobLifecycle::Failed),
+        (HistoryStatus::Failed, DuplicateJobLifecycle::Failed),
+        (HistoryStatus::Cancelled, DuplicateJobLifecycle::Cancelled),
+    ];
+    assert_eq!(table.map(|(status, _)| status), HistoryStatus::ALL);
+    for (status, lifecycle) in table {
+        assert_eq!(history_lifecycle(status), lifecycle, "{status:?}");
+    }
+}
+
+// The stored words are the ones history has always held, each reads back
+// as itself, and no other word reads as a status.
+#[test]
+fn history_status_words_round_trip_and_nothing_else_parses() {
+    use weaver_server_core::jobs::model::HistoryStatus;
+    assert_eq!(
+        HistoryStatus::ALL.map(HistoryStatus::as_str),
+        ["complete", "partial", "failed", "cancelled"]
+    );
+    for status in HistoryStatus::ALL {
+        assert_eq!(HistoryStatus::parse(status.as_str()), Some(status));
+        assert_eq!(HistoryStatus::for_write(status.as_str()).unwrap(), status);
+    }
+    for word in [
+        "",
+        "succeeded",
+        "paused",
+        "downloading",
+        "queued",
+        "Complete",
+        " failed",
+    ] {
+        assert_eq!(HistoryStatus::parse(word), None, "{word:?}");
+        assert!(HistoryStatus::for_write(word).is_err(), "{word:?}");
+    }
+}
+
+// Written by either history writer, every status moves an admitted job's
+// identity to its lifecycle and ends its reservation, so a later
+// admission's sweep of lapsed reservations leaves it alone.
+#[test]
+fn every_history_status_ends_the_reservation_and_keeps_the_identity() {
+    use weaver_server_core::history::persistence::insert_job_histories_tx;
+    use weaver_server_core::jobs::duplicate_persistence::history_lifecycle;
+    use weaver_server_core::jobs::model::HistoryStatus;
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let db = Database::open_in_memory().unwrap();
+    let mut written = Vec::new();
+    for (index, status) in HistoryStatus::ALL.into_iter().enumerate() {
+        for batch in [false, true] {
+            let byte = 20 + (index * 2 + usize::from(batch)) as u8;
+            let (job_id, _) = accepted(
+                db.admit_duplicate_submission(&request(
+                    &spec(vec![vec![(&*format!("status-{byte}@example"), 10)]]),
+                    byte,
+                ))
+                .unwrap(),
+            );
+            db.activate_duplicate_admission(job_id).unwrap();
+            assert!(
+                db.duplicate_snapshot(job_id)
+                    .unwrap()
+                    .unwrap()
+                    .reservation_expires_at
+                    .is_some()
+            );
+            let row = history(job_id.0, status.as_str());
+            if batch {
+                let store = db.datastore();
+                db.run_sql_blocking(async move {
+                    SqlRuntime::run_in_transaction(&store, "test.history_batch", |tx| {
+                        let row = row.clone();
+                        Box::pin(async move { insert_job_histories_tx(tx, &[&row]).await })
+                    })
+                    .await
+                })
+                .unwrap();
+            } else {
+                db.insert_job_history(&row).unwrap();
+            }
+            written.push((job_id, status, batch));
+        }
+    }
+    accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("later@example", 10)]]), 90))
+            .unwrap(),
+    );
+    for (job_id, status, batch) in written {
+        let snapshot = db
+            .duplicate_snapshot(job_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{status:?} batch={batch}: identity forgotten"));
+        assert_eq!(
+            snapshot.lifecycle,
+            history_lifecycle(status),
+            "{status:?} batch={batch}"
+        );
+        assert_eq!(
+            snapshot.reservation_expires_at, None,
+            "{status:?} batch={batch}"
+        );
+    }
+}
+
+// A history row with a word no writer uses is refused before anything is
+// written: no row, and the job's identity as it was.
+#[test]
+fn a_history_row_with_an_unknown_status_is_refused_and_writes_nothing() {
+    use weaver_server_core::jobs::duplicate::DuplicateJobLifecycle;
+    let db = Database::open_in_memory().unwrap();
+    let (job_id, _) = accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("unknown@example", 10)]]), 95))
+            .unwrap(),
+    );
+    db.activate_duplicate_admission(job_id).unwrap();
+    let before = db.duplicate_snapshot(job_id).unwrap().unwrap();
+    assert!(db.insert_job_history(&history(job_id.0, "paused")).is_err());
+    assert!(db.get_job_history(job_id.0).unwrap().is_none());
+    let after = db.duplicate_snapshot(job_id).unwrap().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(after.lifecycle, DuplicateJobLifecycle::Active);
 }
 
 #[test]
