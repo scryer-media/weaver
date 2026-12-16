@@ -803,18 +803,9 @@ impl PeerHandler {
     fn ban_proven_bad(&self, bad: BTreeSet<PeerHandle>, piece: ValidPieceIndex) {
         let state = &self.state;
         for peer in bad {
-            if let Some(have) = state
-                .shared
-                .web_seeds
-                .piece_failed(peer, piece, &state.web_layout)
-            {
-                let nothing_left = !have.any();
-                state.peers.update_bitfield(peer, have);
-                if !nothing_left {
-                    continue;
-                }
+            if state.received_invalid_data(peer, piece) {
+                state.ban_for_bad_data(peer);
             }
-            state.ban_for_bad_data(peer);
         }
     }
 

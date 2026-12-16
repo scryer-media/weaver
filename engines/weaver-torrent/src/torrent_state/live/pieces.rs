@@ -140,7 +140,7 @@ impl TorrentStateLive {
     // what the piece lies in from then on and has its pieces told again,
     // and may be banned only when it is left nothing to serve
     // (`web_peer_connection::received_invalid_data`); any other peer may.
-    fn received_invalid_data(&self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
+    pub(super) fn received_invalid_data(&self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
         let Some(have) = self
             .shared
             .web_seeds
