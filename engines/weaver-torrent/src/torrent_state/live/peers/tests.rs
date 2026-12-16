@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 mod availability;
+mod bans;
 mod connections;
 mod moving;
 mod one_entry;

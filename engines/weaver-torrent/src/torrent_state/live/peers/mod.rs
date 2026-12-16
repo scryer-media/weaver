@@ -44,6 +44,9 @@ use self::{
     stats::{AggregatePeerStats, AggregatePeerStatsAtomic},
 };
 
+pub use self::bans::Ban;
+use self::bans::Bans;
+
 use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
 
@@ -53,6 +56,7 @@ use super::peer::{
 };
 
 pub mod availability;
+mod bans;
 pub(crate) mod connect_order;
 pub(crate) mod holepunch;
 pub(crate) mod index;
@@ -114,12 +118,13 @@ pub(crate) struct PeerStates {
     admission: Mutex<()>,
     #[cfg(test)]
     pub(crate) seams: MoveSeams,
-    // The banned addresses: for sending bad data, or by the operator. One
-    // host is one address, as
-    // libtorrent's peer list keeps one peer per address
-    // (`allow_multiple_connections_per_ip` off): a ban covers every port.
-    // Taken last, after any other lock.
-    banned: RwLock<HashSet<IpAddr>>,
+    // What was banned: for sending bad data, or by the operator. An
+    // operator's ban, and one for bad data made while peers at one address
+    // share one entry (`allow_multiple_connections_per_ip` off), covers the
+    // address; one for bad data made while they do not, the endpoint of
+    // the peer's entry, read as [`Ban::covers`] says. Taken last, after any
+    // other lock.
+    banned: RwLock<Bans>,
     // Wakes the connect loop when a connect candidate appears or may come due
     // sooner.
     candidates_changed: Notify,
@@ -227,7 +232,7 @@ pub(crate) type PexListed = Arc<HashMap<SocketAddr, u8>>;
 #[derive(Debug, Default)]
 pub(crate) struct PeerList {
     peers: Vec<Peer>,
-    banned: HashSet<IpAddr>,
+    banned: Bans,
     smart_ban: SmartBan,
     // See [`Self::taking_trackers_alone`].
     untracked_owed: bool,
@@ -238,7 +243,7 @@ pub(crate) struct PeerList {
 
 impl PeerList {
     /// The list a torrent is added with: a connect candidate at each of
-    /// `peers` not at a banned address, and `banned` banned (libtorrent
+    /// `peers` no ban covers by its endpoint, and `banned` banned (libtorrent
     /// `torrent::read_resume_data`, which adds each of `peers` with
     /// `peer_list::add_peer` and bans each of `banned_peers` with
     /// `peer_list::ban_peer`). Of `peers`, those in `found` a save had
@@ -248,14 +253,14 @@ impl PeerList {
     pub fn resumed(
         peers: impl IntoIterator<Item = SocketAddr>,
         found: &[SocketAddr],
-        banned: impl IntoIterator<Item = IpAddr>,
+        banned: impl IntoIterator<Item = Ban>,
     ) -> Self {
-        let banned: HashSet<IpAddr> = banned.into_iter().collect();
+        let banned: Bans = banned.into_iter().collect();
         let found: HashSet<SocketAddr> = found.iter().copied().collect();
         let mut seen = HashSet::new();
         let peers = peers
             .into_iter()
-            .filter(|addr| !banned.contains(&addr.ip()) && seen.insert(*addr))
+            .filter(|addr| !banned.covers(*addr, true) && seen.insert(*addr))
             .map(|addr| Peer::resumed(addr, found.contains(&addr)))
             .collect();
         Self {
@@ -275,9 +280,10 @@ impl PeerList {
     /// ([`Peer::absorb`]) and, with no address to connect to yet, the one
     /// the later entry learned; a peer new to the list joins it while it
     /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. The bans of `late`
-    /// join this list's, and a peer listed here at an address banned there
-    /// leaves; a peer at an address banned on either stays off. A private
-    /// torrent's list owes its untracked peers while either list does.
+    /// join this list's, and a peer listed here that a ban made there
+    /// covers by its endpoint leaves; one a ban on either covers stays off.
+    /// A private torrent's list owes its untracked peers while either list
+    /// does.
     pub(crate) fn join(&mut self, late: PeerList) {
         let PeerList {
             peers: late_peers,
@@ -286,14 +292,17 @@ impl PeerList {
             ..
         } = late;
         self.untracked_owed |= untracked_owed;
-        let newly_banned: HashSet<IpAddr> = late_banned
+        let newly_banned: Bans = late_banned
             .into_iter()
-            .filter(|ip| self.banned.insert(*ip))
+            .filter(|ban| self.banned.insert(*ban))
             .collect();
-        if !newly_banned.is_empty() {
+        if newly_banned != Bans::default() {
             let smart_ban = &mut self.smart_ban;
             self.peers.retain(|peer| {
-                let kept = !peer.addr.ip().is_some_and(|ip| newly_banned.contains(&ip));
+                let kept = !peer
+                    .addr
+                    .addr()
+                    .is_some_and(|addr| newly_banned.covers(addr, true));
                 if !kept {
                     smart_ban.forget(peer.addr);
                 }
@@ -307,7 +316,11 @@ impl PeerList {
             .map(|(i, peer)| (peer.addr, i))
             .collect();
         for peer in late_peers {
-            if peer.addr.ip().is_some_and(|ip| self.banned.contains(&ip)) {
+            if peer
+                .addr
+                .addr()
+                .is_some_and(|addr| self.banned.covers(addr, true))
+            {
                 continue;
             }
             match at.get(&peer.addr) {
@@ -343,7 +356,7 @@ impl PeerList {
     /// as no connect candidate, and is saved as its ban (libtorrent
     /// `peer_list::ban_peer`).
     pub fn ban(&mut self, ip: IpAddr) {
-        self.banned.insert(ip);
+        self.banned.insert(Ban::Address(ip));
     }
 
     // Each peer that said it listens at another port of its address is
@@ -465,14 +478,14 @@ pub(crate) const RESUME_PEERS: usize = 100;
 /// The peers and bans a restart begins with (libtorrent
 /// `add_torrent_params::peers` and `banned_peers`, which
 /// `torrent::write_resume_data` writes). The peers come back as the
-/// torrent's initial peers, the bans as its banned addresses
+/// torrent's initial peers, the bans as its bans
 /// (`AddTorrentOptions::initial_peers` and `banned_peers`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResumePeers {
     /// Where to connect to each peer, those we were connected to first.
     pub peers: Vec<SocketAddr>,
-    /// The banned addresses, in order.
-    pub banned: Vec<IpAddr>,
+    /// The bans, each as what it is, in order.
+    pub banned: Vec<Ban>,
     /// Of `peers`, those only the DHT, local discovery or peer exchange
     /// named, and, while the list owed its untracked peers
     /// ([`PeerList::taking_trackers_alone`]), every one no tracker or the
@@ -482,15 +495,15 @@ pub struct ResumePeers {
     pub found: Vec<SocketAddr>,
 }
 
-// What a saved list needs of a peer: its address, where we can connect to
-// it when we can, whether we were ever connected to it, and whether it was
-// found elsewhere (`Peer::found_elsewhere`), which a list that `owed` its
-// untracked peers owes again after a restart (`PeerList::owing_found`); or
-// None when it is not to be
+// What a saved list needs of a peer: where it is listed, where we can
+// connect to it when we can, whether we were ever connected to it, and
+// whether it was found elsewhere (`Peer::found_elsewhere`), which a list
+// that `owed` its untracked peers owes again after a restart
+// (`PeerList::owing_found`); or None when it is not to be
 // saved: we cannot connect to it (not `connectable`), its last connection
 // failed (`failcount`), or it sent bad data (`trust_points` below zero).
 // None for a peer at no address, which is on no list.
-type ResumeEntry = (IpAddr, Option<(SocketAddr, bool, bool)>);
+type ResumeEntry = (SocketAddr, Option<(SocketAddr, bool, bool)>);
 
 fn resume_entry(peer: &Peer) -> Option<ResumeEntry> {
     let failcount = peer.failcount();
@@ -504,31 +517,37 @@ fn resume_entry(peer: &Peer) -> Option<ResumeEntry> {
                 peer.found_elsewhere(),
             )
         });
-    Some((peer.addr.ip()?, saved))
+    Some((peer.addr.addr()?, saved))
 }
 
 impl ResumePeers {
-    /// Bans `ip` on a saved list: its peers leave it, and its ban joins the
-    /// rest, in order (libtorrent `torrent::write_resume_data` saves a
-    /// peer at a banned address as its ban).
-    pub fn ban(&mut self, ip: IpAddr) {
-        self.peers.retain(|addr| addr.ip() != ip);
-        self.found.retain(|addr| addr.ip() != ip);
-        if let Err(at) = self.banned.binary_search(&ip) {
-            self.banned.insert(at, ip);
+    /// Bans `ban` on a saved list: the peers it covers by its endpoint
+    /// leave it, and it joins the rest, in order, an address ban taking in
+    /// the endpoint bans at its address (libtorrent
+    /// `torrent::write_resume_data` saves a banned peer as its ban).
+    pub fn ban(&mut self, ban: impl Into<Ban>) {
+        let ban = ban.into();
+        self.peers.retain(|addr| !ban.covers(*addr, true));
+        self.found.retain(|addr| !ban.covers(*addr, true));
+        let mut bans: Bans = self.banned.iter().copied().collect();
+        if bans.insert(ban) {
+            self.banned = bans.sorted();
         }
     }
 
-    // libtorrent `torrent::write_resume_data`: a peer at a banned address is
-    // saved as its ban; every other peer to be saved that we were connected
-    // to is; and of those we never were, the first [`RESUME_PEERS`], at
-    // random, until that many are saved in all.
-    fn of(entries: impl Iterator<Item = ResumeEntry>, banned: &HashSet<IpAddr>) -> Self {
+    // libtorrent `torrent::write_resume_data`: a banned peer is saved as
+    // its ban; every other peer to be saved that we were connected to is;
+    // and of those we never were, the first [`RESUME_PEERS`], at random,
+    // until that many are saved in all. A peer is banned when a ban covers
+    // where it is listed or where it listens by its endpoint, as the flag
+    // sits on its own entry ([`PeerStates::is_entry_banned`]).
+    fn of(entries: impl Iterator<Item = ResumeEntry>, banned: &Bans) -> Self {
         let mut saved = Vec::new();
         let mut never = Vec::new();
-        for (ip, entry) in entries {
+        for (listed, entry) in entries {
             match entry {
-                _ if banned.contains(&ip) => {}
+                _ if banned.covers(listed, true) => {}
+                Some((addr, ..)) if banned.covers(addr, true) => {}
                 Some((addr, true, found)) => saved.push((addr, found)),
                 Some((addr, false, found)) if never.len() < RESUME_PEERS => {
                     never.push((addr, found));
@@ -545,11 +564,9 @@ impl ResumePeers {
             .map(|(addr, _)| *addr)
             .collect();
         let peers = saved.into_iter().map(|(addr, _)| addr).collect();
-        let mut banned: Vec<IpAddr> = banned.iter().copied().collect();
-        banned.sort_unstable();
         Self {
             peers,
-            banned,
+            banned: banned.sorted(),
             found,
         }
     }
@@ -1098,22 +1115,69 @@ impl PeerStates {
         ResumePeers::of(entries.into_iter(), &self.banned.read())
     }
 
-    /// Whether this torrent banned peers at `ip`.
-    pub fn is_banned(&self, ip: IpAddr) -> bool {
-        self.banned.read().contains(&ip)
+    // Whether peers at one address each have an entry, so that an endpoint
+    // ban is read by its endpoint (libtorrent reads
+    // `allow_multiple_connections_per_ip` at each `add_peer` and
+    // `new_connection`).
+    pub(crate) fn by_endpoint(&self) -> bool {
+        self.allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
     }
 
-    /// Bans `ip`: no peer at it joins the list again, and every one there
-    /// now has its connection closed and is no connect candidate
+    /// Whether this torrent banned the peer at `addr`: a ban of its
+    /// address, or of an endpoint, read as [`Ban::covers`] says by the
+    /// setting now.
+    pub fn is_banned(&self, addr: SocketAddr) -> bool {
+        self.banned.read().covers(addr, self.by_endpoint())
+    }
+
+    /// Whether this torrent banned every port of `ip`.
+    #[cfg(test)]
+    pub(crate) fn is_address_banned(&self, ip: IpAddr) -> bool {
+        self.banned.read().covers_address(ip)
+    }
+
+    /// Whether the entry at `handle`, which said it listens at `listen`,
+    /// is banned: a ban covers where it is listed or where it listens by
+    /// its endpoint, whatever the setting, as libtorrent's flag sits on the
+    /// one `torrent_peer`, whose port `peer_list::update_peer_port` moves to
+    /// where it listens, and `is_connect_candidate` reads that flag alone.
+    pub(crate) fn is_entry_banned(&self, handle: PeerHandle, listen: Option<SocketAddr>) -> bool {
+        let banned = self.banned.read();
+        handle
+            .addr()
+            .into_iter()
+            .chain(listen)
+            .any(|addr| banned.covers(addr, true))
+    }
+
+    /// The endpoint of the entry at `handle`: where it said it listens, at
+    /// its address, else where it is listed (libtorrent `torrent_peer::ip`,
+    /// whose port `peer_list::update_peer_port` moves to where it listens).
+    pub(crate) fn entry_endpoint(&self, handle: PeerHandle) -> Option<SocketAddr> {
+        let listed = handle.addr()?;
+        let listens = self
+            .with_peer(handle, |peer| peer.outgoing_address)
+            .flatten()
+            .filter(|listen| listen.ip() == listed.ip());
+        Some(listens.unwrap_or(listed))
+    }
+
+    /// Bans `ban`: no peer it covers joins the list again, and every one
+    /// there now has its connection closed and is no connect candidate
     /// (libtorrent `torrent::ban_peer`, `peer_list::ban_peer`).
-    pub fn ban(&self, ip: IpAddr) {
+    pub fn ban(&self, ban: impl Into<Ban>) {
+        let ban = ban.into();
         let _admission = self.admission.lock();
-        if !self.banned.write().insert(ip) {
+        if !self.banned.write().insert(ban) {
             return;
         }
-        warn!(%ip, "banning the peer's address");
+        warn!(%ban, "banning the peer");
+        let ip = ban.ip();
         for mut peer in self.states.iter_mut() {
-            if peer.key().ip() == Some(ip) {
+            if peer.key().ip() == Some(ip)
+                && self.is_entry_banned(*peer.key(), peer.value().outgoing_address)
+            {
                 peer.value_mut().ban(self);
             }
         }
@@ -1375,7 +1439,7 @@ impl PeerStates {
         newcomer: impl FnOnce() -> Option<Peer>,
     ) -> Admitted<R> {
         let _admission = self.admission.lock();
-        if self.is_banned(addr.ip()) {
+        if self.is_banned(addr) {
             return Admitted::Banned;
         }
         let handle = PeerHandle::from(addr);
@@ -1918,7 +1982,7 @@ impl PeerStates {
     pub fn reconnect_after_upload_mode(&self) {
         let deciding = self.deciding();
         for mut e in self.states.iter_mut() {
-            let banned = e.key().ip().is_some_and(|ip| self.is_banned(ip));
+            let banned = self.is_entry_banned(*e.key(), e.value().outgoing_address);
             let peer = e.value_mut();
             if !banned && peer.forget_last_close() {
                 self.reindex(peer);

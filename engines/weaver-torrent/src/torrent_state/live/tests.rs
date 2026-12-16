@@ -538,7 +538,7 @@ impl Harness {
     // list.
     fn banned(&self, peer: &PeerHandler) -> bool {
         match peer.addr.ip() {
-            Some(ip) => self.peers.is_banned(ip),
+            Some(ip) => self.peers.is_address_banned(ip),
             None => self.shared.web_seeds.is_banned(peer.addr),
         }
     }

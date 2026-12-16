@@ -516,8 +516,10 @@ impl TorrentStateLive {
 
     /// Bans `peer` for the bad data it sent, on this torrent alone, as
     /// libtorrent bans a peer on the one torrent it sent the data to
-    /// (`torrent::ban_peer`): a peer of the swarm by its host
-    /// ([`PeerStates::ban`]), a web seed, at no address, by its entry, not
+    /// (`torrent::ban_peer`): a peer of the swarm by its address while peers
+    /// at one address share one entry, else by the endpoint of its entry,
+    /// as libtorrent's flag sits on that entry (`peer_list::ban_peer`)
+    /// ([`PeerStates::ban`]); a web seed, at no address, by its entry, not
     /// connected to again ([`web_seed::WebSeeds::ban`]).
     pub(crate) fn ban_for_bad_data(&self, peer: PeerHandle) {
         let Some(ip) = peer.ip() else {
@@ -530,7 +532,14 @@ impl TorrentStateLive {
             }
             return;
         };
-        self.peers.ban(ip);
+        let ban = match self.peers.by_endpoint() {
+            true => self
+                .peers
+                .entry_endpoint(peer)
+                .map_or(peers::Ban::Address(ip), peers::Ban::Endpoint),
+            false => peers::Ban::Address(ip),
+        };
+        self.peers.ban(ban);
     }
 
     pub fn peer_id(&self) -> Id20 {
