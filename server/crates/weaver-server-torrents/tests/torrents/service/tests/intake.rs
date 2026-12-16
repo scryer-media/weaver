@@ -813,6 +813,41 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     rig.service.stop().await;
 }
 
+// The ended add's failure dropped by its caller after its torrent left the
+// live ones and before its job reached the finished jobs: the job is no
+// longer on its way, `retired` rings, and the add that goes on, waiting
+// for it, ends its wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_failure_is_dropped_on_its_way_is_not_waited_for() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a5".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a6".repeat(20)).await;
+
+    let (failing, at_fail) = tokio::sync::oneshot::channel();
+    let (_let_fail, fail_released) = tokio::sync::oneshot::channel::<()>();
+    *locked(&FAIL_HOLD) = Some((failing, fail_released));
+    let failure = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.fail(ended, "cut short".to_owned()).await }
+    });
+    at_fail.await.unwrap();
+    let mut retired = rig.service.retired();
+    retired.borrow_and_update();
+    let waiting = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.ended_as_duplicate(going_on, hashes).await }
+    });
+
+    failure.abort();
+    assert!(failure.await.unwrap_err().is_cancelled());
+    retired.changed().await.unwrap();
+    waiting.await.unwrap();
+    // Never retired: its row stays stored, and nothing more comes of it.
+    assert!(rig.db.get_torrent(ended).unwrap().is_some());
+    rig.service.stop().await;
+}
+
 // The metainfo's own word on who made it, when, and why stays with the
 // torrent; a torrent without it says nothing.
 #[test]
