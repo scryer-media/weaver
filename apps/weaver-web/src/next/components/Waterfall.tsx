@@ -53,12 +53,15 @@ export interface WaterfallStage {
 
 const TICK_POSITIONS = [0, 25, 50, 75, 100] as const;
 const TICK_SHIFTS = ["0%", "-50%", "-50%", "-50%", "-100%"] as const;
-// The stage label truncates rather than wrapping, so a narrow screen keeps a
-// readable track for the spans themselves.
+// Past a phone the stage label truncates rather than wrapping, so a narrow
+// window keeps a readable track for the spans themselves.
 const COLUMNS = {
   base: "64px minmax(0, 1fr)",
   sm: "minmax(84px, 140px) minmax(0, 1fr)",
 };
+// A phone's labels have room for "Waiting to start", and a longer one takes
+// a second line rather than being cut.
+const PHONE_COLUMNS = "minmax(0, 7.5rem) minmax(0, 1fr)";
 /** The gridlines are the track: one hairline every quarter, under every row. */
 const GRIDLINES = `repeating-linear-gradient(90deg, ${WV.gridline} 0 1px, transparent 1px 25%)`;
 /**
@@ -90,12 +93,13 @@ export function Waterfall({
   const phone = usePhone();
   const crowded = useTicksThatFit(axis, ticks, phone);
   const fits = phone ? crowded : ticks.map(() => true);
+  const columns = phone ? PHONE_COLUMNS : COLUMNS;
 
   return (
     <div className="flex min-w-0 flex-col">
       <div
         className={cn(COLS_CLASS, "grid items-end gap-[14px] pb-[5px]")}
-        style={columnStyle(COLUMNS)}
+        style={columnStyle(columns)}
       >
         <span />
         <div ref={axis} className="relative h-[13px] min-w-0">
@@ -119,7 +123,7 @@ export function Waterfall({
       </div>
 
       {stages.map((stage) => (
-        <StageRow key={stage.id} stage={stage} />
+        <StageRow key={stage.id} stage={stage} phone={phone} />
       ))}
 
       {members.length === 0 ? null : (
@@ -142,7 +146,12 @@ export function Waterfall({
           </button>
           {membersOpen
             ? members.map((member) => (
-                <StageRow key={member.id} stage={member} tone="member" />
+                <StageRow
+                  key={member.id}
+                  stage={member}
+                  tone="member"
+                  phone={phone}
+                />
               ))
             : null}
         </>
@@ -151,15 +160,17 @@ export function Waterfall({
       <div
         className={cn(
           COLS_CLASS,
-          "grid h-[30px] items-center gap-[14px] border-t border-wv-axis",
+          "grid items-center gap-[14px] border-t border-wv-axis",
+          phone ? "min-h-[30px] py-[7px]" : "h-[30px]",
         )}
-        style={columnStyle(COLUMNS)}
+        style={columnStyle(columns)}
       >
         <span className="font-wv-mono text-[10.5px] tracking-[0.08em] text-wv-disabled uppercase">
           {t("timeline.totalDuration")}
         </span>
         <div className="flex min-w-0 items-baseline gap-[10px] font-wv-mono text-[10.5px] text-wv-faint">
-          <span className="truncate">{window}</span>
+          {/* On a phone the start time wraps under itself rather than being cut. */}
+          <span className={phone ? "min-w-0" : "truncate"}>{window}</span>
           <span className="ml-auto flex-none whitespace-nowrap text-wv-muted">
             {total}
           </span>
@@ -172,9 +183,11 @@ export function Waterfall({
 function StageRow({
   stage,
   tone = "stage",
+  phone = false,
 }: {
   stage: WaterfallStage;
   tone?: "stage" | "member";
+  phone?: boolean;
 }) {
   const start = Math.max(0, Math.min(100, stage.start));
   const end = Math.max(start, Math.min(100, stage.end));
@@ -206,7 +219,7 @@ function StageRow({
         "grid items-stretch gap-[14px] border-t border-wv-hairline",
         member ? "h-7" : "h-8",
       )}
-      style={columnStyle(COLUMNS)}
+      style={columnStyle(phone ? PHONE_COLUMNS : COLUMNS)}
       title={stage.title}
     >
       <div
@@ -219,8 +232,8 @@ function StageRow({
         />
         <span
           className={cn(
-            "truncate",
             member ? "font-wv-mono text-[11px]" : "text-[12.5px]",
+            member || !phone ? "truncate" : "line-clamp-2 leading-[14px]",
             stage.pending
               ? "text-wv-disabled"
               : member
