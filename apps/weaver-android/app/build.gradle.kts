@@ -30,6 +30,11 @@ val workspaceVersion: String = run {
     found ?: error("No [workspace.package] version in $cargoManifest")
 }
 
+// A build handed out before the release: -PweaverBeta=<n> names it
+// <version>-beta.<n>. Its version code stays the release's, so a later beta
+// and the release itself install over it.
+val betaNumber: String? = providers.gradleProperty("weaverBeta").orNull
+
 // major.minor.patch, each part below 1000, then one decimal digit for the ABI.
 val baseVersionCode: Int = run {
     val core = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(workspaceVersion)
@@ -64,7 +69,7 @@ android {
         applicationId = "media.scryer.weaver"
         minSdk = 29
         targetSdk = 36
-        versionName = workspaceVersion
+        versionName = workspaceVersion + (betaNumber?.let { "-beta.$it" } ?: "")
         versionCode = baseVersionCode
     }
 
