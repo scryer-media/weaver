@@ -55,6 +55,8 @@ use crate::{
 };
 
 mod keep_alive;
+#[cfg(test)]
+pub(crate) use keep_alive::keepalives_by_thread;
 pub(crate) use keep_alive::{KeptWhileChecking, NotKept};
 
 /// Metadata that passed its hash check, decoded as an info dict of at most
