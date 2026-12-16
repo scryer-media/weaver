@@ -98,6 +98,14 @@ class HostChannelTest {
         assertTrue(!text.contains('\n'))
     }
 
+    @Test fun wifiLineShape() {
+        for (off in listOf(true, false)) {
+            val line = JSONObject(HostChannel.wifiLine(off))
+            assertEquals("wifi", line.getString("type"))
+            assertEquals(off, line.get("off"))
+        }
+    }
+
     @Test fun storageLineShape() {
         val text = HostChannel.storageLine(
             listOf(

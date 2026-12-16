@@ -24,7 +24,7 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
-use weaver_server_posting::{PostingClock, UploadActivity};
+use weaver_server_posting::{PostingClock, UPLOADS_UNAVAILABLE, UploadActivity};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentJobFormat, TorrentOptions,
     TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
@@ -56,7 +56,8 @@ pub struct TorrentCreateEnv {
     // The threads one hash runs on.
     pub threads: usize,
     pub clock: Arc<PostingClock>,
-    // Where whether a torrent job is left is kept for upload presence.
+    // Whether the server has uploads, and where whether a torrent job is
+    // left is kept for upload presence.
     pub activity: UploadActivity,
     // Called on a blocking thread at each point a run passes, for a test to
     // hold the run there.
@@ -102,6 +103,8 @@ pub fn hash_threads() -> usize {
 pub enum TorrentCreateError {
     #[error("torrents are switched off")]
     Disabled,
+    #[error("this server has no uploads")]
+    Unavailable,
     #[error("{0}")]
     Refused(#[from] CreateError),
     #[error("{0}")]
@@ -137,6 +140,7 @@ impl TorrentCreateError {
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Disabled => codes::TORRENTS_DISABLED,
+            Self::Unavailable => UPLOADS_UNAVAILABLE,
             Self::Refused(error) => codes::of(error),
             Self::Invalid(_) | Self::Store(StoreError::TorrentOptions(_)) => {
                 codes::TORRENT_OPTIONS_INVALID
@@ -325,9 +329,22 @@ impl Inner {
     }
 
     fn on(&self) -> bool {
-        self.torrents
-            .as_ref()
-            .is_some_and(TorrentService::takes_new)
+        self.env.activity.available()
+            && self
+                .torrents
+                .as_ref()
+                .is_some_and(TorrentService::takes_new)
+    }
+
+    // Refuses what is done only while jobs are made.
+    fn check_on(&self) -> Result<(), TorrentCreateError> {
+        if !self.env.activity.available() {
+            return Err(TorrentCreateError::Unavailable);
+        }
+        if !self.on() {
+            return Err(TorrentCreateError::Disabled);
+        }
+        Ok(())
     }
 
     // Read again whether a torrent job is left, after one is made or goes.
@@ -495,9 +512,7 @@ impl TorrentCreateService {
         &self,
         request: TorrentRequest,
     ) -> Result<TorrentPreview, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         check_request(&request)?;
         blocking(move || {
             let (listing, plan) = lay_out(&request)?;
@@ -512,9 +527,7 @@ impl TorrentCreateService {
         &self,
         mut request: TorrentRequest,
     ) -> Result<UploadJobRow, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         // A URL listed again, in any tier, keeps its first place only, as
         // libtorrent's `create_torrent::add_tracker` keeps it.
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
@@ -574,9 +587,7 @@ impl TorrentCreateService {
         mut request: TorrentRequest,
         error: (String, String),
     ) -> Result<UploadJobRow, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
         check_request(&request)?;
         let inner = Arc::clone(&self.inner);
@@ -670,9 +681,7 @@ impl TorrentCreateService {
     // Resume paused job `id`: it goes back to the queue and is hashed from
     // its start. Refused while torrents are off.
     pub async fn resume(&self, id: u64) -> Result<(), TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
             let _control = inner.control();
@@ -799,7 +808,8 @@ impl TorrentCreateService {
         id: u64,
         copy: Vec<u8>,
     ) -> Result<TrackerCopyOutcome, TorrentCreateError> {
-        let Some(torrents) = self.inner.torrents.clone().filter(|_| self.inner.on()) else {
+        self.inner.check_on()?;
+        let Some(torrents) = self.inner.torrents.clone() else {
             return Err(TorrentCreateError::Disabled);
         };
         if copy.len() > MAX_TORRENT_FILE_BYTES {

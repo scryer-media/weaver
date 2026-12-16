@@ -26,6 +26,7 @@ use weaver_server_posting_store::{
 };
 use weaver_server_settings::tags::TagsQueries;
 
+use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
 use crate::clock::{Parking, PostingClock, TimeSource};
 use crate::nzb_path;
 use crate::retention::prune_settled;
@@ -1110,6 +1111,49 @@ async fn switch_off_holds_and_switch_on_resumes() {
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// Where the server has no uploads, posting saved on stays off: a job left by
+// another server is not run, it can be removed, and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_uploads_runs_and_makes_no_job() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.hold_at(FIRST_RECOVERY_POST);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let elsewhere = instance.start(true).await;
+    let left = elsewhere
+        .create(request(root.path(), &files))
+        .await
+        .unwrap();
+    wait_holding(&server).await;
+    elsewhere.set_enabled(false).await.unwrap();
+    server.open();
+    wait_status(&elsewhere, left.id, UploadStatus::Held).await;
+    elsewhere.shutdown().await;
+    let sent = server.posted().len();
+
+    let mut env = instance.env();
+    env.activity = UploadActivity::new(false);
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    assert!(!service.enabled());
+    assert!(service.activity().presence().jobs);
+    let refusals = [
+        service.set_enabled(true).await.unwrap_err(),
+        service
+            .create(request(root.path(), &files))
+            .await
+            .unwrap_err(),
+        service.resume(left.id).await.unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+    }
+    service.remove(left.id).await.unwrap();
+    assert!(!service.activity().presence().jobs);
+    assert_eq!(server.posted().len(), sent);
     service.shutdown().await;
 }
 

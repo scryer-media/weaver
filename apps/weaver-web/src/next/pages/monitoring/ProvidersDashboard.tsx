@@ -57,12 +57,12 @@ const TRACKS = columnStyle({
 });
 
 const cell =
-  "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right";
+  "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right wv-touch:text-[13px]";
 
 /** A value's column header, drawn over it only while the row is a card. */
 function CardLabel({ children }: { children: string }) {
   return (
-    <span className="mb-1 block truncate font-wv-title text-[9.5px] uppercase tracking-[0.12em] text-wv-faint lg:hidden">
+    <span className="mb-1 block truncate font-wv-title text-[9.5px] uppercase tracking-[0.12em] text-wv-faint lg:hidden wv-touch:text-[11px] wv-touch:font-semibold wv-touch:tracking-[0.1em] wv-touch:text-wv-muted">
       {children}
     </span>
   );
@@ -114,7 +114,7 @@ export function ProvidersDashboard() {
   return (
     <>
       {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-transparent wv-touch:pb-4">
         <UsageRangeBar
           state={rangeState}
           rangeStart={usage?.rangeStart}
@@ -167,7 +167,7 @@ export function ProvidersDashboard() {
                 return (
                   <div
                     key={row.key}
-                    className={`${COLS_CLASS} grid items-center gap-x-4 gap-y-3 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6 lg:gap-y-0`}
+                    className={`${COLS_CLASS} grid items-center gap-x-4 gap-y-3 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6 lg:gap-y-0 wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:pt-[13px] wv-touch:pb-[15px] wv-touch:hover:bg-wv-card`}
                     style={TRACKS}
                   >
                     <span className="col-span-full flex min-w-0 items-center gap-[9px] lg:col-span-1">
@@ -181,7 +181,7 @@ export function ProvidersDashboard() {
                         }
                       />
                       <span
-                        className={`truncate font-wv-mono text-[12.5px] ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
+                        className={`truncate font-wv-mono text-[12.5px] wv-touch:text-[15px] wv-touch:font-medium ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
                       >
                         {providerRowName(row, removed)}
                       </span>

@@ -64,7 +64,7 @@ export function Tabs<T extends string>({
               onClick={() => onSelect(tab.id)}
               aria-pressed={isActive}
               className={cn(
-                "relative h-[39px] flex-none text-[13px] whitespace-nowrap max-sm:h-[43px] max-sm:text-[14px]",
+                "relative h-[39px] flex-none text-[13px] whitespace-nowrap wv-touch:h-11 wv-touch:text-[14px]",
                 isActive
                   ? "font-medium text-wv-strong"
                   : "text-wv-muted hover:text-wv-secondary",

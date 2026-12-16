@@ -55,6 +55,7 @@ class WeaverService : Service() {
     private val logTail = ArrayDeque<String>()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var locksHeld = false
     private val rearmWake = object : Runnable {
         override fun run() {
@@ -74,7 +75,8 @@ class WeaverService : Service() {
     override fun onCreate() {
         super.onCreate()
         app = WeaverApplication.of(this)
-        network = NetworkWatcher(this, main) { snapshot -> sendNetwork(snapshot) }
+        network = NetworkWatcher(this, main, ::sendNetwork, ::sendWifi)
+        app.settings.onWifiOnlyChanged = ::sendWifi
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -130,10 +132,11 @@ class WeaverService : Service() {
         watchVolumes(true)
         val host = Origins.HOST
         val storage = app.settings.storageRoot
+        val off = offWifi
         app.settings.foldersSeeded = true
         worker.execute {
             val started = try {
-                Result.success(launch(host, storage))
+                Result.success(launch(host, storage, off))
             } catch (error: IOException) {
                 Result.failure(error)
             } catch (error: GeneralSecurityException) {
@@ -146,7 +149,7 @@ class WeaverService : Service() {
     }
 
     /** Builds the environment and starts the binary. Runs on the worker thread. */
-    private fun launch(host: String, storage: String?): Process {
+    private fun launch(host: String, storage: String?, offWifi: Boolean): Process {
         val binary = File(applicationInfo.nativeLibraryDir, "libweaver.so")
         if (!binary.canExecute()) throw MissingBinaryException()
         val media = Storage.resolve(this, storage)
@@ -163,6 +166,7 @@ class WeaverService : Service() {
         env["WEAVER_LOG_FILE"] = logFile(this).path
         env["WEAVER_INTERMEDIATE_DIR"] = File(media, "incomplete").path
         env["WEAVER_COMPLETE_DIR"] = File(media, "complete").path
+        env["WEAVER_ANDROID_OFF_WIFI"] = if (offWifi) "1" else "0"
         env["SSL_CERT_FILE"] = TrustStore.snapshot(filesDir).toString()
         return builder.start()
     }
@@ -206,6 +210,7 @@ class WeaverService : Service() {
         process = supervised
         supervised.start()
         supervised.send(HostChannel.networkLine(network.current))
+        sendWifi()
         sendStorage()
     }
 
@@ -217,6 +222,7 @@ class WeaverService : Service() {
                 app.model.update { it.copy(phase = Phase.RUNNING, origin = Origins.origin(message.host, message.port), error = null) }
                 // A re-exec keeps the pipes but starts a fresh reader on the other end.
                 process?.send(HostChannel.networkLine(network.current))
+                sendWifi()
                 sendStorage()
             }
             is HostMessage.SetupCode -> app.model.update { it.copy(setupCode = message.code) }
@@ -236,6 +242,18 @@ class WeaverService : Service() {
 
     private fun sendNetwork(snapshot: List<NetInterface>) {
         process?.send(HostChannel.networkLine(snapshot))
+    }
+
+    /** Not on Wi-Fi as far as Android has said, with Weaver kept to it. */
+    private val offWifi: Boolean get() = app.settings.wifiOnly && !network.onWifi
+
+    private fun sendWifi() {
+        val running = process ?: return
+        val off = offWifi
+        running.send(HostChannel.wifiLine(off))
+        if (app.model.state.offWifi == off) return
+        app.model.update { it.copy(offWifi = off) }
+        updateNotice()
     }
 
     /** Sends every mounted volume's media folder; the list replaces the last one whole. */
@@ -347,7 +365,8 @@ class WeaverService : Service() {
     }
 
     /**
-     * Partial wake and Wi-Fi locks, held for as long as the last activity
+     * Partial wake and Wi-Fi locks, and the one that lets multicast in from
+     * Wi-Fi for local peer discovery, held for as long as the last activity
      * report says something is active. The server reports only on change, so
      * the wake lock's timeout is re-armed from here before it can lapse.
      */
@@ -367,11 +386,17 @@ class WeaverService : Service() {
                 ?.apply { setReferenceCounted(false) }
                 ?.also { wifiLock = it }
             if (wifi != null && !wifi.isHeld) wifi.acquire()
+            val multicast = multicastLock ?: applicationContext.getSystemService(WifiManager::class.java)
+                ?.createMulticastLock("weaver:peers")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { multicastLock = it }
+            if (multicast != null && !multicast.isHeld) multicast.acquire()
         } else {
             locksHeld = false
             main.removeCallbacks(rearmWake)
             wakeLock?.takeIf { it.isHeld }?.release()
             wifiLock?.takeIf { it.isHeld }?.release()
+            multicastLock?.takeIf { it.isHeld }?.release()
         }
     }
 
@@ -386,6 +411,7 @@ class WeaverService : Service() {
     }
 
     override fun onDestroy() {
+        app.settings.onWifiOnlyChanged = null
         main.removeCallbacks(restart)
         generation++
         process?.let { running -> worker.execute { running.terminate(GRACE_MS) } }

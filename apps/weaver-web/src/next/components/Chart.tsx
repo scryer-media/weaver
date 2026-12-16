@@ -5,6 +5,7 @@ import { memo, type ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { SectionHeader, Square, useSettledFlag } from "./chrome";
+import { useTouchLayout } from "./use-touch-layout";
 
 export interface ChartSeries {
   key: string;
@@ -99,17 +100,40 @@ export const Chart = memo(function Chart({
   );
   const ceiling = niceCeiling(max);
   const showLoader = useSettledFlag(loading);
-  const yLabels = [ceiling, (ceiling * 2) / 3, ceiling / 3, 0];
+  const touch = useTouchLayout();
+  const yLabels = [ceiling, (ceiling * 2) / 3, ceiling / 3, 0].map(formatValue);
+  // A small ceiling rounds a middle gridline to the figure of its neighbour;
+  // on a touch screen that gridline stays unlabelled rather than repeat it.
+  // The top and the bottom always keep theirs.
+  const last = yLabels.length - 1;
+  const shownLabels = touch
+    ? yLabels.map((label, index) =>
+        index > 0 &&
+        index < last &&
+        (label === yLabels[index - 1] || label === yLabels[last])
+          ? " "
+          : label,
+      )
+    : yLabels;
 
   return (
     <section data-testid={testId} className="flex flex-none flex-col">
-      <SectionHeader label={title} note={note} sticky={false} />
-      <div className="flex flex-wrap items-start gap-x-6 gap-y-5 px-4 sm:px-6 py-5">
+      <SectionHeader
+        label={title}
+        // What the chart plots: the touch layout leaves the explanation out.
+        note={
+          note === undefined ? undefined : (
+            <span className="wv-touch:hidden">{note}</span>
+          )
+        }
+        sticky={false}
+      />
+      <div className="wv-touch-card flex flex-wrap items-start gap-x-6 gap-y-5 px-4 sm:px-6 py-5">
         <div className="flex min-w-[280px] flex-[1_1_360px] gap-3">
           <div className="flex h-[148px] w-[62px] flex-none flex-col justify-between text-right font-wv-mono text-[10px] text-wv-faint">
             {/* With no history yet the scale is a guess, so the axis stays blank rather than read 0. */}
-            {yLabels.map((value, index) => (
-              <span key={index}>{loading ? " " : formatValue(value)}</span>
+            {shownLabels.map((label, index) => (
+              <span key={index}>{loading ? " " : label}</span>
             ))}
           </div>
           <div className="flex min-w-0 flex-1 flex-col">

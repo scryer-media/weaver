@@ -39,6 +39,15 @@ export function queueTab(status: string): QueueTab {
   if (token === "queued" && !isActiveStatus(status)) return "queued";
   return "downloading";
 }
+
+/** Whether every job is paused by itself; a queue that is only unpacking is not. */
+export function everyJobPaused(
+  stateCounts: readonly QueueStateCount[],
+): boolean {
+  const counts = tabCounts(stateCounts);
+  return counts.all > 0 && counts.paused === counts.all;
+}
+
 export type QueueSort = "priority" | "name" | "size" | "progress" | "eta";
 
 /** Every state a queued job can be in, as the daemon names it. */

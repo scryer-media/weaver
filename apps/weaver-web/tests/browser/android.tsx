@@ -20,6 +20,7 @@ import { TranslateContext } from "@/lib/context/translate-context";
 import { translateDictionary } from "@/lib/i18n";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { nextEn } from "@/next/i18n/en";
 import { AnalyzerPage } from "@/next/pages/AnalyzerPage";
@@ -27,6 +28,7 @@ import { DownloadsPage } from "@/next/pages/DownloadsPage";
 import { HistoryPage } from "@/next/pages/HistoryPage";
 import { JobDetailPage } from "@/next/pages/JobDetailPage";
 import { LogsPage } from "@/next/pages/LogsPage";
+import { MorePage } from "@/next/pages/MorePage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
@@ -164,7 +166,40 @@ const hardwareOption = (profile: string, threads: number) => ({
   maxConcurrentDownloads: null,
 });
 
+const historyItem = (id: number, name: string, state: string) => ({
+  id,
+  name,
+  protocol: "USENET",
+  displayTitle: name,
+  originalTitle: name,
+  status: state,
+  error: state === "FAILED" ? "3 articles missing, not enough recovery" : null,
+  totalBytes: 1024 ** 3,
+  downloadedBytes: 1024 ** 3,
+  health: 1000,
+  hasPassword: false,
+  category: null,
+  tags: [],
+  createdAt: "2026-12-15T10:00:00Z",
+  completedAt: "2026-12-15T10:05:00Z",
+  archivedAt: null,
+  deleteOperation: null,
+});
+
 const answers: Record<string, unknown> = {
+  NextHistoryPage: {
+    historyPage: {
+      items: [
+        historyItem(901, "Finished.Release.2026", "COMPLETE"),
+        historyItem(902, "Broken.Release.2026", "FAILED"),
+      ],
+      totalCount: 2,
+      counts: { all: 2, success: 1, failure: 1 },
+      categoryCounts: [],
+      protocolCounts: [{ protocol: "USENET", count: 2 }],
+    },
+  },
+  NextHistorySample: { historyPage: { items: [] } },
   get QueuePage() {
     return { queuePage };
   },
@@ -307,6 +342,7 @@ const router = createBrowserRouter(
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },
     { path: "system-info", element: <SystemInfoPage /> },
     { path: "logs", element: <LogsPage /> },
+    { path: "more/:group?", element: <MorePage /> },
     { path: "tools/analyzer", element: <AnalyzerPage /> },
     {
       path: "settings",
@@ -324,9 +360,25 @@ Object.assign(fixture, {
   navigate: (path: string) => void router.navigate(path),
 });
 
+/** The touch layout as the hook and as the variant see it, for the test to compare. */
+function TouchProbe() {
+  const touch = useTouchLayout();
+  return (
+    <span
+      data-testid="touch-probe"
+      data-touch={String(touch)}
+      className="block wv-touch:hidden"
+    />
+  );
+}
+
 function Root() {
   const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
-  Object.assign(fixture, { setTorrents });
+  const [downloadBlock, setBlock] = useState(nextData.downloadBlock);
+  // A hold on every download, as the daemon reports one: "WIFI", "SERVER_QUOTA".
+  const holdDownloads = (kind: NextData["downloadBlock"]["kind"]) =>
+    setBlock({ ...nextData.downloadBlock, kind });
+  Object.assign(fixture, { setTorrents, holdDownloads });
   if (query.get("screen") === "setup")
     return (
       <SetupPage
@@ -349,6 +401,7 @@ function Root() {
     <NextDataContext.Provider
       value={{
         ...nextData,
+        downloadBlock,
         torrents,
         torrentPresence:
           torrents === "unknown"
@@ -376,6 +429,7 @@ createRoot(document.getElementById("root")!).render(
         setLanguagePreference: () => {},
       }}
     >
+      <TouchProbe />
       <Root />
     </TranslateContext.Provider>
   </Provider>,

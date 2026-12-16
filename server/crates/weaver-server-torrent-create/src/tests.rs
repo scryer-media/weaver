@@ -12,7 +12,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
-use weaver_server_posting::UploadActivity;
+use weaver_server_posting::{UPLOADS_UNAVAILABLE, UploadActivity};
 use weaver_server_posting_store::{
     NewUploadJob, TorrentOptions, TorrentTexts, UploadJobRow, UploadKind, UploadStatus,
 };
@@ -433,6 +433,40 @@ async fn a_preview_lays_out_pieces_and_a_bad_piece_size_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Some("TORRENT_INVALID_PIECE_SIZE"));
+}
+
+// Torrents are on, and the server has no uploads: no torrent is made, and one
+// left queued by another server is not hashed.
+#[tokio::test]
+async fn a_server_without_uploads_makes_no_torrent() {
+    let rig = rig(true).await;
+    let source = rig.source("None");
+    rig.service.shutdown().await;
+    let listing = create::list_source(&source, false).unwrap();
+    let left = stored_job(rig.service.store(), &source, snapshot::encode(&listing));
+    let mut env = TorrentCreateEnv::new(rig.dir.path().join("data"));
+    env.activity = UploadActivity::new(false);
+    let service = TorrentCreateService::start(rig.db.clone(), env, rig.torrents.clone()).await;
+    let rig = Rig { service, ..rig };
+    let refusals = [
+        rig.service.create(request(&source)).await.unwrap_err(),
+        rig.service.plan(request(&source)).await.unwrap_err(),
+        rig.service
+            .add_tracker_copy(left, Vec::new())
+            .await
+            .unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+    }
+    rig.service
+        .looks()
+        .wait_for(|looks| *looks >= 1)
+        .await
+        .unwrap();
+    assert_eq!(rig.row(left).status, UploadStatus::Queued);
+    rig.service.remove(left).await.unwrap();
+    rig.service.shutdown().await;
 }
 
 #[tokio::test]

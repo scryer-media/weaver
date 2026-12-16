@@ -9,7 +9,9 @@ import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
@@ -26,9 +28,9 @@ import media.scryer.weaver.R
 import media.scryer.weaver.core.Palette
 
 /**
- * The web's parts, drawn natively: square edges, hairlines, no shadows, Sora
- * for titles and Fira Code for everything else. Every size here is the web's
- * pixel value in dp.
+ * The web's touch parts, drawn natively: rounded cards on the page's ground,
+ * square marks and meters, no shadows, Sora for titles and Fira Code for
+ * everything else. Every size here is the web's pixel value in dp.
  */
 class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
     private val density = context.resources.displayMetrics.density
@@ -39,8 +41,11 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
     fun dp(value: Float): Int = (value * density + 0.5f).toInt()
     fun dp(value: Int): Int = dp(value.toFloat())
 
-    /** Horizontal padding of a band or row: 16 on a phone, 24 from the web's `sm` width. */
-    val gutter: Int get() = dp(if (wide) 24 else 16)
+    /** From a card's edge to the screen's: 12 on a phone, 24 from the web's `sm` width. */
+    val margin: Int get() = dp(if (wide) 24 else 12)
+
+    /** From a card's edge to what is in it. */
+    val inset: Int get() = dp(16)
 
     fun text(
         value: CharSequence,
@@ -66,118 +71,100 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
         }
     }
 
-    /** Uppercase 10.5 / 600 / 0.14em label, as the web's `Eyebrow`. */
-    fun eyebrow(value: CharSequence, rail: Boolean = false): TextView =
-        text(value, 10.5f, if (rail) palette.muted else palette.fg, weight = 600, title = true, upper = true, tracking = 0.14f, lines = 1)
-
     /** The 7px status square. Squares, never circles. */
     fun square(color: Int, size: Int = 7): View = View(context).apply {
         background = Box(color)
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { gravity = Gravity.CENTER_VERTICAL }
     }
 
-    /** The 56px title bar: Sora 15/600 title, a mono note on a wide screen, controls on the right. */
-    fun titleBar(title: CharSequence, note: CharSequence?, vararg controls: View): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(56)
-        setPadding(gutter, dp(8), gutter, dp(8))
-        background = Box(palette.chrome, bottom = palette.lineStrong)
-        addView(text(title, 15f, palette.fg, weight = 600, title = true, tracking = -0.01f, lines = 1))
-        if (note != null && wide) {
-            addView(text(note, 11.5f, palette.muted, lines = 1).apply { setPadding(dp(10), 0, 0, 0) })
+    /** The screen's title, on the page's ground. */
+    fun title(value: CharSequence): TextView = text(value, 24f, palette.fg, weight = 600, title = true, tracking = -0.01f).apply {
+        isAccessibilityHeading = true
+    }
+
+    /** The uppercase label above a group's card. */
+    fun heading(label: CharSequence): TextView =
+        text(label, 11.5f, palette.muted, weight = 600, title = true, upper = true, tracking = 0.1f, lines = 1).apply {
+            isAccessibilityHeading = true
+            setPadding(inset, dp(22), inset, dp(10))
         }
-        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        for ((index, control) in controls.withIndex()) {
-            addView(control, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (index > 0) marginStart = dp(10)
-            })
-        }
+
+    /** A rounded card that parts its rows with a hairline. */
+    fun card(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Box(palette.card, radius = dp(18).toFloat())
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        dividerDrawable = Line(palette.cardLine, dp(1))
     }
 
-    /** The 34px status bar: mono 11, muted, a square mark ahead of the state. */
-    fun statusBar(markColor: Int, state: CharSequence, right: CharSequence?): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(34)
-        setPadding(gutter, 0, gutter, 0)
-        background = Box(palette.chrome, top = palette.lineStrong)
-        addView(square(markColor, 6))
-        addView(text(state, 11f, palette.muted, lines = 1).apply { setPadding(dp(7), 0, 0, 0) },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (right != null) addView(text(right, 11f, palette.muted, lines = 1))
-    }
-
-    /** The 30px band that separates every group of rows. */
-    fun section(label: CharSequence, note: CharSequence? = null): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(30)
-        setPadding(gutter, 0, gutter, 0)
-        background = Box(palette.section, bottom = palette.lineStrong)
-        addView(eyebrow(label))
-        addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        if (note != null) addView(text(note, 11f, palette.muted, lines = 1))
-    }
-
-    /**
-     * A settings row: label and help on the left, the control on the right,
-     * hairline beneath, as the web's `FormRow`.
-     */
-    fun formRow(label: CharSequence, help: CharSequence?, vararg controls: View, lead: View? = null): LinearLayout =
+    /** A settings row: a label with its value beneath, and the control on the right. */
+    fun row(label: CharSequence, value: CharSequence?, vararg controls: View, lead: View? = null, valueColor: Int = palette.muted): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(gutter, dp(14), gutter, dp(14))
-            background = Box(palette.list, bottom = palette.hairline)
+            minimumHeight = dp(60)
+            setPadding(inset, dp(10), inset, dp(10))
             if (lead != null) {
                 addView(lead)
                 (lead.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(12)
             }
             val labels = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text(label, 13.5f, palette.fg, weight = 500))
-                if (help != null) {
-                    addView(text(help, 12f, palette.muted).apply {
-                        setPadding(0, dp(4), 0, 0)
-                        setLineSpacing(0f, 1.3f)
+                addView(text(label, 15f, palette.fg, weight = 500))
+                if (!value.isNullOrEmpty()) {
+                    addView(text(value, 12.5f, valueColor).apply {
+                        setPadding(0, dp(5), 0, 0)
+                        setLineSpacing(0f, 1.25f)
                     })
                 }
             }
             addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             for (control in controls) {
                 addView(control, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginStart = dp(16)
+                    marginStart = dp(12)
                 })
             }
         }
 
-    /** A key and a mono value, as the web's `KeyValueRow`. */
-    fun valueRow(key: CharSequence, value: CharSequence): LinearLayout = LinearLayout(context).apply {
+    /** Makes a whole row take the press and the focus. */
+    fun pressable(row: LinearLayout, fill: Int = 0, onClick: () -> Unit): LinearLayout = row.apply {
+        isFocusable = true
+        isClickable = true
+        val radius = dp(18).toFloat()
+        background = states(Box(fill, radius = radius), Box(palette.hairline, radius = radius))
+        setOnClickListener { onClick() }
+    }
+
+    /** A row that is a switch: pressing anywhere on it changes it. */
+    fun switchRow(label: CharSequence, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout =
+        pressable(row(label, null, switch(checked))) { onChange(!checked) }.apply {
+            contentDescription = label
+            accessibilityDelegate = SwitchRole(checked)
+        }
+
+    /** Two or fewer buttons that share the width. */
+    fun buttons(vararg views: View): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(gutter, dp(11), gutter, dp(11))
-        background = Box(palette.list, bottom = palette.hairline)
-        addView(text(key, 13f, palette.muted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        addView(text(value, 12.5f, palette.fg).apply {
-            gravity = Gravity.END
-            setTextIsSelectable(false)
-        })
+        for ((index, view) in views.withIndex()) {
+            addView(view, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index > 0) marginStart = dp(10)
+            })
+        }
     }
 
     fun primaryButton(label: CharSequence, onClick: () -> Unit): TextView = button(label, onClick).apply {
         setTextColor(palette.onAccent)
         background = states(
-            normal = Box(palette.accent),
-            pressed = Box(Palette.mix(palette.accent, if (palette.dark) 0xffffffff.toInt() else 0xff000000.toInt(), 0.83)),
+            normal = box(palette.accent),
+            pressed = box(Palette.mix(palette.accent, if (palette.dark) 0xffffffff.toInt() else 0xff000000.toInt(), 0.83)),
         )
     }
 
     fun secondaryButton(label: CharSequence, onClick: () -> Unit): TextView = button(label, onClick).apply {
         setTextColor(palette.fg)
         background = states(
-            normal = Box(palette.button, stroke = palette.control),
-            pressed = Box(palette.section, stroke = palette.muted),
+            normal = box(0, stroke = palette.control),
+            pressed = box(palette.hairline, stroke = palette.muted),
         )
     }
 
@@ -185,51 +172,49 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
         setTextColor(palette.error)
         val border = Palette.mix(palette.error, palette.app, 0.7)
         background = states(
-            normal = Box(palette.button, stroke = border),
-            pressed = Box(Palette.mix(palette.error, palette.app, 0.12), stroke = palette.error),
+            normal = box(0, stroke = border),
+            pressed = box(Palette.mix(palette.error, palette.card, 0.12), stroke = palette.error),
         )
     }
 
+    /** A button's ground: 16 of radius and a 1.5 outline. */
+    private fun box(fill: Int, stroke: Int? = null) =
+        Box(fill, stroke = stroke, radius = dp(16).toFloat(), strokeWidth = dp(1.5f).toFloat())
+
     private fun button(label: CharSequence, onClick: () -> Unit): TextView =
-        text(label, 13f, palette.fg, weight = 500, lines = 1).apply {
+        text(label, 14f, palette.fg, weight = 500, lines = 1).apply {
             gravity = Gravity.CENTER
-            minHeight = dp(34)
-            minimumHeight = dp(34)
+            minHeight = dp(46)
+            minimumHeight = dp(46)
             setPadding(dp(14), 0, dp(14), 0)
             isFocusable = true
             isClickable = true
             setOnClickListener { onClick() }
         }
 
-    /** Square switch with its mono ON/OFF caption, as the web's `Toggle`. */
-    fun toggle(checked: Boolean, label: CharSequence, onChange: (Boolean) -> Unit): LinearLayout = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        isFocusable = true
-        isClickable = true
-        contentDescription = label
-        accessibilityDelegate = SwitchRole(checked)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
-        background = states(normal = Box(0), pressed = Box(0))
-        setOnClickListener { onChange(!checked) }
-        addView(text(context.getString(if (checked) R.string.on else R.string.off), 11f,
-            if (checked) palette.fg else palette.muted, upper = true, tracking = 0.12f).apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        })
-        val track = FrameLayout(context).apply {
-            background = if (checked) Box(Palette.mix(palette.accent, palette.list, 0.18), stroke = palette.accent)
-            else Box(palette.button, stroke = palette.control)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            addView(View(context).apply { background = Box(if (checked) palette.accent else palette.muted) },
-                FrameLayout.LayoutParams(dp(14), dp(14), if (checked) Gravity.END else Gravity.START))
-        }
-        addView(track, LinearLayout.LayoutParams(dp(38), dp(20)).apply { marginStart = dp(11) })
+    /** The switch's drawing; its row takes the press. */
+    private fun switch(checked: Boolean): View = FrameLayout(context).apply {
+        val round = dp(13).toFloat()
+        background = if (checked) Box(palette.accent, radius = round)
+        else Box(0, stroke = palette.control, radius = round, strokeWidth = dp(1.5f).toFloat())
+        val knob = dp(if (checked) 18 else 14)
+        minimumWidth = dp(44)
+        minimumHeight = dp(26)
+        addView(
+            View(context).apply { background = Box(if (checked) palette.onAccent else palette.muted, radius = knob / 2f) },
+            FrameLayout.LayoutParams(knob, knob, Gravity.CENTER_VERTICAL or if (checked) Gravity.END else Gravity.START).apply {
+                marginStart = dp(6)
+                marginEnd = dp(4)
+            },
+        )
     }
 
-    /** The 14px selection square, as the web's `CheckBox`. */
+    /** The 22px selection mark, as the web's touch `CheckBox`. */
     fun checkBox(checked: Boolean): View = View(context).apply {
-        background = if (checked) Box(palette.accent) else Box(0, stroke = palette.muted)
-        layoutParams = LinearLayout.LayoutParams(dp(14), dp(14))
+        val radius = dp(7).toFloat()
+        background = if (checked) Box(palette.accent, radius = radius)
+        else Box(0, stroke = palette.muted, radius = radius, strokeWidth = dp(1.5f).toFloat())
+        layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
@@ -237,7 +222,7 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
     fun meter(fraction: Float): View = object : View(context) {
         private val paint = Paint()
         override fun onDraw(canvas: Canvas) {
-            paint.color = palette.hairline
+            paint.color = palette.cardLine
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
             paint.color = palette.accent
             canvas.drawRect(0f, 0f, width * fraction.coerceIn(0f, 1f), height.toFloat(), paint)
@@ -269,53 +254,38 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
         setExitFadeDuration(0)
     }
 
-    /** A square fill with optional edge lines and an optional inset ring. */
+    /** A fill with round corners, an optional outline and an optional inset ring. */
     data class Box(
         val fill: Int,
-        val top: Int? = null,
-        val bottom: Int? = null,
         val stroke: Int? = null,
+        val radius: Float = 0f,
+        val strokeWidth: Float = 1f,
         val ring: Int? = null,
         val ringWidth: Float = 0f,
         val ringGap: Int? = null,
     ) : Drawable() {
-        private val paint = Paint()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         override fun draw(canvas: Canvas) {
-            val b = bounds
-            val line = 1f.coerceAtLeast(b.height() / 10_000f)
-            paint.style = Paint.Style.FILL
             if (fill != 0) {
+                paint.style = Paint.Style.FILL
                 paint.color = fill
-                canvas.drawRect(b, paint)
+                canvas.drawRoundRect(RectF(bounds), radius, radius, paint)
             }
-            stroke?.let { color ->
-                paint.color = color
-                canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.top + line, paint)
-                canvas.drawRect(b.left.toFloat(), b.bottom - line, b.right.toFloat(), b.bottom.toFloat(), paint)
-                canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.left + line, b.bottom.toFloat(), paint)
-                canvas.drawRect(b.right - line, b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), paint)
-            }
-            top?.let {
-                paint.color = it
-                canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.top + line, paint)
-            }
-            bottom?.let {
-                paint.color = it
-                canvas.drawRect(b.left.toFloat(), b.bottom - line, b.right.toFloat(), b.bottom.toFloat(), paint)
-            }
+            paint.style = Paint.Style.STROKE
+            stroke?.let { line(canvas, it, strokeWidth, strokeWidth / 2) }
             ring?.let { color ->
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = ringWidth
-                paint.color = color
-                val half = ringWidth / 2
-                canvas.drawRect(b.left + half, b.top + half, b.right - half, b.bottom - half, paint)
-                ringGap?.let { gap ->
-                    paint.color = gap
-                    val inner = ringWidth * 1.5f
-                    canvas.drawRect(b.left + inner, b.top + inner, b.right - inner, b.bottom - inner, paint)
-                }
+                line(canvas, color, ringWidth, ringWidth / 2)
+                ringGap?.let { line(canvas, it, ringWidth, ringWidth * 1.5f) }
             }
+        }
+
+        /** An outline whose middle runs `inner` inside the edge. */
+        private fun line(canvas: Canvas, color: Int, width: Float, inner: Float) {
+            paint.color = color
+            paint.strokeWidth = width
+            val corner = (radius - inner).coerceAtLeast(0f)
+            canvas.drawRoundRect(RectF(bounds).apply { inset(inner, inner) }, corner, corner, paint)
         }
 
         override fun setAlpha(alpha: Int) = Unit
@@ -323,6 +293,11 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
 
         @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /** The hairline between a card's rows. */
+    private class Line(color: Int, private val thickness: Int) : ColorDrawable(color) {
+        override fun getIntrinsicHeight(): Int = thickness
     }
 
     private class SwitchRole(private val checked: Boolean) : View.AccessibilityDelegate() {

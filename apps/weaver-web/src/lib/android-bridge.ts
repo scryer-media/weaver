@@ -275,22 +275,29 @@ function post(message: object) {
 /** How much of a file goes to the app in one message. */
 export const SAVE_CHUNK_BYTES = 192 * 1024;
 
-const savers = new Map<number, (answer: SaveAnswer) => void>();
-let lastSave = 0;
+const waiting = new Map<number, (answer: AppAnswer) => void>();
+let lastRequest = 0;
 
-interface SaveAnswer {
+interface AppAnswer {
   ok: boolean;
   message: string;
 }
 
-/** The app's answer to one part of a file, or null for anything else. */
-export function parseSaveAnswer(
+/**
+ * The app's answer to a request that carried an id, a part of a file to save
+ * or a file to open, or null for anything else.
+ */
+export function parseAppAnswer(
   raw: unknown,
-): (SaveAnswer & { id: number }) | null {
+): (AppAnswer & { id: number }) | null {
   if (typeof raw !== "string" || raw.length > 4096) return null;
   try {
     const record = JSON.parse(raw) as Record<string, unknown> | null;
-    if (record?.type !== "saved" || typeof record.id !== "number") return null;
+    if (
+      (record?.type !== "saved" && record?.type !== "opened") ||
+      typeof record.id !== "number"
+    )
+      return null;
     return {
       id: record.id,
       ok: record.ok === true,
@@ -314,14 +321,14 @@ function base64Of(bytes: Uint8Array): string {
  * answer to the one before. Rejects with the app's words when it fails.
  */
 export async function saveWithAndroid(blob: Blob, name: string) {
-  lastSave += 1;
-  const id = lastSave;
+  lastRequest += 1;
+  const id = lastRequest;
   try {
     for (let at = 0; at === 0 || at < blob.size; at += SAVE_CHUNK_BYTES) {
       const part = blob.slice(at, at + SAVE_CHUNK_BYTES);
       const base64 = base64Of(new Uint8Array(await part.arrayBuffer()));
-      const answered = new Promise<SaveAnswer>((resolve) => {
-        savers.set(id, resolve);
+      const answered = new Promise<AppAnswer>((resolve) => {
+        waiting.set(id, resolve);
       });
       post({
         type: "save",
@@ -335,7 +342,27 @@ export async function saveWithAndroid(blob: Blob, name: string) {
       if (!answer.ok) throw new Error(answer.message);
     }
   } finally {
-    savers.delete(id);
+    waiting.delete(id);
+  }
+}
+
+/**
+ * Has the app show a downloaded file in another app, such as a video player.
+ * `path` is the file's full path as the server lists it. Rejects with the
+ * app's words when the file is gone or nothing on the device opens it.
+ */
+export async function openWithAndroid(path: string) {
+  lastRequest += 1;
+  const id = lastRequest;
+  try {
+    const answered = new Promise<AppAnswer>((resolve) => {
+      waiting.set(id, resolve);
+    });
+    post({ type: "openFile", id, path });
+    const answer = await answered;
+    if (!answer.ok) throw new Error(answer.message);
+  } finally {
+    waiting.delete(id);
   }
 }
 
@@ -364,9 +391,9 @@ export function startAndroidBridge(
   document.documentElement.dataset.weaverAndroid = detected;
 
   const receive = (event: HostEvent) => {
-    const answer = parseSaveAnswer(event.data);
+    const answer = parseAppAnswer(event.data);
     if (answer !== null) {
-      savers.get(answer.id)?.(answer);
+      waiting.get(answer.id)?.(answer);
       return;
     }
     const items = parseOpenMessage(event.data);
@@ -380,18 +407,19 @@ export function startAndroidBridge(
 
   post({ type: "hello" });
 
+  // The app keeps the palette apart for the system's light and dark, so what
+  // it was told under the other scheme is not sent yet under this one.
+  const system = target.matchMedia("(prefers-color-scheme: dark)");
   let last = "";
   const sendAppearance = () => {
     const message = readAppearance();
     if (message === null) return;
-    const text = JSON.stringify(message);
+    const text = `${system.matches} ${JSON.stringify(message)}`;
     if (text === last) return;
     last = text;
     post(message);
   };
   sendAppearance();
   subscribeAppearance(sendAppearance);
-  target
-    .matchMedia("(prefers-color-scheme: dark)")
-    .addEventListener("change", sendAppearance);
+  system.addEventListener("change", sendAppearance);
 }

@@ -55,6 +55,8 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { RecordStatus, TouchFact } from "../../../components/cards";
+import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
 import type { FieldSpec, SettingsBlock } from "../framework";
 
@@ -152,6 +154,8 @@ export function useProviderAccountsBlock({
     kind: "table",
     id: PROVIDER_ACCOUNTS_BLOCK,
     title: t("next.vpn.accounts"),
+    touchCards: true,
+    noteIsHelp: true,
     note: t("next.vpn.accountsNote"),
     columns: "minmax(0, 1fr) 160px 170px 330px",
     headers: [
@@ -176,6 +180,51 @@ export function useProviderAccountsBlock({
       return {
         id: String(account.id),
         searchText: `${account.label} ${provider?.name ?? ""}`,
+        touch: {
+          name: account.label,
+          status: (
+            <RecordStatus color={account.state === "LINKED" ? WV.ok : WV.error}>
+              {account.state === "LINKED"
+                ? t("next.vpn.linked")
+                : t("next.vpn.needsSignIn")}
+            </RecordStatus>
+          ),
+          lines: [
+            provider?.name ?? account.provider,
+            ...(account.lastRefreshedAtEpochMs == null
+              ? []
+              : [
+                  <TouchFact
+                    key="refreshed"
+                    label={t("next.vpn.lastRefreshed")}
+                    value={formatDayClock(account.lastRefreshedAtEpochMs)}
+                  />,
+                ]),
+            ...(notes[account.id] ? [notes[account.id]] : []),
+          ],
+          actions: (
+            <>
+              <SecondaryButton
+                icon="refresh"
+                disabled={busyId === account.id || account.state !== "LINKED"}
+                onClick={() => void runRefresh(account)}
+              >
+                {t("next.vpn.refresh")}
+              </SecondaryButton>
+              {provider?.signIn === "EMAIL_PASSWORD" ? (
+                <SecondaryButton
+                  icon="lock"
+                  onClick={() => setLinking(account)}
+                >
+                  {t("next.vpn.signInAgain")}
+                </SecondaryButton>
+              ) : null}
+              <DangerButton icon="remove" onClick={() => setRemoving(account)}>
+                {t("next.vpn.unlink")}
+              </DangerButton>
+            </>
+          ),
+        },
         cells: [
           <span key="account" className="flex min-w-0 flex-col">
             <span className="min-w-0 truncate">{account.label}</span>

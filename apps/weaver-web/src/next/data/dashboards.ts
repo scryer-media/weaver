@@ -302,7 +302,7 @@ export function providersUp(
 }
 
 export type DownloadsState =
-  "running" | "paused" | "egressQuota" | "serverQuota" | "schedule";
+  "running" | "paused" | "egressQuota" | "serverQuota" | "schedule" | "wifi";
 
 /** What is holding downloads, if anything, and when it lifts. */
 export function downloadsState(
@@ -310,6 +310,8 @@ export function downloadsState(
   block: DownloadBlockState,
 ): { state: DownloadsState; liftsAtEpochMs: number | null } {
   const lifts = block.windowEndsAtEpochMs ?? null;
+  // The queue reads as paused, and no resume lifts it: the device does.
+  if (block.kind === "WIFI") return { state: "wifi", liftsAtEpochMs: null };
   if (
     isPaused ||
     block.kind === "MANUAL_PAUSE" ||

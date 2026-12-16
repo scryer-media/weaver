@@ -97,6 +97,7 @@ const es: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Cuota del servidor",
   "jobs.serverQuotaEta": "Esperando cuota del servidor",
   "jobs.speedTestBadge": "Prueba",
+  "jobs.wifiBadge": "Sin Wi-Fi",
 
   // Table headers
   "table.name": "Nombre",

@@ -575,6 +575,21 @@ impl QueueInner {
         self.phased_jobs.len()
     }
 
+    // How many rows are in a phase that moves something: any but a download
+    // with no article in flight.
+    pub(crate) fn moving_job_count(&self) -> usize {
+        self.phased_jobs()
+            .filter_map(|id| self.jobs.get(self.job_position(id)?))
+            .filter(|row| {
+                row.report.download_active
+                    || row
+                        .phases
+                        .keys()
+                        .any(|phase| *phase != crate::jobs::phase_progress::JobPhase::Downloading)
+            })
+            .count()
+    }
+
     pub fn push_job(&mut self, row: JobRow) {
         if !row.phases.is_empty() {
             self.phased_jobs.insert(row.id);

@@ -183,14 +183,17 @@ export function FormRow({
   return (
     <div
       className={cn(
-        "grid grid-cols-1 items-center gap-x-6 gap-y-3 border-b border-wv-hairline px-4 py-[14px] hover:bg-wv-cell-hover sm:px-6",
-        !stacked && "sm:grid-cols-[minmax(0,1fr)_minmax(268px,max-content)]",
+        "grid grid-cols-1 items-center gap-x-6 gap-y-3 border-b border-wv-hairline px-4 py-[14px] hover:bg-wv-cell-hover wv-touch:min-h-[60px] wv-touch:py-3 wv-touch:hover:bg-transparent sm:px-6",
+        // On a phone a short control sits at the right of its label, and a
+        // field to type in goes under it at full width.
+        !stacked &&
+          "wv-touch:grid-cols-[minmax(0,1fr)_auto] wv-touch:gap-x-4 wv-touch:has-[input,textarea]:grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(268px,max-content)]",
       )}
     >
       <div className="flex min-w-0 flex-col gap-1">
         <label
           htmlFor={htmlFor}
-          className="text-[13.5px] font-medium tracking-[-0.005em] text-wv-fg"
+          className="text-[13.5px] font-medium tracking-[-0.005em] text-wv-fg wv-touch:text-[15px] wv-touch:font-normal"
         >
           {label}
         </label>
@@ -209,7 +212,7 @@ export function FormRow({
           // On a phone the control sits under the label: a switch or button at
           // the right where a thumb reaches it, a text field across the row.
           !stacked && "justify-end",
-          "max-sm:[&>input]:!w-full max-sm:[&>select]:!w-full max-sm:[&>textarea]:!w-full",
+          "wv-touch:[&>input]:!w-full wv-touch:[&>select]:!w-full wv-touch:[&>textarea]:!w-full wv-touch:[&>*:has(input,textarea)]:!w-full",
         )}
       >
         {children}

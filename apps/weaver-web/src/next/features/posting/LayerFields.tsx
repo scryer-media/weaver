@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { useEffect, useState } from "react";
 import type { Translate } from "@/lib/context/translate-context";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -98,6 +99,7 @@ export function LayerFields({
   onValidChange?: (valid: boolean) => void;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   // Numeric text as typed, by field; a field not here shows its value.
   const [typed, setTyped] = useState<
     Partial<Record<PostingNumberField, string>>
@@ -129,24 +131,30 @@ export function LayerFields({
       t("next.posting.layer.BUILT_IN");
     const label = t(`next.posting.field.${field}`);
     let inner: FieldSpec;
+    let chosen: string | undefined;
     const choices = CHOICES[field];
     if (choices) {
       const current = value[field];
+      const options = [
+        { value: "", label: t("next.posting.inherit", { value: below }) },
+        ...choices.map((choice) => ({
+          value: choice,
+          label: SWITCH_FIELDS.has(field)
+            ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
+            : t(`next.posting.${field}.${choice}`),
+        })),
+      ];
+      const selected = current === null ? "" : String(current);
+      if (selected !== "") {
+        chosen = options.find((option) => option.value === selected)?.label;
+      }
       inner = {
         id: `posting-${field}`,
         label,
         control: {
           kind: "select",
-          value: current === null ? "" : String(current),
-          options: [
-            { value: "", label: t("next.posting.inherit", { value: below }) },
-            ...choices.map((choice) => ({
-              value: choice,
-              label: SWITCH_FIELDS.has(field)
-                ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
-                : t(`next.posting.${field}.${choice}`),
-            })),
-          ],
+          value: selected,
+          options,
           onChange: (next) =>
             patch(
               field,
@@ -204,15 +212,43 @@ export function LayerFields({
     }
     const error = refused.find((entry) => entry.field === field)?.error;
     const help = t(`next.posting.help.${field}`);
+    const errorText =
+      error && isNumberField(field)
+        ? t(
+            error === "range"
+              ? "next.posting.invalidRange"
+              : "next.posting.invalidWhole",
+            { range: rangeText(t, field) },
+          )
+        : null;
+    // What the field gives, as its row shows it before it opens.
+    const set =
+      field === "groups"
+        ? groupsShown
+        : isNumberField(field)
+          ? shownText(field)
+          : choices
+            ? chosen
+            : typeof value[field] === "string"
+              ? (value[field] as string)
+              : "";
+    const summary = [set?.trim() ? set : below, errorText]
+      .filter(Boolean)
+      .join(" · ");
     return {
       id: inner.id,
       label,
       help: isNumberField(field)
         ? `${help} ${t("next.posting.allowed", { range: rangeText(t, field) })}`
         : help,
-      under: t(`next.posting.layer.${layer}`),
+      // A touch row that already reads the layer's name does not repeat it.
+      under:
+        touch && summary === t(`next.posting.layer.${layer}`)
+          ? undefined
+          : t(`next.posting.layer.${layer}`),
       control: {
         kind: "custom",
+        summary,
         control: (
           <span className="flex flex-col items-start gap-2">
             <span className="flex items-center gap-2">
@@ -239,14 +275,9 @@ export function LayerFields({
                 </SecondaryButton>
               ) : null}
             </span>
-            {error && isNumberField(field) ? (
+            {errorText ? (
               <span role="alert" className="text-[12px] text-wv-error-text">
-                {t(
-                  error === "range"
-                    ? "next.posting.invalidRange"
-                    : "next.posting.invalidWhole",
-                  { range: rangeText(t, field) },
-                )}
+                {errorText}
               </span>
             ) : null}
             {field === "compress" && compressOn(value, profile, defaults) ? (

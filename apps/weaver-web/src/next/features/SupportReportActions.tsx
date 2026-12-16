@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import { SecondaryButton } from "../components/controls";
 import { Icon } from "../components/icons";
 import { Menu, MenuItem } from "../components/Menu";
@@ -54,11 +55,14 @@ export function SupportReportActions({
   onReport,
   size = "default",
   className,
+  wrapperClassName,
 }: {
   jobId: number;
   onReport: (message: string) => void;
   size?: "default" | "compact";
   className?: string;
+  /** Classes for the box that holds the button and its menu. */
+  wrapperClassName?: string;
 }) {
   const t = useTranslate();
   const { busy, fetchReport } = useJobSupportReport(jobId);
@@ -73,7 +77,7 @@ export function SupportReportActions({
   };
 
   return (
-    <div className="relative flex">
+    <div className={cn("relative flex", wrapperClassName)}>
       <SecondaryButton
         icon="logs"
         size={size}

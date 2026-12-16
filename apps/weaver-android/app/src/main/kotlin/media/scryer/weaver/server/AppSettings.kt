@@ -24,6 +24,17 @@ class AppSettings(context: Context, private val isTv: Boolean) {
         get() = prefs.getBoolean(KEY_START_ON_BOOT, isTv)
         set(value) = prefs.edit { putBoolean(KEY_START_ON_BOOT, value) }
 
+    /** Downloads and uploads wait while the device is off Wi-Fi and Ethernet. */
+    var wifiOnly: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_ONLY, false)
+        set(value) {
+            prefs.edit { putBoolean(KEY_WIFI_ONLY, value) }
+            onWifiOnlyChanged?.invoke()
+        }
+
+    /** Set by the service while it is there. */
+    var onWifiOnlyChanged: (() -> Unit)? = null
+
     /** Set while the person wants the server running; cleared when they stop it. */
     var wantsRunning: Boolean
         get() = prefs.getBoolean(KEY_WANTS_RUNNING, false)
@@ -71,6 +82,7 @@ class AppSettings(context: Context, private val isTv: Boolean) {
     private companion object {
         const val KEY_OLD_HOST = "host"
         const val KEY_START_ON_BOOT = "start_on_boot"
+        const val KEY_WIFI_ONLY = "wifi_only"
         const val KEY_WANTS_RUNNING = "wants_running"
         const val KEY_FIRST_RUN_DONE = "first_run_done"
         const val KEY_FOLDERS_SEEDED = "folders_seeded"

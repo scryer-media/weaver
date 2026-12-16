@@ -61,6 +61,10 @@ const NETWORK_ENV: &str = "WEAVER_ANDROID_NETWORK";
 // The same for the storage volumes the app last reported.
 const STORAGE_ENV: &str = "WEAVER_ANDROID_STORAGE";
 
+// Whether the device keeps Weaver to Wi-Fi and is off it. The app sets it
+// at each start, so nothing runs before its first line is read.
+const OFF_WIFI_ENV: &str = "WEAVER_ANDROID_OFF_WIFI";
+
 // The most volumes a storage report keeps, the longest path of one (Linux's
 // PATH_MAX less its NUL), and the longest label.
 const MAX_VOLUMES: usize = 32;
@@ -276,6 +280,9 @@ enum Incoming {
     Storage {
         volumes: Vec<RawVolume>,
     },
+    Wifi {
+        off: bool,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -303,6 +310,8 @@ struct RawVolume {
 enum AppLine {
     Network(NetworkReport),
     Storage(StorageReport),
+    // Whether the device keeps Weaver to Wi-Fi and is off it.
+    OffWifi(bool),
 }
 
 impl AppLine {
@@ -312,6 +321,7 @@ impl AppLine {
                 Some(Self::Network(NetworkReport::from_raw(interfaces)))
             }
             Incoming::Storage { volumes } => Some(Self::Storage(StorageReport::from_raw(volumes))),
+            Incoming::Wifi { off } => Some(Self::OffWifi(off)),
             Incoming::Unknown => None,
         }
     }
@@ -335,7 +345,7 @@ impl StorageReport {
     fn parse(line: &[u8]) -> Option<Self> {
         match AppLine::parse(line)? {
             AppLine::Storage(storage) => Some(storage),
-            AppLine::Network(_) => None,
+            AppLine::Network(_) | AppLine::OffWifi(_) => None,
         }
     }
 
@@ -454,7 +464,7 @@ impl NetworkReport {
     fn parse(line: &[u8]) -> Option<Self> {
         match AppLine::parse(line)? {
             AppLine::Network(network) => Some(network),
-            AppLine::Storage(_) => None,
+            AppLine::Storage(_) | AppLine::OffWifi(_) => None,
         }
     }
 
@@ -612,18 +622,24 @@ pub(crate) async fn host_closed() {
     std::future::pending::<()>().await;
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) const fn off_wifi() -> bool {
+    false
+}
+
 #[cfg(target_os = "android")]
 mod wiring {
     use std::io::Write;
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
     use tokio::sync::{Notify, broadcast, watch};
     use tracing::{debug, info, warn};
     use weaver_server_core::SharedPipelineState;
     use weaver_server_core::events::model::PipelineEvent;
     use weaver_server_core::jobs::JobId;
+    use weaver_server_core::jobs::handle::{Hold, HoldOrigin, HoldOwner};
     use weaver_server_core::torrents::service::{FinishedTorrent, TorrentService};
 
     use super::*;
@@ -631,6 +647,7 @@ mod wiring {
     static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
     static NETWORK: Mutex<Option<NetworkReport>> = Mutex::new(None);
     static STORAGE: Mutex<Option<StorageReport>> = Mutex::new(None);
+    static OFF_WIFI: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
     static CLOSED: AtomicBool = AtomicBool::new(false);
     static CLOSED_NOTIFY: Notify = Notify::const_new();
 
@@ -654,6 +671,7 @@ mod wiring {
         {
             apply_storage(storage);
         }
+        apply_off_wifi(std::env::var_os(OFF_WIFI_ENV).is_some_and(|value| value == "1"));
         let spawned = std::thread::Builder::new()
             .name("android-host-out".into())
             .spawn(move || {
@@ -672,6 +690,7 @@ mod wiring {
                 read_app_lines(io::stdin().lock(), |line| match line {
                     AppLine::Network(network) => apply_network(network),
                     AppLine::Storage(storage) => apply_storage(storage),
+                    AppLine::OffWifi(off) => apply_off_wifi(off),
                 });
                 info!("the Android app closed the server's stdin; stopping");
                 CLOSED.store(true, Ordering::SeqCst);
@@ -782,6 +801,36 @@ mod wiring {
         *STORAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(storage);
     }
 
+    fn apply_off_wifi(off: bool) {
+        OFF_WIFI.send_if_modified(|now| {
+            let changed = *now != off;
+            *now = off;
+            changed
+        });
+    }
+
+    // Whether the device keeps Weaver to Wi-Fi and is off it.
+    pub(crate) fn off_wifi() -> bool {
+        *OFF_WIFI.borrow()
+    }
+
+    // Holds the whole queue while the device is off Wi-Fi, apart from any
+    // pause of the operator's.
+    async fn follow_wifi(state: SharedPipelineState) {
+        let mut off = OFF_WIFI.subscribe();
+        loop {
+            if *off.borrow_and_update() {
+                info!("off Wi-Fi; downloads and uploads wait for it");
+                state.hold(Hold::wifi());
+            } else {
+                state.release(HoldOrigin::Wifi, HoldOwner::All);
+            }
+            if off.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     // Hands the last network and storage reports, and the instance lock, to
     // the process that starts in this one's place.
     pub(crate) fn carry_across_exec(command: &mut std::process::Command) {
@@ -799,6 +848,7 @@ mod wiring {
         {
             command.env(STORAGE_ENV, storage.to_line());
         }
+        command.env(OFF_WIFI_ENV, if off_wifi() { "1" } else { "0" });
         instance_lock_exec::carry_across_exec(command);
     }
 
@@ -812,6 +862,7 @@ mod wiring {
         let Some(outbox) = OUTBOX.get().cloned() else {
             return;
         };
+        tokio::spawn(follow_wifi(state.clone()));
         let finished = torrents.as_ref().map(TorrentService::subscribe_finished);
         tokio::spawn(follow_activity(
             state.clone(),
@@ -1197,6 +1248,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_wifi_line_says_whether_the_device_is_off_it() {
+        let parse = |line: &[u8]| AppLine::parse(line);
+        assert_eq!(
+            parse(br#"{"type":"wifi","off":true}"#),
+            Some(AppLine::OffWifi(true))
+        );
+        assert_eq!(
+            parse(br#"{"type":"wifi","off":false}"#),
+            Some(AppLine::OffWifi(false))
+        );
+        assert_eq!(parse(br#"{"type":"wifi"}"#), None);
     }
 
     #[test]

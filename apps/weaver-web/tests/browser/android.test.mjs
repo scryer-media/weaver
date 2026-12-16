@@ -36,10 +36,11 @@ async function open({
   query = "",
   hash = "",
   viewport = { width: 960, height: 540 },
+  touch = form === "phone",
 } = {}) {
   const context = await browser.newContext({
     viewport,
-    hasTouch: form === "phone",
+    hasTouch: touch,
     userAgent: form === null ? WEBVIEW : `${WEBVIEW} WeaverAndroid/1 (${form})`,
   });
   const page = await context.newPage();
@@ -128,26 +129,14 @@ test("an ordinary browser gets none of the app's additions", async () => {
   await context.close();
 });
 
-// A tap a few pixels off a small control on a phone, as a thumb lands.
-async function tapOff(page, locator, side, by) {
-  const box = await locator.boundingBox();
-  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  const point = {
-    below: { x: middle.x, y: box.y + box.height + by },
-    left: { x: box.x - by, y: middle.y },
-    right: { x: box.x + box.width + by, y: middle.y },
-  }[side];
-  await page.touchscreen.tap(point.x, point.y);
-}
-
-test("on a phone a tap just off a row's pause or remove button reaches that one", async () => {
+test("on a phone a card's pause button pauses, and the rest of the card opens the download", async () => {
   const { page, context, errors } = await open({
     form: "phone",
     viewport: { width: 360, height: 800 },
   });
-  const pause = page.getByTestId("queue-entry-pause").first();
-  // The button beside pause; the row's region also carries this name.
-  const remove = pause.locator("xpath=following-sibling::button[1]");
+  const pause = page
+    .getByTestId("queue-row-1")
+    .getByTestId("queue-entry-pause");
   await pause.waitFor();
   const pauses = () =>
     page.evaluate(
@@ -155,34 +144,24 @@ test("on a phone a tap just off a row's pause or remove button reaches that one"
         window.androidFixture.asked.filter((name) => name === "PauseJob")
           .length,
     );
-  const asking = page.getByRole("dialog", { name: "Cancel download" });
+  const box = await pause.boundingBox();
+  assert.ok(
+    box.width >= 44 && box.height >= 44,
+    "the button is a whole target",
+  );
 
-  // Below the pause button, and on its outer side: a pause, no question.
-  for (const side of ["below", "left"]) {
-    const before = await pauses();
-    await tapOff(page, pause, side, 6);
-    await page.waitForFunction(
-      (before) =>
-        window.androidFixture.asked.filter((name) => name === "PauseJob")
-          .length > before,
+  const before = await pauses();
+  await pause.tap();
+  await page.waitForFunction(
+    (before) =>
+      window.androidFixture.asked.filter((name) => name === "PauseJob").length >
       before,
-    );
-    assert.equal(
-      await asking.count(),
-      0,
-      `a tap ${side} of pause asked to remove`,
-    );
-  }
+    before,
+  );
+  assert.ok(!page.url().includes("/jobs/"), "the pause opened the download");
 
-  // Below the remove button, and on its outer side: the question, no pause.
-  for (const side of ["below", "right"]) {
-    const before = await pauses();
-    await tapOff(page, remove, side, 6);
-    await asking.waitFor();
-    assert.equal(await pauses(), before, `a tap ${side} of remove paused`);
-    await page.keyboard.press("Escape");
-    await asking.waitFor({ state: "detached" });
-  }
+  await page.getByTestId("queue-row-2").getByTestId("queue-entry-name").tap();
+  await page.waitForURL(/\/jobs\/2$/);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -232,6 +211,23 @@ test("the app hears hello and the live colours, again on every change", async ()
   const light = (await posted(page, "appearance")).at(-1);
   assert.equal(light.dark, false);
   assert.notEqual(light.colors.app, dark.colors.app);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a fixed palette is told again when the system's scheme changes", async () => {
+  const { page, context, errors } = await open();
+  await page.evaluate(() => window.androidFixture.appearance("DARK"));
+  const night = await page.evaluate(
+    () => matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  // The app keeps one palette for each scheme of the system, and this page
+  // looks the same under both.
+  const sent = (await posted(page, "appearance")).length;
+  await page.emulateMedia({ colorScheme: night ? "light" : "dark" });
+  await postedCount(page, "appearance", sent + 1);
+  const [before, after] = (await posted(page, "appearance")).slice(-2);
+  assert.deepEqual(after, before);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -555,6 +551,43 @@ test("a file the page makes goes to the app in parts, each after the last answer
   await context.close();
 });
 
+test("a downloaded file to open goes to the app by its path, and the app's refusal comes back", async () => {
+  const { page, context, errors } = await open({ form: "phone" });
+  const ask = (path) =>
+    page.evaluate(async (path) => {
+      const { openWithAndroid } = await import("/src/lib/android-bridge.ts");
+      window.opening = openWithAndroid(path).then(
+        () => "opened",
+        (error) => error.message,
+      );
+    }, path);
+  const film = '/storage/emulated/0/Android/media/app/complete/A "b" é.mkv';
+  await ask(film);
+  await postedCount(page, "openFile", 1);
+  const [first] = await posted(page, "openFile");
+  assert.equal(first.path, film);
+  await deliver(page, {
+    type: "opened",
+    id: first.id,
+    ok: true,
+    message: "",
+  });
+  assert.equal(await page.evaluate(() => window.opening), "opened");
+  await ask("/gone.mkv");
+  await postedCount(page, "openFile", 2);
+  const second = (await posted(page, "openFile"))[1];
+  assert.notEqual(second.id, first.id);
+  await deliver(page, {
+    type: "opened",
+    id: second.id,
+    ok: false,
+    message: "No app",
+  });
+  assert.equal(await page.evaluate(() => window.opening), "No app");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a press with nothing focused only brings focus back", async () => {
   const { page, context, errors } = await open();
   const add = page.getByTestId("add-open");
@@ -718,7 +751,7 @@ test("a setup code in the address fills the form and leaves the address", async 
   await context.close();
 });
 
-test("a phone's queue row is its name with the buttons, its bar, and its figures", async () => {
+test("a phone's queue card is its name, its figures on one line, its bar, and the pause button", async () => {
   const { page, context, errors } = await open({
     form: "phone",
     viewport: { width: 360, height: 800 },
@@ -731,31 +764,396 @@ test("a phone's queue row is its name with the buttons, its bar, and its figures
       return { top, bottom, left, right };
     };
     const find = (selector) => box(row.querySelector(selector));
-    const texts = [...row.querySelectorAll("*")].filter(
-      (element) => element.children.length === 0 && element.checkVisibility(),
-    );
-    const text = (wanted) =>
-      texts.filter((element) => wanted.test(element.textContent.trim()));
     return {
       row: box(row),
       name: find("[data-testid=queue-entry-name]"),
       pause: find("[data-testid=queue-entry-pause]"),
       bar: find(".wv-meter"),
       status: find("[data-testid^=queue-entry-status]"),
-      size: box(text(/^[\d.]+ [KMGT]B$/)[0]),
-      percentages: text(/^\d+%$/).length,
+      size: box(
+        [...row.querySelectorAll("span")].find(
+          (element) =>
+            element.checkVisibility() &&
+            /^[\d.]+ [KMGT]B/.test(element.textContent.trim()),
+        ),
+      ),
     };
   });
   const middle = ({ top, bottom }) => (top + bottom) / 2;
   const within = (inner, outer) =>
     middle(inner) > outer.top && middle(inner) < outer.bottom;
-  assert.ok(within(layout.name, layout.pause), "the buttons are by the name");
   assert.ok(layout.pause.left >= layout.name.right);
-  assert.ok(layout.bar.top >= layout.name.bottom);
-  assert.ok(layout.status.top >= layout.bar.bottom);
+  assert.ok(layout.pause.right <= layout.row.right);
+  assert.ok(layout.status.top >= layout.name.bottom);
+  assert.ok(layout.bar.top >= layout.status.bottom);
   assert.ok(within(layout.size, layout.status), "the figures are one line");
-  assert.ok(layout.size.right <= layout.row.right);
-  assert.equal(layout.percentages, 1);
+  assert.ok(layout.size.right <= layout.pause.left);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone the bottom bar and More reach every screen, and a deeper screen has Back instead", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  const bar = page.getByTestId("bottom-nav");
+  await bar.waitFor();
+  for (const [screen, path] of [
+    ["history", /\/history$/],
+    ["monitoring", /\/monitoring/],
+    ["more", /\/more$/],
+    ["downloads", /\/android\.html$/],
+  ]) {
+    await page.getByTestId(`bottom-nav-${screen}`).tap();
+    await page.waitForURL(path);
+    await page
+      .getByTestId(`bottom-nav-${screen}`)
+      .and(page.locator('[aria-current="page"]'))
+      .waitFor();
+  }
+
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.waitForURL(/\/more$/);
+  await page.getByTestId("more-general").waitFor();
+  const links = await page
+    .locator('[data-testid^="more-"]:not([data-testid="more-search"])')
+    .evaluateAll((links) => links.map((link) => link.dataset.testid));
+  assert.ok(links.includes("more-general"), `settings listed: ${links}`);
+  const tools = ["nav-systemInfo", "nav-logs", "nav-inspectFile"];
+  for (const id of [...links, ...tools]) {
+    await page.getByTestId(id).tap();
+    await page.waitForURL((url) => !url.pathname.endsWith("/more"));
+    // A screen under More is a deeper one: Back, and no bottom bar.
+    await page.getByTestId("shell-back").waitFor();
+    assert.equal(await bar.count(), 0, `${id} kept the bottom bar`);
+    await page.getByTestId("shell-back").tap();
+    await page.waitForURL(/\/more$/);
+    await bar.waitFor();
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the touch variant and the touch hook agree: phones and tablets, never a fine pointer or the TV app", async () => {
+  for (const [form, viewport, touch, expected] of [
+    ["phone", { width: 412, height: 892 }, true, true],
+    ["phone", { width: 892, height: 412 }, true, true],
+    ["phone", { width: 1280, height: 800 }, true, true],
+    ["phone", { width: 800, height: 1280 }, true, true],
+    [null, { width: 1280, height: 800 }, true, true],
+    [null, { width: 1280, height: 800 }, false, false],
+    [null, { width: 768, height: 1024 }, false, false],
+    [null, { width: 412, height: 892 }, false, true],
+    ["tv", { width: 1280, height: 800 }, true, false],
+    ["tv", { width: 960, height: 540 }, false, false],
+  ]) {
+    const { page, context, errors } = await open({ form, viewport, touch });
+    const probe = page.getByTestId("touch-probe");
+    await probe.waitFor({ state: "attached" });
+    const seen = await probe.evaluate((element) => ({
+      hook: element.dataset.touch === "true",
+      css: getComputedStyle(element).display === "none",
+    }));
+    const where = `${form} ${viewport.width}x${viewport.height} touch=${touch}`;
+    assert.equal(seen.hook, expected, `hook at ${where}`);
+    assert.equal(seen.css, expected, `variant at ${where}`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+});
+
+test("on a phone a group of settings is a list of its own, and its screens go Back to it", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.getByTestId("more-networking").tap();
+  await page.waitForURL(/\/more\/networking$/);
+  const list = page.getByRole("navigation", { name: "Networking" });
+  await list.waitFor();
+  const panels = await list
+    .locator('[data-testid^="more-"]')
+    .evaluateAll((links) => links.map((link) => link.dataset.testid));
+  assert.ok(
+    panels.includes("more-networking/overview") &&
+      panels.includes("more-networking/dns"),
+    `networking listed: ${panels}`,
+  );
+  await page.getByTestId("more-networking/dns").tap();
+  await page.waitForURL(/\/settings\/networking\/dns$/);
+  await page.getByTestId("shell-back").tap();
+  await page.waitForURL(/\/more\/networking$/);
+  await page.getByTestId("shell-back").tap();
+  await page.waitForURL(/\/more$/);
+  await page.getByTestId("more-scripts").tap();
+  await page.waitForURL(/\/more\/scripts$/);
+  await page.getByTestId("more-scripts/list").waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone pressing and holding a card selects it, and taps then pick more", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 412, height: 892 },
+  });
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  const box = (id) => card(id).getByRole("checkbox");
+  const checked = (id) =>
+    box(id).and(page.locator('[aria-checked="true"]')).waitFor();
+  await card(2).waitFor();
+  // Before a hold the box is there for the keyboard only.
+  assert.ok(
+    (await box(2).locator("xpath=..").boundingBox()).width <= 1,
+    "the box shows",
+  );
+
+  // Held until it selects, then let go: the download stays closed.
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  const pause = await card(2)
+    .getByRole("button", { name: /^Pause / })
+    .boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await checked(2);
+  await page.mouse.up();
+  assert.ok(!page.url().includes("/jobs/"), "the hold opened the download");
+  await page
+    .getByRole("heading", { name: "1 selected", exact: true })
+    .waitFor();
+
+  // The box takes the pause button's place, and the name does not move.
+  assert.equal(
+    await card(2)
+      .getByRole("button", { name: /^Pause / })
+      .count(),
+    0,
+    "a selecting card keeps its pause button",
+  );
+  const picked = await box(2).boundingBox();
+  const centre = (rect) => [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  const [boxX, boxY] = centre(picked);
+  const [pauseX, pauseY] = centre(pause);
+  assert.ok(
+    Math.abs(boxX - pauseX) <= 2 && Math.abs(boxY - pauseY) <= 2,
+    `the box sits at ${boxX},${boxY}, the pause button sat at ${pauseX},${pauseY}`,
+  );
+  assert.deepEqual(
+    await card(2).getByTestId("queue-entry-name").boundingBox(),
+    name,
+    "the name moved when selection started",
+  );
+
+  // While selecting, a tap picks rather than opens.
+  await card(3).getByTestId("queue-entry-name").tap();
+  await checked(3);
+  await page
+    .getByRole("heading", { name: "2 selected", exact: true })
+    .waitFor();
+  assert.ok(!page.url().includes("/jobs/"), "the tap opened the download");
+
+  // The box is reachable from the keyboard as well.
+  await box(4).focus();
+  await page.keyboard.press("Space");
+  await checked(4);
+  await page
+    .getByRole("heading", { name: "3 selected", exact: true })
+    .waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("on a phone the selection count is never cut, and a repeated report shows again", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 320, height: 700 },
+  });
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  await card(2).waitFor();
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await card(2)
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await card(3).getByTestId("queue-entry-name").tap();
+
+  // Too narrow for the words: the number alone, with the words as its name.
+  const heading = page.getByRole("heading", {
+    name: "2 selected",
+    exact: true,
+  });
+  await heading.waitFor();
+  assert.equal((await heading.innerText()).trim(), "2");
+  await page.setViewportSize({ width: 412, height: 700 });
+  await heading.getByText("2 selected", { exact: true }).waitFor();
+
+  // The fixture refuses the pause; the same refusal twice is two reports.
+  const snackbar = page.getByTestId("shell-snackbar");
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await pause.click();
+  await snackbar.waitFor();
+  const first = await snackbar.innerText();
+  await snackbar.getByRole("button", { name: "Close" }).click();
+  await snackbar.waitFor({ state: "detached" });
+  await pause.click();
+  await snackbar.waitFor();
+  assert.equal(await snackbar.innerText(), first);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+/**
+ * The visible controls on the page that a finger cannot hit: under 44px tall,
+ * counting the band a small control takes taps from. A name inside a queue
+ * card is reached by tapping the card, and a field by its frame, so those are
+ * what is measured.
+ */
+const smallTargets = (page) =>
+  page.evaluate(() => {
+    const controls = document.querySelectorAll(
+      'button, a[href], select, input:not([type="hidden"]):not([type="file"]), [role="switch"], [role="radio"], [role="tab"], [role="menuitem"], [role="checkbox"]',
+    );
+    const small = [];
+    for (const control of controls) {
+      if (control.closest(".sr-only")) continue;
+      // A field's frame takes the tap, not only the text inside it.
+      const target =
+        control.closest(
+          '[data-testid^="queue-row-"], [data-testid^="history-row-"]',
+        ) ??
+        (control.tagName === "INPUT" ? control.closest("label") : null) ??
+        control;
+      const rect = target.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (getComputedStyle(target).visibility === "hidden") continue;
+      const band = getComputedStyle(target, "::after");
+      const reach =
+        band.content !== "none" && band.position === "absolute"
+          ? -Math.min(0, parseFloat(band.top) || 0) -
+            Math.min(0, parseFloat(band.bottom) || 0)
+          : 0;
+      if (rect.height + reach < 43.5)
+        small.push(
+          `${Math.round(rect.height + reach)}px ${control.dataset.testid ?? ""} "${(control.getAttribute("aria-label") ?? control.textContent ?? "").trim().slice(0, 40)}"`,
+        );
+    }
+    return small;
+  });
+
+test("on a phone every control on the main screens is at least 44px tall", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    viewport: { width: 360, height: 740 },
+  });
+  const check = async (screen) =>
+    assert.deepEqual(await smallTargets(page), [], `${screen}: too small`);
+  const card = (id) => page.getByTestId(`queue-row-${id}`);
+  await card(2).waitFor();
+  await check("Downloads");
+
+  await page.getByRole("button", { name: /^Sort by / }).click();
+  await page.getByRole("menu").waitFor();
+  await check("the sort menu");
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "detached" });
+
+  const name = await card(2).getByTestId("queue-entry-name").boundingBox();
+  await page.mouse.move(name.x + 4, name.y + name.height / 2);
+  await page.mouse.down();
+  await card(2)
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await check("Downloads while selecting");
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await page.getByTestId("add-open").waitFor();
+
+  await page.getByTestId("add-open").click();
+  await page.getByTestId("dialog-add").waitFor();
+  await check("the Add sheet");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("dialog-add").waitFor({ state: "detached" });
+
+  await page.getByTestId("bottom-nav-history").tap();
+  await page.getByTestId("history-row-902").waitFor();
+  await check("History");
+  const entry = await page.getByTestId("history-row-902").boundingBox();
+  await page.mouse.move(entry.x + 20, entry.y + 20);
+  await page.mouse.down();
+  await page
+    .getByTestId("history-row-902")
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.mouse.up();
+  await check("History while selecting");
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("dialog", { name: "1 selected" }).waitFor();
+  await check("the History selection sheet");
+  // An action in the sheet runs, and the sheet closes behind it.
+  await page
+    .getByRole("dialog", { name: "1 selected" })
+    .getByRole("button", { name: "Select every entry on this page" })
+    .click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page
+    .getByTestId("history-row-901")
+    .getByRole("checkbox")
+    .and(page.locator('[aria-checked="true"]'))
+    .waitFor();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+
+  await page.getByTestId("bottom-nav-monitoring").tap();
+  await page
+    .getByRole("img", { name: "Download speed over the last minute" })
+    .waitFor();
+  await check("Monitoring");
+  const dashboard = async (id, ready, screen) => {
+    await page.getByTestId(`monitoring-tab-${id}`).click();
+    await page
+      .getByTestId(`monitoring-tab-${id}`)
+      .and(page.locator('[aria-pressed="true"]'))
+      .waitFor();
+    await ready.waitFor();
+    await check(screen);
+  };
+  await dashboard(
+    "providers",
+    page.getByText("Average speed per day", { exact: true }),
+    "Monitoring providers",
+  );
+  await dashboard(
+    "integrity",
+    page.getByTestId("integrity-no-repairs"),
+    "Monitoring integrity",
+  );
+  await dashboard(
+    "engine",
+    page.getByTestId("monitoring-providers"),
+    "the pipeline dashboard",
+  );
+
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.getByTestId("more-general").waitFor();
+  await check("More");
+
+  await page.evaluate(() => window.androidFixture.navigate("/settings"));
+  await page.getByTestId("shell-back").waitFor();
+  await check("Settings");
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  await page.getByTestId("field-row-maxRetries").waitFor();
+  await check("General settings");
+  await page.getByTestId("field-row-maxRetries").click();
+  await page.getByRole("dialog", { name: "Article retries" }).waitFor();
+  await check("a settings sheet");
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -765,7 +1163,8 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
     form: "phone",
     viewport: { width: 800, height: 360 },
   });
-  const second = page.getByRole("button", {
+  // Sideways a phone is wide enough for the touch layout's rail and cards.
+  const second = page.getByRole("checkbox", {
     name: "Select Fixture Release 2 1080p",
   });
   await second.waitFor();
@@ -789,10 +1188,11 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
       `a row at ${top}-${bottom} is cut by the list at ${list[0]}-${list[1]}`,
     );
   }
-  // The pager moved to the end of the list rather than going away.
-  await page
-    .getByTestId("pagination-page-size-option-50")
-    .waitFor({ state: "attached" });
+  // As cards, one page of jobs draws no pager, as on a phone held upright.
+  assert.equal(
+    await page.getByTestId("pagination-page-size-option-50").count(),
+    0,
+  );
   assert.deepEqual(errors, []);
   await context.close();
 });

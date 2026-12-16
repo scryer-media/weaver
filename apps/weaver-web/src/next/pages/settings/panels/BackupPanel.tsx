@@ -616,6 +616,7 @@ export function BackupPanel() {
       kind: "section",
       id: "export",
       title: t("next.settings.panel.backup"),
+      noteIsHelp: true,
       note: t("next.backup.exportNote"),
       fields: [
         {

@@ -97,6 +97,7 @@ const ko: LocaleDictionary = {
   "jobs.serverQuotaBadge": "서버 할당량",
   "jobs.serverQuotaEta": "서버 할당량 대기 중",
   "jobs.speedTestBadge": "측정중",
+  "jobs.wifiBadge": "Wi-Fi 없음",
 
   // Table headers
   "table.name": "이름",

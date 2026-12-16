@@ -4,7 +4,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { NetworkFlow as Flow } from "@/lib/networking";
-import { DetailBlock } from "../../components/chrome";
+import { DetailBlock, Eyebrow } from "../../components/chrome";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { useNetworkingWorkspace } from "./data";
 import { useFlowDns } from "./dns-choices";
 import { type FlowTarget } from "./NetworkFlow";
@@ -15,6 +16,9 @@ import { FlowPreview } from "./FlowPreview";
  * leaves on, drawn small in its panel. Picking the drawing opens it full size,
  * where every box opens its editor as on the networking overview; with one
  * route, Edit route opens that route's editor straight away.
+ *
+ * On touch each route is its card, as on the networking overview, at the
+ * width the page gives it.
  *
  * Nothing is read until the job's routes are known, and a reader who may not
  * see the networking settings gets no panel.
@@ -41,6 +45,7 @@ export function JobRouteFlow({
   ) => ReactNode;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const workspace = useNetworkingWorkspace("overview");
   const { data, error, flow, consumers, message } = workspace;
   // Where each leg's names are looked up, and what answers them. Read once the
@@ -73,6 +78,43 @@ export function JobRouteFlow({
     return null;
   }
   const only = shown.length === 1 ? shown[0]! : null;
+  const preview = (
+    <FlowPreview
+      workspace={{ ...workspace, data }}
+      dns={flowDns}
+      flow={shownFlow}
+      consumers={shown}
+      note={title}
+      editing={editing}
+      onEdit={setEditing}
+      proxyEditor={proxyEditor}
+      touch={touch}
+    />
+  );
+
+  if (touch) {
+    return (
+      <section
+        id="network"
+        aria-label={t("next.job.network")}
+        className="flex min-w-0 flex-none flex-col [&>:last-child>:first-child]:mt-0"
+      >
+        <div className="flex min-h-11 items-center gap-3 pr-3 pl-7">
+          <Eyebrow tone="rail">{t("next.job.network")}</Eyebrow>
+          {only ? (
+            <button
+              type="button"
+              className="ml-auto flex min-h-11 cursor-pointer items-center px-4 font-wv-mono text-[13px] text-wv-secondary active:text-wv-fg"
+              onClick={() => setEditing({ kind: "route", consumer: only.key })}
+            >
+              {t("next.job.editRoute")}
+            </button>
+          ) : null}
+        </div>
+        {preview}
+      </section>
+    );
+  }
 
   return (
     <DetailBlock
@@ -92,16 +134,7 @@ export function JobRouteFlow({
         ) : undefined
       }
     >
-      <FlowPreview
-        workspace={{ ...workspace, data }}
-        dns={flowDns}
-        flow={shownFlow}
-        consumers={shown}
-        note={title}
-        editing={editing}
-        onEdit={setEditing}
-        proxyEditor={proxyEditor}
-      />
+      {preview}
     </DetailBlock>
   );
 }

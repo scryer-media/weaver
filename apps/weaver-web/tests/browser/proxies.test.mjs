@@ -46,6 +46,9 @@ async function shot(page, name) {
   }
 }
 const daemon = (page) => page.evaluate(() => window.proxiesFixture);
+/** The last proxy save the daemon was sent; a read of the proxies' origins follows each save. */
+const lastSave = (held) =>
+  held.requests.findLast((request) => request.name === "SaveProxyProfile");
 const action = (scope, name) =>
   scope.getByRole("button", { name, exact: true });
 const field = (scope, name) => scope.getByLabel(name, { exact: true });
@@ -306,7 +309,7 @@ test("a pasted configuration is checked as it is typed, and Parse fills the form
     await action(editor, "Save").click();
     await page.getByText("Pasted", { exact: true }).waitFor();
     const held = await daemon(page);
-    assert.deepEqual(held.requests.at(-1), {
+    assert.deepEqual(lastSave(held), {
       name: "SaveProxyProfile",
       variables: { id: null, input: { name: "Pasted", ...FILLED, mtu: 1400 } },
     });
@@ -356,7 +359,7 @@ test("a configuration file dropped on the target or chosen through it is read, i
     await field(editor, "Name").fill("Uploaded");
     await action(editor, "Save").click();
     await page.getByText("Uploaded", { exact: true }).waitFor();
-    assert.deepEqual((await daemon(page)).requests.at(-1), {
+    assert.deepEqual(lastSave(await daemon(page)), {
       name: "SaveProxyProfile",
       variables: { id: null, input: { name: "Uploaded", ...FILLED } },
     });
@@ -705,7 +708,7 @@ test("SSH signs in with an Ed25519 or ML-DSA key and has no password", async () 
     await page.getByText("Bastion", { exact: true }).waitFor();
     // Whatever holds the table is told, so its own list of proxies can follow.
     assert.equal((await daemon(page)).changes, 1);
-    const input = (await daemon(page)).requests.at(-1).variables.input;
+    const input = lastSave(await daemon(page)).variables.input;
     assert.equal(input.kind, "SSH");
     assert.equal(input.username, "operator");
     assert.equal(input.privateKey, "fixture-ed25519-key");
@@ -746,7 +749,7 @@ test("a proxy keeps no DNS setting, and a WireGuard proxy keeps its tunnel's own
     }
     await action(seedbox, "Save").click();
     await seedbox.waitFor({ state: "detached" });
-    let input = (await daemon(page)).requests.at(-1).variables.input;
+    let input = lastSave(await daemon(page)).variables.input;
     assert.equal("dns" in input, false);
     assert.deepEqual(input.dnsServers, []);
 
@@ -768,7 +771,7 @@ test("a proxy keeps no DNS setting, and a WireGuard proxy keeps its tunnel's own
     await servers.fill("10.6.0.1\nfd00::1");
     await action(amsterdam, "Save").click();
     await amsterdam.waitFor({ state: "detached" });
-    input = (await daemon(page)).requests.at(-1).variables.input;
+    input = lastSave(await daemon(page)).variables.input;
     assert.deepEqual(input.dnsServers, ["10.6.0.1", "fd00::1"]);
     // Opened again, the servers read as they were saved.
     const saved = await editing(page, "Amsterdam");

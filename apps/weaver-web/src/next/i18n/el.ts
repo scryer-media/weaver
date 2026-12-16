@@ -67,6 +67,7 @@ export const nextEl: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} διαδοχικές αποτυχίες",
   "next.attention.quotaReached": "Εξαντλήθηκε η ποσόστωση του παρόχου",
   "next.attention.scheduleHold": "Οι λήψεις έχουν ανασταλεί από χρονοπρόγραμμα",
+  "next.attention.waitingForWifi": "Αναμονή για Wi-Fi",
   "next.attention.resumes": "συνέχιση {{time}}",
   "next.provider.state.healthy": "υγιής",
   "next.provider.state.degraded": "υποβαθμισμένος",
@@ -569,6 +570,7 @@ export const nextEl: LocaleDictionary = {
   "next.analyzer.report": "Αναφορά",
   "next.job.download": "Λήψη",
   "next.job.downloadFileTitle": "Λήψη: {{name}}",
+  "next.job.openFileTitle": "Άνοιγμα: {{name}}",
   "next.job.fileSaving": "Αποθήκευση: {{name}}",
   "next.job.copiedPath": "Αντιγράφηκε η διαδρομή: {{name}}",
   "next.job.copy": "Αντιγραφή",
@@ -2474,6 +2476,10 @@ export const nextEl: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Επεξεργασία προφίλ DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Επεξεργασία λίστας διακομιστών DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Χρήση εφεδρικής",
+  "next.networking.flow.fallbacks.one": "{{count}} εφεδρική",
+  "next.networking.flow.fallbacks.other": "{{count}} εφεδρικές",
+  "next.networking.flow.noFallback": "Χωρίς εφεδρική",
   "next.networking.flow.killSwitchNote":
     "χωρίς proxy, και η απευθείας σύνδεση είναι απενεργοποιημένη",
   "next.networking.flow.pool": "Δεξαμενή",
@@ -2736,6 +2742,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Σε αναμονή λόγω παύσης",
   "next.torrents.stated.HELD_SCHEDULED": "Σε αναμονή λόγω χρονοπρογράμματος",
   "next.torrents.stated.HELD_SPEED_TEST": "Σε αναμονή για δοκιμή ταχύτητας",
+  "next.torrents.stated.HELD_WIFI": "Σε αναμονή μέχρι να επανέλθει το Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Αναζήτηση peer από tracker",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Αναζήτηση peer από tracker, DHT και LSD",
@@ -2931,6 +2938,8 @@ export const nextEl: LocaleDictionary = {
   "next.addNzb.link": "Σύνδεσμος",
   "next.addNzb.paused": "Προσθήκη σε παύση",
   "next.addNzb.existingDir": "Συνέχιση από",
+  "next.addNzb.chooseFile": "Επιλογή αρχείου",
+  "next.addNzb.pasteLink": "Επικόλληση συνδέσμου",
   "next.networking.egress.quota": "Ποσόστωση",
   "next.networking.egress.enabled": "Ενεργή",
   "next.networking.egress.systemHelp":
@@ -3293,6 +3302,8 @@ export const nextEl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "εβδομάδα {{week}} · μήνας {{month}} · σύνολο {{all}}",
   "next.overview.last30": "Τελευταίες 30 ημέρες",
+  "next.overview.minuteAgo": "πριν από 1 λεπτό",
+  "next.overview.speedTrail": "Ταχύτητα λήψης το τελευταίο λεπτό",
   "next.overview.allUp": "όλοι σε λειτουργία",
   "next.overview.downloads": "Λήψεις",
   "next.overview.running": "Σε εκτέλεση",
@@ -3865,4 +3876,11 @@ export const nextEl: LocaleDictionary = {
     "Τα αρχεία δημοσιεύονται με τα δικά τους ονόματα και τίποτα δεν διατηρεί τους φακέλους τους: μια λήψη τα βάζει όλα σε έναν φάκελο.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Περισσότερα",
+  "next.shell.mainNavigation": "Κύρια πλοήγηση",
+  "next.more.tools": "Εργαλεία",
+  "next.downloads.leftShort": "απομένουν {{size}}",
+  "next.downloads.left.one": "Απομένει {{count}} λήψη",
+  "next.downloads.left.other": "Απομένουν {{count}} λήψεις",
+  "next.appearance.customProgress": "Προσαρμοσμένα",
 };

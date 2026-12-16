@@ -14,6 +14,9 @@ sealed interface WebMessage {
     data class Appearance(val palette: Palette) : WebMessage
     data object OpenDevice : WebMessage
 
+    /** Show a downloaded file in another app. */
+    data class OpenFile(val id: Int, val path: String) : WebMessage
+
     /** One part of a file the page made. The first carries its name; `last` ends it. */
     class Save(val id: Int, val name: String?, val mime: String?, val bytes: ByteArray, val last: Boolean) : WebMessage
 }
@@ -51,12 +54,20 @@ object Bridge {
                 "hello" -> WebMessage.Hello
                 "openDevice" -> WebMessage.OpenDevice
                 "appearance" -> appearance(record)
+                "openFile" -> openFile(record)
                 "save" -> save(record)
                 else -> null
             }
         } catch (_: JSONException) {
             null
         }
+    }
+
+    private fun openFile(record: JSONObject): WebMessage.OpenFile? {
+        val id = record.get("id") as? Int ?: return null
+        val path = record.get("path") as? String ?: return null
+        if (!path.startsWith('/') || path.any { it == '\u0000' }) return null
+        return WebMessage.OpenFile(id, path)
     }
 
     private fun save(record: JSONObject): WebMessage.Save? {
@@ -71,8 +82,13 @@ object Bridge {
     }
 
     /** The answer to one part of a file: go on (or done), or why it failed. */
-    fun saveAnswer(id: Int, failure: String?): String =
-        JSONObject().put("type", "saved").put("id", id).put("ok", failure == null).put("message", failure.orEmpty()).toString()
+    fun saveAnswer(id: Int, failure: String?): String = answer("saved", id, failure)
+
+    /** The answer to a file to open: another app has it, or why none does. */
+    fun openFileAnswer(id: Int, failure: String?): String = answer("opened", id, failure)
+
+    private fun answer(type: String, id: Int, failure: String?): String =
+        JSONObject().put("type", type).put("id", id).put("ok", failure == null).put("message", failure.orEmpty()).toString()
 
     private fun appearance(record: JSONObject): WebMessage.Appearance? {
         val dark = record.get("dark") as? Boolean ?: return null

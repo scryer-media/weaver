@@ -23,6 +23,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
 import { Dialog } from "@/next/components/Dialog";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { Cell, GridHeader, GridRow } from "@/next/components/rows";
 import {
   PrimaryButton,
@@ -50,6 +51,8 @@ interface DirectoryListing {
 type Stop = { path: string | null; select?: string };
 
 const ROW_HEIGHT = 34;
+/** A row is a finger tall on a touch screen. */
+const TOUCH_ROW_HEIGHT = 44;
 const COLUMNS = "minmax(0,1fr) auto";
 
 function failureMessage(error: {
@@ -410,7 +413,7 @@ function DirectoryBrowserSession({
           onClick={
             parent === null || busy ? undefined : () => void browse(parent)
           }
-          className="h-[34px] flex-none border-b border-wv-hairline px-4 sm:px-[22px]"
+          className="h-[34px] flex-none border-b border-wv-hairline px-4 sm:px-[22px] wv-touch:h-11"
         >
           <Cell
             mono
@@ -501,11 +504,12 @@ const EntryList = memo(function EntryList({
   onActivate: (entry: ListedEntry) => void;
 }) {
   const t = useTranslate();
+  const rowHeight = useTouchLayout() ? TOUCH_ROW_HEIGHT : ROW_HEIGHT;
   const virtualizer = useVirtualizer({
     count: loading || error !== null ? 0 : shown.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => shown[index]?.path ?? index,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 12,
     useFlushSync: false,
   });
@@ -545,7 +549,7 @@ const EntryList = memo(function EntryList({
                 key={item.key}
                 className="absolute top-0 left-0 w-full"
                 style={{
-                  height: ROW_HEIGHT,
+                  height: rowHeight,
                   transform: `translateY(${item.start}px)`,
                 }}
               >

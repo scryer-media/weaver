@@ -13,6 +13,7 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { DetailBlock, EmptyState } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { postingRefusal } from "./refusal";
 import {
   PrimaryButton,
@@ -47,6 +48,7 @@ type Editing =
 /** The saved posting defaults and profiles: listed, edited and deleted. */
 export function PostingLayers() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [{ data, error }, reexecute] = useQuery<PostingLayersData>({
     query: POSTING_LAYERS_QUERY,
   });
@@ -118,7 +120,7 @@ export function PostingLayers() {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <DetailBlock
         title={t("next.posting.defaults")}
-        note={t("next.posting.defaultsNote")}
+        note={touch ? undefined : t("next.posting.defaultsNote")}
         right={
           editing?.kind === "defaults" ? undefined : (
             <SecondaryButton
@@ -176,7 +178,7 @@ export function PostingLayers() {
             <GridRow
               key={profile.name}
               columns="minmax(0, 1fr) auto auto"
-              className="h-10 border-b border-wv-hairline"
+              className="h-10 border-b border-wv-hairline wv-touch:h-12"
             >
               <Cell mono>{profile.name}</Cell>
               <RowIconButton

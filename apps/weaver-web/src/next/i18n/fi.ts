@@ -67,6 +67,7 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",
   "next.provider.state.degraded": "heikentynyt",
@@ -556,6 +557,7 @@ export const nextFi: LocaleDictionary = {
   "next.analyzer.report": "Raportti",
   "next.job.download": "Lataa",
   "next.job.downloadFileTitle": "Lataa {{name}}",
+  "next.job.openFileTitle": "Avaa {{name}}",
   "next.job.fileSaving": "Tallennetaan {{name}}",
   "next.job.copiedPath": "Polku kopioitu: {{name}}",
   "next.job.copy": "Kopioi",
@@ -2422,6 +2424,10 @@ export const nextFi: LocaleDictionary = {
     "{{profile}} tarkistaa DNSSEC:n, ja vain WireGuard-tunnelin hakuja voidaan tarkistaa, joten tämän haaran yhteydet epäonnistuvat.",
   "next.networking.flow.dnsEditProfile": "Muokkaa DNS-profiilia {{profile}}",
   "next.networking.flow.dnsEditList": "Muokkaa DNS-palvelinluetteloa {{list}}",
+  "next.networking.flow.fallbackInUse": "Varareitti käytössä",
+  "next.networking.flow.fallbacks.one": "{{count}} varareitti",
+  "next.networking.flow.fallbacks.other": "{{count}} varareittiä",
+  "next.networking.flow.noFallback": "Ei varareittiä",
   "next.networking.flow.killSwitchNote":
     "ei välityspalvelinta, ja suora yhteys on pois päältä",
   "next.networking.flow.pool": "Pooli",
@@ -2679,6 +2685,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Pidossa keskeytyksen vuoksi",
   "next.torrents.stated.HELD_SCHEDULED": "Pidossa aikataulun vuoksi",
   "next.torrents.stated.HELD_SPEED_TEST": "Pidossa nopeustestin ajan",
+  "next.torrents.stated.HELD_WIFI": "Pidossa, kunnes Wi-Fi palaa",
   "next.torrents.stated.FETCH_TRACKERS":
     "Kysytään vertaisia seurantapalvelimilta",
   "next.torrents.stated.FETCH_DISCOVERY":
@@ -2874,6 +2881,8 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.link": "Linkki",
   "next.addNzb.paused": "Lisää keskeytettynä",
   "next.addNzb.existingDir": "Jatka hakemistosta",
+  "next.addNzb.chooseFile": "Valitse tiedosto",
+  "next.addNzb.pasteLink": "Liitä linkki",
   "next.networking.egress.quota": "Kiintiö",
   "next.networking.egress.enabled": "Käytössä",
   "next.networking.egress.systemHelp":
@@ -3230,6 +3239,8 @@ export const nextFi: LocaleDictionary = {
   "next.overview.dataPeriods":
     "viikko {{week}} · kuukausi {{month}} · kaikki {{all}}",
   "next.overview.last30": "Viimeiset 30 päivää",
+  "next.overview.minuteAgo": "1 min sitten",
+  "next.overview.speedTrail": "Latausnopeus viimeisen minuutin ajalta",
   "next.overview.allUp": "kaikki ylhäällä",
   "next.overview.downloads": "Lataukset",
   "next.overview.running": "Käynnissä",
@@ -3781,4 +3792,11 @@ export const nextFi: LocaleDictionary = {
     "Tiedostot postataan omilla nimillään, eikä mikään säilytä niiden kansioita: lataus laittaa ne kaikki yhteen kansioon.",
   "next.posting.lastTry.messageId": "Message-ID",
   "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Lisää",
+  "next.shell.mainNavigation": "Päävalikko",
+  "next.more.tools": "Työkalut",
+  "next.downloads.leftShort": "{{size}} jäljellä",
+  "next.downloads.left.one": "{{count}} lataus jäljellä",
+  "next.downloads.left.other": "{{count}} latausta jäljellä",
+  "next.appearance.customProgress": "Mukautettu",
 };

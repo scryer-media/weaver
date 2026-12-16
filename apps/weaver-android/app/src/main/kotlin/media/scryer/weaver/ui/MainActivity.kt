@@ -258,7 +258,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
 
     private fun paintBars() {
         val p = palette
-        root.setBackgroundColor(if (screen == Screen.FIRST_RUN) p.app else p.chrome)
+        root.setBackgroundColor(if (screen == Screen.WEB) p.chrome else p.app)
         WindowCompat.getInsetsController(window, root).apply {
             isAppearanceLightStatusBars = !p.dark
             isAppearanceLightNavigationBars = !p.dark
@@ -306,6 +306,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         return DeviceFacts(
             storage = storage,
             pickedStorage = app.settings.storageRoot,
+            wifiOnly = app.settings.wifiOnly,
             startOnBoot = app.settings.startOnBoot,
             batteryUnrestricted = power.isIgnoringBatteryOptimizations(packageName),
             canChangeBattery = batteryIntent.resolveActivity(packageManager) != null,
@@ -438,6 +439,11 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         if (screen == Screen.WEB) web.load(origin, FOLDER_SETTINGS_PATH)
     }
 
+    override fun setWifiOnly(enabled: Boolean) {
+        app.settings.wifiOnly = enabled
+        renderNative(force = false)
+    }
+
     override fun setStartOnBoot(enabled: Boolean) {
         app.settings.startOnBoot = enabled
         renderNative(force = false)
@@ -487,6 +493,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 deviceRequested = true
                 render()
             }
+            is WebMessage.OpenFile -> openFromPage(message)
             is WebMessage.Save -> saveFromPage(message)
             WebMessage.Hello -> Unit
         }
@@ -501,6 +508,24 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 saved.getOrNull()?.let { name ->
                     Toast.makeText(this, getString(R.string.download_saved, name), Toast.LENGTH_LONG).show()
                 }
+            }
+        }
+    }
+
+    private fun openFromPage(request: WebMessage.OpenFile) {
+        background.execute {
+            val view = OpenFile.intent(applicationContext, request.path)
+            main.post {
+                val failure = when {
+                    view == null -> R.string.open_file_missing
+                    else -> try {
+                        startActivity(view)
+                        null
+                    } catch (_: ActivityNotFoundException) {
+                        R.string.open_file_no_app
+                    }
+                }
+                web.post(Bridge.openFileAnswer(request.id, failure?.let { getString(it) }))
             }
         }
     }

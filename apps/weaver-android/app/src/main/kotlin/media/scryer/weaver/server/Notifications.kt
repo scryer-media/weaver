@@ -76,7 +76,7 @@ object Notifications {
             }
             else -> {
                 title = context.getString(R.string.state_running)
-                text = activityText(context, state.activity)
+                text = activityText(context, state)
             }
         }
         return title to text
@@ -84,7 +84,7 @@ object Notifications {
 
     private fun key(state: ServerState, title: String): String {
         val activity = state.activity
-        return "${state.phase}|$title|${activity?.active ?: -1}|${activity?.paused ?: false}"
+        return "${state.phase}|$title|${activity?.active ?: -1}|${activity?.paused ?: false}|${state.offWifi}"
     }
 
     private fun build(context: Context, title: String, text: String): Notification {
@@ -113,7 +113,9 @@ object Notifications {
         return builder.build()
     }
 
-    fun activityText(context: Context, activity: HostMessage.Activity?): String {
+    fun activityText(context: Context, state: ServerState): String {
+        if (state.offWifi) return context.getString(R.string.activity_off_wifi)
+        val activity = state.activity
         if (activity == null || activity.active == 0) {
             return context.getString(if (activity?.paused == true) R.string.activity_paused else R.string.activity_idle)
         }

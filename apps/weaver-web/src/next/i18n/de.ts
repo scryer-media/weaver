@@ -70,6 +70,7 @@ export const nextDe: LocaleDictionary = {
   "next.attention.quotaReached": "Anbieter-Kontingent erreicht",
   "next.attention.scheduleHold":
     "Downloads werden durch einen Zeitplan angehalten",
+  "next.attention.waitingForWifi": "Warten auf WLAN",
   "next.attention.resumes": "weiter um {{time}}",
   "next.provider.state.healthy": "fehlerfrei",
   "next.provider.state.degraded": "beeinträchtigt",
@@ -574,6 +575,7 @@ export const nextDe: LocaleDictionary = {
   "next.analyzer.report": "Bericht",
   "next.job.download": "Herunterladen",
   "next.job.downloadFileTitle": "{{name}} herunterladen",
+  "next.job.openFileTitle": "{{name}} öffnen",
   "next.job.fileSaving": "{{name}} wird gespeichert",
   "next.job.copiedPath": "Pfad von {{name}} kopiert",
   "next.job.copy": "Kopieren",
@@ -2463,6 +2465,10 @@ export const nextDe: LocaleDictionary = {
     "{{profile}} prüft DNSSEC, und nur die Auflösungen eines WireGuard-Tunnels lassen sich prüfen, daher schlagen die Verbindungen dieses Abschnitts fehl.",
   "next.networking.flow.dnsEditProfile": "DNS-Profil {{profile}} bearbeiten",
   "next.networking.flow.dnsEditList": "DNS-Serverliste {{list}} bearbeiten",
+  "next.networking.flow.fallbackInUse": "Ausweichweg aktiv",
+  "next.networking.flow.fallbacks.one": "{{count}} Ausweichweg",
+  "next.networking.flow.fallbacks.other": "{{count}} Ausweichwege",
+  "next.networking.flow.noFallback": "Kein Ausweichweg",
   "next.networking.flow.killSwitchNote": "kein Proxy, direkt ist aus",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · Pool",
@@ -2719,6 +2725,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.stated.HELD_SCHEDULED": "Durch den Zeitplan angehalten",
   "next.torrents.stated.HELD_SPEED_TEST":
     "Für einen Geschwindigkeitstest angehalten",
+  "next.torrents.stated.HELD_WIFI": "Angehalten, bis WLAN wieder da ist",
   "next.torrents.stated.FETCH_TRACKERS": "Frage Tracker nach Peers",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frage Tracker, DHT und LSD nach Peers",
@@ -2914,6 +2921,8 @@ export const nextDe: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Pausiert hinzufügen",
   "next.addNzb.existingDir": "Fortsetzen aus",
+  "next.addNzb.chooseFile": "Datei wählen",
+  "next.addNzb.pasteLink": "Link einfügen",
   "next.networking.egress.quota": "Kontingent",
   "next.networking.egress.enabled": "Aktiviert",
   "next.networking.egress.systemHelp":
@@ -3275,6 +3284,8 @@ export const nextDe: LocaleDictionary = {
   "next.overview.dataPeriods":
     "Woche {{week}} · Monat {{month}} · gesamt {{all}}",
   "next.overview.last30": "Letzte 30 Tage",
+  "next.overview.minuteAgo": "vor 1 Min.",
+  "next.overview.speedTrail": "Download-Geschwindigkeit der letzten Minute",
   "next.overview.allUp": "alle erreichbar",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Läuft",
@@ -3842,4 +3853,11 @@ export const nextDe: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Aus verlassen Posts den Server über eine eigene Route, unten festgelegt.",
   "next.providers.testPosting": "Posting-Route testen",
+  "next.nav.more": "Mehr",
+  "next.shell.mainNavigation": "Hauptnavigation",
+  "next.more.tools": "Werkzeuge",
+  "next.downloads.leftShort": "{{size}} übrig",
+  "next.downloads.left.one": "Noch {{count}} Download",
+  "next.downloads.left.other": "Noch {{count}} Downloads",
+  "next.appearance.customProgress": "Eigene",
 };

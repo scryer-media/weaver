@@ -85,7 +85,7 @@ export function UsageRangeBar({
     earliestDay,
   } = state;
   return (
-    <div className="flex flex-none flex-wrap items-center gap-3 border-b border-wv-hairline bg-wv-app px-4 py-3 sm:px-6">
+    <div className="flex flex-none flex-wrap items-center gap-3 border-b border-wv-hairline bg-wv-app px-4 py-3 sm:px-6 wv-touch:border-b-0 wv-touch:bg-transparent">
       <Segmented
         label={t("next.usage.range")}
         // Six segments are about a 320px phone's width: tighter there, and
@@ -99,7 +99,7 @@ export function UsageRangeBar({
         }))}
       />
       {period === "CUSTOM" ? (
-        <div className="flex items-center gap-2 font-wv-mono text-[12.5px] text-wv-secondary">
+        <div className="flex items-center gap-2 font-wv-mono text-[12.5px] text-wv-secondary wv-touch:w-full">
           <input
             type="date"
             aria-label={t("next.usage.from")}
@@ -107,7 +107,7 @@ export function UsageRangeBar({
             min={earliestDay}
             max={toDay || today}
             onChange={(event) => setFromDay(event.target.value)}
-            className="border border-wv-control bg-wv-input px-2 py-1"
+            className="border border-wv-control bg-wv-input px-2 py-1 wv-touch:h-12 wv-touch:min-w-0 wv-touch:flex-1 wv-touch:rounded-wv-control wv-touch:px-3 wv-touch:text-[14px]"
           />
           <span aria-hidden>–</span>
           <input
@@ -117,7 +117,7 @@ export function UsageRangeBar({
             min={fromDay || earliestDay}
             max={today}
             onChange={(event) => setToDay(event.target.value)}
-            className="border border-wv-control bg-wv-input px-2 py-1"
+            className="border border-wv-control bg-wv-input px-2 py-1 wv-touch:h-12 wv-touch:min-w-0 wv-touch:flex-1 wv-touch:rounded-wv-control wv-touch:px-3 wv-touch:text-[14px]"
           />
         </div>
       ) : null}

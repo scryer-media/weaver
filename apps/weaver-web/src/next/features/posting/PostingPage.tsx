@@ -10,6 +10,7 @@ import {
 } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { Segmented, SecondaryButton } from "../../components/controls";
 import { UploadOnly, useUploadAddsOffered } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
@@ -34,6 +35,7 @@ const pending = <NextRouteFallback />;
 
 function PostingScreen() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [params, setParams] = useSearchParams();
   const addsOffered = useUploadAddsOffered();
   const abilities = usePostingAbilities();
@@ -64,7 +66,7 @@ function PostingScreen() {
           onSelect={select}
           testId={postingIds.tabs}
           right={
-            active === "jobs" ? (
+            active === "jobs" && !touch ? (
               <PostingStatusFilter value={status} onChange={setStatus} />
             ) : undefined
           }
@@ -93,7 +95,14 @@ function PostingScreen() {
         ) : active === "settings" ? (
           <PostingLayers />
         ) : (
-          <PostingJobsList status={status} />
+          <>
+            {touch ? (
+              <div className="flex px-3 pt-3 [&>*]:flex-1">
+                <PostingStatusFilter value={status} onChange={setStatus} />
+              </div>
+            ) : null}
+            <PostingJobsList status={status} />
+          </>
         )}
       </div>
     </NextShell>
@@ -112,15 +121,19 @@ export function PostingRoute() {
 function PostingJobScreen() {
   const t = useTranslate();
   const navigate = useNavigate();
+  const touch = useTouchLayout();
   const { id } = useParams();
   const jobId = Number(id);
   return (
     <NextShell
       title={t("next.nav.upload")}
+      // On a touch screen the top bar's back arrow goes to the jobs.
       controls={
-        <SecondaryButton icon="back" onClick={() => void navigate("/upload")}>
-          {t("next.posting.backToJobs")}
-        </SecondaryButton>
+        touch ? undefined : (
+          <SecondaryButton icon="back" onClick={() => void navigate("/upload")}>
+            {t("next.posting.backToJobs")}
+          </SecondaryButton>
+        )
       }
     >
       {Number.isInteger(jobId) && jobId > 0 ? (

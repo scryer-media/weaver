@@ -60,11 +60,15 @@ export function SectionHeader({
     <div
       className={cn(
         "flex h-[30px] flex-none items-center gap-[10px] border-b border-wv-line-strong bg-wv-section px-4 sm:px-6",
-        sticky && "sticky top-0 z-[5]",
+        // The touch layout draws a section's title as the heading over its card.
+        "wv-touch:h-[42px] wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:pt-1 wv-touch:pr-4 wv-touch:pl-7",
+        sticky && "sticky top-0 z-[5] wv-touch:static",
       )}
     >
       {lead}
-      <Eyebrow className="flex-none whitespace-nowrap">{label}</Eyebrow>
+      <Eyebrow className="flex-none whitespace-nowrap wv-touch:text-[11px] wv-touch:tracking-[0.1em]">
+        {label}
+      </Eyebrow>
       {tag}
       {count === undefined ? null : (
         <span className="font-wv-mono text-[11px] text-wv-note">{count}</span>
@@ -101,7 +105,7 @@ export function MetricStrip({
   return (
     <div
       className={cn(
-        "grid flex-none border-b border-wv-line-strong bg-wv-chrome",
+        "grid flex-none border-b border-wv-line-strong bg-wv-chrome wv-touch:mx-3 wv-touch:mb-2 wv-touch:overflow-hidden wv-touch:rounded-wv-card wv-touch:border-b-0 wv-touch:bg-wv-card",
         className,
       )}
       style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))` }}
@@ -196,6 +200,8 @@ export function MetricCell({
       <div
         className={cn(
           "truncate font-wv-mono",
+          // A phone keeps no empty line under a value.
+          note === undefined && "wv-touch:hidden",
           variant === "stat" || variant === "hero"
             ? "text-[10.5px] text-wv-faint"
             : "text-[11px] text-wv-muted",
@@ -278,6 +284,8 @@ export function DetailBlock({
         tone === "panel"
           ? "border-r border-b border-wv-hairline pb-5"
           : "border-b border-wv-line-strong pb-[22px]",
+        // On a phone each block is a card of its own.
+        "wv-touch:mx-3 wv-touch:mb-2 wv-touch:first:mt-3 wv-touch:rounded-wv-card wv-touch:border-0 wv-touch:bg-wv-card wv-touch:pt-[14px] wv-touch:pb-4",
         className,
       )}
     >
@@ -287,7 +295,7 @@ export function DetailBlock({
           <span className="font-wv-mono text-[11px] text-wv-note">{note}</span>
         )}
         {right === undefined ? null : (
-          <span className="ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle">
+          <span className="wv-tap-kids ml-auto min-w-0 truncate font-wv-mono text-[11px] text-wv-idle wv-touch:text-[12px] wv-touch:has-[>button]:overflow-visible">
             {right}
           </span>
         )}
@@ -778,10 +786,15 @@ export function EmptyState({
   centered = false,
   action,
   testId,
+  help = false,
+  className,
 }: {
   title: string;
   body: string;
   testId?: string;
+  /** The body explains rather than reports, so the touch layout leaves it out. */
+  help?: boolean;
+  className?: string;
   loading?: boolean;
   /** Fill the pane and sit in the middle of it: for a screen with nothing at all to show. */
   centered?: boolean;
@@ -801,6 +814,7 @@ export function EmptyState({
           ? "flex-1 flex-col items-center justify-center text-center"
           : "items-center",
         loading && !revealed && "invisible",
+        className,
       )}
     >
       {loading ? <LoadingMark className="h-8" /> : null}
@@ -813,7 +827,11 @@ export function EmptyState({
         <div className="font-wv-title text-[14px] font-semibold text-wv-fg">
           {title}
         </div>
-        <div className="text-[13px] text-wv-muted">{body}</div>
+        <div
+          className={cn("text-[13px] text-wv-muted", help && "wv-touch:hidden")}
+        >
+          {body}
+        </div>
       </div>
       {action}
     </div>

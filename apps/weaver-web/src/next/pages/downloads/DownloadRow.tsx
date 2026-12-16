@@ -265,7 +265,7 @@ const ROW_BARS =
  * The percentage is how far toward each goal, and each goal bar is named;
  * with no ratio goal the gray bar stays whole and unnamed.
  */
-const SeedingBars = memo(function SeedingBars({
+export const SeedingBars = memo(function SeedingBars({
   torrent,
 }: {
   torrent: TorrentSummaryData;
@@ -350,7 +350,7 @@ const SeedingBars = memo(function SeedingBars({
  * A queued row's estimate counts everything ahead of it, so it moves with every
  * progress event in the queue; this text redraws on its own, not the row.
  */
-const RowWait = memo(function RowWait({
+export const RowWait = memo(function RowWait({
   id,
   held,
   fallback,
@@ -402,7 +402,7 @@ const RowActions = memo(function RowActions({
  * it had while it stays in the same status, so its speed line stays put. A
  * new status starts from its own rate, never one carried over from the last.
  */
-function useHeldRate(rate: number, activeStatus: string | null): number {
+export function useHeldRate(rate: number, activeStatus: string | null): number {
   const last = useRef<{ status: string | null; rate: number }>({
     status: null,
     rate: 0,

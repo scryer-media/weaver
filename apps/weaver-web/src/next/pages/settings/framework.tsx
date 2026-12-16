@@ -34,6 +34,14 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { FormRow } from "@/next/components/rows";
+import {
+  Card,
+  GroupHeading,
+  RecordCard,
+  SheetRow,
+  type RecordCardModel,
+} from "@/next/components/cards";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
 import { cn } from "@/lib/utils";
@@ -151,7 +159,12 @@ export type FieldControl =
     }
   /** A value the daemon owns and the UI only reports. */
   | { kind: "static"; value: ReactNode }
-  | { kind: "custom"; control: ReactNode };
+  | {
+      kind: "custom";
+      control: ReactNode;
+      /** At touch width the row shows this and opens the control in a sheet. */
+      summary?: string;
+    };
 
 export interface FieldSpec {
   id: string;
@@ -341,7 +354,10 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
 
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
-  const row = field.wide ? (
+  const phone = useTouchLayout();
+  const row = phone ? (
+    <PhoneFieldRow field={field} />
+  ) : field.wide ? (
     <div className="flex justify-center border-b border-wv-hairline px-4 py-[14px] sm:px-6">
       <FieldControlView spec={field} />
     </div>
@@ -369,6 +385,146 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   }
   return <Fold open={!field.collapsed}>{row}</Fold>;
 });
+
+/**
+ * What a row shows for a field whose control opens in a sheet, or `undefined`
+ * for one drawn in the row itself: a switch, a choice of a few, a value the
+ * daemon reports, or a control of the panel's own.
+ */
+function sheetSummary(control: FieldControl): string | undefined {
+  switch (control.kind) {
+    case "select":
+      return (
+        control.options.find((option) => option.value === control.value)
+          ?.label ?? control.value
+      );
+    case "multiselect":
+      return control.values.length === 0
+        ? control.placeholder
+        : control.options
+            .filter((option) => control.values.includes(option.value))
+            .map((option) => option.label)
+            .join(", ");
+    case "text":
+      return control.type === "password" && control.value !== ""
+        ? "••••••••"
+        : control.value || (control.placeholder ?? "");
+    case "path":
+      return control.value || (control.placeholder ?? "");
+    case "number":
+      return control.suffix === undefined
+        ? String(control.value)
+        : `${control.value} ${control.suffix}`;
+    case "textarea":
+      return control.secret && control.value !== ""
+        ? "••••••••"
+        : (control.value.split("\n")[0] ?? "");
+    case "time":
+      return control.value;
+    case "slider":
+      return control.display;
+    case "custom":
+      return control.summary;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * A field at phone width. A switch sits at the right of its label, and a
+ * choice of a few or a control of the panel's own sits under it at full
+ * width. Any other field is a row showing its label and value; tapping it
+ * opens a sheet holding the same control, with the field's help. The help
+ * stays out of the list, read only by assistive technology there.
+ */
+function PhoneFieldRow({ field }: { field: FieldSpec }) {
+  const summary = sheetSummary(field.control);
+  const labelId = useId();
+  const help =
+    field.help === undefined ? null : (
+      <div data-testid={testIds.fieldHelp(field.id)} className="sr-only">
+        {field.help}
+      </div>
+    );
+  const under =
+    field.under === undefined ? null : (
+      <div className="font-wv-mono text-[12px] text-wv-muted">
+        {field.under}
+      </div>
+    );
+
+  if (summary !== undefined) {
+    return (
+      <>
+        <SheetRow
+          label={field.label}
+          value={summary}
+          help={field.help}
+          below={field.under}
+          testId={testIds.fieldRow(field.id)}
+          className={PHONE_ROW_EDGE}
+        >
+          <FieldControlView spec={field} />
+        </SheetRow>
+        {help}
+      </>
+    );
+  }
+
+  if (field.control.kind === "toggle" || field.control.kind === "static") {
+    return (
+      <div
+        className={cn(
+          PHONE_ROW_EDGE,
+          "flex min-h-[60px] items-center gap-[14px] px-4 py-[10px]",
+        )}
+      >
+        <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
+          <span
+            id={labelId}
+            className="text-[15px] leading-5 text-wv-fg [overflow-wrap:anywhere]"
+          >
+            {field.label}
+          </span>
+          {field.control.kind === "static" ? (
+            <div
+              data-testid={testIds.field(field.id)}
+              className="font-wv-mono text-[13px] leading-[18px] break-all text-wv-muted"
+            >
+              {field.control.value}
+            </div>
+          ) : null}
+          {under}
+          {help}
+        </div>
+        {field.control.kind === "toggle" ? (
+          <FieldControlView spec={field} />
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        PHONE_ROW_EDGE,
+        "flex flex-col gap-[14px] px-4 pt-[14px] pb-4",
+      )}
+    >
+      {field.wide ? null : (
+        <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
+      )}
+      {help}
+      <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:text-left [&>:not(button)]:items-stretch [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
+        <FieldControlView spec={field} />
+      </div>
+      {under}
+    </div>
+  );
+}
+
+/** Rows in a phone card are split by hairlines; the card hides the last one. */
+const PHONE_ROW_EDGE = "border-b border-wv-card-line";
 
 /**
  * Anything that slides shut and open: a row behind another row's toggle, or
@@ -405,6 +561,8 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -425,6 +583,8 @@ export interface SettingsTableRowModel {
   expanded?: boolean;
   /** What an open row shows under its columns, across the whole table. */
   detail?: ReactNode;
+  /** How the touch layout draws the row; without it, its cells stack behind their headers. */
+  touch?: RecordCardModel;
 }
 
 /** The rows of one kind in a table that lists several kinds under the same columns. */
@@ -442,6 +602,8 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -484,6 +646,8 @@ export interface SettingsTableModel {
    * list carries the ones that belong to that list.
    */
   footer?: ReactNode;
+  /** At touch width, each row is a card of its own instead of a row of one card. */
+  touchCards?: boolean;
 }
 
 /** An escape hatch for the few surfaces that are neither form nor table. */
@@ -494,8 +658,12 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
+  /** The note explains rather than reports, so the touch layout leaves it out. */
+  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
+  /** At touch width the body draws its own cards, so it is not put in one. */
+  touchCards?: boolean;
 }
 
 export type SettingsBlock =
@@ -605,6 +773,49 @@ function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
 
 /** One block; a block a panel kept from its last render is not drawn again. */
 const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
+  const phone = useTouchLayout();
+  if (phone) {
+    // A list of cards under headings of their own needs no heading over them.
+    const grouped =
+      block.kind === "table" &&
+      block.touchCards === true &&
+      block.rows.length === 0 &&
+      (block.groups ?? []).some((group) => group.rows.length > 0);
+    return (
+      <section
+        aria-label={block.title}
+        data-testid={testIds.section(block.id)}
+        className="flex flex-none flex-col"
+      >
+        {grouped ? null : (
+          <GroupHeading
+            aside={block.noteIsHelp ? undefined : block.note}
+            testId={testIds.sectionNote(block.id)}
+          >
+            <span className="flex items-center gap-2">
+              {block.title}
+              {block.tag}
+            </span>
+          </GroupHeading>
+        )}
+        {block.kind === "table" && block.touchCards ? (
+          <SettingsTable block={block} />
+        ) : block.kind === "custom" && block.touchCards ? (
+          block.body
+        ) : (
+          <Card>
+            <div className="-mb-px flex flex-col">
+              {block.kind === "section" ? (
+                <FieldRows fields={block.fields} />
+              ) : null}
+              {block.kind === "custom" ? block.body : null}
+              {block.kind === "table" ? <SettingsTable block={block} /> : null}
+            </div>
+          </Card>
+        )}
+      </section>
+    );
+  }
   return (
     <section
       aria-label={block.title}
@@ -644,6 +855,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
   const tracks = columnStyle({
     base: "minmax(0, 1fr)",
@@ -657,85 +869,98 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
     // names what it opens, and answers Space as a button does.
     const disclosure = interactive && entry.expanded !== undefined;
     const detailId = `${block.id}-detail-${entry.id}`;
-    const line = (
-      <div
-        key={disclosure ? undefined : entry.id}
-        data-row-id={entry.id}
-        data-testid={testIds.row(block.id, entry.id)}
-        {...(interactive
-          ? {
-              role: "button",
-              tabIndex: 0,
-              ...(disclosure
-                ? {
-                    "aria-expanded": entry.expanded,
-                    "aria-controls": entry.expanded ? detailId : undefined,
-                  }
-                : {}),
-              onClick: () => onRowClick?.(entry.id),
-              onKeyDown: (event: React.KeyboardEvent) => {
-                if (event.target !== event.currentTarget && disclosure) {
-                  return;
+    const rowProps = {
+      "data-row-id": entry.id,
+      "data-testid": testIds.row(block.id, entry.id),
+      ...(interactive
+        ? {
+            role: "button",
+            tabIndex: 0,
+            ...(disclosure
+              ? {
+                  "aria-expanded": entry.expanded,
+                  "aria-controls": entry.expanded ? detailId : undefined,
                 }
-                if (
-                  event.key === "Enter" ||
-                  (disclosure && event.key === " ")
-                ) {
-                  event.preventDefault();
-                  onRowClick?.(entry.id);
-                }
-              },
-            }
-          : {})}
-        className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
-          interactive ? " cursor-pointer" : ""
-        }`}
-        style={tracks}
-      >
-        {entry.cells.map((cell, index) => {
-          const span = entry.spans?.[index] ?? 1;
-          // A spanning cell starts at the column whose header labels it.
-          const column = entry.cells
-            .slice(0, index)
-            .reduce<number>(
-              (sum, _, before) => sum + (entry.spans?.[before] ?? 1),
-              0,
-            );
-          const header = block.headers[column];
-          const labelled =
-            header !== undefined && header !== null && header !== "";
-          const centered = block.centered?.includes(index) ?? false;
-          return (
-            <div
-              key={index}
-              className={cn(
-                "flex min-w-0 items-center gap-3",
-                !labelled && "order-last justify-end sm:order-none",
-                centered
-                  ? "sm:justify-center"
-                  : !labelled && "sm:justify-start",
-                span > 1 && "sm:[grid-column:var(--wv-span)]",
-              )}
-              style={
-                span > 1
-                  ? ({ "--wv-span": `span ${span}` } as CSSProperties)
-                  : undefined
+              : {}),
+            onClick: () => onRowClick?.(entry.id),
+            onKeyDown: (event: React.KeyboardEvent) => {
+              if (event.target !== event.currentTarget && disclosure) {
+                return;
               }
-            >
-              {labelled ? (
-                <Eyebrow
-                  tone="rail"
-                  className="w-[104px] flex-none truncate text-[9.5px] sm:hidden"
-                >
-                  {header}
-                </Eyebrow>
-              ) : null}
-              {cell}
-            </div>
-          );
-        })}
-      </div>
-    );
+              if (event.key === "Enter" || (disclosure && event.key === " ")) {
+                event.preventDefault();
+                onRowClick?.(entry.id);
+              }
+            },
+          }
+        : {}),
+    };
+    const line =
+      touch && entry.touch !== undefined ? (
+        <RecordCard
+          key={disclosure ? undefined : entry.id}
+          model={entry.touch}
+          opens={interactive && !disclosure}
+          rowProps={rowProps}
+          className={
+            block.touchCards
+              ? "mx-3 mb-2 rounded-wv-card border border-wv-card-edge bg-wv-card"
+              : undefined
+          }
+        />
+      ) : (
+        <div
+          key={disclosure ? undefined : entry.id}
+          {...rowProps}
+          className={`${COLS_CLASS} grid items-center gap-x-5 gap-y-2 sm:gap-y-5 border-b border-wv-hairline px-4 sm:px-6 py-3 text-[12.5px] text-wv-fg hover:bg-wv-cell-hover${
+            interactive ? " cursor-pointer" : ""
+          }`}
+          style={tracks}
+        >
+          {entry.cells.map((cell, index) => {
+            const span = entry.spans?.[index] ?? 1;
+            // A spanning cell starts at the column whose header labels it.
+            const column = entry.cells
+              .slice(0, index)
+              .reduce<number>(
+                (sum, _, before) => sum + (entry.spans?.[before] ?? 1),
+                0,
+              );
+            const header = block.headers[column];
+            const labelled =
+              header !== undefined && header !== null && header !== "";
+            const centered = block.centered?.includes(index) ?? false;
+            return (
+              <div
+                key={index}
+                className={cn(
+                  "flex min-w-0 items-center gap-3",
+                  !labelled && "order-last justify-end sm:order-none",
+                  centered
+                    ? "sm:justify-center"
+                    : !labelled && "sm:justify-start",
+                  span > 1 && "sm:[grid-column:var(--wv-span)]",
+                )}
+                style={
+                  span > 1
+                    ? ({ "--wv-span": `span ${span}` } as CSSProperties)
+                    : undefined
+                }
+              >
+                {labelled ? (
+                  <Eyebrow
+                    tone="rail"
+                    className="w-[104px] flex-none truncate text-[9.5px] sm:hidden"
+                  >
+                    {header}
+                  </Eyebrow>
+                ) : null}
+                {cell}
+              </div>
+            );
+          })}
+        </div>
+      );
     if (!disclosure) {
       return line;
     }
@@ -779,7 +1004,7 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               data-testid={testIds.tableEmpty(block.id)}
               className={`flex items-center gap-4 px-4 sm:px-6 py-5 text-[13px] text-wv-error-text${
                 block.add === undefined ? "" : " border-b border-wv-hairline"
-              }`}
+              }${block.touchCards ? " wv-touch-card" : ""}`}
             >
               <span className="min-w-0">{block.failure.message}</span>
               <SecondaryButton
@@ -795,7 +1020,7 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               data-testid={testIds.tableEmpty(block.id)}
               className={`px-4 sm:px-6 py-5 text-[13px] text-wv-muted${
                 block.add === undefined ? "" : " border-b border-wv-hairline"
-              }`}
+              }${block.touchCards ? " wv-touch-card" : ""}`}
             >
               {block.empty ?? t("next.settings.nothingConfigured")}
             </div>
@@ -808,14 +1033,20 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   aria-label={group.title}
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
-                  <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
-                    <Eyebrow>{group.title}</Eyebrow>
-                    {group.note === undefined ? null : (
-                      <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                        {group.note}
-                      </span>
-                    )}
-                  </div>
+                  {touch && block.touchCards ? (
+                    <GroupHeading aside={group.note}>
+                      {group.title}
+                    </GroupHeading>
+                  ) : (
+                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                      <Eyebrow>{group.title}</Eyebrow>
+                      {group.note === undefined ? null : (
+                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
+                          {group.note}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {group.rows.map(row)}
                 </section>
               ))}

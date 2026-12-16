@@ -3,7 +3,9 @@
 
 import { useTranslate } from "@/lib/context/translate-context";
 import { EmptyState, MetricCell, SectionHeader } from "../../components/chrome";
+import { StatRow } from "../../components/cards";
 import { columnStyle } from "../../components/columns";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { useNow } from "../../data/clock";
 import {
   noTorrents,
@@ -34,6 +36,7 @@ function ratioText(totals: UsageTotals | undefined): string {
 
 export function TorrentsDashboard() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const now = useNow(60_000);
   const rangeState = useUsageRange(now);
   const { torrents, isLoading, error } = useTorrentHistory(rangeState.range);
@@ -51,7 +54,7 @@ export function TorrentsDashboard() {
   return (
     <>
       {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-transparent wv-touch:pb-4">
         <UsageRangeBar
           state={rangeState}
           rangeStart={torrents?.rangeStart}
@@ -61,6 +64,7 @@ export function TorrentsDashboard() {
         {empty || torrents === null ? (
           <EmptyState
             centered
+            help
             testId="torrents-none"
             title={t("next.torrentDash.none")}
             body={t("next.torrentDash.noneBody")}
@@ -69,7 +73,7 @@ export function TorrentsDashboard() {
         ) : (
           <>
             <div
-              className="wv-cols grid flex-none border-b border-wv-hairline bg-wv-app"
+              className="wv-cols wv-touch-card grid flex-none border-b border-wv-hairline bg-wv-app wv-touch:mt-1 wv-touch:[&>*]:border-r-0 wv-touch:[&>*:first-child]:border-t-0"
               style={columnStyle({
                 base: "repeat(1, minmax(0, 1fr))",
                 sm: "repeat(3, minmax(0, 1fr))",
@@ -108,79 +112,115 @@ export function TorrentsDashboard() {
                 label={t("next.torrentDash.perDay")}
                 sticky={false}
               />
-              <DailyBars
-                days={days.map((day) => day.day)}
-                series={[
-                  {
-                    label: t("next.torrentDash.downloaded"),
-                    color: WV.accent,
-                    values: days.map((day) => day.bytes),
-                  },
-                  {
-                    label: t("next.torrentDash.uploaded"),
-                    color: WV.info,
-                    values: days.map((day) => day.bytesUploaded),
-                  },
-                ]}
-                format={formatSize}
-                label={t("next.torrentDash.perDay")}
-              />
+              <div className="wv-touch-card">
+                <DailyBars
+                  days={days.map((day) => day.day)}
+                  series={[
+                    {
+                      label: t("next.torrentDash.downloaded"),
+                      color: WV.accent,
+                      values: days.map((day) => day.bytes),
+                    },
+                    {
+                      label: t("next.torrentDash.uploaded"),
+                      color: WV.info,
+                      values: days.map((day) => day.bytesUploaded),
+                    },
+                  ]}
+                  format={formatSize}
+                  label={t("next.torrentDash.perDay")}
+                />
+              </div>
             </section>
 
             <section className="flex flex-none flex-col">
               <SectionHeader
                 label={t("next.torrentDash.trackers")}
-                note={t("next.torrentDash.trackersNote")}
+                note={touch ? undefined : t("next.torrentDash.trackersNote")}
                 sticky={false}
               />
-              <div className="overflow-x-auto">
-                <div className="min-w-[560px]">
-                  <div
-                    className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6"
-                    style={{ gridTemplateColumns: COLUMNS }}
-                  >
-                    <span>{t("next.torrentDash.tracker")}</span>
-                    <span className="text-right">
-                      {t("next.torrentDash.downloaded")}
-                    </span>
-                    <span className="text-right">
-                      {t("next.torrentDash.uploaded")}
-                    </span>
-                    <span className="text-right">
-                      {t("next.torrentDash.ratio")}
-                    </span>
-                    <span className="text-right">
-                      {t("next.torrentDash.seedTime")}
-                    </span>
-                  </div>
+              {touch ? (
+                <div className="wv-touch-card">
                   {trackers.map((tracker) => (
-                    <div
+                    <StatRow
                       key={tracker.id}
-                      data-testid={`torrents-tracker-${tracker.id || "none"}`}
-                      className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6"
-                      style={{ gridTemplateColumns: COLUMNS }}
-                    >
-                      <span
-                        className={`truncate font-wv-mono text-[12.5px] ${tracker.id === "" ? "text-wv-muted" : "text-wv-fg"}`}
-                      >
-                        {tracker.id === ""
+                      testId={`torrents-tracker-${tracker.id || "none"}`}
+                      name={
+                        tracker.id === ""
                           ? t("next.torrentDash.noTracker")
-                          : tracker.id}
-                      </span>
-                      <span className={cell}>
-                        {formatSize(tracker.range.bytes)}
-                      </span>
-                      <span className={cell}>
-                        {formatSize(tracker.range.bytesUploaded)}
-                      </span>
-                      <span className={cell}>{ratioText(tracker.range)}</span>
-                      <span className={cell}>
-                        {formatDuration(tracker.range.durationMs / 1000)}
-                      </span>
-                    </div>
+                          : tracker.id
+                      }
+                      nameClassName={
+                        tracker.id === "" ? "text-wv-muted" : undefined
+                      }
+                      stats={[
+                        [
+                          t("next.torrentDash.downloaded"),
+                          formatSize(tracker.range.bytes),
+                        ],
+                        [
+                          t("next.torrentDash.uploaded"),
+                          formatSize(tracker.range.bytesUploaded),
+                        ],
+                        [t("next.torrentDash.ratio"), ratioText(tracker.range)],
+                        [
+                          t("next.torrentDash.seedTime"),
+                          formatDuration(tracker.range.durationMs / 1000),
+                        ],
+                      ]}
+                    />
                   ))}
                 </div>
-              </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <div className="min-w-[560px]">
+                    <div
+                      className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6"
+                      style={{ gridTemplateColumns: COLUMNS }}
+                    >
+                      <span>{t("next.torrentDash.tracker")}</span>
+                      <span className="text-right">
+                        {t("next.torrentDash.downloaded")}
+                      </span>
+                      <span className="text-right">
+                        {t("next.torrentDash.uploaded")}
+                      </span>
+                      <span className="text-right">
+                        {t("next.torrentDash.ratio")}
+                      </span>
+                      <span className="text-right">
+                        {t("next.torrentDash.seedTime")}
+                      </span>
+                    </div>
+                    {trackers.map((tracker) => (
+                      <div
+                        key={tracker.id}
+                        data-testid={`torrents-tracker-${tracker.id || "none"}`}
+                        className="grid items-center gap-x-4 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6"
+                        style={{ gridTemplateColumns: COLUMNS }}
+                      >
+                        <span
+                          className={`truncate font-wv-mono text-[12.5px] ${tracker.id === "" ? "text-wv-muted" : "text-wv-fg"}`}
+                        >
+                          {tracker.id === ""
+                            ? t("next.torrentDash.noTracker")
+                            : tracker.id}
+                        </span>
+                        <span className={cell}>
+                          {formatSize(tracker.range.bytes)}
+                        </span>
+                        <span className={cell}>
+                          {formatSize(tracker.range.bytesUploaded)}
+                        </span>
+                        <span className={cell}>{ratioText(tracker.range)}</span>
+                        <span className={cell}>
+                          {formatDuration(tracker.range.durationMs / 1000)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           </>
         )}

@@ -54,6 +54,9 @@ object Storage {
         val options = options(context)
         return options.firstOrNull { it.root.path == picked }?.root
             ?: options.firstOrNull()?.root
-            ?: File(context.filesDir, "media")
+            ?: appMedia(context)
     }
+
+    /** Where downloads go when no volume is mounted. */
+    fun appMedia(context: Context) = File(context.filesDir, "media")
 }

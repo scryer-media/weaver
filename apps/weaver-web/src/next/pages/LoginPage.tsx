@@ -26,7 +26,7 @@ export default function LoginPage() {
 
         <form
           onSubmit={form.submit}
-          className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu"
+          className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
         >
           <Field label={t("next.login.username")} htmlFor="username">
             <TextField
@@ -50,9 +50,10 @@ export default function LoginPage() {
               className="w-full"
             />
           </Field>
-          <label className="flex items-center gap-2 text-[12px] text-wv-muted">
+          <label className="flex items-center gap-2 text-[12px] text-wv-muted wv-touch:min-h-11 wv-touch:gap-3 wv-touch:text-[13px]">
             <input
               type="checkbox"
+              className="wv-touch:size-5"
               checked={form.remember}
               onChange={(event) => form.setRemember(event.target.checked)}
             />{" "}
@@ -82,12 +83,12 @@ export default function LoginPage() {
             type="button"
             aria-expanded={showReset}
             onClick={() => setShowReset((current) => !current)}
-            className="cursor-pointer text-[12px] text-wv-muted hover:text-wv-fg"
+            className="cursor-pointer text-[12px] text-wv-muted hover:text-wv-fg wv-touch:min-h-11 wv-touch:px-3 wv-touch:text-[13px]"
           >
             {t("next.login.forgot")}
           </button>
           {showReset ? (
-            <div className="flex w-full flex-col gap-3 border border-wv-hairline bg-wv-chrome p-4 text-[12px] leading-[1.5] text-wv-muted">
+            <div className="flex w-full flex-col gap-3 border border-wv-hairline bg-wv-chrome p-4 text-[12px] leading-[1.5] text-wv-muted wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card">
               <p>{t("next.login.resetHelp")}</p>
               <ResetCommand
                 label={t("next.login.docker")}

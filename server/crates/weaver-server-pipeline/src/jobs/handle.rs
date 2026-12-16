@@ -393,11 +393,24 @@ impl SharedPipelineState {
 
     // How many queued jobs are in a phase (downloading or processing), and
     // the download rate the queue last published: one read of the queue,
-    // with no walk of its rows.
+    // with a walk of the rows in a phase at most.
+    //
+    // A download the device's Wi-Fi hold stopped part-way is in its phase
+    // still, but it is not counted: nothing of it moves until Android says
+    // Wi-Fi is back, so nothing needs the device kept awake. Other holds may
+    // end on this process's own clock, which a sleeping device stops.
     pub fn activity_summary(&self) -> (usize, u64) {
+        let off_wifi = self
+            .holds
+            .borrow()
+            .held_by(HoldOrigin::Wifi, HoldOwner::All);
         self.queue.read(|inner| {
             (
-                inner.phased_job_count(),
+                if off_wifi {
+                    inner.moving_job_count()
+                } else {
+                    inner.phased_job_count()
+                },
                 inner
                     .metrics
                     .as_ref()

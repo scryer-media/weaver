@@ -10,6 +10,7 @@ import type { Consumer, useNetworkingWorkspace } from "./data";
 import type { useFlowDns } from "./dns-choices";
 import { FlowEditor } from "./FlowEditor";
 import { NetworkFlow, type FlowTarget } from "./NetworkFlow";
+import { TouchFlow } from "./TouchFlow";
 
 type Workspace = ReturnType<typeof useNetworkingWorkspace>;
 
@@ -20,6 +21,9 @@ type Workspace = ReturnType<typeof useNetworkingWorkspace>;
  *
  * `editing` is the parent's, so a control beside the drawing can open an
  * editor too.
+ *
+ * `touch` draws each route as its card instead, at the width it is given,
+ * where picking a box opens its editor straight away.
  */
 export function FlowPreview({
   workspace,
@@ -31,6 +35,7 @@ export function FlowPreview({
   onEdit,
   proxyEditor,
   className,
+  touch = false,
 }: {
   workspace: Workspace & { data: NonNullable<Workspace["data"]> };
   dns: ReturnType<typeof useFlowDns>;
@@ -48,6 +53,7 @@ export function FlowPreview({
   ) => ReactNode;
   /** The small drawing's frame; by default a hairline box. */
   className?: string;
+  touch?: boolean;
 }) {
   const t = useTranslate();
   const {
@@ -62,6 +68,36 @@ export function FlowPreview({
     retry,
   } = workspace;
   const [enlarged, setEnlarged] = useState(false);
+  const editor = editing ? (
+    <FlowEditor
+      target={editing}
+      onClose={() => onEdit(null)}
+      data={data}
+      egresses={egresses}
+      consumers={every}
+      flow={whole}
+      action={action}
+      busy={busy}
+      proxyEditor={(id, onClose) => proxyEditor(id, onClose, retry)}
+      onDnsChanged={dns.refresh}
+    />
+  ) : null;
+  if (touch) {
+    return (
+      <>
+        <TouchFlow
+          flow={flow}
+          egresses={egresses}
+          profiles={profiles}
+          pools={pools}
+          consumers={consumers}
+          onEdit={onEdit}
+          dnsProfiles={dns.dns?.profiles}
+        />
+        {editor}
+      </>
+    );
+  }
   return (
     <>
       <div
@@ -118,20 +154,7 @@ export function FlowPreview({
           dns={dns.dns}
         />
       </Dialog>
-      {editing ? (
-        <FlowEditor
-          target={editing}
-          onClose={() => onEdit(null)}
-          data={data}
-          egresses={egresses}
-          consumers={every}
-          flow={whole}
-          action={action}
-          busy={busy}
-          proxyEditor={(id, onClose) => proxyEditor(id, onClose, retry)}
-          onDnsChanged={dns.refresh}
-        />
-      ) : null}
+      {editor}
     </>
   );
 }

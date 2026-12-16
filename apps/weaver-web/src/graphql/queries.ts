@@ -1058,6 +1058,7 @@ const TORRENT_PRESENCE_FIELDS = `
 /** Whether posting is on and whether there are upload jobs: what posting things show by. */
 const UPLOAD_PRESENCE_FIELDS = `
   fragment UploadPresenceFields on UploadPresence {
+    available
     enabled
     jobs
     running

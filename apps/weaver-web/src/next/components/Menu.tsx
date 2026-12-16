@@ -84,7 +84,7 @@ export function Menu({
       aria-label={label}
       style={style}
       className={cn(
-        "absolute z-20 flex flex-col border border-wv-control bg-wv-chrome shadow-wv-menu",
+        "absolute z-20 flex flex-col border border-wv-control bg-wv-chrome shadow-wv-menu wv-touch:overflow-hidden wv-touch:rounded-wv-control wv-touch:py-1",
         className,
       )}
     >
@@ -117,7 +117,7 @@ export function MenuItem({
       aria-checked={action ? undefined : selected}
       onClick={onSelect}
       className={cn(
-        "flex cursor-pointer items-baseline gap-5 px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover",
+        "flex cursor-pointer items-baseline gap-5 px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]",
         selected ? "bg-wv-selected text-wv-strong" : "text-wv-secondary",
         className,
       )}
@@ -153,7 +153,7 @@ export function MenuCheckItem({
       aria-checked={checked}
       onClick={onToggle}
       className={cn(
-        "flex cursor-pointer items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover",
+        "flex cursor-pointer items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:gap-3 wv-touch:px-4 wv-touch:text-[14px]",
         checked ? "text-wv-strong" : "text-wv-secondary",
         className,
       )}
@@ -161,7 +161,7 @@ export function MenuCheckItem({
       <span
         aria-hidden="true"
         className={cn(
-          "size-3.5 flex-none border",
+          "size-3.5 flex-none border wv-touch:size-5 wv-touch:rounded-[5px] wv-touch:border-[1.5px]",
           checked ? "!border-wv-accent bg-wv-accent" : "!border-wv-faint",
         )}
       />

@@ -67,6 +67,7 @@ export const nextIt: LocaleDictionary = {
   "next.attention.quotaReached": "Quota del provider raggiunta",
   "next.attention.scheduleHold":
     "I download sono sospesi da una pianificazione",
+  "next.attention.waitingForWifi": "In attesa del Wi-Fi",
   "next.attention.resumes": "riprende alle {{time}}",
   "next.provider.state.healthy": "funzionante",
   "next.provider.state.degraded": "degradato",
@@ -558,6 +559,7 @@ export const nextIt: LocaleDictionary = {
   "next.analyzer.report": "Rapporto",
   "next.job.download": "Scarica",
   "next.job.downloadFileTitle": "Scarica {{name}}",
+  "next.job.openFileTitle": "Apri {{name}}",
   "next.job.fileSaving": "Salvataggio di {{name}}",
   "next.job.copiedPath": "Percorso di {{name}} copiato",
   "next.job.copy": "Copia",
@@ -2438,6 +2440,10 @@ export const nextIt: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Modifica il profilo DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Modifica l'elenco di server DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Riserva in uso",
+  "next.networking.flow.fallbacks.one": "{{count}} riserva",
+  "next.networking.flow.fallbacks.other": "{{count}} riserve",
+  "next.networking.flow.noFallback": "Nessuna riserva",
   "next.networking.flow.killSwitchNote": "nessun proxy, diretto disattivato",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · pool",
@@ -2694,6 +2700,7 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Trattenuto da una pausa",
   "next.torrents.stated.HELD_SCHEDULED": "Trattenuto dalla pianificazione",
   "next.torrents.stated.HELD_SPEED_TEST": "Trattenuto per un test di velocità",
+  "next.torrents.stated.HELD_WIFI": "Trattenuto fino al ritorno del Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Richiesta di peer ai tracker",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Richiesta di peer a tracker, DHT e LSD",
@@ -2888,6 +2895,8 @@ export const nextIt: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Aggiungi in pausa",
   "next.addNzb.existingDir": "Riprendi da",
+  "next.addNzb.chooseFile": "Scegli file",
+  "next.addNzb.pasteLink": "Incolla link",
   "next.networking.egress.quota": "Quota",
   "next.networking.egress.enabled": "Attiva",
   "next.networking.egress.systemHelp":
@@ -3247,6 +3256,8 @@ export const nextIt: LocaleDictionary = {
   "next.overview.dataPeriods":
     "settimana {{week}} · mese {{month}} · totale {{all}}",
   "next.overview.last30": "Ultimi 30 giorni",
+  "next.overview.minuteAgo": "1 min fa",
+  "next.overview.speedTrail": "Velocità di download nell'ultimo minuto",
   "next.overview.allUp": "tutti attivi",
   "next.overview.downloads": "Download",
   "next.overview.running": "In corso",
@@ -3807,4 +3818,11 @@ export const nextIt: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Disattivato, le pubblicazioni escono da un percorso proprio, impostato sotto.",
   "next.providers.testPosting": "Prova il percorso di pubblicazione",
+  "next.nav.more": "Altro",
+  "next.shell.mainNavigation": "Navigazione principale",
+  "next.more.tools": "Strumenti",
+  "next.downloads.leftShort": "{{size}} rimanenti",
+  "next.downloads.left.one": "Manca {{count}} download",
+  "next.downloads.left.other": "Mancano {{count}} download",
+  "next.appearance.customProgress": "Personalizzati",
 };

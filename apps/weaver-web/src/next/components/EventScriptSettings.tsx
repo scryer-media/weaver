@@ -85,6 +85,7 @@ export function eventScriptSection(
     kind: "section",
     id: "event-scripts",
     title: t("next.postProcessing.events"),
+    noteIsHelp: true,
     note: t("next.postProcessing.eventsNote"),
     fields: FIELDS.map(
       ({ key, label, help, min, max, unit, deletesWhenLowered }): FieldSpec => {
@@ -114,6 +115,15 @@ export function eventScriptSection(
           help: t(help),
           control: {
             kind: "custom",
+            // What saving would delete shows on the row as well as in its sheet.
+            summary: [
+              suffix === undefined
+                ? String(value[key])
+                : `${value[key]} ${suffix}`,
+              ...(lowered
+                ? [t("next.postProcessing.outputLoweringDeletes")]
+                : []),
+            ].join(" · "),
             control: (
               <span className="flex max-w-[320px] flex-col items-end gap-[6px]">
                 <NumberField

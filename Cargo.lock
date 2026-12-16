@@ -6378,9 +6378,9 @@ dependencies = [
 
 [[package]]
 name = "unrar-rs"
-version = "0.16.11"
+version = "0.16.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e152293453b33823c73c2b2b1160bf9e86ae968d9352a4ada3e4c490f745c9f0"
+checksum = "deba75dffc031d405dbcf095ce593a6bbc305dd4f0414a67dcdc1fc152d70695"
 dependencies = [
  "aws-lc-rs",
  "blake2s_simd",

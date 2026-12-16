@@ -67,6 +67,7 @@ export const nextPt: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} falhas consecutivas",
   "next.attention.quotaReached": "Cota do provedor atingida",
   "next.attention.scheduleHold": "Downloads retidos por um agendamento",
+  "next.attention.waitingForWifi": "À espera do Wi-Fi",
   "next.attention.resumes": "retoma às {{time}}",
   "next.provider.state.healthy": "saudável",
   "next.provider.state.degraded": "degradado",
@@ -564,6 +565,7 @@ export const nextPt: LocaleDictionary = {
   "next.analyzer.report": "Relatório",
   "next.job.download": "Baixar",
   "next.job.downloadFileTitle": "Baixar {{name}}",
+  "next.job.openFileTitle": "Abrir {{name}}",
   "next.job.fileSaving": "Salvando {{name}}",
   "next.job.copiedPath": "Caminho de {{name}} copiado",
   "next.job.copy": "Copiar",
@@ -2432,6 +2434,10 @@ export const nextPt: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Editar o perfil DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Editar a lista de servidores DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Alternativa em uso",
+  "next.networking.flow.fallbacks.one": "{{count}} alternativa",
+  "next.networking.flow.fallbacks.other": "{{count}} alternativas",
+  "next.networking.flow.noFallback": "Sem alternativa",
   "next.networking.flow.killSwitchNote": "sem proxy, direto desativado",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · pool",
@@ -2686,6 +2692,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Retido por uma pausa",
   "next.torrents.stated.HELD_SCHEDULED": "Retido pelo agendamento",
   "next.torrents.stated.HELD_SPEED_TEST": "Retido por um teste de velocidade",
+  "next.torrents.stated.HELD_WIFI": "Retido até o Wi-Fi voltar",
   "next.torrents.stated.FETCH_TRACKERS": "Pedindo pares aos rastreadores",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Pedindo pares a rastreadores, DHT e LSD",
@@ -2880,6 +2887,8 @@ export const nextPt: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adicionar pausado",
   "next.addNzb.existingDir": "Retomar de",
+  "next.addNzb.chooseFile": "Escolher arquivo",
+  "next.addNzb.pasteLink": "Colar link",
   "next.networking.egress.quota": "Cota",
   "next.networking.egress.enabled": "Ativada",
   "next.networking.egress.systemHelp":
@@ -3233,6 +3242,8 @@ export const nextPt: LocaleDictionary = {
   "next.overview.dataPeriods":
     "semana {{week}} · mês {{month}} · total {{all}}",
   "next.overview.last30": "Últimos 30 dias",
+  "next.overview.minuteAgo": "há 1 min",
+  "next.overview.speedTrail": "Velocidade de transferência no último minuto",
   "next.overview.allUp": "todos ativos",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Em execução",
@@ -3795,4 +3806,11 @@ export const nextPt: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Desligado, as publicações saem por uma rota própria, definida abaixo.",
   "next.providers.testPosting": "Testar a rota de publicação",
+  "next.nav.more": "Mais",
+  "next.shell.mainNavigation": "Navegação principal",
+  "next.more.tools": "Ferramentas",
+  "next.downloads.leftShort": "faltam {{size}}",
+  "next.downloads.left.one": "Falta {{count}} transferência",
+  "next.downloads.left.other": "Faltam {{count}} transferências",
+  "next.appearance.customProgress": "Personalizadas",
 };

@@ -238,7 +238,11 @@ pub(crate) async fn run(
     .await?;
     let initial_history = recovered_state.initial_history;
     let to_restore = recovered_state.to_restore;
-    let initial_holds = recovered_state.initial_holds;
+    let mut initial_holds = recovered_state.initial_holds;
+    // The device's hold is in force before the first job runs.
+    if crate::android_host::off_wifi() {
+        initial_holds.hold(weaver_server_core::jobs::handle::Hold::wifi());
+    }
     let after_boot = recovered_state.after_boot;
     let crashed = recovered_state.crashed;
     let crashed_torrents = recovered_state.crashed_torrents;

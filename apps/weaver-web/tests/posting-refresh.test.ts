@@ -74,6 +74,7 @@ interface Shown {
 
 /** The presence the shell holds: no torrent job, and the first revision, unless the test says so. */
 const whole = (shown: Shown) => ({
+  available: true,
   torrentJobs: false,
   torrentRunning: false,
   revision: 0,

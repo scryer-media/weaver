@@ -97,6 +97,7 @@ const tr: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Sunucu kotası",
   "jobs.serverQuotaEta": "Sunucu kotası bekleniyor",
   "jobs.speedTestBadge": "Test ediliyor",
+  "jobs.wifiBadge": "Wi-Fi yok",
 
   // Table headers
   "table.name": "Ad",

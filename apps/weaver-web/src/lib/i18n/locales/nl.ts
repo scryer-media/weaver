@@ -99,6 +99,7 @@ const nl: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Serverquotum",
   "jobs.serverQuotaEta": "Wachten op serverquotum",
   "jobs.speedTestBadge": "Testen",
+  "jobs.wifiBadge": "Geen wifi",
 
   // Table headers
   "table.name": "Naam",
