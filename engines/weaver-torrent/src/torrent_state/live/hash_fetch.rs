@@ -549,6 +549,43 @@ impl LayerFetch {
         self.wake(wake);
     }
 
+    /// The peer the list held at `from` is held at `to` now: the blocks it
+    /// sent to pieces whose block hashes are wanted name it there, so the
+    /// hashes blame it where it is. One pass over the wants of block
+    /// hashes.
+    pub fn peer_moved(&self, from: PeerHandle, to: PeerHandle) {
+        let mut guard = self.wanted.lock();
+        let wants = &mut *guard;
+        for &(_, key) in &wants.blocks_of {
+            if let Some(Wanted {
+                kind: Kind::Blocks { failed, .. },
+                ..
+            }) = wants.by_order.get_mut(&key)
+            {
+                for block in failed.iter_mut().filter(|b| b.sender == from) {
+                    block.sender = to;
+                }
+            }
+        }
+    }
+
+    /// The senders the records of failed `piece`'s blocks name, while its
+    /// block hashes are wanted.
+    #[cfg(test)]
+    pub(crate) fn failed_senders(&self, piece: ValidPieceIndex) -> Vec<PeerHandle> {
+        let wants = self.wanted.lock();
+        let p = piece.get();
+        wants
+            .blocks_of
+            .range((p, Key::MIN)..=(p, Key::MAX))
+            .filter_map(|(_, key)| match &wants.by_order.get(key)?.kind {
+                Kind::Blocks { failed, .. } => Some(failed.iter().map(|b| b.sender)),
+                Kind::Layer => None,
+            })
+            .flatten()
+            .collect()
+    }
+
     /// `peer` left: what it held may go to another, and its bell goes.
     pub fn forget(&self, peer: PeerHandle) {
         let mut wake = Wake::Nobody;
@@ -747,11 +784,38 @@ impl PeerHandler {
                     .into_iter()
                     .filter(|b| leaves.get(b.block as usize) != Some(&b.leaf))
                     .map(|b| b.sender)
-                    .collect::<std::collections::BTreeSet<_>>();
-                self.state.penalize_peers(bad, piece, true);
+                    .collect::<BTreeSet<_>>();
+                self.ban_proven_bad(bad, piece);
             }
         }
         Ok(())
+    }
+
+    // The block hashes of failed `piece` prove `bad` sent bad blocks of it:
+    // each is banned as a peer known to have sent bad data, when its
+    // connection lets it go for that (libtorrent
+    // `peer_connection::received_invalid_data`, as `torrent::piece_failed`
+    // applies it to a known bad peer). It lost its points for the piece at
+    // the failure, and loses none again; the piece's other senders are not
+    // touched. A web seed serves none of what the piece lies in from then
+    // on and has its pieces told again, and is banned only when it is left
+    // nothing to serve (`web_peer_connection::received_invalid_data`).
+    fn ban_proven_bad(&self, bad: BTreeSet<PeerHandle>, piece: ValidPieceIndex) {
+        let state = &self.state;
+        for peer in bad {
+            if let Some(have) = state
+                .shared
+                .web_seeds
+                .piece_failed(peer, piece, &state.web_layout)
+            {
+                let nothing_left = !have.any();
+                state.peers.update_bitfield(peer, have);
+                if !nothing_left {
+                    continue;
+                }
+            }
+            state.ban_for_bad_data(peer);
+        }
     }
 
     /// A peer's request for hashes: answered from the file's tree, or

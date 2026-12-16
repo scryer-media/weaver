@@ -140,10 +140,8 @@ async fn a_web_seed_that_fails_a_piece_loses_its_file_and_serves_the_rest() {
     let (seed, mut rx, _link) = h.web_seed();
     assert_eq!(h.has(&seed), [true, true, true]);
 
-    // Piece 0 lies in "a" alone, every block of it from the seed. Piece 1
-    // is no such piece: a block of padding alone has no sender, so no one
-    // peer sent the whole of it (libtorrent `piece_picker::get_downloaders`
-    // lists none for it).
+    // Piece 0 lies in "a" alone, every block of it from the seed: the seed
+    // is its sole sender, and known bad when it fails.
     h.take(&seed, 0);
     for chunk in 0..CHUNKS_PER_PIECE {
         h.send(&seed, (0, chunk), chunk == 0).await.unwrap();
