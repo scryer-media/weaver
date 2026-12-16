@@ -3466,7 +3466,8 @@ export const nextSv: LocaleDictionary = {
   "next.posting.optIn.title": "Uppladdning till Usenet",
   "next.posting.optIn.body":
     "Ladda bara upp filer som du äger eller har rätt att sprida. Publicerade artiklar kan inte dras tillbaka.",
-  "next.posting.optIn.confirm": "Slå på uppladdning till Usenet",
+  "next.posting.optIn.confirm":
+    "Jag förstår. Jag använder bara Weaver för att ladda upp filer till Usenet som jag äger eller har licens att sprida.",
   "next.posting.optIn.adminBody":
     "Uppladdning till Usenet är avstängd. En administratör kan slå på den.",
   "next.posting.optIn.close": "Stäng",

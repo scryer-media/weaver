@@ -3462,7 +3462,8 @@ export const nextNb: LocaleDictionary = {
   "next.posting.optIn.title": "Opplasting til Usenet",
   "next.posting.optIn.body":
     "Last bare opp filer du eier eller har rett til å distribuere. Artikler som er postet, kan ikke trekkes tilbake.",
-  "next.posting.optIn.confirm": "Slå på opplasting til Usenet",
+  "next.posting.optIn.confirm":
+    "Jeg forstår. Jeg bruker bare Weaver til å laste opp filer til Usenet som jeg eier eller har lisens til å distribuere.",
   "next.posting.optIn.adminBody":
     "Opplasting til Usenet er slått av. En administrator kan slå den på.",
   "next.posting.optIn.close": "Lukk",

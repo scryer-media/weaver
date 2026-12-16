@@ -3416,7 +3416,8 @@ export const nextKo: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet 업로드",
   "next.posting.optIn.body":
     "소유하고 있거나 배포할 권리가 있는 파일만 업로드하세요. 게시된 글은 회수할 수 없습니다.",
-  "next.posting.optIn.confirm": "Usenet 업로드 켜기",
+  "next.posting.optIn.confirm":
+    "이해했습니다. Weaver로는 제가 소유했거나 배포할 라이선스가 있는 파일만 Usenet에 업로드하겠습니다.",
   "next.posting.optIn.adminBody":
     "Usenet 업로드가 꺼져 있습니다. 관리자가 켤 수 있습니다.",
   "next.posting.optIn.close": "닫기",

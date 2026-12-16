@@ -3535,7 +3535,8 @@ export const nextIt: LocaleDictionary = {
   "next.posting.optIn.title": "Caricamenti su Usenet",
   "next.posting.optIn.body":
     "Carica solo file di tua proprietà o che hai il diritto di distribuire. Gli articoli pubblicati non si possono ritirare.",
-  "next.posting.optIn.confirm": "Attiva i caricamenti su Usenet",
+  "next.posting.optIn.confirm":
+    "Ho capito. Userò Weaver solo per caricare su Usenet file di mia proprietà o che ho la licenza di distribuire.",
   "next.posting.optIn.adminBody":
     "I caricamenti su Usenet sono disattivati. Un amministratore può attivarli.",
   "next.posting.optIn.close": "Chiudi",

@@ -3513,7 +3513,8 @@ export const nextHu: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet-feltöltések",
   "next.posting.optIn.body":
     "Csak olyan fájlt tölts fel, amely a tiéd, vagy amelynek terjesztésére jogod van. A közzétett cikkek nem vonhatók vissza.",
-  "next.posting.optIn.confirm": "Usenet-feltöltések bekapcsolása",
+  "next.posting.optIn.confirm":
+    "Megértettem. A Weavert csak olyan fájlok Usenetre való feltöltésére használom, amelyek az enyémek, vagy amelyek terjesztésére licencem van.",
   "next.posting.optIn.adminBody":
     "Az Usenet-feltöltések ki vannak kapcsolva. Egy rendszergazda bekapcsolhatja őket.",
   "next.posting.optIn.close": "Bezárás",

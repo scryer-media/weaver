@@ -3612,7 +3612,8 @@ export const nextUk: LocaleDictionary = {
   "next.posting.optIn.title": "Відвантаження в Usenet",
   "next.posting.optIn.body":
     "Відвантажуйте лише файли, які належать вам або які ви маєте право поширювати. Опубліковані статті не можна відкликати.",
-  "next.posting.optIn.confirm": "Увімкнути відвантаження в Usenet",
+  "next.posting.optIn.confirm":
+    "Розумію. Я використовуватиму Weaver лише для відвантаження в Usenet файлів, які належать мені або на поширення яких я маю ліцензію.",
   "next.posting.optIn.adminBody":
     "Відвантаження в Usenet вимкнено. Увімкнути його може адміністратор.",
   "next.posting.optIn.close": "Закрити",

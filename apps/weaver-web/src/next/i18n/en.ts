@@ -3421,7 +3421,8 @@ export const nextEn: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet uploads",
   "next.posting.optIn.body":
     "Only upload files you own or have the right to distribute. Once posted, articles can't be recalled.",
-  "next.posting.optIn.confirm": "Turn on Usenet uploads",
+  "next.posting.optIn.confirm":
+    "I understand. I will only use Weaver to upload files to Usenet that I own or have a license to distribute.",
   "next.posting.optIn.adminBody":
     "Usenet uploads are off. An admin can turn them on.",
   "next.posting.optIn.close": "Close",

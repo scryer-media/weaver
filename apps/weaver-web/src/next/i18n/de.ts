@@ -3568,7 +3568,8 @@ export const nextDe: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet-Uploads",
   "next.posting.optIn.body":
     "Lade nur Dateien hoch, die dir gehören oder die du verbreiten darfst. Gepostete Artikel lassen sich nicht zurückholen.",
-  "next.posting.optIn.confirm": "Usenet-Uploads einschalten",
+  "next.posting.optIn.confirm":
+    "Ich verstehe. Ich lade mit Weaver nur Dateien ins Usenet hoch, die mir gehören oder für deren Verbreitung ich eine Lizenz habe.",
   "next.posting.optIn.adminBody":
     "Usenet-Uploads sind ausgeschaltet. Ein Admin kann sie einschalten.",
   "next.posting.optIn.close": "Schließen",

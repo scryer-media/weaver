@@ -3524,7 +3524,8 @@ export const nextNl: LocaleDictionary = {
   "next.posting.optIn.title": "Uploads naar Usenet",
   "next.posting.optIn.body":
     "Upload alleen bestanden die van jou zijn of die je mag verspreiden. Geplaatste artikelen kunnen niet worden teruggehaald.",
-  "next.posting.optIn.confirm": "Uploads naar Usenet inschakelen",
+  "next.posting.optIn.confirm":
+    "Ik begrijp het. Ik gebruik Weaver alleen om bestanden naar Usenet te uploaden die van mij zijn of waarvoor ik een licentie heb om ze te verspreiden.",
   "next.posting.optIn.adminBody":
     "Uploads naar Usenet staan uit. Een beheerder kan ze inschakelen.",
   "next.posting.optIn.close": "Sluiten",

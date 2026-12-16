@@ -3594,7 +3594,8 @@ export const nextRo: LocaleDictionary = {
   "next.posting.optIn.title": "Încărcări pe Usenet",
   "next.posting.optIn.body":
     "Încărcați doar fișiere care vă aparțin sau pe care aveți dreptul să le distribuiți. Articolele publicate nu mai pot fi retrase.",
-  "next.posting.optIn.confirm": "Activează încărcările pe Usenet",
+  "next.posting.optIn.confirm":
+    "Înțeleg. Voi folosi Weaver doar pentru a încărca pe Usenet fișiere care îmi aparțin sau pe care am licența să le distribui.",
   "next.posting.optIn.adminBody":
     "Încărcările pe Usenet sunt dezactivate. Un administrator le poate activa.",
   "next.posting.optIn.close": "Închide",

@@ -3466,7 +3466,8 @@ export const nextTr: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet yüklemeleri",
   "next.posting.optIn.body":
     "Yalnızca size ait olan ya da dağıtma hakkınız bulunan dosyaları yükleyin. Gönderilen makaleler geri alınamaz.",
-  "next.posting.optIn.confirm": "Usenet yüklemelerini aç",
+  "next.posting.optIn.confirm":
+    "Anlıyorum. Weaver'ı yalnızca bana ait olan ya da dağıtma lisansına sahip olduğum dosyaları Usenet'e yüklemek için kullanacağım.",
   "next.posting.optIn.adminBody":
     "Usenet yüklemeleri kapalı. Bir yönetici açabilir.",
   "next.posting.optIn.close": "Kapat",

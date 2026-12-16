@@ -3494,7 +3494,8 @@ export const nextJa: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet へのアップロード",
   "next.posting.optIn.body":
     "所有している、または配布する権利があるファイルだけをアップロードしてください。投稿した記事は取り消せません。",
-  "next.posting.optIn.confirm": "Usenet へのアップロードを有効にする",
+  "next.posting.optIn.confirm":
+    "理解しました。Weaver では、自分が所有している、または配布するライセンスを持っているファイルだけを Usenet にアップロードします。",
   "next.posting.optIn.adminBody":
     "Usenet へのアップロードは無効です。管理者が有効にできます。",
   "next.posting.optIn.close": "閉じる",

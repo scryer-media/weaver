@@ -3455,7 +3455,8 @@ export const nextDa: LocaleDictionary = {
   "next.posting.optIn.title": "Upload til Usenet",
   "next.posting.optIn.body":
     "Upload kun filer, du ejer eller har ret til at distribuere. Når artikler er postet, kan de ikke trækkes tilbage.",
-  "next.posting.optIn.confirm": "Slå upload til Usenet til",
+  "next.posting.optIn.confirm":
+    "Jeg forstår. Jeg bruger kun Weaver til at uploade filer til Usenet, som jeg ejer eller har licens til at distribuere.",
   "next.posting.optIn.adminBody":
     "Upload til Usenet er slået fra. En administrator kan slå det til.",
   "next.posting.optIn.close": "Luk",

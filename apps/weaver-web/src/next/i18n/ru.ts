@@ -3568,7 +3568,8 @@ export const nextRu: LocaleDictionary = {
   "next.posting.optIn.title": "Публикация в Usenet",
   "next.posting.optIn.body":
     "Публикуйте только файлы, которые принадлежат вам или которые вы вправе распространять. Опубликованные статьи нельзя отозвать.",
-  "next.posting.optIn.confirm": "Включить публикацию в Usenet",
+  "next.posting.optIn.confirm":
+    "Понимаю. Я буду использовать Weaver только для публикации в Usenet файлов, которые принадлежат мне или на распространение которых у меня есть лицензия.",
   "next.posting.optIn.adminBody":
     "Публикация в Usenet выключена. Включить её может администратор.",
   "next.posting.optIn.close": "Закрыть",

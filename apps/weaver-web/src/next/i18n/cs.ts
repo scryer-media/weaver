@@ -3500,7 +3500,8 @@ export const nextCs: LocaleDictionary = {
   "next.posting.optIn.title": "Nahrávání na Usenet",
   "next.posting.optIn.body":
     "Nahrávejte jen soubory, které vlastníte nebo máte právo šířit. Odeslané články už nelze stáhnout zpět.",
-  "next.posting.optIn.confirm": "Zapnout nahrávání na Usenet",
+  "next.posting.optIn.confirm":
+    "Rozumím. Weaver budu používat jen k nahrávání souborů na Usenet, které vlastním nebo mám licenci šířit.",
   "next.posting.optIn.adminBody":
     "Nahrávání na Usenet je vypnuté. Zapnout ho může správce.",
   "next.posting.optIn.close": "Zavřít",

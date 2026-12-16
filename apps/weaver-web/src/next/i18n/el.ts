@@ -3585,7 +3585,8 @@ export const nextEl: LocaleDictionary = {
   "next.posting.optIn.title": "Αποστολές στο Usenet",
   "next.posting.optIn.body":
     "Ανεβάζετε μόνο αρχεία που σας ανήκουν ή έχετε δικαίωμα να διανείμετε. Τα άρθρα που δημοσιεύτηκαν δεν ανακαλούνται.",
-  "next.posting.optIn.confirm": "Ενεργοποίηση αποστολών στο Usenet",
+  "next.posting.optIn.confirm":
+    "Κατανοώ. Θα χρησιμοποιώ το Weaver μόνο για να ανεβάζω στο Usenet αρχεία που μου ανήκουν ή έχω άδεια να διανείμω.",
   "next.posting.optIn.adminBody":
     "Οι αποστολές στο Usenet είναι απενεργοποιημένες. Ένας διαχειριστής μπορεί να τις ενεργοποιήσει.",
   "next.posting.optIn.close": "Κλείσιμο",

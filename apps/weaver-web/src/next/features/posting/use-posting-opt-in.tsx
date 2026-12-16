@@ -6,10 +6,10 @@ import { useMutation } from "urql";
 import { UPDATE_POSTING_SWITCH_MUTATION } from "@/graphql/posting";
 import { DISMISS_CONFIRMATION_MUTATION } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
-import { postingIds } from "@/next/testids";
+import { postingIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Dialog } from "../../components/Dialog";
-import { SecondaryButton } from "../../components/controls";
+import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import {
   CONFIRM_ONCE,
   confirmOnceDismissed,
@@ -109,29 +109,41 @@ export function usePostingOptIn(): {
 
   const dialog = (
     <>
-      <ConfirmDialog
+      <Dialog
         open={open === "accept"}
         title={t("next.posting.optIn.title")}
-        destructive={false}
-        busy={state.fetching}
-        confirmLabel={t("next.posting.optIn.confirm")}
+        width={440}
         onDismiss={close}
-        onConfirm={() =>
-          turnOn(() => {
-            keepDismissed();
-            setOpen(null);
-          })
-        }
         testId={postingIds.optInDialog}
-        body={
+        footer={
           <>
-            <div>{t("next.posting.optIn.body")}</div>
-            {error === null ? null : (
-              <div className="mt-3 text-wv-error">{error}</div>
-            )}
+            <SecondaryButton onClick={close} testId={testIds.confirmDismiss}>
+              {t("action.cancel")}
+            </SecondaryButton>
+            {/* The acknowledgement is a sentence: it wraps on its own line. */}
+            <PrimaryButton
+              onClick={() =>
+                turnOn(() => {
+                  keepDismissed();
+                  setOpen(null);
+                })
+              }
+              disabled={state.fetching}
+              className="order-first h-auto min-h-[34px] basis-full whitespace-normal py-2 text-center text-balance wv-touch:h-auto"
+              testId={testIds.confirmAccept}
+            >
+              {t("next.posting.optIn.confirm")}
+            </PrimaryButton>
           </>
         }
-      />
+      >
+        <div className="px-4 py-5 text-[13px] leading-[1.55] text-pretty text-wv-secondary sm:px-6">
+          <div>{t("next.posting.optIn.body")}</div>
+          {error === null ? null : (
+            <div className="mt-3 text-wv-error">{error}</div>
+          )}
+        </div>
+      </Dialog>
       <Dialog
         open={open === "admin"}
         title={t("next.posting.optIn.title")}

@@ -3223,7 +3223,8 @@ export const nextZh: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet 上传",
   "next.posting.optIn.body":
     "只上传您拥有或有权分发的文件。文章发布后无法撤回。",
-  "next.posting.optIn.confirm": "开启 Usenet 上传",
+  "next.posting.optIn.confirm":
+    "我明白。我只会使用 Weaver 将我拥有或有许可分发的文件上传到 Usenet。",
   "next.posting.optIn.adminBody": "Usenet 上传已关闭。管理员可以开启。",
   "next.posting.optIn.close": "关闭",
   "next.posting.optOut.button": "关闭 Usenet 上传",

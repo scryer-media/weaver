@@ -3559,7 +3559,8 @@ export const nextFr: LocaleDictionary = {
   "next.posting.optIn.title": "Téléversements Usenet",
   "next.posting.optIn.body":
     "Ne téléversez que des fichiers qui vous appartiennent ou que vous avez le droit de diffuser. Une fois publiés, les articles ne peuvent pas être retirés.",
-  "next.posting.optIn.confirm": "Activer les téléversements Usenet",
+  "next.posting.optIn.confirm":
+    "Je comprends. Je n'utiliserai Weaver que pour téléverser sur Usenet des fichiers qui m'appartiennent ou que j'ai la licence de diffuser.",
   "next.posting.optIn.adminBody":
     "Les téléversements Usenet sont désactivés. Un administrateur peut les activer.",
   "next.posting.optIn.close": "Fermer",

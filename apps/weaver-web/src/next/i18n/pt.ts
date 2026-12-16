@@ -3521,7 +3521,8 @@ export const nextPt: LocaleDictionary = {
   "next.posting.optIn.title": "Envios para a Usenet",
   "next.posting.optIn.body":
     "Envie apenas ficheiros que lhe pertencem ou que tem o direito de distribuir. Depois de publicados, os artigos não podem ser retirados.",
-  "next.posting.optIn.confirm": "Ativar envios para a Usenet",
+  "next.posting.optIn.confirm":
+    "Compreendo. Só usarei o Weaver para enviar para a Usenet ficheiros que me pertencem ou que tenho licença para distribuir.",
   "next.posting.optIn.adminBody":
     "Os envios para a Usenet estão desativados. Um administrador pode ativá-los.",
   "next.posting.optIn.close": "Fechar",

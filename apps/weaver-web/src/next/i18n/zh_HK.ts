@@ -3244,7 +3244,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet 上載",
   "next.posting.optIn.body":
     "只上載您擁有或有權分發的檔案。文章發佈後無法撤回。",
-  "next.posting.optIn.confirm": "開啟 Usenet 上載",
+  "next.posting.optIn.confirm":
+    "我明白。我只會使用 Weaver 將我擁有或有授權分發的檔案上載到 Usenet。",
   "next.posting.optIn.adminBody": "Usenet 上載已關閉。管理員可以開啟。",
   "next.posting.optIn.close": "關閉",
   "next.posting.optOut.button": "關閉 Usenet 上載",

@@ -3529,7 +3529,8 @@ export const nextEs: LocaleDictionary = {
   "next.posting.optIn.title": "Subidas a Usenet",
   "next.posting.optIn.body":
     "Sube solo archivos que te pertenezcan o que tengas derecho a distribuir. Los artículos publicados no se pueden retirar.",
-  "next.posting.optIn.confirm": "Activar las subidas a Usenet",
+  "next.posting.optIn.confirm":
+    "Entiendo. Solo usaré Weaver para subir a Usenet archivos que me pertenezcan o que tenga licencia para distribuir.",
   "next.posting.optIn.adminBody":
     "Las subidas a Usenet están desactivadas. Un administrador puede activarlas.",
   "next.posting.optIn.close": "Cerrar",

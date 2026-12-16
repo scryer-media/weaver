@@ -3506,7 +3506,8 @@ export const nextSr: LocaleDictionary = {
   "next.posting.optIn.title": "Отпремање на Usenet",
   "next.posting.optIn.body":
     "Отпремајте само датотеке које поседујете или које имате право да делите. Објављени чланци не могу да се повуку.",
-  "next.posting.optIn.confirm": "Укључи отпремање на Usenet",
+  "next.posting.optIn.confirm":
+    "Разумем. Weaver ћу користити само за отпремање на Usenet датотека које поседујем или за чије дељење имам лиценцу.",
   "next.posting.optIn.adminBody":
     "Отпремање на Usenet је искључено. Администратор може да га укључи.",
   "next.posting.optIn.close": "Затвори",

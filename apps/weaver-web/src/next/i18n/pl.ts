@@ -3628,7 +3628,8 @@ export const nextPl: LocaleDictionary = {
   "next.posting.optIn.title": "Wysyłanie do Usenetu",
   "next.posting.optIn.body":
     "Wysyłaj tylko pliki, które są twoje lub które masz prawo rozpowszechniać. Opublikowanych artykułów nie można wycofać.",
-  "next.posting.optIn.confirm": "Włącz wysyłanie do Usenetu",
+  "next.posting.optIn.confirm":
+    "Rozumiem. Będę używać Weavera tylko do wysyłania do Usenetu plików, które są moje lub na których rozpowszechnianie mam licencję.",
   "next.posting.optIn.adminBody":
     "Wysyłanie do Usenetu jest wyłączone. Może je włączyć administrator.",
   "next.posting.optIn.close": "Zamknij",

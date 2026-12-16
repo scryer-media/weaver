@@ -3514,7 +3514,8 @@ export const nextFi: LocaleDictionary = {
   "next.posting.optIn.title": "Usenet-lähetykset",
   "next.posting.optIn.body":
     "Lähetä vain tiedostoja, jotka omistat tai joiden levittämiseen sinulla on oikeus. Lähetettyjä artikkeleita ei voi perua.",
-  "next.posting.optIn.confirm": "Ota Usenet-lähetykset käyttöön",
+  "next.posting.optIn.confirm":
+    "Ymmärrän. Käytän Weaveria vain sellaisten tiedostojen lähettämiseen Usenetiin, jotka omistan tai joiden levittämiseen minulla on lisenssi.",
   "next.posting.optIn.adminBody":
     "Usenet-lähetykset ovat pois käytöstä. Ylläpitäjä voi ottaa ne käyttöön.",
   "next.posting.optIn.close": "Sulje",
