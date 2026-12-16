@@ -1230,7 +1230,7 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
 }
 
 // The values the API names each setting's choices by.
-const ENCRYPTIONS: &str = "\"prefer\", \"require\" or \"disabled\"";
+const ENCRYPTIONS: &str = "\"allowed\", \"preferred\", \"require\" or \"disabled\"";
 const TRANSPORTS: &str = "\"tcp\" or \"utp\"";
 
 // A value named by text, or a refusal naming the field and what it may be.

@@ -971,7 +971,7 @@ impl Default for TorrentConfig {
             base_port_pinned: false,
             announce_port: None,
             upnp: true,
-            encryption: TorrentEncryption::Prefer,
+            encryption: TorrentEncryption::Allowed,
             max_active_downloads: 3,
             max_peers_total: 100,
             session_dir: None,
@@ -1295,16 +1295,27 @@ impl TransportRule {
     }
 }
 
-// Peer connection encryption, as qBittorrent's three modes set libtorrent:
-// prefer is `pe_enabled` (each peer tried with the handshake it last
-// completed, plain first), require is `pe_forced` (encrypted only, a plain
-// handshake refused either way) and disabled is `pe_disabled` (plain only;
-// a new peer PEX says was reached encrypted is not dialled).
+// Peer connection encryption:
+// - allowed is libtorrent `pe_enabled`: each peer tried with the handshake
+//   it last completed, plain first, and plaintext after an encrypted
+//   handshake wherever both sides allow it;
+// - preferred is the same, except that a peer with no handshake completed
+//   is tried encrypted first, the plain one following at once, and RC4 is
+//   kept after an encrypted handshake wherever the peer allows it
+//   (`prefer_rc4`); announces say what they say under allowed;
+// - require is `pe_forced`: encrypted only, a plain handshake refused
+//   either way;
+// - disabled is `pe_disabled`: plain only; a new peer PEX says was reached
+//   encrypted is not dialled.
+// The text `prefer`, stored before preferred existed, reads as allowed and
+// is never written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentEncryption {
     #[default]
-    Prefer,
+    #[serde(alias = "prefer")]
+    Allowed,
+    Preferred,
     Require,
     Disabled,
 }
@@ -1312,7 +1323,8 @@ pub enum TorrentEncryption {
 impl TorrentEncryption {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Prefer => "prefer",
+            Self::Allowed => "allowed",
+            Self::Preferred => "preferred",
             Self::Require => "require",
             Self::Disabled => "disabled",
         }
@@ -1320,7 +1332,8 @@ impl TorrentEncryption {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "prefer" => Some(Self::Prefer),
+            "allowed" | "prefer" => Some(Self::Allowed),
+            "preferred" => Some(Self::Preferred),
             "require" => Some(Self::Require),
             "disabled" => Some(Self::Disabled),
             _ => None,

@@ -6749,3 +6749,81 @@ async fn preferences_write_the_global_share_limits() {
     assert_eq!(read("dl_limit").await, json!(8192));
     assert_eq!(rig.config.read().await.seeding, Some(written));
 }
+
+// qBittorrent's `encryption` reads 0 for allowed and preferred, 1 for
+// require and 2 for disabled; setting 0 keeps allowed or preferred and
+// sets allowed over the other two, and any other value is refused.
+#[tokio::test]
+async fn encryption_maps_to_qbittorrents_three_modes_both_ways() {
+    let rig = rig().await;
+    for (set, read) in [
+        (TorrentEncryption::Allowed, 0),
+        (TorrentEncryption::Preferred, 0),
+        (TorrentEncryption::Require, 1),
+        (TorrentEncryption::Disabled, 2),
+    ] {
+        rig.config.write().await.torrent.encryption = set;
+        let prefs = rig.get("/api/v2/app/preferences").await.json();
+        assert_eq!(prefs["encryption"], read, "{set:?}");
+    }
+
+    let changes = |mode: Value| {
+        let mut changes = Map::new();
+        changes.insert("encryption".to_owned(), mode);
+        changes
+    };
+    for (from, mode, to) in [
+        (TorrentEncryption::Allowed, 0, TorrentEncryption::Allowed),
+        (
+            TorrentEncryption::Preferred,
+            0,
+            TorrentEncryption::Preferred,
+        ),
+        (TorrentEncryption::Require, 0, TorrentEncryption::Allowed),
+        (TorrentEncryption::Disabled, 0, TorrentEncryption::Allowed),
+        (TorrentEncryption::Preferred, 1, TorrentEncryption::Require),
+        (TorrentEncryption::Preferred, 2, TorrentEncryption::Disabled),
+        (TorrentEncryption::Allowed, 1, TorrentEncryption::Require),
+        (TorrentEncryption::Allowed, 2, TorrentEncryption::Disabled),
+    ] {
+        let current = TorrentConfig {
+            encryption: from,
+            ..TorrentConfig::default()
+        };
+        let changed = torrent_preferences(&current, &changes(json!(mode))).unwrap();
+        assert_eq!(changed.encryption, to, "{from:?} set {mode}");
+    }
+    for refused in [json!(3), json!(-1), json!("0")] {
+        assert!(
+            torrent_preferences(&TorrentConfig::default(), &changes(refused.clone())).is_err(),
+            "{refused}"
+        );
+    }
+
+    // Through the route: 0 keeps preferred, 1 saves require, then 0 allowed.
+    rig.config.write().await.torrent.encryption = TorrentEncryption::Preferred;
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":0}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Preferred
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":1}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Require
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":0}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Allowed
+    );
+}

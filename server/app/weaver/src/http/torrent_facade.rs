@@ -4035,8 +4035,10 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "upnp": torrent.upnp,
         "pex": torrent.pex,
         "lsd": torrent.lsd,
+        // qBittorrent's three modes: 0 enabled, 1 forced, 2 disabled. It has
+        // no mode that dials encrypted first, so preferred reads as enabled.
         "encryption": match torrent.encryption {
-            TorrentEncryption::Prefer => 0,
+            TorrentEncryption::Allowed | TorrentEncryption::Preferred => 0,
             TorrentEncryption::Require => 1,
             TorrentEncryption::Disabled => 2,
         },
@@ -4156,6 +4158,19 @@ fn torrent_preferences(
             Some(1) => (true, false),
             Some(2) => (false, true),
             _ => return Err(out_of_range("bittorrent_protocol")),
+        };
+    }
+    // qBittorrent's `encryption`: 0 enabled keeps allowed or preferred as
+    // set, and sets allowed over the other two; 1 forced, 2 disabled.
+    if let Some(mode) = changes.get("encryption") {
+        torrent.encryption = match (mode.as_i64(), torrent.encryption) {
+            (Some(0), kept @ (TorrentEncryption::Allowed | TorrentEncryption::Preferred)) => kept,
+            (Some(0), TorrentEncryption::Require | TorrentEncryption::Disabled) => {
+                TorrentEncryption::Allowed
+            }
+            (Some(1), _) => TorrentEncryption::Require,
+            (Some(2), _) => TorrentEncryption::Disabled,
+            _ => return Err(out_of_range("encryption")),
         };
     }
     // The peer sources' global switches (qBittorrent `DHTEnabled`,
