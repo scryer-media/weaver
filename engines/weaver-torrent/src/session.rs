@@ -1148,7 +1148,7 @@ impl Session {
             return handle.wait_for_certificate();
         }
         if handle.waits_for_certificate() {
-            handle.start(None, false)?;
+            handle.start(false)?;
         }
         Ok(())
     }

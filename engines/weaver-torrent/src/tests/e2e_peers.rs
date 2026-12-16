@@ -133,13 +133,15 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     Ok(())
 }
 
-/// A memory storage whose reads wait while the gate is held, and whose
-/// writes fail when `writes_fail` holds.
+/// A memory storage whose reads wait while the gate is held, whose writes
+/// fail when `writes_fail` holds, and whose files are there, as files on
+/// a disk are, when `files_present` holds.
 #[derive(Clone, Default)]
 pub(super) struct GatedStorageFactory {
     inner: MemoryStorageFactory,
     pub(super) gate: Arc<Gate>,
     writes_fail: bool,
+    pub(super) files_present: bool,
 }
 
 #[derive(Default)]
@@ -175,6 +177,8 @@ pub(super) struct GatedStorage {
     inner: Box<dyn TorrentStorage>,
     gate: Arc<Gate>,
     writes_fail: bool,
+    // The length of each file when the files are there, else empty.
+    present: Arc<[u64]>,
 }
 
 impl StorageFactory for GatedStorageFactory {
@@ -189,6 +193,11 @@ impl StorageFactory for GatedStorageFactory {
             inner: Box::new(self.inner.create(shared, metadata)?),
             gate: self.gate.clone(),
             writes_fail: self.writes_fail,
+            present: if self.files_present {
+                metadata.file_infos.iter().map(|file| file.len).collect()
+            } else {
+                Arc::new([])
+            },
         })
     }
 
@@ -233,11 +242,22 @@ impl TorrentStorage for GatedStorage {
             inner: self.inner.take()?,
             gate: self.gate.clone(),
             writes_fail: self.writes_fail,
+            present: Arc::clone(&self.present),
         }))
     }
 
     fn on_piece_completed(&self, piece: ValidPieceIndex) -> anyhow::Result<()> {
         self.inner.on_piece_completed(piece)
+    }
+
+    fn stamp(&self, file_id: usize) -> anyhow::Result<Option<crate::storage::FileStamp>> {
+        let Some(&len) = self.present.get(file_id) else {
+            return self.inner.stamp(file_id);
+        };
+        Ok(Some(crate::storage::FileStamp {
+            len,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+        }))
     }
 }
 

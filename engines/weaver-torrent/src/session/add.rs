@@ -704,39 +704,48 @@ impl Session {
                 }
             }
         };
-        // A running torrent finds its peers from the start; an SSL torrent's
-        // are found as it goes live, under its identity. Its trackers hear
-        // it as the torrent its metadata fetch announced: that fetch's task
-        // carries on, starting from the peers it found, the SSL torrent's
-        // from when it goes live.
-        let mut peer_rx = None;
-        if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_none() {
-            let private = metadata.info.info().private;
-            let trackers = handover
-                .take()
-                .and_then(TrackerHandover::take)
-                .and_then(|task| {
-                    task.take_over(
-                        metadata.info_hashes,
-                        self.announce_tiers(tracker_tiers.clone(), private),
-                    )
-                });
-            peer_rx = make_peer_rx(
-                &opts,
-                &tracker_tiers,
-                metadata.info_hashes,
-                &identity,
-                private,
-                trackers,
-            );
-        }
-        // An SSL torrent that will run holds the task until it goes live
-        // (libtorrent's torrent turns SSL as its metadata arrives,
-        // torrent.cpp:1999-2008, v2.0.15, and announces on). A paused or
-        // listed one lets go of it here, which sends `stopped`.
+        // A torrent that will run holds its tracker task while its files
+        // are checked, and its first run takes it over as it goes live: a
+        // removal or a pause meanwhile drops it, which sends `stopped` at
+        // once (libtorrent `torrent::abort` calls `stop_announcing`,
+        // src/torrent.cpp:5412, RC_2_1). Its trackers hear it as the
+        // torrent its metadata fetch announced: that fetch's task carries
+        // on, starting from the peers it found. A plain torrent's goes on
+        // under its hashes and tiers from here; an SSL torrent's as it goes
+        // live, under its identity (libtorrent's torrent turns SSL as its
+        // metadata arrives, torrent.cpp:1999-2008, v2.0.15, and announces
+        // on). A paused or listed one lets go of it here, which sends
+        // `stopped`.
         let mut held_trackers = None;
-        if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_some() {
-            held_trackers = handover.take().and_then(TrackerHandover::take);
+        if !opts.paused && !opts.list_only {
+            let fetched = handover.take().and_then(TrackerHandover::take);
+            held_trackers = if metadata.info.info().ssl_cert.is_some() {
+                fetched
+            } else {
+                let private = metadata.info.info().private;
+                fetched
+                    .and_then(|task| {
+                        task.take_over(
+                            metadata.info_hashes,
+                            self.announce_tiers(tracker_tiers.clone(), private),
+                        )
+                    })
+                    .or_else(|| {
+                        self.start_trackers(
+                            metadata.info_hashes,
+                            &mut TrackerAsk {
+                                identity: &identity,
+                                naming: naming.clone(),
+                                tiers: tracker_tiers.clone(),
+                                force_interval: opts.force_tracker_interval,
+                                private,
+                                running: None,
+                            },
+                            None,
+                            &self.told_port(None),
+                        )
+                    })
+            };
         }
 
         trace!("Torrent metadata: {:#?}", &metadata.info.info());
@@ -1038,13 +1047,14 @@ impl Session {
             && let Err(e) = p.store(id, &managed_torrent).await
         {
             self.db.write().remove_torrent(id);
+            drop(managed_torrent.shared.held_trackers.lock().take());
             return Err(e);
         }
 
         let _e = managed_torrent.shared.span.clone().entered();
 
         managed_torrent
-            .start(peer_rx, opts.paused)
+            .start(opts.paused)
             .context("error starting torrent")?;
 
         if let Some(name) = metadata.info.name() {

@@ -21,7 +21,7 @@ use crate::{
     AddTorrent, AddTorrentOptions, AnnounceOk, BF, CreateTorrentOptions, FilePriority,
     ListenerMode, ListenerOptions, Session, SessionOptions, TrackerAnnounce, create_torrent,
     spawn_utils::BlockingSpawner,
-    storage::StorageFactory,
+    storage::{BoxStorageFactory, StorageFactory},
     tests::{
         embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
         test_util::{create_default_random_dir_with_torrents, setup_test_logging},
@@ -1273,20 +1273,25 @@ async fn test_a_magnet_whose_metadata_hook_fails_sends_stopped_once() -> anyhow:
     Ok(())
 }
 
-// A magnet removed while it checks its files ends its one presence at its
-// tracker: one `stopped`, to the tracker that answered `started`, under the
-// same peer id and key (libtorrent `torrent::abort` calls
-// `stop_announcing`, src/torrent.cpp:5412, RC_2_1). The check stops at the
-// read under way; the tracker task, the check's, ends with it.
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once()
--> anyhow::Result<()> {
+/// What ends a magnet's run while it checks its files.
+#[derive(Clone, Copy)]
+enum WhileChecking {
+    Remove,
+    Pause,
+}
+
+// A magnet removed or paused while it checks its files ends its one
+// presence at its tracker at once: one `stopped`, to the tracker that
+// answered `started`, under the same peer id and key, while the check still
+// runs (libtorrent `torrent::abort` calls `stop_announcing`,
+// src/torrent.cpp:5412, RC_2_1; `torrent::do_pause` too). The check ending
+// afterwards sends nothing more.
+async fn stopped_while_checking(name: &str, end: WhileChecking) -> anyhow::Result<()> {
     setup_test_logging();
-    let t = TestTorrent::new("test_magnet_removed_checking", 4096, 1024).await?;
+    let t = TestTorrent::new(name, 4096, 1024).await?;
     let (_seeder, seeder_addr) = t.seed().await?;
-    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let url = format!("http://{}/announce", tracker.local_addr()?);
-    let out = TempDir::with_prefix("test_magnet_removed_checking_out")?;
+    let (url, mut heard, tracker) = forwarding_tracker().await?;
+    let out = TempDir::with_prefix(format!("{name}_out"))?;
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
     let storage = super::e2e_peers::GatedStorageFactory::default();
     storage.gate.hold();
@@ -1301,7 +1306,7 @@ async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once()
         }),
     );
     let tracker_side = async {
-        let (conn, query) = read_announce_query(&tracker).await?;
+        let (conn, query) = heard.recv().await.context("the tracker stopped")?;
         assert_eq!(param(&query, "event"), Some("started"));
         let key = param(&query, "key").context("no key")?.to_owned();
         respond_bytes(conn, &answer_with_peer(seeder_addr)?).await?;
@@ -1315,17 +1320,235 @@ async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once()
         handle.with_state(|s| matches!(s, crate::ManagedTorrentState::Initializing(_)))
     );
 
-    session
-        .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
-        .await?;
-    // The read under way ends; the check stops at it.
-    storage.gate.open();
-    let (conn, query) = read_announce_query(&tracker).await?;
+    match end {
+        WhileChecking::Remove => {
+            session
+                .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
+                .await?
+        }
+        WhileChecking::Pause => session.pause(&handle).await?,
+    }
+    // `stopped` comes while the check is still held at its read.
+    let (conn, query) = heard.recv().await.context("the tracker stopped")?;
+    assert!(storage.gate.is_held());
     assert_eq!(param(&query, "event"), Some("stopped"));
     assert_eq!(param(&query, "peer_id"), Some("v".repeat(20).as_str()));
     assert_eq!(param(&query, "key"), Some(key.as_str()));
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
+
+    // The check goes on to its end; nothing more reaches the tracker, up to
+    // the session's own stop and the `stopped` announces it waits on.
+    storage.gate.open();
+    heard_nothing_after_stop(&session, &mut heard).await;
+    tracker.abort();
     Ok(())
+}
+
+/// What a [`forwarding_tracker`] hears: each announce's connection, to
+/// answer, and its query.
+type Forwarded = tokio::sync::mpsc::UnboundedReceiver<(TcpStream, String)>;
+
+/// A tracker on loopback that hands each announce on, unanswered, in order:
+/// its URL, what it hears, and its task.
+async fn forwarding_tracker() -> anyhow::Result<(String, Forwarded, tokio::task::JoinHandle<()>)>
+{
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", listener.local_addr()?);
+    let (heard_tx, heard) = tokio::sync::mpsc::unbounded_channel();
+    let tracker = tokio::spawn(async move {
+        while let Ok(announce) = read_announce_query(&listener).await {
+            if heard_tx.send(announce).is_err() {
+                return;
+            }
+        }
+    });
+    Ok((url, heard, tracker))
+}
+
+/// The answer a test gives the `started` a run sends after a full check,
+/// marked by its seeder count.
+const STARTED_AGAIN: &str = "d8:completei5e8:intervali1800e5:peers0:e";
+
+/// Waits for `handle`'s run to have read [`STARTED_AGAIN`]: a `started`
+/// counts as answered, for its `stopped`, once its answer is read.
+async fn started_again_answered(
+    handle: &crate::torrent_state::ManagedTorrentHandle,
+) -> anyhow::Result<()> {
+    handle
+        .tracker_status()
+        .context("a live run has a table")?
+        .subscribe()
+        .wait_for(|a| {
+            a[0].last
+                .as_ref()
+                .is_some_and(|l| l.result.as_ref().is_ok_and(|ok| ok.seeders == Some(5)))
+        })
+        .await?;
+    Ok(())
+}
+
+/// The next announce a [`forwarding_tracker`] heard.
+async fn next_heard(heard: &mut Forwarded) -> anyhow::Result<(TcpStream, String)> {
+    heard.recv().await.context("the tracker stopped")
+}
+
+/// Stops `session`, its `stopped` announces sent, and asserts the tracker
+/// heard nothing it has not handed on.
+async fn heard_nothing_after_stop(session: &Session, heard: &mut Forwarded) {
+    session.stop().await;
+    session.stopped_announces().wait_idle().await;
+    assert!(
+        matches!(
+            heard.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "the tracker heard more"
+    );
+}
+
+/// A magnet added running to `session`, its files in `output_folder` when
+/// given, else in `storage`, announcing to `url` under peer id `byte`s; the
+/// tracker's answer to the fetch's `started` names `peer`, which serves the
+/// metadata. Returns the handle, once the add is done, and the key.
+async fn magnet_answered(
+    session: &std::sync::Arc<Session>,
+    torrent: &[u8],
+    output_folder: Option<&std::path::Path>,
+    storage: Option<BoxStorageFactory>,
+    url: &str,
+    byte: u8,
+    heard: &mut Forwarded,
+    peer: SocketAddr,
+) -> anyhow::Result<(crate::torrent_state::ManagedTorrentHandle, String)> {
+    let add = session.add_torrent(
+        AddTorrent::from_url(magnet_of(torrent)?),
+        Some(AddTorrentOptions {
+            output_folder: output_folder.map(|dir| dir.to_string_lossy().into_owned()),
+            overwrite: output_folder.is_some(),
+            storage_factory: storage,
+            tracker_tiers: Some(named(vec![vec![url.to_owned()]])),
+            identity: Some(identity_of(byte)),
+            ..Default::default()
+        }),
+    );
+    let tracker_side = async {
+        let (conn, query) = next_heard(heard).await?;
+        assert_eq!(param(&query, "event"), Some("started"));
+        let key = param(&query, "key").context("no key")?.to_owned();
+        respond_bytes(conn, &answer_with_peer(peer)?).await?;
+        anyhow::Ok(key)
+    };
+    let (added, key) = tokio::join!(add, tracker_side);
+    let key = key?;
+    let handle = added?.into_handle().context("expected a handle")?;
+    Ok((handle, key))
+}
+
+// libtorrent checks a magnet's files in full once its metadata arrives
+// when any of them is on disk and no resume data vouches for them
+// (`check_fastresume`, src/mmap_disk_io.cpp:1153-1161;
+// `torrent::on_resume_data_checked`, src/torrent.cpp:2332-2335, RC_2_1).
+// It stops announcing first (:2478-2486): `stopped` to the tracker that
+// answered `started`. Once checked it starts again (`files_checked`,
+// :9296): `started`, its counters cleared (`start_announcing`,
+// :10802-10804), under the same peer id and key. A check that finds it
+// complete sends no `completed` (`files_checked`, :9228-9233).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_whose_files_are_on_disk_stops_and_starts_again_around_its_check()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_magnet_files_on_disk", 4096, 1024).await?;
+    let (_seeder, seeder_addr) = t.seed().await?;
+    let (url, mut heard, tracker) = forwarding_tracker().await?;
+    let out = TempDir::with_prefix("test_magnet_files_on_disk_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (handle, key) = magnet_answered(
+        &session,
+        &t.torrent,
+        Some(t.dir.path()),
+        None,
+        &url,
+        b'f',
+        &mut heard,
+        seeder_addr,
+    )
+    .await?;
+    let (conn, query) = next_heard(&mut heard).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    assert_eq!(param(&query, "peer_id"), Some("f".repeat(20).as_str()));
+    assert_eq!(param(&query, "key"), Some(key.as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+
+    let (conn, query) = next_heard(&mut heard).await?;
+    assert_eq!(param(&query, "event"), Some("started"));
+    assert_eq!(param(&query, "peer_id"), Some("f".repeat(20).as_str()));
+    assert_eq!(param(&query, "key"), Some(key.as_str()));
+    assert_eq!(param(&query, "uploaded"), Some("0"));
+    assert_eq!(param(&query, "downloaded"), Some("0"));
+    assert_eq!(param(&query, "left"), Some("0"));
+    respond(conn, STARTED_AGAIN).await?;
+    let live = live_run(&handle).await;
+    anyhow::ensure!(live.is_finished(), "the check did not find it complete");
+    started_again_answered(&handle).await?;
+
+    // Paused, it stops: no `completed` came between.
+    session.pause(&handle).await?;
+    let (conn, query) = next_heard(&mut heard).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    heard_nothing_after_stop(&session, &mut heard).await;
+    tracker.abort();
+    Ok(())
+}
+
+// A magnet none of whose files is on disk is not checked in full: libtorrent
+// goes on to `files_checked` (src/torrent.cpp:2487-2490, RC_2_1), where
+// `start_announcing` returns while it announces (:10784). Its trackers
+// hear one presence: `started`, then `stopped` once it is paused.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_with_nothing_on_disk_keeps_one_presence_through_its_check()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_magnet_nothing_on_disk", 4096, 1024).await?;
+    let (_seeder, seeder_addr) = t.seed().await?;
+    let (url, mut heard, tracker) = forwarding_tracker().await?;
+    let out = TempDir::with_prefix("test_magnet_nothing_on_disk_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (handle, key) = magnet_answered(
+        &session,
+        &t.torrent,
+        None,
+        None,
+        &url,
+        b'n',
+        &mut heard,
+        seeder_addr,
+    )
+    .await?;
+    live_run(&handle).await;
+    session.pause(&handle).await?;
+    let (conn, query) = next_heard(&mut heard).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    assert_eq!(param(&query, "peer_id"), Some("n".repeat(20).as_str()));
+    assert_eq!(param(&query, "key"), Some(key.as_str()));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    heard_nothing_after_stop(&session, &mut heard).await;
+    tracker.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once()
+-> anyhow::Result<()> {
+    stopped_while_checking("test_magnet_removed_checking", WhileChecking::Remove).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_paused_while_its_files_are_checked_sends_stopped_once()
+-> anyhow::Result<()> {
+    stopped_while_checking("test_magnet_paused_checking", WhileChecking::Pause).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1966,24 +2189,41 @@ async fn serve_metadata_then_a_block(
 // src/bt_peer_connection.cpp:1066) and as redundant, at its whole length
 // (`peer_connection::incoming_piece`: `add_redundant_bytes(p.length,
 // waste_reason::piece_unknown)`, src/peer_connection.cpp:2911-2929,
-// RC_2_1). A magnet's announces carry on through its first check
-// (`torrent::start_announcing` returns while announcing,
+// RC_2_1). A magnet's announces carry on through a first check that is not
+// a full one (`torrent::start_announcing` returns while announcing,
 // src/torrent.cpp:10784): the block counts in the first announce after the
 // torrent goes live, and nowhere in `downloaded`.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_redundant()
 -> anyhow::Result<()> {
+    block_while_checking("test_kept_block", false).await
+}
+
+// A full check stops the presence first (`torrent::on_resume_data_checked`,
+// src/torrent.cpp:2478-2486, RC_2_1), and the one started after it clears
+// the stats (`torrent::start_announcing`, :10802-10804): the block counts in
+// the torrent's totals, and in no announce.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_in_full_is_announced_nowhere()
+-> anyhow::Result<()> {
+    block_while_checking("test_kept_block_full", true).await
+}
+
+/// A magnet whose kept connection sends a block no request asked for while
+/// it checks, in full when `files_present`.
+async fn block_while_checking(name: &str, files_present: bool) -> anyhow::Result<()> {
     setup_test_logging();
     const BLOCK: usize = 16384;
-    let t = TestTorrent::new("test_kept_block", 4 * BLOCK, BLOCK as u32).await?;
+    let t = TestTorrent::new(name, 4 * BLOCK, BLOCK as u32).await?;
     let (send_block, block_sent) = tokio::sync::oneshot::channel();
     let (peer, peer_addr) =
         serve_metadata_then_a_block(&t.torrent, t.content[..BLOCK].to_vec(), block_sent).await?;
     let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let url = format!("http://{}/announce", tracker.local_addr()?);
-    let out = TempDir::with_prefix("test_kept_block_out")?;
+    let out = TempDir::with_prefix(name)?;
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
-    let storage = super::e2e_peers::GatedStorageFactory::default();
+    let mut storage = super::e2e_peers::GatedStorageFactory::default();
+    storage.files_present = files_present;
     storage.gate.hold();
 
     let add = session.add_torrent(
@@ -2010,6 +2250,11 @@ async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_red
         handle.with_state(|s| matches!(s, crate::ManagedTorrentState::Initializing(_)))
     );
     assert_eq!(handle.shared.fetch_connections.len(), 1);
+    if files_present {
+        let (conn, query) = read_announce_query(&tracker).await?;
+        assert_eq!(param(&query, "event"), Some("stopped"));
+        respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    }
     send_block
         .send(())
         .map_err(|()| anyhow::anyhow!("the peer stopped"))?;
@@ -2026,11 +2271,21 @@ async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_red
     storage.gate.open();
     handle.wait_until_initialized().await?;
     anyhow::ensure!(handle.live().is_some(), "not live after the check");
+    if files_present {
+        let (conn, query) = read_announce_query(&tracker).await?;
+        assert_eq!(param(&query, "event"), Some("started"));
+        assert_eq!(param(&query, "peer_id"), Some("k".repeat(20).as_str()));
+        assert_eq!(param(&query, "redundant"), Some("0"));
+        assert_eq!(param(&query, "downloaded"), Some("0"));
+        respond(conn, STARTED_AGAIN).await?;
+        started_again_answered(&handle).await?;
+    }
     session.pause(&handle).await?;
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), Some("stopped"));
     assert_eq!(param(&query, "peer_id"), Some("k".repeat(20).as_str()));
-    assert_eq!(param(&query, "redundant"), Some("16384"));
+    let redundant = if files_present { "0" } else { "16384" };
+    assert_eq!(param(&query, "redundant"), Some(redundant));
     assert_eq!(param(&query, "downloaded"), Some("0"));
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
     // Counted once: the run that took the connection did not count it
@@ -2529,13 +2784,14 @@ fn looked(
         .collect()
 }
 
-/// Adds `torrent` running, announcing to `url`.
+/// Adds `torrent` running, announcing to `url`, and returns once it is
+/// live: its peers are looked for from then.
 async fn add_running(
     session: &std::sync::Arc<Session>,
     torrent: bytes::Bytes,
     url: &str,
 ) -> anyhow::Result<crate::torrent_state::ManagedTorrentHandle> {
-    session
+    let handle = session
         .add_torrent(
             AddTorrent::from_bytes(torrent),
             Some(AddTorrentOptions {
@@ -2546,7 +2802,9 @@ async fn add_running(
         )
         .await?
         .into_handle()
-        .context("expected a handle")
+        .context("expected a handle")?;
+    live_run(&handle).await;
+    Ok(handle)
 }
 
 // libtorrent `torrent::should_announce_dht` and `torrent::lsd_announce`: a
@@ -2583,7 +2841,7 @@ async fn test_a_private_torrent_asks_neither_the_dht_nor_local_discovery() -> an
     let url = format!("http://{}/announce", tracker.local_addr()?);
     let handle = add_running(&session, private.torrent.clone(), &url).await?;
     assert!(handle.is_private());
-    // Its peers are looked for as it is added: on its trackers alone.
+    // Its peers are looked for as it goes live: on its trackers alone.
     assert_eq!(looked(&session, private_hash), [Tracker]);
     // Its first announce: its peer search runs, and has asked the DHT and
     // local discovery nothing.
@@ -2640,10 +2898,10 @@ async fn test_a_private_magnets_tracker_fetch_and_its_run_ask_neither_the_dht_no
     // The metadata says private; the run is handed its trackers alone.
     assert!(handle.is_private());
     assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+    live_run(&handle).await;
     assert_eq!(looked(&session, info_hash), [Tracker, Tracker]);
     // Its next announce, once it runs: the run's search runs, and has asked
     // the DHT and local discovery nothing.
-    live_run(&handle).await;
     handle.force_reannounce(Duration::ZERO, None, true);
     let (conn, _) = read_announce_query(&tracker).await?;
     respond(conn, REFUSED).await?;
@@ -3605,12 +3863,12 @@ async fn test_a_restarted_private_magnet_keeps_its_dht_peer_until_its_tracker_an
     let handle = scene.add_found_on_the_dht(&[dht_peer]).await?;
     assert!(handle.is_private());
     // The fetch asked the DHT after its tracker failed; the run, private,
-    // is handed its trackers alone.
+    // is handed its trackers alone as it goes live.
+    let live = live_run(&handle).await;
     assert_eq!(
         looked(&scene.session, scene.info_hash),
         [Tracker, Dht, Tracker]
     );
-    let live = live_run(&handle).await;
     // The run's connection to the DHT's peer delivered a message.
     delivered.recv().await.context("the DHT's peer stopped")?;
     assert!(!tracker_answered(&handle));
