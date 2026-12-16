@@ -4,13 +4,16 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
-use crate::{core::lengths::ChunkInfo, peer_protocol::extended::handshake::ExtendedHandshake};
+use crate::{
+    core::{constants::CHUNK_SIZE, lengths::ChunkInfo},
+    peer_protocol::extended::handshake::ExtendedHandshake,
+};
 
 // What the server was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +74,8 @@ impl Reply {
 struct Server {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Head>>>,
+    // The body bytes it wrote.
+    served: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
 
@@ -81,22 +86,28 @@ impl Server {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
+        let served = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let respond: Arc<Respond> = Arc::new(respond);
         {
-            let (seen, stop) = (seen.clone(), stop.clone());
+            let (seen, served, stop) = (seen.clone(), served.clone(), stop.clone());
             tokio::task::spawn_blocking(move || {
                 for conn in listener.incoming() {
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
                     let Ok(conn) = conn else { continue };
-                    let (respond, seen) = (respond.clone(), seen.clone());
-                    std::thread::spawn(move || serve(conn, &*respond, &seen));
+                    let (respond, seen, served) = (respond.clone(), seen.clone(), served.clone());
+                    std::thread::spawn(move || serve(conn, &*respond, &seen, &served));
                 }
             });
         }
-        Self { addr, seen, stop }
+        Self {
+            addr,
+            seen,
+            served,
+            stop,
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -105,6 +116,10 @@ impl Server {
 
     fn seen(&self) -> Vec<Head> {
         self.seen.lock().clone()
+    }
+
+    fn served(&self) -> u64 {
+        self.served.load(Ordering::SeqCst)
     }
 }
 
@@ -115,7 +130,7 @@ impl Drop for Server {
     }
 }
 
-fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>) {
+fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>, served: &AtomicU64) {
     let mut buf = Vec::new();
     let mut read = [0u8; 4096];
     while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
@@ -158,7 +173,9 @@ fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>) {
     out += "\r\n";
     let sent = reply.sent.unwrap_or(reply.body.len());
     let _ = conn.write_all(out.as_bytes());
-    let _ = conn.write_all(&reply.body[..sent]);
+    if conn.write_all(&reply.body[..sent]).is_ok() {
+        served.fetch_add(sent as u64, Ordering::SeqCst);
+    }
 }
 
 // A peer handler that records what the web seed tells it.
@@ -168,6 +185,10 @@ struct Fake {
     handshaken: AtomicBool,
     unchoked: AtomicBool,
     pieces: Mutex<Vec<(u32, u32, Vec<u8>)>>,
+    // How many bytes of each block delivered came over HTTP.
+    moved: Mutex<Vec<u32>>,
+    // The blocks handed back part read.
+    cut: Mutex<Vec<PartialBlock>>,
     arrived: Notify,
 }
 
@@ -233,6 +254,20 @@ impl PeerConnectionHandler for &Fake {
     fn on_uploaded_bytes(&self, _: u32) {}
     fn read_chunk(&self, _: &ChunkInfo, _: &mut [u8]) -> anyhow::Result<()> {
         anyhow::bail!("a web seed uploads nothing")
+    }
+    fn on_partial_block(&self, block: PartialBlock) {
+        self.cut.lock().push(block);
+    }
+}
+
+impl WebSeedHandler for &Fake {
+    async fn on_web_seed_block(
+        &self,
+        piece: Piece<ByteBuf<'_>>,
+        moved: u32,
+    ) -> anyhow::Result<()> {
+        self.moved.lock().push(moved);
+        self.on_received_message(Message::Piece(piece)).await
     }
 }
 
@@ -474,6 +509,27 @@ async fn a_web_seed_fetches_following_requests_with_a_range_per_file() {
     assert_eq!(counted.requests.iter().sum::<u64>(), 2);
     assert_eq!(counted.bytes, 70000);
     assert_eq!((counted.waits, counted.failed), (0, 0));
+    // Each block counts the bytes of it that came over HTTP, none of the
+    // pad file's zeros.
+    let mut moved: Vec<(u32, u32, u32)> = fake
+        .pieces
+        .lock()
+        .iter()
+        .zip(fake.moved.lock().iter())
+        .map(|((i, b, _), &m)| (*i, *b, m))
+        .collect();
+    moved.sort_unstable();
+    assert_eq!(
+        moved,
+        [
+            (0, 0, 16384),
+            (0, 16384, 16384),
+            (1, 0, 7232),
+            (1, 16384, 0),
+            (2, 0, 16384),
+            (2, 16384, 13616),
+        ]
+    );
 
     assert_eq!(fake.bitfield.lock().clone(), Some(vec![0b1110_0000]));
     assert!(fake.unchoked.load(Ordering::SeqCst));
@@ -1108,6 +1164,16 @@ async fn a_truncated_body_fails_after_its_whole_blocks() {
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(fake.pieces.lock().len(), 1);
     assert!(entry(&seeds, |e| e.lacks.files.is_empty() && !e.disabled));
+    // The rest of the body is handed back as the second block cut short.
+    assert_eq!(
+        fake.cut.lock().clone(),
+        [PartialBlock {
+            index: 0,
+            begin: CHUNK_SIZE,
+            len: CHUNK_SIZE,
+            received: 20000 - CHUNK_SIZE,
+        }]
+    );
 }
 
 // A web seed's URL can carry a credential in its user, its path or its
@@ -2144,4 +2210,399 @@ fn a_round_removes_and_disables_the_seeds_it_reaches_that_never_fetch() {
             seeds.with_entry(id, |e| e.retry = Some(now + Duration::from_secs(60)));
         }
     }
+}
+
+// What an announce told the tracker.
+#[derive(Debug, PartialEq, Eq)]
+struct Announced {
+    downloaded: u64,
+    left: u64,
+    corrupt: u64,
+    redundant: u64,
+}
+
+impl Announced {
+    fn of(query: &str) -> Self {
+        use crate::tests::e2e_tracker_announces::param;
+        let n = |key| -> u64 { param(query, key).unwrap().parse().unwrap() };
+        Self {
+            downloaded: n("downloaded"),
+            left: n("left"),
+            corrupt: n("corrupt"),
+            redundant: n("redundant"),
+        }
+    }
+}
+
+// A tracker on loopback that answers every announce with `peer`, or no
+// peers: its URL and the queries it heard, in order.
+async fn tracker(
+    peer: Option<SocketAddr>,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use crate::tests::e2e_tracker_announces::{
+        answer_with_peer, read_announce_query, respond_bytes,
+    };
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let answer = match peer {
+        Some(peer) => answer_with_peer(peer).unwrap(),
+        None => b"d8:intervali1800e5:peers0:e".to_vec(),
+    };
+    let (tx, rx) = unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((conn, query)) = read_announce_query(&listener).await {
+            if tx.send(query).is_err() {
+                return;
+            }
+            let _ = respond_bytes(conn, &answer).await;
+        }
+    });
+    (url, rx)
+}
+
+// The `completed` announce the tracker heard.
+async fn completed(heard: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Announced {
+    use crate::tests::e2e_tracker_announces::param;
+    loop {
+        let query = heard.recv().await.expect("the tracker stopped");
+        if param(&query, "event") == Some("completed") {
+            return Announced::of(&query);
+        }
+    }
+}
+
+// File "a" ends 1000 bytes into the first block of piece 1, so in a v1 or
+// hybrid torrent a pad file fills the rest of that piece: 15384 bytes of
+// its first block and the whole of its second. File "b" is piece 2.
+const PADDED_A: usize = PIECE as usize + 1000;
+const PADDED_B: usize = 20000;
+
+// What a seed of the torrent serves: "a" and "b" under the folder "t".
+fn padded_files(root: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
+    let (a, b) = (content(PADDED_A, 3), content(PADDED_B, 4));
+    std::fs::create_dir_all(root.join("t")).unwrap();
+    std::fs::write(root.join("t/a"), &a).unwrap();
+    std::fs::write(root.join("t/b"), &b).unwrap();
+    (a, b)
+}
+
+// The v1 torrent "t" of `a`, a pad file to the end of a's last piece, and
+// `b`.
+fn v1_padded(a: &[u8], b: &[u8]) -> Bytes {
+    use crate::core::v2_test_torrent::bstr;
+    use crate::sha1w::{ISha1, Sha1};
+
+    let piece = PIECE as usize;
+    let pad = a.len().div_ceil(piece) * piece - a.len();
+    let mut data = a.to_vec();
+    data.resize(a.len() + pad, 0);
+    data.extend_from_slice(b);
+    let pieces: Vec<u8> = data
+        .chunks(piece)
+        .flat_map(|data| {
+            let mut h = Sha1::new();
+            h.update(data);
+            h.finish()
+        })
+        .collect();
+    let mut info = b"d5:filesl".to_vec();
+    info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:aee", a.len()).as_bytes());
+    info.extend_from_slice(format!("d4:attr1:p6:lengthi{pad}e4:pathl4:.pad").as_bytes());
+    info.extend(bstr(pad.to_string().as_bytes()));
+    info.extend_from_slice(b"ee");
+    info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:bee", b.len()).as_bytes());
+    info.extend_from_slice(b"e4:name1:t12:piece length");
+    info.extend_from_slice(format!("i{PIECE}e6:pieces").as_bytes());
+    info.extend(bstr(&pieces));
+    info.extend_from_slice(b"e");
+    let mut torrent = b"d4:info".to_vec();
+    torrent.extend_from_slice(&info);
+    torrent.extend_from_slice(b"e");
+    torrent.into()
+}
+
+// The torrent `format` makes of the folder "t" of `root`.
+async fn created(root: &std::path::Path, format: crate::TorrentFormat) -> Bytes {
+    crate::create_torrent(
+        crate::SourceReads::AtOnce,
+        &root.join("t"),
+        crate::CreateTorrentOptions {
+            format,
+            piece_length: Some(PIECE),
+            ..Default::default()
+        },
+        &crate::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .torrent_bytes()
+}
+
+// Where a torrent downloads from.
+enum Source {
+    // A URL seed (BEP 19) serving the folder "t".
+    UrlSeed,
+    // A peer seeding the folder "t".
+    Peer,
+}
+
+// Downloads `torrent` from `source`, a tracker on loopback its only
+// tracker: what its `completed` announce told the tracker, and the body
+// bytes the URL seed served.
+async fn download(
+    torrent: Bytes,
+    root: &std::path::Path,
+    (a, b): (Vec<u8>, Vec<u8>),
+    source: Source,
+) -> anyhow::Result<(Announced, u64)> {
+    use crate::{
+        AddTorrent, AddTorrentOptions, Session,
+        storage::StorageFactory,
+        tests::{
+            e2e_tracker_announces::tracker_session_opts,
+            embedder_util::{MemoryStorageFactory, isolated_session_opts},
+        },
+    };
+
+    let server = Server::start(move |head| match head.target.as_str() {
+        "/seed/t/a" => Reply::ranged(&a, head),
+        "/seed/t/b" => Reply::ranged(&b, head),
+        _ => Reply::status(404),
+    });
+    let mut seeder = None;
+    let mut peer_addr = None;
+    let mut opts = AddTorrentOptions {
+        storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+        ..Default::default()
+    };
+    match source {
+        Source::UrlSeed => {
+            opts.web_seeds = vec![WebSeed {
+                url: server.url("/seed/"),
+                kind: WebSeedKind::Url,
+                named_by: NamedBy::Operator,
+            }];
+        }
+        Source::Peer => {
+            let peer = Session::new_with_opts(root.into(), isolated_session_opts(true)).await?;
+            peer.add_torrent(
+                AddTorrent::from_bytes(torrent.clone()),
+                Some(AddTorrentOptions {
+                    output_folder: Some(root.join("t").to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a handle")?
+            .wait_until_completed()
+            .await?;
+            peer_addr = Some(peer.listen_addr().context("not listening")?);
+            seeder = Some(peer);
+        }
+    }
+    let (url, mut heard) = tracker(peer_addr).await;
+    opts.trackers = Some(vec![url]);
+    let out = tempfile::TempDir::with_prefix("web_seed_announce_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    session
+        .add_torrent(AddTorrent::from_bytes(torrent), Some(opts))
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    let announced = completed(&mut heard).await;
+    let served = server.served();
+    session.stop().await;
+    if let Some(peer) = seeder {
+        peer.stop().await;
+    }
+    Ok((announced, served))
+}
+
+// The bytes a URL seed served, and no more: a pad file's zeros are made
+// here, and libtorrent counts none of them as received
+// (`web_peer_connection::handle_padfile`, `incoming_zeroes`; only
+// `incoming_payload` calls `received_bytes` with payload). A v1 torrent
+// whose file ends inside a block before a pad file reports, in its
+// `completed` announce, the bytes of "a" and "b" as `downloaded`, not the
+// blocks they lie in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_url_seed_reports_the_bytes_it_served_not_the_pad_zeros() -> anyhow::Result<()> {
+    let root = tempfile::TempDir::with_prefix("web_seed_pad_v1")?;
+    let files = padded_files(root.path());
+    let torrent = v1_padded(&files.0, &files.1);
+    let (announced, served) = download(torrent, root.path(), files, Source::UrlSeed).await?;
+    assert_eq!(served, (PADDED_A + PADDED_B) as u64);
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: served,
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    Ok(())
+}
+
+// The blocks a peer sent, each whole: the same torrent from a peer reports
+// piece 0, the first block of piece 1 with its pad bytes, and piece 2.
+// The second block of piece 1 is padding alone and is asked of no one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_reports_the_whole_blocks_it_sent_pad_bytes_and_all() -> anyhow::Result<()> {
+    let root = tempfile::TempDir::with_prefix("web_seed_pad_v1_peer")?;
+    let files = padded_files(root.path());
+    let torrent = v1_padded(&files.0, &files.1);
+    let (announced, _) = download(torrent, root.path(), files, Source::Peer).await?;
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: u64::from(PIECE + CHUNK_SIZE) + PADDED_B as u64,
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    Ok(())
+}
+
+// A hybrid torrent pads each file to the end of its piece, "b" too: from a
+// URL seed it reports the bytes served, from a peer its whole blocks, both
+// of piece 2's with the first of piece 1's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hybrid_torrent_reports_what_moved_from_a_url_seed_and_a_peer() -> anyhow::Result<()> {
+    let root = tempfile::TempDir::with_prefix("web_seed_pad_hybrid")?;
+    let files = padded_files(root.path());
+    let torrent = created(root.path(), crate::TorrentFormat::Hybrid).await;
+    let (announced, served) =
+        download(torrent.clone(), root.path(), files.clone(), Source::UrlSeed).await?;
+    assert_eq!(served, (PADDED_A + PADDED_B) as u64);
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: served,
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    let (announced, _) = download(torrent, root.path(), files, Source::Peer).await?;
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: u64::from(2 * PIECE + CHUNK_SIZE),
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    Ok(())
+}
+
+// A pure v2 torrent has no pad file: its last block of "a" is asked for to
+// the file's end, from a URL seed and from a peer alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v2_torrent_reports_its_files_bytes_from_a_url_seed_and_a_peer() -> anyhow::Result<()> {
+    let root = tempfile::TempDir::with_prefix("web_seed_pad_v2")?;
+    let files = padded_files(root.path());
+    let torrent = created(root.path(), crate::TorrentFormat::V2).await;
+    let want = Announced {
+        downloaded: (PADDED_A + PADDED_B) as u64,
+        left: 0,
+        corrupt: 0,
+        redundant: 0,
+    };
+    let (announced, served) =
+        download(torrent.clone(), root.path(), files.clone(), Source::UrlSeed).await?;
+    assert_eq!(served, want.downloaded);
+    assert_eq!(announced, want);
+    let (announced, _) = download(torrent, root.path(), files, Source::Peer).await?;
+    assert_eq!(announced, want);
+    Ok(())
+}
+
+// A body cut short half way through a block: libtorrent counts the bytes
+// as they arrive (`web_peer_connection::incoming_payload`) and, when they
+// are not used, as redundant, so `downloaded` nets them out
+// (`torrent::add_redundant_bytes`). Weaver does not keep a part read block
+// for the next connection, so the half block is not used: the next
+// connection fetches the block whole, and the `completed` announce reports
+// the half in `redundant` and the whole block in `downloaded`.
+#[tokio::test(start_paused = true)]
+async fn a_url_seed_body_cut_short_is_reported_redundant() -> anyhow::Result<()> {
+    use crate::{
+        AddTorrent, AddTorrentOptions, Session,
+        storage::StorageFactory,
+        tests::{
+            e2e_tracker_announces::tracker_session_opts,
+            embedder_util::{MemoryStorageFactory, TestTorrent},
+        },
+    };
+
+    let t = TestTorrent::new("web_seed_cut_short", CHUNK_SIZE as usize, CHUNK_SIZE).await?;
+    let content = t.content.clone();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = {
+        let asked = asked.clone();
+        Server::start(move |head| {
+            if !head.target.ends_with("/0.data") {
+                return Reply::status(404);
+            }
+            let mut reply = Reply::ranged(&content, head);
+            if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                reply.sent = Some(content.len() / 2);
+            }
+            reply
+        })
+    };
+    let (url, mut heard) = tracker(None).await;
+    let out = tempfile::TempDir::with_prefix("web_seed_cut_short_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                trackers: Some(vec![url]),
+                web_seeds: vec![WebSeed {
+                    url: server.url("/seed/"),
+                    kind: WebSeedKind::Url,
+                    named_by: NamedBy::Operator,
+                }],
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    // The `started` announce answered, so none is in flight as time moves.
+    handle.wait_until_initialized().await?;
+    handle
+        .tracker_status()
+        .context("a live run has a table")?
+        .subscribe()
+        .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
+        .await?;
+    // The cut short connection ended and the seed waits to retry.
+    while session.stats.web_seeds.snapshot().failed == 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(URLSEED_WAIT_RETRY).await;
+    let announced = completed(&mut heard).await;
+    let half = u64::from(CHUNK_SIZE / 2);
+    assert_eq!(server.served(), half + u64::from(CHUNK_SIZE));
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: server.served() - half,
+            left: 0,
+            corrupt: 0,
+            redundant: half
+        }
+    );
+    session.stop().await;
+    Ok(())
 }

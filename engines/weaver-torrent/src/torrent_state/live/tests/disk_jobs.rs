@@ -1099,7 +1099,7 @@ async fn a_landed_piece_dropped_before_its_check_goes_back_to_the_queue() {
         .with_live_mut(owner.addr, "test", |live| live.add_inflight_request(info))
         .unwrap();
     let chunk = owner
-        .received_block(0, last * CHUNK_SIZE, CHUNK_SIZE as usize)
+        .received_block(0, last * CHUNK_SIZE, CHUNK_SIZE as usize, CHUNK_SIZE.into())
         .unwrap();
     let start = (last * CHUNK_SIZE) as usize;
     let block = h.content[start..start + CHUNK_SIZE as usize].to_vec();

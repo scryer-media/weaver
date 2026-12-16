@@ -49,14 +49,14 @@ async fn read_announce(listener: &TcpListener) -> anyhow::Result<(TcpStream, Opt
 }
 
 /// One parameter of an announce's query string.
-pub(super) fn param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query
         .split('&')
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
 }
 
 /// The next HTTP request to the tracker, unanswered, and its query string.
-pub(super) async fn read_announce_query(
+pub(crate) async fn read_announce_query(
     listener: &TcpListener,
 ) -> anyhow::Result<(TcpStream, String)> {
     let (mut conn, _) = listener.accept().await?;
@@ -73,11 +73,11 @@ pub(super) async fn read_announce_query(
     Ok((conn, query))
 }
 
-pub(super) async fn respond(conn: TcpStream, body: &str) -> anyhow::Result<()> {
+pub(crate) async fn respond(conn: TcpStream, body: &str) -> anyhow::Result<()> {
     respond_bytes(conn, body.as_bytes()).await
 }
 
-pub(super) async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::Result<()> {
+pub(crate) async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::Result<()> {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -88,7 +88,7 @@ pub(super) async fn respond_bytes(mut conn: TcpStream, body: &[u8]) -> anyhow::R
 }
 
 /// A tracker answer listing one IPv4 peer, compact (BEP 23).
-pub(super) fn answer_with_peer(peer: SocketAddr) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn answer_with_peer(peer: SocketAddr) -> anyhow::Result<Vec<u8>> {
     let SocketAddr::V4(peer) = peer else {
         anyhow::bail!("{peer} is not IPv4");
     };
