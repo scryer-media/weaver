@@ -348,10 +348,10 @@ fn leaves(torrent: &V2TestTorrent, index: u32) -> Vec<Id32> {
 }
 
 // libtorrent torrent::piece_failed asks for the block hashes of a v2
-// piece whose bad blocks are not known (verify_block_hashes); once they
-// come, hash_picker::add_hashes names the blocks that differ, and
-// torrent::piece_failed penalises their senders alone, as known bad
-// (penalize_peers). Weaver blames no one before.
+// piece whose bad blocks are not known (verify_block_hashes), and
+// penalises every sender of the piece, none as known bad when more than
+// one sent it (penalize_peers). Once the hashes come, Weaver penalises
+// the senders of the blocks that differ, as known bad.
 async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid: bool) {
     let torrent = two_pieces(hybrid);
     let h = Harness::v2("leaves_blame_bad_blocks", &torrent).await;
@@ -360,13 +360,14 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     let (good, mut good_rx) = h.peer("127.0.0.2:6881");
 
     // `bad` sends the first half, its second block corrupt, `good` the
-    // second: the piece fails, is downloaded again, and no one is
-    // blamed yet.
+    // second: the piece fails, is downloaded again, and each sender
+    // loses two points and goes on parole, neither banned.
     h.fail_shared(&bad, &good).await;
     for peer in [&bad, &good] {
-        assert_eq!(h.trust(peer), (0, 0, false));
+        assert_eq!(h.trust(peer), (-2, 1, true));
         assert!(!h.banned(peer));
     }
+    assert!(!told_to_disconnect(&mut bad_rx) && !told_to_disconnect(&mut good_rx));
     assert_eq!(
         h.get_failed_bytes(),
         u64::from(PIECE_LENGTH),
@@ -387,7 +388,7 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     assert_eq!(shape(request), (0, 0, CHUNKS_PER_PIECE, 1));
 
     // Leaves that do not prove the piece drop the peer, and blame no
-    // one.
+    // one more.
     let mut wrong = leaves(&torrent, 0);
     wrong[1] = merkle::hash_block(b"wrong");
     assert!(
@@ -395,11 +396,11 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
             .on_hashes(Hashes::new(request, &wrong).as_borrowed())
             .is_err()
     );
-    assert_eq!(h.trust(&bad), (0, 0, false));
+    assert_eq!(h.trust(&bad), (-2, 1, true));
     h.layer_fetch.forget(v2_peer.addr);
 
     // The leaves come: the sender of the block that differs is
-    // penalised and banned; the other keeps its standing.
+    // penalised again and banned; the other is not.
     let (other, mut other_rx) = h.peer_speaking("127.0.0.4:6881", true);
     let mut other_fetch: Task<'_> = Box::pin(other.fetch_layers());
     assert_eq!(
@@ -409,9 +410,9 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     other
         .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
         .unwrap();
-    assert_eq!(h.trust(&bad), (-2, 1, true));
+    assert_eq!(h.trust(&bad), (-4, 2, true));
     assert!(h.banned(&bad) && told_to_disconnect(&mut bad_rx));
-    assert_eq!(h.trust(&good), (0, 0, false));
+    assert_eq!(h.trust(&good), (-2, 1, true));
     assert!(!h.banned(&good) && !told_to_disconnect(&mut good_rx));
 
     // The leaves are wanted no more.
@@ -457,7 +458,7 @@ async fn a_failed_v2_piece_that_passes_before_its_leaves_come_blames_by_the_good
     assert!(h.missing_chunks(0).is_empty());
     assert!(h.banned(&bad));
     assert!(!h.banned(&good) && !h.banned(&third));
-    assert_eq!(h.trust(&good), (0, 0, false));
+    assert_eq!(h.trust(&good), (-2, 1, true));
     let (v2_peer, _rx) = h.peer_speaking("127.0.0.4:6881", true);
     assert!(matches!(
         h.layer_fetch.pick(
@@ -472,7 +473,8 @@ async fn a_failed_v2_piece_that_passes_before_its_leaves_come_blames_by_the_good
 }
 
 // libtorrent torrent::piece_failed: a piece one peer sent all of names
-// that peer, with no block hashes to wait for.
+// that peer as known bad at once, and its block hashes are asked for
+// all the same (verify_block_hashes).
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
     let torrent = two_pieces(false);
@@ -486,17 +488,19 @@ async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
     assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
     assert_eq!(h.trust(&peer), (-2, 1, true));
     assert!(h.banned(&peer) && told_to_disconnect(&mut rx));
-    let (v2_peer, _rx) = h.peer_speaking("127.0.0.2:6881", true);
-    assert!(matches!(
-        h.layer_fetch.pick(
-            v2_peer.addr,
-            0,
-            |_| true,
-            Duration::ZERO,
-            tokio::time::Instant::now()
-        ),
-        Pick::Wait(None)
-    ));
+    assert!(h.refused("127.0.0.1:50000"));
+
+    // A peer that speaks v2 is asked for the piece's leaves.
+    let (v2_peer, mut v2_rx) = h.peer_speaking("127.0.0.2:6881", true);
+    let mut fetch: Task<'_> = Box::pin(v2_peer.fetch_layers());
+    let request = next_hash_request(&mut fetch, &mut v2_rx).await;
+    assert_eq!(
+        request.root,
+        file_hashes(&torrent.files[0].1, PIECE_LENGTH.into())
+            .0
+            .unwrap()
+    );
+    assert_eq!(shape(request), (0, 0, CHUNKS_PER_PIECE, 1));
 }
 
 #[tokio::test]

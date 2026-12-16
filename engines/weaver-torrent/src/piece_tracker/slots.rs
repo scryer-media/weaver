@@ -159,7 +159,12 @@ impl PieceSlots {
         slot.writing.retain(|block| *block != chunk.chunk_index);
         self.received.set(at, true);
         let senders = self.lengths.chunks_per_piece(chunk.piece_index) as usize;
-        record(&mut slot.senders, senders, chunk.chunk_index, sender);
+        record(
+            &mut slot.senders,
+            (senders, count),
+            chunk.chunk_index,
+            sender,
+        );
         true
     }
 
@@ -218,12 +223,17 @@ pub(super) fn arrive_in(
     Arrival::Write { cancel }
 }
 
-// `sender` sent block `block` of a piece of `blocks` blocks.
-pub(super) fn record(senders: &mut Option<Senders>, blocks: usize, block: u32, sender: PeerHandle) {
-    let record = senders.get_or_insert_with(|| Senders(vec![None; blocks]));
-    if let Some(slot) = record.0.get_mut(block as usize) {
-        *slot = Some(sender);
-    }
+// `sender` sent block `block` of a piece of `blocks` blocks, the first
+// `payload` of them payload.
+pub(super) fn record(
+    senders: &mut Option<Senders>,
+    (blocks, payload): (usize, usize),
+    block: u32,
+    sender: PeerHandle,
+) {
+    senders
+        .get_or_insert_with(|| Senders::new(blocks, payload))
+        .set(block, sender);
 }
 
 /// Checks, in debug and test builds, that the torrent's lock is not taken under a

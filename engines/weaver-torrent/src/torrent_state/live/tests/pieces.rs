@@ -58,6 +58,97 @@ async fn the_sole_sender_of_a_failed_piece_is_banned_at_once() {
     assert!(!h.refused("127.0.0.2:6881"));
 }
 
+impl Harness {
+    /// A v1 torrent live, of a file "a" that ends 1000 bytes into the
+    /// second block of piece 1, a pad file to the end of that piece, and
+    /// a file "b" of piece 2; nothing had, and no peers. Blocks 2 and 3
+    /// of piece 1 are padding alone.
+    async fn v1_padded(name: &str) -> Self {
+        use crate::core::v2_test_torrent::{bstr, payload};
+        use crate::sha1w::{ISha1, Sha1};
+
+        let piece = PIECE_LENGTH as usize;
+        let a = payload(piece + CHUNK_SIZE as usize + 1000, 1);
+        let b = payload(piece, 2);
+        let pad = 2 * piece - a.len();
+        let mut content = a.clone();
+        content.resize(2 * piece, 0);
+        content.extend_from_slice(&b);
+        let pieces: Vec<u8> = content
+            .chunks(piece)
+            .flat_map(|data| {
+                let mut h = Sha1::new();
+                h.update(data);
+                h.finish()
+            })
+            .collect();
+        let mut info = b"d5:filesl".to_vec();
+        info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:aee", a.len()).as_bytes());
+        info.extend_from_slice(format!("d4:attr1:p6:lengthi{pad}e4:pathl4:.pad").as_bytes());
+        info.extend(bstr(pad.to_string().as_bytes()));
+        info.extend_from_slice(b"ee");
+        info.extend_from_slice(format!("d6:lengthi{}e4:pathl1:bee", b.len()).as_bytes());
+        info.extend_from_slice(b"e4:name4:test12:piece length");
+        info.extend_from_slice(format!("i{PIECE_LENGTH}e6:pieces").as_bytes());
+        info.extend(bstr(&pieces));
+        info.extend_from_slice(b"e");
+        let mut torrent = b"d4:info".to_vec();
+        torrent.extend_from_slice(&info);
+        torrent.extend_from_slice(b"e");
+
+        let out = TempDir::with_prefix(name).unwrap();
+        let session = Session::new_with_opts(out.path().into(), isolated_session_opts(false))
+            .await
+            .unwrap();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                    checkpoint: Some(crate::Checkpoint::pieces(BF::from_boxed_slice(
+                        vec![0u8].into_boxed_slice(),
+                    ))),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        Self {
+            live: handle.live().unwrap(),
+            content,
+            _session: session,
+            _torrent: None,
+            _out: out,
+        }
+    }
+}
+
+// libtorrent torrent::piece_failed counts the senders of a piece's
+// payload blocks alone (piece_picker::payload_blocks_in_piece): a peer
+// that sent every block of payload of a padded piece is the only sender
+// of it, and known bad.
+#[tokio::test]
+async fn the_sole_sender_of_a_failed_padded_piece_is_banned_at_once() {
+    let h = Harness::v1_padded("sole_sender_padded").await;
+    tokio::time::pause();
+    let (peer, mut rx) = h.peer("127.0.0.1:6881");
+
+    h.take(&peer, 1);
+    for chunk in 0..2 {
+        h.send(&peer, (1, chunk), true).await.unwrap();
+    }
+
+    assert!(!h.have(1));
+    assert_eq!(h.get_failed_bytes(), u64::from(PIECE_LENGTH));
+    assert_eq!(h.trust(&peer), (-2, 1, true));
+    assert!(h.banned(&peer));
+    assert!(told_to_disconnect(&mut rx));
+    assert!(h.refused("127.0.0.1:50000"));
+}
+
 // libtorrent torrent::piece_failed adds the piece's size to the failed
 // bytes; peer_connection::incoming_piece adds a block it has no use for to
 // the redundant bytes. Both reach the tracker as `corrupt` and `redundant`.
