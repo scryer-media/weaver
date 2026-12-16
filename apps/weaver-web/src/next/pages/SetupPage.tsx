@@ -155,7 +155,7 @@ export default function SetupPage({
             spellCheck={false}
             maxLength={SETUP_CODE_DISPLAY_LENGTH}
             placeholder={SETUP_CODE_PLACEHOLDER}
-            className="h-[42px] w-[220px] border !border-wv-control bg-wv-input px-3 font-wv-mono text-[18px] tracking-[0.35em] text-wv-strong uppercase outline-none placeholder:text-wv-faint focus:!border-wv-control-focus"
+            className="h-[42px] w-[220px] border !border-wv-control wv-touch:h-11 wv-touch:rounded-wv-control bg-wv-input px-3 font-wv-mono text-[18px] tracking-[0.35em] text-wv-strong uppercase outline-none placeholder:text-wv-faint focus:!border-wv-control-focus"
           />
         </FormField>
       ) : null}
