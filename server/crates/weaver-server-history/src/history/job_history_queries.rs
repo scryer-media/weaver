@@ -429,7 +429,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             // A split list is read whole up to the page's end in each chunk,
             // and the page is cut from the merged rows in the same order.
             let through = |extra: usize| HistoryFilter {
-                limit: limit.map(|limit| (limit + offset + extra).min(u32::MAX as usize) as u32),
+                limit: limit.map(|limit| split_page_end(limit, offset, extra)),
                 offset: None,
                 ..base.clone()
             };
@@ -936,4 +936,27 @@ fn history_protocol(
 ) -> Result<weaver_server_jobs::jobs::model::Protocol, StateError> {
     weaver_server_jobs::jobs::model::Protocol::parse(protocol)
         .ok_or_else(|| StateError::Database(format!("unknown job protocol: {protocol}")))
+}
+
+// The rows one chunk of a split list reads: the page's end, `extra` rows
+// past it, at most `u32::MAX`.
+fn split_page_end(limit: usize, offset: usize, extra: usize) -> u32 {
+    u32::try_from(limit.saturating_add(offset).saturating_add(extra)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod split_page_tests {
+    use super::split_page_end;
+
+    // The end of a page near `u32::MAX` stops there and does not wrap, on
+    // every pointer width.
+    #[test]
+    fn a_split_pages_end_stops_at_u32_max() {
+        assert_eq!(split_page_end(10, 20, 5), 35);
+        let max = usize::try_from(u32::MAX).unwrap();
+        assert_eq!(split_page_end(max, max, 5), u32::MAX);
+        assert_eq!(split_page_end(max, 0, 0), u32::MAX);
+        assert_eq!(split_page_end(max - 1, 0, 1), u32::MAX);
+        assert_eq!(split_page_end(max - 2, 1, 0), u32::MAX - 1);
+    }
 }

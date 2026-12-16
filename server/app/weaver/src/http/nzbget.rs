@@ -3854,8 +3854,8 @@ async fn viewfeed(
         .map_err(|error| RpcError::invalid_parameter(format!("viewfeed failed: {error}")))?
         .unwrap_or_default();
     feeds.sort_by_key(|feed| feed.id);
-    let feed_id = feeds
-        .get((feed_number as usize) - 1)
+    let feed_id = one_based_index(feed_number)
+        .and_then(|index| feeds.get(index))
         .map(|feed| feed.id)
         .ok_or_else(|| RpcError::invalid_parameter("nzb feed not found"))?;
 
@@ -4055,7 +4055,7 @@ async fn log_entries(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result
     let params = positional_params(params)?;
     let id_from = optional_i64_param(&params, 0)?.unwrap_or(0).max(0) as u64;
     let limit =
-        (optional_i64_param(&params, 1)?.unwrap_or(0).max(0) as usize).min(LOG_ENTRIES_MAX_LIMIT);
+        count_param(optional_i64_param(&params, 1)?.unwrap_or(0)).min(LOG_ENTRIES_MAX_LIMIT);
 
     let history = ctx.queue.history_rows();
     let ids: Vec<u64> = ctx.queue.read_queue(|inner| {
@@ -4119,7 +4119,7 @@ async fn loadlog(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Val
     }
     let job_id = parse_job_id_value(&params[0])?;
     let id_from = optional_i64_param(&params, 1)?.unwrap_or(0).max(0) as u64;
-    let limit = optional_i64_param(&params, 2)?.unwrap_or(0).max(0) as usize;
+    let limit = count_param(optional_i64_param(&params, 2)?.unwrap_or(0));
 
     let db = ctx.db.clone();
     let events =
@@ -4337,6 +4337,17 @@ fn optional_bool_param(params: &[Value], index: usize) -> Result<Option<bool>, R
             "parameter {index} must be a boolean"
         ))),
     }
+}
+
+// A count parameter: none below zero, and every one past the address space.
+fn count_param(value: i64) -> usize {
+    usize::try_from(value.max(0)).unwrap_or(usize::MAX)
+}
+
+// The index of the 1-based `number`, none where it names no addressable
+// position.
+fn one_based_index(number: i64) -> Option<usize> {
+    usize::try_from(number.checked_sub(1)?).ok()
 }
 
 fn optional_i64_param(params: &[Value], index: usize) -> Result<Option<i64>, RpcError> {
@@ -4653,6 +4664,32 @@ fn category_dest_dir(complete_dir: &str, name: &str) -> String {
         .join(name)
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod count_param_tests {
+    use super::*;
+
+    // A count or a feed number past 4G does not wrap to a small one, on
+    // every pointer width.
+    #[test]
+    fn counts_and_numbers_past_u32_do_not_wrap() {
+        assert_eq!(count_param(-3), 0);
+        assert_eq!(count_param(5), 5);
+        assert_eq!(
+            count_param((1 << 32) + 5).min(LOG_ENTRIES_MAX_LIMIT),
+            LOG_ENTRIES_MAX_LIMIT
+        );
+        assert!(count_param((1 << 32) + 5) > 5);
+
+        assert_eq!(one_based_index(1), Some(0));
+        assert_eq!(one_based_index(3), Some(2));
+        assert_eq!(one_based_index(0), None);
+        assert_eq!(one_based_index(i64::MIN), None);
+        let past = one_based_index((1 << 32) + 1);
+        assert_ne!(past, Some(0));
+        assert_eq!(past, usize::try_from(1_u64 << 32).ok());
+    }
 }
 
 #[cfg(test)]

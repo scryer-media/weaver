@@ -3033,6 +3033,18 @@ async fn the_unpacked_files_are_paged_in_the_rows_order() {
             );
         }
     }
+    // A completed-files page that starts past 4G entries is past every
+    // unpacked file, on every pointer width.
+    for past in 0..=every.len() as u64 + 2 {
+        let page = rig
+            .service
+            .completed_files(job_id, (1_u64 << 32) + past, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(page.files.is_empty(), "{past}: {:?}", page.files);
+        assert_eq!(page.next, None, "{past}");
+    }
     rig.service.stop().await;
 }
 

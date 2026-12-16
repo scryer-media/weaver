@@ -868,7 +868,7 @@ impl Pipeline {
             )
         });
         // A job out of the queue window still waits with its articles.
-        let total = total + self.window_parked_articles as usize;
+        let total = queue_depth(total, self.window_parked_articles);
         self.metrics
             .download_queue_depth
             .store(total, Ordering::Relaxed);
@@ -1177,5 +1177,29 @@ impl Pipeline {
         };
 
         (data, trace.attempts, source_server_idx)
+    }
+}
+
+// The articles waiting to download: those queued in the window and those of
+// jobs parked out of it, at most `usize::MAX`.
+fn queue_depth(queued: usize, parked: u64) -> usize {
+    queued.saturating_add(usize::try_from(parked).unwrap_or(usize::MAX))
+}
+
+#[cfg(test)]
+mod queue_depth_tests {
+    use super::queue_depth;
+
+    // Parked articles past 4G do not wrap the depth to a small one, on every
+    // pointer width.
+    #[test]
+    fn parked_articles_past_u32_do_not_wrap_the_depth() {
+        assert_eq!(queue_depth(3, 4), 7);
+        let depth = queue_depth(3, (1 << 32) + 4);
+        assert!(depth > 7);
+        assert_eq!(
+            u64::try_from(depth).unwrap(),
+            ((1_u64 << 32) + 7).min(usize::MAX as u64)
+        );
     }
 }

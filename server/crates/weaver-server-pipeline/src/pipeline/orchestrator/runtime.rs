@@ -10,18 +10,13 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_base::operations::instrumentation::PipelinePhase;
-use weaver_server_base::runtime::backlog_sizing::backlog_memory_ceiling_bytes;
+use weaver_server_base::runtime::backlog_sizing::{at_most, backlog_memory_ceiling_bytes};
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
-// 4 GiB, or the whole address space where that is smaller.
-const UU_SPOOL_MAX_BYTES: usize = if (usize::MAX as u64) < (4u64 << 30) {
-    usize::MAX
-} else {
-    (4u64 << 30) as usize
-};
+const UU_SPOOL_MAX_BYTES: u64 = 4 << 30;
 const UU_SPOOL_WRITE_BACKLOG_MULTIPLIER: usize = 8;
 const UU_SPOOL_MIN_SEGMENTS: usize = 1_024;
 const UU_SPOOL_MAX_SEGMENTS: usize = 16_384;
@@ -29,9 +24,11 @@ const UU_SPOOL_SEGMENT_MULTIPLIER: usize = 64;
 const UU_SPOOL_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) fn compute_uu_spool_max_bytes(write_backlog_budget_bytes: usize) -> usize {
-    write_backlog_budget_bytes
-        .saturating_mul(UU_SPOOL_WRITE_BACKLOG_MULTIPLIER)
-        .clamp(UU_SPOOL_MIN_BYTES, UU_SPOOL_MAX_BYTES)
+    at_most(
+        write_backlog_budget_bytes.saturating_mul(UU_SPOOL_WRITE_BACKLOG_MULTIPLIER),
+        UU_SPOOL_MAX_BYTES,
+    )
+    .max(UU_SPOOL_MIN_BYTES)
 }
 
 fn compute_uu_spool_max_segments(write_buf_max_pending: usize) -> usize {
@@ -2658,5 +2655,23 @@ pub(crate) mod actor_db {
             .expect("actor db counter poisoned")
             .values()
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod uu_spool_tests {
+    use super::*;
+
+    // The UU spool limit is the write backlog eight times over, between
+    // 64 MiB and 4 GiB, and never wraps where 4 GiB is not addressable.
+    #[test]
+    fn the_uu_spool_limit_is_bounded_on_every_width() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(compute_uu_spool_max_bytes(MIB), 64 * MIB);
+        assert_eq!(compute_uu_spool_max_bytes(48 * MIB), 384 * MIB);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), 4 << 30);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), usize::MAX);
     }
 }

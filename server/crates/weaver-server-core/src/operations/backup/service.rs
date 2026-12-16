@@ -459,7 +459,7 @@ impl BackupService {
             .manifest
             .tables
             .get("job_history")
-            .map_or(0, |metadata| metadata.rows as usize);
+            .map_or(0, |metadata| metadata.rows);
         Ok(RestoreReport {
             restored: false,
             staged: true,

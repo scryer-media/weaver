@@ -1272,7 +1272,11 @@ impl TorrentService {
             let dir = root.clone();
             let outputs = tokio::task::spawn_blocking(move || {
                 let names = db
-                    .torrent_outputs_page(job_id, offset as usize, want)
+                    .torrent_outputs_page(
+                        job_id,
+                        usize::try_from(offset).unwrap_or(usize::MAX),
+                        want,
+                    )
                     .map_err(|error| ActionError::State(error.to_string()))?;
                 let more = names.len() == want;
                 let mut found = Vec::with_capacity(names.len());

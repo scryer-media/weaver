@@ -119,7 +119,32 @@ fn probe_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
         }
     }
 
-    #[cfg(all(unix, not(target_vendor = "apple")))]
+    // Android's `statvfs` counts blocks in a `c_ulong`, 32 bits wide on a
+    // 32-bit target; its `statfs` counts them in 64 bits on every target.
+    #[cfg(target_os = "android")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| DiskProbeError::InvalidPath)?;
+        // SAFETY: `statfs` fills a zeroed `libc::statfs` for a valid C string path;
+        // we check the return code before reading any fields.
+        unsafe {
+            let mut stat: libc::statfs = std::mem::zeroed();
+            if libc::statfs(path_cstr.as_ptr(), &mut stat) != 0 {
+                return Err(DiskProbeError::Io(io::Error::last_os_error()));
+            }
+            #[allow(clippy::unnecessary_cast)]
+            let frsize = stat.f_frsize as u64;
+            #[allow(clippy::unnecessary_cast)]
+            let bsize = stat.f_bsize as u64;
+            let blocks: u64 = stat.f_blocks;
+            let bavail: u64 = stat.f_bavail;
+            reading_from_blocks(blocks, bavail, frsize, bsize)
+        }
+    }
+
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
     {
         use std::os::unix::ffi::OsStrExt;
 

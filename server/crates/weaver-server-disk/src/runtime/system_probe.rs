@@ -295,7 +295,7 @@ fn memory_profile_from_facts(facts: &ProcessMemoryFacts) -> MemoryProfile {
     MemoryProfile {
         total_bytes: within_address_space(total),
         available_bytes: within_address_space(available),
-        cgroup_limit: facts.cgroup_limit,
+        cgroup_limit: facts.cgroup_limit.map(within_address_space),
         guessed: facts.memory_bytes.is_none(),
     }
 }

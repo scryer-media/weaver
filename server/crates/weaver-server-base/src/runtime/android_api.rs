@@ -32,15 +32,19 @@ pub fn renameat2_allowed() -> bool {
 pub fn api_level() -> Option<u32> {
     static LEVEL: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *LEVEL.get_or_init(|| {
-        let mut value = [0 as libc::c_char; libc::PROP_VALUE_MAX as usize];
+        let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
         // SAFETY: the name is NUL-terminated, and the buffer is the
-        // PROP_VALUE_MAX bytes the call may write.
+        // PROP_VALUE_MAX bytes the call may write; `c_char` has the size of
+        // `u8` on every Android target.
         let length = unsafe {
-            libc::__system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr())
+            libc::__system_property_get(c"ro.build.version.sdk".as_ptr(), value.as_mut_ptr().cast())
         };
         let length = usize::try_from(length).ok()?.min(value.len());
-        let bytes: Vec<u8> = value[..length].iter().map(|&byte| byte as u8).collect();
-        std::str::from_utf8(&bytes).ok()?.trim().parse().ok()
+        std::str::from_utf8(&value[..length])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     })
 }
 

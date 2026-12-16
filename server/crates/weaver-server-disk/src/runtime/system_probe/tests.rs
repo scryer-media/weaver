@@ -34,8 +34,11 @@ fn startup_and_extraction_memory_consumers_share_cached_process_facts() {
     );
 
     assert!(std::ptr::eq(facts, same_facts));
-    assert_eq!(profile.total_bytes, 16_u64 << 30);
-    assert_eq!(profile.cgroup_limit, Some(6_u64 << 30));
+    assert_eq!(profile.total_bytes, within_address_space(16_u64 << 30));
+    assert_eq!(
+        profile.cgroup_limit,
+        Some(within_address_space(6_u64 << 30))
+    );
     assert_eq!(effective_total, Some(6_u64 << 30));
     assert_eq!(memory_probes.load(Ordering::Relaxed), 1);
     assert_eq!(cgroup_probes.load(Ordering::Relaxed), 1);
@@ -50,9 +53,31 @@ fn memory_that_could_not_be_read_is_a_guessed_default() {
         memory_bytes: None,
         cgroup_limit: None,
     });
-    assert_eq!(profile.total_bytes, 16_u64 << 30);
-    assert_eq!(profile.available_bytes, 8_u64 << 30);
+    assert_eq!(profile.total_bytes, within_address_space(16_u64 << 30));
+    assert_eq!(profile.available_bytes, within_address_space(8_u64 << 30));
     assert!(profile.guessed);
+}
+
+// A 32-bit process sizes from no more memory than it can address, a
+// container's limit included.
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn a_32_bit_process_sees_no_more_memory_than_it_can_address() {
+    let profile = memory_profile_from_facts(&ProcessMemoryFacts {
+        memory_bytes: Some((8_u64 << 30, 6_u64 << 30)),
+        cgroup_limit: Some(64_u64 << 30),
+    });
+    assert_eq!(profile.total_bytes, 3_u64 << 30);
+    assert_eq!(profile.available_bytes, 3_u64 << 30);
+    assert_eq!(profile.cgroup_limit, Some(3_u64 << 30));
+
+    let small = memory_profile_from_facts(&ProcessMemoryFacts {
+        memory_bytes: Some((2_u64 << 30, 1_u64 << 30)),
+        cgroup_limit: Some(1_u64 << 29),
+    });
+    assert_eq!(small.total_bytes, 2_u64 << 30);
+    assert_eq!(small.available_bytes, 1_u64 << 30);
+    assert_eq!(small.cgroup_limit, Some(1_u64 << 29));
 }
 
 #[cfg(unix)]

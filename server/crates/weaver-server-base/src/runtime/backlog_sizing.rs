@@ -113,27 +113,29 @@ pub fn decode_backlog_bytes(
 ) -> usize {
     const DECODE_BACKLOG_BASE_MULTIPLIER: usize = 3;
     const DECODE_BACKLOG_MEMORY_FRACTION: usize = 8;
-    // 4 GiB, or the whole address space where that is smaller.
-    const DECODE_BACKLOG_MAX_BYTES: usize = if (usize::MAX as u64) < (4u64 << 30) {
-        usize::MAX
-    } else {
-        (4u64 << 30) as usize
-    };
+    const DECODE_BACKLOG_MAX_BYTES: u64 = 4 << 30;
 
     // A full download wave (every lane's leased runway decoding at once) must
     // fit under the soft limit on machines with memory to spare, or the
     // pressure latch cycles on every wave; scale the budget with available
     // memory instead of pinning it to the tier's base size alone.
     let scaled = memory_ceiling_bytes / 12;
-    let memory_cap = (memory_ceiling_bytes / DECODE_BACKLOG_MEMORY_FRACTION)
-        .max(write_backlog_bytes)
-        .min(DECODE_BACKLOG_MAX_BYTES);
+    let memory_cap = at_most(
+        (memory_ceiling_bytes / DECODE_BACKLOG_MEMORY_FRACTION).max(write_backlog_bytes),
+        DECODE_BACKLOG_MAX_BYTES,
+    );
     let target = backlog_base_bytes
         .saturating_mul(DECODE_BACKLOG_BASE_MULTIPLIER)
         .max(scaled)
         .max(write_backlog_bytes);
 
     target.min(memory_cap).max(1)
+}
+
+// `bytes`, no more than `limit`. A limit past the address space bounds
+// nothing.
+pub fn at_most(bytes: usize, limit: u64) -> usize {
+    usize::try_from(limit).map_or(bytes, |limit| bytes.min(limit))
 }
 
 #[cfg(test)]
