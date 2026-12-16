@@ -18,7 +18,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::relocate::Existing;
 use crate::torrents::store::TorrentStore;
-use crate::torrents::tee::{Tee, place_outputs, remove_unwanted_outputs};
+use crate::torrents::tee::{Placed, Tee, place_outputs, remove_unwanted_outputs};
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -95,13 +95,17 @@ impl TorrentService {
     // settle asks again. Files it could not place are never removed for
     // it: they stay in its directory, which stays, and it ends short with
     // the ones it did place. How it came out is the unpacking's own, kept
-    // on the row in the same write: the torrent never reads it.
+    // on the row in the same write: the torrent never reads it. That write
+    // is queued here, on the torrent's lane, and not waited on: what
+    // follows it runs once it answers ([`Self::step_landed`]), and then the
+    // torrent completes when `complete`.
     pub(super) async fn unpacked(
         &self,
         job_id: JobId,
         store: &Arc<TorrentStore>,
         tee: &Arc<Tee>,
         (delivery, failure): (Delivery, Option<Failure>),
+        complete: bool,
     ) -> Placing {
         // What the job delivered rules the unpacking as it rules a post's:
         // short of whole, it ends short with the reason a post's would give,
@@ -157,7 +161,7 @@ impl TorrentService {
         let removes = tee.with(|job| job.writer().removes().cloned());
         if let Some(why) = nothing {
             return self
-                .delivered_nothing(job_id, store, tee, spent, removes, why)
+                .delivered_nothing(job_id, store, tee, spent, removes, why, complete)
                 .await;
         }
         let work = tee.work().to_path_buf();
@@ -207,9 +211,14 @@ impl TorrentService {
             // written for this placing and names none of its files: any it
             // moved stay beside the torrent's, on no row.
             Err(error) => {
-                return self
-                    .not_placed(job_id, &work, &error.to_string(), Vec::new(), Vec::new())
-                    .await;
+                return Placing::Recording(self.not_placed(
+                    job_id,
+                    &work,
+                    &error.to_string(),
+                    Vec::new(),
+                    Vec::new(),
+                    complete,
+                ));
             }
         };
         let unplaced_why = placed.failed.as_ref().map(|error| {
@@ -234,7 +243,30 @@ impl TorrentService {
             }
             db.finish_torrent_unpack(job_id, &names, &gone, &held, &ending)
         });
-        let recorded = match recorded.await {
+        Placing::Recording(UnpackStep {
+            job_id,
+            landed: recorded,
+            stage: Stage::Placed {
+                placed,
+                work,
+                end,
+                complete,
+            },
+        })
+    }
+
+    // The placing's write answered: what follows it, as it followed the
+    // write when it was waited on in place.
+    async fn placing_recorded(
+        &self,
+        job_id: JobId,
+        recorded: Result<Result<(), StateError>, oneshot::error::RecvError>,
+        placed: Placed,
+        work: PathBuf,
+        end: UnpackEnd,
+        complete: bool,
+    ) -> Option<UnpackStep> {
+        let recorded = match recorded {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err("the torrent's row was not written".to_owned()),
@@ -253,40 +285,40 @@ impl TorrentService {
             })
             .await
             .unwrap_or_default();
-            return self.not_placed(job_id, &work, &error, gone, there).await;
+            return Some(self.not_placed(job_id, &work, &error, gone, there, complete));
         }
         self.unpack_over(job_id, end.clone()).await;
         self.unclaim_outputs(job_id).await;
         // Its folder stays while anything in it is short: a file that did
         // not move is there.
-        if end.why.is_some() {
-            return Placing::Ended(end);
+        if end.why.is_none() {
+            let root = self.inner.env.work.clone();
+            let removed = tokio::task::spawn_blocking(move || {
+                crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
+            })
+            .await;
+            if let Ok(Err(error)) = removed
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(job_id = job_id.0, error = %error, "could not remove a torrent's unpacking directory");
+            }
         }
-        let root = self.inner.env.work.clone();
-        let removed = tokio::task::spawn_blocking(move || {
-            crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
-        })
-        .await;
-        if let Ok(Err(error)) = removed
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(job_id = job_id.0, error = %error, "could not remove a torrent's unpacking directory");
-        }
-        Placing::Ended(end)
+        self.unpack_ended(job_id, end, complete).await
     }
 
     // No output is on the row for this placing: the row lets go of
     // `dropped`, the names it kept that hold no file, and the torrent ends
     // short with its outputs in its unpacking folder, but for `there`, the
     // ones that are beside its files and would not go back.
-    async fn not_placed(
+    fn not_placed(
         &self,
         job_id: JobId,
         work: &Path,
         error: &str,
         dropped: Vec<String>,
         there: Vec<String>,
-    ) -> Placing {
+        complete: bool,
+    ) -> UnpackStep {
         tracing::warn!(job_id = job_id.0, error = %error, "a torrent's unpacked files were not placed");
         let end = UnpackEnd::short(
             !there.is_empty(),
@@ -297,11 +329,27 @@ impl TorrentService {
         let recorded = self.queue_save(job_id, "finish_torrent_unpack", move |db| {
             db.finish_torrent_unpack(job_id, &[], &dropped, &[], &ending)
         });
-        if self.recorded(job_id, recorded.await) {
+        UnpackStep {
+            job_id,
+            landed: recorded,
+            stage: Stage::Unplaced { end, complete },
+        }
+    }
+
+    // A placing of nothing answered: its end is kept when it was written,
+    // and the claim on the torrent's files given back.
+    async fn unplaced_recorded(
+        &self,
+        job_id: JobId,
+        recorded: Result<Result<(), StateError>, oneshot::error::RecvError>,
+        end: UnpackEnd,
+        complete: bool,
+    ) -> Option<UnpackStep> {
+        if self.recorded(job_id, recorded) {
             self.unpack_over(job_id, end.clone()).await;
         }
         self.unclaim_outputs(job_id).await;
-        Placing::Ended(end)
+        self.unpack_ended(job_id, end, complete).await
     }
 
     // Unpacking delivered no usable file whole: nothing it made is placed,
@@ -317,6 +365,7 @@ impl TorrentService {
         spent: Vec<PathBuf>,
         removes: Option<crate::post_processing::model::PostProcessingSettings>,
         why: String,
+        complete: bool,
     ) -> Placing {
         if let Some(policy) = removes {
             let (store, tee) = (Arc::clone(store), Arc::clone(tee));
@@ -337,11 +386,11 @@ impl TorrentService {
         let recorded = self.queue_save(job_id, "finish_torrent_unpack", move |db| {
             db.finish_torrent_unpack(job_id, &[], &[], &[], &ending)
         });
-        if self.recorded(job_id, recorded.await) {
-            self.unpack_over(job_id, end.clone()).await;
-        }
-        self.unclaim_outputs(job_id).await;
-        Placing::Ended(end)
+        Placing::Recording(UnpackStep {
+            job_id,
+            landed: recorded,
+            stage: Stage::Unplaced { end, complete },
+        })
     }
 
     // Whether the placing was written.
@@ -383,11 +432,59 @@ impl TorrentService {
             return false;
         };
         let delivered = tee.delivery(|_| true);
-        let Placing::Ended(end) = self.unpacked(job_id, &store, &tee, delivered).await else {
+        let Placing::Recording(step) = self.unpacked(job_id, &store, &tee, delivered, false).await
+        else {
             return false;
         };
-        self.unpack_ended(job_id, end).await;
+        self.run_step(step).await;
         true
+    }
+
+    /// A step of a torrent's unpacking ending, waited on in place to its
+    /// last write, as a settle run on its own does.
+    pub(super) async fn run_step(&self, mut step: UnpackStep) {
+        loop {
+            let UnpackStep {
+                job_id,
+                landed,
+                stage,
+            } = step;
+            let recorded = landed.await;
+            match self.step_landed(job_id, stage, recorded).await {
+                Some(next) => step = next,
+                None => return,
+            }
+        }
+    }
+
+    // A write of a torrent's unpacking ending answered: what followed it
+    // when it was waited on in place, and the next such write, if that
+    // queues one.
+    pub(super) async fn step_landed(
+        &self,
+        job_id: JobId,
+        stage: Stage,
+        recorded: Result<Result<(), StateError>, oneshot::error::RecvError>,
+    ) -> Option<UnpackStep> {
+        match stage {
+            Stage::Placed {
+                placed,
+                work,
+                end,
+                complete,
+            } => {
+                self.placing_recorded(job_id, recorded, placed, work, end, complete)
+                    .await
+            }
+            Stage::Unplaced { end, complete } => {
+                self.unplaced_recorded(job_id, recorded, end, complete)
+                    .await
+            }
+            Stage::Over { complete } => {
+                self.over_recorded(job_id, recorded, complete).await;
+                None
+            }
+        }
     }
 
     // Its unpacking is over, as `end` says, as the placing written for it
@@ -600,8 +697,14 @@ impl TorrentService {
     // to the torrent's checkpoints, which write it until one lands. Its
     // store lets go of its tee. The torrent never reads how its unpacking
     // came out: it downloads, completes and seeds as one with nothing to
-    // unpack does.
-    pub(super) async fn unpack_ended(&self, job_id: JobId, end: UnpackEnd) {
+    // unpack does, and completes after when `complete`. The mark's write is
+    // queued and not waited on: what follows it runs once it answers.
+    pub(super) async fn unpack_ended(
+        &self,
+        job_id: JobId,
+        end: UnpackEnd,
+        complete: bool,
+    ) -> Option<UnpackStep> {
         let marks = self
             .with_torrent(job_id, |torrent| {
                 torrent.record.unpack_end = Some(end.clone());
@@ -621,27 +724,48 @@ impl TorrentService {
                 }
                 db.set_torrent_unpack_end(job_id, &end).map(|_| ())
             });
-            let failed = match marked.await {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(_) => Some("its write was dropped".to_owned()),
-            };
-            if let Some(error) = failed {
-                tracing::warn!(
-                    job_id = job_id.0,
-                    error,
-                    "could not record that a torrent's unpacking is over"
-                );
-                let _ = self
-                    .with_torrent(job_id, |torrent| {
-                        torrent.owe_row();
-                        Ok(())
-                    })
-                    .await;
-                self.inner.signal.checkpoint_due(job_id);
-            }
+            return Some(UnpackStep {
+                job_id,
+                landed: marked,
+                stage: Stage::Over { complete },
+            });
+        }
+        self.over_recorded(job_id, Ok(Ok(())), complete).await;
+        None
+    }
+
+    // The mark's write answered, or none was needed: a mark not written
+    // stays owed to the torrent's checkpoints; then its store lets go of its
+    // tee, and it completes when `complete`.
+    async fn over_recorded(
+        &self,
+        job_id: JobId,
+        marked: Result<Result<(), StateError>, oneshot::error::RecvError>,
+        complete: bool,
+    ) {
+        let failed = match marked {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some("its write was dropped".to_owned()),
+        };
+        if let Some(error) = failed {
+            tracing::warn!(
+                job_id = job_id.0,
+                error,
+                "could not record that a torrent's unpacking is over"
+            );
+            let _ = self
+                .with_torrent(job_id, |torrent| {
+                    torrent.owe_row();
+                    Ok(())
+                })
+                .await;
+            self.inner.signal.checkpoint_due(job_id);
         }
         self.let_go_of_tee(job_id).await;
+        if complete {
+            self.completed(job_id).await;
+        }
     }
 }
 
@@ -649,9 +773,52 @@ impl TorrentService {
 pub(super) enum Placing {
     // Not yet: the next settle asks again.
     Waits,
-    // Over, as the end says: whole with every one beside the torrent's
-    // files, or short with why.
-    Ended(UnpackEnd),
+    // Its end's write is queued: the step goes on when it answers.
+    Recording(UnpackStep),
+}
+
+// A write of a torrent's unpacking ending, queued on its lane, and what
+// follows it once it answers ([`TorrentService::step_landed`]). The settle
+// loop holds one a torrent at most, and waits on none in place.
+pub(super) struct UnpackStep {
+    pub(super) job_id: JobId,
+    landed: oneshot::Receiver<Result<(), StateError>>,
+    stage: Stage,
+}
+
+impl UnpackStep {
+    // Its write's answer, when it has come.
+    pub(super) fn poll_landed(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<Result<(), StateError>, oneshot::error::RecvError>> {
+        std::pin::Pin::new(&mut self.landed).poll(cx)
+    }
+
+    pub(super) fn into_stage(self) -> Stage {
+        self.stage
+    }
+}
+
+// Which write a step waits on, with what follows it. `complete`: the
+// torrent completes once its unpacking's end is kept.
+pub(super) enum Stage {
+    // The placing of its outputs, after their moves.
+    Placed {
+        placed: Placed,
+        work: PathBuf,
+        end: UnpackEnd,
+        complete: bool,
+    },
+    // A placing of none.
+    Unplaced {
+        end: UnpackEnd,
+        complete: bool,
+    },
+    // The mark that its unpacking is over.
+    Over {
+        complete: bool,
+    },
 }
 
 // The move every output is placed by: never over what is there.
