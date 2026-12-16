@@ -372,7 +372,7 @@ impl MockPeer {
         let (read, write) = halves(stream);
         let info_hash = hashes.v1.unwrap();
         let (established, _) = crate::mse::respond(read, write, false, |_| {
-            Some((info_hash, EncryptionPolicy::Prefer))
+            Some((info_hash, EncryptionPolicy::Allow))
         })
         .await?;
         assert_eq!(established.encryption, crate::mse::Encryption::HeaderOnly);
@@ -1048,7 +1048,7 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
     let (tx, mut dials) = mpsc::unbounded_channel();
     let connector = StreamConnector::new(StreamConnectorArgs {
         enable_tcp: true,
-        encryption: EncryptionPolicy::Prefer,
+        encryption: EncryptionPolicy::Allow,
         ..StreamConnectorArgs::over(Arc::new(Dialed(tx)))
     })
     .await

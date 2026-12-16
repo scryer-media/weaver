@@ -2588,9 +2588,10 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Искать пиров в локальной сети. Если выключено, LSD не использует ни один торрент, что бы ни говорило его правило трекера.",
   "next.torrents.offGlobally": "Отключено глобально",
-  "next.torrents.encryptionPrefer": "Предпочитать",
-  "next.torrents.encryptionRequire": "Требовать",
-  "next.torrents.encryptionDisabled": "Отключено",
+  "next.torrents.encryptionOff": "Выкл.",
+  "next.torrents.encryptionAllowed": "Разрешено",
+  "next.torrents.encryptionPreferred": "Предпочтительно",
+  "next.torrents.encryptionAlways": "Всегда",
   "next.torrents.maxActiveDownloads": "Максимум активных загрузок",
   "next.torrents.maxPeers": "Пиров на торрент",
   "next.torrents.bittorrent": "BitTorrent",

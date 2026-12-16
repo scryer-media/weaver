@@ -754,7 +754,8 @@ pub(crate) const fn encryption_policy(
     policy: TorrentEncryption,
 ) -> weaver_torrent::EncryptionPolicy {
     match policy {
-        TorrentEncryption::Prefer => weaver_torrent::EncryptionPolicy::Prefer,
+        TorrentEncryption::Allowed => weaver_torrent::EncryptionPolicy::Allow,
+        TorrentEncryption::Preferred => weaver_torrent::EncryptionPolicy::Prefer,
         TorrentEncryption::Require => weaver_torrent::EncryptionPolicy::Require,
         TorrentEncryption::Disabled => weaver_torrent::EncryptionPolicy::Disabled,
     }

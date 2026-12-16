@@ -262,7 +262,7 @@ fn index_run(seed: u64) {
                             // complete: the retry is due at once.
                             2 => {
                                 peer.outgoing_method_worked(true);
-                                assert!(peer.encrypt_outgoing());
+                                assert!(peer.encrypt_outgoing(false));
                                 peers.connection_closed(peer, at, failed, false);
                             }
                             // A seed we no longer need, as we are done.

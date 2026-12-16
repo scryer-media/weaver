@@ -2631,9 +2631,10 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Шукати пірів у локальній мережі. Якщо вимкнено, жоден торрент його не використовує, хоч би що казало його правило трекера.",
   "next.torrents.offGlobally": "Вимкнено глобально",
-  "next.torrents.encryptionPrefer": "Надавати перевагу",
-  "next.torrents.encryptionRequire": "Вимагати",
-  "next.torrents.encryptionDisabled": "Вимкнено",
+  "next.torrents.encryptionOff": "Вимк.",
+  "next.torrents.encryptionAllowed": "Дозволено",
+  "next.torrents.encryptionPreferred": "Бажано",
+  "next.torrents.encryptionAlways": "Завжди",
   "next.torrents.maxActiveDownloads": "Макс. активних завантажень",
   "next.torrents.maxPeers": "Пірів на торрент",
   "next.torrents.bittorrent": "BitTorrent",

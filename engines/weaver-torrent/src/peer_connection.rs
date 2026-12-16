@@ -72,13 +72,16 @@ pub trait ChunkReader: Send + Sync {
 pub trait PeerConnectionHandler {
     fn on_connected(&self, _connection_time: Duration) {}
     /// Whether the outgoing connection, its transport just open, tries the
-    /// encrypted handshake where encryption is preferred; asked once per
-    /// connection (libtorrent `bt_peer_connection::on_connected`, by
-    /// `torrent_peer::pe_support`). A handler that remembers nothing of the
-    /// peer does not, as a peer with no record starts plain
-    /// (`torrent_peer::pe_support` starts false).
-    fn encrypt_outgoing(&self) -> bool {
-        false
+    /// encrypted handshake where either handshake may be tried; asked once
+    /// per connection (libtorrent `bt_peer_connection::on_connected`, by
+    /// `torrent_peer::pe_support`). `untried` is what a peer with no
+    /// handshake completed starts with under the policy the connection is
+    /// made under: plain under [`EncryptionPolicy::Allow`]
+    /// (`torrent_peer::pe_support` starts false), encrypted under
+    /// [`EncryptionPolicy::Prefer`]. A handler that remembers nothing of the
+    /// peer answers `untried`.
+    fn encrypt_outgoing(&self, untried: bool) -> bool {
+        untried
     }
     /// Whether the torrent holds every piece it wants, so that a dial
     /// starting now takes the seeding dial order. A handler that holds no
@@ -105,6 +108,12 @@ pub trait PeerConnectionHandler {
     /// as `encryption` says; told right after
     /// [`Self::on_handshake`].
     fn on_handshake_encryption(&self, _encryption: Encryption) {}
+    /// The connection, carried over with its handshake done and counted
+    /// where it was made, is taken up here as `encryption` says; told right
+    /// after [`Self::on_handshake`] in place of
+    /// [`Self::on_handshake_encryption`], so the handshake is not counted
+    /// twice.
+    fn on_resumed_encryption(&self, _encryption: Encryption) {}
     fn should_send_bitfield(&self) -> bool;
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize>;
     /// The bitfield a connection opens with, in `buf`, and its length; none
@@ -588,7 +597,8 @@ pub(crate) struct Connected {
     pub link: Link<crate::mse::Outbound>,
     meter: Meter,
     encryption: crate::mse::Encryption,
-    // The connection was made where encryption is preferred.
+    // The connection was made where either handshake may be tried, so the
+    // method that completes is remembered.
     prefer: bool,
     write_buf: Box<[u8]>,
     greeting: Id20,
@@ -1046,6 +1056,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .map_err(handler_error)?;
         if resumed.is_none() {
             self.handler.on_handshake_encryption(incoming.encryption);
+        } else {
+            self.handler.on_resumed_encryption(incoming.encryption);
         }
 
         self.manage_peer(ManagePeerArgs {
@@ -1107,7 +1119,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let now = Instant::now();
         let seen = UtpSeen::default();
         let policy = self.options.encryption_under(self.connector.encryption());
-        let prefer = policy == EncryptionPolicy::Prefer;
+        let prefer = match policy {
+            EncryptionPolicy::Allow | EncryptionPolicy::Prefer => true,
+            EncryptionPolicy::Disabled | EncryptionPolicy::Require => false,
+        };
         let connected = self
             .connector
             .connect_link(
@@ -1119,7 +1134,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 },
                 &greeting,
                 &write_buf[..hsz],
-                || self.handler.encrypt_outgoing(),
+                |untried| self.handler.encrypt_outgoing(untried),
                 connect_timeout,
                 handshake_timeout,
                 self.handler.tcp_wants(),

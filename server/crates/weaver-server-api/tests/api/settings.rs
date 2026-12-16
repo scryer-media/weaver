@@ -1266,7 +1266,7 @@ async fn seeding_and_torrent_settings_default_then_persist_and_clear() {
     assert!(data["settings"]["seeding"].is_null());
     assert_eq!(data["settings"]["torrent"]["enabled"], false);
     assert_eq!(data["settings"]["torrent"]["basePort"], 6881);
-    assert_eq!(data["settings"]["torrent"]["encryption"], "PREFER");
+    assert_eq!(data["settings"]["torrent"]["encryption"], "ALLOWED");
 
     let saved = h
         .execute(
@@ -1307,6 +1307,39 @@ async fn seeding_and_torrent_settings_default_then_persist_and_clear() {
     assert_eq!(torrent["upnp"], true);
     assert_eq!(torrent["encryption"], "REQUIRE");
     assert_eq!(torrent["sessionDir"], "/data/session");
+
+    // Each mode saves as named; the deprecated `PREFER` saves as allowed
+    // and is never returned.
+    use weaver_server_core::settings::TorrentEncryption;
+    for (given, read, stored) in [
+        ("PREFERRED", "PREFERRED", TorrentEncryption::Preferred),
+        ("PREFER", "ALLOWED", TorrentEncryption::Allowed),
+        ("DISABLED", "DISABLED", TorrentEncryption::Disabled),
+        ("ALLOWED", "ALLOWED", TorrentEncryption::Allowed),
+    ] {
+        let saved = h
+            .execute(&format!(
+                "mutation {{ updateSettings(input: {{ torrent: {{ encryption: {given} }} }}) {{ torrent {{ encryption }} }} }}"
+            ))
+            .await;
+        assert_no_errors(&saved);
+        assert_eq!(
+            response_data(&saved)["updateSettings"]["torrent"]["encryption"],
+            read,
+            "{given}"
+        );
+        assert_eq!(
+            h.db.load_config().unwrap().torrent.encryption,
+            stored,
+            "{given}"
+        );
+    }
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { encryption: REQUIRE } }) { torrent { encryption } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
 
     let stored = h.db.load_config().unwrap();
     assert_eq!(stored.seeding, h.config.read().await.seeding);

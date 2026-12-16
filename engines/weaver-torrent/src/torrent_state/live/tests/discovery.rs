@@ -59,15 +59,21 @@ async fn a_plain_only_torrent_never_takes_a_peer_pex_flags_encrypted() {
     h.live
         .shared
         .connector
-        .set_encryption(crate::EncryptionPolicy::Prefer);
+        .set_encryption(crate::EncryptionPolicy::Allow);
     let (peer, _rx) = h.peer("198.51.100.1:6881");
     peer.send_pex(&named("203.0.113.1:6881", "203.0.113.2:6881"))
         .await
         .unwrap();
     assert!(h.knows("203.0.113.1:6881"));
     assert!(h.knows("203.0.113.2:6881"));
-    assert!(h.peers.encrypt_outgoing(sock("203.0.113.1:6881").into()));
-    assert!(!h.peers.encrypt_outgoing(sock("203.0.113.2:6881").into()));
+    assert!(
+        h.peers
+            .encrypt_outgoing(sock("203.0.113.1:6881").into(), false)
+    );
+    assert!(
+        !h.peers
+            .encrypt_outgoing(sock("203.0.113.2:6881").into(), false)
+    );
     assert_eq!(skipped(&h), 0);
 }
 

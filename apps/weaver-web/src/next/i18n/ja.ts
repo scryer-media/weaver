@@ -2514,9 +2514,10 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "ローカルネットワーク内のピアを探します。オフの場合、トラッカールールに関係なくどの Torrent も使いません。",
   "next.torrents.offGlobally": "全体でオフ",
-  "next.torrents.encryptionPrefer": "暗号化を許可",
-  "next.torrents.encryptionRequire": "暗号化を要求",
-  "next.torrents.encryptionDisabled": "暗号化しない",
+  "next.torrents.encryptionOff": "オフ",
+  "next.torrents.encryptionAllowed": "許可",
+  "next.torrents.encryptionPreferred": "優先",
+  "next.torrents.encryptionAlways": "常に",
   "next.torrents.maxActiveDownloads": "最大稼働ダウンロード数",
   "next.torrents.maxPeers": "Torrent あたりのピア数",
   "next.torrents.bittorrent": "BitTorrent",

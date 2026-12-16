@@ -2639,9 +2639,10 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Wyszukuj peery w sieci lokalnej. Po wyłączeniu nie używa tego żaden torrent, niezależnie od reguły trackera.",
   "next.torrents.offGlobally": "Wyłączone globalnie",
-  "next.torrents.encryptionPrefer": "Preferuj",
-  "next.torrents.encryptionRequire": "Wymagaj",
-  "next.torrents.encryptionDisabled": "Wyłączone",
+  "next.torrents.encryptionOff": "Wył.",
+  "next.torrents.encryptionAllowed": "Dozwolone",
+  "next.torrents.encryptionPreferred": "Preferowane",
+  "next.torrents.encryptionAlways": "Zawsze",
   "next.torrents.maxActiveDownloads": "Maks. aktywnych pobierań",
   "next.torrents.maxPeers": "Peery na torrent",
   "next.torrents.bittorrent": "BitTorrent",

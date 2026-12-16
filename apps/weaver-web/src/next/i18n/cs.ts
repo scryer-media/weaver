@@ -2531,9 +2531,10 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Hledat peery v místní síti. Je-li vypnuto, nepoužívá jej žádný torrent bez ohledu na pravidlo jeho trackeru.",
   "next.torrents.offGlobally": "Globálně vypnuto",
-  "next.torrents.encryptionPrefer": "Upřednostnit",
-  "next.torrents.encryptionRequire": "Vyžadovat",
-  "next.torrents.encryptionDisabled": "Vypnuto",
+  "next.torrents.encryptionOff": "Vypnuto",
+  "next.torrents.encryptionAllowed": "Povoleno",
+  "next.torrents.encryptionPreferred": "Upřednostněno",
+  "next.torrents.encryptionAlways": "Vždy",
   "next.torrents.maxActiveDownloads": "Max. počet aktivních stahování",
   "next.torrents.maxPeers": "Peerů na torrent",
   "next.torrents.bittorrent": "BitTorrent",

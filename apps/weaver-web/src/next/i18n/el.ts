@@ -2587,9 +2587,10 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Εύρεση peer στο τοπικό δίκτυο. Όταν είναι απενεργοποιημένο, κανένα torrent δεν το χρησιμοποιεί, ό,τι κι αν λέει ο κανόνας tracker του.",
   "next.torrents.offGlobally": "Απενεργοποιημένο καθολικά",
-  "next.torrents.encryptionPrefer": "Προτίμηση",
-  "next.torrents.encryptionRequire": "Απαίτηση",
-  "next.torrents.encryptionDisabled": "Απενεργοποιημένη",
+  "next.torrents.encryptionOff": "Ανενεργή",
+  "next.torrents.encryptionAllowed": "Επιτρέπεται",
+  "next.torrents.encryptionPreferred": "Προτιμάται",
+  "next.torrents.encryptionAlways": "Πάντα",
   "next.torrents.maxActiveDownloads": "Μέγιστες ενεργές λήψεις",
   "next.torrents.maxPeers": "Peer ανά torrent",
   "next.torrents.bittorrent": "BitTorrent",

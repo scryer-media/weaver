@@ -80,16 +80,16 @@ fn is_handshake_for(answer: &[u8], handle: &super::ManagedTorrentHandle) -> bool
 async fn an_incoming_plaintext_connection_is_judged_by_its_torrents_encryption() {
     use crate::{mse::EncryptionPolicy, peer_connection::PeerConnectionOptions};
     for (session_policy, torrent_policy, kept) in [
-        (EncryptionPolicy::Prefer, None, true),
+        (EncryptionPolicy::Allow, None, true),
         (
-            EncryptionPolicy::Prefer,
+            EncryptionPolicy::Allow,
             Some(EncryptionPolicy::Require),
             false,
         ),
         (EncryptionPolicy::Require, None, false),
         (
             EncryptionPolicy::Require,
-            Some(EncryptionPolicy::Prefer),
+            Some(EncryptionPolicy::Allow),
             true,
         ),
     ] {
@@ -790,6 +790,7 @@ async fn greet_encrypted(session: &Session, skey: super::Id20, greeted: super::I
         write,
         &skey,
         crate::mse::outgoing_offer(crate::mse::EncryptionPolicy::Require),
+        false,
         &handshake[..len],
     )
     .await
@@ -811,7 +812,7 @@ async fn an_encrypted_connection_greets_only_the_torrent_its_stream_was_keyed_to
     // disconnects with invalid_info_hash. A hybrid's two ids name one
     // torrent.
     let (_dir, session, hybrid) =
-        seeding_v2_under(&v2_torrent(true), crate::mse::EncryptionPolicy::Prefer).await;
+        seeding_v2_under(&v2_torrent(true), crate::mse::EncryptionPolicy::Allow).await;
     let other_torrent = v2_torrent(false);
     let other_dir = TempDir::with_prefix("v2_other").unwrap();
     for (name, data) in &other_torrent.files {
@@ -1098,7 +1099,7 @@ async fn memory_a_metadata_connection_leaves_is_read_by_the_torrents_connector_a
         dir.path().into(),
         SessionOptions {
             socket_factory: Arc::new(Dialed(tx)),
-            encryption: EncryptionPolicy::Prefer,
+            encryption: EncryptionPolicy::Allow,
             connect: Some(super::ConnectionOptions {
                 enable_tcp: true,
                 enable_utp: None,
@@ -1174,7 +1175,7 @@ async fn a_new_peer_is_sent_the_plain_handshake_first_unless_encryption_is_requi
     let (_, hashes) = metadata(10);
     for (policy, plain) in [
         (EncryptionPolicy::Disabled, true),
-        (EncryptionPolicy::Prefer, true),
+        (EncryptionPolicy::Allow, true),
         (EncryptionPolicy::Require, false),
     ] {
         let (tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
@@ -1307,7 +1308,7 @@ async fn a_peer_that_dials_a_magnet_being_fetched_supplies_its_metadata_and_cont
     };
     use anyhow::Context;
 
-    for encryption in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+    for encryption in [EncryptionPolicy::Allow, EncryptionPolicy::Require] {
         let t = TestTorrent::new("magnet_dialled", 3 * 16384 + 100, 16384).await?;
         let hashes = torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
         let out = TempDir::with_prefix("magnet_dialled_out")?;
@@ -1531,7 +1532,7 @@ async fn a_magnets_hash_is_answered_only_while_its_fetch_runs() {
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
-            encryption: crate::mse::EncryptionPolicy::Prefer,
+            encryption: crate::mse::EncryptionPolicy::Allow,
             ..isolated_session_opts(true)
         },
     )
@@ -3168,6 +3169,20 @@ async fn pex_added_at(
     peer: &mut crate::peer_info_reader::tests::MockPeer,
     ip: &str,
 ) -> Vec<String> {
+    pex_added_with_flags_at(peer, ip)
+        .await
+        .into_iter()
+        .map(|(addr, _)| addr)
+        .collect()
+}
+
+// The peers at `ip` the next PEX message `peer` reads adds, each as text
+// with the flags the message gives it; each keepalive before it is
+// answered.
+async fn pex_added_with_flags_at(
+    peer: &mut crate::peer_info_reader::tests::MockPeer,
+    ip: &str,
+) -> Vec<(String, u8)> {
     use crate::peer_protocol::{Message, extended::ExtendedMessage};
     let pex = loop {
         let (read, came) = peer
@@ -3190,7 +3205,10 @@ async fn pex_added_at(
         .split([',', '[', ']'])
         .map(str::trim)
         .filter(|peer| peer.starts_with(&format!("{ip}:")))
-        .map(|peer| peer.split(';').next().unwrap().to_owned())
+        .map(|peer| match peer.split_once(";flags=") {
+            Some((addr, flags)) => (addr.to_owned(), flags.parse().unwrap()),
+            None => (peer.to_owned(), 0),
+        })
         .collect()
 }
 
@@ -3265,6 +3283,103 @@ async fn pex_names_a_peer_once_where_it_listens_before_and_after_its_entry_moves
     session.stop().await;
 }
 
+// A connection made for a magnet's fetch and carried on under its torrent
+// keeps the encryption its handshake was made with: our PEX tells another
+// peer the carried peer takes encrypted connections, and its handshake is
+// counted once, by the fetch (libtorrent's metadata connection is the
+// torrent's one `bt_peer_connection`: `m_encrypted` is set at its
+// handshake, and `ut_pex_plugin::tick` reads `supports_encryption`).
+#[tokio::test(start_paused = true)]
+async fn a_fetch_connection_carried_to_its_torrent_keeps_its_encryption() {
+    use crate::{
+        buffers::ByteBuf,
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake, ut_pex::PEX_ENCRYPTION},
+        },
+        session_stats::swarm::{Direction, Encryption, Transport},
+    };
+    let (info, hashes) = metadata(10);
+    let v1 = hashes.v1.unwrap();
+    let dir = TempDir::with_prefix("fetch_carried_encryption").unwrap();
+    // The fetch's own peer is dialled and never answers.
+    let (session, _dials) = dialling(&dir).await;
+    session.set_encryption(crate::mse::EncryptionPolicy::Allow);
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec!["127.0.0.9:6881".parse().unwrap()]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+
+    let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(v1) else {
+        panic!("the fetch is not registered");
+    };
+    let (mut checked, theirs) = incoming(&from.to_string(), v1);
+    checked.encryption = crate::mse::Encryption::Rc4;
+    let slot = session.connection_slots.try_accept().unwrap();
+    session.hand_to_fetch(&magnet, checked, slot, None);
+    let mut carried = MockPeer::answered(theirs).await;
+    carried.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
+    carried
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = carried.read_until_metadata_request().await;
+    carried.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    let live = loop {
+        let changed = handle.next_state_change();
+        if let Some(live) = handle.live() {
+            break live;
+        }
+        changed.await;
+    };
+    // Where it listens, which our PEX names it at.
+    let mut listens = ExtendedHandshake::new();
+    listens.p = Some(u32::from(listen.port()));
+    carried
+        .send(Message::Extended(ExtendedMessage::Handshake(listens)))
+        .await;
+    let peers = live.peer_states();
+    while peers.with_peer(from.into(), |peer| peer.outgoing_address) != Some(Some(listen)) {
+        tokio::task::yield_now().await;
+    }
+    let _carried = kept_alive(carried);
+
+    let mut told = connected_from(
+        &session,
+        &live,
+        "10.0.0.9:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    let added = pex_added_with_flags_at(&mut told, "10.0.0.1").await;
+    assert_eq!(added.len(), 1, "{added:?}");
+    let (at, flags) = &added[0];
+    assert_eq!(*at, listen.to_string());
+    assert_ne!(flags & PEX_ENCRYPTION, 0, "{added:?}");
+
+    let handshakes = session.stats.swarm.snapshot().handshakes;
+    assert_eq!(
+        handshakes[Transport::Tcp as usize][Direction::In as usize][Encryption::Rc4 as usize],
+        1
+    );
+    let rc4: u64 = handshakes
+        .iter()
+        .flatten()
+        .map(|by| by[Encryption::Rc4 as usize])
+        .sum();
+    assert_eq!(rc4, 1);
+    session.stop().await;
+}
+
 // A peer that connected to us, sent a bad block of a piece and closed is
 // listed where it listens before the piece fails its hash check; the record
 // of that block names it there, so when the piece later passes from
@@ -3331,6 +3446,249 @@ async fn a_peer_that_moved_where_it_listens_is_blamed_for_the_bad_block_it_sent(
     handle.wait_until_completed().await.unwrap();
     assert!(live.peer_states().is_banned(from.ip()));
     assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
+    serving.abort();
+    session.stop().await;
+}
+
+/// A memory storage whose first read once armed (the read back of a
+/// piece's check) waits until released.
+#[derive(Clone, Default)]
+struct HeldCheckStorage {
+    inner: crate::tests::embedder_util::MemoryStorageFactory,
+    gate: Arc<HeldCheck>,
+}
+
+#[derive(Default)]
+struct HeldCheck {
+    armed: std::sync::atomic::AtomicBool,
+    entered: std::sync::atomic::AtomicBool,
+    release: parking_lot::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl HeldCheck {
+    /// The next read waits until the returned sender is sent to.
+    fn arm(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, waits) = std::sync::mpsc::channel();
+        *self.release.lock() = Some(waits);
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        release
+    }
+
+    /// Whether the armed read is waiting.
+    fn held(&self) -> bool {
+        self.entered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct HeldCheckFiles {
+    inner: Box<dyn crate::storage::TorrentStorage>,
+    gate: Arc<HeldCheck>,
+}
+
+impl crate::storage::StorageFactory for HeldCheckStorage {
+    type Storage = HeldCheckFiles;
+
+    fn create(
+        &self,
+        shared: &crate::torrent_state::ManagedTorrentShared,
+        metadata: &crate::torrent_state::TorrentMetadata,
+    ) -> anyhow::Result<HeldCheckFiles> {
+        Ok(HeldCheckFiles {
+            inner: Box::new(self.inner.create(shared, metadata)?),
+            gate: self.gate.clone(),
+        })
+    }
+
+    fn clone_box(&self) -> crate::storage::BoxStorageFactory {
+        use crate::storage::StorageFactoryExt;
+        self.clone().boxed()
+    }
+}
+
+impl crate::storage::TorrentStorage for HeldCheckFiles {
+    fn init(
+        &mut self,
+        shared: &crate::torrent_state::ManagedTorrentShared,
+        metadata: &crate::torrent_state::TorrentMetadata,
+    ) -> anyhow::Result<()> {
+        self.inner.init(shared, metadata)
+    }
+
+    fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering;
+        if self.gate.armed.swap(false, Ordering::SeqCst) {
+            let waits = self.gate.release.lock().take().unwrap();
+            self.gate.entered.store(true, Ordering::SeqCst);
+            waits.recv().unwrap();
+        }
+        self.inner.pread_exact(file_id, offset, buf)
+    }
+
+    fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
+        self.inner.pwrite_all(file_id, offset, buf)
+    }
+
+    fn remove_file(&self, file_id: usize, filename: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.remove_file(file_id, filename)
+    }
+
+    fn remove_directory_if_empty(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.remove_directory_if_empty(path)
+    }
+
+    fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {
+        self.inner.ensure_file_length(file_id, length)
+    }
+
+    fn take(&self) -> anyhow::Result<Box<dyn crate::storage::TorrentStorage>> {
+        Ok(Box::new(HeldCheckFiles {
+            inner: self.inner.take()?,
+            gate: self.gate.clone(),
+        }))
+    }
+
+    fn on_piece_completed(
+        &self,
+        piece: crate::core::lengths::ValidPieceIndex,
+    ) -> anyhow::Result<()> {
+        self.inner.on_piece_completed(piece)
+    }
+}
+
+// A peer that connected to us sends a bad block of the one piece and gives
+// the rest back; another peer sends the rest, and the piece is taken for its
+// check. The first peer then closes and is listed where it listens while
+// the check reads the piece back. The piece fails, and the bad block is
+// recorded under the entry that holds that peer now, so when the piece
+// passes from the other peer, that peer is banned and its next connection
+// to us is refused as banned (libtorrent changes the port of the one
+// `torrent_peer` in place, `peer_list::update_peer_port`; the smart ban
+// finds a failed block's sender by its address,
+// `smart_ban_plugin::on_read_failed_block`).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
+    use crate::{
+        peer_protocol::{Message, Piece},
+        session_stats::incoming::IncomingEnd,
+        storage::StorageFactory,
+        stream_connect::ConnectionKind,
+        tests::embedder_util::TestTorrent,
+    };
+    let t = TestTorrent::new("moved_while_checked", 32768, 32768)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("moved_while_checked").unwrap();
+    let (session, _dials) = dialling(&dir).await;
+    let storage = HeldCheckStorage::default();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(t.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(storage.clone_box()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let live = loop {
+        let changed = handle.next_state_change();
+        if let Some(live) = handle.live() {
+            break live;
+        }
+        changed.await;
+    };
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let content = t.content.clone();
+    let block = move |asked: &crate::peer_protocol::Request| {
+        let begin = asked.begin as usize;
+        content[begin..begin + asked.length as usize].to_vec()
+    };
+
+    let mut liar = connected_from(&session, &live, from, Some(6881), 0x80).await;
+    liar.send(Message::Unchoke).await;
+    let asked = liar.next_block_request().await.unwrap();
+    let bad = vec![0xa5; asked.length as usize];
+    liar.send(Message::Piece(Piece::from_data(
+        asked.index,
+        asked.begin,
+        &bad,
+    )))
+    .await;
+    let rest = liar.next_block_request().await.unwrap();
+    // Choked first, so the rest given back is not asked of it again.
+    liar.send(Message::Choke).await;
+    liar.send(Message::Reject(rest)).await;
+    // The torrent read the bad block, and the rest went back.
+    while live.stats_snapshot().fetched_bytes < u64::from(asked.length)
+        || live
+            .peer_states()
+            .with_live(from.into(), |l| l.inflight_requests().count())
+            != Some(0)
+    {
+        tokio::task::yield_now().await;
+    }
+
+    let release = storage.gate.arm();
+    let mut honest = connected_from(
+        &session,
+        &live,
+        "10.0.0.2:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    honest.send(Message::Unchoke).await;
+    let other = honest.next_block_request().await.unwrap();
+    assert_eq!(other.begin, rest.begin);
+    honest
+        .send(Message::Piece(Piece::from_data(
+            other.index,
+            other.begin,
+            &block(&other),
+        )))
+        .await;
+    // The piece is taken for its check, which waits to read it back.
+    while !storage.gate.held() {
+        tokio::task::yield_now().await;
+    }
+    drop(liar);
+    while entries_at(&live, from.ip()) != [listen] {
+        tokio::task::yield_now().await;
+    }
+    release.send(()).unwrap();
+
+    let serving = tokio::spawn(async move {
+        while let Some(asked) = honest.next_block_request().await {
+            honest
+                .send(Message::Piece(Piece::from_data(
+                    asked.index,
+                    asked.begin,
+                    &block(&asked),
+                )))
+                .await;
+        }
+    });
+    handle.wait_until_completed().await.unwrap();
+    assert!(live.peer_states().is_banned(from.ip()));
+    assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
+
+    let (ours, _theirs) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+    let refused = session
+        .clone()
+        .check_incoming_connection(
+            "10.0.0.1:50001".parse().unwrap(),
+            ConnectionKind::Tcp,
+            false,
+            reader,
+            writer,
+        )
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(ended(&session, IncomingEnd::Banned), 1);
     serving.abort();
     session.stop().await;
 }

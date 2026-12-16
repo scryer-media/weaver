@@ -2548,9 +2548,10 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Trova peer sulla rete locale. Disattivato, nessun torrent lo usa, qualunque cosa dica la sua regola tracker.",
   "next.torrents.offGlobally": "Disattivato globalmente",
-  "next.torrents.encryptionPrefer": "Preferisci",
-  "next.torrents.encryptionRequire": "Richiedi",
-  "next.torrents.encryptionDisabled": "Disattivata",
+  "next.torrents.encryptionOff": "Disattivata",
+  "next.torrents.encryptionAllowed": "Consentita",
+  "next.torrents.encryptionPreferred": "Preferita",
+  "next.torrents.encryptionAlways": "Sempre",
   "next.torrents.maxActiveDownloads": "Download attivi max",
   "next.torrents.maxPeers": "Peer per torrent",
   "next.torrents.bittorrent": "BitTorrent",

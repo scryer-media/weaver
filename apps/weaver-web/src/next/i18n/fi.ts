@@ -2535,9 +2535,10 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Etsi vertaisia lähiverkosta. Pois päältä mikään torrentti ei käytä sitä, sanoipa sen seurantapalvelinsääntö mitä tahansa.",
   "next.torrents.offGlobally": "Pois päältä kaikkialla",
-  "next.torrents.encryptionPrefer": "Suosi",
-  "next.torrents.encryptionRequire": "Vaadi",
-  "next.torrents.encryptionDisabled": "Pois käytöstä",
+  "next.torrents.encryptionOff": "Pois",
+  "next.torrents.encryptionAllowed": "Sallittu",
+  "next.torrents.encryptionPreferred": "Ensisijainen",
+  "next.torrents.encryptionAlways": "Aina",
   "next.torrents.maxActiveDownloads": "Aktiivisia latauksia enintään",
   "next.torrents.maxPeers": "Vertaisia torrenttia kohden",
   "next.torrents.bittorrent": "BitTorrent",

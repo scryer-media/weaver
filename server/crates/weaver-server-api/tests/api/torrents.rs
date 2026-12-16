@@ -1576,6 +1576,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
         )
     };
 
+    // The deprecated `PREFER` is taken as `ALLOWED`, and read back so.
     let response = rig
         .execute(&save(
             "",
@@ -1588,7 +1589,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     assert_eq!(
         saved["saveTrackerRule"][0],
         serde_json::json!({
-            "id": id, "dht": false, "pex": false, "lsd": true, "encryption": "PREFER",
+            "id": id, "dht": false, "pex": false, "lsd": true, "encryption": "ALLOWED",
             "peerTcp": null, "peerUtp": false, "preferDownloading": null, "preferSeeding": "UTP",
             "uploadCap": { "state": "OFF", "value": null }, "forced": true,
         })

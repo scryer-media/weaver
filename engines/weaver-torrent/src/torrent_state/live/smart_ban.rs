@@ -38,6 +38,12 @@ impl SentBlock {
     pub fn sender(&self) -> PeerHandle {
         self.sender
     }
+
+    /// The block as sent by `sender`: the peer that sent it, listed now
+    /// under `sender`.
+    pub fn sent_by(self, sender: PeerHandle) -> Self {
+        Self { sender, ..self }
+    }
 }
 
 /// The records of the peer list's peers: each names a peer on the list, and

@@ -156,14 +156,27 @@ impl TorrentStateLive {
     /// `peers` sent bad data of `piece`: each loses points and goes on
     /// parole; one at the floor, or `known_bad`, the bad data known to be
     /// its, when its connection lets it go for that, is banned (libtorrent
-    /// `torrent::penalize_peers`).
+    /// `torrent::penalize_peers`). A peer whose entry moved since it sent
+    /// is penalized where it is listed now
+    /// ([`PeerStates::moved_senders`](super::peers::PeerStates::moved_senders)),
+    /// as libtorrent's blocks keep their `torrent_peer` across
+    /// `peer_list::update_peer_port`.
     pub(super) fn penalize_peers(
         &self,
         peers: impl IntoIterator<Item = PeerHandle>,
         piece: ValidPieceIndex,
         known_bad: bool,
     ) {
+        let peers: Vec<PeerHandle> = peers.into_iter().collect();
+        let moved = self.peers.moved_senders(peers.iter().copied());
+        // A peer that sent under both handles is penalized once, as
+        // libtorrent's set of `torrent_peer`s names it once.
+        let mut penalized = std::collections::HashSet::new();
         for peer in peers {
+            let peer = moved.get(&peer).copied().unwrap_or(peer);
+            if !penalized.insert(peer) {
+                continue;
+            }
             let bannable = known_bad && self.received_invalid_data(peer, piece);
             let to_ban = self
                 .peers
