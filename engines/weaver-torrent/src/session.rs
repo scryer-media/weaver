@@ -216,21 +216,125 @@ impl SessionDatabase {
             key,
             Claim {
                 info_hashes,
+                named: info_hashes,
                 encryption,
                 magnet,
+                ended: None,
             },
         );
         Registered::Fetch(key)
     }
 
-    fn release_fetch(&mut self, key: FetchKey) {
-        if let Some(claim) = self.fetching.remove(&key) {
-            self.index.remove(
-                Indexed::Fetching(key),
-                claim.info_hashes,
-                claim.encryption,
-            );
+    fn release_fetch(&mut self, key: FetchKey) -> Option<Claim> {
+        let claim = self.fetching.remove(&key)?;
+        self.index.remove(
+            Indexed::Fetching(key),
+            claim.info_hashes,
+            claim.encryption,
+        );
+        // The ids it named too, should its metadata not list one of them.
+        self.index.remove_ids(Indexed::Fetching(key), claim.named);
+        Some(claim)
+    }
+
+    /// Claims for the fetch `key`, which named `named`, every 20-byte id of
+    /// `all`, its metadata's hashes, that it did not name: a hybrid's other
+    /// hash. An id no one holds is claimed. One a torrent of the session or
+    /// an add whose metadata is known holds ends this add. One another fetch
+    /// holds ends the fetch that named the v1 hash, and the one that named
+    /// the v2 hash goes on: the operator's ruling of 2026-12-15. The
+    /// survivor keeps its one presence at its trackers: no `stopped`, no
+    /// second `started`, the same peer id and key, its counters running on.
+    /// That is not what either reference does: qBittorrent keeps the
+    /// torrent added by its v2 hash too, but re-adds it
+    /// (`SessionImpl::handleTorrentConflictAlert`, `sessionimpl.cpp:6889-6933`,
+    /// then `reloadTorrent`, `sessionimpl.cpp:5890-5903`), which announces
+    /// it anew under a new peer id; bare libtorrent pauses both
+    /// (`torrent::set_metadata`, `torrent.cpp:8406-8436`). The ended fetch's
+    /// claim is removed and its ids re-pointed in this one hold, so no third
+    /// add slips in between, then its end signal fires.
+    fn grow_claim(&mut self, key: FetchKey, named: InfoHashes, all: InfoHashes) -> Grown {
+        let Some(claim) = self.fetching.get(&key) else {
+            // Another fetch took the torrent over before this one got here.
+            return Grown::Ended(AddEnded::Duplicate);
+        };
+        let ours = claim.info_hashes;
+        let encryption = claim.encryption;
+        let named_v1 = all.v1.is_some_and(|v1| named.answers_to(v1));
+        let mut ended = Vec::new();
+        for hash in all.ids20().filter(|hash| !ours.answers_to(*hash)) {
+            match self.index.by_hash(hash) {
+                None => {}
+                Some(Indexed::Fetching(other)) if other == key => {}
+                Some(Indexed::Fetching(other))
+                    if !named_v1
+                        && self
+                            .fetching
+                            .get(&other)
+                            .is_some_and(|claim| claim.magnet.is_some()) =>
+                {
+                    ended.push(other);
+                }
+                Some(Indexed::Fetching(other)) => {
+                    // This fetch named the v1 hash, or the other add's
+                    // metadata is known: this one ends, and tells the one
+                    // that goes on whom it ended.
+                    if let Some(claim) = self.fetching.get_mut(&other) {
+                        claim.ended.get_or_insert(named);
+                    }
+                    self.release_fetch(key);
+                    return Grown::Ended(AddEnded::Duplicate);
+                }
+                Some(Indexed::Torrent(_)) => {
+                    self.release_fetch(key);
+                    return Grown::Ended(AddEnded::Duplicate);
+                }
+            }
         }
+        let mut ended_named = None;
+        for other in ended {
+            if let Some(claim) = self.release_fetch(other) {
+                ended_named = Some(claim.named);
+                if let Some(magnet) = claim.magnet {
+                    magnet.end.end(AddEnded::Duplicate);
+                }
+            }
+        }
+        self.index.insert_ids(Indexed::Fetching(key), all, encryption);
+        if let Some(claim) = self.fetching.get_mut(&key) {
+            claim.info_hashes = all;
+            if ended_named.is_some() {
+                claim.ended = ended_named;
+            }
+        }
+        Grown::Claimed
+    }
+
+    /// The hashes another add named that ended so the fetch `key` goes on.
+    fn ended_for(&self, key: FetchKey) -> Option<InfoHashes> {
+        self.fetching.get(&key)?.ended
+    }
+
+    /// Ends the add under way that answers to `hash`, as the session ends
+    /// one: its claim is released, then its end signal fires.
+    #[cfg(test)]
+    pub(crate) fn end_add(&mut self, hash: Id20, why: AddEnded) -> bool {
+        let Some(Indexed::Fetching(key)) = self.index.by_hash(hash) else {
+            return false;
+        };
+        let Some(claim) = self.release_fetch(key) else {
+            return false;
+        };
+        if let Some(magnet) = claim.magnet {
+            magnet.end.end(why);
+        }
+        true
+    }
+
+    /// Whether an add under way answers to `hash`.
+    #[cfg(test)]
+    pub(crate) fn is_claimed(&self, hash: Id20) -> bool {
+        matches!(self.index.by_hash(hash), Some(Indexed::Fetching(_)))
     }
 
     #[cfg(test)]
@@ -257,9 +361,65 @@ pub(crate) enum Target {
 
 /// An add's claim on its ids ([`SessionDatabase::claim`]).
 struct Claim {
+    /// Every id claimed: those the add named, and a hybrid's other hash
+    /// once its metadata gave it ([`SessionDatabase::grow_claim`]).
     info_hashes: InfoHashes,
+    named: InfoHashes,
     encryption: Option<crate::mse::EncryptionPolicy>,
     magnet: Option<Arc<FetchingMagnet>>,
+    /// The hashes another add named that ended so this one goes on.
+    ended: Option<InfoHashes>,
+}
+
+/// What a fetch's claim became once its metadata gave every hash.
+enum Grown {
+    Claimed,
+    Ended(AddEnded),
+}
+
+/// Why the session ended an add under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AddEnded {
+    /// Another torrent of the session, or another add under way, answers
+    /// to one of the torrent's hashes and goes on in its place: a hybrid
+    /// added once by each of its hashes.
+    #[error("the torrent is added already under another of its info hashes")]
+    Duplicate,
+}
+
+/// Ends an add under way, once, saying why.
+#[derive(Default)]
+pub(crate) struct EndSignal {
+    token: CancellationToken,
+    why: std::sync::OnceLock<AddEnded>,
+}
+
+impl EndSignal {
+    /// Ends the add with `why`; a second end changes nothing.
+    fn end(&self, why: AddEnded) {
+        if self.why.set(why).is_ok() {
+            self.token.cancel();
+        }
+    }
+
+    /// Why the add was ended. Asked only once it was; the one reason there
+    /// is stands in otherwise.
+    fn why(&self) -> AddEnded {
+        self.why.get().copied().unwrap_or(AddEnded::Duplicate)
+    }
+
+    /// `step`'s answer, or why the add was ended first. Ending drops
+    /// `step` where it waits.
+    pub(crate) async fn unless_ended<T>(
+        &self,
+        step: impl std::future::Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        tokio::select! {
+            biased;
+            () = self.token.cancelled() => Err(self.why().into()),
+            answer = step => answer,
+        }
+    }
 }
 
 /// How an add claimed its ids.
@@ -282,6 +442,9 @@ pub(crate) struct FetchingMagnet {
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
     pub incoming: tokio::sync::mpsc::Sender<IncomingForFetch>,
+    /// Fires when the session ends the add, from its claim to its torrent
+    /// going in: every wait of the add between races it.
+    pub end: EndSignal,
 }
 
 /// A connection a peer opened to a magnet whose metadata is being fetched,
@@ -311,6 +474,17 @@ impl FetchRegistration {
         if let Some(key) = self.key.take() {
             db.release_fetch(key);
         }
+    }
+
+    /// The fetch's key, while it is registered.
+    fn key(&self) -> Option<FetchKey> {
+        self.key
+    }
+
+    /// Whether the claim still stands in `db`: the session ending the add
+    /// removed it.
+    fn stands_in(&self, db: &SessionDatabase) -> bool {
+        self.key.is_some_and(|key| db.fetching.contains_key(&key))
     }
 }
 
@@ -486,13 +660,23 @@ impl TorrentIndex {
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
+        self.insert_ids(id, hashes, encryption);
+        if let Some(policy) = encryption {
+            self.overrides[Self::slot(policy)] += 1;
+        }
+    }
+
+    // The ids of `hashes` for `id`, its policy counted once already.
+    fn insert_ids(
+        &mut self,
+        id: Indexed,
+        hashes: InfoHashes,
+        encryption: Option<crate::mse::EncryptionPolicy>,
+    ) {
         for hash in hashes.ids20() {
             self.by_hash.insert(hash, id);
             self.by_obfuscated
                 .insert(crate::mse::obfuscated_hash(&hash), (hash, id, encryption));
-        }
-        if let Some(policy) = encryption {
-            self.overrides[Self::slot(policy)] += 1;
         }
     }
 
@@ -502,6 +686,15 @@ impl TorrentIndex {
         hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
     ) {
+        self.remove_ids(id, hashes);
+        if let Some(policy) = encryption {
+            let count = &mut self.overrides[Self::slot(policy)];
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    // The ids of `hashes` that name `id`, its policy left counted.
+    fn remove_ids(&mut self, id: Indexed, hashes: InfoHashes) {
         for hash in hashes.ids20() {
             if self.by_hash.get(&hash) == Some(&id) {
                 self.by_hash.remove(&hash);
@@ -510,10 +703,6 @@ impl TorrentIndex {
             if self.by_obfuscated.get(&obfuscated).map(|(_, t, _)| *t) == Some(id) {
                 self.by_obfuscated.remove(&obfuscated);
             }
-        }
-        if let Some(policy) = encryption {
-            let count = &mut self.overrides[Self::slot(policy)];
-            *count = count.saturating_sub(1);
         }
     }
 
