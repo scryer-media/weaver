@@ -2207,3 +2207,20 @@ kind = "sql"
 file = "migrations/0149_torrent_upload/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 150
+description = "web seeds a magnet holds before its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_torrent_pending_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0150_torrent_pending_web_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"

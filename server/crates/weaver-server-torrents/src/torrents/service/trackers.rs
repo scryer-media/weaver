@@ -15,6 +15,9 @@ use std::time::Duration;
 use weaver_server_torrent_store::torrents::metainfo::{
     same_web_seed_url, url_list, web_seed_without_secrets, with_web_seeds_edited,
 };
+use weaver_server_torrent_store::torrents::model::{
+    MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+};
 use weaver_torrent::tracker::redacted_tracker_url;
 use weaver_torrent::{WebSeed, WebSeedKind};
 
@@ -147,6 +150,49 @@ fn edited(
     let trackers = edit(listed.to_vec())?;
     tracker_urls(&trackers)?;
     Ok(named_as_listed(listed, tidy_trackers(trackers)))
+}
+
+// The web seeds a magnet holds until its metainfo, with `removed` taken
+// out and then `added` put in, the operator's, as `with_web_seeds_edited`
+// edits a metainfo's `url-list`: in order, each once, a URL removed when it
+// is the one listed or reads as the same URL. None when nothing changes.
+// An added URL longer than `MAX_PENDING_WEB_SEED_URL_BYTES`, or a list
+// past `MAX_PENDING_WEB_SEEDS`, refuses the edit whole.
+fn pending_edited(
+    pending: &[PendingWebSeed],
+    removed: &[String],
+    added: Vec<String>,
+) -> Result<Option<Vec<PendingWebSeed>>, ActionError> {
+    let added: Vec<String> = added.into_iter().filter(|url| !url.is_empty()).collect();
+    if added
+        .iter()
+        .any(|url| url.len() > MAX_PENDING_WEB_SEED_URL_BYTES)
+    {
+        return Err(ActionError::Invalid(format!(
+            "a web seed URL is at most {MAX_PENDING_WEB_SEED_URL_BYTES} bytes before the \
+             torrent's metadata is in"
+        )));
+    }
+    let same = |url: &str, named: &str| url == named || same_web_seed_url(url, named);
+    let mut next: Vec<PendingWebSeed> = pending
+        .iter()
+        .filter(|seed| !removed.iter().any(|named| same(&seed.url, named)))
+        .cloned()
+        .collect();
+    for url in added {
+        if !next.iter().any(|seed| seed.url == url) {
+            next.push(PendingWebSeed {
+                url,
+                named_by: NamedBy::Operator,
+            });
+        }
+    }
+    if next.len() > MAX_PENDING_WEB_SEEDS {
+        return Err(ActionError::Invalid(format!(
+            "a torrent holds at most {MAX_PENDING_WEB_SEEDS} web seeds before its metadata is in"
+        )));
+    }
+    Ok((next != pending).then_some(next))
 }
 
 // `trackers` without those whose URL is one of `urls`, trimmed.
@@ -287,25 +333,38 @@ impl TorrentService {
     /// Each torrent's BEP 19 web seeds, as its stored metainfo lists them:
     /// those its file named, those its magnet link named and the
     /// operator's, each once, in that order, whole. A seed the session
-    /// banned for bad data is still listed. A torrent with no metainfo yet
-    /// lists none; one the service does not know is left out. Read in one
-    /// pass off the runtime.
+    /// banned for bad data is still listed. A magnet with no metainfo yet
+    /// lists the web seeds it holds until then, its link's and the
+    /// operator's, in the order they were named; one the service does not
+    /// know is left out. Read in one pass off the runtime.
     pub async fn web_seeds_of(&self, job_ids: &[JobId]) -> HashMap<JobId, Vec<String>> {
         self.ensure(job_ids).await;
-        let metainfo: Vec<(JobId, Option<bytes::Bytes>)> = {
+        let mut pending = HashMap::new();
+        let metainfo: Vec<(JobId, bytes::Bytes)> = {
             let live = self.inner.live.lock().await;
             job_ids
                 .iter()
-                .filter_map(|job_id| Some((*job_id, live.get(job_id)?.record.metainfo.clone())))
+                .filter_map(|job_id| {
+                    let torrent = live.get(job_id)?;
+                    match &torrent.record.metainfo {
+                        Some(metainfo) => Some((*job_id, metainfo.clone())),
+                        None => {
+                            let urls = torrent.pending_web_seeds.iter();
+                            pending.insert(*job_id, urls.map(|seed| seed.url.clone()).collect());
+                            None
+                        }
+                    }
+                })
                 .collect()
         };
-        tokio::task::spawn_blocking(move || {
+        if metainfo.is_empty() {
+            return pending;
+        }
+        let listed = tokio::task::spawn_blocking(move || {
             metainfo
                 .into_iter()
                 .map(|(job_id, metainfo)| {
-                    let urls = metainfo
-                        .as_deref()
-                        .and_then(url_list)
+                    let urls = url_list(&metainfo)
                         .map(|(urls, _)| {
                             urls.into_iter()
                                 .map(|url| String::from_utf8_lossy(url).into_owned())
@@ -314,17 +373,22 @@ impl TorrentService {
                         .unwrap_or_default();
                     (job_id, urls)
                 })
-                .collect()
+                .collect::<Vec<_>>()
         })
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+        pending.extend(listed);
+        pending
     }
 
     /// Add `urls` to the torrent's BEP 19 web seeds, leaving out those it
     /// already lists (libtorrent `torrent_handle::add_url_seed`, as
     /// qBittorrent's merge of a duplicate add calls it). They are kept in its
     /// stored metainfo, outside its info dictionary, and its session fetches
-    /// from them at once. A torrent with no metainfo yet is left as it is.
+    /// from them at once. A magnet with no metainfo yet holds them until its
+    /// metainfo is in, which then lists them: an add that would take it
+    /// past `MAX_PENDING_WEB_SEEDS`, or a URL longer than
+    /// `MAX_PENDING_WEB_SEED_URL_BYTES`, is refused whole.
     pub async fn add_web_seeds(&self, job_id: JobId, urls: Vec<String>) -> Result<(), ActionError> {
         self.edit_web_seeds(job_id, |_| Ok((Vec::new(), urls)))
             .await
@@ -332,8 +396,8 @@ impl TorrentService {
 
     /// Stop listing each of `urls` as a web seed, and close its session's
     /// connection to it (libtorrent `torrent_handle::remove_url_seed`). A
-    /// URL the torrent does not list is let be, as is a torrent with no
-    /// metainfo yet.
+    /// URL the torrent does not list is let be. A magnet with no metainfo
+    /// yet stops holding it.
     pub async fn remove_web_seeds(
         &self,
         job_id: JobId,
@@ -345,8 +409,8 @@ impl TorrentService {
 
     /// List `new` as a web seed in place of `orig`, by one write
     /// (qBittorrent `editWebSeedAction`). The same URL twice changes
-    /// nothing; otherwise `orig` must be listed, and a torrent with no
-    /// metainfo yet lists none.
+    /// nothing; otherwise `orig` must be listed. A magnet with no metainfo
+    /// yet lists the web seeds it holds until then.
     pub async fn edit_web_seed(
         &self,
         job_id: JobId,
@@ -386,8 +450,9 @@ impl TorrentService {
     // from its read to its session's change, so no other change of it
     // lands between; the write runs off the runtime, and one publish tells
     // of it. Its session stops fetching from a seed no longer listed and
-    // starts on one newly listed. A torrent with no metainfo yet lists none,
-    // and is left as it is.
+    // starts on one newly listed. A magnet with no metainfo yet lists the
+    // web seeds it holds until then, and the edit is made to those, its
+    // rows and its record together, within their bounds.
     async fn edit_web_seeds(
         &self,
         job_id: JobId,
@@ -397,16 +462,47 @@ impl TorrentService {
         {
             let mut live = self.inner.live.lock().await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
-            let metainfo = torrent.record.metainfo.clone();
-            let listed = metainfo
-                .as_deref()
-                .and_then(url_list)
+            let Some(metainfo) = torrent.record.metainfo.clone() else {
+                // One held because its stored secrets do not decrypt has a
+                // metainfo it could not open: nothing is taken for it until
+                // the key is back.
+                if let Some(why) = &torrent.sealed {
+                    return Err(ActionError::Invalid(format!(
+                        "the torrent's web seeds are not changed while it is held: {why}"
+                    )));
+                }
+                let (removed, added) = {
+                    let listed: Vec<&[u8]> = torrent
+                        .pending_web_seeds
+                        .iter()
+                        .map(|seed| seed.url.as_bytes())
+                        .collect();
+                    edit(&listed)?
+                };
+                let Some(next) = pending_edited(&torrent.pending_web_seeds, &removed, added)?
+                else {
+                    return Ok(());
+                };
+                let db = self.inner.db.clone();
+                let written = next.clone();
+                let stored = tokio::task::spawn_blocking(move || {
+                    db.set_torrent_pending_web_seeds(job_id, &written)
+                })
+                .await
+                .map_err(|error| ActionError::State(error.to_string()))?
+                .map_err(|error| ActionError::State(state_error(error)))?;
+                if !stored {
+                    return Err(ActionError::NotFound(job_id));
+                }
+                torrent.pending_web_seeds = next;
+                drop(live);
+                self.publish().await;
+                return Ok(());
+            };
+            let listed = url_list(&metainfo)
                 .map(|(urls, _)| urls)
                 .unwrap_or_default();
             let (removed, added) = edit(&listed)?;
-            let Some(metainfo) = metainfo else {
-                return Ok(());
-            };
             let added: Vec<WebSeed> = added
                 .into_iter()
                 .filter(|url| !url.is_empty())

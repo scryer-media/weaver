@@ -902,3 +902,259 @@ async fn a_magnet_named_by_its_x_pe_peer_alone_completes_after_a_restart_before_
     again.stop().await;
     scene.seeding.stop().await;
 }
+
+// Web seeds a magnet holds before its metadata. They sit on loopback, so
+// no run asks them: a seed is asked at a public address only.
+const SEED_ONE: &str = "http://127.0.0.1:9/one";
+const SEED_TWO: &str = "http://127.0.0.1:9/two";
+const SEED_THREE: &str = "http://127.0.0.1:9/three";
+
+// The magnet of `scene`'s torrent, naming its seeder and `more` after it.
+fn seeded_magnet(scene: &Scene, more: &str) -> String {
+    format!(
+        "magnet:?xt=urn:btih:{}&x.pe={}{more}",
+        scene.hash, scene.peer
+    )
+}
+
+// The web seeds of `job_id` as the service lists them.
+async fn web_seeds_listed(service: &TorrentService, job_id: JobId) -> Vec<String> {
+    service
+        .web_seeds_of(&[job_id])
+        .await
+        .remove(&job_id)
+        .unwrap()
+}
+
+// The URLs of the stored metainfo's `url-list`.
+fn stored_url_list(db: &Database, job_id: JobId) -> Vec<String> {
+    let metainfo = db.get_torrent(job_id).unwrap().unwrap().metainfo.unwrap();
+    weaver_server_torrent_store::torrents::metainfo::url_list(&metainfo)
+        .unwrap()
+        .0
+        .into_iter()
+        .map(|url| String::from_utf8(url.to_vec()).unwrap())
+        .collect()
+}
+
+// The URLs of the pending rows of `job_id`, in their order, with who named
+// each.
+fn pending_rows(db: &Database, job_id: JobId) -> Vec<(String, weaver_torrent::NamedBy)> {
+    db.torrent_pending_web_seeds(job_id)
+        .unwrap()
+        .into_iter()
+        .map(|seed| (seed.url, seed.named_by))
+        .collect()
+}
+
+// The web seeds `job_id`'s run was built with, with who named each.
+async fn run_seeds(
+    service: &TorrentService,
+    job_id: JobId,
+) -> Vec<(String, weaver_torrent::NamedBy)> {
+    handle_of(service, job_id)
+        .await
+        .web_seeds()
+        .into_iter()
+        .map(|seed| (seed.url, seed.named_by))
+        .collect()
+}
+
+// A magnet added paused keeps its link's web seed until its metadata: the
+// fetch its resume begins writes the seed into the stored metainfo, the
+// run has it, and no pending row is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_added_paused_keeps_its_links_web_seed_into_its_metainfo() {
+    use weaver_torrent::NamedBy;
+    let scene = scene().await;
+    let service = &scene.rig.service;
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(seeded_magnet(
+                &scene,
+                &format!("&ws={SEED_ONE}"),
+            )))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        pending_rows(&scene.rig.db, job_id),
+        [(SEED_ONE.to_owned(), NamedBy::Torrent)]
+    );
+    assert_eq!(web_seeds_listed(service, job_id).await, [SEED_ONE]);
+    service.resume(job_id).await.unwrap();
+    completes(service, job_id).await;
+    assert_eq!(stored_url_list(&scene.rig.db, job_id), [SEED_ONE]);
+    assert!(pending_rows(&scene.rig.db, job_id).is_empty());
+    assert_eq!(
+        run_seeds(service, job_id).await,
+        [(SEED_ONE.to_owned(), NamedBy::Torrent)]
+    );
+    assert_eq!(web_seeds_listed(service, job_id).await, [SEED_ONE]);
+    service.stop().await;
+    scene.seeding.stop().await;
+}
+
+// The same, its service restarted between the add and the metadata: the
+// restart reads the seed back, lists it, and the fetch after it writes it
+// into the stored metainfo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnets_web_seed_is_kept_across_a_restart_before_its_metadata() {
+    let scene = scene().await;
+    let job_id = scene
+        .rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(seeded_magnet(
+                &scene,
+                &format!("&ws={SEED_ONE}"),
+            )))
+        })
+        .await
+        .unwrap();
+    scene.rig.service.stop().await;
+
+    let again = service_on(
+        &scene.rig.db,
+        scene.rig.dir.path(),
+        &scene.rig.routes,
+        disk_env(&scene.capacity),
+        set_clock(),
+    );
+    again.publish_to(scene.queue.clone());
+    without_discovery(&again).await;
+    reopen(&again).await;
+    assert_eq!(web_seeds_listed(&again, job_id).await, [SEED_ONE]);
+    again.resume(job_id).await.unwrap();
+    completes(&again, job_id).await;
+    assert_eq!(stored_url_list(&scene.rig.db, job_id), [SEED_ONE]);
+    assert!(pending_rows(&scene.rig.db, job_id).is_empty());
+    again.stop().await;
+    scene.seeding.stop().await;
+}
+
+// The operator's web seeds before a magnet's metadata are listed at once,
+// edited and removed as after it, refused past their bounds with nothing
+// written, and in the stored metainfo and the run once the metadata is in,
+// named by the operator.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
+    use weaver_torrent::NamedBy;
+    let scene = scene().await;
+    let service = &scene.rig.service;
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(seeded_magnet(
+                &scene,
+                &format!("&ws={SEED_ONE}"),
+            )))
+        })
+        .await
+        .unwrap();
+
+    service
+        .add_web_seeds(job_id, values(&[SEED_TWO, SEED_ONE]))
+        .await
+        .unwrap();
+    assert_eq!(
+        web_seeds_listed(service, job_id).await,
+        [SEED_ONE, SEED_TWO]
+    );
+    // A duplicate add changes nothing.
+    service
+        .add_web_seeds(job_id, values(&[SEED_TWO]))
+        .await
+        .unwrap();
+    assert_eq!(
+        web_seeds_listed(service, job_id).await,
+        [SEED_ONE, SEED_TWO]
+    );
+    service
+        .edit_web_seed(job_id, SEED_TWO.to_owned(), SEED_THREE.to_owned())
+        .await
+        .unwrap();
+    assert_eq!(
+        web_seeds_listed(service, job_id).await,
+        [SEED_ONE, SEED_THREE]
+    );
+    assert!(matches!(
+        service
+            .edit_web_seed(job_id, SEED_TWO.to_owned(), SEED_ONE.to_owned())
+            .await,
+        Err(ActionError::Conflict(_))
+    ));
+    service
+        .remove_web_seeds(job_id, values(&[SEED_ONE]))
+        .await
+        .unwrap();
+    assert_eq!(web_seeds_listed(service, job_id).await, [SEED_THREE]);
+
+    // Past either bound the add is refused whole, and nothing is written.
+    let long = format!("http://127.0.0.1:9/{}", "a".repeat(8_192));
+    let refused = service
+        .add_web_seeds(job_id, vec![SEED_TWO.to_owned(), long])
+        .await;
+    assert!(
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("8192")),
+        "{refused:?}"
+    );
+    let many: Vec<String> = (0..100)
+        .map(|n| format!("http://127.0.0.1:9/{n}"))
+        .collect();
+    let refused = service.add_web_seeds(job_id, many).await;
+    assert!(
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("100")),
+        "{refused:?}"
+    );
+    assert_eq!(web_seeds_listed(service, job_id).await, [SEED_THREE]);
+    assert_eq!(
+        pending_rows(&scene.rig.db, job_id),
+        [(SEED_THREE.to_owned(), NamedBy::Operator)]
+    );
+
+    service.resume(job_id).await.unwrap();
+    completes(service, job_id).await;
+    assert_eq!(stored_url_list(&scene.rig.db, job_id), [SEED_THREE]);
+    assert!(pending_rows(&scene.rig.db, job_id).is_empty());
+    assert_eq!(
+        run_seeds(service, job_id).await,
+        [(SEED_THREE.to_owned(), NamedBy::Operator)]
+    );
+    service.stop().await;
+    scene.seeding.stop().await;
+}
+
+// A magnet removed before its metadata leaves no pending web seed row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_removed_before_its_metadata_leaves_no_pending_web_seed() {
+    let scene = scene().await;
+    let service = &scene.rig.service;
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(seeded_magnet(
+                &scene,
+                &format!("&ws={SEED_ONE}"),
+            )))
+        })
+        .await
+        .unwrap();
+    service
+        .add_web_seeds(job_id, values(&[SEED_TWO]))
+        .await
+        .unwrap();
+    assert_eq!(pending_rows(&scene.rig.db, job_id).len(), 2);
+    let mut retired = service.retired();
+    let before = *retired.borrow_and_update();
+    service.remove(job_id, true).await.unwrap();
+    // Its job reached history: its row is gone.
+    retired.wait_for(|retired| *retired > before).await.unwrap();
+    assert!(service.torrent(job_id).await.is_none());
+    assert!(scene.rig.db.get_torrent(job_id).unwrap().is_none());
+    assert!(pending_rows(&scene.rig.db, job_id).is_empty());
+    service.stop().await;
+    scene.seeding.stop().await;
+}

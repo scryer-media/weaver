@@ -932,6 +932,76 @@ mod tests {
         .await;
     }
 
+    // 0150: a magnet's web seeds before its metainfo, one row a place and
+    // a URL, gone with their torrent.
+    #[tokio::test]
+    async fn postgres_0150_adds_the_pending_web_seeds_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 149, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+                     VALUES (7, $1, 'saved', 'magnet', 1, 'queued')",
+                )
+                .bind(vec![7_u8; 20])
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let insert = "INSERT INTO torrent_pending_web_seeds (job_id, position, url, named_by)
+                          VALUES (7, $1, $2, $3)";
+            for (position, url, named_by) in [(0_i64, "a", "torrent"), (1, "b", "operator")] {
+                sqlx::query(insert)
+                    .bind(position)
+                    .bind(url)
+                    .bind(named_by)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            for (position, url, named_by, why) in [
+                (1_i64, "c", "operator", "one seed a place"),
+                (2, "a", "operator", "one row a URL"),
+                (2, "c", "tracker", "named by the link or the operator"),
+            ] {
+                assert!(
+                    sqlx::query(insert)
+                        .bind(position)
+                        .bind(url)
+                        .bind(named_by)
+                        .execute(&pool)
+                        .await
+                        .is_err(),
+                    "{why}"
+                );
+            }
+            let rows: Vec<(i64, String, String)> = sqlx::query_as(
+                "SELECT position, url, named_by FROM torrent_pending_web_seeds
+                  WHERE job_id = 7 ORDER BY position",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (0, "a".to_owned(), "torrent".to_owned()),
+                    (1, "b".to_owned(), "operator".to_owned()),
+                ]
+            );
+            sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_pending_web_seeds")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(left, 0, "the rows go with their torrent");
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history

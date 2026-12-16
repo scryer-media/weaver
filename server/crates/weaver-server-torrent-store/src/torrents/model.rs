@@ -619,6 +619,22 @@ pub struct TrackerEntry {
     pub named_by: NamedBy,
 }
 
+/// A web seed a magnet holds before its metainfo is known, and who named
+/// it: its link (`NamedBy::Torrent`) or the operator. A magnet's list is in
+/// the order they were named; it goes into the metainfo's `url-list` when
+/// the metainfo comes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingWebSeed {
+    pub url: String,
+    pub named_by: NamedBy,
+}
+
+/// The longest web seed URL a magnet holds before its metainfo, in bytes.
+pub const MAX_PENDING_WEB_SEED_URL_BYTES: usize = 8_192;
+
+/// The most web seeds a magnet holds before its metainfo.
+pub const MAX_PENDING_WEB_SEEDS: usize = 100;
+
 /// How a tracker's naming is stored.
 pub fn named_by_str(named_by: NamedBy) -> &'static str {
     match named_by {

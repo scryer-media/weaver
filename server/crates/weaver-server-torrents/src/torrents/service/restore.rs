@@ -2271,6 +2271,15 @@ impl TorrentService {
         };
         torrent.trackers = in_table_order(listed);
         torrent.rule_id = self.rule_id(torrent.trackers.iter());
+        // A magnet's web seeds until its metainfo is in: a URL that does
+        // not decrypt holds it as a tracker URL does.
+        let unopened = match row.pending_web_seeds {
+            Ok(pending) => {
+                torrent.pending_web_seeds = pending;
+                unopened
+            }
+            Err(error) => unopened.or(Some(format!("a web seed URL: {error}"))),
+        };
         // A torrent whose stored secrets do not decrypt with the
         // instance key is held with why, as it was kept: never restored
         // from what it lacks, nor fetched again, nor failed.

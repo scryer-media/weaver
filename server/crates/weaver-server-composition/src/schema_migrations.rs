@@ -665,6 +665,99 @@ mod tests {
         assert_eq!(gone, 0, "the kind-blind staging index is dropped");
     }
 
+    // 0150: a magnet's web seeds before its metainfo get a table keyed by
+    // the torrent and their place, read by job id and gone with the torrent.
+    #[tokio::test]
+    async fn migration_150_adds_the_pending_web_seeds_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(149), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+             VALUES (7, ?, 'saved', 'magnet', 1, 'queued')",
+        )
+        .bind(vec![7_u8; 20])
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            150,
+            150,
+        )
+        .await
+        .unwrap();
+
+        let none: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_pending_web_seeds")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(none, 0, "nothing is backfilled");
+        let insert = "INSERT INTO torrent_pending_web_seeds (job_id, position, url, named_by)
+                      VALUES (7, ?, ?, ?)";
+        for (position, url, named_by) in [(0, "a", "torrent"), (1, "b", "operator")] {
+            sqlx::query(insert)
+                .bind(position)
+                .bind(url)
+                .bind(named_by)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (position, url, named_by, why) in [
+            (1, "c", "operator", "one seed a place"),
+            (2, "a", "operator", "one row a URL"),
+            (2, "c", "tracker", "named by the link or the operator"),
+        ] {
+            assert!(
+                sqlx::query(insert)
+                    .bind(position)
+                    .bind(url)
+                    .bind(named_by)
+                    .execute(&pool)
+                    .await
+                    .is_err(),
+                "{why}"
+            );
+        }
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT job_id, url, named_by FROM torrent_pending_web_seeds \
+             WHERE job_id IN (7, 8) ORDER BY job_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .all(|(_, _, _, detail)| !detail.starts_with("SCAN")
+                    && !detail.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+        sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_pending_web_seeds")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "the rows go with their torrent");
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -1076,7 +1169,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 149);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 150);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
