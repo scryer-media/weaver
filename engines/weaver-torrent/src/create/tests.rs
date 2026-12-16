@@ -519,6 +519,31 @@ fn a_file_that_shrinks_is_refused() {
     }
 }
 
+/// A file written again at the length it had is a source that changed: its
+/// modified time is no longer the one it was listed with.
+#[test]
+fn a_source_rewritten_at_its_length_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("src");
+    std::fs::create_dir_all(&root).unwrap();
+    let at = root.join("a");
+    std::fs::write(&at, payload(200_000, 1)).unwrap();
+    let listing = list_source(&root, false).unwrap();
+    let plan = plan(&listing, TorrentFormat::Hybrid, Some(16384)).unwrap();
+    run_with(2, |run| hash(&listing, &plan, run)).unwrap();
+
+    std::fs::write(&at, payload(200_000, 2)).unwrap();
+    let listed = std::time::Duration::from_millis(listing.files[0].modified_ms.unwrap() as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(&at)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + listed + std::time::Duration::from_secs(2))
+        .unwrap();
+    let err = run_with(2, |run| hash(&listing, &plan, run)).unwrap_err();
+    assert_eq!(err.code(), "SOURCE_CHANGED");
+}
+
 #[test]
 fn a_stop_ends_the_hashing() {
     for turns in both_volumes() {
