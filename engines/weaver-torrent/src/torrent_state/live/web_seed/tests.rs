@@ -2830,7 +2830,6 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
 async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::Result<()> {
     const A: usize = 1000;
     const CUT: u64 = 500;
-    let root = tempfile::TempDir::with_prefix("web_seed_kept_pad")?;
     let (a, b) = (content(A, 3), content(1, 4));
     let torrent = v1_padded(&a, &b);
     let mut s = Seeded::start(torrent, &["/"], move |_, head| {
@@ -2850,7 +2849,6 @@ async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::
         reply
     })
     .await?;
-    drop(root);
     s.failed(1).await;
     assert_eq!(s.kept(), 1);
     tokio::time::advance(URLSEED_WAIT_RETRY).await;
