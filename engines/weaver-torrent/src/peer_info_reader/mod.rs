@@ -6,7 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::{
         Arc, Weak,
@@ -577,6 +577,9 @@ pub(crate) struct MetadataFetch {
     finished: tokio::sync::watch::Sender<bool>,
     /// What each open connection showed it can give.
     standing: Mutex<Vec<Weak<Standing>>>,
+    /// The peers found unable to serve the metadata, which decide when the
+    /// fetch goes on from its trackers ([`FetchPhase::of`]).
+    pub(crate) unable: tokio::sync::watch::Sender<HashSet<SocketAddr>>,
 }
 
 /// The session's DHT, for a magnet whose metadata fetch may use it, and
@@ -600,14 +603,21 @@ impl MetadataFetch {
     /// A fetch whose connections are counted nowhere a session reads.
     #[cfg(test)]
     pub(crate) fn new(info_hashes: InfoHashes, dht: Option<FetchDht>) -> Arc<Self> {
-        Self::counted_in(info_hashes, dht, Arc::default())
+        Self::counted_in(
+            info_hashes,
+            dht,
+            Arc::default(),
+            tokio::sync::watch::Sender::default(),
+        )
     }
 
-    /// A fetch whose connections are counted in `swarm`.
+    /// A fetch whose connections are counted in `swarm`, and that records
+    /// the peers it finds unable to serve the metadata in `unable`.
     pub(crate) fn counted_in(
         info_hashes: InfoHashes,
         dht: Option<FetchDht>,
         swarm: Arc<SwarmStats>,
+        unable: tokio::sync::watch::Sender<HashSet<SocketAddr>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             info_hashes,
@@ -616,7 +626,13 @@ impl MetadataFetch {
             swarm,
             finished: tokio::sync::watch::Sender::new(false),
             standing: Mutex::new(Vec::new()),
+            unable,
         })
+    }
+
+    /// `addr` was found unable to serve the metadata.
+    pub(crate) fn found_unable(&self, addr: SocketAddr) -> bool {
+        self.unable.send_if_modified(|unable| unable.insert(addr))
     }
 
     /// How many open connections show `shown`.
@@ -1111,6 +1127,22 @@ impl Handler {
             dht.add_node(SocketAddr::new(self.addr.ip(), port));
         }
     }
+
+    /// The peer speaks no extension protocol, or names no ut_metadata: the
+    /// fetch finds it unable to serve the metadata now, as it does a peer
+    /// whose connection ended, and may go on from its trackers. The
+    /// connection stays open and is treated as before: libtorrent keeps
+    /// such a peer connected (`bt_peer_connection::on_receive_handshake`
+    /// writes no extensions to it and closes nothing;
+    /// `ut_metadata_peer_plugin::on_extension_handshake` returning false
+    /// only takes the extension off, `bt_peer_connection.cpp:2055`,
+    /// `ut_metadata.cpp:178-186`). libtorrent has no trackers-first phase
+    /// to settle, as its DHT announces a torrent with no metadata from the
+    /// start (`torrent::should_announce_dht`, `torrent.cpp:750-774`): this
+    /// is Weaver's own rule for that phase.
+    fn cannot_serve(&self) {
+        self.fetch.found_unable(self.addr);
+    }
 }
 
 impl PeerConnectionHandler for Handler {
@@ -1161,6 +1193,7 @@ impl PeerConnectionHandler for Handler {
             self.standing.show(Shown::Shaken(Instant::now()));
         } else {
             self.standing.show(Shown::NoUtMetadata);
+            self.cannot_serve();
         }
         self.transport.store(kind as u8 + 1, Ordering::Relaxed);
         self.handshaken.notify_one();
@@ -1293,6 +1326,7 @@ impl PeerConnectionHandler for Handler {
         if extended_handshake.m.ut_metadata.is_none() {
             if self.requests.set().is_none() {
                 self.standing.show(Shown::NoUtMetadata);
+                self.cannot_serve();
             }
             return Ok(());
         }

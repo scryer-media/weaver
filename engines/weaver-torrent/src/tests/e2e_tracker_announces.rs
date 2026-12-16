@@ -1998,6 +1998,183 @@ async fn test_a_fetch_whose_tracker_names_only_a_peer_without_extensions_goes_on
     Ok(())
 }
 
+/// Answers a handshake for `info_hash` offering the extension protocol,
+/// then sends an extended handshake that names no ut_metadata: the peer
+/// cannot serve metadata.
+async fn answer_without_ut_metadata(
+    conn: TcpStream,
+    info_hash: crate::core::hash_id::Id20,
+) -> anyhow::Result<TcpStream> {
+    let mut ours = crate::peer_protocol::extended::handshake::ExtendedHandshake::new();
+    ours.m.ut_metadata = None;
+    answer_with_extended(conn, info_hash, ours).await
+}
+
+/// Answers a handshake for `info_hash` offering the extension protocol,
+/// then sends `extended` as its extended handshake.
+async fn answer_with_extended(
+    mut conn: TcpStream,
+    info_hash: crate::core::hash_id::Id20,
+    extended: crate::peer_protocol::extended::handshake::ExtendedHandshake<
+        crate::buffers::ByteBuf<'static>,
+    >,
+) -> anyhow::Result<TcpStream> {
+    use crate::peer_protocol::{
+        Handshake, Message,
+        extended::{ExtendedMessage, PeerExtendedMessageIds},
+    };
+    let mut out = vec![0u8; 4096];
+    let len = Handshake::new(info_hash, crate::core::hash_id::Id20::new([0x55; 20]))
+        .serialize_unchecked_len(&mut out);
+    conn.write_all(&out[..len]).await?;
+    let len = Message::Extended(ExtendedMessage::Handshake(extended))
+        .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+    conn.write_all(&out[..len]).await?;
+    Ok(conn)
+}
+
+/// Whether `conn` is still open: what it holds to read is read, and no end
+/// follows.
+fn still_open(conn: &TcpStream) -> bool {
+    let mut buf = [0u8; 4096];
+    loop {
+        match conn.try_read(&mut buf) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(e) => return e.kind() == std::io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
+// The peer the tracker named speaks no extension protocol and stays
+// connected: the fetch finds it unable at its handshake, and goes on to the
+// DHT with the connection open.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fetch_whose_tracker_names_only_a_connected_peer_without_extensions_goes_on_to_the_dht()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_fetch_tracker_peer_held_unable", 4096, 1024).await?;
+    let info_hash = info_hash_of(&t.torrent)?;
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer_addr = peer.local_addr()?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_fetch_tracker_peer_held_unable_out")?;
+    let session = Session::new_with_opts(out.path().into(), discovery_session_opts(&node)?).await?;
+
+    let (fetch, mut view) =
+        start_fetch(&session, magnet_of(&t.torrent)?, vec![vec![url]], false).await?;
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond_bytes(conn, &answer_with_peer(peer_addr)?).await?;
+    let conn = accept_handshake(&peer).await?;
+    assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+
+    let held = answer_without_extensions(conn, info_hash).await?;
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    next_get_peers(&node, info_hash).await?;
+    assert!(still_open(&held));
+    fetch.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The peer the tracker named offers the extension protocol but names no
+// ut_metadata, and stays connected: the fetch finds it unable at its
+// extended handshake, and goes on to the DHT with the connection open.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fetch_whose_tracker_names_only_a_peer_without_ut_metadata_goes_on_to_the_dht()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_fetch_tracker_peer_no_ut", 4096, 1024).await?;
+    let info_hash = info_hash_of(&t.torrent)?;
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer_addr = peer.local_addr()?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_fetch_tracker_peer_no_ut_out")?;
+    let session = Session::new_with_opts(out.path().into(), discovery_session_opts(&node)?).await?;
+
+    let (fetch, mut view) =
+        start_fetch(&session, magnet_of(&t.torrent)?, vec![vec![url]], false).await?;
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond_bytes(conn, &answer_with_peer(peer_addr)?).await?;
+    let conn = accept_handshake(&peer).await?;
+    assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+
+    let held = answer_without_ut_metadata(conn, info_hash).await?;
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    next_get_peers(&node, info_hash).await?;
+    assert!(still_open(&held));
+    fetch.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The peer the tracker named offers ut_metadata and is asked for a piece:
+// the fetch stays on its trackers while it is connected, and goes on to
+// the DHT only once its connection ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fetch_whose_tracker_names_a_peer_offering_ut_metadata_stays_on_its_trackers()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_fetch_tracker_peer_offers", 4096, 1024).await?;
+    let info_hash = info_hash_of(&t.torrent)?;
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?;
+    let size = u32::try_from(parsed.info.raw_bytes.as_ref().len())?;
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer_addr = peer.local_addr()?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_fetch_tracker_peer_offers_out")?;
+    let session = Session::new_with_opts(out.path().into(), discovery_session_opts(&node)?).await?;
+
+    let (fetch, mut view) =
+        start_fetch(&session, magnet_of(&t.torrent)?, vec![vec![url]], false).await?;
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond_bytes(conn, &answer_with_peer(peer_addr)?).await?;
+    let conn = accept_handshake(&peer).await?;
+    let mut offers = crate::peer_protocol::extended::handshake::ExtendedHandshake::new();
+    offers.metadata_size = Some(size);
+    let mut conn = answer_with_extended(conn, info_hash, offers).await?;
+
+    // Its extended handshake was read: the fetch asks it for a piece, and
+    // is still on its trackers.
+    loop {
+        use crate::peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, ut_metadata::UtMetadata},
+        };
+        let frame = conn.read_u32().await?;
+        let mut message = frame.to_be_bytes().to_vec();
+        message.resize(4 + frame as usize, 0);
+        conn.read_exact(&mut message[4..]).await?;
+        if let Ok((Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(_))), _)) =
+            Message::deserialize(&message, &[], None)
+        {
+            break;
+        }
+    }
+    assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+    assert!(!asked_for_peers(&node, info_hash));
+
+    // It closes: no peer the tracker named may serve the metadata now.
+    drop(conn);
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    next_get_peers(&node, info_hash).await?;
+    fetch.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fetch_without_discovery_whose_tracker_fails_waits() -> anyhow::Result<()> {
     setup_test_logging();
@@ -2618,6 +2795,38 @@ async fn test_a_private_magnet_answered_before_its_metadata_drops_its_dht_peer_a
     respond_bytes(conn, &answer_with_peer(tracker_peer_addr)?).await?;
     let conn = accept_handshake(&tracker_peer).await?;
     drop(answer_without_extensions(conn, scene.info_hash).await?);
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    dht_names(&scene.node, scene.info_hash, &[dht_peer]).await?;
+    let handle = add.await??.into_handle().context("expected a handle")?;
+
+    let live = live_run(&handle).await;
+    assert!(!listed(&live, dht_peer));
+    assert!(listed(&live, tracker_peer_addr));
+    server.abort();
+    scene.session.cancellation_token().cancel();
+    Ok(())
+}
+
+// As above, the tracker's peer staying connected: the fetch found it unable
+// at its handshake and went on to the DHT, and the run starts with it and
+// without the DHT's peer.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_magnet_answered_by_a_connected_unable_peer_drops_its_dht_peer_at_once()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let scene = MagnetScene::new("test_private_answered_held", true).await?;
+    let (server, dht_peer) = serve_metadata(&scene.t.torrent).await?;
+    let tracker_peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let tracker_peer_addr = tracker_peer.local_addr()?;
+
+    let (add, mut view) =
+        add_running_magnet(&scene.session, magnet_of(&scene.t.torrent)?, &scene.url).await?;
+    let (conn, _) = read_announce_query(&scene.tracker).await?;
+    respond_bytes(conn, &answer_with_peer(tracker_peer_addr)?).await?;
+    let conn = accept_handshake(&tracker_peer).await?;
+    let _held = answer_without_extensions(conn, scene.info_hash).await?;
     view.phase
         .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
         .await?;
