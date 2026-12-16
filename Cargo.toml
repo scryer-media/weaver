@@ -58,7 +58,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 bytes = { version = "1", default-features = false, features = ["std"] }
 http = { version = "1", default-features = false }
 async-graphql = { version = "7.2", default-features = false, features = ["chrono"] }
-crc-turbo = { version = "1.11.1", default-features = false, features = ["std"] }
+crc-turbo = { version = "1.13.0", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
 # `blake3` stays for keyed hashes, derived keys and short inputs.

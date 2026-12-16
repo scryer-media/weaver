@@ -995,7 +995,23 @@ fn detect_cpu_aes_acceleration() -> bool {
     {
         std::arch::is_aarch64_feature_detected!("aes")
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // A 64-bit core running a 32-bit Android system reports its cipher
+    // instructions here. std's detection for this architecture is unstable.
+    // AES-GCM is only the faster choice with both, so both are asked for.
+    #[cfg(all(target_arch = "arm", target_os = "android"))]
+    {
+        const HWCAP2_AES: libc::c_ulong = 1 << 0;
+        const HWCAP2_PMULL: libc::c_ulong = 1 << 1;
+        const BOTH: libc::c_ulong = HWCAP2_AES | HWCAP2_PMULL;
+        // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+        let features = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+        features & BOTH == BOTH
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "arm", target_os = "android")
+    )))]
     {
         false
     }

@@ -77,7 +77,7 @@ static GLOBAL_ALLOC: allocator::ProcessAllocator = allocator::PROCESS_ALLOCATOR;
 
 fn main() {
     // SQLite takes its allocator only before it is first used.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     allocator::route_sqlite_allocations();
 
     // The Windows upgrade helper is this binary run with `--upgrade-helper`: it

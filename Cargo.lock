@@ -1347,9 +1347,9 @@ checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc-turbo"
-version = "1.11.2"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbcde4e0db1258357b16be023e12dcdf7ce42c8b7aa5d6d52134943002e0bcd1"
+checksum = "6d123053a59431af3d9961f14b3227b11a9ea45f352beea66a030910e9a0432f"
 dependencies = [
  "digest 0.10.7",
  "spin 0.10.1",

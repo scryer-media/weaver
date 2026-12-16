@@ -1211,18 +1211,22 @@ jobs:
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
 
-  # The Android app people install by hand: one APK for 64-bit and 32-bit
-  # devices, signed on a release with the app's own key. Android only updates
-  # an app from the key it was first installed with, so that key never changes.
-  # A run started by hand builds a beta signed with that same key, so testers
-  # can install it and update to the release. Pull requests build the same
-  # package with a throwaway key.
-  rust-package-android:
-    name: rust-package-android
+  # The server for each kind of Android device, on its own machine: a release
+  # build is one long whole-program compile, so the two never wait in line.
+  rust-build-android:
+    name: rust-build-android-${{ matrix.abi }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     needs: [changes, verify-release-tag, web-build]
     if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_BASEDIRS: ${{ github.workspace }}
@@ -1235,7 +1239,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
-        run: rustup target add aarch64-linux-android armv7-linux-androideabi
+        run: rustup target add ${{ matrix.target }}
       - name: Install Android build tools
         run: |
           set -euo pipefail
@@ -1249,7 +1253,7 @@ jobs:
           cache-bin: false
           cache-on-failure: false
           workspaces: . -> target/android-cargo
-          key: package-android
+          key: package-android-${{ matrix.abi }}
       - name: Install sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -1261,16 +1265,58 @@ jobs:
           endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
           access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
           secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
-          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/aarch64-linux-android/
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/${{ matrix.target }}/
       - name: Download embedded web artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
+      - name: Build server
+        run: packaging/android/build.sh ${{ github.event_name != 'pull_request' && '--release' || '' }} --skip-web --server-only --abi ${{ matrix.abi }}
+      # Outside the weaver-* pattern the release collects its assets by.
+      - name: Upload server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-server-${{ matrix.abi }}-${{ github.run_id }}
+          path: target/android/server/${{ matrix.abi }}/libweaver.so
+          if-no-files-found: error
+          retention-days: 3
+
+  # The Android app people install by hand: one APK for 64-bit and 32-bit
+  # devices, signed on a release with the app's own key. Android only updates
+  # an app from the key it was first installed with, so that key never changes.
+  # A run started by hand builds a beta signed with that same key, so testers
+  # can install it and update to the release. Pull requests build the same
+  # package with a throwaway key.
+  rust-package-android:
+    name: rust-package-android
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    needs: [rust-build-android]
+    if: ${{ always() && needs.rust-build-android.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Android build tools
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          printf 'JAVA_HOME=%s\n' "${JAVA_HOME_21_X64:?JDK 21 is not on this runner}" >> "$GITHUB_ENV"
+      - name: Download 64-bit server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-server-arm64-v8a-${{ github.run_id }}
+          path: target/android/server/arm64-v8a
+      - name: Download 32-bit server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: android-server-armeabi-v7a-${{ github.run_id }}
+          path: target/android/server/armeabi-v7a
       - name: Build app for a pull request
         if: ${{ github.event_name == 'pull_request' }}
         run: |
-          packaging/android/build.sh --skip-web --bundle
+          packaging/android/build.sh --prebuilt target/android/server --bundle
           mv target/android/weaver-debug-universal.apk weaver-android.apk
       - name: Build signed app
         if: ${{ github.event_name != 'pull_request' }}
@@ -1291,9 +1337,9 @@ jobs:
           (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
           unset KEYSTORE_BASE64
           if [ -n "$BETA" ]; then
-            packaging/android/build.sh --release --skip-web --beta "$BETA"
+            packaging/android/build.sh --release --prebuilt target/android/server --beta "$BETA"
           else
-            packaging/android/build.sh --release --skip-web --bundle
+            packaging/android/build.sh --release --prebuilt target/android/server --bundle
             mv target/android/weaver-release.aab weaver-android.aab
           fi
           mv target/android/weaver-release-universal.apk weaver-android.apk

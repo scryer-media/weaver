@@ -205,7 +205,7 @@ pub(crate) fn bind_lane_thread() {
     }
 }
 
-// SQLite's allocations, served by jemalloc on macOS.
+// SQLite's allocations, served by jemalloc on macOS and Android.
 //
 // SQLite is compiled into the binary with its default allocator, the C
 // library's malloc. On macOS that heap keeps the pages its callers free, so a
@@ -217,9 +217,12 @@ pub(crate) fn bind_lane_thread() {
 // Must run before SQLite is first used: SQLite refuses a new allocator once
 // it is initialized, and then keeps its own.
 //
-// Only macOS. The Linux release builds link musl, whose allocator returns
+// Android's own allocator is as slow to return them: a purge above leaves
+// SQLite's freed pages resident there too.
+//
+// Only those two. The Linux release builds link musl, whose allocator returns
 // freed memory on its own; Windows builds the other allocator module.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 pub(crate) fn route_sqlite_allocations() {
     use std::ffi::{c_int, c_void};
 
