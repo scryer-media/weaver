@@ -64,6 +64,7 @@ async function createFromForm(page: Page): Promise<number> {
   await page.goto("/");
   await page.getByTestId(testIds.navLink("post")).click();
   await page.getByTestId(postingIds.addOpen).click();
+  await page.getByTestId(postingIds.addKind("usenet")).click();
 
   await page.getByTestId(testIds.field("posting-name")).fill(name);
   await page.getByTestId(testIds.browse(testIds.field("posting-base"))).click();
