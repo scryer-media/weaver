@@ -2627,12 +2627,13 @@ fn setting_what_many_torrents_hold_replaces_each_torrents_paths() {
 #[test]
 fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
     use crate::history::record::JobHistoryRow;
+    use crate::jobs::model::CopiedHistoryStatus;
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
-    use crate::torrents::persistence::{HistoryFile, write_history_files_tx};
+    use crate::torrents::persistence::{HistoryFile, RetiringHistory, write_history_files_tx};
     use weaver_server_torrent_store::torrents::persistence::delete_torrent_tx;
 
     const COUNT: u64 = 1_600;
-    fn seeded() -> Database {
+    fn seeded(stored: &[JobHistoryRow]) -> Database {
         let db = Database::open_in_memory().unwrap();
         for n in 1..=COUNT + 1 {
             let mut v1 = [0u8; 20];
@@ -2679,11 +2680,17 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             .await
         })
         .unwrap();
+        // The history rows the jobs already have, as a database holds them.
+        for row in stored {
+            db.insert_stored_job_history(row).unwrap();
+        }
         db
     }
 
-    let statuses = ["complete", "failed", "cancelled", "partial"];
-    let rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)> = (1..=COUNT)
+    // "queued" is a word no writer uses: the history row a job already has
+    // stores it, and the row written for its retiring torrent keeps it.
+    let statuses = ["complete", "failed", "cancelled", "partial", "queued"];
+    let rows: Vec<RetiringHistory> = (1..=COUNT)
         .map(|n| {
             let entry = JobHistoryRow {
                 job_id: n,
@@ -2728,12 +2735,23 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                     whole: true,
                 },
             ];
-            (JobId(n), entry, files)
+            let status = CopiedHistoryStatus::of_stored(entry.status.clone());
+            (JobId(n), entry, status, files)
         })
         .collect();
+    let stored: Vec<JobHistoryRow> = rows
+        .iter()
+        .filter(|(_, _, status, _)| matches!(status, CopiedHistoryStatus::Kept(_)))
+        .map(|(_, entry, ..)| JobHistoryRow {
+            completed_at: 1,
+            metadata: Vec::new().into(),
+            ..entry.clone()
+        })
+        .collect();
+    assert_eq!(stored.len(), (COUNT / 5) as usize);
 
     // As each torrent was written before: its own statements, in turn.
-    let one_at_a_time = seeded();
+    let one_at_a_time = seeded(&stored);
     let datastore = one_at_a_time.datastore();
     let each = rows.clone();
     one_at_a_time
@@ -2741,8 +2759,11 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             SqlRuntime::run_in_transaction(&datastore, "old_archive_retiring", |tx| {
                 let each = each.clone();
                 Box::pin(async move {
-                    for (job_id, entry, files) in &each {
-                        crate::history::persistence::insert_job_history_tx(tx, entry).await?;
+                    for (job_id, entry, status, files) in &each {
+                        crate::history::persistence::insert_copied_job_history_tx(
+                            tx, entry, status,
+                        )
+                        .await?;
                         write_history_files_tx(tx, job_id.0 as i64, files).await?;
                         delete_torrent_tx(tx, job_id.0 as i64).await?;
                     }
@@ -2752,7 +2773,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
             .await
         })
         .unwrap();
-    let at_once = seeded();
+    let at_once = seeded(&stored);
     let archived = at_once.archive_retiring_torrents(rows);
     assert_eq!(archived.written.len(), COUNT as usize);
 
@@ -2815,8 +2836,95 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         new.iter()
             .any(|line| line.starts_with(r#"Some(1)|Some("nonblocking")|"#))
     );
+    // Job 5 ended complete: its identity succeeded.
     assert!(
         new.iter()
-            .any(|line| line.starts_with(r#"Some(4)|Some("succeeded")|Some(1004)|None|"#))
+            .any(|line| line.starts_with(r#"Some(5)|Some("succeeded")|Some(1005)|None|"#))
     );
+    // A torrent whose job's row stored "queued" retired: its row keeps the
+    // word, its torrent is gone, and its duplicate identity is as it was.
+    assert!(
+        new.iter()
+            .any(|line| line.starts_with(r#"Some(4)|Some("torrent 4")|Some("queued")|"#))
+    );
+    assert!(!new.iter().any(|line| line == "Some(4)|"));
+    assert!(
+        new.iter()
+            .any(|line| line == r#"Some(4)|Some("active")|Some(0)|Some(5)|"#)
+    );
+}
+
+// A torrent a removal left retiring whose job's history row stores a word
+// none of the four retires at a start, its row written back with the word,
+// and its duplicate identity left as it was.
+#[test]
+fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
+    use crate::history::record::JobHistoryRow;
+    use crate::jobs::model::CopiedHistoryStatus;
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(7, Some([7; 20]), None), &[])
+        .unwrap();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO duplicate_job_snapshots \
+             (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at) \
+             VALUES ({}, 'active', 'name', 'admit', 'test', 0, 0)",
+            &[SqlArg::I64(7)],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    db.insert_stored_job_history(&JobHistoryRow {
+        job_id: 7,
+        job_hash: None,
+        name: "torrent 7".to_owned(),
+        status: "queued".to_owned(),
+        error_message: None,
+        total_bytes: 10,
+        downloaded_bytes: 5,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: None,
+        nzb_path: None,
+        created_at: 1,
+        completed_at: 2,
+        metadata: Vec::new().into(),
+        server_attribution: None,
+        protocol: crate::jobs::Protocol::Torrent,
+        archived_at: None,
+    })
+    .unwrap();
+    db.mark_torrent_retiring(JobId(7), false).unwrap();
+
+    let work = tempfile::tempdir().unwrap();
+    let rows = crate::torrents::service::finish_retiring(&db, work.path()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].2, CopiedHistoryStatus::Kept(_)));
+    let archived = db.archive_retiring_torrents(rows);
+    assert_eq!(archived.written, [JobId(7)]);
+    assert!(db.retiring_torrents().unwrap().is_empty());
+    assert_eq!(db.get_torrent(JobId(7)).unwrap(), None);
+    let datastore = db.datastore();
+    let (status, lifecycle) = db
+        .run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT h.status, s.lifecycle FROM job_history h \
+                 JOIN duplicate_job_snapshots s ON s.job_id = h.job_id WHERE h.job_id = 7",
+                &[],
+            )
+            .await?
+            .expect("the row");
+            Ok((row.text("status")?, row.text("lifecycle")?))
+        })
+        .unwrap();
+    assert_eq!((status.as_str(), lifecycle.as_str()), ("queued", "active"));
 }

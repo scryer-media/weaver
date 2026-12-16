@@ -465,7 +465,14 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         .collect();
     let (written, _) = rig
         .db
-        .queue_torrent_history(job_id, row, false, files, None)
+        .queue_torrent_history(
+            job_id,
+            row.clone(),
+            crate::jobs::model::CopiedHistoryStatus::of_stored(row.status),
+            false,
+            files,
+            None,
+        )
         .unwrap();
     written.await.unwrap();
     assert_eq!(

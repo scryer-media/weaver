@@ -14,7 +14,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
-use weaver_server_jobs::jobs::model::HistoryStatus;
+use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, HistoryStatus, KeptHistoryWord};
 
 fn build_integration_events_pg_sql(row_count: usize) -> String {
     let mut values = String::new();
@@ -193,29 +193,59 @@ pub async fn insert_job_history_tx(
     entry: &JobHistoryRow,
 ) -> Result<(), StateError> {
     let status = HistoryStatus::for_write(&entry.status)?;
-    write_job_history_row_tx(tx, entry).await?;
-    weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
-        tx,
-        JobId(entry.job_id),
-        status,
-        entry.error_message.as_deref(),
-        None,
-        entry.health,
-        entry.failed_bytes,
-        entry.completed_at,
-    )
-    .await?;
+    insert_copied_job_history_tx(tx, entry, &status.into()).await
+}
+
+// `insert_job_history_tx` of a row copied from one a database holds,
+// written with `status`, not `entry.status`: a kept word is written as it
+// is and moves no duplicate identity.
+pub async fn insert_copied_job_history_tx(
+    tx: &mut SqlTx<'_>,
+    entry: &JobHistoryRow,
+    status: &CopiedHistoryStatus,
+) -> Result<(), StateError> {
+    write_job_history_row_tx(tx, entry, status.as_str()).await?;
+    match status {
+        CopiedHistoryStatus::Parsed(status) => {
+            weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
+                tx,
+                JobId(entry.job_id),
+                *status,
+                entry.error_message.as_deref(),
+                None,
+                entry.health,
+                entry.failed_bytes,
+                entry.completed_at,
+            )
+            .await?;
+        }
+        CopiedHistoryStatus::Kept(word) => warn_kept_word(entry.job_id, word),
+    }
     Ok(())
 }
 
-// The job's history row and its attributes, written in `tx` as they are.
+// The line a row written with a kept status word leaves, once an hour per
+// job at most.
+fn warn_kept_word(job_id: u64, word: &KeptHistoryWord) {
+    weaver_log_throttle::warn_throttled!(
+        every = std::time::Duration::from_secs(3600),
+        per = job_id,
+        job_id,
+        status = word.as_stored(),
+        "a history row keeps a status no writer uses: written as it is, its duplicate identity left as it is"
+    );
+}
+
+// The job's history row and its attributes, written in `tx` as they are,
+// with `status`.
 async fn write_job_history_row_tx(
     tx: &mut SqlTx<'_>,
     entry: &JobHistoryRow,
+    status: &str,
 ) -> Result<(), StateError> {
     tx.execute(
         &format!("{HISTORY_INSERT}{HISTORY_ROW}{HISTORY_UPSERT}"),
-        &job_history_args(entry),
+        &job_history_args(entry, status),
     )
     .await?;
     // An entry written with its files keeps no record of
@@ -234,7 +264,22 @@ pub async fn insert_job_histories_tx(
     tx: &mut SqlTx<'_>,
     entries: &[&JobHistoryRow],
 ) -> Result<(), StateError> {
-    for run in unique_runs(entries, |entry| entry.job_id) {
+    let statuses = entries
+        .iter()
+        .map(|entry| HistoryStatus::for_write(&entry.status).map(CopiedHistoryStatus::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    let copied: Vec<(&JobHistoryRow, &CopiedHistoryStatus)> =
+        entries.iter().copied().zip(&statuses).collect();
+    insert_copied_job_histories_tx(tx, &copied).await
+}
+
+/// `insert_copied_job_history_tx` of each of `entries`, in order, as
+/// `insert_job_histories_tx` writes them.
+pub async fn insert_copied_job_histories_tx(
+    tx: &mut SqlTx<'_>,
+    entries: &[(&JobHistoryRow, &CopiedHistoryStatus)],
+) -> Result<(), StateError> {
+    for run in unique_runs(entries, |(entry, _)| entry.job_id) {
         insert_unique_job_histories_tx(tx, run).await?;
     }
     Ok(())
@@ -262,20 +307,16 @@ pub fn unique_runs<T, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<&[T]> {
 
 async fn insert_unique_job_histories_tx(
     tx: &mut SqlTx<'_>,
-    entries: &[&JobHistoryRow],
+    entries: &[(&JobHistoryRow, &CopiedHistoryStatus)],
 ) -> Result<(), StateError> {
     if entries.is_empty() {
         return Ok(());
     }
-    let statuses = entries
-        .iter()
-        .map(|entry| HistoryStatus::for_write(&entry.status))
-        .collect::<Result<Vec<_>, _>>()?;
     for chunk in entries.chunks(max_rows_for_tx(tx, HISTORY_ARGS)) {
         let rows = vec![HISTORY_ROW; chunk.len()].join(", ");
         let args: Vec<SqlArg> = chunk
             .iter()
-            .flat_map(|entry| job_history_args(entry))
+            .flat_map(|(entry, status)| job_history_args(entry, status.as_str()))
             .collect();
         tx.execute(&format!("{HISTORY_INSERT}{rows}{HISTORY_UPSERT}"), &args)
             .await?;
@@ -283,27 +324,32 @@ async fn insert_unique_job_histories_tx(
     // An entry written with its files keeps no record of removed ones.
     let cleared: Vec<i64> = entries
         .iter()
-        .filter(|entry| entry.archived_at.is_none())
-        .map(|entry| entry.job_id as i64)
+        .filter(|(entry, _)| entry.archived_at.is_none())
+        .map(|(entry, _)| entry.job_id as i64)
         .collect();
     delete_by_job_tx(tx, "job_history_archived_files", &cleared).await?;
     let lists: Vec<(u64, i64, &[(String, String)])> = entries
         .iter()
-        .map(|entry| (entry.job_id, entry.completed_at, &*entry.metadata))
+        .map(|(entry, _)| (entry.job_id, entry.completed_at, &*entry.metadata))
         .collect();
     write_history_attributes_tx(tx, &lists).await?;
     let moves: Vec<_> = entries
         .iter()
-        .zip(statuses)
-        .map(|(entry, history_status)| {
-            weaver_server_jobs::jobs::duplicate_persistence::HistoryTransition {
-                job_id: JobId(entry.job_id),
-                history_status,
-                raw_error: entry.error_message.as_deref(),
-                typed_terminal_cause: None,
-                health: entry.health,
-                failed_bytes: entry.failed_bytes,
-                now: entry.completed_at,
+        .filter_map(|(entry, status)| match status {
+            CopiedHistoryStatus::Parsed(history_status) => Some(
+                weaver_server_jobs::jobs::duplicate_persistence::HistoryTransition {
+                    job_id: JobId(entry.job_id),
+                    history_status: *history_status,
+                    raw_error: entry.error_message.as_deref(),
+                    typed_terminal_cause: None,
+                    health: entry.health,
+                    failed_bytes: entry.failed_bytes,
+                    now: entry.completed_at,
+                },
+            ),
+            CopiedHistoryStatus::Kept(word) => {
+                warn_kept_word(entry.job_id, word);
+                None
             }
         })
         .collect();
@@ -389,7 +435,7 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "insert_stored_job_history", |tx| {
                 let entry = entry_in_tx.clone();
-                Box::pin(async move { write_job_history_row_tx(tx, &entry).await })
+                Box::pin(async move { write_job_history_row_tx(tx, &entry, &entry.status).await })
             })
             .await
         })?;
@@ -851,14 +897,14 @@ pub async fn replace_job_history_incomplete_files_tx(
     Ok(())
 }
 
-fn job_history_args(entry: &JobHistoryRow) -> Vec<SqlArg> {
+fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
     vec![
         SqlArg::I64(entry.job_id as i64),
         SqlArg::OptBytes(entry.job_hash.clone()),
         SqlArg::Text(entry.name.clone()),
-        SqlArg::Text(entry.status.clone()),
+        SqlArg::Text(status.to_owned()),
         SqlArg::OptText(entry.error_message.clone()),
         SqlArg::I64(entry.total_bytes as i64),
         SqlArg::I64(entry.downloaded_bytes as i64),

@@ -131,6 +131,8 @@ enum DbWriteCommand {
     ArchiveTorrent {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: Box<crate::history::JobHistoryRow>,
+        // The status the row is written with.
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         // The files the torrent's job wrote, listed with its row.
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
@@ -194,6 +196,7 @@ enum DbWriteCommand {
 struct TorrentArchive {
     job_id: weaver_server_base::jobs::ids::JobId,
     history: Box<crate::history::JobHistoryRow>,
+    status: crate::jobs::model::CopiedHistoryStatus,
     retires: bool,
     files: Arc<[crate::torrents::persistence::HistoryFile]>,
     completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
@@ -206,11 +209,12 @@ struct TorrentArchive {
 pub(crate) type HistoryWaits = (oneshot::Receiver<()>, oneshot::Receiver<()>);
 
 // One torrent's history row as `Database::queue_torrent_histories` takes it:
-// its job, the row, whether it retires the job, its files and its completed
-// list.
+// its job, the row, the status the row is written with, whether it retires
+// the job, its files and its completed list.
 pub(crate) type TorrentHistory = (
     weaver_server_base::jobs::ids::JobId,
     crate::history::JobHistoryRow,
+    crate::jobs::model::CopiedHistoryStatus,
     bool,
     Vec<crate::torrents::persistence::HistoryFile>,
     Option<crate::torrents::persistence::CompletedList>,
@@ -237,13 +241,14 @@ struct KeptArchive {
 // What an archive writes: an NZB job's move out of the active tables, or a
 // torrent's job's history row, with the torrent removed when it `retires`.
 // A torrent's lists the files its job wrote, which an archive from history
-// removes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// removes, and is written with its `status`.
+#[derive(Clone, Debug)]
 enum ArchiveOf {
     ActiveJob {
         incomplete_files: Option<Arc<[String]>>,
     },
     Torrent {
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
         completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
@@ -360,11 +365,12 @@ fn archive_one(
             incomplete_files.clone(),
         ),
         ArchiveOf::Torrent {
+            status,
             retires,
             files,
             completed,
         } => writer
-            .write_torrent_history(history, *retires, files, completed.as_ref())
+            .write_torrent_history(history, status, *retires, files, completed.as_ref())
             .map(|()| Some((**history).clone())),
     };
     let archived = archived.inspect_err(|error| {
@@ -566,6 +572,7 @@ async fn execute_write_command(
         DbWriteCommand::ArchiveTorrent {
             job_id,
             history,
+            status,
             retires,
             files,
             completed,
@@ -575,6 +582,7 @@ async fn execute_write_command(
             let archive = TorrentArchive {
                 job_id,
                 history,
+                status,
                 retires,
                 files,
                 completed,
@@ -835,6 +843,7 @@ async fn archive_torrent(
     let TorrentArchive {
         job_id,
         history,
+        status,
         retires,
         files,
         completed,
@@ -851,6 +860,7 @@ async fn archive_torrent(
             failure_kind: None,
             committed: Some(committed),
             of: ArchiveOf::Torrent {
+                status,
                 retires,
                 files,
                 completed,
@@ -899,6 +909,7 @@ fn archive_torrents_at_once(
         .map(|archive| {
             (
                 (*archive.history).clone(),
+                archive.status.clone(),
                 archive.retires,
                 Arc::clone(&archive.files),
                 archive.completed.clone(),
@@ -1943,12 +1954,14 @@ impl Database {
     // written in its turn, or, refused for want of room, kept and tried
     // again as an NZB job's archive is. `retires` removes the torrent in the
     // same transaction. `completed` lists the files it held whole, or is
-    // none when that is not known. The first receiver fires once the row is written;
-    // the second once it is kept. A row lost any other way drops both.
+    // none when that is not known. The row is written with `status`. The
+    // first receiver fires once the row is written; the second once it is
+    // kept. A row lost any other way drops both.
     pub fn queue_torrent_history(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Vec<crate::torrents::persistence::HistoryFile>,
         completed: Option<crate::torrents::persistence::CompletedList>,
@@ -1959,6 +1972,7 @@ impl Database {
             DbWriteCommand::ArchiveTorrent {
                 job_id,
                 history: Box::new(history),
+                status,
                 retires,
                 files: files.into(),
                 completed: completed.map(Arc::new),
@@ -1979,12 +1993,13 @@ impl Database {
     ) -> Result<Vec<HistoryWaits>, StateError> {
         let mut archives = Vec::with_capacity(rows.len());
         let mut waits = Vec::with_capacity(rows.len());
-        for (job_id, history, retires, files, completed) in rows {
+        for (job_id, history, status, retires, files, completed) in rows {
             let (committed, written) = oneshot::channel();
             let (kept, held) = oneshot::channel();
             archives.push(TorrentArchive {
                 job_id,
                 history: Box::new(history),
+                status,
                 retires,
                 files: files.into(),
                 completed: completed.map(Arc::new),
