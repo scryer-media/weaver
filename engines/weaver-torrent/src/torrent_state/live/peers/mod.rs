@@ -1167,6 +1167,27 @@ impl PeerStates {
         Some(listens.unwrap_or(listed))
     }
 
+    /// Bans the entry at `handle` for the torrent's own reason (bad data, a
+    /// connection to ourselves): its endpoint while
+    /// `allow_multiple_connections_per_ip` is on, so peers at one address
+    /// each have their own entry, else its address, as libtorrent's flag
+    /// sits on that entry (`peer_list::ban_peer`). A handle at no address
+    /// bans nothing.
+    pub(crate) fn ban_entry(&self, handle: PeerHandle) {
+        let Some(ip) = handle.ip() else {
+            return;
+        };
+        // A ban made while the setting is off stays an address ban when it
+        // is turned on: libtorrent loses it there, Weaver keeps it.
+        let ban = match self.by_endpoint() {
+            true => self
+                .entry_endpoint(handle)
+                .map_or(Ban::Address(ip), Ban::Endpoint),
+            false => Ban::Address(ip),
+        };
+        self.ban(ban);
+    }
+
     /// Bans `ban`: no peer it covers joins the list again, and every one
     /// there now has its connection closed and is no connect candidate
     /// (libtorrent `torrent::ban_peer`, `peer_list::ban_peer`). Past
