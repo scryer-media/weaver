@@ -1207,6 +1207,67 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
     }
 }
 
+// A peer at the address a tracker named, found unable, connects to us from
+// an ephemeral port, states the named port as where it listens and names
+// ut_metadata, in one handshake or in two: the named address is able again
+// and the fetch asks its trackers again; a stale failed connection to it
+// changes nothing while the peer stands.
+#[tokio::test]
+async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_they_named() {
+    use super::FetchPhase::{Trackers, Waiting};
+    use crate::{AnnounceOk, LastAnnounce, TrackerAnnounce};
+
+    let listen = std::net::SocketAddr::from(([10, 0, 0, 1], 6881));
+    let from = std::net::SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let table = vec![TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Ok(AnnounceOk {
+                interval: std::time::Duration::from_secs(1800),
+                min_interval: std::time::Duration::from_secs(60),
+                seeders: None,
+                leechers: None,
+                downloaded: None,
+                peers: vec![listen],
+                warning: None,
+            }),
+        }),
+        ..Default::default()
+    }];
+    for later in [false, true] {
+        let fetch = crate::peer_info_reader::MetadataFetch::new(
+            crate::peer_info_reader::tests::metadata(10).1,
+            None,
+        );
+        let (_table, table_rx) = tokio::sync::watch::channel(table.clone());
+        let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+        let follow = tokio::spawn(super::peer_sources::follow_fetch(
+            Some(table_rx),
+            fetch.unable.subscribe(),
+            false,
+            phase_tx,
+            None,
+        ));
+
+        assert!(fetch.found_unable(listen));
+        phase.wait_for(|now| *now == Waiting).await.unwrap();
+        let standing = crate::peer_info_reader::tests::incoming_names_ut_metadata(
+            &fetch,
+            from,
+            listen.port(),
+            later,
+        );
+        phase.wait_for(|now| *now == Trackers).await.unwrap();
+        assert!(!fetch.found_unable_by_failure(listen));
+        let unable = fetch.unable.borrow().clone();
+        assert!(unable.is_empty(), "later {later}");
+        // With discovery to go on to, the fetch stays on its trackers too.
+        assert_eq!(super::FetchPhase::of(&table, &unable, true), Trackers);
+        drop(standing);
+        follow.abort();
+    }
+}
+
 #[test]
 fn the_session_caps_utp_syns_without_setting_a_receive_buffer() {
     let mut utp = weaver_utp::SocketOpts::default();

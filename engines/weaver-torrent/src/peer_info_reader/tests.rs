@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::{
+    collections::HashSet,
     io,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -830,6 +831,128 @@ pub(crate) fn names_ut_metadata(fetch: &Arc<MetadataFetch>, addr: SocketAddr) ->
     peer.addr = addr;
     peer.on_extended_handshake(&naming(40_000)).unwrap();
     (peer, writes)
+}
+
+/// A connection of `fetch`'s from a peer that connected to us from `from`.
+fn incoming(fetch: &Arc<MetadataFetch>, from: SocketAddr) -> (Handler, impl Sized) {
+    let (mut peer, writes) = handler(fetch);
+    peer.addr = from;
+    peer.incoming = true;
+    (peer, writes)
+}
+
+/// An extended handshake that states `port` as where its peer listens, and
+/// names ut_metadata and a size or not.
+fn stating(port: u32, names_ut_metadata: bool) -> ExtendedHandshake<ByteBuf<'static>> {
+    let named = if names_ut_metadata {
+        naming(40_000)
+    } else {
+        ExtendedHandshake::default()
+    };
+    ExtendedHandshake {
+        p: Some(port),
+        ..named
+    }
+}
+
+/// A peer that connected to `fetch` from `from` states, in its extended
+/// handshake, that it listens on `port`, and names ut_metadata: both at
+/// once, or, when `later`, ut_metadata first and the port in a later
+/// handshake. The connection stands while what is returned is held.
+pub(crate) fn incoming_names_ut_metadata(
+    fetch: &Arc<MetadataFetch>,
+    from: SocketAddr,
+    port: u16,
+    later: bool,
+) -> impl Sized {
+    let (peer, writes) = incoming(fetch, from);
+    if later {
+        peer.on_extended_handshake(&naming(40_000)).unwrap();
+        peer.on_extended_handshake(&stating(port.into(), true))
+            .unwrap();
+    } else {
+        peer.on_extended_handshake(&stating(port.into(), true))
+            .unwrap();
+    }
+    (peer, writes)
+}
+
+// A peer that connected to us and stated its listen port is one peer with
+// the entry at its address on that port: once it names ut_metadata, in
+// either order, that entry's mark goes, and a stale failed connection to it
+// marks nothing while this one stands; once it is gone, a failure marks it
+// again.
+#[tokio::test]
+async fn an_incoming_peer_naming_ut_metadata_keeps_where_it_listens_able() {
+    let from = SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let listen = SocketAddr::from(([10, 0, 0, 1], 6881));
+    for later in [false, true] {
+        let fetch = MetadataFetch::new(metadata(10).1, None);
+        let mut found_unable = fetch.unable.subscribe();
+        assert!(fetch.found_unable(listen));
+        found_unable.borrow_and_update();
+
+        let standing = incoming_names_ut_metadata(&fetch, from, listen.port(), later);
+        assert!(found_unable.has_changed().unwrap(), "later {later}");
+        assert!(found_unable.borrow_and_update().is_empty());
+
+        // A stale outgoing connection to where it listens fails: nothing.
+        assert!(!fetch.found_unable_by_failure(listen));
+        assert!(!found_unable.has_changed().unwrap());
+
+        drop(standing);
+        assert!(fetch.found_unable_by_failure(listen));
+        assert_eq!(*found_unable.borrow_and_update(), HashSet::from([listen]));
+    }
+}
+
+// The port is stated in a handshake that names no ut_metadata, and named in
+// a later one that states no port: the same as stating both at once.
+#[tokio::test]
+async fn an_incoming_peer_that_states_its_port_before_naming_ut_metadata_ends_the_same() {
+    let from = SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let listen = SocketAddr::from(([10, 0, 0, 1], 6881));
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    assert!(fetch.found_unable(listen));
+    assert!(fetch.found_unable(from));
+
+    let (peer, _writes) = incoming(&fetch, from);
+    peer.on_extended_handshake(&stating(listen.port().into(), false))
+        .unwrap();
+    // Named no ut_metadata yet: both stay marked.
+    assert_eq!(*fetch.unable.borrow(), HashSet::from([listen, from]));
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert!(fetch.unable.borrow().is_empty());
+    assert!(!fetch.found_unable_by_failure(listen));
+    assert!(!fetch.found_unable_by_failure(from));
+}
+
+// The address kept able is the connection's IP on the stated port: a peer
+// that states another peer's port on its own IP clears that IP's entry on
+// the port, the one it may share with another peer, and no other address.
+// A stated port of zero names nothing beyond the connection's own address.
+#[tokio::test]
+async fn an_incoming_peer_keeps_able_only_its_own_ip_on_its_stated_port() {
+    let from = SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let shared = SocketAddr::from(([10, 0, 0, 1], 6881));
+    let other_ip = SocketAddr::from(([10, 0, 0, 2], 6881));
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    for marked in [from, shared, other_ip] {
+        assert!(fetch.found_unable(marked));
+    }
+    let _standing = incoming_names_ut_metadata(&fetch, from, shared.port(), false);
+    assert_eq!(*fetch.unable.borrow(), HashSet::from([other_ip]));
+    assert!(fetch.found_unable_by_failure(SocketAddr::from(([10, 0, 0, 1], 6882))));
+
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    assert!(fetch.found_unable(from));
+    let (peer, _writes) = incoming(&fetch, from);
+    peer.on_extended_handshake(&stating(0, true)).unwrap();
+    assert!(fetch.unable.borrow().is_empty());
+    assert!(!fetch.found_unable_by_failure(from));
+    for elsewhere in [shared, SocketAddr::from(([10, 0, 0, 1], 0))] {
+        assert!(fetch.found_unable_by_failure(elsewhere));
+    }
 }
 
 /// The pieces the peer may be asked for right now.

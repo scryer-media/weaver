@@ -539,9 +539,22 @@ struct Standing {
     /// Where the peer is, once its extended handshake named ut_metadata:
     /// set under the fetch's `standing` hold.
     named_ut_metadata: std::sync::OnceLock<SocketAddr>,
+    /// Where a peer that connected to us listens: the address it connected
+    /// from, on the port its extended handshake stated. Set under the
+    /// fetch's `standing` hold.
+    listens_at: std::sync::OnceLock<SocketAddr>,
 }
 
 impl Standing {
+    /// The addresses this connection keeps able: its own and where its peer
+    /// listens, once the peer named ut_metadata.
+    fn keeps_able(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        let named = self.named_ut_metadata.get().copied();
+        named
+            .into_iter()
+            .chain(named.and(self.listens_at.get().copied()))
+    }
+
     /// The peer names ut_metadata and no metadata_size.
     fn names_no_size(&self) {
         let mut shown = self.shown.lock();
@@ -670,29 +683,52 @@ impl MetadataFetch {
     /// `addr`, found unable to serve the metadata, has since shown it may:
     /// it is unable no more, and the phase is judged again while the fetch
     /// still asks its trackers alone ([`FetchPhase::of`]).
+    #[cfg(test)]
     pub(crate) fn found_able(&self, addr: SocketAddr) -> bool {
         self.unable.send_if_modified(|unable| unable.remove(&addr))
     }
 
     /// `standing`'s connection, to `addr`, named ut_metadata: `addr` is
-    /// able, and stays so while that connection stands
-    /// ([`Self::found_unable_by_failure`]). Decided under the same hold.
+    /// able, and so is where its peer listens when it connected to us and
+    /// stated it ([`Self::listens_at`]). Both stay so while that connection
+    /// stands ([`Self::found_unable_by_failure`]). Decided under the same
+    /// hold.
     fn names_ut_metadata(&self, standing: &Standing, addr: SocketAddr) -> bool {
         let _all = self.standing.lock();
         let _ = standing.named_ut_metadata.set(addr);
-        self.found_able(addr)
+        self.found_able_at(standing.keeps_able())
+    }
+
+    /// `standing`'s peer, which connected to us, listens at `listen`: its
+    /// address on the port it stated. Once it named ut_metadata, in either
+    /// order, `listen` is able as its connection's own address is
+    /// (libtorrent `peer_list::update_peer_port` takes the connection and
+    /// the entry at `listen` for one peer). Decided under the same hold.
+    fn listens_at(&self, standing: &Standing, listen: SocketAddr) -> bool {
+        let _all = self.standing.lock();
+        let _ = standing.listens_at.set(listen);
+        self.found_able_at(standing.keeps_able())
+    }
+
+    /// Each of `addrs` is unable no more, in one change.
+    fn found_able_at(&self, addrs: impl Iterator<Item = SocketAddr>) -> bool {
+        self.unable.send_if_modified(|unable| {
+            addrs.fold(false, |removed, addr| unable.remove(&addr) | removed)
+        })
     }
 
     /// A connection to `addr` ended without the metadata: `addr` is found
-    /// unable, unless a connection to it standing now named ut_metadata,
-    /// which says more of the peer than one that ended. Decided under the
-    /// hold that [`Self::names_ut_metadata`] takes, so the two cannot cross.
+    /// unable, unless a connection standing now named ut_metadata and is to
+    /// `addr`, or is from a peer that listens at `addr`: that says more of
+    /// the peer than one that ended. Decided under the hold that
+    /// [`Self::names_ut_metadata`] and [`Self::listens_at`] take, so they
+    /// cannot cross.
     pub(crate) fn found_unable_by_failure(&self, addr: SocketAddr) -> bool {
         let all = self.standing.lock();
         let named = all
             .iter()
             .filter_map(Weak::upgrade)
-            .any(|standing| standing.named_ut_metadata.get() == Some(&addr));
+            .any(|standing| standing.keeps_able().any(|kept| kept == addr));
         !named && self.found_unable(addr)
     }
 
@@ -739,6 +775,7 @@ impl MetadataFetch {
             shown: Mutex::new(Shown::Nothing),
             evict: Notify::new(),
             named_ut_metadata: std::sync::OnceLock::new(),
+            listens_at: std::sync::OnceLock::new(),
         });
         let mut all = self.standing.lock();
         all.retain(|standing| standing.strong_count() > 0);
@@ -1379,6 +1416,9 @@ impl PeerConnectionHandler for Handler {
             let listen = SocketAddr::new(self.addr.ip(), port);
             // A fetch holds no pieces: nothing else names the peer.
             let _ = self.peers.listens_at(self.addr.into(), listen);
+            // The fetch takes `listen` for this peer: able while it stands,
+            // once it names ut_metadata.
+            self.fetch.listens_at(&self.standing, listen);
         }
         // A peer that names no ut_metadata stays connected, and is not
         // asked (libtorrent `ut_metadata_peer_plugin::on_extension_handshake`
