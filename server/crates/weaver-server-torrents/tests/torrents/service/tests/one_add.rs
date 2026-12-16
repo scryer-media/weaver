@@ -1196,7 +1196,10 @@ async fn an_operators_web_seed_before_a_magnets_metadata_is_asked_after_it_and_a
         .unwrap();
     service.resume(job_id).await.unwrap();
     assert!(double.paths.recv().await.unwrap().starts_with("/m"));
-    assert_eq!(stored_url_list(&scene.rig.db, job_id), [seed.clone()]);
+    assert_eq!(
+        stored_url_list(&scene.rig.db, job_id),
+        std::slice::from_ref(&seed)
+    );
     assert_eq!(
         scene.rig.db.torrent_operator_web_seed_rows(job_id).unwrap(),
         1

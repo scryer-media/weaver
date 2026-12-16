@@ -108,7 +108,9 @@ pub fn decode_peers(value: &[u8]) -> Result<(Vec<SocketAddr>, Vec<SocketAddr>), 
     }
     let mut peers = Vec::with_capacity(records.len() / RECORD);
     let mut found = Vec::new();
-    for record in records.chunks_exact(RECORD) {
+    // Whole records: the length was checked above.
+    let (records, _) = records.as_chunks::<RECORD>();
+    for record in records {
         let flags = record[0];
         if flags & !FOUND != 0 {
             return Err(PeersDecodeError::Record);
@@ -410,11 +412,11 @@ const VALUES_PER_STATEMENT_BYTES: usize = 4 << 20;
 
 // `rows` in chunks of at most `most` rows and, past each chunk's first row,
 // at most `VALUES_PER_STATEMENT_BYTES` of `weight`.
-pub(crate) fn sized_chunks<'a, T>(
-    rows: &'a [T],
+pub(crate) fn sized_chunks<T>(
+    rows: &[T],
     most: usize,
     weight: impl Fn(&T) -> usize,
-) -> impl Iterator<Item = &'a [T]> {
+) -> impl Iterator<Item = &[T]> {
     let mut rest = rows;
     std::iter::from_fn(move || {
         if rest.is_empty() {

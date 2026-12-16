@@ -65,6 +65,14 @@ pub(super) fn save_peers<T>(
 // reckoned.
 pub(super) type Reckoned = Result<Option<PeersDelta>, StateError>;
 
+// One torrent's save of its peers: what the database holds of them, its
+// job, and the peers to save.
+pub(super) type PeersSave<'a> = (
+    Option<&'a Mutex<PeersSaved>>,
+    JobId,
+    Option<&'a ResumePeers>,
+);
+
 // Writes by `write`, in one transaction, the saves of `saves`, each a
 // torrent's: what the database holds of its peers and bans, its id and
 // the peers to save. Each torrent with both is given to `write` as the
@@ -80,7 +88,7 @@ pub(super) type Reckoned = Result<Option<PeersDelta>, StateError>;
 // not known, and the next save of each writes all of it. One that could
 // not be reckoned moves nothing.
 pub(super) fn save_peers_of<T>(
-    saves: &[(Option<&Mutex<PeersSaved>>, JobId, Option<&ResumePeers>)],
+    saves: &[PeersSave<'_>],
     write: impl FnOnce(Vec<Reckoned>) -> Result<T, StateError>,
     landed: impl FnOnce(&T) -> bool,
 ) -> Result<T, StateError> {
@@ -164,6 +172,18 @@ fn resume_write(
 // 157 transactions of about ten statements each, not 10,000.
 const CHECKPOINT_BATCH: usize = 64;
 
+// A write of a batch of checkpoints, given the torrents the writer left
+// out.
+trait CheckpointsWrite:
+    FnOnce(&Database, &BTreeSet<JobId>) -> Result<(), StateError> + Send + 'static
+{
+}
+
+impl<F> CheckpointsWrite for F where
+    F: FnOnce(&Database, &BTreeSet<JobId>) -> Result<(), StateError> + Send + 'static
+{
+}
+
 // The write of the checkpoints `taken` in one transaction, none when none
 // changed, and a save of each to wait on, in the order taken. A failure
 // writes none of them, and each torrent's saved peers and bans go unknown,
@@ -175,10 +195,7 @@ const CHECKPOINT_BATCH: usize = 64;
 // the others are written without it.
 fn checkpoints_write(
     taken: Vec<CheckpointTaken>,
-) -> (
-    Option<impl FnOnce(&Database, &BTreeSet<JobId>) -> Result<(), StateError> + Send + 'static>,
-    Vec<CheckpointSave>,
-) {
+) -> (Option<impl CheckpointsWrite>, Vec<CheckpointSave>) {
     let mut saves = Vec::with_capacity(taken.len());
     // Each torrent's checkpoint but its peers, its save of them, and the
     // save to tell, in the same order.
@@ -230,77 +247,75 @@ fn checkpoints_write(
         peers_of.push((saved, job_id, peers));
         answers.push(landed);
     }
-    let write = (!parts.is_empty()).then(|| {
-        move |db: &Database, left_out: &BTreeSet<JobId>| {
-            let mut kept = Vec::with_capacity(parts.len());
-            for ((part, peers), landed) in parts.into_iter().zip(peers_of).zip(answers) {
-                if left_out.contains(&part.0) {
-                    let _ = landed.send(Err(Unwritten::LeftOut));
-                } else {
-                    kept.push((part, peers, landed));
-                }
+    let write = (!parts.is_empty()).then_some(move |db: &Database, left_out: &BTreeSet<JobId>| {
+        let mut kept = Vec::with_capacity(parts.len());
+        for ((part, peers), landed) in parts.into_iter().zip(peers_of).zip(answers) {
+            if left_out.contains(&part.0) {
+                let _ = landed.send(Err(Unwritten::LeftOut));
+            } else {
+                kept.push((part, peers, landed));
             }
-            if kept.is_empty() {
-                return Ok(());
-            }
-            let mut parts = Vec::with_capacity(kept.len());
-            let mut peers_of = Vec::with_capacity(kept.len());
-            let mut answers = Vec::with_capacity(kept.len());
-            for (part, peers, landed) in kept {
-                parts.push(part);
-                peers_of.push(peers);
-                answers.push(landed);
-            }
-            let saves: Vec<_> = peers_of
-                .iter()
-                .map(|(saved, job_id, peers)| (saved.as_deref(), *job_id, peers.as_ref()))
-                .collect();
-            // The answers of the torrents the transaction carries.
-            let mut carried = Vec::with_capacity(answers.len());
-            let result = save_peers_of(
-                &saves,
-                |reckoned| {
-                    let mut checkpoints = Vec::with_capacity(parts.len());
-                    for (((job_id, pieces, stamping, counters, row), peers), landed) in
-                        parts.into_iter().zip(reckoned).zip(answers)
-                    {
-                        // One whose peers could not be reckoned is refused
-                        // alone; the others are written.
-                        let peers = match peers {
-                            Ok(peers) => peers,
-                            Err(error) => {
-                                let _ = landed.send(Err(Unwritten::Failed(error.to_string())));
-                                continue;
-                            }
-                        };
-                        checkpoints.push(TorrentCheckpoint {
-                            job_id,
-                            pieces,
-                            // The files are looked at here, on the writer's
-                            // own thread, not the runtime's: one look each,
-                            // just before the write.
-                            stamps: stamping.map_or_default(|stamping| stamping.look()),
-                            counters,
-                            peers,
-                            row,
-                        });
-                        carried.push(landed);
-                    }
-                    if checkpoints.is_empty() {
-                        return Ok(());
-                    }
-                    db.save_torrent_checkpoints(checkpoints).map(|_| ())
-                },
-                |_| true,
-            );
-            let answer = result.map_err(|error| Unwritten::Failed(error.to_string()));
-            for landed in carried {
-                let _ = landed.send(answer.clone());
-            }
-            // Each save is told; the failure is reported where it is waited
-            // on, as a lane save's is.
-            Ok(())
         }
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let mut parts = Vec::with_capacity(kept.len());
+        let mut peers_of = Vec::with_capacity(kept.len());
+        let mut answers = Vec::with_capacity(kept.len());
+        for (part, peers, landed) in kept {
+            parts.push(part);
+            peers_of.push(peers);
+            answers.push(landed);
+        }
+        let saves: Vec<_> = peers_of
+            .iter()
+            .map(|(saved, job_id, peers)| (saved.as_deref(), *job_id, peers.as_ref()))
+            .collect();
+        // The answers of the torrents the transaction carries.
+        let mut carried = Vec::with_capacity(answers.len());
+        let result = save_peers_of(
+            &saves,
+            |reckoned| {
+                let mut checkpoints = Vec::with_capacity(parts.len());
+                for (((job_id, pieces, stamping, counters, row), peers), landed) in
+                    parts.into_iter().zip(reckoned).zip(answers)
+                {
+                    // One whose peers could not be reckoned is refused
+                    // alone; the others are written.
+                    let peers = match peers {
+                        Ok(peers) => peers,
+                        Err(error) => {
+                            let _ = landed.send(Err(Unwritten::Failed(error.to_string())));
+                            continue;
+                        }
+                    };
+                    checkpoints.push(TorrentCheckpoint {
+                        job_id,
+                        pieces,
+                        // The files are looked at here, on the writer's
+                        // own thread, not the runtime's: one look each,
+                        // just before the write.
+                        stamps: stamping.map_or_default(|stamping| stamping.look()),
+                        counters,
+                        peers,
+                        row,
+                    });
+                    carried.push(landed);
+                }
+                if checkpoints.is_empty() {
+                    return Ok(());
+                }
+                db.save_torrent_checkpoints(checkpoints).map(|_| ())
+            },
+            |_| true,
+        );
+        let answer = result.map_err(|error| Unwritten::Failed(error.to_string()));
+        for landed in carried {
+            let _ = landed.send(answer.clone());
+        }
+        // Each save is told; the failure is reported where it is waited
+        // on, as a lane save's is.
+        Ok(())
     });
     (write, saves)
 }
@@ -847,7 +862,7 @@ mod tests {
             |_| Ok(false),
             |there| *there,
         );
-        assert_eq!(gone.unwrap(), false);
+        assert!(!gone.unwrap());
         assert_eq!(*locked(&saved), PeersSaved::unknown());
 
         // A save without peers neither reads nor moves it.

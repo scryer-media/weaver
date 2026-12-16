@@ -1064,7 +1064,7 @@ fn the_checkpoints_of_many_torrents_are_written_together() {
         job_id: JobId(id),
         pieces: Some(Kept {
             bits: vec![id as u8; 4],
-            checking: id % 2 == 0,
+            checking: id.is_multiple_of(2),
         }),
         stamps: (0..files)
             .map(|file| {
@@ -1076,7 +1076,7 @@ fn the_checkpoints_of_many_torrents_are_written_together() {
             .collect(),
         counters: Some(counters(id)),
         peers: Some(whole(id as i64, &peers(id))),
-        row: Some((id, true, (id % 2 == 0).then(|| end.clone()))),
+        row: Some((id, true, id.is_multiple_of(2).then(|| end.clone()))),
     };
     let first: Vec<TorrentCheckpoint> = (1..=torrents + 1).map(checkpoint).collect();
     let rows = |binds: usize| max_rows_for_engine(SqlEngine::Sqlite, binds);
