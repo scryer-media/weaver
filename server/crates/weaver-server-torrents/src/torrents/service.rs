@@ -1925,6 +1925,9 @@ pub struct Holds {
     pub prepare: Hold,
     // A magnet's metadata step, its claim held, before its writes.
     pub claimed: Hold,
+    // A magnet's metadata step, its writes made, before what they made is
+    // set on the torrent.
+    pub took: Hold,
     // A move of placed files that will check the torrent again, once the
     // move is over and before any piece is forgotten.
     pub move_check: Hold,

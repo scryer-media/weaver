@@ -358,7 +358,6 @@ struct Took {
 struct Written {
     peers: Option<ResumePeers>,
     operator: Vec<String>,
-    rule_id: Option<u32>,
     trackers: Vec<TrackerEntry>,
 }
 
@@ -1774,7 +1773,6 @@ impl TorrentService {
         took.written = Some(Written {
             peers,
             operator,
-            rule_id,
             trackers,
         });
         // The files the link left out are Ignored before the store is made
@@ -1818,6 +1816,8 @@ impl TorrentService {
         took: Took,
         ended: Result<Vec<WebSeed>, AddError>,
     ) -> Result<Prepared, AddError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.took.wait().await;
         let made = {
             let mut live = self.inner.live.lock().await;
             let made = live.get_mut(&job_id).map(|torrent| {
@@ -1837,7 +1837,9 @@ impl TorrentService {
                     }
                     torrent.pending_web_seeds = Vec::new();
                     torrent.operator_web_seeds = Arc::from(written.operator);
-                    torrent.rule_id = written.rule_id;
+                    // Matched under the lock, against the rules as they
+                    // stand now: a reload during the step is not undone.
+                    torrent.rule_id = self.rule_id(&written.trackers);
                     torrent.trackers = in_table_order(written.trackers);
                 }
                 took.made.map(|made| self.give_made(torrent, made))

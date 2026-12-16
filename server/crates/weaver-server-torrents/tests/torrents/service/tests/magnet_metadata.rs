@@ -446,3 +446,64 @@ async fn a_magnets_metadata_lands_whole() {
     assert_eq!(listed.trackers.count, 1);
     rig.service.stop().await;
 }
+
+// Tracker rules reloaded while a magnet's metadata step runs, after its
+// trackers are written and before what it made is set: the magnet ends
+// under the rule its trackers match now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rules_reloaded_during_a_magnets_metadata_step_are_kept() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("ruled", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let (reached, at_took) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.took.set(reached, released);
+    let resolving = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .resolved(magnet, Bytes::from(bytes), &[], Default::default())
+                .await
+        }
+    });
+    at_took.await.unwrap();
+
+    let rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                transports: Default::default(),
+                archive_passwords: Default::default(),
+                bound: None,
+                id: 0,
+                name: "linked".into(),
+                host_patterns: vec!["y.invalid".into()],
+                seeding: None,
+                never_pause: false,
+                unpack: None,
+                client: None,
+                torrent_route: false,
+                dht: None,
+                pex: None,
+                lsd: None,
+                encryption: None,
+                upload_cap: Default::default(),
+                forced: false,
+                ssl: None,
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+
+    go_on.send(()).unwrap();
+    resolving.await.unwrap().unwrap();
+    let live = rig.service.inner.live.lock().await;
+    assert!(live[&magnet].record.metainfo.is_some());
+    assert_eq!(live[&magnet].rule_id, Some(rule.id));
+    drop(live);
+    rig.service.stop().await;
+}
