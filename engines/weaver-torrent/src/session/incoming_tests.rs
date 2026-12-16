@@ -2835,11 +2835,14 @@ async fn a_private_magnet_goes_on_with_only_named_and_incoming_connections() {
             "metadata served: {msg}"
         );
     }
+    // Each connection the fetch handed over withdraws the ut_metadata its
+    // fetch offered, with id 0, and names no metadata size or ut_pex.
     for sent in &after {
         let live = sent.iter().rev().find(|msg| is_extended_handshake(msg));
         let live = live.unwrap();
-        for absent in ["metadata_size: None", "ut_metadata: None", "ut_pex: None"] {
-            assert!(live.contains(absent), "{absent}: {live}");
+        assert_eq!(extended_field(live, "ut_metadata"), "Some(0)", "{live}");
+        for absent in ["metadata_size", "ut_pex"] {
+            assert_eq!(extended_field(live, absent), "None", "{absent}: {live}");
         }
     }
     drop(handle);
