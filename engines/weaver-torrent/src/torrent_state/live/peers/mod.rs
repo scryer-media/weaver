@@ -306,19 +306,39 @@ impl PeerList {
     /// this one by address: a peer listed here takes in its later entry
     /// ([`Peer::absorb`]) and, with no address to connect to yet, the one
     /// the later entry learned; a peer new to the list joins it while it
-    /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. A peer at an address
-    /// banned here stays off. Whether a private torrent's list owes its
-    /// untracked peers stays as it is: `late` is taken as
-    /// [`Self::taking_trackers_alone`] left it, with a tracker's answer
-    /// read no earlier than this list's.
+    /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. The bans of `late`
+    /// join this list's, and a peer listed here at an address banned there
+    /// leaves; a peer at an address banned on either stays off. A private
+    /// torrent's list owes its untracked peers while either list does.
     pub(crate) fn join(&mut self, late: PeerList) {
+        let PeerList {
+            peers: late_peers,
+            banned: late_banned,
+            untracked_owed,
+            ..
+        } = late;
+        self.untracked_owed |= untracked_owed;
+        let newly_banned: HashSet<IpAddr> = late_banned
+            .into_iter()
+            .filter(|ip| self.banned.insert(*ip))
+            .collect();
+        if !newly_banned.is_empty() {
+            let smart_ban = &mut self.smart_ban;
+            self.peers.retain(|peer| {
+                let kept = !peer.addr.ip().is_some_and(|ip| newly_banned.contains(&ip));
+                if !kept {
+                    smart_ban.forget(peer.addr);
+                }
+                kept
+            });
+        }
         let mut at: HashMap<PeerHandle, usize> = self
             .peers
             .iter()
             .enumerate()
             .map(|(i, peer)| (peer.addr, i))
             .collect();
-        for peer in late.peers {
+        for peer in late_peers {
             if peer.addr.ip().is_some_and(|ip| self.banned.contains(&ip)) {
                 continue;
             }
@@ -409,11 +429,13 @@ impl PeerList {
     /// stay, so a torrent whose trackers never answer still downloads from
     /// them. A peer that connected to us stays, as libtorrent's
     /// `torrent::attach_peer` takes a private torrent's incoming peers.
+    /// Once they have left, the list owes none.
     pub fn taking_trackers_alone(mut self, answered: bool) -> Self {
         if !answered {
             self.untracked_owed = true;
             return self;
         }
+        self.untracked_owed = false;
         let smart_ban = &mut self.smart_ban;
         let dropped = &mut self.untracked_dropped;
         self.peers.retain(|peer| {
