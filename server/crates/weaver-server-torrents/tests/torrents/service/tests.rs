@@ -48,6 +48,7 @@ use weaver_server_settings::categories::CategoryConfig;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 
+mod batch_intents;
 mod checkpoints;
 mod completion;
 mod disk_room;

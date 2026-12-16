@@ -1682,7 +1682,7 @@ impl TorrentService {
                 saved: torrent.peers_saved(),
                 renamed: Arc::clone(&torrent.renamed),
             };
-            (taking, torrent.metadata.begin())
+            (taking, torrent.unlocked.begin())
         };
         #[cfg(any(test, feature = "test-support"))]
         self.inner.holds.claimed.wait().await;
@@ -1812,7 +1812,7 @@ impl TorrentService {
     async fn took(
         &self,
         job_id: JobId,
-        step: super::live::MetadataStep,
+        step: super::live::UnlockedStep,
         took: Took,
         ended: Result<Vec<WebSeed>, AddError>,
     ) -> Result<Prepared, AddError> {

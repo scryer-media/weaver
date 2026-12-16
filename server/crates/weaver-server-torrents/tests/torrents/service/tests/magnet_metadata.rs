@@ -77,7 +77,7 @@ async fn held_step(rig: &Rig, job_id: JobId, bytes: Vec<u8>) -> HeldStep {
 }
 
 // Until `count` edits in all began to wait for a metadata step.
-async fn edits_waiting(service: &TorrentService, count: usize) {
+pub(super) async fn edits_waiting(service: &TorrentService, count: usize) {
     let seams = &service.inner.holds.seams;
     loop {
         let rung = seams.edit_waited.notified();
@@ -90,7 +90,7 @@ async fn edits_waiting(service: &TorrentService, count: usize) {
     }
 }
 
-fn waits_so_far(service: &TorrentService) -> usize {
+pub(super) fn waits_so_far(service: &TorrentService) -> usize {
     service.inner.holds.seams.edit_waits.load(Ordering::SeqCst)
 }
 
@@ -230,7 +230,7 @@ async fn a_magnets_held_metadata_write_holds_up_no_other_torrent() {
     let torrent = &live[&magnet];
     assert!(torrent.record.metainfo.is_some());
     assert!(torrent.layout.is_some());
-    assert!(!torrent.taking_metadata());
+    assert!(!torrent.in_unlocked_step());
     drop(live);
     rig.service.stop().await;
 }
@@ -347,7 +347,7 @@ async fn a_magnets_metadata_step_cancelled_lets_its_waiting_edit_go_on() {
         .await
         .unwrap();
     assert_eq!(waits_so_far(&rig.service), waits + 1);
-    assert!(!rig.service.inner.live.lock().await[&magnet].taking_metadata());
+    assert!(!rig.service.inner.live.lock().await[&magnet].in_unlocked_step());
     step.control.cancel();
     assert!(step.ended.await.unwrap().is_err());
     rig.service.stop().await;
@@ -390,7 +390,7 @@ async fn a_magnets_failed_metadata_write_lets_its_waiting_edit_go_on() {
     editing.await.unwrap().unwrap();
     let live = rig.service.inner.live.lock().await;
     let torrent = &live[&magnet];
-    assert!(!torrent.taking_metadata());
+    assert!(!torrent.in_unlocked_step());
     assert_eq!(torrent.record.name, "magnet");
     assert!(torrent.record.metainfo.is_some());
     assert!(torrent.layout.is_none());

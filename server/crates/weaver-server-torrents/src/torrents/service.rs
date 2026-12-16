@@ -1625,7 +1625,7 @@ impl TorrentService {
         loop {
             let live = self.inner.live.lock().await;
             let before = ids.iter().find_map(|job_id| {
-                let claim = &live.get(job_id)?.metadata;
+                let claim = &live.get(job_id)?.unlocked;
                 // Its turn had, only a step begun since holds it back.
                 let before = if turns.iter().any(|(had, _)| had == job_id) {
                     claim.held().then(|| claim.before_an_edit()).flatten()
@@ -1928,6 +1928,8 @@ pub struct Holds {
     // A magnet's metadata step, its writes made, before what they made is
     // set on the torrent.
     pub took: Hold,
+    // A batch pause or resume, its torrents claimed, before its write.
+    pub intents: Hold,
     // A move of placed files that will check the torrent again, once the
     // move is over and before any piece is forgotten.
     pub move_check: Hold,

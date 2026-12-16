@@ -266,10 +266,11 @@ pub struct Live {
     // never cross: a torrent removed is never put in a session after, and
     // one put in a session is removed from it.
     pub gate: Arc<tokio::sync::Mutex<()>>,
-    // Held while its metadata is taken (`prepare`), from the read of what
-    // is written with its metainfo to the setting of what was written: an
-    // edit of the torrent waits for it, in the order the edits came.
-    pub(super) metadata: MetadataClaim,
+    // Held while a step writes for it with the list unlocked (its metadata
+    // taken in `prepare`, a batch pause or resume), from the read of what
+    // it writes to the setting of what was written: an edit of the torrent
+    // waits for it, in the order the edits came.
+    pub(super) unlocked: UnlockedClaim,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -279,9 +280,9 @@ impl Live {
         &self.resume.banned
     }
 
-    /// Whether its metadata step runs.
-    pub fn taking_metadata(&self) -> bool {
-        self.metadata.held()
+    /// Whether a step writes for it with the list unlocked.
+    pub fn in_unlocked_step(&self) -> bool {
+        self.unlocked.held()
     }
 }
 
@@ -295,10 +296,10 @@ pub(super) fn unpacking(record: &TorrentRecord) -> bool {
     record.unpack_in_force.unwrap_or_default() && !record.unpack_over
 }
 
-// A torrent's metadata step under way, and the turns of the edits that
-// came while it ran.
+// A step under way that writes for the torrent with the list unlocked,
+// and the turns of the edits that came while it ran.
 #[derive(Default)]
-pub(super) struct MetadataClaim {
+pub(super) struct UnlockedClaim {
     // Alive while the step runs. The step holds the token, so one that
     // ends any way, failed, cancelled or panicked, lets go of it.
     token: std::sync::Weak<()>,
@@ -307,7 +308,7 @@ pub(super) struct MetadataClaim {
     turns: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
-impl MetadataClaim {
+impl UnlockedClaim {
     // Whether the step runs: a pass leaves what it would write of the
     // torrent for after it.
     pub(super) fn held(&self) -> bool {
@@ -323,7 +324,7 @@ impl MetadataClaim {
     }
 
     // What the step runs under: an edit that comes from now waits for it.
-    pub(super) fn begin(&mut self) -> MetadataStep {
+    pub(super) fn begin(&mut self) -> UnlockedStep {
         let token = Arc::new(());
         let turns = Arc::new(tokio::sync::Mutex::new(()));
         let turn = Arc::clone(&turns)
@@ -331,16 +332,16 @@ impl MetadataClaim {
             .expect("a new lock is free");
         self.token = Arc::downgrade(&token);
         self.turns = Some(turns);
-        MetadataStep {
+        UnlockedStep {
             _token: token,
             _turn: turn,
         }
     }
 }
 
-// A torrent's metadata step, from its claim to its end: dropped, the edits
-// that waited for it go on.
-pub(super) struct MetadataStep {
+// A step that writes for a torrent with the list unlocked, from its claim
+// to its end: dropped, the edits that waited for it go on.
+pub(super) struct UnlockedStep {
     _token: Arc<()>,
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
@@ -447,7 +448,7 @@ impl Live {
             stamps_at_boot: None,
             verified_at_boot: None,
             gate: Arc::default(),
-            metadata: MetadataClaim::default(),
+            unlocked: UnlockedClaim::default(),
         }
     }
 
@@ -605,10 +606,11 @@ impl Live {
     }
 
     pub fn take_resume(&mut self, now: i64, at_once: bool) -> Option<Resume> {
-        // While its metadata is taken its peers and bans are written with
-        // its metainfo, and set once that lands: nothing is taken meanwhile,
-        // and the next take after it writes what changed.
-        if self.metadata.held() {
+        // While a step writes for it unlocked nothing is taken: a metadata
+        // step writes its peers and bans with its metainfo, and a batch
+        // pause or resume takes them as it applies its intents. The next
+        // take after the step writes what changed.
+        if self.unlocked.held() {
             return None;
         }
         if self.ledger.lost.swap(false, Ordering::AcqRel) {
