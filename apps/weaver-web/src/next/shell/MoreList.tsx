@@ -181,7 +181,7 @@ function StatusCard() {
         </div>
       </div>
       {android || loginEnabled ? (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {android ? (
             <button
               type="button"
@@ -218,7 +218,7 @@ function StatusCard() {
 }
 
 const CARD_BUTTON =
-  "flex h-12 min-w-0 flex-1 cursor-pointer items-center justify-center rounded-wv-control border border-wv-control px-3 text-[14px] font-medium disabled:cursor-default";
+  "flex h-12 flex-auto cursor-pointer items-center justify-center rounded-wv-control border border-wv-control px-2 text-[14px] font-medium whitespace-nowrap disabled:cursor-default";
 
 /**
  * A newer release. One that upgrades itself goes to System info's installer;

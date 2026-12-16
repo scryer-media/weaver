@@ -36,6 +36,7 @@ import { Icon } from "../components/icons";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HardwareProfilePicker } from "../components/HardwareProfilePicker";
 import { LanguagePicker } from "../components/LanguagePicker";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import { formatHostnames, formatLatency } from "../data/format";
@@ -253,7 +254,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
         </div>
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
 
-        <main className="relative flex flex-col border border-wv-control bg-wv-chrome shadow-wv-menu">
+        <main className="relative flex flex-col border border-wv-control bg-wv-chrome shadow-wv-menu wv-touch:overflow-hidden wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
           <div className="flex flex-col gap-4 border-b border-wv-hairline px-5 pt-5 pb-4 sm:px-7">
             <div className="flex items-center gap-3">
               <Eyebrow className="min-w-0 truncate">
@@ -270,7 +271,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                   type="button"
                   onClick={() => void finish()}
                   disabled={finishing}
-                  className="ml-auto flex-none cursor-pointer text-[12px] whitespace-nowrap text-wv-muted hover:text-wv-fg disabled:cursor-default"
+                  className="ml-auto flex-none cursor-pointer text-[12px] whitespace-nowrap text-wv-muted hover:text-wv-fg disabled:cursor-default wv-touch:-my-3 wv-touch:min-h-11 wv-touch:text-[14px]"
                 >
                   {t("next.firstRun.skipSetup")}
                 </button>
@@ -370,7 +371,9 @@ function StepBody({
             {title}
           </h1>
           {body ? (
-            <p className="text-[13px] leading-[1.55] text-wv-muted">{body}</p>
+            <p className="text-[13px] leading-[1.55] text-wv-muted wv-touch:hidden">
+              {body}
+            </p>
           ) : null}
         </div>
         {children}
@@ -398,7 +401,7 @@ function FormField({
       <span className="text-[12px] font-medium text-wv-secondary">{label}</span>
       {children}
       {help ? (
-        <span className="text-[11.5px] leading-[1.45] text-wv-muted">
+        <span className="text-[11.5px] leading-[1.45] text-wv-muted wv-touch:hidden">
           {help}
         </span>
       ) : null}
@@ -608,7 +611,7 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
         {servers.length > 0 ? (
           <div className="flex flex-col gap-2">
             <Eyebrow tone="rail">{t("next.firstRun.provider.saved")}</Eyebrow>
-            <ul className="flex flex-col border border-wv-hairline">
+            <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
               {servers.map((server) => (
                 <li
                   key={server.id}
@@ -654,12 +657,12 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
               </FormField>
             </div>
 
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start justify-between gap-4 wv-touch:min-h-11 wv-touch:items-center">
               <div className="flex min-w-0 flex-col gap-[7px]">
                 <span className="text-[12px] font-medium text-wv-secondary">
                   {t("next.firstRun.provider.tls")}
                 </span>
-                <span className="text-[11.5px] leading-[1.45] text-wv-muted">
+                <span className="text-[11.5px] leading-[1.45] text-wv-muted wv-touch:hidden">
                   {t("next.firstRun.provider.tlsHint")}
                 </span>
               </div>
@@ -805,7 +808,7 @@ function TestOutcome({
   return (
     <div
       role="status"
-      className="flex flex-col gap-1.5 border border-wv-hairline bg-wv-input px-3 py-3"
+      className="flex flex-col gap-1.5 border border-wv-hairline bg-wv-input px-3 py-3 wv-touch:rounded-wv-control"
     >
       {certificate ? (
         <div className="flex items-start gap-[9px] text-[13px] leading-[1.45]">
@@ -941,6 +944,8 @@ function FoldersStep({
   const [, addCategory] = useMutation(ADD_CATEGORY_MUTATION);
   const [, removeCategory] = useMutation(REMOVE_CATEGORY_MUTATION);
   const storage = useStorageCheck();
+  // On touch the field itself shows where the files go by default.
+  const touch = useTouchLayout();
 
   const [folders, setFolders] = useState<{
     intermediateDir: string;
@@ -1139,7 +1144,7 @@ function FoldersStep({
       <div className="flex flex-col gap-3 border-t border-wv-hairline pt-5">
         <div className="flex flex-col gap-1.5">
           <Eyebrow tone="rail">{t("next.firstRun.categories.title")}</Eyebrow>
-          <p className="text-[12.5px] leading-[1.55] text-wv-muted">
+          <p className="text-[12.5px] leading-[1.55] text-wv-muted wv-touch:hidden">
             {t("next.firstRun.categories.body")}
           </p>
         </div>
@@ -1149,7 +1154,7 @@ function FoldersStep({
             {t("next.categories.empty")}
           </div>
         ) : (
-          <ul className="flex flex-col border border-wv-hairline">
+          <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
             {categories.map((category) => (
               <li
                 key={category.id}
@@ -1171,7 +1176,7 @@ function FoldersStep({
                   })}
                   disabled={categoryBusy}
                   onClick={() => void remove(category)}
-                  className="flex size-7 flex-none cursor-pointer items-center justify-center text-wv-muted hover:text-wv-error-text disabled:cursor-default"
+                  className="flex size-7 flex-none cursor-pointer items-center justify-center text-wv-muted hover:text-wv-error-text disabled:cursor-default wv-touch:size-11"
                 >
                   <Icon name="remove" size={14} />
                 </button>
@@ -1207,6 +1212,11 @@ function FoldersStep({
             <PathField
               label={t("next.categories.destination")}
               value={categoryDest}
+              placeholder={
+                touch && completeDir
+                  ? `${completeDir}/${categoryName.trim() || t("next.categories.namePlaceholder")}`
+                  : undefined
+              }
               onChange={setCategoryDest}
               className="w-full"
             />
@@ -1360,7 +1370,7 @@ function DoneStep({
         </>
       }
     >
-      <dl className="flex flex-col border border-wv-hairline">
+      <dl className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
         <SummaryRow label={t("next.firstRun.done.providers")}>
           {serverData === undefined ? null : servers.length === 0 ? (
             <span className="text-wv-warn">
