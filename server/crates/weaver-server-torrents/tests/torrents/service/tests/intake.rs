@@ -467,7 +467,10 @@ async fn gated_tracker() -> (u16, tokio::sync::watch::Sender<Option<Vec<u8>>>) {
             let (mut stream, _) = heard_request(&listener).await;
             let mut opened = opened.clone();
             tokio::spawn(async move {
-                let Ok(peers) = opened.wait_for(Option::is_some).await.map(|peers| peers.clone())
+                let Ok(peers) = opened
+                    .wait_for(Option::is_some)
+                    .await
+                    .map(|peers| peers.clone())
                 else {
                     return;
                 };
@@ -582,6 +585,89 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_its_metadata_com
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_the_v1_metadata_comes_first() {
     a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false).await;
+}
+
+// A paused magnet by the v1 hash `hex`, and those hashes.
+async fn paused_magnet(
+    service: &TorrentService,
+    hex: &str,
+) -> (JobId, weaver_torrent::core::InfoHashes) {
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(format!("magnet:?xt=urn:btih:{hex}")))
+        })
+        .await
+        .unwrap();
+    let hashes = weaver_torrent::core::InfoHashes {
+        v1: Some(hex.parse().unwrap()),
+        v2: None,
+    };
+    (job_id, hashes)
+}
+
+// The ended add's row still stored, out of the live torrents and never
+// on its way to history, as a lost history write leaves it: nothing more
+// comes of it in this run, and the add that goes on does not wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_row_stays_stored_is_not_waited_for() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a1".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a2".repeat(20)).await;
+    rig.service.inner.live.lock().await.remove(&ended);
+
+    rig.service.ended_as_duplicate(going_on, hashes).await;
+    assert!(rig.db.get_torrent(ended).unwrap().is_some());
+    rig.service.stop().await;
+}
+
+// The ended add being removed when the add that goes on finds it: failed
+// as a duplicate, which its removal keeps. A removal whose mark is then
+// refused fails it with that error, and the wait ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (ended, hashes) = paused_magnet(&rig.service, &"a3".repeat(20)).await;
+    let (going_on, _) = paused_magnet(&rig.service, &"a4".repeat(20)).await;
+
+    let (marking, at_mark) = tokio::sync::oneshot::channel();
+    let (let_mark, mark_released) = tokio::sync::oneshot::channel();
+    *locked(&MARK_HOLD) = Some((marking, mark_released));
+    let removing = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.remove(ended, false).await }
+    });
+    at_mark.await.unwrap();
+    let waiting = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.ended_as_duplicate(going_on, hashes).await }
+    });
+    // Until the add that goes on has failed it, which its removal keeps.
+    while rig.service.inner.live.lock().await[&ended]
+        .failed_removing
+        .is_none()
+    {
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiting.is_finished());
+
+    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    let_mark.send(()).unwrap();
+    let removed = removing.await.unwrap();
+    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    assert!(removed.is_err());
+    waiting.await.unwrap();
+
+    let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
+    assert_eq!(history.status, "failed");
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    assert!(rig.db.get_torrent(ended).unwrap().is_none());
+    rig.service.stop().await;
 }
 
 // The metainfo's own word on who made it, when, and why stays with the

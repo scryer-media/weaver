@@ -404,6 +404,7 @@ impl TorrentService {
         {
             tracing::warn!(job_id = job_id.0, error = %error, "a torrent did not reach history");
         }
+        super::locked(&self.inner.leaving).remove(&job_id);
         self.inner.retired.send_modify(|retired| *retired += 1);
     }
 

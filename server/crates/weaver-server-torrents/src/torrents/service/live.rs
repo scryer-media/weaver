@@ -232,7 +232,7 @@ pub struct Live {
     pub(super) removing: bool,
     // A failure that came while `removing` was set, for the removal to
     // act on if it does not go ahead (`fail`).
-    pub(super) failed_removing: Option<String>,
+    pub failed_removing: Option<String>,
     // A change of its files' levels that copies bytes out of its side
     // store, while it is under way.
     pub leveling: Option<Leveling>,

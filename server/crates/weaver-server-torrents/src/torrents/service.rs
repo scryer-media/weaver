@@ -979,6 +979,12 @@ pub struct Inner {
     // latest, and does nothing.
     history_turns: Mutex<HashMap<JobId, u64>>,
     next_history_turn: AtomicU64,
+    // The torrents taken out of the live ones whose job has not yet gone
+    // to the finished jobs: in from `unlive`, under the live lock, out in
+    // `finished`, just before `retired` rings. One not live and not here
+    // whose row is still stored lost its history write: nothing more comes
+    // of it in this run.
+    leaving: Mutex<BTreeSet<JobId>>,
     pub queue: Mutex<Option<SchedulerHandle>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     tick: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1137,6 +1143,7 @@ impl TorrentService {
                 retiring: Mutex::default(),
                 history_turns: Mutex::default(),
                 next_history_turn: AtomicU64::new(0),
+                leaving: Mutex::default(),
                 queue: Mutex::new(None),
                 tasks: Mutex::new(Vec::new()),
                 tick: Mutex::new(None),
@@ -1489,6 +1496,7 @@ impl TorrentService {
     // not bring it back.
     fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<Live> {
         let torrent = live.remove(&job_id)?;
+        locked(&self.inner.leaving).insert(job_id);
         self.inner.left_running.notify_waiters();
         let mut marks = locked(&self.inner.load_marks);
         if self.loading() || marks.readers > 0 {
