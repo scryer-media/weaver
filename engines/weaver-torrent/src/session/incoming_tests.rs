@@ -3627,15 +3627,31 @@ async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
     )))
     .await;
     let rest = liar.next_block_request().await.unwrap();
+    // The bad block is the piece's before the rest goes back: a block read
+    // is written on the disk threads, and the piece given back before that
+    // write is marked asks the next peer for it again.
+    let received = || {
+        let g = live.lock_read("test");
+        let chunks = g.get_chunks().unwrap();
+        let piece = chunks
+            .get_lengths()
+            .try_validate_piece_index(asked.index)
+            .unwrap();
+        !chunks
+            .iter_missing_chunks(piece)
+            .any(|chunk| chunk.offset == asked.begin)
+    };
+    while !received() {
+        tokio::task::yield_now().await;
+    }
     // Choked first, so the rest given back is not asked of it again.
     liar.send(Message::Choke).await;
     liar.send(Message::Reject(rest)).await;
-    // The torrent read the bad block, and the rest went back.
-    while live.stats_snapshot().fetched_bytes < u64::from(asked.length)
-        || live
-            .peer_states()
-            .with_live(from.into(), |l| l.inflight_requests().count())
-            != Some(0)
+    // The rest went back.
+    while live
+        .peer_states()
+        .with_live(from.into(), |l| l.inflight_requests().count())
+        != Some(0)
     {
         tokio::task::yield_now().await;
     }
