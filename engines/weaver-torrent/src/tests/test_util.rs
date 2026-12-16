@@ -146,7 +146,9 @@ async fn debug_server() -> anyhow::Result<()> {
 
 // Lift the open-file soft limit toward the hard limit, so a test that opens
 // many files is not cut short by an inherited soft limit of 256. Returns the
-// limit now in force.
+// limit now in force. The limit type is 32 bits wide on 32-bit Linux, so the
+// returns convert it.
+#[allow(clippy::useless_conversion)]
 pub fn raise_nofile_limit() -> u64 {
     #[cfg(unix)]
     {
@@ -157,10 +159,10 @@ pub fn raise_nofile_limit() -> u64 {
         for target in [1024 * 1024, 65_536, 16_384, 4_096, 1_024] {
             let wanted = hard.min(target);
             if wanted > soft && setrlimit(Resource::RLIMIT_NOFILE, wanted, hard).is_ok() {
-                return wanted;
+                return u64::from(wanted);
             }
         }
-        soft
+        u64::from(soft)
     }
     #[cfg(not(unix))]
     {

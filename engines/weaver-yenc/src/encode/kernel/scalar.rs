@@ -16,6 +16,8 @@
 // in `mod.rs` keep every value far from overflow.
 
 use super::tables::{DOT, ESCAPE, ESCAPED};
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+use super::tables::{END_ENC, START_ENC};
 
 // Lines shorter than this skip the SIMD main loop entirely and run the scalar
 // encoder (rapidyenc src/encoder_common.h:25-28). A tier frame must keep it:
@@ -461,5 +463,48 @@ pub(super) unsafe fn encode_tail(
         }
         *column = col as usize;
         dist(dst, p) as usize
+    }
+}
+
+// One step of rapidyenc's scalar tail (src/encoder_common.h:50-87) at a
+// state that is not column 0: consumes one byte, or two at a line end.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+#[inline(always)]
+pub(super) unsafe fn scalar_step(
+    ls: isize,
+    c: &mut isize,
+    src: *const u8,
+    i: &mut usize,
+    p: &mut *mut u8,
+) {
+    unsafe {
+        let mut b = *src.add(*i);
+        *i += 1;
+        if *c < ls - 1 {
+            let e = ESCAPE[b as usize];
+            if e == 0 {
+                p.cast::<[u8; 2]>()
+                    .write_unaligned([b'=', b.wrapping_add(42 + 64)]);
+                *p = p.add(2);
+                *c += 2;
+            } else {
+                **p = e;
+                *p = p.add(1);
+                *c += 1;
+            }
+        } else {
+            if *c < ls {
+                let e = END_ENC[b as usize];
+                p.cast::<u16>().write_unaligned(e as u16);
+                *p = p.add((e >> 16) as usize);
+                b = *src.add(*i);
+                *i += 1;
+            }
+            let e = START_ENC[b as usize];
+            p.cast::<u32>()
+                .write_unaligned(0x0a0d | ((e & 0xffff) << 16));
+            *p = p.add(2 + (e >> 16) as usize);
+            *c = (e >> 16) as isize;
+        }
     }
 }
