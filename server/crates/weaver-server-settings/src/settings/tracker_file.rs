@@ -621,6 +621,15 @@ pub fn fingerprint(bytes: &[u8], rule: Option<&TrackerRule>) -> String {
 // it is one. An error is one sentence for the user; it never holds the
 // password or a byte of the file beyond the key or member it names.
 pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String> {
+    read_limited(bytes, password, &DECODE_LIMIT)
+}
+
+// As `read`, an archive decoding in one of `limit`'s places.
+fn read_limited(
+    bytes: &[u8],
+    password: Option<&str>,
+    limit: &DecodeLimit,
+) -> Result<TrackerFile, String> {
     if bytes.len() > MAX_UPLOAD_BYTES {
         return Err(format!(
             "The tracker file is larger than {} KiB.",
@@ -633,8 +642,11 @@ pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String>
             .map_err(|_| "The tracker file is neither TOML nor a 7z, ZIP or RAR archive.")?;
         return parse(text, &Members::default());
     };
-    let _slot = DecodeSlot::take().ok_or_else(|| {
-        format!("{MAX_DECODING} tracker files are being read already; try again in a moment.")
+    let _slot = limit.take().ok_or_else(|| {
+        format!(
+            "{} tracker files are being read already; try again in a moment.",
+            limit.most
+        )
     })?;
     let members = match kind {
         Kind::SevenZip => sevenz(bytes, password)?,
@@ -691,26 +703,39 @@ impl Kind {
     }
 }
 
-// One of `MAX_DECODING` places to decode an archive in; the place is given
-// back when it is dropped.
-struct DecodeSlot;
+// The places archives decode in: at most `most` at once.
+struct DecodeLimit {
+    most: usize,
+    taken: AtomicUsize,
+}
 
-static DECODING: AtomicUsize = AtomicUsize::new(0);
+// The one limit every import shares.
+static DECODE_LIMIT: DecodeLimit = DecodeLimit::new(MAX_DECODING);
 
-impl DecodeSlot {
-    fn take() -> Option<Self> {
-        DECODING
+impl DecodeLimit {
+    const fn new(most: usize) -> Self {
+        Self {
+            most,
+            taken: AtomicUsize::new(0),
+        }
+    }
+
+    fn take(&self) -> Option<DecodeSlot<'_>> {
+        self.taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
-                (taken < MAX_DECODING).then_some(taken + 1)
+                (taken < self.most).then_some(taken + 1)
             })
             .ok()
-            .map(|_| Self)
+            .map(|_| DecodeSlot(self))
     }
 }
 
-impl Drop for DecodeSlot {
+// One place of a `DecodeLimit`, given back when it is dropped.
+struct DecodeSlot<'a>(&'a DecodeLimit);
+
+impl Drop for DecodeSlot<'_> {
     fn drop(&mut self) {
-        DECODING.fetch_sub(1, Ordering::AcqRel);
+        self.0.taken.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
