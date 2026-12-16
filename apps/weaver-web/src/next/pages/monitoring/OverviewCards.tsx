@@ -50,6 +50,12 @@ const TONE_COLOR = {
   inert: WV.idle,
 } as const;
 
+// A provider's or a disk's name with its figure at the end of the line. A
+// long name keeps at least 12rem, and the figure moves under it to the right.
+const NAME_ROW =
+  "flex min-w-0 flex-wrap items-center gap-x-[10px] gap-y-1 font-wv-mono text-[15px] leading-5 font-medium";
+const NAME = "flex min-w-0 grow basis-48 items-center gap-[10px]";
+
 export interface OverviewFigure {
   eyebrow: string;
   value: ReactNode;
@@ -61,7 +67,8 @@ export interface OverviewFigure {
 /**
  * Monitoring's overview in the touch layout: the speed with its last minute,
  * the day's figures, each provider's connections, the disks and the last
- * 30 days, each a card.
+ * 30 days, each a card. Given 54rem or more, the speed and the day's figures
+ * take the left column and the rest the right.
  */
 export const OverviewCards = memo(function OverviewCards({
   speed,
@@ -89,214 +96,228 @@ export const OverviewCards = memo(function OverviewCards({
   const tallest = Math.max(1, ...trail);
   const mounts = storageMounts(volumes);
   return (
-    <div className="flex flex-col pt-1 pb-4">
-      <Card className="px-4 pt-4 pb-[14px]">
-        <div className="flex items-baseline gap-3">
-          <div className="font-wv-mono text-[36px] leading-[40px] font-semibold tracking-[-0.03em] whitespace-nowrap">
-            {shown.value}
-            <span className="ml-2 text-[15px] font-normal tracking-normal text-wv-muted">
-              {shown.unit}
-            </span>
-          </div>
-          <span className="ml-auto min-w-0 text-right font-wv-mono text-[13px] leading-[22px] text-wv-muted">
-            {speedNote}
-          </span>
-        </div>
-        <div
-          role="img"
-          aria-label={t("next.overview.speedTrail")}
-          className="mt-[14px] flex h-[92px] items-end gap-[2px] border-b border-wv-control"
-        >
-          {Array.from({ length: TRAIL_LENGTH }, (_, index) => {
-            const value = trail[index - (TRAIL_LENGTH - trail.length)];
-            return (
-              <div
-                key={index}
-                className="min-w-0 flex-1"
-                style={{
-                  height:
-                    value === undefined
-                      ? 0
-                      : `${Math.max(value > 0 ? 2 : 0, (value / tallest) * 100)}%`,
-                  backgroundColor: WV.accent,
-                }}
-              />
-            );
-          })}
-        </div>
-        <div className="mt-2 flex justify-between font-wv-mono text-[12px] leading-4 text-wv-muted">
-          <span>{t("next.overview.minuteAgo")}</span>
-          <span>{t("next.timeline.now")}</span>
-        </div>
-      </Card>
-
-      <Card className="mt-2 grid grid-cols-2">
-        {figures.map((figure, index) => (
-          <div
-            key={figure.eyebrow}
-            className={cn(
-              "min-w-0 px-4 pt-[14px] pb-[15px]",
-              index % 2 === 1 && "border-l border-wv-card-line",
-              index >= 2 && "border-t border-wv-card-line",
-            )}
-          >
-            <div className="font-wv-title text-[11px] leading-[14px] font-semibold tracking-[0.1em] text-wv-muted uppercase">
-              {figure.eyebrow}
+    <div className="@container flex-none pt-1 pb-4">
+      <div className="flex flex-col @min-[54rem]:grid @min-[54rem]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[54rem]:items-start @min-[54rem]:px-3">
+        <div className="flex flex-col @min-[54rem]:pt-[30px]">
+          <Card className="px-4 pt-4 pb-[14px] @min-[54rem]:px-[18px] @min-[54rem]:pt-[18px] @min-[54rem]:pb-4">
+            <div className="flex items-baseline gap-3">
+              <div className="font-wv-mono text-[36px] leading-[40px] font-semibold tracking-[-0.03em] whitespace-nowrap @min-[54rem]:text-[44px] @min-[54rem]:leading-[46px]">
+                {shown.value}
+                <span className="ml-2 text-[15px] font-normal tracking-normal text-wv-muted @min-[54rem]:text-[16px]">
+                  {shown.unit}
+                </span>
+              </div>
+              <span className="ml-auto min-w-0 text-right font-wv-mono text-[13px] leading-[22px] text-wv-muted">
+                {speedNote}
+              </span>
             </div>
             <div
-              className={cn(
-                "mt-[7px] font-wv-mono text-[21px] leading-[25px] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]",
-                figure.valueClassName,
-              )}
+              role="img"
+              aria-label={t("next.overview.speedTrail")}
+              className="mt-[14px] flex h-[92px] items-end gap-[2px] border-b border-wv-control @min-[54rem]:mt-[18px] @min-[54rem]:h-[260px] @min-[54rem]:gap-[3px]"
             >
-              {figure.value}
-              {figure.unit === undefined ? null : (
-                <span className="ml-[6px] text-[13px] font-normal tracking-normal text-wv-muted">
-                  {figure.unit}
-                </span>
-              )}
+              {Array.from({ length: TRAIL_LENGTH }, (_, index) => {
+                const value = trail[index - (TRAIL_LENGTH - trail.length)];
+                return (
+                  <div
+                    key={index}
+                    className="min-w-0 flex-1"
+                    style={{
+                      height:
+                        value === undefined
+                          ? 0
+                          : `${Math.max(value > 0 ? 2 : 0, (value / tallest) * 100)}%`,
+                      backgroundColor: WV.accent,
+                    }}
+                  />
+                );
+              })}
             </div>
-            {figure.note === undefined ? null : (
-              <div className="wv-tap-kids mt-1 font-wv-mono text-[12px] leading-[17px] [overflow-wrap:anywhere] text-wv-muted">
-                {figure.note}
-              </div>
-            )}
-          </div>
-        ))}
-      </Card>
-
-      {providers.length === 0 ? null : (
-        <>
-          <GroupHeading aside={providersAside}>
-            {t("next.rail.providers")}
-          </GroupHeading>
-          <Card>
-            {providersByActivity(providers).map((provider, index) => {
-              const activity = providerActivityLabel(provider, t, now);
-              const max =
-                provider.connectionsMax || provider.connectionsConfigured;
-              const share = (count: number) => (max ? (count / max) * 100 : 0);
-              const tone = TONE_COLOR[activity.tone];
-              // A working server shows its counts; any other leads with
-              // the word for its state, and the counts follow.
-              const working = activity.tone === "accent";
-              return (
-                <div
-                  key={`${provider.host}:${provider.port}`}
-                  className={cn(
-                    "flex flex-col gap-[10px] px-4 pt-[13px] pb-[15px]",
-                    index > 0 && "border-t border-wv-card-line",
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-[10px] font-wv-mono text-[15px] leading-5 font-medium">
-                    <Square color={tone} size={8} />
-                    <span className="min-w-0 truncate">{provider.host}</span>
-                    <span
-                      className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted"
-                      style={working ? undefined : { color: tone }}
-                    >
-                      {working ? activity.fraction : activity.word}
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <Bar
-                      percent={share(provider.connectionsOpen)}
-                      color={WV.green}
-                      height={10}
-                      live
-                    />
-                    <Bar
-                      percent={share(provider.connectionsBusy)}
-                      color={WV.info}
-                      height={10}
-                      live
-                      className="absolute inset-0"
-                      style={{ backgroundImage: "none" }}
-                    />
-                  </div>
-                  {working ? null : (
-                    <div className="font-wv-mono text-[12px] leading-4 text-wv-muted">
-                      {activity.fraction}
-                    </div>
-                  )}
-                  {activity.cause ? (
-                    <div
-                      className="font-wv-mono text-[12px] leading-4"
-                      style={{ color: tone }}
-                    >
-                      {activity.cause}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
+            <div className="mt-2 flex justify-between font-wv-mono text-[12px] leading-4 text-wv-muted">
+              <span>{t("next.overview.minuteAgo")}</span>
+              <span>{t("next.timeline.now")}</span>
+            </div>
           </Card>
-        </>
-      )}
 
-      <GroupHeading>{t("next.storage.title")}</GroupHeading>
-      <Card>
-        {mounts.length === 0 ? (
-          <div className="px-4 py-[14px] text-[13px] text-wv-muted">
-            {t("next.storage.noneConfigured")}
-          </div>
-        ) : (
-          mounts.map((mount, index) => {
-            const percent =
-              mount.capacity && mount.capacity.totalBytes > 0
-                ? (mount.capacity.usedBytes / mount.capacity.totalBytes) * 100
-                : 0;
-            const color = mount.capacity ? usageColor(percent) : WV.inert;
-            return (
+          <Card className="mt-2 grid grid-cols-2">
+            {figures.map((figure, index) => (
               <div
-                key={mount.key}
-                title={mount.paths.join("\n")}
+                key={figure.eyebrow}
                 className={cn(
-                  "flex flex-col gap-[10px] px-4 pt-[13px] pb-[15px]",
-                  index > 0 && "border-t border-wv-card-line",
+                  "min-w-0 px-4 pt-[14px] pb-[15px]",
+                  index % 2 === 1 && "border-l border-wv-card-line",
+                  index >= 2 && "border-t border-wv-card-line",
                 )}
               >
-                <div className="flex min-w-0 items-center gap-[10px] font-wv-mono text-[15px] leading-5 font-medium">
-                  <Square color={color} size={8} />
-                  <MiddleCut path={mount.label} />
-                  <span className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted">
-                    {mount.capacity
-                      ? t("next.storage.usage", {
-                          percent: Math.round(percent),
-                          free: formatSize(mount.capacity.freeBytes),
-                        })
-                      : null}
-                  </span>
+                <div className="font-wv-title text-[11px] leading-[14px] font-semibold tracking-[0.1em] text-wv-muted uppercase">
+                  {figure.eyebrow}
                 </div>
-                {mount.capacity ? (
-                  <Bar
-                    percent={percent}
-                    color={color}
-                    height={10}
-                    label={mount.label}
-                  />
-                ) : (
-                  <div className="text-[12.5px] leading-[18px] text-wv-error-text">
-                    {mount.error ?? t("next.storage.noCapacity")}
+                <div
+                  className={cn(
+                    "mt-[7px] font-wv-mono text-[21px] leading-[25px] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]",
+                    figure.valueClassName,
+                  )}
+                >
+                  {figure.value}
+                  {figure.unit === undefined ? null : (
+                    <span className="ml-[6px] text-[13px] font-normal tracking-normal text-wv-muted">
+                      {figure.unit}
+                    </span>
+                  )}
+                </div>
+                {figure.note === undefined ? null : (
+                  <div className="wv-tap-kids mt-1 font-wv-mono text-[12px] leading-[17px] [overflow-wrap:anywhere] text-wv-muted">
+                    {figure.note}
                   </div>
                 )}
-                {mount.capacity && mount.caveat ? (
-                  <div
-                    data-testid="storage-capacity-caveat"
-                    className="text-[12.5px] leading-[18px] text-wv-warn"
-                  >
-                    {t(CAVEAT_NOTE[mount.caveat])}
-                  </div>
-                ) : null}
               </div>
-            );
-          })
-        )}
-      </Card>
-      <GroupHeading aside={last30.aside}>
-        {t("next.overview.last30")}
-      </GroupHeading>
-      <Card>{last30.chart}</Card>
+            ))}
+          </Card>
+        </div>
+
+        <div className="flex flex-col @min-[54rem]:-ml-4">
+          {providers.length === 0 ? null : (
+            <>
+              <GroupHeading aside={providersAside}>
+                {t("next.rail.providers")}
+              </GroupHeading>
+              <Card>
+                {providersByActivity(providers).map((provider, index) => {
+                  const activity = providerActivityLabel(provider, t, now);
+                  const max =
+                    provider.connectionsMax || provider.connectionsConfigured;
+                  const share = (count: number) =>
+                    max ? (count / max) * 100 : 0;
+                  const tone = TONE_COLOR[activity.tone];
+                  // A working server shows its counts; any other leads with
+                  // the word for its state, and the counts follow.
+                  const working = activity.tone === "accent";
+                  return (
+                    <div
+                      key={`${provider.host}:${provider.port}`}
+                      className={cn(
+                        "flex flex-col gap-[10px] px-4 pt-[13px] pb-[15px]",
+                        index > 0 && "border-t border-wv-card-line",
+                      )}
+                    >
+                      <div className={NAME_ROW}>
+                        <span className={NAME}>
+                          <Square color={tone} size={8} />
+                          <span className="min-w-0 truncate">
+                            {provider.host}
+                          </span>
+                        </span>
+                        <span
+                          className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted"
+                          style={working ? undefined : { color: tone }}
+                        >
+                          {working ? activity.fraction : activity.word}
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <Bar
+                          percent={share(provider.connectionsOpen)}
+                          color={WV.green}
+                          height={10}
+                          live
+                        />
+                        <Bar
+                          percent={share(provider.connectionsBusy)}
+                          color={WV.info}
+                          height={10}
+                          live
+                          className="absolute inset-0"
+                          style={{ backgroundImage: "none" }}
+                        />
+                      </div>
+                      {working ? null : (
+                        <div className="font-wv-mono text-[12px] leading-4 text-wv-muted">
+                          {activity.fraction}
+                        </div>
+                      )}
+                      {activity.cause ? (
+                        <div
+                          className="font-wv-mono text-[12px] leading-4"
+                          style={{ color: tone }}
+                        >
+                          {activity.cause}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </Card>
+            </>
+          )}
+
+          <GroupHeading>{t("next.storage.title")}</GroupHeading>
+          <Card>
+            {mounts.length === 0 ? (
+              <div className="px-4 py-[14px] text-[13px] text-wv-muted">
+                {t("next.storage.noneConfigured")}
+              </div>
+            ) : (
+              mounts.map((mount, index) => {
+                const percent =
+                  mount.capacity && mount.capacity.totalBytes > 0
+                    ? (mount.capacity.usedBytes / mount.capacity.totalBytes) *
+                      100
+                    : 0;
+                const color = mount.capacity ? usageColor(percent) : WV.inert;
+                return (
+                  <div
+                    key={mount.key}
+                    title={mount.paths.join("\n")}
+                    className={cn(
+                      "flex flex-col gap-[10px] px-4 pt-[13px] pb-[15px]",
+                      index > 0 && "border-t border-wv-card-line",
+                    )}
+                  >
+                    <div className={NAME_ROW}>
+                      <span className={NAME}>
+                        <Square color={color} size={8} />
+                        <MiddleCut path={mount.label} />
+                      </span>
+                      <span className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted">
+                        {mount.capacity
+                          ? t("next.storage.usage", {
+                              percent: Math.round(percent),
+                              free: formatSize(mount.capacity.freeBytes),
+                            })
+                          : null}
+                      </span>
+                    </div>
+                    {mount.capacity ? (
+                      <Bar
+                        percent={percent}
+                        color={color}
+                        height={10}
+                        label={mount.label}
+                      />
+                    ) : (
+                      <div className="text-[12.5px] leading-[18px] text-wv-error-text">
+                        {mount.error ?? t("next.storage.noCapacity")}
+                      </div>
+                    )}
+                    {mount.capacity && mount.caveat ? (
+                      <div
+                        data-testid="storage-capacity-caveat"
+                        className="text-[12.5px] leading-[18px] text-wv-warn"
+                      >
+                        {t(CAVEAT_NOTE[mount.caveat])}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+            )}
+          </Card>
+          <GroupHeading aside={last30.aside}>
+            {t("next.overview.last30")}
+          </GroupHeading>
+          <Card>{last30.chart}</Card>
+        </div>
+      </div>
     </div>
   );
 });

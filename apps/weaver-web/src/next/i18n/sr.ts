@@ -574,6 +574,7 @@ export const nextSr: LocaleDictionary = {
   "next.analyzer.report": "Извештај",
   "next.job.download": "Преузми",
   "next.job.downloadFileTitle": "Преузми {{name}}",
+  "next.job.openFileTitle": "Отвори {{name}}",
   "next.job.fileSaving": "Чување: {{name}}",
   "next.job.copiedPath": "Путања за {{name}} је копирана",
   "next.job.copy": "Копирај",

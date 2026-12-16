@@ -575,6 +575,7 @@ export const nextDe: LocaleDictionary = {
   "next.analyzer.report": "Bericht",
   "next.job.download": "Herunterladen",
   "next.job.downloadFileTitle": "{{name}} herunterladen",
+  "next.job.openFileTitle": "{{name}} öffnen",
   "next.job.fileSaving": "{{name}} wird gespeichert",
   "next.job.copiedPath": "Pfad von {{name}} kopiert",
   "next.job.copy": "Kopieren",

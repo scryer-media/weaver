@@ -587,6 +587,7 @@ export const nextRu: LocaleDictionary = {
   "next.analyzer.report": "Отчёт",
   "next.job.download": "Скачать",
   "next.job.downloadFileTitle": "Скачать {{name}}",
+  "next.job.openFileTitle": "Открыть {{name}}",
   "next.job.fileSaving": "Сохранение {{name}}",
   "next.job.copiedPath": "Путь к {{name}} скопирован",
   "next.job.copy": "Копировать",

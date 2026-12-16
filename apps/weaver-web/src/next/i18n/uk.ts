@@ -616,6 +616,7 @@ export const nextUk: LocaleDictionary = {
   "next.analyzer.report": "Звіт",
   "next.job.download": "Завантажити",
   "next.job.downloadFileTitle": "Завантажити {{name}}",
+  "next.job.openFileTitle": "Відкрити {{name}}",
   "next.job.fileSaving": "Збереження {{name}}",
   "next.job.copiedPath": "Шлях до {{name}} скопійовано",
   "next.job.copy": "Копіювати",

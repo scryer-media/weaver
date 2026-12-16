@@ -570,6 +570,7 @@ export const nextNl: LocaleDictionary = {
   "next.analyzer.report": "Rapport",
   "next.job.download": "Downloaden",
   "next.job.downloadFileTitle": "{{name}} downloaden",
+  "next.job.openFileTitle": "{{name}} openen",
   "next.job.fileSaving": "{{name}} opslaan",
   "next.job.copiedPath": "Pad van {{name}} gekopieerd",
   "next.job.copy": "Kopiëren",

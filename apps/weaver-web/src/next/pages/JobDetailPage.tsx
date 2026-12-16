@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
-  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -144,6 +143,7 @@ import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { DownloadSummaryPanel } from "../components/DownloadSummary";
 import { JobRouteFlow } from "../features/networking/JobRouteFlow";
+import { JobOutputFiles, type OutputFile } from "./JobOutputFiles";
 import { ProxyEditorFor } from "./settings/panels/ProxiesPanel";
 import type { DownloadSummaryData } from "../data/download-summary";
 
@@ -159,22 +159,6 @@ import type { DownloadSummaryData } from "../data/download-summary";
  * one alike, so the same screen serves a download in flight and an entry in
  * history without branching into two pages.
  */
-
-// The relative-size bar is the one cell here carrying no value of its own, so
-// it is the one that goes when a phone cannot hold four tracks.
-const FILE_COLUMNS = {
-  base: "minmax(0, 1fr) 62px 34px 34px",
-  sm: "minmax(0, 1fr) 68px 112px 78px",
-};
-
-// A file's actions fill their columns: an icon alone on a phone, the icon
-// and its label from `sm` up.
-const FILE_ACTION =
-  "w-full px-0 sm:px-3 [&>svg]:mr-0 sm:[&>svg]:mr-[7px] [&>svg]:ml-0 sm:[&>svg]:-ml-[2px]";
-
-function FileActionLabel({ children }: { children: ReactNode }) {
-  return <span className="sr-only sm:not-sr-only">{children}</span>;
-}
 
 // A log needs its clock and its message; the machine-readable kind is what a
 // narrow screen can do without, so its tone moves onto the message instead.
@@ -232,12 +216,6 @@ interface JobSnapshot {
   serverAttribution?: ServerContribution[];
   /** Null while queued, and for an entry from before it was kept. */
   downloadSummary?: DownloadSummaryData | null;
-}
-
-interface OutputFile {
-  name: string;
-  path: string;
-  sizeBytes: number;
 }
 
 /** One page of a job's output files, with the totals of all of them. */
@@ -1942,98 +1920,28 @@ export function JobDetail({
           </DetailBlock>
         ) : null}
 
-        <DetailBlock
-          id="files"
-          title={t("next.job.outputFiles")}
-          note={
-            fileTotal === 0
-              ? t("next.job.nothingWritten")
-              : `${countLabel(t, "next.job.fileCount", fileTotal)} · ${formatSize(firstFiles?.totalBytes ?? 0)}`
+        <JobOutputFiles
+          files={files}
+          fileTotal={fileTotal}
+          totalBytes={firstFiles?.totalBytes ?? 0}
+          outputDir={outputDir}
+          archived={entryArchived}
+          touch={touch}
+          more={
+            showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
+              <ShowMore
+                label={t("next.job.showMore")}
+                testId={jobIds.jobFilesShowMore}
+                disabled={loadingMore !== null}
+                onClick={() => {
+                  void loadMoreFiles();
+                }}
+              />
+            ) : null
           }
-          right={outputDir ?? undefined}
-        >
-          {files.length === 0 ? (
-            touch ? null : (
-              <span className="text-[12.5px] text-wv-muted">
-                {t("next.job.filesAppear")}
-              </span>
-            )
-          ) : (
-            <>
-              {files.map((file) => (
-                <GridRow
-                  key={file.path}
-                  columns={FILE_COLUMNS}
-                  gap={14}
-                  className="h-[38px] border-t border-wv-hairline"
-                  title={file.path}
-                >
-                  <div className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg">
-                    {file.name}
-                  </div>
-                  <div className="text-right font-wv-mono text-[12px] text-wv-muted">
-                    {formatSize(file.sizeBytes)}
-                  </div>
-                  {/* A file of an archived entry is only a record: nothing to fetch. */}
-                  {entryArchived ? (
-                    <span
-                      data-testid={jobIds.jobFileArchived}
-                      className="text-right font-wv-mono text-[11px] whitespace-nowrap text-wv-muted uppercase"
-                    >
-                      {t("next.job.fileRemoved")}
-                    </span>
-                  ) : (
-                    <SecondaryButton
-                      icon="downloadFile"
-                      size="compact"
-                      title={t("next.job.downloadFileTitle", {
-                        name: file.name,
-                      })}
-                      onClick={() => downloadOutputFile(file)}
-                      className={FILE_ACTION}
-                    >
-                      <FileActionLabel>
-                        {t("next.job.download")}
-                      </FileActionLabel>
-                    </SecondaryButton>
-                  )}
-                  {/* Nor a path to copy: nothing is there any more. */}
-                  {entryArchived ? (
-                    <span aria-hidden="true" />
-                  ) : (
-                    <SecondaryButton
-                      icon="copy"
-                      size="compact"
-                      title={t("next.job.copyPathTitle")}
-                      onClick={() => {
-                        void copyText(file.path).then((taken) =>
-                          setReport(
-                            taken
-                              ? t("next.job.copiedPath", { name: file.name })
-                              : t("next.system.copyFailed"),
-                          ),
-                        );
-                      }}
-                      className={FILE_ACTION}
-                    >
-                      <FileActionLabel>{t("next.job.copy")}</FileActionLabel>
-                    </SecondaryButton>
-                  )}
-                </GridRow>
-              ))}
-              {showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
-                <ShowMore
-                  label={t("next.job.showMore")}
-                  testId={jobIds.jobFilesShowMore}
-                  disabled={loadingMore !== null}
-                  onClick={() => {
-                    void loadMoreFiles();
-                  }}
-                />
-              ) : null}
-            </>
-          )}
-        </DetailBlock>
+          onDownload={downloadOutputFile}
+          onReport={setReport}
+        />
 
         <DetailBlock
           id="log"

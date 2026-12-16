@@ -576,6 +576,7 @@ export const nextCs: LocaleDictionary = {
   "next.analyzer.report": "Zpráva",
   "next.job.download": "Stáhnout",
   "next.job.downloadFileTitle": "Stáhnout {{name}}",
+  "next.job.openFileTitle": "Otevřít {{name}}",
   "next.job.fileSaving": "Ukládání {{name}}",
   "next.job.copiedPath": "Cesta k {{name}} zkopírována",
   "next.job.copy": "Kopírovat",

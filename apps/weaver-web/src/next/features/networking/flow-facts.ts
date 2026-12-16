@@ -11,8 +11,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "urql";
 import { LEG_PUBLIC_ADDRESS } from "@/graphql/networking";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
+  closedPath,
   OUTBOUND_CONSUMER,
   type ConsumerKind,
   type Egress,
@@ -21,8 +23,16 @@ import {
   type NetworkFlow,
   type NetworkRoute,
   type PoolMemberFlow,
+  type ProxyPool,
+  type Rung,
 } from "@/lib/networking";
+import { proxyFaultSentence } from "@/lib/proxy-fault";
+import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
+import { formatRate, stateColor, stateLabel } from "./presentation";
+import { networkIds } from "@/next/testids";
+import type { IconName } from "../../components/icons";
+import { countLabel } from "../../i18n/labels";
 
 export type FlowConsumer = {
   key: string;
@@ -311,4 +321,328 @@ export function usePublicChecks(legs: LegFlow[]) {
     });
   };
   return { checks, heldCheck, checkPublic };
+}
+
+/** One way through a leg: a rung of its ladder, or going direct. */
+export type Way = { index: number; rung: Rung | null; status: string };
+
+/** A leg's ways in the order it tries them: its rungs, then going direct where it may. */
+export function legWays(leg: LegFlow): Way[] {
+  const rungs = leg.path.kind === "DIRECT" ? [] : leg.path.rungs;
+  return [
+    ...rungs.map((rung, index) => ({
+      index,
+      rung,
+      status: rungStatus(leg, index, false),
+    })),
+    ...(leg.path.kind === "DIRECT" || leg.path.directFallback
+      ? [
+          {
+            index: rungs.length,
+            rung: null,
+            status: rungStatus(leg, rungs.length, true),
+          },
+        ]
+      : []),
+  ];
+}
+
+/** The states a box is drawn as failed in. */
+export const FAILED_STATES = new Set(["DOWN", "FAILING", "COOLDOWN"]);
+
+/** The way a leg goes now: the one carrying it, else the first that has not failed, else its first. */
+export function wayInUse(ways: Way[]): number {
+  const active = ways.findIndex((way) => way.status === "ACTIVE");
+  if (active >= 0) return active;
+  const standing = ways.findIndex((way) => !FAILED_STATES.has(way.status));
+  return standing >= 0 ? standing : 0;
+}
+
+/**
+ * What the line out of a leg's egress says: its connections while the leg
+ * holds them open, else where its share went when it is down.
+ */
+export function linkWords(
+  t: Translate,
+  leg: LegFlow,
+  holds: boolean,
+  open: boolean,
+): string | undefined {
+  if (!open && leg.state === "DOWN") {
+    return holds
+      ? t("next.networking.flow.parkedHold")
+      : t("next.networking.flow.shareMoved");
+  }
+  return sustained(leg.consumer)
+    ? t("next.networking.flow.connections", {
+        open: leg.open,
+        target: leg.target,
+      })
+    : undefined;
+}
+
+/** A route's last line: how many fallbacks its legs have, and the DNS it asks. */
+export function routeFooter(
+  t: Translate,
+  waysOf: Way[][],
+  route: NetworkRoute | null | undefined,
+  dnsProfiles: FlowDnsProfile[] | undefined,
+): string {
+  const fallbacks = Math.max(0, ...waysOf.map((ways) => ways.length - 1));
+  const dnsProfile = dnsProfiles?.find(
+    (candidate) =>
+      candidate.id === (route?.dnsProfileId ?? SYSTEM_DNS_PROFILE_ID),
+  );
+  return [
+    fallbacks
+      ? countLabel(t, "next.networking.flow.fallbacks", fallbacks)
+      : t("next.networking.flow.noFallback"),
+    ...(dnsProfile
+      ? [`${t("next.networking.flow.dnsAsk")} ${dnsProfile.name}`]
+      : []),
+  ].join(" · ");
+}
+
+/** What a leg's endpoint says besides its name: the address it left from, its pin, and why it is down. */
+export function legEnds(t: Translate, leg: LegFlow): string {
+  return [
+    ...(leg.sourceAddress
+      ? [
+          t("next.networking.flow.sourceAddress", {
+            address: leg.sourceAddress,
+          }),
+        ]
+      : []),
+    ...(leg.pinnedAddress
+      ? [`${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`]
+      : []),
+    ...(leg.reason ? [leg.reason] : []),
+  ].join(" · ");
+}
+
+/** The address the internet sees a leg at: one checked just now first, else the one trackers and peers report. */
+export function publicLine(
+  t: Translate,
+  leg: LegFlow,
+  check: PublicCheck | null,
+  name: (id: number) => string,
+): string | null {
+  if (check?.kind === "answer") {
+    return check.answer.proxyId === null
+      ? t("next.networking.flow.publicChecked", {
+          address: check.answer.address,
+        })
+      : t("next.networking.flow.publicCheckedVia", {
+          address: check.answer.address,
+          proxy: name(check.answer.proxyId),
+        });
+  }
+  return leg.publicAddress
+    ? t("next.networking.flow.publicReported", {
+        address: leg.publicAddress,
+      })
+    : null;
+}
+
+/** One box of a way: what it stands for, what it says, what it is doing, and what picking it edits. */
+export type FlowStep = {
+  key: string;
+  icon: IconName;
+  title: string;
+  detail: string;
+  state: string;
+  stateTestId?: string;
+  target?: FlowTarget;
+};
+
+/** The box a leg leaves from: its egress, and its address. */
+export function egressStep(
+  t: Translate,
+  egress: Egress,
+  direct: boolean,
+): FlowStep {
+  return {
+    key: `egress:${egress.id}`,
+    icon: "egress",
+    title: egress.name,
+    detail: [
+      ...(direct ? [t("next.networking.route.direct")] : []),
+      ...(egress.addresses?.length
+        ? egress.addresses
+        : [
+            egress.sourceAddress ||
+              egress.interfaceName ||
+              t("next.networking.binding.system"),
+          ]),
+    ].join(" · "),
+    state: egress.health,
+    stateTestId: networkIds.flowEgress(egress.id, egress.health),
+    target: { kind: "egress", id: egress.id },
+  };
+}
+
+/** The proxy boxes of one rung: its pool, or each proxy of its chain. */
+export function rungSteps(
+  t: Translate,
+  leg: LegFlow,
+  way: Way,
+  shared: {
+    profiles: ProxyProfile[];
+    pools: ProxyPool[];
+    flow: Pick<NetworkFlow, "pools">;
+  },
+  name: (id: number) => string,
+  poolName: (id: number | null) => string,
+): FlowStep[] {
+  const rung = way.rung;
+  if (!rung) return [];
+  const profile = (id: number | null) =>
+    shared.profiles.find((candidate) => candidate.id === id);
+  const hop = leg.failingHops?.find(
+    (candidate) => candidate.rung === way.index,
+  );
+  const failing = hop && {
+    ...hop,
+    reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
+  };
+  const rungTestId = (state: string) =>
+    networkIds.flowRung(leg.position, way.index, state);
+  if (rung.kind === "POOL") {
+    const pool = shared.pools.find((candidate) => candidate.id === rung.poolId);
+    const state = pool?.enabled === false ? "DISABLED" : way.status;
+    const live = shared.flow.pools.find(
+      (candidate) =>
+        candidate.poolId === rung.poolId && candidate.egressId === leg.egressId,
+    );
+    const held = (live?.members ?? []).reduce(
+      (sum, member) => sum + member.open,
+      0,
+    );
+    return [
+      {
+        key: `pool:${way.index}`,
+        icon: "proxies",
+        title: poolName(rung.poolId),
+        detail: [
+          ...(held > 0
+            ? [countLabel(t, "next.networking.flow.holding", held)]
+            : []),
+          ...(failing ? [failing.reason] : []),
+        ].join(" · "),
+        state,
+        stateTestId: rungTestId(state),
+        target:
+          rung.poolId != null ? { kind: "pool", id: rung.poolId } : undefined,
+      },
+    ];
+  }
+  const ids =
+    rung.kind === "CHAIN"
+      ? rung.chainIds
+      : rung.proxyId == null
+        ? []
+        : [rung.proxyId];
+  const failingAt = failing ? ids.indexOf(failing.proxyId) : -1;
+  return ids.map((id, position) => {
+    const enabled = profile(id)?.enabled !== false;
+    const state =
+      rung.kind === "CHAIN"
+        ? hopState(position, failingAt, way.status, enabled)
+        : enabled
+          ? way.status
+          : "DISABLED";
+    const kind = profile(id)?.kind;
+    return {
+      key: `proxy:${way.index}:${id}`,
+      icon: "proxies",
+      title: name(id),
+      detail: [
+        ...(kind ? [proxyLabels[kind]] : []),
+        ...(failing && (position === failingAt || failingAt < 0)
+          ? [failing.reason]
+          : []),
+      ].join(" · "),
+      state,
+      stateTestId: rungTestId(state),
+      target: { kind: "proxy", id },
+    };
+  });
+}
+
+/** The icon of the box a route ends at: peers for torrents, a server, or a feed. */
+export function endpointIcon(kind: ConsumerKind): IconName {
+  return consumerType(kind) === "TORRENT"
+    ? "downloads"
+    : kind === "SERVER" || kind === "SERVER_POSTING"
+      ? "providers"
+      : "rss";
+}
+
+/** The names a way's boxes go by: a proxy's own, or its number; a pool's, or the word for one. */
+export function stepNames(
+  t: Translate,
+  shared: { profiles: ProxyProfile[]; pools: ProxyPool[] },
+) {
+  const name = (id: number) =>
+    shared.profiles.find((candidate) => candidate.id === id)?.name ??
+    t("next.networking.proxyNumber", { id });
+  const poolName = (id: number | null) =>
+    t("next.networking.flow.poolRung", {
+      name:
+        shared.pools.find((pool) => pool.id === id)?.name ??
+        t("next.networking.flow.pool"),
+    });
+  return { name, poolName };
+}
+
+/** What a route carries, and whether a kill switch holds it. */
+export function routeKind(
+  t: Translate,
+  consumer: { kind: ConsumerKind },
+  legs: LegFlow[],
+): string {
+  return [
+    t(TYPE_KEYS[consumerType(consumer.kind)]),
+    ...(legs.some((leg) => closedPath(leg.path))
+      ? [t("next.networking.killSwitch")]
+      : []),
+  ].join(" · ");
+}
+
+/**
+ * What a route's card says at its top right, and in which colour: its rate
+ * while it carries connections it holds open, amber when on a fallback, else
+ * its state.
+ */
+export function routeHead(
+  t: Translate,
+  flow: Pick<NetworkFlow, "legs">,
+  consumer: { key: string },
+  legs: LegFlow[],
+  waysOf: Way[][],
+): { text: string; color: string } {
+  const state = consumerState(flow, consumer);
+  if (state === "ACTIVE" && sustained(consumer.key)) {
+    const rate = legs.reduce((sum, leg) => sum + (leg.bytesPerSecond ?? 0), 0);
+    const onFallback = waysOf.some(
+      (ways) => wayInUse(ways) > 0 && ways[wayInUse(ways)]?.status === "ACTIVE",
+    );
+    return {
+      text: formatRate(rate),
+      color: onFallback ? stateColor("COOLDOWN") : stateColor("UP"),
+    };
+  }
+  const shown =
+    state === "DOWN" && legs.some((leg) => leg.state === "BLOCKED")
+      ? "BLOCKED"
+      : state;
+  return {
+    text: stateLabel(t, shown),
+    color: state === "IDLE" ? "var(--color-wv-secondary)" : stateColor(shown),
+  };
+}
+
+/** How thick a carrying line is for the connections open on it. */
+export function linkThickness(open: number): number {
+  return Math.min(16, Math.round(3 + (open * 2) / 9));
 }

@@ -553,6 +553,7 @@ export const nextDa: LocaleDictionary = {
   "next.analyzer.report": "Rapport",
   "next.job.download": "Download",
   "next.job.downloadFileTitle": "Download {{name}}",
+  "next.job.openFileTitle": "Åbn {{name}}",
   "next.job.fileSaving": "Gemmer {{name}}",
   "next.job.copiedPath": "Stien til {{name}} er kopieret",
   "next.job.copy": "Kopiér",

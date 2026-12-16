@@ -551,6 +551,7 @@ export const nextSv: LocaleDictionary = {
   "next.analyzer.report": "Rapport",
   "next.job.download": "Ladda ner",
   "next.job.downloadFileTitle": "Ladda ner {{name}}",
+  "next.job.openFileTitle": "Öppna {{name}}",
   "next.job.fileSaving": "Sparar {{name}}",
   "next.job.copiedPath": "Kopierade sökvägen till {{name}}",
   "next.job.copy": "Kopiera",
