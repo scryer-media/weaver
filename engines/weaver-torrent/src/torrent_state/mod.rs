@@ -469,6 +469,36 @@ pub(crate) struct RunCounters {
 }
 
 impl ManagedTorrentShared {
+    /// The check of `files` is past what was saved and reads them back.
+    /// When any of them is there, nothing saved vouching for it, that is
+    /// a full check to libtorrent, which stops announcing before it
+    /// (`torrent::on_resume_data_checked`, src/torrent.cpp:2332-2335 and
+    /// :2478-2486; `check_fastresume`, src/mmap_disk_io.cpp:1153-1161,
+    /// RC_2_1): the tracker task held for the first run stops here, which
+    /// sends `stopped` to each tracker that answered its `started`, and
+    /// the run starts a new presence once checked. A route move's task
+    /// goes on: a move is not a start.
+    fn full_check_begins(&self, files: &crate::type_aliases::FileStorage, file_count: usize) {
+        if self.held_trackers.lock().is_none() || self.handed_over.load(Ordering::Relaxed) {
+            return;
+        }
+        // libtorrent `has_any_file`, src/storage_utils.cpp:642-669: a file
+        // of any length but zero.
+        let any_file = self.spawner.block_in_place(|| {
+            (0..file_count).any(|file| {
+                files
+                    .stamp(file)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|stamp| stamp.len > 0)
+            })
+        });
+        if any_file {
+            let held = self.held_trackers.lock().take();
+            drop(held);
+        }
+    }
+
     /// The torrent does not go live from its check: the connections its
     /// fetch kept close, and the tracker task it holds stops.
     pub(crate) fn not_going_live(&self) {
@@ -1077,8 +1107,15 @@ impl ManagedTorrent {
                             // beside the others.
                             // Readers of the state see it move to checking
                             // the files as the check waits its turn.
-                            let check_result =
-                                init.check(&|| t.state_change_notify.notify_waiters()).await;
+                            let check_result = init
+                                .check(&|| {
+                                    t.shared.full_check_begins(
+                                        &init.files,
+                                        init.metadata.file_infos.len(),
+                                    );
+                                    t.state_change_notify.notify_waiters()
+                                })
+                                .await;
 
                             match check_result {
                                 Ok(mut paused) => {
@@ -1206,8 +1243,18 @@ impl ManagedTorrent {
                     // The run takes the peer source the session makes for
                     // it now, as it starts, over the tracker task the
                     // torrent held, if it held one.
+                    let goes_on = t.shared.held_trackers.lock().is_some();
                     let peer_rx = session.peer_source_managed_torrent(t, true);
                     let paused = g.state.take().assert_paused();
+                    // What the connections kept while it checked received
+                    // counts in what the torrent moved. A run that starts a
+                    // new presence at its trackers announces none of it:
+                    // libtorrent clears the stats as it starts announcing
+                    // (`torrent::start_announcing`, src/torrent.cpp:10802-10804,
+                    // RC_2_1).
+                    if !goes_on {
+                        t.shared.take_unasked();
+                    }
                     // The run's announces count from here, unless it is the
                     // first after a route move handed them over: those go on.
                     if !t
@@ -1218,11 +1265,11 @@ impl ManagedTorrent {
                         *t.shared.announced_from.lock() = *t.shared.moved.lock();
                         t.shared.announcing.forget();
                     }
-                    // What the connections kept while it checked received
-                    // is this run's to announce: libtorrent counts it on
-                    // arrival, in the stats a magnet's announces carry on
-                    // with as it goes live (`torrent::start_announcing`
-                    // returns early while announcing, src/torrent.cpp:10784).
+                    // One that goes on with the presence its fetch began
+                    // announces it: libtorrent counts it on arrival, in the
+                    // stats a magnet's announces carry on with as it goes
+                    // live (`torrent::start_announcing` returns early while
+                    // announcing, src/torrent.cpp:10784).
                     t.shared.take_unasked();
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let live = TorrentStateLive::new(paused, tx, token.clone())?;
