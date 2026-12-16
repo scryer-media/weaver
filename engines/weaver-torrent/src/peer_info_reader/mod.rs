@@ -91,11 +91,13 @@ pub(crate) async fn read_metainfo_from_peer(
     client_name_and_version: String,
     slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
+    let info_hashes = fetch.info_hashes;
     read_metainfo_over(
         addr,
         peers,
         peer_id,
         fetch,
+        info_hashes,
         peer_connection_options,
         spawner,
         connector,
@@ -123,11 +125,13 @@ pub(crate) async fn read_metainfo_from_incoming(
     client_name_and_version: String,
     slot: ConnectionSlot,
 ) -> anyhow::Result<Fetched> {
+    let info_hashes = fetch.info_hashes;
     read_metainfo_over(
         incoming.addr,
         peers,
         peer_id,
         fetch,
+        info_hashes,
         peer_connection_options,
         spawner,
         connector,
@@ -143,13 +147,16 @@ pub(crate) async fn read_metainfo_from_incoming(
 /// connection is answered with the handshakes a fetch's connection gives,
 /// and kept as soon as the peer's handshake is in, as a fetch's connections
 /// are kept as it ends (libtorrent: a torrent whose metadata is in takes a
-/// peer that connects to it).
+/// peer that connects to it). It answers to every one of `info_hashes`,
+/// the metadata's: a hybrid's magnet that named one of its hashes is
+/// greeted by the other once its add's claim holds it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn keep_incoming_after(
     incoming: CheckedIncomingConnection,
     peers: Arc<PeerStates>,
     peer_id: Id20,
     fetch: Arc<MetadataFetch>,
+    info_hashes: InfoHashes,
     peer_connection_options: Option<PeerConnectionOptions>,
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
@@ -161,6 +168,7 @@ pub(crate) async fn keep_incoming_after(
         peers,
         peer_id,
         fetch,
+        info_hashes,
         peer_connection_options,
         spawner,
         connector,
@@ -268,13 +276,15 @@ impl std::fmt::Debug for KeptConnection {
 /// handed over whole, to be the torrent's own (libtorrent
 /// `torrent::set_metadata` keeps every connection, and `torrent::init`
 /// initializes each). With the metadata `in_hand` before it began, the
-/// connection is handed over once the peer's handshake is in.
+/// connection is handed over once the peer's handshake is in. The
+/// connection answers to `info_hashes`.
 #[allow(clippy::too_many_arguments)]
 async fn read_metainfo_over(
     addr: SocketAddr,
     peers: Arc<PeerStates>,
     peer_id: Id20,
     fetch: Arc<MetadataFetch>,
+    info_hashes: InfoHashes,
     peer_connection_options: Option<PeerConnectionOptions>,
     spawner: BlockingSpawner,
     connector: Arc<StreamConnector>,
@@ -290,7 +300,6 @@ async fn read_metainfo_over(
     let (writer_tx, writer_rx) = tokio::sync::mpsc::unbounded_channel::<WriterRequest>();
     let requests = Arc::new(Requests::new());
     let request_tx = writer_tx.clone();
-    let info_hashes = fetch.info_hashes;
     let transport = Arc::new(AtomicU8::new(0));
     let mut closing = Closing {
         swarm: fetch.swarm.clone(),

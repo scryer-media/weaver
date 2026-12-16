@@ -450,7 +450,6 @@ const FETCH_INCOMING_QUEUE: usize = 8;
 /// A magnet whose metadata is being fetched, as the listener sees it: what
 /// a connection greeting it is checked against, and where it is handed.
 pub(crate) struct FetchingMagnet {
-    pub info_hashes: InfoHashes,
     pub peer_id: Id20,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,

@@ -1687,7 +1687,6 @@ async fn a_fetch_with_its_queue_full_or_ended_refuses_the_next_connection() {
         .unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(super::FETCH_INCOMING_QUEUE);
     let magnet = super::FetchingMagnet {
-        info_hashes: hashes,
         peer_id: super::Id20::new([1; 20]),
         peer_opts: Default::default(),
         incoming: tx,
@@ -4170,6 +4169,148 @@ async fn the_peers_that_connect_while_the_hook_runs_join_the_torrents_list() {
     session.stop().await;
 }
 
+// A hybrid's magnet that named its v1 hash claims its v2 hash too once its
+// metadata is in. While its metadata hook runs, a peer that greets it by
+// the v2 hash, in plaintext or in a stream keyed to that hash, passes the
+// session's checks, is answered by the fetch under that hash, and is kept
+// as any peer that connects then.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_greets_a_magnet_by_the_hash_its_claim_grew_to_is_kept() {
+    use crate::{
+        core::v2_test_torrent::{TestTorrent, payload},
+        peer_info_reader::tests::MockPeer,
+        tests::embedder_util::isolated_session_opts,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut torrent = TestTorrent::new(
+        vec![("a", payload(40000, 1)), ("b", payload(9000, 2))],
+        16384,
+    );
+    torrent.hybrid = true;
+    let bytes = torrent.torrent_bytes();
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(&bytes).unwrap();
+    let hashes = parsed.info_hashes;
+    let info = bytes::Bytes::copy_from_slice(parsed.info.raw_bytes.as_ref());
+    let v1 = hashes.v1.unwrap();
+    let v2 = hashes.v2.unwrap().truncate_for_dht();
+    let dir = TempDir::with_prefix("grown_claim_greeted").unwrap();
+    // The fetch has a peer to dial, which never answers: the peers here
+    // connect to it.
+    let (dialled, _dials) = tokio::sync::mpsc::unbounded_channel();
+    let session = Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            socket_factory: Arc::new(crate::peer_info_reader::tests::Dialed(dialled)),
+            encryption: crate::mse::EncryptionPolicy::Allow,
+            connect: Some(super::ConnectionOptions {
+                enable_tcp: true,
+                enable_utp: None,
+                utp_on_demand: false,
+                peer_opts: None,
+            }),
+            ..isolated_session_opts(false)
+        },
+    )
+    .await
+    .unwrap();
+    let _held = holding_checks(&session).await;
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let add = fetching(
+        &session,
+        crate::core::hash_id::InfoHashes {
+            v1: Some(v1),
+            v2: None,
+        },
+        AddTorrentOptions {
+            initial_peers: Some(vec!["127.0.0.1:6881".parse().unwrap()]),
+            metadata_hook: Some(hook),
+            ..in_memory()
+        },
+    )
+    .await;
+    assert!(session.db.read().target_of(v2).is_none());
+    let mut source = MockPeer::answered(hand_to_fetch_from(&session, "10.0.0.1:6881", v1)).await;
+    source
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source.read_until_metadata_request().await;
+    source.send_piece(&info, piece.unwrap()).await;
+    learned.await.unwrap();
+
+    // Dials the session from `from` over a stream keyed to `skey` when one
+    // is given, greets by the v2 hash, and hands what passed the checks on
+    // as the listener does: the hash the answer greets with.
+    let dial_in = |from: &'static str, skey: Option<super::Id20>| {
+        let session = session.clone();
+        async move {
+            let from: std::net::SocketAddr = from.parse().unwrap();
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+            // Over uTP, from the port it listens on, so the torrent's list
+            // has where to dial it.
+            let checking = session.clone().check_incoming_connection(
+                from,
+                crate::stream_connect::ConnectionKind::Utp,
+                false,
+                reader,
+                writer,
+            );
+            let mut greeting = [0u8; 68];
+            let len = crate::peer_protocol::Handshake::new(v2, peer_id_of(from))
+                .serialize_unchecked_len(&mut greeting);
+            let greeting = &greeting[..len];
+            let (read, mut write) = crate::peer_info_reader::tests::halves(theirs);
+            // Our write half stays open while the test holds the connection.
+            let (checked, mut read, write): (_, _, Box<dyn Send>) = match skey {
+                None => {
+                    write.write_all(greeting).await.unwrap();
+                    (checking.await, read, Box::new(write))
+                }
+                Some(skey) => {
+                    let (checked, established) = tokio::join!(
+                        checking,
+                        crate::mse::initiate(
+                            read,
+                            write,
+                            &skey,
+                            crate::mse::outgoing_offer(crate::mse::EncryptionPolicy::Require),
+                            false,
+                            greeting,
+                        )
+                    );
+                    let established = established.unwrap();
+                    (checked, established.reader, Box::new(established.writer))
+                }
+            };
+            let (target, checked) = checked.unwrap();
+            let slot = session.connection_slots.try_accept().unwrap();
+            session.take_incoming(target, checked, slot, None);
+            let mut answer = [0u8; 68];
+            read.read_exact(&mut answer).await.unwrap();
+            let greets = super::Id20::new(answer[28..48].try_into().unwrap());
+            ((read, write), greets)
+        }
+    };
+    let (_plain, plain_greets) = dial_in("10.0.0.2:6881", None).await;
+    assert_eq!(plain_greets, v2);
+    let (_keyed, keyed_greets) = dial_in("10.0.0.3:6881", Some(v2)).await;
+    assert_eq!(keyed_greets, v2);
+
+    let _ = answer.send(Ok(crate::AfterMetadata {
+        output_folder: dir.path().into(),
+        ..Default::default()
+    }));
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    let saved = handle.resume_peers().unwrap();
+    for addr in ["10.0.0.2:6881", "10.0.0.3:6881"] {
+        let addr: std::net::SocketAddr = addr.parse().unwrap();
+        assert!(saved.peers.contains(&addr), "{addr}: {saved:?}");
+    }
+    session.stop().await;
+}
+
 // A connection the fetch kept that the torrent refuses as it goes live, a
 // peer banned meanwhile, closes as one the torrent does not allow, and is
 // counted once.
@@ -4329,7 +4470,6 @@ async fn a_peer_handed_to_a_fetch_that_let_go_is_refused_by_its_checking_torrent
     let (tx, rx) = tokio::sync::mpsc::channel(super::FETCH_INCOMING_QUEUE);
     drop(rx);
     let magnet = super::FetchingMagnet {
-        info_hashes: handle.info_hashes(),
         peer_id: handle.shared.peer_id,
         peer_opts: Default::default(),
         incoming: tx,

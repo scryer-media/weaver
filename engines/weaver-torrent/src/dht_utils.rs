@@ -291,6 +291,9 @@ pub(crate) struct LateIncoming {
     pub incoming: tokio::sync::mpsc::Receiver<IncomingForFetch>,
     pub peer_id: Id20,
     pub fetch: Arc<MetadataFetch>,
+    /// The metadata's hashes, which a late connection answers to: the
+    /// session hands it one that greets any hash the add's claim holds.
+    pub info_hashes: crate::core::hash_id::InfoHashes,
     pub peer_opts: PeerConnectionOptions,
     pub connector: Arc<StreamConnector>,
     pub client_name_and_version: String,
@@ -374,6 +377,7 @@ pub(crate) async fn keep_late_incoming(
                     peers.clone(),
                     late.peer_id,
                     late.fetch.clone(),
+                    late.info_hashes,
                     Some(late.peer_opts),
                     BlockingSpawner::new(1),
                     late.connector.clone(),
