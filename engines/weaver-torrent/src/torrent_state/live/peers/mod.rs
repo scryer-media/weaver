@@ -1076,7 +1076,7 @@ impl PeerStates {
         {
             return None;
         }
-        let _admission = self.admission.lock();
+        let _admission = self.deciding();
         let mut to = None;
         let Some((_, mut peer)) = self.states.remove_if(&handle, |_, peer| {
             to = peer.moves_to();
@@ -1791,7 +1791,7 @@ impl PeerStates {
     /// Piece `piece` failed its hash check and `blocks` are its blocks as
     /// read back: those of senders on the list are remembered, a sender
     /// that moved under the entry that holds it now
-    /// ([`Self::moved_senders`]). Returns the senders that had sent a block
+    /// ([`Self::for_senders`]). Returns the senders that had sent a block
     /// of it before with other bytes; see [`SmartBan::piece_failed`]. A
     /// sender no longer on the list blames nobody (libtorrent
     /// `smart_ban_plugin::on_read_failed_block`: "there is no peer with
@@ -1822,15 +1822,32 @@ impl PeerStates {
     /// its address, `smart_ban_plugin::on_read_failed_block`). A sender
     /// still listed, or one with several entries or none at its address,
     /// is left out. Walks the list once, and only when a sender left it.
-    pub(crate) fn moved_senders(
+    ///
+    /// `f` is called once for each peer among `senders`, with the handle it
+    /// sent under and the one it is listed at now, and once only for a peer
+    /// that sent under both. The senders are found and `f` runs under one
+    /// hold of the admission lock, so no entry moves in between and what
+    /// `f` does to the entry is not lost to a move. `f` takes no other
+    /// admission lock and makes no disk or network call.
+    pub(crate) fn for_senders(
         &self,
         senders: impl IntoIterator<Item = PeerHandle>,
-    ) -> HashMap<PeerHandle, PeerHandle> {
+        mut f: impl FnMut(PeerHandle, PeerHandle),
+    ) {
+        let senders: Vec<PeerHandle> = senders.into_iter().collect();
         let _deciding = self.deciding();
-        self.moved_senders_now(senders)
+        let moved = self.moved_senders_now(senders.iter().copied());
+        let mut done = HashSet::new();
+        for sent in senders {
+            let now = moved.get(&sent).copied().unwrap_or(sent);
+            if done.insert(now) {
+                f(sent, now);
+            }
+        }
     }
 
-    // [`Self::moved_senders`], with the admission lock held.
+    // Where the senders that moved are listed now (see [`Self::for_senders`]),
+    // with the admission lock held.
     fn moved_senders_now(
         &self,
         senders: impl IntoIterator<Item = PeerHandle>,
