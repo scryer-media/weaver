@@ -1794,31 +1794,44 @@ impl TorrentService {
     // it is behind the job, and what changed in its ledger and peers taken
     // before the session lets it go. Its tee stays with it, and writes its
     // own checkpoint when that is due, as it does in a session.
+    // Its saves are left out while its job's graph checkpoint is held or
+    // waits to retry, and due at the next tick.
     pub async fn detach(&self, torrent: &mut Live) {
-        self.leave(torrent, false).await;
+        self.leave(torrent, false, false).await;
+    }
+
+    // `detach` for a torrent leaving for good: its saves wait on its lane
+    // behind every write of its job, so they land before its removal.
+    pub(super) async fn detach_for_good(&self, torrent: &mut Live) {
+        self.leave(torrent, false, true).await;
     }
 
     // `detach` for a route move: the torrent goes on in another session, so
     // its trackers hear no `stopped`, and the session it joins goes on from
     // where its announces stand.
     pub(super) async fn move_out(&self, torrent: &mut Live) {
-        self.leave(torrent, true).await;
+        self.leave(torrent, true, false).await;
     }
 
-    async fn leave(&self, torrent: &mut Live, moving: bool) {
+    async fn leave(&self, torrent: &mut Live, moving: bool, for_good: bool) {
         let job_id = torrent.record.job_id;
         let now = self.inner.clock.unix_ms();
-        if self.inner.signal.take_unsaved_one(job_id)
-            && let Some(save) = self.queue_checkpoint(torrent, now)
-        {
-            self.checkpoint_landed(save).await;
+        if self.inner.signal.take_unsaved_one(job_id) {
+            let save = if for_good {
+                self.queue_checkpoint_behind(torrent, now)
+            } else {
+                self.queue_checkpoint(torrent, now)
+            };
+            if let Some(save) = save {
+                self.checkpoint_landed(save).await;
+            }
         }
         torrent.settle(now);
-        let landing = torrent
-            .attached
-            .is_some()
-            .then(|| self.queue_resume(torrent, now, true))
-            .flatten();
+        let landing = match (torrent.attached.is_some(), for_good) {
+            (false, _) => None,
+            (true, true) => self.queue_resume_behind(torrent, now),
+            (true, false) => self.queue_resume(torrent, now, true),
+        };
         if let Some(attached) = torrent.attached.take() {
             if moving {
                 attached.handle.hand_over();

@@ -11,7 +11,7 @@
 // ledgers and checkpoints queued on the torrents' lanes, the stops as one
 // write, and the removals.
 
-use super::checkpoints::{CheckpointSave, CheckpointTaken, Landing, Resume, take_checkpoint};
+use super::checkpoints::{CheckpointSave, CheckpointTaken, Resume, take_checkpoint};
 use super::disk_room::{DiskHeld, PlaceBatch, StartHold};
 use super::live::Live;
 use super::queue::QueueEnd;
@@ -473,9 +473,8 @@ pub(super) struct Gathered {
     // Stopped by a wind-down to the downloads alone, and by their goals.
     wound_down: Vec<JobId>,
     met: Vec<JobId>,
-    // Once queued: the seed-mode rows, the ledgers and the checkpoints.
+    // Once queued: the seed-mode rows, and the ledgers and checkpoints.
     seed_landing: Option<SeedLanding>,
-    landings: Vec<Landing>,
     saves: Vec<CheckpointSave>,
     // Each torrent's standing, by job, with its place in the queue.
     standings: Vec<(i64, Queued)>,
@@ -947,9 +946,11 @@ impl TorrentService {
     // What a walk took, queued before `live` is let go: the seed-mode rows
     // first, as one write that waits out every write queued before it, so
     // they land ahead of each torrent's ledger and checkpoint, as they did
-    // when written before those were queued; then each ledger and
-    // checkpoint on its torrent's lane, in the order taken. No await: no
-    // other taking of a torrent's state comes between.
+    // when written before those were queued; then the ledgers and
+    // checkpoints in batches on their torrents' lanes, in the order taken.
+    // No await: no other taking of a torrent's state comes between. The
+    // seed-mode write passes a held graph checkpoint, as every write of no
+    // lane does, and waits only for one waiting to retry, which ends.
     fn queue_taken(&self, live: &mut LiveMap, gathered: &mut Gathered) {
         if !gathered.seed.is_empty() {
             let writes = std::mem::take(&mut gathered.seed);
@@ -978,18 +979,19 @@ impl TorrentService {
                 }
             }
         }
-        for taken in gathered.taken.drain(..) {
-            match taken {
-                Taken::Resume(job_id, resume) => {
-                    gathered
-                        .landings
-                        .push(self.queue_taken_resume(job_id, resume));
-                }
-                Taken::Checkpoint(taken) => {
-                    gathered.saves.push(self.queue_taken_checkpoint(taken));
-                }
-            }
-        }
+        // The ledgers and checkpoints together, in batches of writes of
+        // their torrents' lanes: one whose job's graph checkpoint is held or
+        // waits to retry is left out, and due at the next tick, so no save
+        // of the pass waits behind it.
+        let taken = gathered
+            .taken
+            .drain(..)
+            .map(|taken| match taken {
+                Taken::Resume(job_id, resume) => CheckpointTaken::ledger(job_id, resume),
+                Taken::Checkpoint(taken) => taken,
+            })
+            .collect();
+        gathered.saves = self.queue_taken_checkpoints(taken);
     }
 
     // The kept intents of the torrents a walk stopped, in one transaction
@@ -1057,9 +1059,6 @@ impl TorrentService {
                     }
                 }
             }
-        }
-        for landing in gathered.landings {
-            let _ = self.landed(Some(landing)).await;
         }
         for save in gathered.saves {
             self.checkpoint_landed(save).await;

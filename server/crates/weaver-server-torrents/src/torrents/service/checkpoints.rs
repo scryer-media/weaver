@@ -13,7 +13,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::tee::Tee;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -200,6 +200,7 @@ fn checkpoints_write(
                 job_id,
                 landed: None,
                 lost: None,
+                ledger: store.is_none(),
                 pieces: None,
                 row: None,
             });
@@ -221,6 +222,7 @@ fn checkpoints_write(
             job_id,
             landed: Some(receiver),
             lost,
+            ledger: store.is_none(),
             pieces: store.filter(|_| pieces.is_some() || stamping.is_some()),
             row,
         });
@@ -365,6 +367,9 @@ pub(super) struct CheckpointSave {
     job_id: JobId,
     landed: Option<oneshot::Receiver<Result<(), Unwritten>>>,
     lost: Option<Arc<AtomicBool>>,
+    // A save of the torrent's ledger and peers alone, taken with no store:
+    // counted as a ledger written, not a checkpoint.
+    ledger: bool,
     // The store whose pieces went with it, told when the write failed.
     pieces: Option<Arc<TorrentStore>>,
     // What it wrote again of the torrent's row, settled when it landed.
@@ -382,6 +387,66 @@ pub(super) struct CheckpointTaken {
     stamping: Option<Stamping>,
     resume: Option<Resume>,
     row: Option<OwedRow>,
+}
+
+impl CheckpointTaken {
+    // A save of the ledger and peers `resume` took alone, to go in a batch
+    // of checkpoints: no store, pieces, file times or row go with it.
+    pub(super) fn ledger(job_id: JobId, resume: Resume) -> Self {
+        Self {
+            job_id,
+            store: None,
+            pieces: None,
+            stamping: None,
+            resume: Some(resume),
+            row: None,
+        }
+    }
+
+    // `later`, a take of the same torrent after this one, folded in: each
+    // part `later` took replaces this one's. A batch writes one row a
+    // torrent, so two takes of it go as one, as the later would have left
+    // the database after both.
+    fn fold(&mut self, later: CheckpointTaken) {
+        debug_assert_eq!(self.job_id, later.job_id);
+        let CheckpointTaken {
+            job_id: _,
+            store,
+            pieces,
+            stamping,
+            resume,
+            row,
+        } = later;
+        self.store = store.or(self.store.take());
+        self.pieces = pieces.or(self.pieces.take());
+        self.stamping = stamping.or(self.stamping.take());
+        self.row = row.or(self.row.take());
+        self.resume = match (self.resume.take(), resume) {
+            (Some(earlier), Some(later)) => Some(Resume {
+                counters: later.counters.or(earlier.counters),
+                peers: later.peers.or(earlier.peers),
+                lost: later.lost,
+                saved: later.saved,
+            }),
+            (earlier, later) => later.or(earlier),
+        };
+    }
+}
+
+// The takes of `taken`, each torrent's folded into its first, in order.
+fn folded(taken: Vec<CheckpointTaken>) -> Vec<CheckpointTaken> {
+    let mut at: HashMap<JobId, usize> = HashMap::with_capacity(taken.len());
+    let mut folded: Vec<CheckpointTaken> = Vec::with_capacity(taken.len());
+    for taken in taken {
+        match at.get(&taken.job_id) {
+            Some(&index) => folded[index].fold(taken),
+            None => {
+                at.insert(taken.job_id, folded.len());
+                folded.push(taken);
+            }
+        }
+    }
+    folded
 }
 
 // The torrent's checkpoint, taken: none when it has no store.
@@ -406,7 +471,7 @@ pub(super) fn take_checkpoint(torrent: &mut Live, now: i64) -> Option<Checkpoint
 // A write of a torrent's ledger and peers, queued.
 pub struct Landing {
     job_id: JobId,
-    landed: oneshot::Receiver<Result<bool, StateError>>,
+    landed: oneshot::Receiver<Result<bool, Unwritten>>,
     lost: Arc<AtomicBool>,
 }
 
@@ -447,10 +512,28 @@ impl TorrentService {
 
     // Queue the write of a ledger and peers taken from the torrent of
     // `job_id`. The caller took it under `live` and queues it before it lets
-    // `live` go, so no later taking of the torrent's is queued first.
+    // `live` go, so no later taking of the torrent's is queued first. It
+    // goes as a write of the torrent's lane that the writer may leave out:
+    // while the job's graph checkpoint is held or waits to retry, it is
+    // told so at once instead of waiting behind it.
     pub(super) fn queue_taken_resume(&self, job_id: JobId, resume: Resume) -> Landing {
         let lost = Arc::clone(&resume.lost);
-        let landed = self.queue_save(job_id, "torrent_resume", resume_write(job_id, resume));
+        let save = resume_write(job_id, resume);
+        let (sent, landed) = oneshot::channel();
+        if let Err(error) =
+            self.inner
+                .db
+                .try_queue_jobs_write(&[job_id], "torrent_resume", move |db, left_out| {
+                    let _ = sent.send(if left_out.contains(&job_id) {
+                        Err(Unwritten::LeftOut)
+                    } else {
+                        save(db).map_err(|error| Unwritten::Failed(state_error(error)))
+                    });
+                    Ok(())
+                })
+        {
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
+        }
         Landing {
             job_id,
             landed,
@@ -458,9 +541,58 @@ impl TorrentService {
         }
     }
 
-    // Wait for a write of a torrent's ledger and peers to land. One that
-    // failed leaves what the database holds unknown, so the next writes
-    // all of it.
+    // A torrent leaving for good: its checkpoint and its ledger and peers
+    // queued on its lane behind every write of its job, a held graph
+    // checkpoint among them, never left out, so they land before its
+    // removal reads or deletes its rows.
+    pub(super) fn queue_checkpoint_behind(
+        &self,
+        torrent: &mut Live,
+        now: i64,
+    ) -> Option<CheckpointSave> {
+        let taken = take_checkpoint(torrent, now)?;
+        let job_id = taken.job_id;
+        let (write, mut saves) = checkpoints_write(vec![taken]);
+        if let Some(write) = write
+            && let Err(error) =
+                self.inner
+                    .db
+                    .try_queue_job_write(job_id, "torrent_checkpoint", move |db| {
+                        write(db, &BTreeSet::new())
+                    })
+        {
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's checkpoint");
+        }
+        Some(saves.remove(0))
+    }
+
+    pub(super) fn queue_resume_behind(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
+        let job_id = torrent.record.job_id;
+        let resume = torrent.take_resume(now, true)?;
+        let lost = Arc::clone(&resume.lost);
+        let save = resume_write(job_id, resume);
+        let (sent, landed) = oneshot::channel();
+        if let Err(error) = self
+            .inner
+            .db
+            .try_queue_job_write(job_id, "torrent_resume", move |db| {
+                let _ = sent.send(save(db).map_err(|error| Unwritten::Failed(state_error(error))));
+                Ok(())
+            })
+        {
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
+        }
+        Some(Landing {
+            job_id,
+            landed,
+            lost,
+        })
+    }
+
+    // Wait for a write of a torrent's ledger and peers to land. One not
+    // written leaves what the database holds unknown, so the next writes
+    // all of it. One left out is no failure: nothing is logged for it, and
+    // it is due at the next tick, which writes it whole.
     pub async fn landed(&self, landing: Option<Landing>) -> Result<(), String> {
         let Some(Landing {
             job_id,
@@ -472,7 +604,12 @@ impl TorrentService {
         };
         let result = match landed.await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(state_error(error)),
+            Ok(Err(Unwritten::LeftOut)) => {
+                lost.store(true, Ordering::Release);
+                self.inner.signal.checkpoint_at_tick(job_id);
+                return Ok(());
+            }
+            Ok(Err(Unwritten::Failed(error))) => Err(error),
             Err(error) => Err(error.to_string()),
         };
         match &result {
@@ -523,21 +660,11 @@ impl TorrentService {
         Some(self.queue_taken_checkpoint(take_checkpoint(torrent, now)?))
     }
 
-    // Queue a checkpoint taken by [`take_checkpoint`], as
-    // [`Self::queue_taken_resume`] queues a ledger: on the torrent's lane.
+    // Queue a checkpoint taken by [`take_checkpoint`], as a batch of one
+    // ([`Self::queue_taken_checkpoints`]): on the torrent's lane, left out
+    // while the job's graph checkpoint is held or waits to retry.
     pub(super) fn queue_taken_checkpoint(&self, taken: CheckpointTaken) -> CheckpointSave {
-        let job_id = taken.job_id;
-        let (write, mut saves) = checkpoints_write(vec![taken]);
-        if let Some(write) = write
-            && let Err(error) =
-                self.inner
-                    .db
-                    .try_queue_job_write(job_id, "torrent_checkpoint", move |db| {
-                        write(db, &BTreeSet::new())
-                    })
-        {
-            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's checkpoint");
-        }
+        let mut saves = self.queue_taken_checkpoints(vec![taken]);
         saves.remove(0)
     }
 
@@ -549,7 +676,14 @@ impl TorrentService {
     // A torrent whose earlier writes wait behind its held checkpoint is left
     // out, and due again at the next tick; the others land without it. One
     // held each time it is taken is left out each time and writes nothing.
-    fn queue_taken_checkpoints(&self, taken: Vec<CheckpointTaken>) -> Vec<CheckpointSave> {
+    // A ledger taken alone ([`CheckpointTaken::ledger`]) goes in the same
+    // batch, and takes of one torrent go folded into one, in the place of
+    // its first.
+    pub(super) fn queue_taken_checkpoints(
+        &self,
+        taken: Vec<CheckpointTaken>,
+    ) -> Vec<CheckpointSave> {
+        let taken = folded(taken);
         let mut saves = Vec::with_capacity(taken.len());
         let mut taken = taken.into_iter().peekable();
         while taken.peek().is_some() {
@@ -602,10 +736,13 @@ impl TorrentService {
             job_id,
             landed,
             lost,
+            ledger,
             pieces,
             row,
         } = save;
         let unwritten = match landed {
+            // A ledger with nothing to write is no save at all.
+            None if ledger => return,
             None => None,
             Some(landed) => match landed.await {
                 Ok(Ok(())) => None,
@@ -621,7 +758,9 @@ impl TorrentService {
                 if lost.is_some() {
                     written.ledgers += 1;
                 }
-                written.checkpoints += 1;
+                if !ledger {
+                    written.checkpoints += 1;
+                }
             });
             return;
         };
@@ -633,6 +772,9 @@ impl TorrentService {
         }
         match unwritten {
             Unwritten::LeftOut => self.inner.signal.checkpoint_at_tick(job_id),
+            Unwritten::Failed(error) if ledger => {
+                weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, %error, "could not keep a torrent's ledger and peers");
+            }
             Unwritten::Failed(error) => {
                 if row.is_some() {
                     self.inner.signal.checkpoint_at_tick(job_id);
@@ -1282,5 +1424,122 @@ mod tests {
         forgotten.await.unwrap();
         db.flush_write_queue().await.unwrap();
         assert_eq!(db.writes_unfinished(), 0);
+    }
+
+    // With nothing held, the ledgers and checkpoints a tick takes land the
+    // same rows in one batch as they did each written on its own lane:
+    // the counters and saved peers of each torrent, over two ticks, one of
+    // which takes a ledger and a checkpoint of the same torrent. As in one
+    // walk, that checkpoint takes no peers: the ledger before it just took
+    // them, so it finds them unchanged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_of_ledgers_and_checkpoints_lands_the_rows_lane_saves_did() {
+        use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+        use crate::torrents::queries::TorrentsQueries;
+
+        let (job_id, other) = (JobId(1), JobId(2));
+        let ticks = [
+            vec![
+                (job_id, 5, Some(peers("10.0.0.9", "10.0.0.1:6881")), true),
+                (other, 7, Some(peers("10.0.0.7", "10.0.0.3:6881")), false),
+            ],
+            vec![
+                (job_id, 6, Some(peers("10.0.0.8", "10.0.0.2:6881")), true),
+                (job_id, 9, None, false),
+                (other, 8, Some(peers("10.0.0.5", "10.0.0.3:6881")), true),
+            ],
+        ];
+        let taken = |job, uploaded, peers: Option<ResumePeers>, saved| {
+            let mut taken = taken(job, uploaded, ResumePeers::default(), saved);
+            taken.resume.as_mut().unwrap().peers = peers;
+            taken
+        };
+        let open = || {
+            let db = Database::open_in_memory().unwrap();
+            db.insert_torrent(&record(job_id), &[]).unwrap();
+            let mut second = record(other);
+            second.infohash_v1 = Some([2; 20]);
+            db.insert_torrent(&second, &[]).unwrap();
+            db
+        };
+        let (lanes, batched) = (open(), open());
+        let saved = |_: JobId| Arc::new(Mutex::new(PeersSaved::unknown()));
+        let (lane_saved, batch_saved) =
+            ([saved(job_id), saved(other)], [saved(job_id), saved(other)]);
+        let of = |saved: &[Arc<Mutex<PeersSaved>>; 2], job: JobId| {
+            Arc::clone(&saved[usize::from(job != job_id)])
+        };
+        for tick in &ticks {
+            // Each on its own lane, as the tick queued them: a ledger by
+            // `resume_write`, a checkpoint by a batch of one.
+            let mut landings = Vec::new();
+            for (job, uploaded, peers, ledger) in tick.iter().cloned() {
+                let taken = taken(job, uploaded, peers, of(&lane_saved, job));
+                let (sent, landing) = oneshot::channel();
+                if ledger {
+                    let save = resume_write(job, taken.resume.unwrap());
+                    lanes
+                        .try_queue_job_write(job, "torrent_resume", move |db| {
+                            let _ = sent.send(save(db).is_ok());
+                            Ok(())
+                        })
+                        .unwrap();
+                } else {
+                    let (write, _) = checkpoints_write(vec![taken]);
+                    let write = write.unwrap();
+                    lanes
+                        .try_queue_job_write(job, "torrent_checkpoint", move |db| {
+                            let _ = sent.send(write(db, &BTreeSet::new()).is_ok());
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+                landings.push(landing);
+            }
+            for landing in landings {
+                assert!(landing.await.unwrap());
+            }
+            // One batch of all of them, ledgers taken alone among them.
+            let taken: Vec<CheckpointTaken> = tick
+                .iter()
+                .cloned()
+                .map(|(job, uploaded, peers, ledger)| {
+                    let taken = taken(job, uploaded, peers, of(&batch_saved, job));
+                    match ledger {
+                        true => CheckpointTaken::ledger(job, taken.resume.unwrap()),
+                        false => taken,
+                    }
+                })
+                .collect();
+            let (write, saves) = checkpoints_write(folded(taken));
+            batched
+                .try_queue_jobs_write(&[job_id, other], "torrent_checkpoints", write.unwrap())
+                .unwrap();
+            for save in saves {
+                assert_eq!(save.landed.unwrap().await.unwrap(), Ok(()));
+            }
+            for job in [job_id, other] {
+                assert_eq!(
+                    lanes.get_torrent_counters(job).unwrap(),
+                    batched.get_torrent_counters(job).unwrap()
+                );
+                assert_eq!(
+                    lanes.torrent_saved_peers(job).unwrap(),
+                    batched.torrent_saved_peers(job).unwrap()
+                );
+                assert_eq!(
+                    *locked(&of(&lane_saved, job)),
+                    *locked(&of(&batch_saved, job))
+                );
+            }
+        }
+        assert_eq!(
+            batched
+                .get_torrent_counters(job_id)
+                .unwrap()
+                .unwrap()
+                .uploaded_bytes,
+            9
+        );
     }
 }

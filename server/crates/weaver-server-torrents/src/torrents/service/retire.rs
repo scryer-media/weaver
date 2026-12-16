@@ -117,7 +117,7 @@ impl TorrentService {
         if let Some(tee) = store.as_ref().and_then(|store| store.tee()) {
             self.stop_tee(torrent.record.job_id, &tee).await;
         }
-        self.detach(torrent).await;
+        self.detach_for_good(torrent).await;
         if let Some(store) = store {
             store.forget().await;
         }

@@ -712,6 +712,90 @@ async fn a_held_torrent_owing_its_row_is_left_out_and_lands_at_the_tick() {
     rig.service.stop().await;
 }
 
+// One torrent's graph checkpoint held does not stall the tick: the tick
+// returns, a second torrent's checkpoint and ledger land, and the held one
+// takes one write of the queue each tick, writes and publishes nothing.
+// The first tick after the hold ends writes it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_torrent_stalls_no_tick_and_lands_whole_after() {
+    let clock = set_clock();
+    let rig = rig(Arc::clone(&clock) as Arc<dyn Clock>);
+    // No session is built while the route is down.
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let held = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("held", 1))))
+        .await
+        .unwrap();
+    let dirty = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("dirty", 1))))
+        .await
+        .unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let uploaded = |db: &Database, job_id| {
+        db.get_torrent_counters(job_id)
+            .unwrap()
+            .unwrap()
+            .uploaded_bytes
+    };
+    let ends = |db: &Database, job_id| db.get_torrent(job_id).unwrap().unwrap().download_ends;
+    let change = |job_id, bytes| {
+        let service = rig.service.clone();
+        async move {
+            let mut live = service.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).unwrap();
+            torrent.counters.uploaded_bytes = bytes;
+            torrent.record.download_ends = 1;
+        }
+    };
+    change(held, 7).await;
+    rig.service.owe_row(held).await;
+    rig.service.inner.signal.mark(held);
+    let (control, ended) = held_graph_checkpoint(&rig.db, held).await;
+    change(dirty, 5).await;
+    rig.service.owe_row(dirty).await;
+    rig.service.inner.signal.mark(dirty);
+
+    let written = rig.service.written();
+    let base = *written.borrow();
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(uploaded(&rig.db, dirty), 5);
+    assert_eq!(ends(&rig.db, dirty), 1);
+    assert_eq!(written.borrow().checkpoints, base.checkpoints + 1);
+    assert_eq!(uploaded(&rig.db, held), 0);
+    assert_eq!(ends(&rig.db, held), 0);
+
+    let base = *written.borrow();
+    let changes = rig.service.inner.snapshot.subscribe();
+    for _ in 0..3 {
+        let taken = rig.db.writes_taken();
+        clock.shift_unix_ms(TICK.as_millis() as i64);
+        rig.service.tick().await;
+        rig.service.restored().await;
+        assert_eq!(rig.db.writes_taken(), taken + 1);
+        assert_eq!(*written.borrow(), base);
+        assert_eq!(uploaded(&rig.db, held), 0);
+        assert_eq!(ends(&rig.db, held), 0);
+    }
+    assert!(!changes.has_changed().unwrap());
+
+    control.cancel();
+    assert!(ended.await.unwrap().is_err());
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(uploaded(&rig.db, held), 7);
+    assert_eq!(ends(&rig.db, held), 1);
+    assert_eq!(written.borrow().checkpoints, base.checkpoints + 1);
+    assert_eq!(written.borrow().ledgers, base.ledgers + 1);
+    rig.service.stop().await;
+}
+
 // Ten thousand torrents added one after another write their times spread
 // over the whole period: no tick takes more than twice its even share.
 #[test]
