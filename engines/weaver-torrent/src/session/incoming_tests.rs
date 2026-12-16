@@ -1763,7 +1763,10 @@ fn is_extended_handshake(msg: &str) -> bool {
 // text: up to the next comma or closing brace.
 fn extended_field<'a>(msg: &'a str, name: &str) -> &'a str {
     let key = format!(" {name}: ");
-    let at = msg.find(&key).unwrap_or_else(|| panic!("no {name} in {msg}")) + key.len();
+    let at = msg
+        .find(&key)
+        .unwrap_or_else(|| panic!("no {name} in {msg}"))
+        + key.len();
     let rest = &msg[at..];
     rest[..rest.find([',', '}']).unwrap_or(rest.len())].trim()
 }
@@ -1843,7 +1846,11 @@ async fn a_fetch_connection_carries_on_under_the_torrent_with_what_the_peer_said
     let ut_pex = format!("Some({})", crate::peer_protocol::MY_EXTENDED_UT_PEX);
     assert_eq!(extended_field(fetch, "ut_metadata"), ut_metadata, "{fetch}");
     assert_eq!(extended_field(fetch, "ut_pex"), "None", "{fetch}");
-    assert_eq!(extended_field(&live[0], "ut_metadata"), ut_metadata, "{live:?}");
+    assert_eq!(
+        extended_field(&live[0], "ut_metadata"),
+        ut_metadata,
+        "{live:?}"
+    );
     assert_eq!(extended_field(&live[0], "ut_pex"), ut_pex, "{live:?}");
     assert_eq!(extended_field(&live[0], "v"), extended_field(fetch, "v"));
     assert!(
@@ -2050,7 +2057,10 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
     // it withdraws it with id 0, as BEP 10 takes a later handshake to add
     // to the one before; a new connection names none.
     let fetch_handshakes = [
-        before.iter().find(|msg| is_extended_handshake(msg)).unwrap(),
+        before
+            .iter()
+            .find(|msg| is_extended_handshake(msg))
+            .unwrap(),
         opened_after
             .iter()
             .find(|msg| is_extended_handshake(msg))
