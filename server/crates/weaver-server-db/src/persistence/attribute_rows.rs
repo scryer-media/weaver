@@ -47,9 +47,9 @@ pub const RSS_RULE_ATTRIBUTES: AttributeTable = AttributeTable {
 
 // The attributes a parked duplicate candidate's job is added with on its
 // promotion; they go with the candidate. One row per attribute (position,
-// key, value). Like the candidate, they are kept after history retention
-// prunes the job's entry and go only when an operator deletes the entry or
-// forgets the job's identity; nothing else prunes them.
+// key, value). Only promotion reads them, so they go when history retention
+// prunes the job's entry (the candidate itself stays), when an operator
+// deletes the entry, or when the job's identity is forgotten.
 pub const SEMANTIC_DUPLICATE_CANDIDATE_ATTRIBUTES: AttributeTable = AttributeTable {
     table: "semantic_duplicate_candidate_attributes",
     owner: "job_id",

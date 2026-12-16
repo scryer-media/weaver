@@ -540,6 +540,100 @@ async fn logical_backup_preserves_only_terminal_duplicate_identity_graphs() {
     assert!(restored.initialize_next_job_id_counter().unwrap() > 20001);
 }
 
+// A candidate whose history entry retention pruned keeps its identity with
+// its stored source cleared, and a backup of it restores the same.
+#[tokio::test]
+async fn logical_backup_restores_a_pruned_candidate_without_its_source() {
+    let source_db = open_temp_db();
+    source_db.save_config(&sample_config()).unwrap();
+    execute_sql(
+        &source_db,
+        vec![
+            "INSERT INTO duplicate_job_snapshots
+                (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at)
+             VALUES (20001, 'succeeded', 'terminal', 'accept', 'api', 1, 1)",
+            "INSERT INTO semantic_duplicate_groups
+                (group_id, normalized_key, created_at, updated_at)
+             VALUES (1, 'group', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidates
+                (job_id, group_id, score, candidate_state, source_nzb_zstd, source_filename,
+                 source_password, source_category, created_at, updated_at)
+             VALUES (20001, 1, 100, 'active', X'01', 'pruned.nzb', 'secret', 'movies', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (20001, 0, 'a', '1')",
+        ],
+    );
+    source_db.insert_job_history(&finished_job(20001)).unwrap();
+    source_db
+        .delete_job_histories(
+            &[crate::JobId(20001)],
+            crate::DuplicateIdentityOnDelete::Keep,
+        )
+        .unwrap();
+    let (source_service, _, _) = build_service(source_db, sample_config());
+    let artifact = source_service
+        .create_backup(Some("pruned-secret".into()))
+        .await
+        .unwrap();
+
+    let target_root = tempfile::tempdir().unwrap();
+    let target_db = open_temp_db();
+    let mut target_config = sample_config();
+    target_config.data_dir = target_root.path().to_string_lossy().into_owned();
+    let (target_service, _, _) = build_service(target_db.clone(), target_config);
+    target_service
+        .restore_backup(
+            &artifact.path,
+            Some("pruned-secret".into()),
+            RestoreOptions {
+                data_dir: target_root.path().to_string_lossy().into_owned(),
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: vec![CategoryRemapInput {
+                    category_name: "movies".into(),
+                    new_dest_dir: target_root
+                        .path()
+                        .join("movies")
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    drop(target_service);
+    let (restored, outcome) = apply_pending_restore(target_db, target_root.path()).unwrap();
+    assert!(outcome.is_some());
+
+    assert_eq!(query_count(&restored, "job_history"), 0);
+    assert_eq!(query_count(&restored, "semantic_duplicate_candidates"), 1);
+    assert_eq!(
+        query_count(&restored, "semantic_duplicate_candidate_attributes"),
+        0
+    );
+    let store = restored.datastore();
+    let cleared = restored
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_optional(
+                store.read_exec(),
+                "SELECT COUNT(*) FROM semantic_duplicate_candidates
+                  WHERE job_id = 20001 AND score = 100 AND source_nzb_zstd IS NULL
+                    AND source_filename IS NULL AND source_password IS NULL
+                    AND source_category IS NULL",
+                &[],
+            )
+            .await?
+            .expect("count row")
+            .i64_at(0)
+        })
+        .unwrap();
+    assert_eq!(cleared, 1);
+    restored.migrate_plaintext_credentials().unwrap();
+    restored
+        .validate_encrypted_credentials(restored.encryption_key().unwrap())
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_failed_database_import_leaves_the_restore_pending_and_recoverable() {
     let source_root = tempfile::tempdir().unwrap();

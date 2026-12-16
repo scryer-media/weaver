@@ -27,7 +27,11 @@
 // - `semantic_duplicate_candidates` and their attribute rows: one row per
 //   SCORE-mode job, holding its group, score and state, and the source it
 //   was submitted with (the compressed NZB, file name, password, category and
-//   attributes). The source is read only to promote a parked candidate.
+//   attributes). The source is read only to promote a parked candidate, so
+//   when retention prunes a job's entry its candidate keeps only its key,
+//   group, score, state and promotion bookkeeping (about a hundred bytes):
+//   the source columns are cleared and the attribute rows deleted. A parked
+//   or claimed candidate has no entry to prune and keeps its source.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2497,6 +2501,50 @@ pub async fn forget_duplicate_identities_for_history_delete_tx(
         .await?;
     }
     forget_duplicate_identities_tx(tx, job_ids).await
+}
+
+// History retention's side of a pruned entry: the ids' identities stay, but
+// each candidate's submitted source (compressed NZB, file name, password,
+// category) is cleared and its attribute rows go, with one statement per
+// table and chunk. Only promotion reads the source, and it reads a parked or
+// a claimed candidate alone; neither is touched here, and a candidate that
+// is neither never becomes one again.
+pub async fn clear_pruned_duplicate_sources_tx(
+    tx: &mut SqlTx<'_>,
+    job_ids: &[JobId],
+) -> Result<(), StateError> {
+    let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
+    let parked = SemanticCandidateState::Parked.as_str();
+    let claimed = SemanticPromotionState::Claimed.as_str();
+    for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        let settled = format!(
+            "job_id IN ({placeholders}) AND candidate_state <> '{parked}'
+               AND promotion_state <> '{claimed}'"
+        );
+        tx.execute(
+            &format!(
+                "DELETE FROM semantic_duplicate_candidate_attributes
+                 WHERE job_id IN (
+                    SELECT job_id FROM semantic_duplicate_candidates WHERE {settled}
+                 )"
+            ),
+            &args,
+        )
+        .await?;
+        tx.execute(
+            &format!(
+                "UPDATE semantic_duplicate_candidates
+                 SET source_nzb_zstd = NULL, source_filename = NULL, source_password = NULL,
+                     source_category = NULL
+                 WHERE {settled}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 fn snapshot_from_row(

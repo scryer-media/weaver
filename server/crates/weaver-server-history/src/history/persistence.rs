@@ -359,7 +359,7 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
     }
 
     fn delete_job_history(&self, job_id: u64) -> Result<bool, StateError> {
-        self.delete_job_history_bundles(&[JobId(job_id)], false)
+        self.delete_job_history_bundles(&[JobId(job_id)], DuplicateIdentityOnDelete::Keep)
             .map(|deleted| !deleted.is_empty())
     }
 
@@ -382,24 +382,22 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         &self,
         job_ids: &[JobId],
     ) -> Result<Vec<JobId>, StateError> {
-        self.delete_job_history_bundles(job_ids, true)
+        self.delete_job_history_bundles(job_ids, DuplicateIdentityOnDelete::Forget)
     }
 
     // A history delete of `job_ids` in one transaction. `Forget` is
     // `delete_job_histories_and_forget_duplicate_identities`. `Keep`, which
-    // history retention uses, removes the same history rows and leaves every
-    // duplicate identity row as it was, writing no tombstone, so the same
-    // release added again is still recognised. Returns the ids that had a
-    // history row.
+    // history retention uses, removes the same history rows and keeps every
+    // duplicate identity row, writing no tombstone, so the same release added
+    // again is still recognised; it clears only a settled candidate's stored
+    // source (`clear_pruned_duplicate_sources_tx`). Returns the ids that had
+    // a history row.
     fn delete_job_histories(
         &self,
         job_ids: &[JobId],
         duplicate_identity: DuplicateIdentityOnDelete,
     ) -> Result<Vec<JobId>, StateError> {
-        self.delete_job_history_bundles(
-            job_ids,
-            duplicate_identity == DuplicateIdentityOnDelete::Forget,
-        )
+        self.delete_job_history_bundles(job_ids, duplicate_identity)
     }
 
     fn insert_integration_events(&self, events: &[IntegrationEventRow]) -> Result<(), StateError> {
@@ -468,7 +466,7 @@ trait HistoryPersistenceDeleteJobHistoryBundlesLocalQueries {
     fn delete_job_history_bundles(
         &self,
         job_ids: &[JobId],
-        forget_duplicate_identities: bool,
+        duplicate_identity: DuplicateIdentityOnDelete,
     ) -> Result<Vec<JobId>, StateError>;
 }
 
@@ -476,7 +474,7 @@ impl<D: HistoryDatabase> HistoryPersistenceDeleteJobHistoryBundlesLocalQueries f
     fn delete_job_history_bundles(
         &self,
         job_ids: &[JobId],
-        forget_duplicate_identities: bool,
+        duplicate_identity: DuplicateIdentityOnDelete,
     ) -> Result<Vec<JobId>, StateError> {
         if job_ids.is_empty() {
             return Ok(Vec::new());
@@ -500,11 +498,19 @@ impl<D: HistoryDatabase> HistoryPersistenceDeleteJobHistoryBundlesLocalQueries f
                     // not this.
                     let ids = deleted.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
                     weaver_server_settings::tags::delete_job_tags_tx(tx, &ids).await?;
-                    if forget_duplicate_identities {
-                        weaver_server_jobs::jobs::duplicate_persistence::forget_duplicate_identities_for_history_delete_tx(
-                            tx, &deleted,
-                        )
-                        .await?;
+                    match duplicate_identity {
+                        DuplicateIdentityOnDelete::Forget => {
+                            weaver_server_jobs::jobs::duplicate_persistence::forget_duplicate_identities_for_history_delete_tx(
+                                tx, &deleted,
+                            )
+                            .await?;
+                        }
+                        DuplicateIdentityOnDelete::Keep => {
+                            weaver_server_jobs::jobs::duplicate_persistence::clear_pruned_duplicate_sources_tx(
+                                tx, &deleted,
+                            )
+                            .await?;
+                        }
                     }
                     Ok(deleted)
                 })

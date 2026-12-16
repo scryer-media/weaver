@@ -631,26 +631,96 @@ fn retention_keeps_every_identity_of_a_pruned_job() {
     );
 }
 
+// A candidate's stored source as its row holds it: whether it has a
+// compressed NZB, its file name, raw (stored) password and category, and how
+// many attribute rows it has.
+type StoredSource = (bool, Option<String>, Option<String>, Option<String>, i64);
+
+fn stored_source(db: &Database, job_id: JobId) -> StoredSource {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        let row = SqlRuntime::fetch_optional(
+            store.read_exec(),
+            "SELECT c.source_nzb_zstd IS NOT NULL AS has_nzb, c.source_filename,
+                    c.source_password, c.source_category,
+                    (SELECT COUNT(*) FROM semantic_duplicate_candidate_attributes AS a
+                      WHERE a.job_id = c.job_id) AS attributes
+             FROM semantic_duplicate_candidates AS c WHERE c.job_id = {}",
+            &[SqlArg::I64(job_id.0 as i64)],
+        )
+        .await?
+        .expect("candidate row");
+        Ok((
+            row.i64("has_nzb")? != 0,
+            row.opt_text("source_filename")?,
+            row.opt_text("source_password")?,
+            row.opt_text("source_category")?,
+            row.i64("attributes")?,
+        ))
+    })
+    .unwrap()
+}
+
 // A SCORE winner whose history entry retention pruned still holds its group:
-// the same release at no better score is parked behind it.
+// the same release at no better score is parked behind it. Its stored source
+// is cleared and its attribute rows go; a parked member of the group keeps
+// its own, its summary still reads, and the stored credentials still check.
 #[test]
 fn retention_keeps_a_pruned_semantic_winner() {
     let db = Database::open_in_memory().unwrap();
-    let (winner, _) = accepted(
-        db.admit_duplicate_submission(&score_request(
-            &spec(vec![vec![("winner@example", 10)]]),
-            41,
-            "semantic-release",
-            10,
-        ))
-        .unwrap(),
+    let mut winner_request = score_request(
+        &spec(vec![vec![("winner@example", 10)]]),
+        41,
+        "semantic-release",
+        10,
     );
+    let source = winner_request.semantic_source.as_mut().unwrap();
+    source.password = Some("winner-password".into());
+    source.category = Some("movies".into());
+    let (winner, _) = accepted(db.admit_duplicate_submission(&winner_request).unwrap());
+    let mut member_request = score_request(
+        &spec(vec![vec![("member@example", 10)]]),
+        40,
+        "semantic-release",
+        5,
+    );
+    member_request.semantic_source.as_mut().unwrap().password = Some("member-password".into());
+    let member = match db.admit_duplicate_submission(&member_request).unwrap() {
+        DuplicateAdmission::Parked { job_id, .. } => job_id,
+        outcome => panic!("expected a parked member, got {outcome:?}"),
+    };
+    let member_before = stored_source(&db, member);
+    assert_eq!(
+        (&member_before.1, member_before.2.is_some(), member_before.4),
+        (&Some("candidate-40.nzb".to_string()), true, 1)
+    );
+    let winner_before = stored_source(&db, winner);
+    assert!(winner_before.0 && winner_before.2.is_some() && winner_before.4 == 1);
+
     db.activate_duplicate_admission(winner).unwrap();
     db.insert_job_history(&history(winner.0, "complete"))
         .unwrap();
-    db.delete_job_histories(&[winner], DuplicateIdentityOnDelete::Keep)
+    db.delete_job_histories(&[winner, member], DuplicateIdentityOnDelete::Keep)
         .unwrap();
-    assert!(db.semantic_candidate_snapshot(winner).unwrap().is_some());
+
+    let pruned = db.semantic_candidate_snapshot(winner).unwrap().unwrap();
+    assert_eq!(pruned.score, 10);
+    assert_eq!(pruned.state, SemanticCandidateState::Active);
+    assert!(!pruned.source_stored);
+    assert_eq!(stored_source(&db, winner), (false, None, None, None, 0));
+    assert_eq!(stored_source(&db, member), member_before);
+
+    let summaries = db.duplicate_summaries(&[winner, member]).unwrap();
+    let member_summary = summaries[&member].semantic.as_ref().unwrap();
+    assert_eq!(member_summary.state, SemanticCandidateState::Parked);
+    assert!(member_summary.source_stored);
+    assert!(!summaries[&winner].semantic.as_ref().unwrap().source_stored);
+
+    db.migrate_plaintext_credentials().unwrap();
+    assert!(db.has_encrypted_credentials().unwrap());
+    db.validate_encrypted_credentials(db.encryption_key().unwrap())
+        .unwrap();
 
     assert!(matches!(
         db.admit_duplicate_submission(&score_request(
