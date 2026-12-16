@@ -27,4 +27,5 @@ tempfile = { workspace = true }
 weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 weaver-server-settings = { path = "../weaver-server-settings" }
+weaver-server-torrent-store = { path = "../weaver-server-torrent-store", features = ["test-support"] }
 weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }
