@@ -2657,7 +2657,14 @@ async fn a_connection_still_opening_at_the_metadata_becomes_the_torrents() {
     );
     assert_eq!(session.connection_slots.in_use(), 2);
 
-    let mut slow_peer = MockPeer::greet(held.unwrap(), hashes).await;
+    // A peer id of its own: one the source names too would make the two
+    // one peer, and one of them closed as the peer ids compare.
+    let mut slow_peer = MockPeer::greet_as(
+        held.unwrap(),
+        hashes,
+        crate::core::hash_id::Id20::new([8; 20]),
+    )
+    .await;
     slow_peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
     slow_peer.send(Message::Unchoke).await;
     let (sent, came) = slow_peer
@@ -3062,14 +3069,16 @@ async fn a_peer_that_dialled_the_fetch_is_one_entry_of_the_run() -> anyhow::Resu
     handle.wait_until_completed().await?;
     let live = handle.live().context("the run is live")?;
     assert!(storage.log.file_contents(0) == t.content, "content differs");
-    // An entry of its own where the seeder listens would be dialled: once
-    // there is none, or the one there has been dialled, the seeder has seen
-    // every connection the downloader makes to it.
+    // The downloader, complete, lets the seeder go, and the seeder's entry
+    // moves to where it listens. An entry there still queued or connecting
+    // would be a dial: once the one there is neither, the seeder has seen
+    // every connection the downloader makes to it. The move takes the entry
+    // out and puts it back, so the count is read only once it is there.
     let peers = live.peer_states();
     let considered = || {
         peers
             .with_peer(seeder_listens.into(), |peer| peer.get_state().name())
-            .is_none_or(|state| !matches!(state, "queued" | "connecting"))
+            .is_some_and(|state| !matches!(state, "queued" | "connecting"))
     };
     // An entry's state has nothing to wake on: yield between reads.
     while !considered() {
@@ -4279,9 +4288,25 @@ async fn checking_with_a_kept_peer(
     crate::torrent_state::ManagedTorrentHandle,
     crate::peer_info_reader::tests::MockPeer,
 ) {
-    use crate::peer_info_reader::tests::{MockPeer, metadata};
+    let (info, hashes) = crate::peer_info_reader::tests::metadata(10);
+    checking_with_a_kept_peer_of(session, dials, info, hashes).await
+}
 
-    let (info, hashes) = metadata(10);
+// As [`checking_with_a_kept_peer`], for the torrent of `info`.
+async fn checking_with_a_kept_peer_of(
+    session: &Arc<Session>,
+    dials: &mut tokio::sync::mpsc::UnboundedReceiver<(
+        std::net::SocketAddr,
+        tokio::io::DuplexStream,
+    )>,
+    info: bytes::Bytes,
+    hashes: crate::core::hash_id::InfoHashes,
+) -> (
+    crate::torrent_state::ManagedTorrentHandle,
+    crate::peer_info_reader::tests::MockPeer,
+) {
+    use crate::peer_info_reader::tests::MockPeer;
+
     let add = fetching(
         session,
         hashes,
@@ -4395,8 +4420,8 @@ async fn a_kept_connection_closed_during_the_check_leaves_the_set_at_once() {
     session.stop().await;
 }
 
-// A kept connection whose peer sends more of the frames a hand-over keeps
-// than their bound during the check is closed, as a hand-over past the
+// A kept connection whose peer sends more of the frames it keeps than
+// their bound during the check is closed, as a hand-over past the
 // bound is, and counted once as closed by us.
 #[tokio::test(start_paused = true)]
 async fn a_kept_peer_that_sends_past_the_frame_bound_is_closed() {
@@ -4428,6 +4453,109 @@ async fn a_kept_peer_that_sends_past_the_frame_bound_is_closed() {
     assert!(handle.is_checking());
     drop(handle);
     session.stop().await;
+}
+
+// Two requests and a PEX message a kept peer sends during the check reach
+// the run once its files are checked, as they would from the socket: each
+// request of the piece it does not hold is rejected, and each frame is
+// counted once. Its PEX message names a peer only to a torrent that is not
+// private.
+async fn requests_and_pex_during_the_check(private: bool) {
+    use crate::{
+        peer_protocol::{
+            Message, Request,
+            extended::{
+                ExtendedMessage,
+                ut_pex::{PexPeerInfo, UtPex},
+            },
+        },
+        session_stats::swarm::{MessageKind, PeerSource},
+    };
+
+    let dir = TempDir::with_prefix("kept_requests_while_checking").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let held = holding_checks(&session).await;
+    let (info, hashes) = if private {
+        private_metadata()
+    } else {
+        crate::peer_info_reader::tests::metadata(10)
+    };
+    let (handle, mut peer) = checking_with_a_kept_peer_of(&session, &mut dials, info, hashes).await;
+    let named = || session.stats.swarm.snapshot().peers_named[PeerSource::Pex as usize];
+    // A PEX message is counted as the run reads it: as PEX where it speaks
+    // PEX, else as an extended message it did not offer.
+    let pex_read = || {
+        (
+            received(&session, MessageKind::Pex),
+            received(&session, MessageKind::OtherExtended),
+        )
+    };
+    let (requests_before, (pex_before, other_before), named_before) = (
+        received(&session, MessageKind::Request),
+        pex_read(),
+        named(),
+    );
+    let pex_after = (
+        pex_before + u64::from(!private),
+        other_before + u64::from(private),
+    );
+
+    let block = Request {
+        index: 0,
+        begin: 0,
+        length: 1,
+    };
+    peer.send(Message::Request(block)).await;
+    peer.send(Message::Request(block)).await;
+    let pex = UtPex::from_peers(
+        std::iter::once(PexPeerInfo {
+            flags: 0,
+            addr: "127.0.0.2:7000".parse().unwrap(),
+        }),
+        std::iter::empty(),
+    );
+    peer.send(Message::Extended(ExtendedMessage::UtPex(pex.as_borrowed())))
+        .await;
+    let counted = || (received(&session, MessageKind::Request), pex_read());
+    while counted() != (requests_before + 2, pex_after) {
+        tokio::task::yield_now().await;
+    }
+    assert!(handle.is_checking());
+    assert!(handle.live().is_none());
+
+    drop(held);
+    let rejected = |m: &Message| {
+        matches!(
+            m,
+            Message::Reject(Request {
+                index: 0,
+                begin: 0,
+                length: 1
+            })
+        )
+    };
+    for _ in 0..2 {
+        let (sent, came) = peer.read_until(rejected).await;
+        assert!(came, "{sent:?}");
+    }
+    // A request sent live is answered after the PEX message was taken.
+    peer.send(Message::Request(block)).await;
+    let (sent, came) = peer.read_until(rejected).await;
+    assert!(came, "{sent:?}");
+    assert_eq!(counted(), (requests_before + 3, pex_after));
+    assert_eq!(named(), named_before + u64::from(!private));
+    drop(handle);
+    session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn requests_a_kept_peer_sends_during_the_check_are_answered_at_go_live() {
+    requests_and_pex_during_the_check(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_kept_peer_of_a_private_torrent_names_no_peer_by_pex_during_the_check() {
+    requests_and_pex_during_the_check(true).await;
 }
 
 // A peer that connects over TCP while the metadata hook runs, from a port

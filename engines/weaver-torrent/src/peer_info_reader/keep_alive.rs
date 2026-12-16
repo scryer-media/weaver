@@ -49,6 +49,9 @@ struct Listening {
     // What peers said before `to` was given: the latest of each
     // connection's, one for each connection held at most.
     waiting: HashMap<SocketAddr, SocketAddr>,
+    // The torrent's run speaks PEX: a PEX message held for it is one it
+    // reads as such. See [`KeptWhileChecking::speaks_pex`].
+    pex: bool,
 }
 
 impl Listening {
@@ -187,6 +190,14 @@ impl KeptWhileChecking {
         for (from, listen) in waiting {
             to(from, listen);
         }
+    }
+
+    /// Whether the torrent's run speaks PEX. The fetch offered none, so a
+    /// PEX message read meanwhile is under an id it did not offer; the run
+    /// offers it again and reads the message replayed as PEX when `pex`, so
+    /// it is counted as one then.
+    pub(crate) fn speaks_pex(&self, pex: bool) {
+        self.listening.lock().pex = pex;
     }
 
     /// Holds `kept`, keeping them alive on the schedule a live connection
@@ -380,11 +391,13 @@ impl std::fmt::Debug for KeptWhileChecking {
 ///
 /// Each connection is read as its peer sends, under its encryption, with no
 /// read timeout: a peer silent while the torrent checks is no fault of its
-/// own. Each frame is read within its message's length rule. The frames a
-/// hand-over keeps are kept, whole and in order, within
+/// own. Each frame is read within its message's length rule. Every frame
+/// the run acts on is kept, whole and in order, within
 /// [`FRAME_RECORD_LIMIT`](crate::read_buf::FRAME_RECORD_LIMIT), for the
-/// connection's next handler to replay; the others are dropped, as a
-/// hand-over drops them. Of what is read only the `p` of an extended
+/// connection's next handler to replay, as the socket would have held it:
+/// all but keepalives and Piece messages, as nothing was asked of the peer.
+/// A request is answered at go-live, not during the check. Of what is read
+/// only the `p` of an extended
 /// handshake on a connection its peer opened is acted on: `listening` is
 /// told where the peer listens. Each frame is counted once: those the
 /// handler before read already, at the front of the buffer, are not
@@ -513,7 +526,7 @@ async fn read_and_keep_alive(
     // The bytes at the front of the buffer the handler before read, and
     // counted: whole frames.
     let mut counted_before = resumed.replayed as u64;
-    read_buf.keep_frames();
+    read_buf.keep_frames_but_pieces();
     // A keepalive is being written.
     let writing = AtomicBool::new(false);
     let ended = {
@@ -527,7 +540,12 @@ async fn read_and_keep_alive(
                     Ok(message) => message,
                     Err(e) => return Ended::Failed(e),
                 };
-                let kind = MessageKind::of(&message);
+                let kind = match &message {
+                    Message::Extended(ExtendedMessage::NotAdvertised(
+                        crate::peer_protocol::MY_EXTENDED_UT_PEX,
+                    )) if listening.lock().pex => MessageKind::Pex,
+                    message => MessageKind::of(message),
+                };
                 let payload = match &message {
                     Message::Piece(piece) => piece.len() as u64,
                     _ => 0,
