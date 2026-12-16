@@ -1971,26 +1971,8 @@ async fn a_dht_whose_socket_closes_ends_without_an_error() {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Lines {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let lines = Lines::default();
-    let written = lines.clone();
-    let _capture = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::new("weaver_torrent=error"))
-            .with_ansi(false)
-            .with_writer(move || written.clone())
-            .finish(),
-    );
+    let lines = crate::tests::test_util::LogLines::default();
+    let _capture = lines.capture_at("weaver_torrent=error");
 
     let socket = Arc::new(Closing {
         closed: tokio::sync::Notify::new(),
@@ -2009,8 +1991,7 @@ async fn a_dht_whose_socket_closes_ends_without_an_error() {
     tasks.wait().await;
 
     assert!(!dht.cancellation_token().is_cancelled());
-    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(logged, "");
+    assert_eq!(lines.text(), "");
 }
 
 // Reply to `request` as the node `id`, naming `nodes` and `values`.

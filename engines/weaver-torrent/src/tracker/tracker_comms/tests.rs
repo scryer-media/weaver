@@ -34,6 +34,7 @@ use super::{
 use super::{AnnounceEvent, TrackerKind, TrackerResult};
 use super::{Announced, HttpAnnounces, TrackerNet, TrackerProtocols, TrackerSetup};
 use crate::Identity;
+use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
@@ -176,38 +177,6 @@ async fn a_trackers_scheme_names_its_kind() {
             .collect::<Vec<_>>(),
         ["http", "udp"]
     );
-}
-
-/// Every log line written while it is the thread's subscriber.
-#[derive(Clone, Default)]
-struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Lines {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Lines {
-    fn capture(&self) -> tracing::subscriber::DefaultGuard {
-        let lines = self.clone();
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_env_filter(tracing_subscriber::EnvFilter::new("weaver_torrent=trace"))
-                .with_ansi(false)
-                .with_writer(move || lines.clone())
-                .finish(),
-        )
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
 }
 
 /// The URL of a loopback tracker with a passkey in its path and query.
