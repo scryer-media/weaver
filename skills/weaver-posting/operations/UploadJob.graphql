@@ -3,9 +3,21 @@
 # way for it; the counts outside it are as last saved. `nzbLength` and
 # `nzbBlake3` are set once its NZB is written. `nzbIncomplete` is true for a
 # FAILED job's NZB: only the articles accepted before it failed, its head
-# marked `x-weaver-incomplete`. `progress.hold` is set while
-# every lane of the run waits: its code and, for an upload hold, the egress
-# that holds it. `torrent` is set for a torrent job: its options and, once
+# marked `x-weaver-incomplete`. `progress.hold` is set from the moment a
+# lane of the run waits until a lane sends: its code and, for an upload
+# hold, the egress that holds it. `servers` is the job's chosen server ids
+# in order, empty when it posts to every server that allows posting.
+# `postingServers` lists the servers it posts to by the saved settings now,
+# whether each one's posts take its own posting route (POSTING_ROUTE) or its
+# download route (DOWNLOAD_ROUTE), and `mayPost`, whether it can be posted to
+# now; a chosen server since deleted is left out. null for a POSTED, FAILED
+# or CANCELLED job. `errorReason` is a FAILED job's stable reason beside its
+# code; `failedTry` the last try of the part it failed on: server host,
+# Message-ID, stage, last reply code and text, sends and Message-IDs (the
+# last three null for a server's refusal, which is a try of no article).
+# `renamedFiles` is the plan's list of entries whose name changed, posted
+# (`to`) or in its set (`setName`); null once the job settles.
+# `torrent` is set for a torrent job: its options and, once
 # CREATED, its info hashes and the download job seeding it. Its trackers
 # show whole to CONTROL and as scheme, host and port below; its web seeds
 # lose any user, password and query below ADMIN. Scope: READ.
@@ -29,10 +41,36 @@ query UploadJob($id: Int!) {
     elapsedMs
     errorCode
     errorText
+    errorReason
+    failedTry {
+      server
+      messageId
+      stage
+      replyCode
+      replyText
+      sends
+      messageIds
+    }
     nzbLength
     nzbBlake3
     nzbIncomplete
     tags
+    servers
+    renamedFiles {
+      listed {
+        from
+        to
+        setName
+        reasons
+      }
+      count
+    }
+    postingServers {
+      serverId
+      host
+      routeKind
+      mayPost
+    }
     progress {
       phase
       postedArticles

@@ -1,20 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The upload jobs there are, as counts the posting service keeps as its
+// Whether the server has uploads, and the upload jobs there are, as counts the posting service keeps as its
 // jobs are added, started, held and removed, and whether a torrent job is
 // left and whether one runs, which the torrent creation service keeps. A
 // presence read is four atomic loads, never a walk of the jobs or a table
 // read.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+
+use weaver_server_composition::settings::UPLOADS_AVAILABLE;
+
+// The code every upload refused by a server that has none carries.
+pub const UPLOADS_UNAVAILABLE: &str = "UPLOADS_UNAVAILABLE";
 
 /// Counts of the upload jobs, shared between the services that move them
 /// and the readers of upload presence.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct UploadActivity {
+    available: bool,
     inner: Arc<Counts>,
+}
+
+/// None counted, with uploads as this build has them.
+impl Default for UploadActivity {
+    fn default() -> Self {
+        Self::new(UPLOADS_AVAILABLE)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -23,6 +36,7 @@ struct Counts {
     running: AtomicUsize,
     torrent_jobs: AtomicBool,
     torrent_running: AtomicBool,
+    revision: AtomicU64,
     // Held across a read of whether torrent jobs are left and the store of
     // its answer, so an older answer never lands after a newer one.
     torrent_read: Mutex<()>,
@@ -39,6 +53,20 @@ pub struct UploadCounts {
 }
 
 impl UploadActivity {
+    pub fn new(available: bool) -> Self {
+        Self {
+            available,
+            inner: Arc::default(),
+        }
+    }
+
+    /// Whether this server has uploads. Without them no job is made, resumed
+    /// or run; one that came with a restored backup is still read, cancelled
+    /// and removed.
+    pub fn available(&self) -> bool {
+        self.available
+    }
+
     /// The posting service set the counts of usenet jobs it holds.
     pub fn set(&self, jobs: usize, running: usize) {
         self.inner.jobs.store(jobs, Ordering::Relaxed);
@@ -61,6 +89,17 @@ impl UploadActivity {
     /// The torrent creation service started or ended a run.
     pub fn set_torrent_running(&self, running: bool) {
         self.inner.torrent_running.store(running, Ordering::Relaxed);
+    }
+
+    /// An upload job of either kind was made, changed state or went. Called
+    /// once what changed is written; a run's progress is not a change.
+    pub fn job_changed(&self) {
+        self.inner.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// Moves with each `job_changed`.
+    pub fn revision(&self) -> u64 {
+        self.inner.revision.load(Ordering::Acquire)
     }
 
     pub fn presence(&self) -> UploadCounts {

@@ -69,6 +69,7 @@ fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[
                 plan_format: 1,
                 plan: vec![0],
                 tags: Vec::new(),
+                servers: Vec::new(),
             },
             TorrentOptions {
                 source_path: "/in/show".to_owned(),
@@ -90,7 +91,8 @@ fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[
                 status: UploadStatus::Created,
                 settled_at: 1,
                 counters: UploadCounters::default(),
-                total_articles: None,
+                totals: None,
+                failure: None,
                 error: None,
                 nzb: None,
             },

@@ -11,6 +11,7 @@ export const nextHu: LocaleDictionary = {
   "next.nav.monitoring": "Megfigyelés",
   "next.nav.logs": "Naplók",
   "next.nav.analyzer": "Elemző",
+  "next.nav.thisDevice": "Ez az eszköz",
   "next.shell.closeNavigation": "Navigáció bezárása",
   "next.shell.openNavigation": "Navigáció megnyitása",
   "next.shell.signOut": "Kijelentkezés",
@@ -64,6 +65,7 @@ export const nextHu: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} egymást követő hiba",
   "next.attention.quotaReached": "Elérte a szolgáltatói kvótát",
   "next.attention.scheduleHold": "A letöltéseket egy ütemezés visszatartja",
+  "next.attention.waitingForWifi": "Várakozás Wi-Fire",
   "next.attention.resumes": "folytatás: {{time}}",
   "next.provider.state.healthy": "egészséges",
   "next.provider.state.degraded": "korlátozott",
@@ -563,6 +565,7 @@ export const nextHu: LocaleDictionary = {
   "next.analyzer.report": "Jelentés",
   "next.job.download": "Letöltés",
   "next.job.downloadFileTitle": "Letöltés: {{name}}",
+  "next.job.openFileTitle": "Megnyitás: {{name}}",
   "next.job.fileSaving": "Mentés: {{name}}",
   "next.job.copiedPath": "Útvonal másolva: {{name}}",
   "next.job.copy": "Másolás",
@@ -2419,6 +2422,10 @@ export const nextHu: LocaleDictionary = {
     "{{profile}}: DNSSEC-et ellenőriz, és csak WireGuard-alagút feloldásai ellenőrizhetők, ezért ennek az ágnak a kapcsolatai sikertelenek.",
   "next.networking.flow.dnsEditProfile": "DNS-profil szerkesztése: {{profile}}",
   "next.networking.flow.dnsEditList": "DNS-szerverlista szerkesztése: {{list}}",
+  "next.networking.flow.fallbackInUse": "Tartalék használatban",
+  "next.networking.flow.fallbacks.one": "{{count}} tartalék",
+  "next.networking.flow.fallbacks.other": "{{count}} tartalék",
+  "next.networking.flow.noFallback": "Nincs tartalék",
   "next.networking.flow.killSwitchNote":
     "nincs proxy, és a közvetlen kapcsolat ki van kapcsolva",
   "next.networking.flow.pool": "Készlet",
@@ -2674,6 +2681,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Szüneteltetés tartja vissza",
   "next.torrents.stated.HELD_SCHEDULED": "Ütemezés tartja vissza",
   "next.torrents.stated.HELD_SPEED_TEST": "Sebességteszt miatt visszatartva",
+  "next.torrents.stated.HELD_WIFI": "Visszatartva, amíg nincs Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Peerek kérése a trackerektől",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",
@@ -2866,6 +2874,8 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.link": "Hivatkozás",
   "next.addNzb.paused": "Hozzáadás szüneteltetett állapotban",
   "next.addNzb.existingDir": "Folytatás innen",
+  "next.addNzb.chooseFile": "Fájl kiválasztása",
+  "next.addNzb.pasteLink": "Hivatkozás beillesztése",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Engedélyezve",
   "next.networking.egress.systemHelp":
@@ -3226,6 +3236,8 @@ export const nextHu: LocaleDictionary = {
   "next.overview.dataPeriods":
     "hét: {{week}} · hónap: {{month}} · összes: {{all}}",
   "next.overview.last30": "Elmúlt 30 nap",
+  "next.overview.minuteAgo": "1 perce",
+  "next.overview.speedTrail": "Letöltési sebesség az elmúlt percben",
   "next.overview.allUp": "mind működik",
   "next.overview.downloads": "Letöltések",
   "next.overview.running": "Fut",
@@ -3710,4 +3722,86 @@ export const nextHu: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Kikapcsolva a posztok saját útvonalon távoznak, amely lent állítható be.",
   "next.providers.testPosting": "Posztolási útvonal tesztelése",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "A szervernél kapcsolati hibák voltak; várakozás az újracsatlakozásra",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "A szerver most nem ad kapcsolatot; hamarosan újrapróbálkozás",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "A szerver elutasította a bejelentkezést; várakozás az újabb próbára",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "A szerver elutasította a posztolást; várakozás az újabb próbára",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Minden szerver elutasította a fiókot vagy a bejelentkezését",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Minden szerver elutasította a posztolást",
+  "next.posting.reason.REJECTED":
+    "A szerver elutasított egy cikket, új Message-ID-vel is",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Egy cikk a posztolás után sosem került elő a szerveren",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Egy cikk szerverhibák után túl sokszor lett újraküldve",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "A szerver túl sokszor válaszolt hibával egy cikkre",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Egy cikk kapcsolata túl sokszor szakadt meg",
+  "next.posting.reason.INPUT_CHANGED":
+    "Egy bemeneti fájl megváltozott a posztolás közben",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Egy bemeneti fájlt nem lehetett beolvasni a posztolás közben",
+  "next.posting.lastTry": "Utolsó próbálkozás",
+  "next.posting.lastTry.server": "Szerver",
+  "next.posting.lastTry.stage": "Szakasz",
+  "next.posting.lastTry.reply": "Utolsó válasz",
+  "next.posting.lastTry.sends": "Küldések",
+  "next.posting.stage.DIAL": "Csatlakozás",
+  "next.posting.stage.LOGIN": "Bejelentkezés",
+  "next.posting.stage.AT_POST": "A POST parancsnál",
+  "next.posting.stage.SENDING": "A cikk küldése",
+  "next.posting.stage.AWAITING_REPLY": "Várakozás a válaszra",
+  "next.posting.stage.CHECK": "Ellenőrzés",
+  "next.posting.serverPostingRoute": "Posztolási útvonal: {{name}}",
+  "next.posting.serverDownloadRoute": "Letöltési útvonal: {{name}}",
+  "next.posting.noPostingServers": "Egyik szerverre sem lehet posztolni.",
+  "next.posting.allPostingServers": "Minden posztolást engedélyező szerver",
+  "next.posting.useProfileServers": "A profil szervereinek használata",
+  "next.posting.addServer": "Szerver hozzáadása",
+  "next.posting.removeServer": "Szerver eltávolítása",
+  "next.posting.serverMayNotPost": "Most nem lehet rá posztolni",
+  "next.posting.serverGone": "{{id}}. szerver, törölve",
+  "next.posting.help.servers":
+    "A szerverek, amelyekre a feladat posztol, ebben a sorrendben. Ha egy sincs kiválasztva, minden posztolást engedélyező szerver, prioritás szerint.",
+  "next.posting.help.profileServers":
+    "A szerverek, amelyekre a profil feladatai posztolnak, ebben a sorrendben. Ha egy sincs kiválasztva, minden posztolást engedélyező szerver, prioritás szerint.",
+  "next.posting.renamedTitle.one": "{{count}} fájl módosított nevet kap",
+  "next.posting.renamedTitle.other": "{{count}} fájl módosított nevet kap",
+  "next.posting.renamedMore.one": "További {{count}}, nincs felsorolva",
+  "next.posting.renamedMore.other": "További {{count}}, nincs felsorolva",
+  "next.posting.renameReason.NOT_UTF8": "Nem UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Vezérlőkarakter",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "A PAR3 nem engedi",
+  "next.posting.renameReason.TOO_LONG": "Túl hosszú egy fejlécsorhoz",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Azonos név egy másik fájléval",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Azonos név egy másik mappában lévő fájléval",
+  "next.posting.renameSetName":
+    "A helyreállítási készletben vagy az archívumban: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} rendszerfájl kihagyva",
+  "next.posting.leftOutTitle.other": "{{count}} rendszerfájl kihagyva",
+  "next.posting.leftOutNote":
+    "Az operációs rendszer által a fájljaid mellett tárolt fájlok, például a .DS_Store vagy a Thumbs.db, nem kerülnek posztolásra.",
+  "next.posting.planFolders": "Mappák",
+  "next.posting.planFoldersKept":
+    "A fájlok a saját nevükön kerülnek posztolásra; a mappáikat csak a helyreállítási készlet vagy az archívum őrzi meg.",
+  "next.posting.planFoldersLost":
+    "A fájlok a saját nevükön kerülnek posztolásra, és semmi sem őrzi meg a mappáikat: a letöltés mindet egy mappába teszi.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Továbbiak",
+  "next.shell.mainNavigation": "Fő navigáció",
+  "next.more.tools": "Eszközök",
+  "next.downloads.leftShort": "{{size}} van hátra",
+  "next.downloads.left.one": "{{count}} letöltés van hátra",
+  "next.downloads.left.other": "{{count}} letöltés van hátra",
+  "next.appearance.customProgress": "Egyéni",
 };

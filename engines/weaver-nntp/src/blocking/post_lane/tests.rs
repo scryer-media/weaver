@@ -304,6 +304,7 @@ fn no_article_byte_is_sent_before_the_340() {
         PostVerdict {
             disposition: PostDisposition::ServerRefusesPosting,
             keep_connection: true,
+            route_lost: false,
         }
     );
     assert!(lane.is_healthy());
@@ -367,6 +368,7 @@ fn a_rejected_article_keeps_its_text_and_the_connection() {
         PostVerdict {
             disposition: PostDisposition::Rejected,
             keep_connection: true,
+            route_lost: false,
         }
     );
 
@@ -384,6 +386,124 @@ fn a_rejected_article_keeps_its_text_and_the_connection() {
     assert_eq!(seen.articles, vec![built.clone(), built]);
     assert_eq!(seen.after_steps, b"QUIT\r\n");
     server_caps::forget(&config.host, config.port);
+}
+
+// A server that repeats the login in its replies: what is kept of a refused
+// article, of a check's miss and of a reply that cannot be read carries
+// neither the name nor the password.
+#[test]
+fn a_kept_reply_does_not_carry_the_lanes_login() {
+    let (mut config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("AUTHINFO USER", b"381 password\r\n"),
+            Step::Answer("AUTHINFO PASS", b"281 welcome\r\n"),
+            Step::Answer("POST", b"441 bob (s3cret) is over quota\r\n"),
+            Step::Answer("STAT", b"430 not for bob\r\n"),
+            Step::Answer("HEAD", b"430 not for bob\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"436x s3cret bob\r\n"),
+        ],
+    );
+    config.username = Some("bob".into());
+    config.password = Some("s3cret".into());
+    let built = small_article();
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let failure = lane.post(&built).unwrap_err();
+    let refused = "*** (***) is over quota";
+    assert_eq!(failure.reply, Some((441, refused.to_string())));
+    assert!(
+        matches!(&failure.error, NntpError::PostingFailed { message } if message == refused),
+        "{:?}",
+        failure.error
+    );
+
+    let (found, misses) = lane.check_posted_misses(&["a@test".to_string()]).unwrap();
+    assert_eq!(found, vec![false]);
+    assert_eq!(misses, vec![Some((430, "not for ***".to_string()))]);
+
+    let failure = lane.post(&built).unwrap_err();
+    assert!(matches!(failure.error, NntpError::MalformedResponse(_)));
+    let text = failure.error.to_string();
+    assert!(text.contains("436x *** ***"), "{text}");
+    finish(lane, server);
+    server_caps::forget(&config.host, config.port);
+}
+
+// The same of a greeting that turns the connection away.
+#[test]
+fn a_kept_greeting_refusal_does_not_carry_the_login() {
+    let (mut config, server) =
+        spawn_server_greeting(b"502 no more sessions for bob\r\n", LISTS_POST, vec![]);
+    config.username = Some("bob".into());
+    config.password = Some("s3cret".into());
+
+    let (result, refusal) =
+        crate::blocking::with_setup_refusal(|| BlockingPostLane::connect(&config));
+    assert!(result.is_err());
+    let refusal = refusal.expect("the greeting is kept");
+    assert!(!refusal.login);
+    assert_eq!(
+        (refusal.code, refusal.text.as_str()),
+        (502, "no more sessions for ***")
+    );
+    server.join().unwrap();
+    server_caps::forget(&config.host, config.port);
+}
+
+// A 437 to the article is a refusal of it, as a 441 is: the connection is
+// kept, and the reply's code and text come with the failure. A 436 is not a
+// refusal: the article is checked for before it goes again.
+#[test]
+fn a_437_to_the_article_is_a_refusal_and_a_436_is_not() {
+    let (config, server) = spawn_server(
+        LISTS_POST,
+        vec![
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"437 article rejected\r\n"),
+            Step::Answer("POST", b"340 send article\r\n"),
+            Step::TakeArticle(b"240 article posted\r\n"),
+        ],
+    );
+    let built = small_article();
+
+    let mut lane = BlockingPostLane::connect(&config).unwrap();
+    let failure = lane.post(&built).unwrap_err();
+    assert_eq!(failure.point, PostPoint::AwaitingReply);
+    assert_eq!(failure.reply, Some((437, "article rejected".to_string())));
+    assert_eq!(
+        failure.verdict(),
+        PostVerdict {
+            disposition: PostDisposition::Rejected,
+            keep_connection: true,
+            route_lost: false,
+        }
+    );
+    assert!(lane.is_healthy());
+    lane.post(&built).unwrap();
+    let seen = finish(lane, server);
+    assert_eq!(seen.articles, vec![built.clone(), built]);
+    server_caps::forget(&config.host, config.port);
+
+    let answer = |code| {
+        PostFailure::new(
+            PostPoint::AwaitingReply,
+            NntpError::unexpected(crate::types::StatusCode::new(code), "transfer"),
+        )
+        .verdict()
+        .disposition
+    };
+    assert_eq!(answer(436), PostDisposition::CheckBeforeResend);
+    assert_eq!(answer(437), PostDisposition::Rejected);
+    let before = PostFailure::new(
+        PostPoint::BeforeArticle,
+        NntpError::unexpected(crate::types::StatusCode::new(437), "rejected"),
+    );
+    assert_eq!(
+        before.verdict().disposition,
+        PostDisposition::CheckBeforeResend
+    );
 }
 
 // Every dropped connection is gone for good: the next post fails before the
@@ -409,6 +529,7 @@ fn tls_required_is_the_server_configuration() {
         PostVerdict {
             disposition: PostDisposition::ServerConfiguration,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -511,6 +632,7 @@ fn every_dropping_reply_drops_the_connection() {
                 PostVerdict {
                     disposition,
                     keep_connection: false,
+                    route_lost: false,
                 },
                 "{context}"
             );
@@ -531,35 +653,111 @@ fn every_dropping_reply_drops_the_connection() {
     }
 }
 
-// B with a reply: the server answers 400 part way through the article and
-// hangs up. The write fails first, so the article never went out whole.
+// B with a reply: the server answers part way through the article and hangs
+// up. The write fails first, so the article never went out whole: it goes
+// again under its id whatever the server said, and a refusal is kept as the
+// reason. Anything else the server sent is not one.
 #[test]
 fn a_reply_while_sending_resends_under_the_same_id() {
-    let (config, server) = spawn_server(
-        LISTS_POST,
-        vec![
-            Step::Answer("POST", b"340 send article\r\n"),
-            Step::AnswerMidArticleThenHangUp(4096, b"400 service going down\r\n"),
-        ],
-    );
-    let huge = huge_article();
+    for (sent, kept) in [
+        (
+            &b"400 service going down\r\n"[..],
+            Some((400, "service going down")),
+        ),
+        (b"441 Posting failed\r\n", Some((441, "Posting failed"))),
+        (
+            b"502 too many connections\r\n",
+            Some((502, "too many connections")),
+        ),
+        (b"240 article posted\r\n", None),
+        (b"441 no line end", None),
+        (b"not a reply\r\n", None),
+        (b"", None),
+    ] {
+        let context = String::from_utf8_lossy(sent).into_owned();
+        let (config, server) = spawn_server(
+            LISTS_POST,
+            vec![
+                Step::Answer("POST", b"340 send article\r\n"),
+                Step::AnswerMidArticleThenHangUp(4096, sent),
+            ],
+        );
+        let huge = huge_article();
 
-    let mut lane = BlockingPostLane::connect(&config).unwrap();
-    let failure = lane.post(&huge).unwrap_err();
-    assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
-    assert_eq!(
-        failure.verdict(),
-        PostVerdict {
-            disposition: PostDisposition::ResendSameId,
-            keep_connection: false,
+        let mut lane = BlockingPostLane::connect(&config).unwrap();
+        let failure = lane.post(&huge).unwrap_err();
+        assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
+        // Windows may discard the refusal with the connection.
+        if cfg!(not(windows)) || failure.reply.is_some() {
+            assert_eq!(
+                failure.reply,
+                kept.map(|(code, text)| (code, text.to_string())),
+                "{context}"
+            );
         }
-    );
-    assert_eq!(lane.posting(), Posting::Accepted);
-    assert_dropped(&mut lane);
+        assert_eq!(
+            failure.verdict(),
+            PostVerdict {
+                disposition: PostDisposition::ResendSameId,
+                keep_connection: false,
+                route_lost: false,
+            },
+            "{context}"
+        );
+        assert_eq!(lane.posting(), Posting::Accepted);
+        assert_dropped(&mut lane);
 
-    let seen = finish(lane, server);
-    assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
-    server_caps::forget(&config.host, config.port);
+        let seen = finish(lane, server);
+        assert_eq!(seen.articles, vec![huge[..4096].to_vec()]);
+        server_caps::forget(&config.host, config.port);
+    }
+}
+
+// A connection dropped while the article was sent, on a lane whose route
+// reported the stream aborted under it, is the route's loss, not the
+// server's: the article goes again under its id either way. The same drop
+// on a lane whose route stands is the server's. An answer the server gave
+// on a lost route is still the server's.
+#[test]
+fn a_drop_on_a_lost_route_is_booked_as_route_loss() {
+    for lost in [true, false] {
+        let (config, server) = spawn_server(
+            LISTS_POST,
+            vec![
+                Step::Answer("POST", b"340 send article\r\n"),
+                Step::AnswerMidArticleThenHangUp(4096, b"400 service going down\r\n"),
+            ],
+        );
+        let huge = huge_article();
+        let mut lane = BlockingPostLane::connect(&config).unwrap();
+        let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
+        if lost {
+            route.route_lost();
+        }
+        lane.conn.route_outcome = Some(route);
+        let failure = lane.post(&huge).unwrap_err();
+        assert_eq!(failure.point, PostPoint::Sending, "{:?}", failure.error);
+        assert_eq!(failure.route_lost, lost);
+        assert_eq!(
+            failure.verdict(),
+            PostVerdict {
+                disposition: PostDisposition::ResendSameId,
+                keep_connection: false,
+                route_lost: lost,
+            }
+        );
+        assert_dropped(&mut lane);
+        drop(finish(lane, server));
+        server_caps::forget(&config.host, config.port);
+    }
+    let mut answered = PostFailure::new(
+        PostPoint::Sending,
+        NntpError::PostingFailed {
+            message: "441 refused".into(),
+        },
+    );
+    answered.route_lost = true;
+    assert!(!answered.verdict().route_lost, "the server's answer");
 }
 
 // A reply the lane cannot place means the server may hold the article,
@@ -592,6 +790,7 @@ fn an_unexpected_reply_checks_before_resending() {
             PostVerdict {
                 disposition: PostDisposition::CheckBeforeResend,
                 keep_connection: false,
+                route_lost: false,
             }
         );
         assert_dropped(&mut lane);
@@ -619,6 +818,7 @@ fn a_hang_up_before_the_340_resends_under_the_same_id() {
         PostVerdict {
             disposition: PostDisposition::ResendSameId,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -650,6 +850,7 @@ fn a_hang_up_while_sending_resends_under_the_same_id() {
         PostVerdict {
             disposition: PostDisposition::ResendSameId,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -685,6 +886,7 @@ fn a_hang_up_awaiting_the_reply_checks_before_resending() {
         PostVerdict {
             disposition: PostDisposition::CheckBeforeResend,
             keep_connection: false,
+            route_lost: false,
         }
     );
     assert_dropped(&mut lane);
@@ -855,6 +1057,7 @@ fn every_error() -> Vec<NntpError> {
         NntpError::CommandNotRecognized,
         NntpError::TooManyConnections,
         NntpError::AccessDenied,
+        NntpError::GreetingAccessDenied,
         NntpError::ServerOverLimit { until_epoch_ms: 1 },
         NntpError::TlsRequired,
         NntpError::PostingNotPermitted,
@@ -906,6 +1109,7 @@ fn name(error: &NntpError) -> &'static str {
         NntpError::CommandNotRecognized => "CommandNotRecognized",
         NntpError::TooManyConnections => "TooManyConnections",
         NntpError::AccessDenied => "AccessDenied",
+        NntpError::GreetingAccessDenied => "GreetingAccessDenied",
         NntpError::ServerOverLimit { .. } => "ServerOverLimit",
         NntpError::TlsRequired => "TlsRequired",
         NntpError::PostingNotPermitted => "PostingNotPermitted",
@@ -949,15 +1153,16 @@ fn every_error_at_every_point_has_its_verdict() {
                     by_point((Rejected, true), (ResendSameId, false), (Rejected, true))(point)
                 }
                 "TlsRequired" => (ServerConfiguration, false),
-                "AuthenticationFailed" | "AuthenticationRejected" | "AccessDenied" => {
-                    (WaitForCredentials, false)
-                }
+                "AuthenticationFailed"
+                | "AuthenticationRejected"
+                | "AccessDenied"
+                | "GreetingAccessDenied" => (WaitForCredentials, false),
                 "TooManyConnections" | "ServerOverLimit" => (WaitForConnectionRoom, false),
                 "UnexpectedResponse" | "MalformedResponse" => (CheckBeforeResend, false),
                 _ => drop_by_point(point),
             };
             let class = name(&error);
-            let verdict = post_verdict(&PostFailure { point, error });
+            let verdict = post_verdict(&PostFailure::new(point, error));
             assert_eq!(
                 (verdict.disposition, verdict.keep_connection),
                 expected,
@@ -1354,18 +1559,18 @@ fn spawn_hang_up_server(connections: usize) -> (u16, JoinHandle<()>) {
     (port, handle)
 }
 
-// A server that hangs up on the dial is recorded against it the same way
-// on the posting path as on the BODY path: the same refusal class, a
-// failure in its health, the reconnect hold, and the same recovery state.
+// On a server with one route, a server that hangs up on the dial is
+// recorded against it the same way on the posting path as on the BODY path:
+// the same refusal class, a failure in its health, the reconnect hold, and
+// the same recovery state.
 #[test]
 fn a_dropped_posting_dial_is_recorded_as_a_body_dial_is() {
     let runtime = runtime();
     let (port, server) = spawn_hang_up_server(2);
-    let (download, _) = counted_route(&runtime);
-    let (post_route, post_dials) = counted_route(&runtime);
-    let posting = pool_client(port, 1, download, Some(post_route));
+    let (download, download_dials) = counted_route(&runtime);
+    let posting = pool_client(port, 1, download, None);
     let post_error = refused_with(acquire_post(&posting), "a dropped dial opens no lane");
-    assert_eq!(post_dials.dials(), 1);
+    assert_eq!(download_dials.dials(), 1);
     let (download, _) = counted_route(&runtime);
     let body = pool_client(port, 1, download, None);
     let body_error = refused_with(acquire_body(&body), "a dropped dial opens no lane");
@@ -1378,9 +1583,11 @@ fn a_dropped_posting_dial_is_recorded_as_a_body_dial_is() {
     assert!(post_record.3, "the hang-up holds the next dial back");
 }
 
-// A route that refuses the dial is recorded the same way on the posting
-// path as on the BODY path: the same refusal class, and the route's
-// refusal is no failure of the server and holds no dial back.
+// On a server with one route, a route that refuses the dial is recorded
+// the same way on the posting path as on the BODY path, and as a route
+// probe records it: the same refusal class, and the refusal, which is
+// evidence, is a path failure of the route, booked against the server and
+// holding its next dial back.
 #[test]
 fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
     let runtime = runtime();
@@ -1395,7 +1602,7 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
         })
     };
 
-    let posting = pool_client(119, 1, refusing(), Some(refusing()));
+    let posting = pool_client(119, 1, refusing(), None);
     let post_error = refused_with(acquire_post(&posting), "a refused dial opens no lane");
     let body = pool_client(119, 1, refusing(), None);
     let body_error = refused_with(acquire_body(&body), "a refused dial opens no lane");
@@ -1411,9 +1618,296 @@ fn a_refused_posting_dial_is_recorded_as_a_body_dial_is() {
     assert_eq!(post_record, refusal_record(&body, &body_error));
     assert_eq!(
         post_record,
-        ("other", 0, true, false, false, false, true),
+        ("other", 1, true, true, false, false, true),
         "{post_error:?}"
     );
+}
+
+// How a loopback server meets each connection, in the order they come.
+#[derive(Clone, Copy)]
+enum Meet {
+    // Hang up before the greeting.
+    HangUp,
+    // Serve it as `spawn_pool_server` does, taking every POST.
+    Serve,
+    // Greet it, then refuse its login with 481.
+    RefuseLogin,
+    // Greet it with 502, naming no connection limit, and hang up.
+    Greet502,
+}
+
+fn spawn_meeting_server(meetings: Vec<Meet>) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    server_caps::forget("127.0.0.1", port);
+    let handle = std::thread::spawn(move || {
+        let mut served = Vec::new();
+        for meet in meetings {
+            let (mut socket, _) = listener.accept().unwrap();
+            match meet {
+                Meet::HangUp => drop(socket),
+                Meet::Greet502 => {
+                    let _ = socket.write_all(b"502 access denied\r\n");
+                }
+                Meet::Serve => served.push(std::thread::spawn(move || {
+                    serve_pool_connection(socket, b"340 send it\r\n", b"240 ok\r\n");
+                })),
+                Meet::RefuseLogin => {
+                    socket.write_all(b"200 posting allowed\r\n").unwrap();
+                    let mut reader = BufReader::new(socket.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                        let upper = line.trim_end().to_ascii_uppercase();
+                        let answer: &[u8] = if upper == "CAPABILITIES" {
+                            LISTS_POST
+                        } else if upper.starts_with("AUTHINFO") {
+                            b"481 authentication failed\r\n"
+                        } else if upper == "QUIT" {
+                            let _ = socket.write_all(b"205 closing\r\n");
+                            break;
+                        } else {
+                            b"500 command not recognized\r\n"
+                        };
+                        if socket.write_all(answer).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for serving in served {
+            serving.join().unwrap();
+        }
+    });
+    (port, handle)
+}
+
+// A client of one plain server on `port`, posting through `post` when one
+// is given, logging in when `login`. Its reconnect delay outlasts the test,
+// so a hold seen is never one that lapsed on a slow runner.
+fn held_client(
+    port: u16,
+    download: Arc<RouteDialer>,
+    post: Option<Arc<RouteDialer>>,
+    login: bool,
+) -> NntpClient {
+    let (username, password) = login
+        .then(|| ("user".to_string(), "secret".to_string()))
+        .unzip();
+    NntpClient::from_pool(Arc::new(crate::pool::NntpPool::new(
+        crate::pool::PoolConfig {
+            servers: vec![crate::pool::ServerPoolConfig {
+                server: ServerConfig {
+                    host: "127.0.0.1".into(),
+                    port,
+                    tls: false,
+                    username,
+                    password,
+                    pipelining: PipeliningCapability::Known(false),
+                    connect_timeout: UNREACHED,
+                    command_timeout: UNREACHED,
+                    ..ServerConfig::new(download)
+                },
+                max_connections: 2,
+                post_dialer: post,
+                ..crate::pool::ServerPoolConfig::default()
+            }],
+            max_idle_age: Duration::from_secs(30),
+            reconnect_delay: UNREACHED,
+            ..crate::pool::PoolConfig::default()
+        },
+    )))
+}
+
+// A posting route of its own that the server hangs up on holds that
+// route's next dial, and leaves the server to downloads: its health is
+// untouched, download dispatch sees no hold, and a BODY lane on the same
+// server opens at once.
+#[test]
+fn a_posting_route_hang_up_leaves_a_download_dial_admitted() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::HangUp, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+
+    refused_with(acquire_post(&client), "a dropped dial opens no lane");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 0));
+    assert_server_untouched(&client);
+
+    let body = acquire_body(&client).expect("the download route was not held");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    refused_with(acquire_post(&client), "the posting route is held");
+    assert_eq!(post_dials.dials(), 1, "the held route was not dialled");
+    drop(body);
+    drop(client);
+    server.join().unwrap();
+}
+
+// A download route that the server hangs up on is booked as before, and a
+// posting route of its own still opens a lane at once.
+#[test]
+fn a_download_route_hang_up_leaves_a_posting_dial_admitted() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::HangUp, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+
+    let body_error = refused_with(acquire_body(&client), "a dropped dial opens no lane");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (0, 1));
+    let record = refusal_record(&client, &body_error);
+    assert_eq!(record.1, 1, "the hang-up counts against the server");
+    assert!(record.3, "download dispatch holds the next dial back");
+
+    let post = acquire_post(&client).expect("the posting route was not held");
+    assert_eq!((post_dials.dials(), download_dials.dials()), (1, 1));
+    refused_with(acquire_body(&client), "the download route is held");
+    assert_eq!(download_dials.dials(), 1, "the held route was not dialled");
+    drop(post);
+    drop(client);
+    server.join().unwrap();
+}
+
+// A server quarantined by its download route's path failures alone still
+// takes posts on a posting route of its own: the posting lane dials that
+// route and posts, and is never the quarantine's probe, before the deadline
+// or after it. A download lane is refused, and the post's success leaves
+// the server quarantined.
+#[test]
+fn a_download_path_quarantine_leaves_an_own_posting_lane_posting() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::Serve, Meet::Serve]);
+    let (download, download_dials) = counted_route(&runtime);
+    let (post_route, post_dials) = counted_route(&runtime);
+    let client = held_client(port, download, Some(post_route), false);
+    let pool = client.pool();
+    while !pool.recovery_snapshot(0).quarantined {
+        pool.health().blocking_lock().record_failure_from(
+            0,
+            false,
+            crate::health::FailureSource::Path,
+        );
+    }
+
+    refused_with(acquire_body(&client), "the download route is quarantined");
+    for deadline_reached in [false, true] {
+        if deadline_reached {
+            pool.expire_quarantine_for_test(0);
+        }
+        let mut post = acquire_post(&client).expect("the posting route is admitted");
+        assert_eq!(pool.recovery_snapshot(0).probe_id, None, "no probe is out");
+        let (article, _) = last_part_article("<own-route@example.invalid>", b"payload", 1);
+        post.post(&article).expect("the server takes the article");
+        post.quit();
+        assert!(
+            pool.requires_recovery(0),
+            "the post does not end the quarantine"
+        );
+    }
+    assert_eq!((post_dials.dials(), download_dials.dials()), (2, 0));
+    drop(client);
+    server.join().unwrap();
+}
+
+// A refused login is the provider's answer: on either route it holds both
+// routes' next dials, and leaves the server as the same refusal does on a
+// server with one route.
+#[test]
+fn a_login_refusal_on_either_route_holds_both() {
+    use crate::pool::RouteRole;
+    for refused_on in [RouteRole::Post, RouteRole::Download] {
+        let runtime = runtime();
+        let acquire = |client: &NntpClient, role| match role {
+            RouteRole::Post => acquire_post(client).map(drop),
+            RouteRole::Download => acquire_body(client).map(drop),
+        };
+
+        let (port, server) = spawn_meeting_server(vec![Meet::RefuseLogin]);
+        let (download, download_dials) = counted_route(&runtime);
+        let (post_route, post_dials) = counted_route(&runtime);
+        let client = held_client(port, download, Some(post_route), true);
+        let error = refused_with(
+            acquire(&client, refused_on),
+            "a refused login opens no lane",
+        );
+        server.join().unwrap();
+        let dials = (post_dials.dials(), download_dials.dials());
+        assert_eq!(dials.0 + dials.1, 1, "{refused_on:?}");
+        for role in [RouteRole::Post, RouteRole::Download] {
+            refused_with(acquire(&client, role), "the refusal holds both routes");
+        }
+        assert_eq!(
+            (post_dials.dials(), download_dials.dials()),
+            dials,
+            "{refused_on:?}: neither route was dialled again"
+        );
+
+        let (port, server) = spawn_meeting_server(vec![Meet::RefuseLogin]);
+        let (download, _) = counted_route(&runtime);
+        let single = held_client(port, download, None, true);
+        let single_error = refused_with(
+            acquire(&single, refused_on),
+            "a refused login opens no lane",
+        );
+        server.join().unwrap();
+        assert_eq!(
+            refusal_record(&client, &error),
+            refusal_record(&single, &single_error),
+            "{refused_on:?}"
+        );
+    }
+}
+
+// A 502 greeting that names no connection limit refuses a download dial's
+// login, as before: the server is quarantined and waits out its refused
+// login. On a posting dial it is a failed dial: no login wait, no
+// quarantine, and the next posting dial is made at once and opens a lane.
+#[test]
+fn a_502_greeting_refuses_a_download_login_and_fails_a_posting_dial() {
+    let runtime = runtime();
+    let (port, server) = spawn_meeting_server(vec![Meet::Greet502]);
+    let (download, _) = counted_route(&runtime);
+    let body = pool_client(port, 1, download, None);
+    let body_error = refused_with(acquire_body(&body), "a 502 greeting opens no lane");
+    server.join().unwrap();
+    assert!(
+        matches!(
+            &body_error,
+            BlockingBodyLaneAcquireError::CredentialsRefused {
+                error: NntpError::GreetingAccessDenied,
+                ..
+            }
+        ),
+        "{body_error:?}"
+    );
+    assert_eq!(
+        body.pool().login_refusal_waits(),
+        crate::ServerSet::from([0])
+    );
+    assert!(body.pool().recovery_snapshot(0).quarantined);
+
+    let (port, server) = spawn_meeting_server(vec![Meet::Greet502, Meet::Serve]);
+    let (download, dials) = counted_route(&runtime);
+    let posting = pool_client(port, 1, download, None);
+    let post_error = refused_with(acquire_post(&posting), "a 502 greeting opens no lane");
+    assert!(
+        matches!(
+            &post_error,
+            BlockingBodyLaneAcquireError::Other(NntpError::GreetingAccessDenied)
+        ),
+        "{post_error:?}"
+    );
+    assert!(posting.pool().login_refusal_waits().is_empty());
+    assert!(!posting.pool().recovery_snapshot(0).quarantined);
+    let lane = acquire_post(&posting).expect("the next posting dial opens a lane");
+    assert_eq!(dials.dials(), 2);
+    drop(lane);
+    server.join().unwrap();
 }
 
 // A server that refuses a POST (440, or 500 where POST is unknown) has

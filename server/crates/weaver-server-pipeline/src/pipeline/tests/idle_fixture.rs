@@ -159,6 +159,7 @@ fn queued_work(job_id: JobId) -> DownloadWork {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     }
 }
 

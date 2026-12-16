@@ -73,6 +73,8 @@ pub enum PostArticleError {
     BadMessageId,
     #[error("the {header} line is {octets} octets, over {MAX_HEADER_LINE_OCTETS}")]
     HeaderTooLong { header: &'static str, octets: usize },
+    #[error("the =ybegin line is {octets} octets, over {MAX_HEADER_LINE_OCTETS}")]
+    YbeginTooLong { octets: usize },
     #[error("Newsgroups names no group")]
     NoNewsgroups,
     #[error("Newsgroups entry {group:?} is empty or contains a comma or whitespace")]
@@ -255,17 +257,50 @@ fn header_lines(headers: &PostHeaders, out: &mut Vec<u8>) {
 // The yEnc framing `weaver_yenc::encode_part` writes; the tail adds the whole
 // file's CRC to `=yend` when it is known.
 fn ybegin_lines(part: &PostPart, len: u64, out: &mut Vec<u8>) {
+    let _ = ybegin_line(part, out);
     let _ = write!(
         out,
-        "=ybegin part={} total={} line={} size={} name={}\r\n=ypart begin={} end={}\r\n",
-        part.part,
-        part.total_parts,
-        part.line_length,
-        part.file_size,
-        part.name,
+        "\r\n=ypart begin={} end={}\r\n",
         part.begin + 1,
         part.begin + len,
     );
+}
+
+// The `=ybegin` line of `part`, without its CRLF.
+fn ybegin_line(part: &PostPart, out: &mut impl Write) -> std::io::Result<()> {
+    write!(
+        out,
+        "=ybegin part={} total={} line={} size={} name={}",
+        part.part, part.total_parts, part.line_length, part.file_size, part.name,
+    )
+}
+
+// The octets of `part`'s `=ybegin` line, without its CRLF, as the article
+// writes it. Nothing is allocated.
+pub fn ybegin_line_octets(part: &PostPart) -> usize {
+    let mut count = Count(0);
+    let _ = ybegin_line(part, &mut count);
+    count.0
+}
+
+// The octets of a header line `{header}: {value}` whose value is
+// `value_octets` long, without its CRLF.
+pub const fn header_line_octets(header: &str, value_octets: usize) -> usize {
+    header.len() + 2 + value_octets
+}
+
+// A writer that keeps only how many bytes it was given.
+struct Count(usize);
+
+impl Write for Count {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 // `file_crc32` is `Some(value)` to check the file CRC32 rules too, in their
@@ -306,7 +341,7 @@ fn check_headers(headers: &PostHeaders) -> Result<(), PostArticleError> {
         // Written bracketed.
         ("Message-ID", message_id.len() + 2),
     ] {
-        let octets = header.len() + 2 + value_len;
+        let octets = header_line_octets(header, value_len);
         if octets > MAX_HEADER_LINE_OCTETS {
             return Err(PostArticleError::HeaderTooLong { header, octets });
         }
@@ -347,6 +382,11 @@ fn check_part(
             len,
             file_size: part.file_size,
         });
+    }
+    // The body's first line is held to a header line's bound.
+    let octets = ybegin_line_octets(part);
+    if octets > MAX_HEADER_LINE_OCTETS {
+        return Err(PostArticleError::YbeginTooLong { octets });
     }
     Ok(())
 }

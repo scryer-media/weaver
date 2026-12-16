@@ -9,8 +9,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use weaver_nntp::NntpClient;
-use weaver_nntp::pool_fixtures::pool_client;
+use weaver_nntp::pool::ServerId;
+use weaver_nntp::pool_fixtures::{
+    FixtureServer, pool_client, pool_client_of, port_route, same_route,
+};
 use weaver_nntp::route_dialer::RouteDialer;
+#[cfg(not(windows))]
+use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
@@ -21,7 +26,8 @@ use weaver_server_posting_store::{
 };
 use weaver_server_settings::tags::TagsQueries;
 
-use crate::clock::PostingClock;
+use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
+use crate::clock::{Parking, PostingClock, TimeSource};
 use crate::nzb_path;
 use crate::retention::prune_settled;
 use crate::service::{
@@ -45,6 +51,14 @@ struct Received {
     reject_from: Option<usize>,
     // How many STATs were asked.
     stats: usize,
+    // The listener each post of `posted` came in on: 0 for the first.
+    posted_on: Vec<usize>,
+    // How many replies have been held back.
+    holds: usize,
+    // While set, the reply every POST gets before its article.
+    refuse_post: Option<&'static str>,
+    // How many POST commands came in, refused ones included.
+    post_commands: usize,
 }
 
 struct Server {
@@ -54,18 +68,21 @@ struct Server {
 
 impl Server {
     fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let received = Arc::new((Mutex::new(Received::default()), Condvar::new()));
-        let shared = Arc::clone(&received);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
-                let shared = Arc::clone(&shared);
-                std::thread::spawn(move || serve(stream, &shared));
-            }
-        });
+        let port = listen(&received, 0);
         Self { port, received }
+    }
+
+    // Another port onto the same articles, its posts marked `listener`: a
+    // second route to the server, or a second server that holds what the
+    // first does.
+    fn listen(&self, listener: usize) -> u16 {
+        listen(&self.received, listener)
+    }
+
+    // The listener each post came in on, in order.
+    fn posted_on(&self) -> Vec<usize> {
+        self.received.0.lock().unwrap().posted_on.clone()
     }
 
     // Hold the reply to the `ordinal`th post until `open`.
@@ -88,6 +105,22 @@ impl Server {
         cond.notify_all();
     }
 
+    // Let the held reply go, and hold the `ordinal`th post's instead.
+    fn hold_next_at(&self, ordinal: usize) {
+        let (lock, cond) = &*self.received;
+        lock.lock().unwrap().hold_at = Some(ordinal);
+        cond.notify_all();
+    }
+
+    // Block until `count` replies in all have been held back.
+    fn wait_holds(&self, count: usize) {
+        let (lock, cond) = &*self.received;
+        let mut received = lock.lock().unwrap();
+        while received.holds < count {
+            received = cond.wait(received).unwrap();
+        }
+    }
+
     // Refuse every post from the `ordinal`th on.
     fn reject_from(&self, ordinal: usize) {
         self.received.0.lock().unwrap().reject_from = Some(ordinal);
@@ -105,6 +138,25 @@ impl Server {
         self.received.0.lock().unwrap().stats
     }
 
+    // Answer every POST from now on with `reply`, before its article; `None`
+    // takes articles again.
+    fn refuse_post(&self, reply: Option<&'static str>) {
+        self.received.0.lock().unwrap().refuse_post = reply;
+    }
+
+    fn post_commands(&self) -> usize {
+        self.received.0.lock().unwrap().post_commands
+    }
+
+    // Block until `count` POST commands in all have come in.
+    fn wait_post_commands(&self, count: usize) {
+        let (lock, cond) = &*self.received;
+        let mut received = lock.lock().unwrap();
+        while received.post_commands < count {
+            received = cond.wait(received).unwrap();
+        }
+    }
+
     fn client(&self) -> Arc<NntpClient> {
         Arc::new(pool_client(
             self.port,
@@ -115,7 +167,21 @@ impl Server {
     }
 }
 
-fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
+fn listen(received: &Arc<(Mutex<Received>, Condvar)>, tag: usize) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Arc::clone(received);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || serve(stream, &shared, tag));
+        }
+    });
+    port
+}
+
+fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let mut say = |text: &str| writer.write_all(text.as_bytes()).is_ok();
@@ -138,6 +204,18 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
             let _ = say("205 closing\r\n");
             return;
         } else if upper == "POST" {
+            let refused = {
+                let mut received = shared.0.lock().unwrap();
+                received.post_commands += 1;
+                shared.1.notify_all();
+                received.refuse_post
+            };
+            if let Some(reply) = refused {
+                if !say(&format!("{reply}\r\n")) {
+                    return;
+                }
+                continue;
+            }
             if !say("340 send article\r\n") {
                 return;
             }
@@ -147,6 +225,7 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
             let (lock, cond) = shared;
             let mut received = lock.lock().unwrap();
             received.posted.push(id.clone());
+            received.posted_on.push(tag);
             if received
                 .reject_from
                 .is_some_and(|from| received.posted.len() >= from)
@@ -158,10 +237,12 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar)) {
                 continue;
             }
             received.held.insert(id);
-            if received.hold_at == Some(received.posted.len()) {
+            let ordinal = received.posted.len();
+            if received.hold_at == Some(ordinal) {
                 received.holding = true;
+                received.holds += 1;
                 cond.notify_all();
-                while received.hold_at.is_some() {
+                while received.hold_at == Some(ordinal) {
                     received = cond.wait(received).unwrap();
                 }
                 received.holding = false;
@@ -264,6 +345,8 @@ struct Instance {
     db: Database,
     work: tempfile::TempDir,
     client: Option<Arc<NntpClient>>,
+    // A news client the test swaps, in place of `client`.
+    clients: Option<Arc<Clients>>,
 }
 
 impl Instance {
@@ -272,6 +355,16 @@ impl Instance {
             db,
             work: temp(),
             client,
+            clients: None,
+        }
+    }
+
+    fn live(db: Database, clients: &Arc<Clients>) -> Self {
+        Self {
+            db,
+            work: temp(),
+            client: None,
+            clients: Some(Arc::clone(clients)),
         }
     }
 
@@ -285,12 +378,24 @@ impl Instance {
 
     fn env(&self) -> PostingEnv {
         let client = self.client.clone();
-        let mut env = PostingEnv::new(
-            self.intermediate(),
-            self.data(),
-            Arc::new(move || client.clone()),
-        );
-        env.seeds = Arc::new(|| [7; 32]);
+        let mut env = match &self.clients {
+            Some(clients) => {
+                let source = Arc::clone(clients);
+                let mut env = PostingEnv::new(
+                    self.intermediate(),
+                    self.data(),
+                    Arc::new(move || source.get()),
+                );
+                env.nntp_changes = Some(clients.changes.subscribe());
+                env
+            }
+            None => PostingEnv::new(
+                self.intermediate(),
+                self.data(),
+                Arc::new(move || client.clone()),
+            ),
+        };
+        env.seeds = Arc::new(|| Ok([7; 32]));
         env.clock = Arc::new(PostingClock::fixed_unix(DATE));
         env
     }
@@ -433,11 +538,12 @@ async fn a_created_job_posts_and_writes_its_nzb() {
         .map(|file| file.filename().unwrap().to_owned())
         .collect();
     assert!(
-        names.contains("show/a.bin") && names.contains("show/b.bin"),
+        names.contains("a.bin") && names.contains("b.bin"),
         "{names:?}"
     );
     let segments: usize = parsed.files.iter().map(|file| file.segments.len()).sum();
     assert_eq!(row.counters.posted_articles, segments as u64);
+    assert_eq!(row.counters.accepted_articles, segments as u64);
     assert_eq!(row.total_articles, segments as u64);
     assert_eq!(server.posted().len(), segments);
     no_repeats(&server.posted());
@@ -622,8 +728,10 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
     };
     let error = service.plan(request.clone()).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let error = service.create(request).await.unwrap_err();
     assert_eq!(error.code(), Some(codes::POSTING_PLAN_INVALID));
+    assert!(error.to_string().contains("PAR3 creation needs"), "{error}");
     let jobs = service.clone();
     assert!(
         blocking(move || jobs.store().list(None, None, 10).unwrap())
@@ -669,6 +777,156 @@ async fn compress_past_the_memory_is_refused_at_plan() {
             .await
             .is_empty()
     );
+    service.shutdown().await;
+}
+
+fn write_input(root: &Path, name: &str, data: &[u8]) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, data).unwrap();
+}
+
+fn with_recovery(root: &Path, inputs: &[PathBuf], recovery: RecoverySetting) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            recovery: Some(recovery),
+            ..PostingSettings::default()
+        },
+        ..request(root, inputs)
+    }
+}
+
+// A file in a folder below the picked one posts under its bare name: the
+// plan lists no rename for it, says its folder is carried by the recovery
+// set alone, and with no recovery set that no folder is carried. The
+// operating system's own files are left out and listed, and the NZB names
+// each file by its bare name. With PAR2 on, inputs from two folders post
+// too, each under its bare name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_in_a_folder_posts_under_its_bare_name() {
+    let root = temp();
+    write_input(root.path(), "show/deep/er/movie.bin", &bytes(100_000, 1));
+    write_input(root.path(), "show/small.bin", b"small");
+    write_input(root.path(), "show/.DS_Store", b"metadata");
+    write_input(root.path(), "other/b.bin", b"other");
+    let server = Arc::new(Server::start());
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+
+    let two = [
+        PathBuf::from("show/small.bin"),
+        PathBuf::from("other/b.bin"),
+    ];
+    let job = service
+        .create(with_recovery(root.path(), &two, RecoverySetting::Par2))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    let nzb = read_nzb(&row);
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let mut posted: Vec<&str> = parsed
+        .files
+        .iter()
+        .filter_map(|file| file.filename())
+        .filter(|name| !name.contains(".par2"))
+        .collect();
+    posted.sort_unstable();
+    assert_eq!(posted, ["b.bin", "small.bin"]);
+    let text = nzb_text(&nzb);
+    assert!(!text.contains("show/") && !text.contains("other/"));
+    let before = server.posted().len();
+    assert_eq!(before, segments(&nzb));
+
+    let inputs = [PathBuf::from("show")];
+    let request = |recovery| with_recovery(root.path(), &inputs, recovery);
+    let preview = service.plan(request(RecoverySetting::Par2)).await.unwrap();
+    assert_eq!(preview.renames.count, 0);
+    assert!(preview.files_in_folders && !preview.folders_not_carried);
+    assert_eq!(preview.left_out.count, 1);
+    assert_eq!(preview.left_out.listed, [".DS_Store"]);
+    let bare = service.plan(request(RecoverySetting::None)).await.unwrap();
+    assert!(bare.files_in_folders && bare.folders_not_carried);
+
+    let job = service
+        .create(request(RecoverySetting::Par2))
+        .await
+        .unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(service.renames(job.id).await.unwrap(), None);
+    let nzb = read_nzb(&row);
+    let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+    let posted: Vec<&str> = parsed
+        .files
+        .iter()
+        .filter_map(|file| file.filename())
+        .filter(|name| !name.contains(".par2"))
+        .collect();
+    assert_eq!(posted, ["movie.bin", "small.bin"]);
+    let text = nzb_text(&nzb);
+    assert!(!text.contains("deep/") && !text.contains("show/") && !text.contains("DS_Store"));
+    assert_eq!(server.posted().len() - before, segments(&nzb));
+    service.shutdown().await;
+}
+
+fn nzb_text(nzb: &[u8]) -> String {
+    String::from_utf8_lossy(nzb).into_owned()
+}
+
+// With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
+// set, and listed; it posts under its name as read. With PAR2 beside PAR3
+// the PAR2 set records the same cleaned name. With no recovery set, or PAR2
+// alone, nothing is cleaned: PAR2 takes the name. The names PAR3 does not
+// take are those Windows does not either, so no file there has one.
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
+    let root = temp();
+    write_input(root.path(), "show/what?.bin", &bytes(100_000, 1));
+    write_input(root.path(), "show/ok.bin", &bytes(100_000, 2));
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let inputs = [PathBuf::from("show")];
+    let with = |recovery| with_recovery(root.path(), &inputs, recovery);
+
+    let preview = service.plan(with(RecoverySetting::Par3)).await.unwrap();
+    assert_eq!(preview.renames.count, 1);
+    // The set names it cleaned; it posts under the name as read.
+    assert_eq!(preview.renames.listed[0].from, "what?.bin");
+    assert_eq!(preview.renames.listed[0].set_name, "what_.bin");
+    assert_eq!(preview.renames.listed[0].to.as_deref(), Some("what?.bin"));
+    assert!(
+        preview.renames.listed[0]
+            .reasons
+            .contains(RenameReason::NotAllowedInPar3)
+    );
+    let both = service
+        .plan(with(RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
+    assert_eq!(both.renames, preview.renames);
+    for recovery in [RecoverySetting::Par2, RecoverySetting::None] {
+        let kept = service.plan(with(recovery)).await.unwrap();
+        assert_eq!(kept.renames.count, 0);
+    }
+
+    for (recovery, posted) in [
+        (RecoverySetting::Par3, "what?.bin"),
+        (RecoverySetting::Par2AndPar3, "what?.bin"),
+        (RecoverySetting::None, "what?.bin"),
+    ] {
+        let job = service.create(with(recovery)).await.unwrap();
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        let nzb = read_nzb(&row);
+        let parsed = weaver_nzb::parse_nzb(&nzb).unwrap();
+        assert!(
+            parsed
+                .files
+                .iter()
+                .any(|file| file.filename() == Some(posted)),
+            "{posted}"
+        );
+    }
     service.shutdown().await;
 }
 
@@ -729,6 +987,55 @@ async fn pause_then_resume_posts_the_same_nzb() {
     service.shutdown().await;
 }
 
+// A job whose one file sits in a folder below its base (named, or as the
+// one file of its folder two deep) posts it under its bare name from its
+// own path, through the saved plan: paused mid-post and resumed, it ends
+// with the NZB of the file posted from its own folder. Picked through the
+// folder above its own, it posts under its bare name too, to the NZB of
+// the same job run whole, whose PAR2 set names it by its path below the
+// picked folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lone_file_below_the_base_posts_and_resumes_as_from_its_folder() {
+    for (folder, input) in [("sub", "sub/big.bin"), ("a/b", "a/b"), ("a/b", "a")] {
+        let root = temp();
+        let at = root.path().join(folder);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("big.bin"), bytes(300_000, 9)).unwrap();
+        let reference = if input == "a" {
+            reference_nzb(root.path(), &[PathBuf::from(input)]).await
+        } else {
+            reference_nzb(&at, &[PathBuf::from("big.bin")]).await
+        };
+        let names: Vec<String> = weaver_nzb::parse_nzb(&reference)
+            .unwrap()
+            .files
+            .iter()
+            .map(|file| file.filename().unwrap().to_owned())
+            .collect();
+        assert_eq!(names[0], "big.bin", "{names:?}");
+
+        let server = Arc::new(Server::start());
+        server.hold_at(2);
+        let instance = Instance::new(memory_db(), Some(server.client()));
+        let service = instance.start(true).await;
+        let job = service
+            .create(request(root.path(), &[PathBuf::from(input)]))
+            .await
+            .unwrap();
+        wait_holding(&server).await;
+        service.pause(job.id).await.unwrap();
+        server.open();
+        wait_status(&service, job.id, UploadStatus::Paused).await;
+        assert!(server.posted().len() < segments(&reference));
+
+        service.resume(job.id).await.unwrap();
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        assert_eq!(read_nzb(&row), reference, "{input}");
+        no_repeats(&server.posted());
+        service.shutdown().await;
+    }
+}
+
 // A restart mid-post resumes from the saved state: the same NZB, and no
 // Message-ID posted twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -764,6 +1071,7 @@ async fn a_restart_mid_post_resumes() {
         db: Database::open(&path).unwrap(),
         work: first.work,
         client: Some(server.client()),
+        clients: None,
     };
     let service = second.start(true).await;
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
@@ -803,6 +1111,49 @@ async fn switch_off_holds_and_switch_on_resumes() {
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// Where the server has no uploads, posting saved on stays off: a job left by
+// another server is not run, it can be removed, and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_uploads_runs_and_makes_no_job() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.hold_at(FIRST_RECOVERY_POST);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let elsewhere = instance.start(true).await;
+    let left = elsewhere
+        .create(request(root.path(), &files))
+        .await
+        .unwrap();
+    wait_holding(&server).await;
+    elsewhere.set_enabled(false).await.unwrap();
+    server.open();
+    wait_status(&elsewhere, left.id, UploadStatus::Held).await;
+    elsewhere.shutdown().await;
+    let sent = server.posted().len();
+
+    let mut env = instance.env();
+    env.activity = UploadActivity::new(false);
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    assert!(!service.enabled());
+    assert!(service.activity().presence().jobs);
+    let refusals = [
+        service.set_enabled(true).await.unwrap_err(),
+        service
+            .create(request(root.path(), &files))
+            .await
+            .unwrap_err(),
+        service.resume(left.id).await.unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+    }
+    service.remove(left.id).await.unwrap();
+    assert!(!service.activity().presence().jobs);
+    assert_eq!(server.posted().len(), sent);
     service.shutdown().await;
 }
 
@@ -850,6 +1201,27 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     assert!(row(&service, job.id).await.is_none());
     assert!(service.store().load_state(job.id).unwrap().is_none());
     assert!(job_tags(&instance.db, job.id).await.is_empty());
+    service.shutdown().await;
+}
+
+// One of two held jobs removed leaves the presence as it was and moves the
+// revision, so a reader of the list knows to read it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_one_of_two_jobs_moves_the_revision() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let first = service.create(request(root.path(), &files)).await.unwrap();
+    let second = service.create(request(root.path(), &files)).await.unwrap();
+    for id in [first.id, second.id] {
+        wait_status(&service, id, UploadStatus::Held).await;
+    }
+    let activity = service.activity();
+    let (presence, revision) = (activity.presence(), activity.revision());
+    service.remove(first.id).await.unwrap();
+    assert_eq!(activity.presence(), presence);
+    assert!(activity.revision() > revision);
     service.shutdown().await;
 }
 
@@ -991,6 +1363,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 plan_format: 1,
                 plan: vec![1, 2, 3],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     };
@@ -1004,8 +1377,9 @@ fn retention_prunes_settled_rows_past_the_setting() {
                     status: UploadStatus::Posted,
                     settled_at: at,
                     counters: UploadCounters::default(),
-                    total_articles: None,
+                    totals: None,
                     error: None,
+                    failure: None,
                     nzb: Some((path.to_string_lossy().into_owned(), 3, [0; 32])),
                 },
             )
@@ -1112,6 +1486,7 @@ fn settled_torrent_job(store: &PostingStore<Database>) -> u64 {
                 plan_format: 1,
                 plan: vec![1],
                 tags: Vec::new(),
+                servers: Vec::new(),
             },
             TorrentOptions {
                 source_path: "/in/payload".to_owned(),
@@ -1133,7 +1508,8 @@ fn settled_torrent_job(store: &PostingStore<Database>) -> u64 {
                 status: UploadStatus::Created,
                 settled_at: 5,
                 counters: UploadCounters::default(),
-                total_articles: None,
+                totals: None,
+                failure: None,
                 error: None,
                 nzb: None,
             },
@@ -1238,6 +1614,42 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     service.shutdown().await;
 }
 
+// A job's staging cleanup, on settle and on restart, removes its PAR3 work
+// folder whole, and nothing in staging the job does not own.
+#[test]
+fn staging_cleanup_removes_the_par3_work_folder() {
+    let fill = |staging: &std::path::Path| {
+        let work = staging.join(weaver_posting::PAR3_WORK_DIR);
+        std::fs::create_dir_all(work.join("recovery-spool")).unwrap();
+        std::fs::write(work.join("show.vol0+1.par3"), b"part").unwrap();
+        std::fs::write(work.join("recovery-spool").join("spool"), b"spool").unwrap();
+        std::fs::write(staging.join("show.par3"), b"set").unwrap();
+        std::fs::write(staging.join("other"), b"not the job's").unwrap();
+        work
+    };
+
+    let settled = temp();
+    let work = fill(settled.path());
+    crate::files::delete_staged(settled.path(), &["show.par3".to_owned()]);
+    assert!(!work.exists());
+    assert!(!settled.path().join("show.par3").exists());
+    assert!(settled.path().join("other").exists());
+
+    let restarted = temp();
+    let work = fill(restarted.path());
+    crate::files::remove_recovery_residue(restarted.path());
+    assert!(!work.exists());
+    assert!(restarted.path().join("show.par3").exists());
+    assert!(restarted.path().join("other").exists());
+
+    let emptied = temp();
+    let work = fill(emptied.path());
+    std::fs::remove_file(emptied.path().join("other")).unwrap();
+    crate::files::delete_staged(emptied.path(), &["show.par3".to_owned()]);
+    assert!(!work.exists());
+    assert!(!emptied.path().exists());
+}
+
 // Only par2-rs's stage file name is taken for residue.
 #[test]
 fn only_par2_stage_names_are_residue() {
@@ -1330,6 +1742,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
                 plan_format: 1,
                 plan: vec![1],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     };
@@ -1501,6 +1914,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
             plan_format: 1,
             plan: vec![1],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     store
@@ -1513,8 +1927,9 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
                     posted_articles: 1,
                     ..UploadCounters::default()
                 },
-                total_articles: None,
+                totals: None,
                 error: None,
+                failure: None,
                 nzb: None,
             },
         )
@@ -1533,7 +1948,9 @@ fn status_writes_never_reopen_a_settled_job() {
         ..UploadCounters::default()
     };
 
-    store.stopped(id, UploadStatus::Held, late, None).unwrap();
+    store
+        .stopped(id, UploadStatus::Held, late, None, None, None)
+        .unwrap();
     store
         .save_progress(id, 1, vec![2], late, Some(UploadStatus::Posting))
         .unwrap();
@@ -1564,6 +1981,7 @@ fn a_save_rewrites_the_checkpoint_and_never_the_plan() {
             plan_format: 7,
             plan: vec![1, 2, 3],
             tags: Vec::new(),
+            servers: Vec::new(),
         })
         .unwrap();
     let fresh = store.load_state(id).unwrap().expect("the job's state");
@@ -1811,6 +2229,7 @@ async fn tags_past_their_bounds_are_refused_at_create() {
                 plan_format: 1,
                 plan: vec![1],
                 tags,
+                servers: Vec::new(),
             });
             assert!(matches!(refused, Err(StoreError::Tags(_))));
         }
@@ -1912,8 +2331,8 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
             "the state could not be written".to_owned(),
         )))),
-        articles: 0,
         failed_nzb: None,
+        failed_articles: 0,
     };
     blocking(move || finish(&inner, &live, &folders, end)).await;
 
@@ -1925,6 +2344,90 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     );
     assert!(staging.join("show.par2").exists());
     assert!(service.inner.control().running.is_none());
+    service.shutdown().await;
+}
+
+// A run that ends stores the job's real totals over the planned estimate,
+// and the distinct articles servers accepted, whether it pauses or fails. A
+// run that never sized its files keeps the estimate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_run_stores_its_real_totals_and_accepted_articles() {
+    use std::sync::atomic::Ordering;
+
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{JobError, PostJobError};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    type End = (fn() -> Failure, UploadStatus, Option<(u64, u64)>);
+    let ends: [End; 3] = [
+        (
+            || {
+                Failure::Job(JobError::Post(PostJobError::StateSaveFailed(
+                    "the state could not be written".to_owned(),
+                )))
+            },
+            UploadStatus::Paused,
+            Some((351_234, 9)),
+        ),
+        (
+            || Failure::Job(JobError::NoFiles),
+            UploadStatus::Failed,
+            Some((352_345, 10)),
+        ),
+        (
+            || Failure::Job(JobError::NoFiles),
+            UploadStatus::Failed,
+            None,
+        ),
+    ];
+    for (outcome, status, totals) in ends {
+        let job = service.create(request(root.path(), &files)).await.unwrap();
+        wait_status(&service, job.id, UploadStatus::Held).await;
+        let store = service.store().clone();
+        let id = job.id;
+        blocking(move || {
+            assert!(
+                store
+                    .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                    .unwrap()
+            );
+        })
+        .await;
+        let live = Arc::new(LiveJob::new(
+            job.id,
+            UploadCounters::default(),
+            Duration::ZERO,
+        ));
+        live.progress.parts_accepted.store(5, Ordering::Release);
+        if let Some((bytes, articles)) = totals {
+            live.progress.job_bytes.store(bytes, Ordering::Release);
+            live.progress
+                .job_articles
+                .store(articles, Ordering::Release);
+        }
+        service.inner.control().running = Some(Arc::clone(&live));
+        let inner = Arc::clone(&service.inner);
+        let folders = RunFolders {
+            staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+            data: instance.data(),
+        };
+        let end = RunEnd {
+            outcome: Err(outcome()),
+            failed_nzb: None,
+            failed_articles: 0,
+        };
+        blocking(move || finish(&inner, &live, &folders, end)).await;
+
+        let ended = row(&service, job.id).await.unwrap();
+        assert_eq!(ended.status, status);
+        assert_eq!(ended.counters.accepted_articles, 5);
+        let (bytes, articles) = totals.unwrap_or((job.total_bytes, job.total_articles));
+        assert_eq!((ended.total_bytes, ended.total_articles), (bytes, articles));
+        assert!(service.inner.control().running.is_none());
+    }
     service.shutdown().await;
 }
 
@@ -1960,6 +2463,7 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
                 plan_format: PLAN_FORMAT_VERSION,
                 plan: vec![0xff; 16],
                 tags: Vec::new(),
+                servers: Vec::new(),
             })
             .unwrap()
     })
@@ -2031,6 +2535,7 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
                         plan_format: 1,
                         plan: vec![1],
                         tags: Vec::new(),
+                        servers: Vec::new(),
                     },
                     TorrentOptions {
                         source_path: "/in/payload".to_owned(),
@@ -2072,5 +2577,1589 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
     );
     let interrupted = row(&service, interrupted).await.unwrap();
     assert_eq!(interrupted.status, UploadStatus::Preparing);
+    service.shutdown().await;
+}
+
+// A job saved with a plan of format 3, before plans saved read paths, is
+// still run: each file is read from its name, to the NZB the same job
+// made now gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_saved_with_a_format_3_plan_posts() {
+    use weaver_posting::{JobSeed, encode_plan, plan_job};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let preview = service.plan(request(root.path(), &files)).await.unwrap();
+    // The job is saved while no service runs; the next one picks it at
+    // start.
+    service.shutdown().await;
+    drop(service);
+    // Format 3 saved each file under its name below the job's folder, so
+    // the plan is of the inputs' own folder. Format 3 is format 5 less its
+    // renames list (empty here, 8 bytes after the version), its root (empty
+    // here, 4 bytes after the folder), its empty-file read paths (an empty
+    // list, 4 bytes at the end), and the posted name and read path options,
+    // two zero bytes after each file's name for files posted under their
+    // name and read from it.
+    let show = root.path().join("show");
+    let names: Vec<PathBuf> = files
+        .iter()
+        .map(|file| PathBuf::from(file.file_name().unwrap()))
+        .collect();
+    let plan = plan_job(
+        "show",
+        &show,
+        &names,
+        preview
+            .settings
+            .job_settings(JobSeed([7; 32]), DATE.as_secs()),
+    )
+    .unwrap();
+    let saved = encode_plan(&plan).unwrap();
+    assert_eq!(saved[6..14], [0; 8]);
+    assert_eq!(saved[saved.len() - 4..], [0; 4]);
+    let base = plan.base.to_str().unwrap();
+    let head = 4 + plan.name.len() + 4 + base.len();
+    let mut bytes = saved[..6].to_vec();
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let mut at = 14;
+    bytes.extend_from_slice(&saved[at..at + head]);
+    at += head;
+    assert_eq!(saved[at..at + 4], [0; 4]);
+    at += 4;
+    bytes.extend_from_slice(&saved[at..at + 4]);
+    at += 4;
+    for file in &plan.files {
+        bytes.extend_from_slice(&saved[at..at + 4 + file.name.len()]);
+        at += 4 + file.name.len();
+        assert_eq!(saved[at..at + 2], [0, 0]);
+        at += 2;
+        bytes.extend_from_slice(&saved[at..at + 20]);
+        at += 20;
+    }
+    bytes.extend_from_slice(&saved[at..saved.len() - 4]);
+    let db = instance.db.clone();
+    let (size, root_dir) = (preview.size, base.to_owned());
+    let id = blocking(move || {
+        PostingStore::new(db)
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
+                name: "show".to_owned(),
+                created_at: 0,
+                profile_name: None,
+                base_dir: root_dir,
+                total_bytes: size.bytes(),
+                total_articles: size.articles(),
+                staging_bytes: size.staging_bytes(),
+                plan_format: 3,
+                plan: bytes,
+                tags: Vec::new(),
+                servers: Vec::new(),
+            })
+            .unwrap()
+    })
+    .await;
+    let service = instance.start(true).await;
+    let row = wait_status(&service, id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    service.shutdown().await;
+}
+
+// The news client in force, which a test swaps as a server edit rebuilds
+// it, and the count of rebuilds the runner watches. Each look at the client
+// is counted, so a test knows when a running job has asked of the new one.
+struct Clients {
+    current: Mutex<(Option<Arc<NntpClient>>, usize)>,
+    asked: Condvar,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl Clients {
+    fn new(client: Arc<NntpClient>) -> Arc<Self> {
+        Arc::new(Self {
+            current: Mutex::new((Some(client), 0)),
+            asked: Condvar::new(),
+            changes: tokio::sync::watch::channel(0).0,
+        })
+    }
+
+    fn get(&self) -> Option<Arc<NntpClient>> {
+        let mut current = self.current.lock().unwrap();
+        current.1 += 1;
+        self.asked.notify_all();
+        current.0.clone()
+    }
+
+    // Put `client` in force without telling the runner.
+    fn put(&self, client: Arc<NntpClient>) {
+        *self.current.lock().unwrap() = (Some(client), 0);
+    }
+
+    // The client was rebuilt.
+    fn rebuilt(&self) {
+        self.changes.send_modify(|count| *count += 1);
+    }
+
+    // Put `client` in force, tell the runner, and wait until the client in
+    // force has been looked at since.
+    async fn swap(self: &Arc<Self>, client: Arc<NntpClient>) {
+        self.put(client);
+        self.rebuilt();
+        let clients = Arc::clone(self);
+        blocking(move || {
+            let mut current = clients.current.lock().unwrap();
+            while current.1 == 0 {
+                current = clients.asked.wait(current).unwrap();
+            }
+        })
+        .await;
+    }
+}
+
+// One plain server on `server`'s first port, a lane at a time, downloading
+// through `download` and posting through `post` when one is given.
+fn one_server(
+    server: &Server,
+    download: &Arc<RouteDialer>,
+    post: Option<&Arc<RouteDialer>>,
+    posting_allowed: bool,
+) -> Arc<NntpClient> {
+    Arc::new(pool_client_of(vec![FixtureServer {
+        port: server.port,
+        stable_id: 1,
+        max_connections: 1,
+        download: same_route(download),
+        post: post.map(same_route),
+        posting_allowed,
+    }]))
+}
+
+// The posts after the first `before`, by listener.
+fn on_after(server: &Server, before: usize) -> Vec<usize> {
+    server.posted_on()[before..].to_vec()
+}
+
+// Wait until job `id` is held for want of a server that may post, and the
+// runner waits for a rebuilt client to queue it again.
+async fn wait_held_for_servers(service: &PostingService, id: u64) -> UploadJobRow {
+    let mut changes = service.subscribe();
+    loop {
+        changes.borrow_and_update();
+        if let Some(row) = row(service, id).await
+            && (row.status.settled()
+                || (row.status == UploadStatus::Held
+                    && service
+                        .inner
+                        .held_for_servers
+                        .load(std::sync::atomic::Ordering::Acquire)))
+        {
+            return row;
+        }
+        changes.changed().await.unwrap();
+    }
+}
+
+// A posting route added while a job posts: the articles before the change
+// go out on the download route, every one after on the new posting route,
+// each once, and the NZB is the one a run without the change gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_posting_route_added_mid_job_takes_the_later_articles() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let (download, download_dials) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients
+        .swap(one_server(&server, &download, Some(&post), true))
+        .await;
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    assert_eq!(server.posted_on()[..3], [0, 0, 0]);
+    let after = on_after(&server, 3);
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|&on| on == 1), "{after:?}");
+    assert_eq!(download_dials.dials(), 1);
+    assert_eq!(post_dials.dials(), 1);
+    service.shutdown().await;
+}
+
+// A posting route cleared while a job posts: no stall, and the later
+// articles go out on the download route, each once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_posting_route_cleared_mid_job_posts_on_the_download_route() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let (download, download_dials) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, Some(&post), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients
+        .swap(one_server(&server, &download, None, true))
+        .await;
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted_on()[..3], [1, 1, 1]);
+    let after = on_after(&server, 3);
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|&on| on == 0), "{after:?}");
+    assert_eq!(post_dials.dials(), 1);
+    assert_eq!(download_dials.dials(), 1);
+    service.shutdown().await;
+}
+
+// Posting turned off on the server a job posts to, with a second server
+// that may post: the first gets no article after the switch, and the job
+// finishes on the second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_turned_off_on_one_server_moves_the_job_to_the_other() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let second_port = server.listen(1);
+    let (first_route, first_dials) = port_route(server.port);
+    let (second_route, second_dials) = port_route(second_port);
+    let two = |first_allowed: bool| {
+        Arc::new(pool_client_of(vec![
+            FixtureServer {
+                port: server.port,
+                stable_id: 1,
+                max_connections: 1,
+                download: same_route(&first_route),
+                post: None,
+                posting_allowed: first_allowed,
+            },
+            FixtureServer {
+                port: second_port,
+                stable_id: 2,
+                max_connections: 1,
+                download: same_route(&second_route),
+                post: None,
+                posting_allowed: true,
+            },
+        ]))
+    };
+    server.hold_at(3);
+    let clients = Clients::new(two(true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    // One lane, so the job posts to the first server until the switch.
+    let one_lane = CreateRequest {
+        overrides: PostingSettings {
+            lane_count: Some(1),
+            ..PostingSettings::default()
+        },
+        ..request(root.path(), &files)
+    };
+    let job = service.create(one_lane).await.unwrap();
+    wait_holding(&server).await;
+
+    clients.swap(two(false)).await;
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted_on()[..3], [0, 0, 0]);
+    let after = on_after(&server, 3);
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|&on| on == 1), "{after:?}");
+    assert_eq!(first_dials.dials(), 1);
+    assert_eq!(second_dials.dials(), 1);
+    service.shutdown().await;
+}
+
+// Posting turned off on the only server a job posts to: the job is held as
+// any job is while no server may post, and goes on once posting is allowed
+// again, to the NZB a run without the change gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn posting_turned_off_on_the_only_server_holds_until_allowed() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let (download, _) = port_route(server.port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients
+        .swap(one_server(&server, &download, None, false))
+        .await;
+    server.open();
+    let held = wait_held_for_servers(&service, job.id).await;
+    assert_eq!(held.status, UploadStatus::Held);
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert!(held.settled_at.is_none());
+    let sent = server.posted().len();
+    assert!(sent >= 3 && sent < segments(&reference));
+
+    clients.put(one_server(&server, &download, None, true));
+    clients.rebuilt();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    service.shutdown().await;
+}
+
+// A server that answers POST with `reply` before any article, while a job
+// posts to it alone: with no lane of the job left on it, the one redial is
+// refused too, and the server is set aside for the quiet time, and the job
+// waits in place, posting nothing more and failing nothing. A rebuilt
+// client with a server that takes posts ends the wait: the job finishes to
+// the NZB a run without the refusal gives, with no article sent twice, and
+// the two refused POSTs its failed tries.
+async fn a_refusal_waits_until_a_rebuilt_client(reply: &'static str) {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let (download, _) = port_route(server.port);
+    server.hold_at(FIRST_RECOVERY_POST);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    server.refuse_post(Some(reply));
+    server.open();
+    let refused = Arc::clone(&server);
+    blocking(move || refused.wait_post_commands(FIRST_RECOVERY_POST + 2)).await;
+    let waiting = row(&service, job.id).await.unwrap();
+    assert!(!waiting.status.settled());
+    assert_ne!(waiting.status, UploadStatus::Held);
+    assert!(service.live(job.id).is_some());
+
+    // The same server under another id: a server the job has not been
+    // refused by.
+    server.refuse_post(None);
+    clients.put(Arc::new(pool_client_of(vec![FixtureServer {
+        port: server.port,
+        stable_id: 2,
+        max_connections: 1,
+        download: same_route(&download),
+        post: None,
+        posting_allowed: true,
+    }])));
+    clients.rebuilt();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    assert_eq!(server.post_commands(), segments(&reference) + 2);
+    assert_eq!(row.counters.failed_tries, 2);
+    assert!(row.error_code.is_none());
+    assert!(row.failure.is_none());
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_refusing_posting_is_set_aside_until_a_rebuilt_client() {
+    a_refusal_waits_until_a_rebuilt_client("440 posting not permitted").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_refusing_the_account_is_set_aside_until_a_rebuilt_client() {
+    a_refusal_waits_until_a_rebuilt_client("481 authentication failed").await;
+}
+
+// Time the test moves: what the service's runs wait on instead of real
+// time.
+#[derive(Default)]
+struct ManualTime {
+    state: Mutex<ManualState>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct ManualState {
+    now: Duration,
+    // The threads parked on it: each ticket and its deadline, if any.
+    parked: Vec<(u64, Option<Duration>)>,
+    next_ticket: u64,
+    wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl ManualTime {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ManualState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // The deadlines past now that parked threads wait on, once there is one.
+    fn deadlines(&self) -> Vec<Duration> {
+        let mut state = self.lock();
+        loop {
+            let now = state.now;
+            let ahead: Vec<Duration> = state
+                .parked
+                .iter()
+                .filter_map(|&(_, deadline)| deadline)
+                .filter(|&deadline| deadline > now)
+                .collect();
+            if !ahead.is_empty() {
+                return ahead;
+            }
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn advance_to(&self, to: Duration) {
+        let wakes = {
+            let mut state = self.lock();
+            state.now = to;
+            state.wakes.clone()
+        };
+        for wake in wakes {
+            wake();
+        }
+    }
+}
+
+impl TimeSource for ManualTime {
+    fn now(&self) -> Duration {
+        self.lock().now
+    }
+
+    fn unix_time(&self) -> Duration {
+        DATE + self.now()
+    }
+
+    fn park(&self, _: &weaver_posting::Woken, deadline: Option<Duration>) -> Parking {
+        let mut state = self.lock();
+        if deadline.is_some_and(|deadline| state.now >= deadline) {
+            return Parking::Due;
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.parked.push((ticket, deadline));
+        drop(state);
+        self.moved.notify_all();
+        Parking::Wait {
+            timeout: None,
+            ticket,
+        }
+    }
+
+    fn unpark(&self, ticket: u64) {
+        self.lock().parked.retain(|&(parked, _)| parked != ticket);
+        self.moved.notify_all();
+    }
+
+    fn on_move(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.lock().wakes.push(wake);
+    }
+}
+
+// The job's one server refuses POST, and the redial made with no lane of the
+// job left on it: it is set aside for the quiet time, the job waiting in
+// place, not held. Once the quiet time has passed it is
+// tried once more, and its second refusal holds the job as not permitted,
+// with that refusal as its last try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    server.refuse_post(Some("440 posting not permitted"));
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let time = Arc::new(ManualTime::default());
+    let mut env = instance.env();
+    env.clock = Arc::new(PostingClock::from_source(
+        Arc::clone(&time) as Arc<dyn TimeSource>,
+        Some(DATE),
+    ));
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+
+    let refused = Arc::clone(&server);
+    blocking(move || refused.wait_post_commands(2)).await;
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    // Time moves to each deadline the run waits on, up to the quiet time's
+    // end; until then the job waits, not held, and the server is asked
+    // nothing more.
+    loop {
+        let waiting = Arc::clone(&time);
+        let deadlines = blocking(move || waiting.deadlines()).await;
+        let next = deadlines.iter().copied().min().unwrap();
+        assert!(next <= quiet, "{deadlines:?}");
+        let waiting = row(&service, job.id).await.unwrap();
+        assert!(!waiting.status.settled());
+        assert_ne!(waiting.status, UploadStatus::Held);
+        assert_eq!(server.post_commands(), 2);
+        let at = if deadlines.contains(&quiet) {
+            quiet
+        } else {
+            next
+        };
+        time.advance_to(at);
+        if at == quiet {
+            break;
+        }
+    }
+
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(server.post_commands(), 3);
+    assert!(server.posted().is_empty());
+    assert_eq!(
+        held.error_code.as_deref(),
+        Some(codes::POSTING_NOT_PERMITTED)
+    );
+    let failure = held.failure.expect("a held job keeps its last refusal");
+    assert_eq!(failure.reason, "NOT_PERMITTED");
+    let last = failure.last_try.expect("the refusal's try");
+    assert_eq!(last.stage, "AT_POST");
+    assert_eq!(last.reply_code, Some(440));
+    assert!(last.message_id.is_some(), "a refused POST is of an article");
+    service.shutdown().await;
+}
+
+// Of two servers a job may post to, one refuses POST: it gets that POST and
+// at most the one redial's, and the job finishes on the other server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let a = Server::start();
+    let b = Server::start();
+    a.refuse_post(Some("440 posting not permitted"));
+    let clients = Clients::new(pair_client((&a, 1), (&b, 1), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    assert!(
+        (1..=2).contains(&a.post_commands()),
+        "{}",
+        a.post_commands()
+    );
+    no_repeats(&b.posted());
+    assert_eq!(b.posted().len(), segments(&reference));
+    assert_eq!(row.counters.failed_tries, a.post_commands() as u64);
+    service.shutdown().await;
+}
+
+// A part that failed keeps its reason and its last try with the job: the
+// server host, Message-ID, stage, last reply and counts. Its posted count is
+// the articles its NZB lists, though no check found one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_part_keeps_its_reason_and_last_try() {
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage};
+    use weaver_server_posting_store::{JobFailure, LastTry};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_status(&service, job.id, UploadStatus::Held).await;
+
+    let store = service.store().clone();
+    let id = job.id;
+    blocking(move || {
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                .unwrap()
+        );
+    })
+    .await;
+    let live = Arc::new(LiveJob::new(
+        job.id,
+        UploadCounters::default(),
+        Duration::ZERO,
+    ));
+    service.inner.control().running = Some(Arc::clone(&live));
+    let inner = Arc::clone(&service.inner);
+    let folders = RunFolders {
+        staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+        data: instance.data(),
+    };
+    let end = RunEnd {
+        outcome: Err(Failure::Job(JobError::Post(PostJobError::PartFailed {
+            name: "a.bin".to_owned(),
+            part: 2,
+            why: PartFailure::Rejected("441 posting failed".to_owned()),
+            at: Some(Box::new(FailedTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: Some("part2@example.invalid".to_owned()),
+                stage: PostStage::AwaitingReply,
+                reply: Some((441, "posting failed".to_owned())),
+                sends: Some(2),
+                ids: Some(2),
+            })),
+        }))),
+        failed_nzb: Some((
+            crate::files::failed_nzb_path(&instance.data(), job.id)
+                .display()
+                .to_string(),
+            100,
+            [0; 32],
+        )),
+        failed_articles: 23,
+    };
+    blocking(move || finish(&inner, &live, &folders, end)).await;
+
+    let failed = row(&service, job.id).await.unwrap();
+    assert_eq!(failed.status, UploadStatus::Failed);
+    assert_eq!(failed.counters.posted_articles, 23);
+    assert_eq!(
+        failed.error_code.as_deref(),
+        Some(codes::POSTING_POST_FAILED)
+    );
+    assert_eq!(
+        failed.failure,
+        Some(JobFailure {
+            reason: "REJECTED".to_owned(),
+            last_try: Some(LastTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: Some("part2@example.invalid".to_owned()),
+                stage: "AWAITING_REPLY".to_owned(),
+                reply_code: Some(441),
+                reply_text: Some("posting failed".to_owned()),
+                sends: Some(2),
+                message_ids: Some(2),
+            }),
+        })
+    );
+    service.shutdown().await;
+}
+
+// A job held because every server refused it keeps the refusal's reason and
+// where the last came: the host, the stage and the server's own reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
+    use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal};
+    use weaver_server_posting_store::{JobFailure, LastTry};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_status(&service, job.id, UploadStatus::Held).await;
+
+    let store = service.store().clone();
+    let id = job.id;
+    blocking(move || {
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Posting, None)
+                .unwrap()
+        );
+    })
+    .await;
+    let live = Arc::new(LiveJob::new(
+        job.id,
+        UploadCounters::default(),
+        Duration::ZERO,
+    ));
+    service.inner.control().running = Some(Arc::clone(&live));
+    let inner = Arc::clone(&service.inner);
+    let folders = RunFolders {
+        staging: crate::files::staging_dir(&instance.intermediate(), job.id),
+        data: instance.data(),
+    };
+    let end = RunEnd {
+        outcome: Err(Failure::Job(JobError::Post(PostJobError::ServersRefused {
+            refusal: ServerRefusal::Account,
+            message: "authentication failed (481)".to_owned(),
+            at: Some(Box::new(FailedTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: None,
+                stage: PostStage::Login,
+                reply: Some((481, "Authentication failed".to_owned())),
+                sends: None,
+                ids: None,
+            })),
+        }))),
+        failed_nzb: None,
+        failed_articles: 0,
+    };
+    blocking(move || finish(&inner, &live, &folders, end)).await;
+
+    let held = row(&service, job.id).await.unwrap();
+    assert_eq!(held.status, UploadStatus::Held);
+    assert_eq!(
+        held.error_code.as_deref(),
+        Some(codes::POSTING_SERVER_REFUSED)
+    );
+    assert_eq!(
+        held.failure,
+        Some(JobFailure {
+            reason: "SERVER_REFUSED".to_owned(),
+            last_try: Some(LastTry {
+                server: Some("news.example.invalid".to_owned()),
+                message_id: None,
+                stage: "LOGIN".to_owned(),
+                reply_code: Some(481),
+                reply_text: Some("Authentication failed".to_owned()),
+                sends: None,
+                message_ids: None,
+            }),
+        })
+    );
+    service.shutdown().await;
+}
+
+// The job's server, on the same posting route, and another server that may
+// not post, in one client.
+fn with_an_unrelated_server(
+    server: &Server,
+    download: &Arc<RouteDialer>,
+    post: &Arc<RouteDialer>,
+    other: &Server,
+    other_route: &Arc<RouteDialer>,
+) -> Arc<NntpClient> {
+    Arc::new(pool_client_of(vec![
+        FixtureServer {
+            port: server.port,
+            stable_id: 1,
+            max_connections: 1,
+            download: same_route(download),
+            post: Some(same_route(post)),
+            posting_allowed: true,
+        },
+        FixtureServer {
+            port: other.port,
+            stable_id: 2,
+            max_connections: 1,
+            download: same_route(other_route),
+            post: None,
+            posting_allowed: false,
+        },
+    ]))
+}
+
+// A rebuilt client that leaves the job's servers as they were switches the
+// job to it once: one more dial of the same posting route, each article
+// once, and the NZB a run without the change gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unrelated_rebuild_switches_once() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let other = Server::start();
+    let (download, download_dials) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    let (other_route, other_dials) = port_route(other.port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, Some(&post), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients
+        .swap(with_an_unrelated_server(
+            &server,
+            &download,
+            &post,
+            &other,
+            &other_route,
+        ))
+        .await;
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    assert!(server.posted_on().iter().all(|&on| on == 1));
+    assert_eq!(post_dials.dials(), 2);
+    assert_eq!(download_dials.dials(), 0);
+    assert_eq!(other_dials.dials(), 0);
+    service.shutdown().await;
+}
+
+// A change rung with no client rebuilt, as an edit of a route's legs in
+// place is: no switch, and no new lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_with_no_rebuild_opens_no_lane() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let (download, download_dials) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    server.hold_at(3);
+    let client = one_server(&server, &download, Some(&post), true);
+    let clients = Clients::new(Arc::clone(&client));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients.swap(client).await;
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    assert!(server.posted_on().iter().all(|&on| on == 1));
+    assert_eq!(post_dials.dials(), 1);
+    assert_eq!(download_dials.dials(), 0);
+    service.shutdown().await;
+}
+
+// After a switch an unrelated rebuild caused, the client left behind holds
+// no posting lane and none of its server's connections: its shutdown waits
+// on nothing of the job's. The job's lane counts on the client in force.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_client_left_behind_holds_no_posting_lane() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let other = Server::start();
+    let (download, _) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    let (other_route, _) = port_route(other.port);
+    server.hold_at(3);
+    let old = one_server(&server, &download, Some(&post), true);
+    let clients = Clients::new(Arc::clone(&old));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    assert_eq!(old.pool().post_lanes_held(ServerId(0)), 1);
+
+    let new = with_an_unrelated_server(&server, &download, &post, &other, &other_route);
+    clients.swap(Arc::clone(&new)).await;
+    // The fifth post is the second after the switch: by then the job posts
+    // on a lane of the new client.
+    server.hold_next_at(5);
+    let held = Arc::clone(&server);
+    blocking(move || held.wait_holds(2)).await;
+
+    assert_eq!(post_dials.dials(), 2);
+    assert_eq!(old.pool().post_lanes_held(ServerId(0)), 0);
+    assert_eq!(old.pool().active_connections(0), 0);
+    assert_eq!(new.pool().post_lanes_held(ServerId(0)), 1);
+    assert_eq!(new.pool().active_connections(0), 1);
+
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    service.shutdown().await;
+}
+
+// A lane whose dial is under way when a change comes sends nothing on the
+// route the change left behind: once the dial returns, the lane goes back
+// unused, and every article goes out once on the route in force.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dial_under_way_at_a_change_sends_nothing_on_the_old_route() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let old_port = server.listen(1);
+    let new_port = server.listen(2);
+    let (download, download_dials) = port_route(server.port);
+    let (old_route, old_dials) = port_route(old_port);
+    let (new_route, new_dials) = port_route(new_port);
+    old_dials.hold_dials();
+    let clients = Clients::new(one_server(&server, &download, Some(&old_route), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    let gate = Arc::clone(&old_dials);
+    blocking(move || gate.wait_dials_held(1)).await;
+
+    clients
+        .swap(one_server(&server, &download, Some(&new_route), true))
+        .await;
+    old_dials.release_dials();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted().len(), segments(&reference));
+    let on = server.posted_on();
+    assert!(on.iter().all(|&on| on == 2), "{on:?}");
+    assert_eq!(old_dials.dials(), 1);
+    assert_eq!(new_dials.dials(), 1);
+    assert_eq!(download_dials.dials(), 0);
+    service.shutdown().await;
+}
+
+// Two changes while the lanes drain switch once, to the later settings:
+// the route the first change named is never dialled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_changes_during_one_drain_switch_once() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    let first_port = server.listen(1);
+    let second_port = server.listen(2);
+    let (download, download_dials) = port_route(server.port);
+    let (first, first_dials) = port_route(first_port);
+    let (second, second_dials) = port_route(second_port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    // The first change starts the switch, which waits for the post in
+    // flight; the second comes while it does.
+    clients
+        .swap(one_server(&server, &download, Some(&first), true))
+        .await;
+    clients.put(one_server(&server, &download, Some(&second), true));
+    clients.rebuilt();
+    server.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+
+    assert_eq!(read_nzb(&row), reference);
+    no_repeats(&server.posted());
+    assert_eq!(server.posted_on()[..3], [0, 0, 0]);
+    let after = on_after(&server, 3);
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|&on| on == 2), "{after:?}");
+    assert_eq!(download_dials.dials(), 1);
+    assert_eq!(first_dials.dials(), 0);
+    assert_eq!(second_dials.dials(), 1);
+    service.shutdown().await;
+}
+
+// A cancel while the lanes drain for a switch ends the job as a cancel,
+// and no lane opens on the new route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_during_the_drain_cancels() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    let route_port = server.listen(1);
+    let (download, _) = port_route(server.port);
+    let (post, post_dials) = port_route(route_port);
+    server.hold_at(3);
+    let clients = Clients::new(one_server(&server, &download, None, true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+
+    clients
+        .swap(one_server(&server, &download, Some(&post), true))
+        .await;
+    service.cancel(job.id).await.unwrap();
+    server.open();
+    assert_cancelled(&service, &instance, job.id).await;
+    assert_eq!(post_dials.dials(), 0);
+    service.shutdown().await;
+}
+
+// The stable ids of the two servers the server-choice tests run over: A is
+// first in the pool's order, B second.
+const SERVER_A: u32 = 1;
+const SERVER_B: u32 = 2;
+
+// A client of `a` then `b`, each with its connections, B allowed to post
+// or not.
+fn pair_client(a: (&Server, usize), b: (&Server, usize), b_may_post: bool) -> Arc<NntpClient> {
+    let server =
+        |port: u16, stable_id: u32, max_connections: usize, posting_allowed: bool| FixtureServer {
+            port,
+            stable_id,
+            max_connections,
+            download: RouteDialer::direct_for_tests(),
+            post: Some(RouteDialer::direct_for_tests()),
+            posting_allowed,
+        };
+    Arc::new(pool_client_of(vec![
+        server(a.0.port, SERVER_A, a.1, true),
+        server(b.0.port, SERVER_B, b.1, b_may_post),
+    ]))
+}
+
+fn choosing(root: &Path, files: &[PathBuf], servers: Option<Vec<u32>>) -> CreateRequest {
+    CreateRequest {
+        servers,
+        ..request(root, files)
+    }
+}
+
+fn one_lane(request: CreateRequest) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            lane_count: Some(1),
+            ..PostingSettings::default()
+        },
+        ..request
+    }
+}
+
+// The servers a job posts to, and the connections that bound its default
+// lane count: a job that chose none takes every server that may post in
+// the pool's order and all their connections; one that chose some takes
+// those the client has and may post to, in its order, and only their
+// connections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_servers_and_connections_follow_its_choice() {
+    use crate::lanes::job_servers;
+    use weaver_nntp::pool::ServerId;
+
+    let a = Server::start();
+    let b = Server::start();
+    let client = pair_client((&a, 1), (&b, 3), true);
+    assert_eq!(
+        job_servers(&[], &client),
+        (vec![ServerId(0), ServerId(1)], 4)
+    );
+    assert_eq!(job_servers(&[SERVER_A], &client), (vec![ServerId(0)], 1));
+    assert_eq!(job_servers(&[SERVER_B], &client), (vec![ServerId(1)], 3));
+    assert_eq!(
+        job_servers(&[SERVER_B, SERVER_A], &client),
+        (vec![ServerId(1), ServerId(0)], 4)
+    );
+    // A server the client does not have is never posted to.
+    assert_eq!(job_servers(&[9, SERVER_A], &client), (vec![ServerId(0)], 1));
+
+    let barred = pair_client((&a, 1), (&b, 3), false);
+    assert_eq!(job_servers(&[], &barred), (vec![ServerId(0)], 1));
+    assert_eq!(job_servers(&[SERVER_B], &barred), (Vec::new(), 0));
+}
+
+// A job that chose B of A and B, A first in the pool's order, posts every
+// article to B and none to A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_chose_one_server_posts_only_to_it() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    assert_eq!(job.servers, vec![SERVER_B]);
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    assert!(b.posted().len() >= segments(&reference));
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// One lane takes the first server of the job's order: a job that chose B
+// then A, A first in the pool's order, posts every article to B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_lane_takes_the_first_server_of_the_jobs_order() {
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    let chose = service
+        .create(one_lane(choosing(
+            root.path(),
+            &files,
+            Some(vec![SERVER_B, SERVER_A]),
+        )))
+        .await
+        .unwrap();
+    wait_status(&service, chose.id, UploadStatus::Posted).await;
+    assert!(a.posted().is_empty());
+    assert!(!b.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// The lanes of a job that chose B then A come from B first, and while B's
+// one connection is held the next lane overflows to A. With no choice the
+// first lane comes from A, first in the pool's order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_order_prefers_its_first_server_and_overflows_to_the_next() {
+    use crate::lanes::LiveLanes;
+    use weaver_posting::{PostingLanes, StopSignal};
+
+    let a = Server::start();
+    let b = Server::start();
+    let lanes_of = |chosen: Vec<u32>| {
+        let client = pair_client((&a, 1), (&b, 1), true);
+        let source = Arc::clone(&client);
+        LiveLanes::new(
+            Arc::new(move || Some(Arc::clone(&source))),
+            client,
+            Arc::new(LiveJob::new(1, UploadCounters::default(), Duration::ZERO)),
+            chosen,
+        )
+    };
+    let chose = lanes_of(vec![SERVER_B, SERVER_A]);
+    let none = lanes_of(Vec::new());
+    let taken = blocking(move || {
+        let stop = StopSignal::new();
+        let first = chose.acquire(&stop).unwrap();
+        let second = chose.acquire(&stop).unwrap();
+        let default = none.acquire(&stop).unwrap();
+        [first, second, default].map(|lane| lane.stable_server_id().0)
+    })
+    .await;
+    assert_eq!(taken, [SERVER_B, SERVER_A, SERVER_A]);
+}
+
+// A job that chose a server that may not post is made, holds with
+// POSTING_NO_SERVER while posting nothing to the server it did not choose,
+// and posts to its server once that server may post.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_chosen_server_may_not_post_holds_until_it_may() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(Some(pair_client((&a, 1), (&b, 1), false))));
+    let (changes, nntp_changes) = tokio::sync::watch::channel(0_u64);
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    env.nntp_changes = Some(nntp_changes);
+    env.server_ids = Arc::new(|| vec![SERVER_A, SERVER_B]);
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    let plan = service
+        .plan(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    assert_eq!(plan.servers, vec![SERVER_B]);
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(held.servers, vec![SERVER_B]);
+
+    // B may post now: the rebuilt client puts the job back in the queue.
+    *client.lock().unwrap() = Some(pair_client((&a, 1), (&b, 1), true));
+    changes.send_modify(|count| *count += 1);
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// A list naming a server twice, or one that does not exist, is refused at
+// the plan and at the create with POSTING_SERVERS_INVALID and the reason
+// and server that say why; no job is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_or_repeated_server_is_refused_at_plan_and_create() {
+    use weaver_server_posting_store::ServerChoiceError;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+
+    for (servers, refusal) in [
+        (vec![9], ServerChoiceError::Unknown(9)),
+        (vec![SERVER_B, 9], ServerChoiceError::Unknown(9)),
+        (
+            vec![SERVER_A, SERVER_B, SERVER_A],
+            ServerChoiceError::Repeated(SERVER_A),
+        ),
+    ] {
+        let planned = service
+            .plan(choosing(root.path(), &files, Some(servers.clone())))
+            .await
+            .unwrap_err();
+        assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(planned.servers_refused(), Some(refusal));
+        let created = service
+            .create(choosing(root.path(), &files, Some(servers)))
+            .await
+            .unwrap_err();
+        assert_eq!(created.code(), Some(codes::POSTING_SERVERS_INVALID));
+        assert_eq!(created.servers_refused(), Some(refusal));
+    }
+    assert!(service.list(None, None, 10).await.unwrap().is_empty());
+    assert_eq!(ServerChoiceError::Unknown(9).reason(), "SERVER_UNKNOWN");
+    assert_eq!(ServerChoiceError::Repeated(9).reason(), "SERVER_REPEATED");
+    service.shutdown().await;
+}
+
+// A job's choice is kept with it: after a restart mid-post it posts on to
+// the server it chose and to no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_choice_survives_a_restart() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Arc::new(Server::start());
+    b.hold_at(3);
+    let folder = temp();
+    let path = folder.path().join("weaver.db");
+    let first = Instance::new(
+        Database::open(&path).unwrap(),
+        Some(pair_client((&a, 1), (&b, 1), true)),
+    );
+    let service = first.start(true).await;
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    wait_holding(&b).await;
+    let stopping = {
+        let service = service.clone();
+        tokio::spawn(async move { service.shutdown().await })
+    };
+    b.open();
+    stopping.await.unwrap();
+    assert!(b.posted().len() < segments(&reference));
+    drop(service);
+
+    let second = Instance {
+        db: Database::open(&path).unwrap(),
+        work: first.work,
+        client: Some(pair_client((&a, 1), (&b, 1), true)),
+        clients: None,
+    };
+    let service = second.start(true).await;
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(row.servers, vec![SERVER_B]);
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// A job takes its profile's servers unless it gives its own, an empty list
+// meaning every server that may post; a later change to the profile leaves
+// a job made from it as it was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profiles_servers_apply_unless_the_job_gives_its_own() {
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+    let profile = service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B],
+        )
+        .await
+        .unwrap();
+    assert_eq!(profile.servers, vec![SERVER_B]);
+    assert_eq!(service.profiles().await.unwrap()[0].servers, vec![SERVER_B]);
+    let from_profile = |servers: Option<Vec<u32>>| CreateRequest {
+        profile: Some("chosen".to_owned()),
+        ..choosing(root.path(), &files, servers)
+    };
+
+    assert_eq!(
+        service.plan(from_profile(None)).await.unwrap().servers,
+        vec![SERVER_B]
+    );
+    let taken = service.create(from_profile(None)).await.unwrap();
+    let own = service
+        .create(from_profile(Some(vec![SERVER_A])))
+        .await
+        .unwrap();
+    let every = service
+        .create(from_profile(Some(Vec::new())))
+        .await
+        .unwrap();
+    assert_eq!(taken.servers, vec![SERVER_B]);
+    assert_eq!(own.servers, vec![SERVER_A]);
+    assert!(every.servers.is_empty());
+
+    service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_A],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service.job(taken.id).await.unwrap().unwrap().servers,
+        vec![SERVER_B]
+    );
+    service.shutdown().await;
+}
+
+// A profile that lists a server twice is refused at save; one that lists a
+// server since deleted is refused when a job is planned or made from it,
+// naming that server, unless the job gives its own list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_naming_a_deleted_server_is_refused_when_used() {
+    use weaver_server_posting_store::ServerChoiceError;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(Some(pair_client((&a, 1), (&b, 1), true))));
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    // The configured servers: A and B, then A alone once B is deleted.
+    let configured = Arc::new(Mutex::new(vec![SERVER_A, SERVER_B]));
+    let ids = Arc::clone(&configured);
+    env.server_ids = Arc::new(move || ids.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    let repeated = service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B, SERVER_B],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(repeated.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        repeated.servers_refused(),
+        Some(ServerChoiceError::Repeated(SERVER_B))
+    );
+    service
+        .save_profile(
+            "chosen".to_owned(),
+            PostingSettings::default(),
+            vec![SERVER_B, SERVER_A],
+        )
+        .await
+        .unwrap();
+
+    *configured.lock().unwrap() = vec![SERVER_A];
+    let from_profile = |servers: Option<Vec<u32>>| CreateRequest {
+        profile: Some("chosen".to_owned()),
+        ..choosing(root.path(), &files, servers)
+    };
+    let planned = service.plan(from_profile(None)).await.unwrap_err();
+    assert_eq!(planned.code(), Some(codes::POSTING_SERVERS_INVALID));
+    assert_eq!(
+        planned.servers_refused(),
+        Some(ServerChoiceError::Unknown(SERVER_B))
+    );
+    let created = service.create(from_profile(None)).await.unwrap_err();
+    assert_eq!(
+        created.servers_refused(),
+        Some(ServerChoiceError::Unknown(SERVER_B))
+    );
+    // The profile still reads as saved.
+    assert_eq!(
+        service.profiles().await.unwrap()[0].servers,
+        vec![SERVER_B, SERVER_A]
+    );
+    // A job's own list stands in for the profile's.
+    let plan = service
+        .plan(from_profile(Some(vec![SERVER_A])))
+        .await
+        .unwrap();
+    assert_eq!(plan.servers, vec![SERVER_A]);
+    service.shutdown().await;
+}
+
+// A job whose chosen server was deleted after it was made keeps the id,
+// never posts to another server, and holds with POSTING_NO_SERVER.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_chosen_server_is_gone_holds() {
+    let a = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    // A job made while B existed: its row as a create writes it.
+    let store = PostingStore::new(instance.db.clone());
+    let job = blocking(move || {
+        let id = store
+            .create(NewUploadJob {
+                kind: UploadKind::Usenet,
+                name: "show".to_owned(),
+                created_at: 1,
+                profile_name: None,
+                base_dir: "/base".to_owned(),
+                total_bytes: 1,
+                total_articles: 1,
+                staging_bytes: 0,
+                plan_format: 0,
+                plan: Vec::new(),
+                tags: Vec::new(),
+                servers: vec![SERVER_B],
+            })
+            .unwrap();
+        store.job(id).unwrap().unwrap()
+    })
+    .await;
+    assert_eq!(job.servers, vec![SERVER_B]);
+
+    // B is deleted: the client has A alone.
+    let client = Arc::new(Mutex::new(None::<Arc<NntpClient>>));
+    let only_a = Arc::new(pool_client_of(vec![FixtureServer {
+        port: a.port,
+        stable_id: SERVER_A,
+        max_connections: 1,
+        download: RouteDialer::direct_for_tests(),
+        post: Some(RouteDialer::direct_for_tests()),
+        posting_allowed: true,
+    }]));
+    *client.lock().unwrap() = Some(only_a);
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let held = wait_status(&service, job.id, UploadStatus::Held).await;
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(held.servers, vec![SERVER_B]);
+    assert!(a.posted().is_empty());
+    service.shutdown().await;
+}
+
+// A job that chose B of A and B keeps to B across a rebuild of the client
+// that changes nothing it posts to: A, first in the pool's order and able to
+// post, gets no article before the rebuild or after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_server_is_kept_across_an_unrelated_rebuild() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Arc::new(Server::start());
+    b.hold_at(3);
+    let clients = Clients::new(pair_client((&a, 1), (&b, 1), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    wait_holding(&b).await;
+    assert!(a.posted().is_empty());
+
+    clients.swap(pair_client((&a, 1), (&b, 1), true)).await;
+    b.open();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    assert_eq!(b.posted().len(), segments(&reference));
+    service.shutdown().await;
+}
+
+// A job that chose B, whose B stops allowing posting mid-job, is held with
+// POSTING_NO_SERVER while A, unlisted and able to post, gets nothing; once
+// B may post again the job goes on to B alone, to the NZB a run without the
+// change gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_server_barred_mid_job_holds_the_job_until_allowed() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Server::start();
+    let b = Arc::new(Server::start());
+    b.hold_at(3);
+    let clients = Clients::new(pair_client((&a, 1), (&b, 1), true));
+    let instance = Instance::live(memory_db(), &clients);
+    let service = instance.start(true).await;
+    let job = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    wait_holding(&b).await;
+
+    clients.swap(pair_client((&a, 1), (&b, 1), false)).await;
+    b.open();
+    let held = wait_held_for_servers(&service, job.id).await;
+    assert_eq!(held.status, UploadStatus::Held);
+    assert_eq!(held.error_code.as_deref(), Some(codes::POSTING_NO_SERVER));
+    assert_eq!(held.servers, vec![SERVER_B]);
+    assert!(a.posted().is_empty());
+    let sent = b.posted().len();
+    assert!(sent >= 3 && sent < segments(&reference));
+
+    clients.put(pair_client((&a, 1), (&b, 1), true));
+    clients.rebuilt();
+    let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
+    assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    assert_eq!(b.posted().len(), segments(&reference));
     service.shutdown().await;
 }

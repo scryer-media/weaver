@@ -144,6 +144,10 @@ fn global_pause_origin_selects_the_block_kind() {
         to_download_block_state(Some(HoldOrigin::Scheduled)).kind,
         crate::DownloadBlockKind::Scheduled
     );
+    assert_eq!(
+        to_download_block_state(Some(HoldOrigin::Wifi)).kind,
+        crate::DownloadBlockKind::Wifi
+    );
 }
 
 #[tokio::test]

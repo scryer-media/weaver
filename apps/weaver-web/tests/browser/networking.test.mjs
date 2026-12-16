@@ -1000,3 +1000,102 @@ test("an egress is tested alone and a pool member by member, each through a rout
     });
   await page.close();
 });
+test("on touch screens a route lies sideways where its boxes fit the flow's width, and top to bottom where they do not", async () => {
+  // The flow's width is its container's: the page sets it with `width`, and the window holds more.
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 2600 },
+  });
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // What the drawing shows, read in one pass: News backup runs System,
+  // Amsterdam, then the server, eight connections open; News primary has
+  // 24 of 30 open on its first leg.
+  const read = () => {
+    // The words under a route's first line, found from the server's check.
+    const wordsOf = (checkId, text) => {
+      const check = document.querySelector(`[data-testid='${checkId}']`);
+      for (let node = check; node; node = node.parentElement) {
+        const span = [...node.querySelectorAll("span")].find(
+          (entry) => entry.textContent === text,
+        );
+        if (span) return { check, span };
+      }
+      return null;
+    };
+    // A sideways line is as thick as it is tall, a line down the card as it is wide.
+    const line = (words) => {
+      const drawn = words.previousElementSibling.getBoundingClientRect();
+      const style = getComputedStyle(words.previousElementSibling);
+      const across = drawn.width > drawn.height;
+      return {
+        thickness: Math.round(across ? drawn.height : drawn.width),
+        dashed:
+          style.borderTopStyle === "dashed" ||
+          style.borderLeftStyle === "dashed",
+        centre: across ? null : drawn.left + drawn.width / 2,
+        clear: Math.round(words.getBoundingClientRect().left - drawn.right),
+      };
+    };
+    const backup = wordsOf("flow-public-check-server:2-0", "8/20 open");
+    const primary = wordsOf("flow-public-check-server:1-0", "24/30 open");
+    const down = document.querySelector("[data-testid='flow-leg-2-DOWN']");
+    const relay = (name) =>
+      [...document.querySelectorAll("button")]
+        .find((button) => button.textContent.trim().startsWith(name))
+        ?.getBoundingClientRect();
+    if (!backup || !primary || !down) return null;
+    const check = backup.check.getBoundingClientRect();
+    const words = backup.span.getBoundingClientRect();
+    return {
+      sideways: check.left > words.right,
+      checkX: check.x,
+      wordsX: words.x,
+      backupLine: line(backup.span),
+      primaryLine: line(primary.span),
+      downDashed: line(down).dashed,
+      relayOne: relay("Relay one")?.toJSON(),
+      relayTwo: relay("Relay two")?.toJSON(),
+    };
+  };
+  const settled = async (sideways) =>
+    (
+      await page.waitForFunction(
+        ([source, sideways]) => {
+          const facts = new Function(`return (${source})()`)();
+          return facts && facts.sideways === sideways ? facts : null;
+        },
+        [read.toString(), sideways],
+      )
+    ).jsonValue();
+  await page.goto(`${baseUrl}/tests/browser/networking.html?touch&width=900`);
+  const wide = await settled(true);
+  // Sideways, the server's box with its check stands right of the line out of the egress.
+  assert.ok(wide.checkX > wide.wordsX + 196);
+  // The line is as thick as the connections open on it.
+  assert.equal(wide.backupLine.thickness, 5);
+  assert.equal(wide.backupLine.dashed, false);
+  assert.equal(wide.primaryLine.thickness, 8);
+  assert.equal(wide.primaryLine.dashed, false);
+  // A leg with nothing open is a dashed line.
+  assert.equal(wide.downDashed, true);
+  // The feed's chain of three proxies does not fit: its card runs top to bottom.
+  assert.equal(wide.relayOne.x, wide.relayTwo.x);
+  assert.ok(wide.relayTwo.y > wide.relayOne.y + wide.relayOne.height);
+  // A narrower window narrows the flow, and every card turns top to bottom.
+  await page.setViewportSize({ width: 560, height: 2600 });
+  const narrow = await settled(false);
+  assert.ok(narrow.checkX < narrow.wordsX);
+  // Down the card too, each line is as thick as the connections open on
+  // it, all of them centred on one line, and their words clear of them.
+  assert.equal(narrow.backupLine.thickness, 5);
+  assert.equal(narrow.primaryLine.thickness, 8);
+  assert.equal(narrow.downDashed, true);
+  assert.equal(narrow.backupLine.centre, narrow.primaryLine.centre);
+  assert.ok(narrow.backupLine.clear >= 6 && narrow.primaryLine.clear >= 6);
+  // And a wider one brings the sideways cards back.
+  await page.setViewportSize({ width: 1000, height: 2600 });
+  await settled(true);
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await page.close();
+});

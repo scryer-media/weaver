@@ -97,6 +97,7 @@ const uk: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Квота сервера",
   "jobs.serverQuotaEta": "Очікування квоти сервера",
   "jobs.speedTestBadge": "Тестування",
+  "jobs.wifiBadge": "Немає Wi-Fi",
 
   // Table headers
   "table.name": "Назва",

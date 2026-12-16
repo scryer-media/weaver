@@ -79,13 +79,13 @@ fn measure_read_buffer_use() {
         .unwrap_or(2);
     let backend = match env("WEAVER_SOCKET_USE_BACKEND").as_deref() {
         Some("s2n") => {
-            #[cfg(not(windows))]
+            #[cfg(not(rustls_tls))]
             {
                 Some(NntpTlsBackend::S2n)
             }
-            #[cfg(windows)]
+            #[cfg(rustls_tls)]
             {
-                panic!("s2n is not built on Windows")
+                panic!("s2n is not built on this target")
             }
         }
         Some("rustls") => Some(NntpTlsBackend::ManualRustls),

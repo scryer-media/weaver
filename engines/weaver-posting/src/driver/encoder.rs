@@ -111,8 +111,10 @@ impl<'l, 'b> Encoder<'l, 'b> {
         if held > reservation.bytes() {
             let _ = reservation.try_grow(held - reservation.bytes());
         }
+        let mut post = input.post;
+        post.read_crc32.get_or_insert(pcrc32);
         let article = ReadyArticle {
-            post: input.post,
+            post,
             file_size: input.parts.file_size(),
             total_parts: input.parts.count(),
             raw_len: input.raw.len() as u64,

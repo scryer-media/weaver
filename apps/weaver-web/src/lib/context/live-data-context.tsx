@@ -46,7 +46,8 @@ export interface DownloadBlockState {
     | "SPEED_TEST"
     | "SCHEDULED"
     | "EGRESS_QUOTA"
-    | "SERVER_QUOTA";
+    | "SERVER_QUOTA"
+    | "WIFI";
   /** The egress whose download quota is holding downloads, while one is. */
   egressId?: number | null;
   egressName?: string | null;

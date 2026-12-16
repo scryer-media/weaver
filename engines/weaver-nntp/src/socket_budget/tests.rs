@@ -131,33 +131,41 @@ fn a_waiting_post_is_unserved_until_a_recall_serves_it() {
     let budget = SocketBudget::new(1);
     let socket = budget.try_acquire().unwrap();
     socket.active();
-    assert!(!budget.post_waits_unserved(), "no post waits");
+    assert_eq!(budget.post_waits_unserved(), 0, "no post waits");
+    assert_eq!(budget.post_waiters(), 0);
 
     let waiter = budget.wait_for_permit();
-    assert!(
+    assert_eq!(
         budget.post_waits_unserved(),
+        1,
         "a busy socket is not recalled, so the post is unserved"
     );
+    assert_eq!(budget.post_waiters(), 1);
     let (send, recv) = std::sync::mpsc::channel();
     socket.idle(
         SocketPhase::OwnedIdle,
         Arc::new(move |id| send.send(id).unwrap()),
     );
     assert_eq!(recv.try_recv().unwrap(), socket.id());
-    assert!(
-        !budget.post_waits_unserved(),
+    assert_eq!(
+        budget.post_waits_unserved(),
+        0,
         "the recall served the waiting post"
     );
+    assert_eq!(budget.post_waiters(), 1, "served, the post still waits");
     drop(waiter);
-    assert!(!budget.post_waits_unserved(), "the post left");
+    assert_eq!(budget.post_waits_unserved(), 0, "the post left");
+    assert_eq!(budget.post_waiters(), 0);
 
     let waiter = budget.wait_for_permit();
-    assert!(budget.post_waits_unserved(), "nothing idle to recall");
+    assert_eq!(budget.post_waits_unserved(), 1, "nothing idle to recall");
     drop(waiter);
-    assert!(
-        !budget.post_waits_unserved(),
+    assert_eq!(
+        budget.post_waits_unserved(),
+        0,
         "a post that leaves unserved is not counted"
     );
+    assert_eq!(budget.post_waiters(), 0);
     drop(socket);
 }
 

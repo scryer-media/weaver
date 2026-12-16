@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "@/lib/android-bridge";
 import {
   memo,
   useEffect,
@@ -10,8 +11,6 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useMutation } from "urql";
-import { LEG_PUBLIC_ADDRESS } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
@@ -21,9 +20,7 @@ import {
   type Egress,
   type FailingHop,
   type LegFlow,
-  type LegPublicAddress,
   type NetworkFlow as Flow,
-  type NetworkRoute,
   type PathOverride,
   type PoolMemberFlow,
   type ProxyPool,
@@ -40,7 +37,6 @@ import {
 } from "@/lib/dns";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
-import { refusalMessage } from "@/lib/refusal";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
@@ -52,31 +48,28 @@ import {
   quotaStateLabel,
   quotaSummary,
 } from "./egress-quota";
+import {
+  canCheck,
+  heldPublicCheck,
+  DNS_PAGE,
+  EGRESS_PAGE,
+  hopState,
+  legKey,
+  memberState,
+  PROXIES_PAGE,
+  routeOrder,
+  routePage,
+  rungStatus,
+  sustained,
+  usePublicChecks,
+  type FlowConsumer,
+  type FlowEndpoint,
+  type FlowTarget,
+  type PublicCheck,
+} from "./flow-facts";
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
-type FlowConsumer = {
-  key: string;
-  name: string;
-  cap?: number;
-  route?: NetworkRoute | null;
-};
-
-/** The far end a speed test measures against: what it is, where it is, and what it is doing. */
-export type FlowEndpoint = {
-  title: string;
-  detail: string;
-  state: string;
-  label: string;
-};
-
-/** What a box in the flow stands for, and so what picking it edits. */
-export type FlowTarget =
-  | { kind: "egress"; id: number }
-  | { kind: "route"; consumer: string }
-  | { kind: "pool"; id: number }
-  | { kind: "proxy"; id: number }
-  | { kind: "dnsProfile"; id: number }
-  | { kind: "dnsList"; id: number };
+export type { FlowEndpoint, FlowTarget } from "./flow-facts";
 
 /** The flow's colours: the theme's own tokens, as literal values. The accent stays a variable. */
 const INK = {
@@ -154,11 +147,6 @@ const DNS_SERVER_ROW = 26;
 const DNS_CARD_NOTE = 18;
 /** How far a DNS line runs on level, in the gap below a row, before it turns toward its answer. */
 const DNS_TURN = 28;
-const EGRESS_PAGE = "/settings/networking/egress";
-const PROXIES_PAGE = "/settings/networking/proxies";
-const DNS_PAGE = "/settings/networking/dns";
-const routePage = (consumer: string) =>
-  `/settings/networking/routes?consumer=${encodeURIComponent(consumer)}`;
 
 type Point = [number, number];
 type Member = {
@@ -222,32 +210,8 @@ type Focus =
 /** How far everything off the pointed-at routes fades. */
 const FADE = 0.2;
 
-const legKey = (leg: LegFlow) => `${leg.consumer}:${leg.position}`;
-
 /** The line each of a leg's public address rows adds to its card. */
 const PUBLIC_ROW = 16;
-/** Whether a leg may be asked which address the internet sees it at: a server's or a torrent route's. */
-const asksPublic = (leg: LegFlow) =>
-  leg.consumer.startsWith("server:") || leg.consumer.startsWith("torrent:");
-/** What a leg's public address answer holds for: it is let go once any of it changes. */
-const publicBasis = (leg: LegFlow) =>
-  `${leg.sourceAddress ?? ""}|${leg.selectedRung ?? ""}|${leg.selectedProxyId ?? ""}`;
-/** One ask of a leg's public address, while it is out and once it is answered. */
-type PublicCheck = { basis: string; id: number } & (
-  | { kind: "asking" }
-  | { kind: "answer"; answer: LegPublicAddress }
-  | { kind: "failed"; error: string }
-);
-/** The ask of a leg's public address that still holds for it: asked of the leg as it is now, while it is up. */
-const heldPublicCheck = (leg: LegFlow, checks: Record<string, PublicCheck>) => {
-  const check = checks[legKey(leg)];
-  return check && leg.state === "UP" && check.basis === publicBasis(leg)
-    ? check
-    : null;
-};
-/** Whether a leg's card has the button that asks its public address. */
-const canCheck = (leg: LegFlow, publicLookup: boolean) =>
-  publicLookup && asksPublic(leg) && leg.state === "UP";
 /** The rows a leg's card adds for its public address: the address shown, and the button that asks. */
 const publicRows = (
   leg: LegFlow,
@@ -355,14 +319,6 @@ type EndpointCard = {
 };
 
 /**
- * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed or Default outbound opens one only for a moment, so its
- * legs show no count, speed or plan of connections.
- */
-const sustained = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER && !consumer.startsWith("rss:");
-
-/**
  * Where each route card sits, and where its legs meet it: halfway down, or on
  * a server's card halfway down its first row of connection boxes. A server's
  * card is as tall as those rows need.
@@ -397,125 +353,10 @@ function endpointCards(
   return cards;
 }
 
-/**
- * The legs in their routes' order, each route's legs together and in their own order, and the
- * egresses in the order of the legs that leave on them: an egress stands at the mean row of its
- * legs. An egress no shown leg leaves on keeps its place after the ones one does.
- */
-function routeOrder(
-  consumers: FlowConsumer[],
-  legs: LegFlow[],
-  egresses: Egress[],
-): { legs: LegFlow[]; egresses: Egress[] } {
-  const rank = new Map(
-    consumers.map((consumer, index) => [consumer.key, index]),
-  );
-  const rows = [...legs].sort(
-    (a, b) =>
-      (rank.get(a.consumer) ?? 0) - (rank.get(b.consumer) ?? 0) ||
-      a.position - b.position,
-  );
-  const reached = new Map<number, { sum: number; count: number }>();
-  for (const [index, leg] of rows.entries()) {
-    const at = reached.get(leg.egressId) ?? { sum: 0, count: 0 };
-    reached.set(leg.egressId, { sum: at.sum + index, count: at.count + 1 });
-  }
-  const middle = (egress: Egress) => {
-    const at = reached.get(egress.id);
-    return at ? at.sum / at.count : rows.length;
-  };
-  return {
-    legs: rows,
-    egresses: [...egresses].sort((a, b) => middle(a) - middle(b)),
-  };
-}
-
 /** A linear map from [0, domain] onto [0, range], clamped at both ends. */
 function scale(domain: number, range: number) {
   return (value: number) =>
     Math.max(0, Math.min(range, (value / Math.max(1, domain)) * range));
-}
-
-/** What a rung is doing for its leg. `direct` is the rung with no tunnel. */
-function rungStatus(leg: LegFlow, rungIndex: number, direct: boolean): string {
-  if (
-    leg.open > 0 &&
-    (direct ? leg.selectedRung == null : leg.selectedRung === rungIndex)
-  ) {
-    return "ACTIVE";
-  }
-  if (leg.state === "PROBING") {
-    return "PROBING";
-  }
-  const state = leg.rungStates?.[rungIndex];
-  if (state === "DOWN") {
-    return "DOWN";
-  }
-  if (state === "COOLDOWN") {
-    return "COOLDOWN";
-  }
-  return leg.state === "DOWN" || state === "FAILING" ? "FAILING" : "STANDBY";
-}
-
-/**
- * What a pool member is doing, in the one word the diagram shows for it. A
- * member holding connections is active; one held in reserve is on standby,
- * as an idle rung is, whether or not the pool has measured it yet.
- */
-function memberState(
-  member: PoolMemberFlow | undefined,
-  pinned: boolean,
-  enabled: boolean,
-): string {
-  if (!enabled || member?.state === "DISABLED") {
-    return "DISABLED";
-  }
-  if (member?.blocked) {
-    return "BLOCKED";
-  }
-  if ((member?.open ?? 0) > 0) {
-    return "ACTIVE";
-  }
-  if (pinned) {
-    return "PINNED";
-  }
-  if ((member?.opening ?? 0) > 0) {
-    return "PROBING";
-  }
-  if (
-    member?.state === "SUSPECT" ||
-    member?.state === "CHALLENGER" ||
-    member?.state === "PROBING"
-  ) {
-    return member.state;
-  }
-  if (member?.failures) {
-    return "FAILING";
-  }
-  return "STANDBY";
-}
-
-/**
- * A chain hop's state. Only the first failing hop can be known: the hops
- * before it carried the attempt that far, and the hops after it were never
- * reached.
- */
-function hopState(
-  position: number,
-  failingAt: number,
-  status: string,
-  enabled: boolean,
-): string {
-  if (!enabled) {
-    return "DISABLED";
-  }
-  if (position === failingAt) {
-    return "FAILING";
-  }
-  if (failingAt < 0 || status === "ACTIVE") {
-    return status;
-  }
-  return position < failingAt ? "UP" : "UNREACHED";
 }
 
 /**
@@ -764,7 +605,9 @@ function UpDownSwitch({
           : ["ArrowLeft", "ArrowUp"].includes(event.key)
             ? false
             : null;
-        if (wantDown === null) {
+        // On a TV the arrows also move between controls: one that would
+        // change nothing here is left to take focus on to the next.
+        if (wantDown === null || (wantDown === down && androidApp() === "tv")) {
           return;
         }
         event.preventDefault();
@@ -1055,56 +898,11 @@ export const NetworkFlow = memo(function NetworkFlow({
 }) {
   const t = useTranslate();
   const [hover, setHover] = useState<Focus | null>(null);
-  const [publicChecks, setPublicChecks] = useState<Record<string, PublicCheck>>(
-    {},
-  );
-  const [, askPublic] = useMutation<{ legPublicAddress: LegPublicAddress }>(
-    LEG_PUBLIC_ADDRESS,
-  );
-  const publicAsks = useRef(0);
-  // An answer holds only for the leg as it was asked: one whose source, rung or proxy changed, or
-  // that is no longer up, lets it go.
-  useEffect(() => {
-    setPublicChecks((checks) => {
-      const kept = Object.entries(checks).filter(([key, check]) => {
-        const leg = flow.legs.find((candidate) => legKey(candidate) === key);
-        return leg?.state === "UP" && publicBasis(leg) === check.basis;
-      });
-      return kept.length === Object.keys(checks).length
-        ? checks
-        : Object.fromEntries(kept);
-    });
-  }, [flow.legs]);
-  const heldCheck = (leg: LegFlow) => heldPublicCheck(leg, publicChecks);
-  const checkPublic = async (leg: LegFlow) => {
-    const key = legKey(leg);
-    const basis = publicBasis(leg);
-    const id = ++publicAsks.current;
-    setPublicChecks((checks) => ({
-      ...checks,
-      [key]: { basis, id, kind: "asking" },
-    }));
-    const result = await askPublic({
-      consumer: leg.consumer,
-      position: leg.position,
-    });
-    const answer = result.data?.legPublicAddress;
-    setPublicChecks((checks) => {
-      if (checks[key]?.id !== id) {
-        return checks;
-      }
-      if (result.error) {
-        const error = refusalMessage(t, result.error);
-        return { ...checks, [key]: { basis, id, kind: "failed", error } };
-      }
-      if (answer) {
-        return { ...checks, [key]: { basis, id, kind: "answer", answer } };
-      }
-      return Object.fromEntries(
-        Object.entries(checks).filter(([held]) => held !== key),
-      );
-    });
-  };
+  const {
+    checks: publicChecks,
+    heldCheck,
+    checkPublic,
+  } = usePublicChecks(flow.legs);
   const canCheckPublic = (leg: LegFlow) => canCheck(leg, publicLookup);
   const [filter, setFilter] = useState("");
   const [group, setGroup] = useState<number | null>(null);

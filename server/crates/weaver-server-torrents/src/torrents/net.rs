@@ -1563,7 +1563,7 @@ pub fn tracker_client(
     let base = {
         let kind = kind.clone();
         move || match &kind {
-            LegKind::Interface(name) => bound_to(reqwest::Client::builder(), name),
+            LegKind::Interface(name) => bound_to(plain_builder(&kind), name),
             kind => Ok(plain_builder(kind)),
         }
     };
@@ -1584,6 +1584,8 @@ pub type SeedBridge = Arc<dyn Fn() -> Result<PathBridge, String> + Send + Sync>;
 // held to no device.
 fn plain_builder(kind: &LegKind) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = crate::proxies::android_tls::configure(builder);
     match kind {
         LegKind::SourceAddress(address) => builder.local_address(*address),
         _ => builder,

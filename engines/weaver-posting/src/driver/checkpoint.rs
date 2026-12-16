@@ -8,6 +8,10 @@
 
 use std::time::Duration;
 
+use weaver_nntp::transfer::StableServerId;
+
+use crate::resume::MAX_OWED_CHECKS;
+
 use super::ledger::{FileState, Ledger, Post, State};
 use super::{
     FileCheckpoint, MAX_SAVE_FAILURES, PartException, PostCheckpoint, PostJobError, PostResume, Run,
@@ -29,6 +33,8 @@ pub(super) struct SaveState {
     // Saves failed in a row. After a failure the next save waits for the
     // interval from the last try.
     failures: u32,
+    // A switch of the lanes waits for a save of all it booked.
+    pub(super) force: bool,
 }
 
 impl SaveState {
@@ -42,6 +48,7 @@ impl SaveState {
             last: now,
             held: Vec::new(),
             failures: 0,
+            force: false,
         }
     }
 }
@@ -80,6 +87,15 @@ impl FileState {
             hashes: self
                 .hashes
                 .or_else(|| self.prior.as_ref().and_then(|prior| prior.hashes)),
+            owed: {
+                let mut owed: Vec<(u32, StableServerId)> = self
+                    .owed
+                    .iter()
+                    .map(|(&part, &stable)| (part, stable))
+                    .collect();
+                owed.sort_unstable_by_key(|&(part, _)| part);
+                owed
+            },
         }
     }
 }
@@ -87,6 +103,9 @@ impl FileState {
 impl State {
     pub(super) fn save_due(&self, now: Duration) -> bool {
         let save = &self.save;
+        if save.enabled && !save.saving && self.stop.is_none() && save.force {
+            return true;
+        }
         save.enabled
             && !save.saving
             && self.stop.is_none()
@@ -127,18 +146,33 @@ impl State {
             })
             .collect();
         self.save.saving = true;
+        self.save.force = false;
         self.save.dirty = false;
         self.save.last = now;
+        // Owed checks past the bound are left out, in file and part order:
+        // each is asked of any server on resume.
+        let mut owed_left = MAX_OWED_CHECKS;
         let checkpoint = PostCheckpoint {
             staging: self.staging.clone(),
             files: self
                 .files
                 .iter()
-                .map(|file| file.checkpoint(marks[file.owner as usize]))
+                .map(|file| {
+                    let mut checkpoint = file.checkpoint(marks[file.owner as usize]);
+                    checkpoint.owed.truncate(owed_left);
+                    owed_left -= checkpoint.owed.len();
+                    checkpoint
+                })
                 .collect(),
             archive: self.archive.clone(),
         };
         (checkpoint, marks, std::mem::take(&mut self.save.held))
+    }
+
+    // A switch of the lanes asked for a save, and it is over, whether the
+    // sink took it or not.
+    pub(super) fn saved_for_switch(&self) -> bool {
+        !self.save.force && !self.save.saving
     }
 
     // The sink has seen a checkpoint with `marks` and the tries of `held`.

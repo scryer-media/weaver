@@ -24,6 +24,7 @@ import {
 import { refusalMessage } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
 import { Square } from "../../../components/chrome";
+import { RecordStatus, TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import {
   RecordEditor,
@@ -584,6 +585,7 @@ export function RssPanel() {
         "",
       ],
       empty: t("next.rss.feedsEmpty"),
+      touchCards: true,
       add: { label: t("next.rss.addFeed"), onClick: () => openFeed(null) },
       onRowClick: (id) => {
         const feed = feeds.find((entry) => String(entry.id) === id);
@@ -596,6 +598,33 @@ export function RssPanel() {
         return {
           id: String(feed.id),
           searchText: `${feed.name} ${feed.url} ${feed.defaultCategory ?? ""}`,
+          touch: {
+            name: feed.name,
+            status: (
+              <RecordStatus color={state.color}>
+                <span data-testid={settingsIds.rssFeedState}>{state.text}</span>
+              </RecordStatus>
+            ),
+            lines: [
+              <TouchFact
+                key="interval"
+                label={t("next.rss.interval")}
+                value={`${feed.pollIntervalSecs}s`}
+              />,
+              <span key="url" className="block truncate">
+                {feed.url}
+              </span>,
+            ],
+            actions: (
+              <SecondaryButton
+                icon="refresh"
+                onClick={() => void sync(feed)}
+                testId={settingsIds.rssFeedPoll}
+              >
+                {t("next.rss.poll")}
+              </SecondaryButton>
+            ),
+          },
           cells: [
             <span key="name" className="flex min-w-0 items-center gap-[10px]">
               <Square color={state.color} />
@@ -634,6 +663,7 @@ export function RssPanel() {
       kind: "table",
       id: "rules",
       title: t("next.rss.rules"),
+      noteIsHelp: true,
       note: t("next.rss.rulesNote"),
       columns: "minmax(0, 1fr) 74px 64px minmax(0, 1.4fr) minmax(0, 1fr)",
       headers: [
@@ -644,6 +674,7 @@ export function RssPanel() {
         t("next.rss.filesInto"),
       ],
       empty: t("next.rss.rulesEmpty"),
+      touchCards: true,
       // A rule belongs to a feed, so there is nothing to add one to before a feed exists.
       add: {
         label: t("next.rss.addRule"),
@@ -661,6 +692,40 @@ export function RssPanel() {
       rows: rules.map(({ rule, feed }) => ({
         id: String(rule.id),
         searchText: `${feed.name} ${rule.action} ${rule.titleRegex ?? ""} ${rule.categoryOverride ?? ""}`,
+        touch: {
+          name: rule.titleRegex || t("next.rss.anything"),
+          status: (
+            <RecordStatus color={rule.enabled ? WV.ok : WV.inert}>
+              <span
+                className={
+                  rule.action === "REJECT" ? "text-wv-error-text" : undefined
+                }
+                data-testid={settingsIds.rssRuleAction(rule.action)}
+              >
+                {rule.action === "REJECT"
+                  ? t("next.rss.reject")
+                  : t("next.rss.accept")}
+              </span>
+              {` · ${feed.name}`}
+            </RecordStatus>
+          ),
+          lines: [
+            ...(rule.categoryOverride || feed.defaultCategory
+              ? [
+                  <TouchFact
+                    key="category"
+                    label={t("next.rss.filesInto")}
+                    value={rule.categoryOverride || feed.defaultCategory}
+                  />,
+                ]
+              : []),
+            <TouchFact
+              key="order"
+              label={t("next.rss.order")}
+              value={rule.sortOrder}
+            />,
+          ],
+        },
         cells: [
           <span key="feed" className="flex min-w-0 items-center gap-[10px]">
             <Square color={rule.enabled ? WV.ok : WV.inert} />
@@ -731,6 +796,30 @@ export function RssPanel() {
       rows: seenItems.map((item) => ({
         id: `${item.feedId}:${item.itemId}`,
         searchText: `${item.itemTitle} ${feedNames.get(item.feedId) ?? ""} ${decisionLabel(t, item.decision)}`,
+        touch: {
+          name: item.itemTitle,
+          mark: "forget",
+          lines: [
+            <span
+              key="decision"
+              className={item.error ? "text-wv-error-text" : undefined}
+            >
+              {[
+                decisionLabel(t, item.decision),
+                feedNames.get(item.feedId) ?? `#${item.feedId}`,
+                ...(item.sizeBytes ? [formatSize(item.sizeBytes)] : []),
+                formatDate(item.seenAt),
+              ].join(" · ")}
+            </span>,
+            ...(item.error
+              ? [
+                  <span key="error" className="text-wv-error-text">
+                    {item.error}
+                  </span>,
+                ]
+              : []),
+          ],
+        },
         cells: [
           <Cell
             key="title"
@@ -940,6 +1029,7 @@ export function RssPanel() {
     {
       id: "credentials",
       title: t("next.rss.credentials"),
+      noteIsHelp: true,
       note: t("next.rss.credentialsNote"),
       fields: [
         {

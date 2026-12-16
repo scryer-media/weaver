@@ -11,6 +11,7 @@ export const nextEl: LocaleDictionary = {
   "next.nav.monitoring": "Παρακολούθηση",
   "next.nav.logs": "Αρχεία καταγραφής",
   "next.nav.analyzer": "Αναλυτής",
+  "next.nav.thisDevice": "Αυτή η συσκευή",
   "next.shell.closeNavigation": "Κλείσιμο πλοήγησης",
   "next.shell.openNavigation": "Άνοιγμα πλοήγησης",
   "next.shell.signOut": "Αποσύνδεση",
@@ -66,6 +67,7 @@ export const nextEl: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} διαδοχικές αποτυχίες",
   "next.attention.quotaReached": "Εξαντλήθηκε η ποσόστωση του παρόχου",
   "next.attention.scheduleHold": "Οι λήψεις έχουν ανασταλεί από χρονοπρόγραμμα",
+  "next.attention.waitingForWifi": "Αναμονή για Wi-Fi",
   "next.attention.resumes": "συνέχιση {{time}}",
   "next.provider.state.healthy": "υγιής",
   "next.provider.state.degraded": "υποβαθμισμένος",
@@ -568,6 +570,7 @@ export const nextEl: LocaleDictionary = {
   "next.analyzer.report": "Αναφορά",
   "next.job.download": "Λήψη",
   "next.job.downloadFileTitle": "Λήψη: {{name}}",
+  "next.job.openFileTitle": "Άνοιγμα: {{name}}",
   "next.job.fileSaving": "Αποθήκευση: {{name}}",
   "next.job.copiedPath": "Αντιγράφηκε η διαδρομή: {{name}}",
   "next.job.copy": "Αντιγραφή",
@@ -2473,6 +2476,10 @@ export const nextEl: LocaleDictionary = {
   "next.networking.flow.dnsEditProfile": "Επεξεργασία προφίλ DNS {{profile}}",
   "next.networking.flow.dnsEditList":
     "Επεξεργασία λίστας διακομιστών DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Χρήση εφεδρικής",
+  "next.networking.flow.fallbacks.one": "{{count}} εφεδρική",
+  "next.networking.flow.fallbacks.other": "{{count}} εφεδρικές",
+  "next.networking.flow.noFallback": "Χωρίς εφεδρική",
   "next.networking.flow.killSwitchNote":
     "χωρίς proxy, και η απευθείας σύνδεση είναι απενεργοποιημένη",
   "next.networking.flow.pool": "Δεξαμενή",
@@ -2736,6 +2743,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Σε αναμονή λόγω παύσης",
   "next.torrents.stated.HELD_SCHEDULED": "Σε αναμονή λόγω χρονοπρογράμματος",
   "next.torrents.stated.HELD_SPEED_TEST": "Σε αναμονή για δοκιμή ταχύτητας",
+  "next.torrents.stated.HELD_WIFI": "Σε αναμονή μέχρι να επανέλθει το Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Αναζήτηση peer από tracker",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Αναζήτηση peer από tracker, DHT και LSD",
@@ -2931,6 +2939,8 @@ export const nextEl: LocaleDictionary = {
   "next.addNzb.link": "Σύνδεσμος",
   "next.addNzb.paused": "Προσθήκη σε παύση",
   "next.addNzb.existingDir": "Συνέχιση από",
+  "next.addNzb.chooseFile": "Επιλογή αρχείου",
+  "next.addNzb.pasteLink": "Επικόλληση συνδέσμου",
   "next.networking.egress.quota": "Ποσόστωση",
   "next.networking.egress.enabled": "Ενεργή",
   "next.networking.egress.systemHelp":
@@ -3293,6 +3303,8 @@ export const nextEl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "εβδομάδα {{week}} · μήνας {{month}} · σύνολο {{all}}",
   "next.overview.last30": "Τελευταίες 30 ημέρες",
+  "next.overview.minuteAgo": "πριν από 1 λεπτό",
+  "next.overview.speedTrail": "Ταχύτητα λήψης το τελευταίο λεπτό",
   "next.overview.allUp": "όλοι σε λειτουργία",
   "next.overview.downloads": "Λήψεις",
   "next.overview.running": "Σε εκτέλεση",
@@ -3787,4 +3799,89 @@ export const nextEl: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Όταν είναι απενεργοποιημένο, οι δημοσιεύσεις φεύγουν από δική τους διαδρομή, που ορίζεται παρακάτω.",
   "next.providers.testPosting": "Δοκιμή διαδρομής δημοσίευσης",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Ο διακομιστής είχε σφάλματα σύνδεσης· αναμονή για νέα σύνδεση",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Ο διακομιστής δεν δίνει σύνδεση προς το παρόν· νέα προσπάθεια σύντομα",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Ο διακομιστής απέρριψε τη σύνδεση του λογαριασμού· αναμονή για νέα προσπάθεια",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Ο διακομιστής απέρριψε τη δημοσίευση· αναμονή για νέα προσπάθεια",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Όλοι οι διακομιστές απέρριψαν τον λογαριασμό ή τη σύνδεσή του",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Όλοι οι διακομιστές απέρριψαν τη δημοσίευση",
+  "next.posting.reason.REJECTED":
+    "Ο διακομιστής απέρριψε ένα άρθρο, ακόμη και με νέο Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Ένα άρθρο δεν βρέθηκε ποτέ στον διακομιστή μετά τη δημοσίευση",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Ένα άρθρο στάλθηκε ξανά πάρα πολλές φορές μετά από σφάλματα του διακομιστή",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Ο διακομιστής απάντησε με σφάλμα σε ένα άρθρο πάρα πολλές φορές",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Η σύνδεση ενός άρθρου διακόπηκε πάρα πολλές φορές",
+  "next.posting.reason.INPUT_CHANGED":
+    "Ένα αρχείο εισόδου άλλαξε κατά τη δημοσίευση",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Δεν ήταν δυνατή η ανάγνωση ενός αρχείου εισόδου κατά τη δημοσίευση",
+  "next.posting.lastTry": "Τελευταία προσπάθεια",
+  "next.posting.lastTry.server": "Διακομιστής",
+  "next.posting.lastTry.stage": "Στάδιο",
+  "next.posting.lastTry.reply": "Τελευταία απάντηση",
+  "next.posting.lastTry.sends": "Αποστολές",
+  "next.posting.stage.DIAL": "Δημιουργία σύνδεσης",
+  "next.posting.stage.LOGIN": "Σύνδεση λογαριασμού",
+  "next.posting.stage.AT_POST": "Στην εντολή POST",
+  "next.posting.stage.SENDING": "Αποστολή του άρθρου",
+  "next.posting.stage.AWAITING_REPLY": "Αναμονή για την απάντηση",
+  "next.posting.stage.CHECK": "Έλεγχος",
+  "next.posting.serverPostingRoute": "Διαδρομή δημοσίευσης: {{name}}",
+  "next.posting.serverDownloadRoute": "Διαδρομή λήψης: {{name}}",
+  "next.posting.noPostingServers":
+    "Κανένας διακομιστής δεν επιτρέπει δημοσίευση.",
+  "next.posting.allPostingServers":
+    "Όλοι οι διακομιστές που επιτρέπουν δημοσίευση",
+  "next.posting.useProfileServers": "Χρήση των διακομιστών του προφίλ",
+  "next.posting.addServer": "Προσθήκη διακομιστή",
+  "next.posting.removeServer": "Αφαίρεση διακομιστή",
+  "next.posting.serverMayNotPost": "Δεν μπορεί να δημοσιεύσει τώρα",
+  "next.posting.serverGone": "Διακομιστής {{id}}, διαγραμμένος",
+  "next.posting.help.servers":
+    "Οι διακομιστές στους οποίους δημοσιεύει η εργασία, με αυτή τη σειρά. Αν δεν επιλεγεί κανένας, χρησιμοποιούνται όλοι όσοι επιτρέπουν δημοσίευση, κατά προτεραιότητα.",
+  "next.posting.help.profileServers":
+    "Οι διακομιστές στους οποίους δημοσιεύουν οι εργασίες του προφίλ, με αυτή τη σειρά. Αν δεν επιλεγεί κανένας, χρησιμοποιούνται όλοι όσοι επιτρέπουν δημοσίευση, κατά προτεραιότητα.",
+  "next.posting.renamedTitle.one": "{{count}} αρχείο θα αλλάξει όνομα",
+  "next.posting.renamedTitle.other": "{{count}} αρχεία θα αλλάξουν όνομα",
+  "next.posting.renamedMore.one": "{{count}} ακόμη, δεν εμφανίζεται",
+  "next.posting.renamedMore.other": "{{count}} ακόμη, δεν εμφανίζονται",
+  "next.posting.renameReason.NOT_UTF8": "Δεν είναι UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Χαρακτήρας ελέγχου",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Δεν επιτρέπεται στο PAR3",
+  "next.posting.renameReason.TOO_LONG": "Πολύ μεγάλο για γραμμή κεφαλίδας",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Ίδιο όνομα με άλλο αρχείο",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Ίδιο όνομα με αρχείο σε άλλον φάκελο",
+  "next.posting.renameSetName":
+    "Στο σύνολο ανάκτησης ή στο συμπιεσμένο αρχείο: {{name}}",
+  "next.posting.leftOutTitle.one": "Παραλείφθηκε {{count}} αρχείο συστήματος",
+  "next.posting.leftOutTitle.other":
+    "Παραλείφθηκαν {{count}} αρχεία συστήματος",
+  "next.posting.leftOutNote":
+    "Τα αρχεία που κρατά το λειτουργικό σύστημα δίπλα στα δικά σας, όπως τα .DS_Store ή Thumbs.db, δεν δημοσιεύονται.",
+  "next.posting.planFolders": "Φάκελοι",
+  "next.posting.planFoldersKept":
+    "Τα αρχεία δημοσιεύονται με τα δικά τους ονόματα· μόνο το σύνολο ανάκτησης ή το συμπιεσμένο αρχείο διατηρεί τους φακέλους τους.",
+  "next.posting.planFoldersLost":
+    "Τα αρχεία δημοσιεύονται με τα δικά τους ονόματα και τίποτα δεν διατηρεί τους φακέλους τους: μια λήψη τα βάζει όλα σε έναν φάκελο.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Περισσότερα",
+  "next.shell.mainNavigation": "Κύρια πλοήγηση",
+  "next.more.tools": "Εργαλεία",
+  "next.downloads.leftShort": "απομένουν {{size}}",
+  "next.downloads.left.one": "Απομένει {{count}} λήψη",
+  "next.downloads.left.other": "Απομένουν {{count}} λήψεις",
+  "next.appearance.customProgress": "Προσαρμοσμένα",
 };

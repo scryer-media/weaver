@@ -17,6 +17,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import type { Bandwidth, BandwidthSplitState, Egress } from "@/lib/networking";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { RecordEditor } from "../../components/RecordEditor";
+import { RecordStatus } from "../../components/cards";
 import { SecondaryButton, TextField } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import {
@@ -49,6 +50,7 @@ import { LimitControl, SplitControl } from "./limits";
 import {
   bindingLabel,
   formatLimit,
+  stateColor,
   stateLabel,
   StatusMark,
 } from "./presentation";
@@ -188,6 +190,7 @@ function useGlobalBandwidth(
           onChange={(next) => draft.set({ ...values, [id]: next })}
         />
       ) : null,
+      summary: values ? formatLimit(t, values[id]) : undefined,
     },
   });
 
@@ -215,6 +218,11 @@ function useGlobalBandwidth(
           onChange={(next) => draft.set({ ...values, split: next })}
         />
       ) : null,
+      summary: values
+        ? values.split
+          ? `${t("next.bandwidth.splitUsenet")} ${values.split.usenetPct}% · ${t("next.bandwidth.splitTorrents", { pct: 100 - values.split.usenetPct })}`
+          : t("next.common.off")
+        : undefined,
     },
   };
 
@@ -277,6 +285,7 @@ export const EgressPage = memo(function EgressPage({
   failed?: boolean;
 }) {
   const t = useTranslate();
+  const torrentsOn = useTorrentsShown();
   const [editing, setEditing] = useState<Egress | null>(null);
   const ceiling = useGlobalBandwidth(busy, message, failed);
   const kinds = data.platformNetworking.egressBindingKinds;
@@ -301,6 +310,7 @@ export const EgressPage = memo(function EgressPage({
       kind: "table",
       id: "egress",
       title: t("next.networking.egress.title"),
+      touchCards: true,
       columns:
         "minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 120px minmax(0, 1.6fr) 80px",
       headers: [
@@ -332,6 +342,31 @@ export const EgressPage = memo(function EgressPage({
           bindingLabel(t, "SYSTEM");
         return {
           id: String(egress.id),
+          touch: {
+            name: egress.name,
+            status: (
+              <RecordStatus color={stateColor(egress.health)}>
+                {[
+                  stateLabel(t, egress.health),
+                  binding,
+                  ...(egress.enabled ? [] : [t("next.networking.disabled")]),
+                ].join(" · ")}
+              </RecordStatus>
+            ),
+            lines: [
+              ...(addresses && addresses !== binding ? [addresses] : []),
+              ...(egress.downloadBps !== null ||
+              (torrentsOn && egress.uploadBps !== null)
+                ? [<LimitCell key="limit" egress={egress} />]
+                : []),
+              ...(metered(egress)
+                ? [<QuotaCell key="quota" t={t} egress={egress} />]
+                : []),
+              ...(egress.health === "DOWN" && egress.reason
+                ? [egress.reason]
+                : []),
+            ],
+          },
           searchText: [
             egress.name,
             binding,

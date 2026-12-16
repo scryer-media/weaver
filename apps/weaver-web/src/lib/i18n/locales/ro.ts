@@ -99,6 +99,7 @@ const ro: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Cota serverului",
   "jobs.serverQuotaEta": "Se așteaptă cota serverului",
   "jobs.speedTestBadge": "Testare",
+  "jobs.wifiBadge": "Fără Wi-Fi",
 
   // Table headers
   "table.name": "Nume",

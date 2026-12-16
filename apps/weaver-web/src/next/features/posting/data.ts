@@ -280,6 +280,8 @@ export interface PostingJobDraft {
   inputs: string[];
   profile: string | null;
   overrides: PostingSettingsLayer;
+  /** The ids of the servers it posts to, in order, in place of its profile's; null takes the profile's, and an empty list every server that allows posting. */
+  servers: number[] | null;
 }
 
 /** The job input the plan and the create take. */
@@ -291,6 +293,7 @@ export function jobInput(draft: PostingJobDraft) {
     inputs: draft.inputs,
     ...(draft.profile ? { profile: draft.profile } : {}),
     ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+    ...(Array.isArray(draft.servers) ? { servers: draft.servers } : {}),
   };
 }
 
@@ -522,6 +525,21 @@ export function planEmptyText(
   });
 }
 
+/** What happens to the folders a plan's files sit in; null when every file is in its picked folder. */
+export function planFoldersText(
+  t: Translate,
+  plan: { filesInFolders: boolean; foldersNotCarried: boolean },
+): string | null {
+  if (!plan.filesInFolders) {
+    return null;
+  }
+  return t(
+    plan.foldersNotCarried
+      ? "next.posting.planFoldersLost"
+      : "next.posting.planFoldersKept",
+  );
+}
+
 /**
  * The recovery size as a share of the payload: whole percent, or one
  * decimal place below 10%; null for an empty payload.
@@ -537,6 +555,35 @@ export function recoveryShare(
       ? (Math.round(percent * 10) / 10).toString()
       : Math.round(percent).toString();
   return `${shown}%`;
+}
+
+/** A server a posting job posts to, and which of its routes its posts take. */
+export interface PostingServerRoute {
+  serverId: number;
+  host: string;
+  routeKind: "POSTING_ROUTE" | "DOWNLOAD_ROUTE";
+  /** Whether it can be posted to now: it is active and allows posting. */
+  mayPost: boolean;
+}
+
+/** A server a job or profile may choose, as the server list gives it. */
+export interface PostingServerChoice {
+  id: number;
+  host: string;
+  active: boolean;
+  postingAllowed: boolean;
+}
+
+/** The route a server's posts take, by the name the networking pages give it: its posting route, or its download route, named by its host. */
+export function postingRouteText(
+  t: Translate,
+  server: PostingServerRoute,
+): string {
+  return server.routeKind === "POSTING_ROUTE"
+    ? t("next.posting.serverPostingRoute", {
+        name: t("next.networking.postingRoute", { name: server.host }),
+      })
+    : t("next.posting.serverDownloadRoute", { name: server.host });
 }
 
 /** The path the posted NZB downloads from. */

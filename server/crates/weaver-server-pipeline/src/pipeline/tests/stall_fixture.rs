@@ -81,7 +81,10 @@ pub fn kick(pipeline: &Pipeline) -> Option<&(Instant, std::collections::HashMap<
         .and_then(|watch| watch.kick.as_ref())
 }
 
+// A stall watched from `since` with nothing explained since: a wait found
+// by an earlier pass is taken to lie before it.
 pub fn watch_from(pipeline: &mut Pipeline, since: Instant) {
+    pipeline.download_dispatch_explained_at = None;
     pipeline.download_dispatch_stall = Some(download::DispatchStallWatch {
         since,
         segments_downloaded: pipeline.metrics.segments_downloaded.load(Ordering::Relaxed),
@@ -340,6 +343,7 @@ pub async fn verification_pipeline(temp: &tempfile::TempDir, two_servers: bool) 
 
 pub fn verification_run_real_kick(pipeline: &mut Pipeline) {
     let now = Instant::now();
+    pipeline.download_dispatch_explained_at = None;
     pipeline.download_dispatch_stall = Some(crate::pipeline::download::DispatchStallWatch {
         since: now - DOWNLOAD_DISPATCH_STALL_KICK_AFTER - Duration::from_secs(1),
         segments_downloaded: pipeline.metrics.segments_downloaded.load(Ordering::Relaxed),
@@ -358,8 +362,11 @@ pub fn verification_run_real_kick(pipeline: &mut Pipeline) {
     );
 }
 
+// A kick a whole release window ago, with nothing explained since: a wait
+// found by an earlier pass is taken to lie before it.
 pub fn verification_old_kick(pipeline: &mut Pipeline, jobs: &[JobId]) {
     let now = Instant::now();
+    pipeline.download_dispatch_explained_at = None;
     pipeline.download_dispatch_stall = Some(crate::pipeline::download::DispatchStallWatch {
         since: now - DOWNLOAD_DISPATCH_STALL_RELEASE_AFTER - Duration::from_secs(1),
         segments_downloaded: pipeline.metrics.segments_downloaded.load(Ordering::Relaxed),

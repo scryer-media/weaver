@@ -371,9 +371,11 @@ func dockerComposeUpServices(services ...string) error {
 // service. TestComposeNetworkNamespaceParentsMatchTheComposeFiles checks it
 // against the Compose files on disk.
 var composeNetworkNamespaceParents = map[string]string{
-	"capture":     "weaver",
-	"nyuu":        "nntp",
-	"ptr-capture": "qbittorrent-leecher",
+	"capture":         "weaver",
+	"nntp-b":          "nntp",
+	"nyuu":            "nntp",
+	"posting-capture": "nntp",
+	"ptr-capture":     "qbittorrent-leecher",
 	// docker-compose.swarm.yml
 	"swarm-capture":              "weaver",
 	"swarm-qbt-b-capture":        "swarm-qbt-b",

@@ -330,6 +330,60 @@ impl Pipeline {
             .post_waits_for_permit(weaver_nntp::pool::ServerId(server_idx))
     }
 
+    // Whether `lane_id`, asking for work on `server_idx`, gives its
+    // connection up to a post waiting for a permit there. One lane is asked
+    // per post no recall has served yet ([`Self::post_waits_for_permit_on`]),
+    // not every lane: a lane already asked stays asked while the posts still
+    // need it, and leaves once they do not; another is asked only while the
+    // unserved posts outnumber the lanes already asked. A lane asked leaves
+    // the set when its park is heard (`handle_download_lane_parked`), by
+    // when its socket is idle or about to be, and its recall serves the post.
+    // While no post waits this is one atomic read.
+    pub(in crate::pipeline) fn download_lane_yields_to_post(
+        &mut self,
+        lane_id: u64,
+        server_idx: usize,
+    ) -> bool {
+        let unserved = self
+            .nntp
+            .pool()
+            .unserved_post_waits(weaver_nntp::pool::ServerId(server_idx));
+        if unserved == 0 {
+            if !self.download_lanes_yielding_to_posts.is_empty() {
+                self.download_lanes_yielding_to_posts
+                    .retain(|_, server| *server != server_idx);
+            }
+            return false;
+        }
+        // A lane that died without a park heard leaves no claim behind. The
+        // set holds at most one lane per connection.
+        let owners = &self.download_lane_owners;
+        self.download_lanes_yielding_to_posts
+            .retain(|lane, _| owners.contains_key(lane));
+        let asked_here = self
+            .download_lanes_yielding_to_posts
+            .values()
+            .filter(|server| **server == server_idx)
+            .count();
+        match self.download_lanes_yielding_to_posts.get(&lane_id) {
+            Some(server) if *server == server_idx => {
+                if asked_here <= unserved {
+                    return true;
+                }
+                self.download_lanes_yielding_to_posts.remove(&lane_id);
+                false
+            }
+            _ => {
+                if asked_here < unserved {
+                    self.download_lanes_yielding_to_posts
+                        .insert(lane_id, server_idx);
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
     // Articles `lane_id` has been handed and not yet produced a result for.
     pub(in crate::pipeline) fn download_lane_holdings(&self, lane_id: u64) -> usize {
         self.download_lane_owners
@@ -400,6 +454,15 @@ impl Pipeline {
         // shares the lane with articles in flight.
         if self.probe_waits_for_seat_on(server_idx) {
             self.park_download_lane_refill(request, LaneParkReason::ProbeYield, held_since, now);
+            return;
+        }
+        // A post waits for a permit of this server and no lane has been asked
+        // to give one up for it yet. This lane takes no more work: it
+        // finishes what it holds and parks out of work, keeping its socket,
+        // so the post's recall takes it as it goes idle. Its work stays
+        // queued for the lanes that come after the post.
+        if self.download_lane_yields_to_post(lane_id, server_idx) {
+            self.park_download_lane_refill(request, LaneParkReason::NoWork, held_since, now);
             return;
         }
 

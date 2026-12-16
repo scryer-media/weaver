@@ -305,9 +305,9 @@ impl SettingsServiceQueries for SqlDatabase {
             seeding,
             upload_cap,
             torrent,
-            posting: PostingConfig {
-                enabled: parsed_setting(&settings, POSTING_ENABLED_KEY).unwrap_or(false),
-            },
+            posting: PostingConfig::saved(
+                parsed_setting(&settings, POSTING_ENABLED_KEY).unwrap_or(false),
+            ),
             config_path: None,
         })
     }

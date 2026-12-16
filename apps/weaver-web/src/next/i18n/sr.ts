@@ -11,6 +11,7 @@ export const nextSr: LocaleDictionary = {
   "next.nav.monitoring": "Надзор",
   "next.nav.logs": "Дневници",
   "next.nav.analyzer": "Анализатор",
+  "next.nav.thisDevice": "Овај уређај",
   "next.shell.closeNavigation": "Затвори навигацију",
   "next.shell.openNavigation": "Отвори навигацију",
   "next.shell.signOut": "Одјави се",
@@ -64,6 +65,7 @@ export const nextSr: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} узастопне грешке",
   "next.attention.quotaReached": "Достигнута је квота провајдера",
   "next.attention.scheduleHold": "Преузимања су задржана по распореду",
+  "next.attention.waitingForWifi": "Чека се Wi-Fi",
   "next.attention.resumes": "наставља {{time}}",
   "next.provider.state.healthy": "исправан",
   "next.provider.state.degraded": "ослабљен",
@@ -572,6 +574,7 @@ export const nextSr: LocaleDictionary = {
   "next.analyzer.report": "Извештај",
   "next.job.download": "Преузми",
   "next.job.downloadFileTitle": "Преузми {{name}}",
+  "next.job.openFileTitle": "Отвори {{name}}",
   "next.job.fileSaving": "Чување: {{name}}",
   "next.job.copiedPath": "Путања за {{name}} је копирана",
   "next.job.copy": "Копирај",
@@ -2420,6 +2423,11 @@ export const nextSr: LocaleDictionary = {
     "{{profile}} проверава DNSSEC, а могу се проверити само упити WireGuard тунела, па везе ове гране не успевају.",
   "next.networking.flow.dnsEditProfile": "Уреди DNS профил {{profile}}",
   "next.networking.flow.dnsEditList": "Уреди листу DNS сервера {{list}}",
+  "next.networking.flow.fallbackInUse": "Користи се резервни",
+  "next.networking.flow.fallbacks.one": "{{count}} резервни",
+  "next.networking.flow.fallbacks.other": "{{count}} резервних",
+  "next.networking.flow.fallbacks.few": "{{count}} резервна",
+  "next.networking.flow.noFallback": "Без резервног",
   "next.networking.flow.killSwitchNote":
     "нема проксија, а директна веза је искључена",
   "next.networking.flow.pool": "Пул",
@@ -2674,6 +2682,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Задржано паузом",
   "next.torrents.stated.HELD_SCHEDULED": "Задржано распоредом",
   "next.torrents.stated.HELD_SPEED_TEST": "Задржано због теста брзине",
+  "next.torrents.stated.HELD_WIFI": "Задржано док се Wi-Fi не врати",
   "next.torrents.stated.FETCH_TRACKERS": "Трекери се питају за учеснике",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Трекери, DHT и LSD се питају за учеснике",
@@ -2868,6 +2877,8 @@ export const nextSr: LocaleDictionary = {
   "next.addNzb.link": "Линк",
   "next.addNzb.paused": "Додај паузирано",
   "next.addNzb.existingDir": "Настави из",
+  "next.addNzb.chooseFile": "Изабери датотеку",
+  "next.addNzb.pasteLink": "Налепи везу",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Укључено",
   "next.networking.egress.systemHelp":
@@ -3221,6 +3232,8 @@ export const nextSr: LocaleDictionary = {
   "next.overview.dataPeriods":
     "недеља {{week}} · месец {{month}} · укупно {{all}}",
   "next.overview.last30": "Последњих 30 дана",
+  "next.overview.minuteAgo": "пре 1 мин",
+  "next.overview.speedTrail": "Брзина преузимања у последњем минуту",
   "next.overview.allUp": "сви раде",
   "next.overview.downloads": "Преузимања",
   "next.overview.running": "Ради",
@@ -3701,4 +3714,92 @@ export const nextSr: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Када је искључено, објаве излазе сопственом рутом, подешеном испод.",
   "next.providers.testPosting": "Тестирај руту за објављивање",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Сервер је имао грешке у вези; чека се поновно повезивање",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Сервер тренутно не даје везу; ускоро нови покушај",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Сервер је одбио пријаву; чека се нови покушај",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Сервер је одбио објављивање; чека се нови покушај",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Сви сервери су одбили налог или његову пријаву",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Сви сервери су одбили објављивање",
+  "next.posting.reason.REJECTED":
+    "Сервер је одбио чланак, и под новим Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Чланак после објављивања никада није пронађен на серверу",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Чланак је после грешака сервера поново послат превише пута",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Сервер је превише пута одговорио грешком на чланак",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Веза чланка се прекинула превише пута",
+  "next.posting.reason.INPUT_CHANGED":
+    "Улазна датотека се променила током објављивања",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Улазна датотека није могла да се прочита током објављивања",
+  "next.posting.lastTry": "Последњи покушај",
+  "next.posting.lastTry.server": "Сервер",
+  "next.posting.lastTry.stage": "Фаза",
+  "next.posting.lastTry.reply": "Последњи одговор",
+  "next.posting.lastTry.sends": "Слања",
+  "next.posting.stage.DIAL": "Повезивање",
+  "next.posting.stage.LOGIN": "Пријављивање",
+  "next.posting.stage.AT_POST": "Код команде POST",
+  "next.posting.stage.SENDING": "Слање чланка",
+  "next.posting.stage.AWAITING_REPLY": "Чекање одговора",
+  "next.posting.stage.CHECK": "Провера",
+  "next.posting.serverPostingRoute": "Рута објављивања: {{name}}",
+  "next.posting.serverDownloadRoute": "Рута преузимања: {{name}}",
+  "next.posting.noPostingServers":
+    "Ни на један сервер не може да се објављује.",
+  "next.posting.allPostingServers": "Сви сервери који дозвољавају објављивање",
+  "next.posting.useProfileServers": "Користи сервере профила",
+  "next.posting.addServer": "Додај сервер",
+  "next.posting.removeServer": "Уклони сервер",
+  "next.posting.serverMayNotPost": "Тренутно не може да се објављује",
+  "next.posting.serverGone": "Сервер {{id}}, избрисан",
+  "next.posting.help.servers":
+    "Сервери на које посао објављује, овим редом. Ако ниједан није изабран, користе се сви сервери који дозвољавају објављивање, по приоритету.",
+  "next.posting.help.profileServers":
+    "Сервери на које објављују послови профила, овим редом. Ако ниједан није изабран, користе се сви сервери који дозвољавају објављивање, по приоритету.",
+  "next.posting.renamedTitle.one": "{{count}} датотека ће добити измењено име",
+  "next.posting.renamedTitle.few": "{{count}} датотеке ће добити измењено име",
+  "next.posting.renamedTitle.other":
+    "{{count}} датотека ће добити измењено име",
+  "next.posting.renamedMore.one": "Још {{count}}, није наведена",
+  "next.posting.renamedMore.few": "Још {{count}}, нису наведене",
+  "next.posting.renamedMore.other": "Још {{count}}, није наведено",
+  "next.posting.renameReason.NOT_UTF8": "Није UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Контролни знак",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Није дозвољено у PAR3",
+  "next.posting.renameReason.TOO_LONG": "Предугачко за ред заглавља",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Исто име као друга датотека",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Исто име као датотека у другој фасцикли",
+  "next.posting.renameSetName": "У скупу за опоравак или архиви: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} системска датотека изостављена",
+  "next.posting.leftOutTitle.few": "{{count}} системске датотеке изостављене",
+  "next.posting.leftOutTitle.other":
+    "{{count}} системских датотека изостављено",
+  "next.posting.leftOutNote":
+    "Датотеке које оперативни систем чува поред ваших, као што су .DS_Store или Thumbs.db, не објављују се.",
+  "next.posting.planFolders": "Фасцикле",
+  "next.posting.planFoldersKept":
+    "Датотеке се објављују под својим именима; само скуп за опоравак или архива чува њихове фасцикле.",
+  "next.posting.planFoldersLost":
+    "Датотеке се објављују под својим именима и ништа не чува њихове фасцикле: преузимање их све ставља у једну фасциклу.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Још",
+  "next.shell.mainNavigation": "Главна навигација",
+  "next.more.tools": "Алати",
+  "next.downloads.leftShort": "преостало {{size}}",
+  "next.downloads.left.one": "Преостало је {{count}} преузимање",
+  "next.downloads.left.few": "Преостала су {{count}} преузимања",
+  "next.downloads.left.other": "Преостало је {{count}} преузимања",
+  "next.appearance.customProgress": "Прилагођено",
 };

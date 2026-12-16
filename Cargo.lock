@@ -2388,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "h3"
 version = "0.0.8"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.8#7ad773aa294cd83e97fa645ad47d64ea25d1a0ec"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.9#ea66c282ff6b6e0e3e68e1b0eb2c9b2cd716b36e"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2401,7 +2401,7 @@ dependencies = [
 [[package]]
 name = "h3-quinn"
 version = "0.0.10"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.8#7ad773aa294cd83e97fa645ad47d64ea25d1a0ec"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.9#ea66c282ff6b6e0e3e68e1b0eb2c9b2cd716b36e"
 dependencies = [
  "bytes",
  "futures",
@@ -3803,7 +3803,7 @@ dependencies = [
 [[package]]
 name = "pageant"
 version = "0.2.5"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.4#9edcf6382da20717ba93cd21c634aca420a72f5b"
 dependencies = [
  "base16ct",
  "byteorder",
@@ -3821,9 +3821,9 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.1"
+version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae6074d4876b10df5c67a65fc2a794355e7166dbee65d17f6ff54c02bd131cb9"
+checksum = "e4c9949c2e9e8cafc94d92c23b66b861a5da8488f1666c16e23ffe50b22bb774"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -3842,9 +3842,9 @@ dependencies = [
 
 [[package]]
 name = "par3-rs"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b8b54b19a69c7f5df211f618e35a7941d66c070dbce7a2f3568de1aedbe12aa"
+checksum = "5e9f86cd18718f683130b69b31793f327d0839575d662daefb7d2db8994de19b"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -4186,8 +4186,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.8.8"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.8#7ad773aa294cd83e97fa645ad47d64ea25d1a0ec"
+version = "0.8.9"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.8.9#ea66c282ff6b6e0e3e68e1b0eb2c9b2cd716b36e"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4658,8 +4658,8 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.66.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
+version = "0.66.0+scryer.4"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.4#9edcf6382da20717ba93cd21c634aca420a72f5b"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -4687,7 +4687,7 @@ dependencies = [
 [[package]]
 name = "russh-cryptovec"
 version = "0.62.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.4#9edcf6382da20717ba93cd21c634aca420a72f5b"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -4698,7 +4698,7 @@ dependencies = [
 [[package]]
 name = "russh-ssh-key"
 version = "0.7.0-rc.12"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.4#9edcf6382da20717ba93cd21c634aca420a72f5b"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -4715,7 +4715,7 @@ dependencies = [
 [[package]]
 name = "russh-util"
 version = "0.52.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.3#4db221ad0a6c6ae02bfc1e66be451cc60db52fd2"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.4#9edcf6382da20717ba93cd21c634aca420a72f5b"
 dependencies = [
  "tokio",
  "wasm-bindgen",
@@ -6378,9 +6378,9 @@ dependencies = [
 
 [[package]]
 name = "unrar-rs"
-version = "0.16.11"
+version = "0.16.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e152293453b33823c73c2b2b1160bf9e86ae968d9352a4ada3e4c490f745c9f0"
+checksum = "deba75dffc031d405dbcf095ce593a6bbc305dd4f0414a67dcdc1fc152d70695"
 dependencies = [
  "aws-lc-rs",
  "blake2s_simd",
@@ -6603,7 +6603,7 @@ dependencies = [
 
 [[package]]
 name = "weaver"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "aho-corasick",
  "application-updater",
@@ -6670,7 +6670,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-dnssec"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "aws-lc-rs",
  "ed25519-dalek",
@@ -6685,7 +6685,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-graph"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "bytes",
  "crc-turbo",
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-log-throttle"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "parking_lot",
  "tracing",
@@ -6706,14 +6706,14 @@ dependencies = [
 
 [[package]]
 name = "weaver-model"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "weaver-nntp"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6743,7 +6743,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-nzb"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "html-escape",
@@ -6757,7 +6757,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-objects"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "aws-lc-rs",
  "brotli",
@@ -6784,7 +6784,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-posting"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -6800,7 +6800,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-api"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-graphql",
  "async-stream",
@@ -6832,7 +6832,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-auth"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -6851,7 +6851,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-base"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "crc-turbo",
@@ -6878,7 +6878,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-composition"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6959,7 +6959,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-core"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "aes-gcm",
  "application-updater",
@@ -7016,7 +7016,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-db"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -7042,7 +7042,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-disk"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "bytes",
  "cap-std",
@@ -7062,7 +7062,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-history"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7077,7 +7077,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-ingest"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3-scryer-media",
  "brotli",
@@ -7107,7 +7107,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-jobs"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "bitvec",
  "blake3",
@@ -7134,7 +7134,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-migrations"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -7161,7 +7161,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-net"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7184,7 +7184,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-net-runtime"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -7225,7 +7225,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-orchestration"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -7256,7 +7256,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-pipeline"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7341,7 +7341,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-posting"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "getrandom 0.4.3",
@@ -7363,7 +7363,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-posting-store"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7376,7 +7376,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-postproc"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -7406,7 +7406,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-rss"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "hex",
@@ -7418,7 +7418,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-settings"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "crc-turbo",
@@ -7448,7 +7448,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-speedtest"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "http",
@@ -7461,7 +7461,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrent-create"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -7483,7 +7483,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrent-store"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7514,7 +7514,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrents"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7559,7 +7559,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-torrent"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -7623,7 +7623,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-tunnel"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7654,7 +7654,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-utp"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -7672,7 +7672,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-yenc"
-version = "0.17.9"
+version = "0.18.0"
 dependencies = [
  "cc",
  "crc-turbo",

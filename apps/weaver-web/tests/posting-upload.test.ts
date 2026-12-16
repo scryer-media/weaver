@@ -19,6 +19,7 @@ import {
   numberText,
   parsePostingNumber,
   planEmptyText,
+  planFoldersText,
   POSTING_NUMBER_BOUNDS,
   postingAbilities,
   postingTabs,
@@ -300,6 +301,14 @@ test("empty entries are counted in the singular and the plural", () => {
     plan(1200, 1, false, true),
     "1,200 files and 1 folder, recorded in the PAR3 set",
   );
+});
+
+test("a plan says whether its files' folders are kept", () => {
+  const text = (filesInFolders: boolean, foldersNotCarried: boolean) =>
+    planFoldersText(englishTranslate, { filesInFolders, foldersNotCarried });
+  assert.equal(text(false, false), null);
+  assert.match(text(true, false) ?? "", /only the recovery set or archive/);
+  assert.match(text(true, true) ?? "", /nothing keeps their folders/);
 });
 
 test("cancel and remove say what goes and what stays", () => {

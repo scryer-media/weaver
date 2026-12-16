@@ -12,6 +12,7 @@ export const nextJa: LocaleDictionary = {
   "next.nav.monitoring": "モニタリング",
   "next.nav.logs": "ログ",
   "next.nav.analyzer": "アナライザー",
+  "next.nav.thisDevice": "このデバイス",
   "next.shell.closeNavigation": "ナビゲーションを閉じる",
   "next.shell.openNavigation": "ナビゲーションを開く",
   "next.shell.signOut": "ログアウト",
@@ -65,6 +66,7 @@ export const nextJa: LocaleDictionary = {
   "next.attention.quotaReached": "プロバイダーのクォータに達しました",
   "next.attention.scheduleHold":
     "スケジュールによりダウンロードが保留されています",
+  "next.attention.waitingForWifi": "Wi-Fi を待機中",
   "next.attention.resumes": "{{time}} に再開",
   "next.provider.state.healthy": "正常",
   "next.provider.state.degraded": "低下",
@@ -560,6 +562,7 @@ export const nextJa: LocaleDictionary = {
   "next.analyzer.report": "レポート",
   "next.job.download": "ダウンロード",
   "next.job.downloadFileTitle": "{{name}} をダウンロード",
+  "next.job.openFileTitle": "{{name}} を開く",
   "next.job.fileSaving": "{{name}} を保存しています",
   "next.job.copiedPath": "{{name}} のパスをコピーしました",
   "next.job.copy": "コピー",
@@ -2402,6 +2405,10 @@ export const nextJa: LocaleDictionary = {
     "{{profile}} は DNSSEC を検証しますが、検証できるのは WireGuard トンネルの名前解決だけのため、このレッグの接続は失敗します。",
   "next.networking.flow.dnsEditProfile": "DNS プロファイル {{profile}} を編集",
   "next.networking.flow.dnsEditList": "DNS サーバーリスト {{list}} を編集",
+  "next.networking.flow.fallbackInUse": "代替経路を使用中",
+  "next.networking.flow.fallbacks.one": "代替 {{count}} 件",
+  "next.networking.flow.fallbacks.other": "代替 {{count}} 件",
+  "next.networking.flow.noFallback": "代替なし",
   "next.networking.flow.killSwitchNote": "プロキシなし、直接は無効",
   "next.networking.flow.pool": "プール",
   "next.networking.flow.poolRung": "{{name}} · プール",
@@ -2654,6 +2661,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "一時停止で保留中",
   "next.torrents.stated.HELD_SCHEDULED": "スケジュールで保留中",
   "next.torrents.stated.HELD_SPEED_TEST": "速度テストのため保留中",
+  "next.torrents.stated.HELD_WIFI": "Wi-Fi に戻るまで保留中",
   "next.torrents.stated.FETCH_TRACKERS": "トラッカーにピアを問い合わせ中",
   "next.torrents.stated.FETCH_DISCOVERY":
     "トラッカー、DHT、LSD にピアを問い合わせ中",
@@ -2848,6 +2856,8 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.link": "リンク",
   "next.addNzb.paused": "一時停止で追加",
   "next.addNzb.existingDir": "再開元フォルダ",
+  "next.addNzb.chooseFile": "ファイルを選択",
+  "next.addNzb.pasteLink": "リンクを貼り付け",
   "next.networking.egress.quota": "容量",
   "next.networking.egress.enabled": "有効",
   "next.networking.egress.systemHelp":
@@ -3205,6 +3215,8 @@ export const nextJa: LocaleDictionary = {
   "next.overview.dataToday": "今日のデータ",
   "next.overview.dataPeriods": "週 {{week}} · 月 {{month}} · 全期間 {{all}}",
   "next.overview.last30": "過去 30 日",
+  "next.overview.minuteAgo": "1 分前",
+  "next.overview.speedTrail": "直近 1 分間のダウンロード速度",
   "next.overview.allUp": "すべて稼働中",
   "next.overview.downloads": "ダウンロード",
   "next.overview.running": "実行中",
@@ -3558,8 +3570,46 @@ export const nextJa: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_ROUTE_DOWN": "投稿ルートが利用できません",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "サーバーに接続できません。再試行を続けています",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "サーバーで接続エラーが発生しました。再接続を待っています",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "サーバー接続がすべて使用中です。空きを待っています",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "サーバーが現在接続を受け付けていません。まもなく再試行します",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "サーバーがログインを拒否しました。再試行を待っています",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "サーバーが投稿を拒否しました。再試行を待っています",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "すべてのサーバーがアカウントまたはログインを拒否しました",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "すべてのサーバーが投稿を拒否しました",
+  "next.posting.reason.REJECTED":
+    "サーバーが記事を拒否しました（新しい Message-ID でも拒否）",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "投稿後、記事がサーバー上で見つかりませんでした",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "サーバーエラーの後、記事の再送信が上限を超えました",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "サーバーが記事にエラーで応答した回数が上限を超えました",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "記事の接続が切断された回数が上限を超えました",
+  "next.posting.reason.INPUT_CHANGED": "投稿中に入力ファイルが変更されました",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "投稿中に入力ファイルを読み取れませんでした",
+  "next.posting.lastTry": "最後の試行",
+  "next.posting.lastTry.server": "サーバー",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "段階",
+  "next.posting.lastTry.reply": "最後の応答",
+  "next.posting.lastTry.sends": "送信回数",
+  "next.posting.lastTry.messageIds": "Message-ID 数",
+  "next.posting.stage.DIAL": "接続中",
+  "next.posting.stage.LOGIN": "ログイン中",
+  "next.posting.stage.AT_POST": "POST 時",
+  "next.posting.stage.SENDING": "記事を送信中",
+  "next.posting.stage.AWAITING_REPLY": "応答を待機中",
+  "next.posting.stage.CHECK": "確認中",
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.firstRunNote":
@@ -3586,6 +3636,19 @@ export const nextJa: LocaleDictionary = {
   "next.posting.planPayload": "ペイロード",
   "next.posting.planRecovery": "リカバリー",
   "next.posting.planStaging": "作業用の容量",
+  "next.posting.serverPostingRoute": "投稿ルート：{{name}}",
+  "next.posting.serverDownloadRoute": "ダウンロードのルート：{{name}}",
+  "next.posting.noPostingServers": "投稿できるサーバーはありません。",
+  "next.posting.allPostingServers": "投稿を許可するすべてのサーバー",
+  "next.posting.useProfileServers": "プロファイルのサーバーを使う",
+  "next.posting.addServer": "サーバーを追加",
+  "next.posting.removeServer": "サーバーを外す",
+  "next.posting.serverMayNotPost": "現在は投稿できません",
+  "next.posting.serverGone": "サーバー {{id}}（削除済み）",
+  "next.posting.help.servers":
+    "ジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
+  "next.posting.help.profileServers":
+    "プロファイルのジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
   "next.posting.preview": "プレビュー",
   "next.posting.start": "開始",
   "next.posting.profileName": "プロファイル名",
@@ -3657,6 +3720,29 @@ export const nextJa: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "ファイル {{count}} 個",
   "next.posting.planEmptyFolders.one": "フォルダー {{count}} 個",
   "next.posting.planEmptyFolders.other": "フォルダー {{count}} 個",
+  "next.posting.renamedTitle.one": "{{count}} 個のファイルの名前が変わります",
+  "next.posting.renamedTitle.other": "{{count}} 個のファイルの名前が変わります",
+  "next.posting.renamedMore.one": "ほか {{count}} 個（一覧にありません）",
+  "next.posting.renamedMore.other": "ほか {{count}} 個（一覧にありません）",
+  "next.posting.renameReason.NOT_UTF8": "UTF-8 ではありません",
+  "next.posting.renameReason.CONTROL_CHARACTER": "制御文字",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3 では使えません",
+  "next.posting.renameReason.TOO_LONG": "ヘッダー行には長すぎます",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "別のファイルと同じ名前",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "別のフォルダーのファイルと同じ名前",
+  "next.posting.renameSetName":
+    "リカバリセットまたはアーカイブ内の名前: {{name}}",
+  "next.posting.leftOutTitle.one": "システムファイル {{count}} 個を除外",
+  "next.posting.leftOutTitle.other": "システムファイル {{count}} 個を除外",
+  "next.posting.leftOutNote":
+    ".DS_Store や Thumbs.db など、OS がファイルの横に置くファイルは投稿されません。",
+  "next.posting.planFolders": "フォルダー",
+  "next.posting.planFoldersKept":
+    "ファイルはそれぞれの名前で投稿されます。フォルダーはリカバリセットまたはアーカイブだけが保持します。",
+  "next.posting.planFoldersLost":
+    "ファイルはそれぞれの名前で投稿され、フォルダーはどこにも保持されません。ダウンロードするとすべて 1 つのフォルダーに入ります。",
   "next.posting.planRecoveryNote":
     "ジョブと一緒に投稿されるリカバリーファイルです。ペイロードの {{share}} にあたります。",
   "next.posting.planRecoveryNoteBare":
@@ -3684,4 +3770,11 @@ export const nextJa: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "オフにすると、投稿は下で設定する専用のルートで送られます。",
   "next.providers.testPosting": "投稿ルートをテスト",
+  "next.nav.more": "その他",
+  "next.shell.mainNavigation": "メインナビゲーション",
+  "next.more.tools": "ツール",
+  "next.downloads.leftShort": "残り {{size}}",
+  "next.downloads.left.one": "残り {{count}} 件のダウンロード",
+  "next.downloads.left.other": "残り {{count}} 件のダウンロード",
+  "next.appearance.customProgress": "カスタム",
 };

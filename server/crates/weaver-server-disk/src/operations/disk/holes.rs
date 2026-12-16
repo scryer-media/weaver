@@ -91,7 +91,7 @@ pub(crate) fn filesystem_makes_holes(_file: &File) -> Option<bool> {
     Some(true)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn filesystem_makes_holes(file: &File) -> Option<bool> {
     use std::os::fd::AsRawFd;
 
@@ -124,7 +124,12 @@ pub(crate) fn filesystem_makes_holes(file: &File) -> Option<bool> {
     Some(apple_makes_holes(&name))
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
 pub(crate) fn filesystem_makes_holes(_file: &File) -> Option<bool> {
     Some(false)
 }
@@ -133,7 +138,7 @@ pub(crate) fn filesystem_makes_holes(_file: &File) -> Option<bool> {
 // filesystems that keep an unwritten length as a hole: ext2 to ext4, XFS,
 // Btrfs, ZFS, F2FS, bcachefs and tmpfs. Every other, a share over the
 // network among them, is not known to.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 const HOLE_MAGIC: [u64; 7] = [
     0xEF53,
     0x5846_5342,
@@ -144,7 +149,7 @@ const HOLE_MAGIC: [u64; 7] = [
     0x0102_1994,
 ];
 
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "android"))]
 fn linux_makes_holes(magic: u64) -> bool {
     HOLE_MAGIC.contains(&magic)
 }

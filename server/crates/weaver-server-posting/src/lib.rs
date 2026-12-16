@@ -19,8 +19,8 @@ mod tests;
 #[cfg(test)]
 mod torrent_store_tests;
 
-pub use activity::{UploadActivity, UploadCounts};
-pub use clock::PostingClock;
+pub use activity::{UPLOADS_UNAVAILABLE, UploadActivity, UploadCounts};
+pub use clock::{Parking, PostingClock, TimeSource};
 pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write_atomic};
 pub use retention::PRUNE_BATCH;
 pub use service::{
@@ -32,4 +32,10 @@ pub use sizing::PlanSize;
 pub use weaver_posting::MAX_JOB_FILES;
 // Why a running job's lanes wait, as its live progress carries it.
 pub use weaver_posting::{PostHold, PostHoldCode};
+// The entries a job posts under a name other than their own, and why.
+pub use weaver_posting::{RenameReason, Renames};
+// The operating system's own files and folders a job leaves out.
+pub use weaver_posting::{LeftOut, MAX_LISTED_LEFT_OUT};
+// How often an article whose sends are lost is sent, fixed at process start.
+pub use weaver_posting::send_limits;
 pub use weaver_server_posting_store as store;

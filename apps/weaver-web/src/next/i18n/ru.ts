@@ -12,6 +12,7 @@ export const nextRu: LocaleDictionary = {
   "next.nav.monitoring": "Мониторинг",
   "next.nav.logs": "Журналы",
   "next.nav.analyzer": "Анализатор",
+  "next.nav.thisDevice": "Это устройство",
   "next.shell.closeNavigation": "Закрыть навигацию",
   "next.shell.openNavigation": "Открыть навигацию",
   "next.shell.signOut": "Выйти",
@@ -68,6 +69,7 @@ export const nextRu: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} сбоев подряд",
   "next.attention.quotaReached": "Исчерпана квота провайдера",
   "next.attention.scheduleHold": "Загрузки остановлены расписанием",
+  "next.attention.waitingForWifi": "Ожидание Wi-Fi",
   "next.attention.resumes": "возобновление {{time}}",
   "next.provider.state.healthy": "исправен",
   "next.provider.state.degraded": "сбои",
@@ -585,6 +587,7 @@ export const nextRu: LocaleDictionary = {
   "next.analyzer.report": "Отчёт",
   "next.job.download": "Скачать",
   "next.job.downloadFileTitle": "Скачать {{name}}",
+  "next.job.openFileTitle": "Открыть {{name}}",
   "next.job.fileSaving": "Сохранение {{name}}",
   "next.job.copiedPath": "Путь к {{name}} скопирован",
   "next.job.copy": "Копировать",
@@ -2473,6 +2476,12 @@ export const nextRu: LocaleDictionary = {
     "{{profile}} проверяет DNSSEC, а проверить можно только запросы через туннель WireGuard, поэтому соединения этой ветви не устанавливаются.",
   "next.networking.flow.dnsEditProfile": "Изменить профиль DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Изменить список DNS-серверов {{list}}",
+  "next.networking.flow.fallbackInUse": "Используется запасной",
+  "next.networking.flow.fallbacks.one": "{{count}} запасной",
+  "next.networking.flow.fallbacks.other": "{{count}} запасных",
+  "next.networking.flow.fallbacks.few": "{{count}} запасных",
+  "next.networking.flow.fallbacks.many": "{{count}} запасных",
+  "next.networking.flow.noFallback": "Без запасного",
   "next.networking.flow.killSwitchNote":
     "нет прокси, а прямое соединение выключено",
   "next.networking.flow.pool": "Пул",
@@ -2729,6 +2738,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Остановлен паузой",
   "next.torrents.stated.HELD_SCHEDULED": "Остановлен расписанием",
   "next.torrents.stated.HELD_SPEED_TEST": "Остановлен на время теста скорости",
+  "next.torrents.stated.HELD_WIFI": "Удерживается до появления Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Запрос пиров у трекеров",
   "next.torrents.stated.FETCH_DISCOVERY": "Запрос пиров у трекеров, DHT и LSD",
   "next.torrents.stated.FETCH_WAITING": "Трекеры не дали пиров",
@@ -2924,6 +2934,8 @@ export const nextRu: LocaleDictionary = {
   "next.addNzb.link": "Ссылка",
   "next.addNzb.paused": "Добавить приостановленным",
   "next.addNzb.existingDir": "Продолжить из",
+  "next.addNzb.chooseFile": "Выбрать файл",
+  "next.addNzb.pasteLink": "Вставить ссылку",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Включён",
   "next.networking.egress.systemHelp":
@@ -3281,6 +3293,8 @@ export const nextRu: LocaleDictionary = {
   "next.overview.dataPeriods":
     "неделя {{week}} · месяц {{month}} · всего {{all}}",
   "next.overview.last30": "Последние 30 дней",
+  "next.overview.minuteAgo": "1 мин назад",
+  "next.overview.speedTrail": "Скорость загрузки за последнюю минуту",
   "next.overview.allUp": "все работают",
   "next.overview.downloads": "Загрузки",
   "next.overview.running": "Работают",
@@ -3760,4 +3774,93 @@ export const nextRu: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Если выключено, публикации уходят по собственному маршруту, заданному ниже.",
   "next.providers.testPosting": "Проверить маршрут публикации",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "У сервера были ошибки соединения; ожидание повторного подключения",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Сервер пока не даёт соединение; скоро новая попытка",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Сервер отклонил вход; ожидание новой попытки",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Сервер отказал в публикации; ожидание новой попытки",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Все серверы отклонили учётную запись или вход",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Все серверы отказали в публикации",
+  "next.posting.reason.REJECTED":
+    "Сервер отклонил статью, в том числе с новым Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Статья так и не найдена на сервере после публикации",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Статья отправлялась повторно слишком много раз после ошибок сервера",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Сервер слишком много раз ответил на статью ошибкой",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Соединение при отправке статьи обрывалось слишком много раз",
+  "next.posting.reason.INPUT_CHANGED":
+    "Входной файл изменился во время публикации",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Не удалось прочитать входной файл во время публикации",
+  "next.posting.lastTry": "Последняя попытка",
+  "next.posting.lastTry.server": "Сервер",
+  "next.posting.lastTry.stage": "Этап",
+  "next.posting.lastTry.reply": "Последний ответ",
+  "next.posting.lastTry.sends": "Отправки",
+  "next.posting.stage.DIAL": "Подключение",
+  "next.posting.stage.LOGIN": "Вход",
+  "next.posting.stage.AT_POST": "На команде POST",
+  "next.posting.stage.SENDING": "Отправка статьи",
+  "next.posting.stage.AWAITING_REPLY": "Ожидание ответа",
+  "next.posting.stage.CHECK": "Проверка",
+  "next.posting.serverPostingRoute": "Маршрут публикации: {{name}}",
+  "next.posting.serverDownloadRoute": "Маршрут загрузки: {{name}}",
+  "next.posting.noPostingServers": "Ни на один сервер нельзя публиковать.",
+  "next.posting.allPostingServers": "Все серверы, разрешающие публикацию",
+  "next.posting.useProfileServers": "Использовать серверы профиля",
+  "next.posting.addServer": "Добавить сервер",
+  "next.posting.removeServer": "Убрать сервер",
+  "next.posting.serverMayNotPost": "Сейчас публиковать нельзя",
+  "next.posting.serverGone": "Сервер {{id}}, удалён",
+  "next.posting.help.servers":
+    "Серверы, на которые публикует задание, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
+  "next.posting.help.profileServers":
+    "Серверы, на которые публикуют задания профиля, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
+  "next.posting.renamedTitle.one": "{{count}} файл получит изменённое имя",
+  "next.posting.renamedTitle.few": "{{count}} файла получат изменённое имя",
+  "next.posting.renamedTitle.many": "{{count}} файлов получат изменённое имя",
+  "next.posting.renamedTitle.other": "{{count}} файла получат изменённое имя",
+  "next.posting.renamedMore.one": "Ещё {{count}}, не показан",
+  "next.posting.renamedMore.few": "Ещё {{count}}, не показаны",
+  "next.posting.renamedMore.many": "Ещё {{count}}, не показаны",
+  "next.posting.renamedMore.other": "Ещё {{count}}, не показаны",
+  "next.posting.renameReason.NOT_UTF8": "Не UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Управляющий символ",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Не допускается в PAR3",
+  "next.posting.renameReason.TOO_LONG": "Слишком длинное для строки заголовка",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Такое же имя, как у другого файла",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Такое же имя, как у файла в другой папке",
+  "next.posting.renameSetName": "В наборе восстановления или архиве: {{name}}",
+  "next.posting.leftOutTitle.one": "Пропущен {{count}} системный файл",
+  "next.posting.leftOutTitle.few": "Пропущено {{count}} системных файла",
+  "next.posting.leftOutTitle.many": "Пропущено {{count}} системных файлов",
+  "next.posting.leftOutTitle.other": "Пропущено {{count}} системного файла",
+  "next.posting.leftOutNote":
+    "Файлы, которые операционная система хранит рядом с вашими, например .DS_Store или Thumbs.db, не публикуются.",
+  "next.posting.planFolders": "Папки",
+  "next.posting.planFoldersKept":
+    "Файлы публикуются под собственными именами; их папки сохраняет только набор восстановления или архив.",
+  "next.posting.planFoldersLost":
+    "Файлы публикуются под собственными именами, и их папки ничто не сохраняет: при загрузке все они попадут в одну папку.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Ещё",
+  "next.shell.mainNavigation": "Основная навигация",
+  "next.more.tools": "Инструменты",
+  "next.downloads.leftShort": "осталось {{size}}",
+  "next.downloads.left.one": "Осталась {{count}} загрузка",
+  "next.downloads.left.few": "Осталось {{count}} загрузки",
+  "next.downloads.left.many": "Осталось {{count}} загрузок",
+  "next.downloads.left.other": "Осталось {{count}} загрузок",
+  "next.appearance.customProgress": "Свои",
 };

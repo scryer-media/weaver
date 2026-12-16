@@ -11,6 +11,7 @@ export const nextUk: LocaleDictionary = {
   "next.nav.monitoring": "Моніторинг",
   "next.nav.logs": "Журнали",
   "next.nav.analyzer": "Аналізатор",
+  "next.nav.thisDevice": "Цей пристрій",
   "next.shell.closeNavigation": "Закрити навігацію",
   "next.shell.openNavigation": "Відкрити навігацію",
   "next.shell.signOut": "Вийти",
@@ -66,6 +67,7 @@ export const nextUk: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} збоїв поспіль",
   "next.attention.quotaReached": "Досягнуто квоти постачальника",
   "next.attention.scheduleHold": "Завантаження утримує розклад",
+  "next.attention.waitingForWifi": "Очікування Wi-Fi",
   "next.attention.resumes": "продовження {{time}}",
   "next.provider.state.healthy": "справний",
   "next.provider.state.degraded": "збої",
@@ -614,6 +616,7 @@ export const nextUk: LocaleDictionary = {
   "next.analyzer.report": "Звіт",
   "next.job.download": "Завантажити",
   "next.job.downloadFileTitle": "Завантажити {{name}}",
+  "next.job.openFileTitle": "Відкрити {{name}}",
   "next.job.fileSaving": "Збереження {{name}}",
   "next.job.copiedPath": "Шлях до {{name}} скопійовано",
   "next.job.copy": "Копіювати",
@@ -2516,6 +2519,12 @@ export const nextUk: LocaleDictionary = {
     "{{profile}} перевіряє DNSSEC, а перевірити можна лише запити тунелю WireGuard, тож з'єднання цієї гілки не вдаються.",
   "next.networking.flow.dnsEditProfile": "Редагувати профіль DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Редагувати список DNS-серверів {{list}}",
+  "next.networking.flow.fallbackInUse": "Використовується запасний",
+  "next.networking.flow.fallbacks.one": "{{count}} запасний",
+  "next.networking.flow.fallbacks.other": "{{count}} запасних",
+  "next.networking.flow.fallbacks.few": "{{count}} запасні",
+  "next.networking.flow.fallbacks.many": "{{count}} запасних",
+  "next.networking.flow.noFallback": "Без запасного",
   "next.networking.flow.killSwitchNote":
     "немає проксі, а пряме з'єднання вимкнено",
   "next.networking.flow.pool": "Пул",
@@ -2771,6 +2780,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Утримується паузою",
   "next.torrents.stated.HELD_SCHEDULED": "Утримується розкладом",
   "next.torrents.stated.HELD_SPEED_TEST": "Утримується для тесту швидкості",
+  "next.torrents.stated.HELD_WIFI": "Утримується до появи Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Запит пірів у трекерів",
   "next.torrents.stated.FETCH_DISCOVERY": "Запит пірів у трекерів, DHT і LSD",
   "next.torrents.stated.FETCH_WAITING": "Немає пірів від трекерів",
@@ -2968,6 +2978,8 @@ export const nextUk: LocaleDictionary = {
   "next.addNzb.link": "Посилання",
   "next.addNzb.paused": "Додати призупиненим",
   "next.addNzb.existingDir": "Продовжити з",
+  "next.addNzb.chooseFile": "Вибрати файл",
+  "next.addNzb.pasteLink": "Вставити посилання",
   "next.networking.egress.quota": "Квота",
   "next.networking.egress.enabled": "Увімкнено",
   "next.networking.egress.systemHelp":
@@ -3324,6 +3336,8 @@ export const nextUk: LocaleDictionary = {
   "next.overview.dataPeriods":
     "тиждень {{week}} · місяць {{month}} · усього {{all}}",
   "next.overview.last30": "Останні 30 днів",
+  "next.overview.minuteAgo": "1 хв тому",
+  "next.overview.speedTrail": "Швидкість завантаження за останню хвилину",
   "next.overview.allUp": "усі працюють",
   "next.overview.downloads": "Завантаження",
   "next.overview.running": "Працює",
@@ -3807,4 +3821,93 @@ export const nextUk: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Якщо вимкнено, публікації виходять власним маршрутом, заданим нижче.",
   "next.providers.testPosting": "Перевірити маршрут публікації",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "На сервері були помилки з'єднання; очікування повторного підключення",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Сервер поки не дає з'єднання; невдовзі нова спроба",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Сервер відхилив вхід; очікування нової спроби",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Сервер відмовив у публікації; очікування нової спроби",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Усі сервери відхилили обліковий запис або вхід",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Усі сервери відмовили в публікації",
+  "next.posting.reason.REJECTED":
+    "Сервер відхилив статтю, зокрема й з новим Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Статтю після публікації так і не знайдено на сервері",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Статтю надсилали повторно забагато разів після помилок сервера",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Сервер забагато разів відповів на статтю помилкою",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "З'єднання під час надсилання статті обривалося забагато разів",
+  "next.posting.reason.INPUT_CHANGED":
+    "Вхідний файл змінився під час публікації",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Не вдалося прочитати вхідний файл під час публікації",
+  "next.posting.lastTry": "Остання спроба",
+  "next.posting.lastTry.server": "Сервер",
+  "next.posting.lastTry.stage": "Етап",
+  "next.posting.lastTry.reply": "Остання відповідь",
+  "next.posting.lastTry.sends": "Надсилання",
+  "next.posting.stage.DIAL": "Підключення",
+  "next.posting.stage.LOGIN": "Вхід",
+  "next.posting.stage.AT_POST": "На команді POST",
+  "next.posting.stage.SENDING": "Надсилання статті",
+  "next.posting.stage.AWAITING_REPLY": "Очікування відповіді",
+  "next.posting.stage.CHECK": "Перевірка",
+  "next.posting.serverPostingRoute": "Маршрут публікації: {{name}}",
+  "next.posting.serverDownloadRoute": "Маршрут завантаження: {{name}}",
+  "next.posting.noPostingServers": "На жоден сервер не можна публікувати.",
+  "next.posting.allPostingServers": "Усі сервери, що дозволяють публікацію",
+  "next.posting.useProfileServers": "Використати сервери профілю",
+  "next.posting.addServer": "Додати сервер",
+  "next.posting.removeServer": "Прибрати сервер",
+  "next.posting.serverMayNotPost": "Зараз публікувати не можна",
+  "next.posting.serverGone": "Сервер {{id}}, видалено",
+  "next.posting.help.servers":
+    "Сервери, на які публікує завдання, у цьому порядку. Якщо не вибрано жодного, використовуються всі сервери, що дозволяють публікацію, за пріоритетом.",
+  "next.posting.help.profileServers":
+    "Сервери, на які публікують завдання профілю, у цьому порядку. Якщо не вибрано жодного, використовуються всі сервери, що дозволяють публікацію, за пріоритетом.",
+  "next.posting.renamedTitle.one": "{{count}} файл отримає змінену назву",
+  "next.posting.renamedTitle.few": "{{count}} файли отримають змінену назву",
+  "next.posting.renamedTitle.many": "{{count}} файлів отримають змінену назву",
+  "next.posting.renamedTitle.other": "{{count}} файлу отримають змінену назву",
+  "next.posting.renamedMore.one": "Ще {{count}}, не показано",
+  "next.posting.renamedMore.few": "Ще {{count}}, не показано",
+  "next.posting.renamedMore.many": "Ще {{count}}, не показано",
+  "next.posting.renamedMore.other": "Ще {{count}}, не показано",
+  "next.posting.renameReason.NOT_UTF8": "Не UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Керівний символ",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Не дозволено в PAR3",
+  "next.posting.renameReason.TOO_LONG": "Задовга для рядка заголовка",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Така сама назва, як в іншого файлу",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Така сама назва, як у файлу в іншій папці",
+  "next.posting.renameSetName": "У наборі відновлення або архіві: {{name}}",
+  "next.posting.leftOutTitle.one": "Пропущено {{count}} системний файл",
+  "next.posting.leftOutTitle.few": "Пропущено {{count}} системні файли",
+  "next.posting.leftOutTitle.many": "Пропущено {{count}} системних файлів",
+  "next.posting.leftOutTitle.other": "Пропущено {{count}} системного файлу",
+  "next.posting.leftOutNote":
+    "Файли, які операційна система зберігає поруч із вашими, як-от .DS_Store чи Thumbs.db, не публікуються.",
+  "next.posting.planFolders": "Папки",
+  "next.posting.planFoldersKept":
+    "Файли публікуються під власними назвами; їхні папки зберігає лише набір відновлення або архів.",
+  "next.posting.planFoldersLost":
+    "Файли публікуються під власними назвами, і ніщо не зберігає їхні папки: під час завантаження всі вони потраплять в одну папку.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Більше",
+  "next.shell.mainNavigation": "Основна навігація",
+  "next.more.tools": "Інструменти",
+  "next.downloads.leftShort": "залишилось {{size}}",
+  "next.downloads.left.one": "Залишилося {{count}} завантаження",
+  "next.downloads.left.few": "Залишилося {{count}} завантаження",
+  "next.downloads.left.many": "Залишилося {{count}} завантажень",
+  "next.downloads.left.other": "Залишилося {{count}} завантажень",
+  "next.appearance.customProgress": "Власні",
 };

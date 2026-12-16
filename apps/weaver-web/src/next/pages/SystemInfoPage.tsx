@@ -12,7 +12,10 @@ import {
   saveResponseAsDownload,
 } from "@/lib/download";
 import type { MetricsSnapshot } from "@/lib/metrics";
-import { EmptyState, KeyValueRow, SectionHeader } from "../components/chrome";
+import { EmptyState, KeyValueRow } from "../components/chrome";
+import { SectionGroup } from "../components/section-group";
+import { MiddleCut } from "../components/cards";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
 import { PhonePanel, PhoneRow } from "../components/phone-panel";
 import {
@@ -253,6 +256,7 @@ function KernelRow({ entry }: { entry: KernelSelection }) {
  */
 export function SystemInfoPage() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [{ data, error }] = useQuery<{ systemInfo: SystemInfo }>({
     query: SYSTEM_INFO_QUERY,
     requestPolicy: "cache-and-network",
@@ -364,211 +368,223 @@ export function SystemInfoPage() {
             />
           ) : (
             <>
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.software")}
                 note={t("next.system.softwareNote", {
                   version: info.version,
                   uptime: formatDuration(info.uptimeSeconds),
                 })}
-              />
-              <KeyValueRow
-                label={t("next.system.version")}
-                value={info.version}
-              />
-              <KeyValueRow
-                label={t("next.system.deployment")}
-                value={`${enumLabel(info.deployment)} · ${info.architecture}`}
-              />
-              <KeyValueRow
-                label={t("next.system.operatingSystem")}
-                value={enumLabel(info.operatingSystem)}
-              />
-              <KeyValueRow
-                label={t("next.system.database")}
-                value={enumLabel(info.databaseEngine)}
-              />
-              <KeyValueRow
-                label={t("next.rail.uptime")}
-                value={formatDuration(info.uptimeSeconds)}
-              />
+              >
+                <KeyValueRow
+                  label={t("next.system.version")}
+                  value={info.version}
+                />
+                <KeyValueRow
+                  label={t("next.system.deployment")}
+                  value={`${enumLabel(info.deployment)} · ${info.architecture}`}
+                />
+                <KeyValueRow
+                  label={t("next.system.operatingSystem")}
+                  value={enumLabel(info.operatingSystem)}
+                />
+                <KeyValueRow
+                  label={t("next.system.database")}
+                  value={enumLabel(info.databaseEngine)}
+                />
+                <KeyValueRow
+                  label={t("next.rail.uptime")}
+                  value={formatDuration(info.uptimeSeconds)}
+                />
+              </SectionGroup>
 
               <ApplicationUpgradeSection />
 
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.compute")}
                 note={t("next.system.computeNote")}
-              />
-              <KeyValueRow
-                label={t("next.system.decoderTier")}
-                value={info.compute.decoderTier}
-              />
-              <KeyValueRow
-                label={t("next.system.simd")}
-                value={
-                  info.compute.simdFeatures.join(", ") ||
-                  t("next.system.noneDetected")
-                }
-              />
-              <KeyValueRow
-                label={t("next.system.cores")}
-                value={t("next.system.coresValue", {
-                  physical: info.compute.physicalCores,
-                  logical: info.compute.logicalCores,
-                })}
-              />
-              <KeyValueRow
-                label={t("next.system.cpuQuota")}
-                value={
-                  info.compute.cgroupLimit == null
-                    ? t("next.system.notLimited")
-                    : String(info.compute.cgroupLimit)
-                }
-              />
+              >
+                <KeyValueRow
+                  label={t("next.system.decoderTier")}
+                  value={info.compute.decoderTier}
+                />
+                <KeyValueRow
+                  label={t("next.system.simd")}
+                  value={
+                    info.compute.simdFeatures.join(", ") ||
+                    t("next.system.noneDetected")
+                  }
+                />
+                <KeyValueRow
+                  label={t("next.system.cores")}
+                  value={t("next.system.coresValue", {
+                    physical: info.compute.physicalCores,
+                    logical: info.compute.logicalCores,
+                  })}
+                />
+                <KeyValueRow
+                  label={t("next.system.cpuQuota")}
+                  value={
+                    info.compute.cgroupLimit == null
+                      ? t("next.system.notLimited")
+                      : String(info.compute.cgroupLimit)
+                  }
+                />
+              </SectionGroup>
 
               {info.compute.kernels.length > 0 ? (
-                <>
-                  <SectionHeader
-                    label={t("next.system.kernels")}
-                    note={t("next.system.kernelsNote")}
-                  />
+                <SectionGroup
+                  label={t("next.system.kernels")}
+                  note={t("next.system.kernelsNote")}
+                >
                   {info.compute.kernels.map((entry) => (
                     <KernelRow key={entry.component} entry={entry} />
                   ))}
-                </>
+                </SectionGroup>
               ) : null}
 
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.memory")}
                 note={t("next.system.memoryNote")}
-              />
-              <KeyValueRow
-                label={t("next.system.totalMemory")}
-                value={formatSize(info.memory.totalBytes)}
-              />
-              <KeyValueRow
-                label={t("next.system.availableAtStartup")}
-                value={formatSize(info.memory.availableAtStartupBytes)}
-              />
-              <KeyValueRow
-                label={t("next.system.containerLimit")}
-                value={
-                  info.memory.cgroupLimitBytes == null
-                    ? t("next.system.notLimited")
-                    : formatSize(info.memory.cgroupLimitBytes)
-                }
-              />
-              <KeyValueRow
-                label={t("next.system.effectiveLimit")}
-                value={formatSize(info.memory.effectiveLimitBytes)}
-              />
-              <ArticleCacheRow />
+              >
+                <KeyValueRow
+                  label={t("next.system.totalMemory")}
+                  value={formatSize(info.memory.totalBytes)}
+                />
+                <KeyValueRow
+                  label={t("next.system.availableAtStartup")}
+                  value={formatSize(info.memory.availableAtStartupBytes)}
+                />
+                <KeyValueRow
+                  label={t("next.system.containerLimit")}
+                  value={
+                    info.memory.cgroupLimitBytes == null
+                      ? t("next.system.notLimited")
+                      : formatSize(info.memory.cgroupLimitBytes)
+                  }
+                />
+                <KeyValueRow
+                  label={t("next.system.effectiveLimit")}
+                  value={formatSize(info.memory.effectiveLimitBytes)}
+                />
+                <ArticleCacheRow />
+              </SectionGroup>
 
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.primaryStorage")}
                 note={t("next.system.primaryStorageNote")}
-              />
-              <KeyValueRow
-                label={t("next.system.filesystem")}
-                value={info.primaryStorage.filesystem}
-              />
-              <KeyValueRow
-                label={t("next.system.storageClass")}
-                value={info.primaryStorage.storageClass}
-              />
-              <KeyValueRow
-                label={t("next.system.randomRead")}
-                value={`${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`}
-              />
+              >
+                <KeyValueRow
+                  label={t("next.system.filesystem")}
+                  value={info.primaryStorage.filesystem}
+                />
+                <KeyValueRow
+                  label={t("next.system.storageClass")}
+                  value={info.primaryStorage.storageClass}
+                />
+                <KeyValueRow
+                  label={t("next.system.randomRead")}
+                  value={`${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`}
+                />
+              </SectionGroup>
 
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.volumes")}
                 note={t("next.system.volumesNote")}
-              />
-              {info.volumes.length === 0 ? (
-                <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
-                  {t("next.system.noVolumes")}
-                </div>
-              ) : (
-                info.volumes.map((volume, index) => (
-                  <KeyValueRow
-                    key={`${index}:${volume.label}`}
-                    label={
-                      <span
-                        title={volume.label}
-                        className="font-wv-mono text-[12px]"
-                      >
-                        {volume.label || t("next.system.storageFallback")}
-                      </span>
-                    }
-                    value={[
-                      volume.storageKind,
-                      volume.writeRateBytesPerSecond == null
-                        ? t("next.system.volumeNotMeasured")
-                        : t("next.system.volumeTakes", {
-                            rate: formatRate(volume.writeRateBytesPerSecond),
-                          }),
-                      volume.throughputBytesPerSecond == null
-                        ? t("next.system.volumeNotWriting")
-                        : t("next.system.volumeWriting", {
-                            rate: formatRate(volume.throughputBytesPerSecond),
-                          }),
-                      volume.bufferLimitBytes == null
-                        ? t("next.system.volumeBuffered", {
-                            size: formatSize(volume.bufferedBytes),
-                          })
-                        : t("next.system.volumeBufferedOf", {
-                            size: formatSize(volume.bufferedBytes),
-                            limit: formatSize(volume.bufferLimitBytes),
-                          }),
-                    ].join(" · ")}
-                  />
-                ))
-              )}
+              >
+                {info.volumes.length === 0 ? (
+                  <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
+                    {t("next.system.noVolumes")}
+                  </div>
+                ) : (
+                  info.volumes.map((volume, index) => (
+                    <KeyValueRow
+                      key={`${index}:${volume.label}`}
+                      label={
+                        <span
+                          title={volume.label}
+                          className="font-wv-mono text-[12px]"
+                        >
+                          {volume.label || t("next.system.storageFallback")}
+                        </span>
+                      }
+                      value={[
+                        volume.storageKind,
+                        volume.writeRateBytesPerSecond == null
+                          ? t("next.system.volumeNotMeasured")
+                          : t("next.system.volumeTakes", {
+                              rate: formatRate(volume.writeRateBytesPerSecond),
+                            }),
+                        volume.throughputBytesPerSecond == null
+                          ? t("next.system.volumeNotWriting")
+                          : t("next.system.volumeWriting", {
+                              rate: formatRate(volume.throughputBytesPerSecond),
+                            }),
+                        volume.bufferLimitBytes == null
+                          ? t("next.system.volumeBuffered", {
+                              size: formatSize(volume.bufferedBytes),
+                            })
+                          : t("next.system.volumeBufferedOf", {
+                              size: formatSize(volume.bufferedBytes),
+                              limit: formatSize(volume.bufferLimitBytes),
+                            }),
+                      ].join(" · ")}
+                    />
+                  ))
+                )}
+              </SectionGroup>
 
-              <SectionHeader
+              <SectionGroup
                 label={t("next.system.configuredStorage")}
                 note={t("next.system.configuredStorageNote")}
-              />
-              {info.configuredStorage.length === 0 ? (
-                <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
-                  {t("next.system.noStorage")}
-                </div>
-              ) : (
-                info.configuredStorage.map((volume) => (
-                  <div
-                    key={volume.path}
-                    className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-wv-hairline px-4 sm:px-6 py-[13px] hover:bg-wv-cell-hover"
-                  >
-                    <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-1">
-                      <span className="truncate text-[13.5px] font-medium tracking-[-0.005em] text-wv-fg">
-                        {volume.labels.join(" · ") ||
-                          t("next.system.storageFallback")}
-                      </span>
-                      <span
-                        title={volume.path}
-                        className="truncate font-wv-mono text-[11.5px] text-wv-faint"
-                      >
-                        {volume.path}
-                      </span>
-                    </div>
-                    <StorageUsage
-                      label={
-                        volume.capacity
-                          ? t("next.system.usedOf", {
-                              used: formatSize(volume.capacity.usedBytes),
-                              total: formatSize(volume.capacity.totalBytes),
-                            })
-                          : EM_DASH
-                      }
-                      capacity={volume.capacity}
-                      error={volume.error}
-                      caveat={volume.capacityCaveat}
-                      wrap
-                      className="ml-auto w-[260px] max-w-full"
-                    />
+              >
+                {info.configuredStorage.length === 0 ? (
+                  <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
+                    {t("next.system.noStorage")}
                   </div>
-                ))
-              )}
+                ) : (
+                  info.configuredStorage.map((volume) => (
+                    <div
+                      key={volume.path}
+                      className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-wv-hairline px-4 sm:px-6 py-[13px] hover:bg-wv-cell-hover"
+                    >
+                      <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-1">
+                        <span className="truncate text-[13.5px] font-medium tracking-[-0.005em] text-wv-fg">
+                          {volume.labels.join(" · ") ||
+                            t("next.system.storageFallback")}
+                        </span>
+                        {touch ? (
+                          <MiddleCut
+                            path={volume.path}
+                            className="font-wv-mono text-[11.5px] text-wv-faint"
+                          />
+                        ) : (
+                          <span
+                            title={volume.path}
+                            className="truncate font-wv-mono text-[11.5px] text-wv-faint"
+                          >
+                            {volume.path}
+                          </span>
+                        )}
+                      </div>
+                      <StorageUsage
+                        label={
+                          volume.capacity
+                            ? t("next.system.usedOf", {
+                                used: formatSize(volume.capacity.usedBytes),
+                                total: formatSize(volume.capacity.totalBytes),
+                              })
+                            : EM_DASH
+                        }
+                        capacity={volume.capacity}
+                        error={volume.error}
+                        caveat={volume.capacityCaveat}
+                        wrap
+                        className="ml-auto w-[260px] max-w-full"
+                      />
+                    </div>
+                  ))
+                )}
+              </SectionGroup>
             </>
           )}
         </div>

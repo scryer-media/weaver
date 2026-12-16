@@ -212,7 +212,7 @@ fn a_rustls_lane_keeps_its_read_buffers_at_the_ordinary_size() {
     tls_lane_stays_within(ordinary(), NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn an_s2n_lane_keeps_its_read_buffer_at_the_ordinary_size() {
     let _guard = s2n_test_guard();
@@ -235,7 +235,7 @@ fn a_rustls_lane_keeps_its_read_buffers_at_the_floor() {
     tls_lane_stays_within(crowded(), NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn an_s2n_lane_keeps_its_read_buffer_at_the_floor() {
     let _guard = s2n_test_guard();

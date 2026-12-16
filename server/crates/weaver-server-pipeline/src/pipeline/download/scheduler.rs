@@ -125,6 +125,27 @@ pub(in crate::pipeline) fn set_scan_floors_off(off: bool) {
     SCAN_FLOORS_OFF.with(|cell| cell.set(off));
 }
 
+// Where a walk starts: at the floor and its recorded keys while nothing its
+// refusals rested on has changed, else at the head with none. Hands back the
+// floor's memo either way.
+fn resume_point(
+    prior: Option<super::queue::ScanResume>,
+    filter: &ServableWorkFilter<'_>,
+) -> (
+    Option<super::worker::ScanMemo>,
+    ScanPoint,
+    std::collections::BTreeSet<super::queue::Key>,
+) {
+    match prior {
+        Some((from, memo, below)) if filter.resume(&memo) => (Some(memo), from, below),
+        prior => (
+            prior.map(|(_, memo, _)| memo),
+            ScanPoint::Head,
+            std::collections::BTreeSet::new(),
+        ),
+    }
+}
+
 // What a server gets when it asks for work.
 pub enum Handout {
     // Articles to fetch, all from one job, in the order they should go out.
@@ -703,12 +724,12 @@ impl Pipeline {
             let prior = queue
                 .take_scan_floor(server_idx)
                 .filter(|_| scan_floors_enabled());
-            let mut at = match &prior {
-                Some((from, memo)) if filter.resume(memo) => *from,
-                _ => ScanPoint::Head,
-            };
+            let (prior, mut at, mut below) = resume_point(prior, &filter);
             while taken.len() < want {
-                let found = queue.find_from(at, |work| filter.allows(work));
+                // The keys put in below the floor come first; taking one
+                // leaves the walk's place where it was.
+                let (found, recorded) =
+                    queue.find_resumed(&mut below, at, |work| filter.allows(work));
                 let Some(item) = queue.take_at(found) else {
                     self.metrics
                         .download_scheduler_scan_no_match_total
@@ -716,7 +737,9 @@ impl Pipeline {
                     at = ScanPoint::End;
                     break;
                 };
-                at = found;
+                if !recorded {
+                    at = found;
+                }
                 let segment_id = item.segment_id;
                 let Some(work) = item.into_work(&state.spec) else {
                     // The job's queue only holds parts of its own article list.
@@ -730,7 +753,7 @@ impl Pipeline {
                 taken.push(work);
             }
             if scan_floors_enabled() && filter.refusals_keep() {
-                queue.set_scan_floor(server_idx, at, filter.memo(prior.map(|(_, memo)| memo)));
+                queue.set_scan_floor(server_idx, at, filter.memo(prior), below);
             }
         } else if want > 0 {
             self.metrics
@@ -900,13 +923,18 @@ impl Pipeline {
             let prior = queue
                 .take_scan_floor(server_idx)
                 .filter(|_| scan_floors_enabled());
-            let from = match &prior {
-                Some((from, memo)) if filter.resume(memo) => *from,
-                _ => ScanPoint::Head,
+            let (prior, from, mut below) = resume_point(prior, &filter);
+            let (at, recorded) = queue.find_resumed(&mut below, from, |work| filter.allows(work));
+            // Nothing is taken: a recorded item found stays recorded, and
+            // the place stays where it was.
+            let place = if let (true, ScanPoint::At(key)) = (recorded, at) {
+                below.insert(key);
+                from
+            } else {
+                at
             };
-            let at = queue.find_from(from, |work| filter.allows(work));
             if scan_floors_enabled() && filter.refusals_keep() {
-                queue.set_scan_floor(server_idx, at, filter.memo(prior.map(|(_, memo)| memo)));
+                queue.set_scan_floor(server_idx, place, filter.memo(prior), below);
             }
             at != ScanPoint::End
         } else {

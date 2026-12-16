@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use super::harness::{ARTICLE, Post, Scenario, payload};
 use weaver_server_pipeline::pipeline::tests::engines::post_health_seats::{
-    armed, bare, batch_unfound, dispatch, failed_post, hear_one, hear_round, held, idle_lanes,
-    known_gone, nntp, probe_out, rounds, stat_server, unasked_batches, waiting_batches,
-    waits_for_seat,
+    armed, armed_with_queue, bare, batch_unfound, dispatch, failed_post, hear_one, hear_round,
+    held, idle_lanes, known_gone, nntp, probe_out, queued_articles, rounds, stat_server,
+    unasked_batches, waiting_batches, waits_for_seat,
 };
 
 // Three files of `articles` articles each, every article but each file's
@@ -83,6 +83,40 @@ async fn a_probe_waits_for_a_busy_seat_and_rules_the_post_dead_once_it_frees() {
         server.asked.lock().unwrap().len(),
         10,
         "every sample asked once"
+    );
+}
+
+// The same with articles still queued behind the busy lane: the freed seat
+// goes to the waiting batch before any article lease, and the post is ruled
+// dead on what the batch found.
+#[tokio::test]
+async fn a_probe_takes_the_freed_seat_before_queued_articles() {
+    let server = stat_server();
+    let scenario = first_articles_alone(40);
+    let (_temp_dir, mut pipeline) = armed_with_queue(&scenario, server.port()).await;
+    assert!(
+        queued_articles(&pipeline) > 0,
+        "articles wait behind the lane"
+    );
+
+    let nntp = Arc::clone(nntp(&pipeline));
+    let busy = std::thread::spawn(move || {
+        nntp.try_acquire_blocking_body_lane_with_estimate(&[], weaver_nntp::ServerSet::EMPTY, 0)
+            .expect("the server seats the busy lane")
+    })
+    .join()
+    .unwrap();
+    dispatch(&mut pipeline);
+    assert_eq!(unasked_batches(&pipeline), 1, "no seat, no answer");
+    assert!(waits_for_seat(&pipeline, 0));
+
+    std::thread::spawn(move || busy.park()).join().unwrap();
+    hear_round(&mut pipeline).await;
+
+    let failure = failed_post(&pipeline).expect("the round rules the post dead");
+    assert!(
+        failure.starts_with("health probe: 9 of 10 samples missing; health "),
+        "{failure}"
     );
 }
 

@@ -15,6 +15,8 @@ use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
 
+mod lone;
+mod names;
 mod obfuscation;
 mod par3;
 mod resume;
@@ -53,17 +55,18 @@ pub(crate) fn bytes(len: usize, seed: u32) -> Vec<u8> {
 
 // The folder `set` of scenario 14.2: an empty file, a 1-byte file, names
 // with spaces and non-ASCII characters, a file of several parts in a
-// subfolder, and an empty folder. Returns each file with bytes, by name.
+// subfolder, and an empty folder. Returns each file with bytes, by its
+// name in the job of the folder `set` alone, which is its path below it.
 pub(crate) fn make_set(root: &Path) -> Vec<(String, Vec<u8>)> {
     let files = [
-        ("set/one.bin", 1, 11),
-        ("set/with spaces.bin", 70_000, 12),
-        ("set/ünïcødé ✓.bin", 100_000, 13),
-        ("set/sub/multi.bin", 3 * 65_536 + 123, 14),
+        ("one.bin", 1, 11),
+        ("with spaces.bin", 70_000, 12),
+        ("ünïcødé ✓.bin", 100_000, 13),
+        ("sub/multi.bin", 3 * 65_536 + 123, 14),
     ];
     let mut out = Vec::new();
     for (name, len, seed) in files {
-        let path = root.join(name);
+        let path = root.join("set").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let data = bytes(len, seed);
         std::fs::write(&path, &data).unwrap();
@@ -148,6 +151,24 @@ pub(crate) fn rebuild(
         names.push(name);
     }
     names
+}
+
+// The name a file of set name `name` is posted under: its last part.
+pub(crate) fn posted_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+// Move each rebuilt file, written under its posted name, to its set name
+// below `out`, where a recovery set or archive names it.
+pub(crate) fn place<'a>(out: &Path, names: impl IntoIterator<Item = &'a str>) {
+    for name in names {
+        let posted = posted_name(name);
+        if posted != name {
+            let path = out.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::rename(out.join(posted), path).unwrap();
+        }
+    }
 }
 
 // Each file the job made in staging, by name.
@@ -330,8 +351,8 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
         settings(Obfuscation::None),
     )
     .unwrap();
-    assert_eq!(plan.empty_files, ["set/empty.bin"]);
-    assert_eq!(plan.empty_dirs, ["set/nothing"]);
+    assert_eq!(plan.empty_files, ["empty.bin"]);
+    assert_eq!(plan.empty_dirs, ["nothing"]);
     let shape = plan.par2.clone().unwrap();
     assert_eq!(shape.slice_bytes, MIN_ARTICLE_BYTES);
 
@@ -340,7 +361,7 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
     let posted = run.outcome.expect("the job is posted");
 
     let names: Vec<&str> = posted.files.iter().map(|file| file.name.as_str()).collect();
-    let mut expected: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    let mut expected: Vec<&str> = files.iter().map(|(name, _)| posted_name(name)).collect();
     expected.push("set.par2");
     assert_eq!(&names[..expected.len()], &expected[..]);
     assert_eq!(names.len(), expected.len() + shape.volumes.len());
@@ -357,6 +378,7 @@ fn a_folder_posts_with_par2_and_rebuilds_byte_for_byte() {
     let state = harness.server.lock();
     let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);
     assert_eq!(rebuilt, names);
+    place(&out.0, files.iter().map(|(name, _)| name.as_str()));
     for (name, data) in &files {
         assert_eq!(&std::fs::read(out.0.join(name)).unwrap(), data, "{name}");
     }
@@ -414,20 +436,18 @@ fn a_lost_source_part_is_repaired_from_the_posted_par2() {
     let multi = posted
         .files
         .iter()
-        .find(|file| file.name == "set/sub/multi.bin")
+        .find(|file| file.name == "multi.bin")
         .unwrap();
     let mut state = harness.server.lock();
     state.store.remove(&multi.message_ids[1]).unwrap();
     rebuild(&posted.nzb, &state, &out.0, false);
     drop(state);
+    place(&out.0, files.iter().map(|(name, _)| name.as_str()));
     let (_, data) = files
         .iter()
-        .find(|(name, _)| name == "set/sub/multi.bin")
+        .find(|(name, _)| name == "sub/multi.bin")
         .unwrap();
-    assert_ne!(
-        &std::fs::read(out.0.join("set/sub/multi.bin")).unwrap(),
-        data
-    );
+    assert_ne!(&std::fs::read(out.0.join("sub/multi.bin")).unwrap(), data);
 
     let par2: Vec<PathBuf> = par2_names(&posted.nzb)
         .iter()
@@ -704,6 +724,9 @@ fn a_job_failing_before_its_checks_lists_every_accepted_part() {
         assert!(*bytes > 0, "{id} carries the size it was sent at");
     }
     assert_eq!(listed.len(), stored.len());
+    // None was checked, yet the run counts as posted what its NZB lists.
+    assert_eq!(harness.progress.parts_delivered.load(Ordering::SeqCst), 0);
+    assert_eq!(run.failed_articles, 5);
 }
 
 // A job whose every article was accepted but which failed after its NZB was
@@ -739,6 +762,57 @@ fn a_complete_nzb_marked_incomplete_keeps_every_id_and_carries_the_mark_once() {
     );
     assert_eq!(after.meta.tags[1..], before.meta.tags[..]);
     assert_eq!(after.files, before.files);
+}
+
+// A run's totals are what it posted: the bytes of every file it sent, its
+// PAR2 set as written included, and the articles of them all.
+#[test]
+fn a_runs_totals_are_the_bytes_and_articles_it_posted() {
+    let root = dir("tree");
+    let staging = dir("staging");
+    let out = dir("out");
+    make_set(&root.0);
+    let plan = plan_job(
+        "set",
+        &root.0,
+        &[PathBuf::from("set")],
+        settings(Obfuscation::None),
+    )
+    .unwrap();
+    assert!(plan.par2.is_some());
+    let harness = Harness::new(Script::default(), 2);
+    let posted = run(&harness, &plan, &options(&staging.0))
+        .outcome
+        .expect("the job is posted");
+    let state = harness.server.lock();
+    let rebuilt = rebuild(&posted.nzb, &state, &out.0, false);
+    let bytes: u64 = rebuilt
+        .iter()
+        .map(|name| std::fs::metadata(out.0.join(name)).unwrap().len())
+        .sum();
+    let articles: u64 = posted
+        .files
+        .iter()
+        .map(|file| file.message_ids.len() as u64)
+        .sum();
+    assert_eq!(harness.progress.job_bytes.load(Ordering::SeqCst), bytes);
+    assert_eq!(
+        harness.progress.job_articles.load(Ordering::SeqCst),
+        articles
+    );
+}
+
+// A part found changed when it is read again to be sent again fails the job
+// as an input that changed.
+#[test]
+fn a_part_changed_since_it_was_sent_fails_the_job_as_input_changed() {
+    match post_error(PostJobError::PartChanged {
+        name: "set/a.bin".to_owned(),
+        part: 3,
+    }) {
+        JobError::InputChanged { name } => assert_eq!(name, "set/a.bin"),
+        other => panic!("{other:?}"),
+    }
 }
 
 // A job refused at its first article has nothing accepted, and hands back no
@@ -780,11 +854,12 @@ fn a_job_failing_before_any_article_is_accepted_hands_back_no_nzb() {
     );
 }
 
-// Scenario 14.4: a server that greets with 201 and answers 440 fails the
-// job at once with that reason, after one offer per lane at most, and the
-// staged PAR2 set is deleted.
+// Scenario 14.4: the only server, greeting with 201 and answering 440,
+// refusing again after the quiet time stops the job as one no server will
+// post, after two offers per lane at most; a job that does not keep its
+// staging deletes the staged PAR2 set.
 #[test]
-fn a_server_refusing_posts_fails_the_job_at_once() {
+fn a_server_refusing_posts_twice_fails_the_job() {
     let root = dir("tree");
     let staging = dir("staging");
     make_set(&root.0);
@@ -803,18 +878,23 @@ fn a_server_refusing_posts_fails_the_job_at_once() {
         },
         3,
     );
-    let run = run(&harness, &plan, &options(&staging.0));
+    // Refused on every lane and on the redial made once none is left, it
+    // waits out the quiet time, and is refused again.
+    let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
+    let run = std::thread::scope(|scope| {
+        let running = scope.spawn(|| run(&harness, &plan, &options(&staging.0)));
+        harness.clock.wait_for_waiter(quiet);
+        harness.clock.advance_to(quiet);
+        running.join().unwrap()
+    });
     match run.outcome {
-        Err(JobError::Post(PostJobError::Stopped { disposition, .. })) => {
-            assert_eq!(
-                disposition,
-                weaver_nntp::PostDisposition::ServerRefusesPosting
-            );
+        Err(JobError::Post(PostJobError::ServersRefused { refusal, .. })) => {
+            assert_eq!(refusal, crate::ServerRefusal::NotPermitted);
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
     let state = harness.server.lock();
-    assert!(state.offers() <= plan.settings.lane_count);
+    assert!(state.offers() <= 3 * plan.settings.lane_count);
     assert_eq!(state.articles, 0);
     assert!(staged_names(&staging.0).is_empty());
 }
@@ -837,7 +917,7 @@ fn an_input_that_changes_size_fails_the_job_naming_it() {
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "with spaces.bin"),
         "{:?}",
         run.outcome
     );
@@ -954,7 +1034,7 @@ fn an_input_swapped_for_a_link_fails_the_job_naming_it() {
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/with spaces.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "with spaces.bin"),
         "{:?}",
         run.outcome
     );
@@ -976,12 +1056,12 @@ fn an_empty_file_that_grew_fails_the_job_naming_it() {
         settings(Obfuscation::None),
     )
     .unwrap();
-    assert!(plan.empty_files.iter().any(|name| name == "set/grows.bin"));
+    assert!(plan.empty_files.iter().any(|name| name == "grows.bin"));
     std::fs::write(root.0.join("set/grows.bin"), b"late").unwrap();
     let harness = Harness::new(Script::default(), 2);
     let run = run(&harness, &plan, &options(&staging.0));
     assert!(
-        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "set/grows.bin"),
+        matches!(&run.outcome, Err(JobError::InputChanged { name }) if name == "grows.bin"),
         "{:?}",
         run.outcome
     );

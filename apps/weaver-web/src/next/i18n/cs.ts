@@ -12,6 +12,7 @@ export const nextCs: LocaleDictionary = {
   "next.nav.monitoring": "Monitorování",
   "next.nav.logs": "Protokoly",
   "next.nav.analyzer": "Analyzátor",
+  "next.nav.thisDevice": "Toto zařízení",
   "next.shell.closeNavigation": "Zavřít navigaci",
   "next.shell.openNavigation": "Otevřít navigaci",
   "next.shell.signOut": "Odhlásit se",
@@ -66,6 +67,7 @@ export const nextCs: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} selhání za sebou",
   "next.attention.quotaReached": "Kvóta poskytovatele je vyčerpána",
   "next.attention.scheduleHold": "Stahování zadržuje plán",
+  "next.attention.waitingForWifi": "Čeká se na Wi-Fi",
   "next.attention.resumes": "pokračuje {{time}}",
   "next.provider.state.healthy": "v pořádku",
   "next.provider.state.degraded": "omezený",
@@ -574,6 +576,7 @@ export const nextCs: LocaleDictionary = {
   "next.analyzer.report": "Zpráva",
   "next.job.download": "Stáhnout",
   "next.job.downloadFileTitle": "Stáhnout {{name}}",
+  "next.job.openFileTitle": "Otevřít {{name}}",
   "next.job.fileSaving": "Ukládání {{name}}",
   "next.job.copiedPath": "Cesta k {{name}} zkopírována",
   "next.job.copy": "Kopírovat",
@@ -2419,6 +2422,10 @@ export const nextCs: LocaleDictionary = {
     "{{profile}} kontroluje DNSSEC a kontrolovat lze jen překlady tunelu WireGuard, takže připojení tohoto úseku selhávají.",
   "next.networking.flow.dnsEditProfile": "Upravit profil DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Upravit seznam serverů DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Používá se záloha",
+  "next.networking.flow.fallbacks.one": "{{count}} záloha",
+  "next.networking.flow.fallbacks.other": "{{count}} záloh",
+  "next.networking.flow.noFallback": "Bez zálohy",
   "next.networking.flow.killSwitchNote":
     "bez proxy a přímé připojení je vypnuto",
   "next.networking.flow.pool": "Pool",
@@ -2670,6 +2677,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Zadrženo pozastavením",
   "next.torrents.stated.HELD_SCHEDULED": "Zadrženo plánem",
   "next.torrents.stated.HELD_SPEED_TEST": "Zadrženo kvůli testu rychlosti",
+  "next.torrents.stated.HELD_WIFI": "Pozdrženo do obnovení Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Dotaz na peery u trackerů",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Dotaz na peery u trackerů, v DHT a LSD",
@@ -2864,6 +2872,8 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.link": "Odkaz",
   "next.addNzb.paused": "Přidat pozastavené",
   "next.addNzb.existingDir": "Pokračovat z",
+  "next.addNzb.chooseFile": "Vybrat soubor",
+  "next.addNzb.pasteLink": "Vložit odkaz",
   "next.networking.egress.quota": "Kvóta",
   "next.networking.egress.enabled": "Zapnuto",
   "next.networking.egress.systemHelp":
@@ -3217,6 +3227,8 @@ export const nextCs: LocaleDictionary = {
   "next.overview.dataPeriods":
     "týden {{week}} · měsíc {{month}} · celkem {{all}}",
   "next.overview.last30": "Posledních 30 dní",
+  "next.overview.minuteAgo": "před 1 min",
+  "next.overview.speedTrail": "Rychlost stahování za poslední minutu",
   "next.overview.allUp": "vše funkční",
   "next.overview.downloads": "Stahování",
   "next.overview.running": "Běží",
@@ -3697,4 +3709,94 @@ export const nextCs: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Když je vypnuto, publikování odchází vlastní trasou nastavenou níže.",
   "next.providers.testPosting": "Otestovat trasu publikování",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server měl chyby připojení; čeká se na nové připojení",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server teď neposkytuje připojení; brzy se zkusí znovu",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server odmítl přihlášení; čeká se na další pokus",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server odmítl publikování; čeká se na další pokus",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Všechny servery odmítly účet nebo jeho přihlášení",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Všechny servery odmítly publikování",
+  "next.posting.reason.REJECTED":
+    "Server odmítl článek, i pod novým Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Článek nebyl po publikování na serveru nikdy nalezen",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Článek byl po chybách serveru odeslán příliš mnohokrát",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Server na článek příliš mnohokrát odpověděl chybou",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Připojení článku se příliš mnohokrát přerušilo",
+  "next.posting.reason.INPUT_CHANGED":
+    "Vstupní soubor se během publikování změnil",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Vstupní soubor nešlo během publikování přečíst",
+  "next.posting.lastTry": "Poslední pokus",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Fáze",
+  "next.posting.lastTry.reply": "Poslední odpověď",
+  "next.posting.lastTry.sends": "Odeslání",
+  "next.posting.stage.DIAL": "Připojování",
+  "next.posting.stage.LOGIN": "Přihlašování",
+  "next.posting.stage.AT_POST": "Při příkazu POST",
+  "next.posting.stage.SENDING": "Odesílání článku",
+  "next.posting.stage.AWAITING_REPLY": "Čekání na odpověď",
+  "next.posting.stage.CHECK": "Kontrola",
+  "next.posting.serverPostingRoute": "Trasa publikování: {{name}}",
+  "next.posting.serverDownloadRoute": "Trasa stahování: {{name}}",
+  "next.posting.noPostingServers": "Na žádný server nelze publikovat.",
+  "next.posting.allPostingServers":
+    "Všechny servery, které povolují publikování",
+  "next.posting.useProfileServers": "Použít servery profilu",
+  "next.posting.addServer": "Přidat server",
+  "next.posting.removeServer": "Odebrat server",
+  "next.posting.serverMayNotPost": "Teď nelze publikovat",
+  "next.posting.serverGone": "Server {{id}}, smazán",
+  "next.posting.help.servers":
+    "Servery, na které úloha publikuje, v tomto pořadí. Pokud není vybrán žádný, použijí se podle priority všechny servery, které povolují publikování.",
+  "next.posting.help.profileServers":
+    "Servery, na které publikují úlohy profilu, v tomto pořadí. Pokud není vybrán žádný, použijí se podle priority všechny servery, které povolují publikování.",
+  "next.posting.renamedTitle.one": "{{count}} soubor dostane změněný název",
+  "next.posting.renamedTitle.few": "{{count}} soubory dostanou změněný název",
+  "next.posting.renamedTitle.many": "{{count}} souboru dostane změněný název",
+  "next.posting.renamedTitle.other": "{{count}} souborů dostane změněný název",
+  "next.posting.renamedMore.one": "{{count}} další, neuvedený",
+  "next.posting.renamedMore.few": "{{count}} další, neuvedené",
+  "next.posting.renamedMore.many": "{{count}} dalšího, neuvedeno",
+  "next.posting.renamedMore.other": "{{count}} dalších, neuvedených",
+  "next.posting.renameReason.NOT_UTF8": "Není UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Řídicí znak",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Není povoleno v PAR3",
+  "next.posting.renameReason.TOO_LONG": "Příliš dlouhé pro řádek hlavičky",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Stejný název jako jiný soubor",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Stejný název jako soubor v jiné složce",
+  "next.posting.renameSetName": "V sadě pro obnovu nebo v archivu: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systémový soubor vynechán",
+  "next.posting.leftOutTitle.few": "{{count}} systémové soubory vynechány",
+  "next.posting.leftOutTitle.many": "{{count}} systémového souboru vynecháno",
+  "next.posting.leftOutTitle.other": "{{count}} systémových souborů vynecháno",
+  "next.posting.leftOutNote":
+    "Soubory, které operační systém ukládá vedle vašich, například .DS_Store nebo Thumbs.db, se nepublikují.",
+  "next.posting.planFolders": "Složky",
+  "next.posting.planFoldersKept":
+    "Soubory se publikují pod vlastními názvy; jejich složky zachová jen sada pro obnovu nebo archiv.",
+  "next.posting.planFoldersLost":
+    "Soubory se publikují pod vlastními názvy a jejich složky nic nezachová: stažení je uloží všechny do jedné složky.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Více",
+  "next.shell.mainNavigation": "Hlavní navigace",
+  "next.more.tools": "Nástroje",
+  "next.downloads.leftShort": "zbývá {{size}}",
+  "next.downloads.left.one": "Zbývá {{count}} stahování",
+  "next.downloads.left.few": "Zbývají {{count}} stahování",
+  "next.downloads.left.many": "Zbývá {{count}} stahování",
+  "next.downloads.left.other": "Zbývá {{count}} stahování",
+  "next.appearance.customProgress": "Vlastní",
 };

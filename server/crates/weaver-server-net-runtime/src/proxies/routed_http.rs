@@ -253,7 +253,10 @@ where
             reason = "the client rides the attempt's bridge"
         )]
         let built = bridge_onto(checked.clone(), attempt.budget()).and_then(|bridge| {
-            let client = through_bridge(client(), &bridge)?
+            let builder = client();
+            #[cfg(target_os = "android")]
+            let builder = super::android_tls::configure(builder);
+            let client = through_bridge(builder, &bridge)?
                 .build()
                 .map_err(|e| e.to_string())?;
             Ok((bridge, client))
@@ -860,6 +863,8 @@ where
                     format!("{label} destination address is not allowed"),
                 )),
             })?;
+        #[cfg(target_os = "android")]
+        let builder = super::android_tls::configure(builder);
         let builder = through_bridge(builder, &bridge).map_err(|_| AttemptError::Route)?;
         let builder = pinned(builder, &admitted.host, admitted.port, &admitted.addresses);
         #[expect(

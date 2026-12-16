@@ -18,7 +18,12 @@ param(
   [string]$BuiltExePath,
 
   [Parameter(Mandatory = $true)]
-  [string]$BuiltTrayPath
+  [string]$BuiltTrayPath,
+
+  [Parameter(Mandatory = $true)]
+  [string]$TarballPath,
+
+  [switch]$RequireSignature
 )
 
 $ErrorActionPreference = "Stop"
@@ -475,11 +480,18 @@ if ($builtTrayHash -ne $packagedTrayHash) {
   throw "Packaged weaver-tray.exe hash differs from built executable."
 }
 
-foreach ($unsignedArtifact in @($packagedExe, $packagedTray, $msiCopy)) {
-  $signature = Get-AuthenticodeSignature -FilePath $unsignedArtifact
-  if ($signature.Status -ne "NotSigned") {
-    throw "Expected intentionally unsigned artifact $unsignedArtifact, got Authenticode status $($signature.Status)."
-  }
+foreach ($file in @($packagedExe, $packagedTray, $msiCopy)) {
+  & "$PSScriptRoot/verify-windows-signature.ps1" -Path $file -RequireSignature:$RequireSignature
+}
+
+# Check the exact executable bytes consumed by the in-app updater too.
+$portable = Join-Path $validationRoot "portable"
+New-Item -ItemType Directory -Path $portable | Out-Null
+tar --extract --gzip --file $TarballPath --directory $portable
+if ($LASTEXITCODE -ne 0) { throw "Failed to extract portable package" }
+if ((Get-FileHash "$portable\\weaver.exe").Hash -ne $builtHash -or
+    (Get-FileHash "$portable\\weaver-tray.exe").Hash -ne $builtTrayHash) {
+  throw "Portable package executables differ from the build outputs."
 }
 
 $msiMetadata = Get-Content $MsiMetadataPath -Raw | ConvertFrom-Json

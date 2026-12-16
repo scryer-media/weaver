@@ -5,6 +5,7 @@
 // a walk of the queue, and every item handed out to the order the queue
 // documents: class, then priority, then rank (unranked last), then the
 // sequence the item was put in under, worked out here from the steps taken.
+// An item a server refused since it was taken goes back to its place.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -98,6 +99,10 @@ struct Expectations {
     first_articles: HashSet<SegmentId>,
     next_sequence: u64,
     next_ahead_sequence: u64,
+    // The files the queue has held an item of, and the rank last given each
+    // file's ordinary items with the priority it was given at.
+    files: HashSet<NzbFileId>,
+    file_ranks: HashMap<NzbFileId, (u32, u32)>,
 }
 
 impl Expectations {
@@ -107,6 +112,8 @@ impl Expectations {
             first_articles: HashSet::new(),
             next_sequence: SEQUENCE_START,
             next_ahead_sequence: SEQUENCE_START,
+            files: HashSet::new(),
+            file_ranks: HashMap::new(),
         }
     }
 
@@ -122,12 +129,46 @@ impl Expectations {
     }
 
     fn put(&mut self, item: &QueueItem) {
+        self.put_from(item, None);
+    }
+
+    // An item put in, `taken` what was expected of it when it was taken: one
+    // a server refused since then, other than a first article walking ahead,
+    // goes back to its sequence, and keeps its rank, or takes its file's
+    // newer one, while its class and priority are those it left under.
+    fn put_from(&mut self, item: &QueueItem, taken: Option<Expected>) {
         let first = self.first_articles.contains(&item.segment_id);
-        let sequence = self.sequence_for(item.segment_id, item.exclude_servers);
+        let class = class_of(item.completion_critical, item.is_recovery, first);
+        let refused = taken.filter(|taken| {
+            !walks_ahead(first, item.exclude_servers)
+                && !item
+                    .exclude_servers
+                    .difference(taken.exclude_servers)
+                    .is_empty()
+        });
+        let (sequence, rank) = match refused {
+            Some(taken) => {
+                let rank = (class == taken.class && item.priority == taken.priority)
+                    .then(|| {
+                        self.file_ranks
+                            .get(&item.segment_id.file_id)
+                            .filter(|(priority, _)| class == 3 && *priority == item.priority)
+                            .map(|(_, rank)| *rank)
+                            .or(taken.rank)
+                    })
+                    .flatten();
+                (taken.sequence, rank)
+            }
+            None => (
+                self.sequence_for(item.segment_id, item.exclude_servers),
+                None,
+            ),
+        };
+        self.files.insert(item.segment_id.file_id);
         let expected = Expected {
-            class: class_of(item.completion_critical, item.is_recovery, first),
+            class,
             priority: item.priority,
-            rank: None,
+            rank,
             sequence,
             byte_estimate: item.byte_estimate,
             retry_count: item.retry_count,
@@ -316,6 +357,7 @@ fn run(seed: u64, steps: usize) {
             let bytes = 1_000 + rng.below(800_000) as u32;
             queue.push_article(id, &groups[file as usize], 10, bytes);
             let sequence = expected.sequence_for(id, weaver_nntp::ServerSet::EMPTY);
+            expected.files.insert(id.file_id);
             let first = expected.first_articles.contains(&id);
             expected.items.insert(
                 id,
@@ -335,7 +377,7 @@ fn run(seed: u64, steps: usize) {
     }
     assert_counts(&queue, &expected, files, &format!("seed {seed} built"));
 
-    let mut in_flight: Vec<QueueItem> = Vec::new();
+    let mut in_flight: Vec<(QueueItem, Expected)> = Vec::new();
     let mut handed_out = 0usize;
     let random_segment = |rng: &mut Rng| {
         let file = rng.below(u64::from(files)) as u32;
@@ -361,7 +403,7 @@ fn run(seed: u64, steps: usize) {
                     let wanted = expected.items.remove(&item.segment_id).unwrap();
                     assert_handed_out(&item, &wanted, &at);
                     handed_out += 1;
-                    in_flight.push(item);
+                    in_flight.push((item, wanted));
                 }
             }
             4 | 5 => {
@@ -370,7 +412,7 @@ fn run(seed: u64, steps: usize) {
                     continue;
                 }
                 let index = rng.below(in_flight.len() as u64) as usize;
-                let mut item = in_flight.swap_remove(index);
+                let (mut item, taken) = in_flight.swap_remove(index);
                 if rng.chance(50) {
                     item.retry_count += 1;
                 }
@@ -384,7 +426,7 @@ fn run(seed: u64, steps: usize) {
                     (item.completion_critical, item.is_recovery, item.priority) =
                         classify(&mut rng);
                 }
-                expected.put(&item);
+                expected.put_from(&item, Some(taken));
                 queue.push(item);
             }
             6 => {
@@ -451,6 +493,9 @@ fn run(seed: u64, steps: usize) {
                 let file = segment(rng.below(u64::from(files)) as u32, 0).file_id;
                 let rank = rng.below(8) as u32;
                 let priority = if rng.chance(80) { 10 } else { 3 };
+                if expected.files.contains(&file) {
+                    expected.file_ranks.insert(file, (priority, rank));
+                }
                 let mut changed = 0;
                 for (id, item) in &mut expected.items {
                     if id.file_id == file

@@ -379,16 +379,20 @@ impl Pipeline {
         idle_by_server
     }
 
-    // The servers posting has filled now: no free permit, no idle download
-    // lane to take a lease, and at least one posting lane holding a permit.
-    // One atomic read per server; the idle lanes are counted only when some
-    // server is otherwise filled.
+    // The servers posting has filled now: a posting lane holds a permit or a
+    // post waits for one, and every free permit and idle download lane is
+    // set aside for a waiting post, so none is left to take a lease. With no
+    // post waiting that is no free permit and no idle lane. A few atomic
+    // reads per server; the idle lanes are counted only when some server is
+    // otherwise filled.
     pub(in crate::pipeline) fn servers_filled_by_posting(&self) -> weaver_nntp::ServerSet {
         let pool = self.nntp.pool();
         let filled: weaver_nntp::ServerSet = (0..pool.server_count())
             .filter(|idx| {
-                pool.post_lanes_held(weaver_nntp::ServerId(*idx)) > 0
-                    && pool.server_load(*idx).0 == 0
+                let server = weaver_nntp::ServerId(*idx);
+                let waiting = pool.post_waiters(server);
+                (pool.post_lanes_held(server) > 0 || waiting > 0)
+                    && pool.server_load(*idx).0 <= waiting
             })
             .collect();
         if filled.is_empty() {
@@ -397,7 +401,10 @@ impl Pipeline {
         let idle = self.idle_download_lanes_by_server();
         filled
             .iter()
-            .filter(|idx| !idle.contains_key(idx))
+            .filter(|idx| {
+                let idle = idle.get(idx).copied().unwrap_or(0);
+                pool.server_load(*idx).0 + idle <= pool.post_waiters(weaver_nntp::ServerId(*idx))
+            })
             .collect()
     }
 
@@ -430,9 +437,18 @@ impl Pipeline {
         // configured capacity, and stopped at a different place each run.
         let seats = *headroom_at_pass_start
             .entry(server)
-            .or_insert(idle + available);
+            .or_insert_with(|| self.download_seats_left_by_posts(server, idle + available));
         let sent = sent_this_pass.get(&server).copied().unwrap_or(0);
         seats > sent
+    }
+
+    // `seats` of `server` less one for each post waiting for one of its
+    // permits. A permit that comes back goes to the waiting post, which lets
+    // it go at once for its own lease to take; while the post is still
+    // counted as waiting, that free permit is the post's and not a seat for
+    // a download dial. One atomic read.
+    fn download_seats_left_by_posts(&self, server: usize, seats: usize) -> usize {
+        seats.saturating_sub(self.nntp.pool().post_waiters(weaver_nntp::ServerId(server)))
     }
 
     // Open the connections a barred job is about to need, while it is barred.
@@ -518,7 +534,7 @@ impl Pipeline {
             let (available, _) = self.nntp.pool().server_load(*server);
             headroom_at_pass_start
                 .entry(*server)
-                .or_insert(idle + available);
+                .or_insert_with(|| self.download_seats_left_by_posts(*server, idle + available));
         }
         let seats = Self::unclaimed_warm_seats(
             &order,
@@ -698,11 +714,13 @@ impl Pipeline {
         // over: work in flight here, and below an operator pause, a handoff,
         // nothing dispatch would serve, or a pass that leaves a connection
         // running. A gate that only holds this pass back (the rate limit,
-        // byte pressure, a yield) leaves it running, so a stall behind such
-        // a gate is still reported once it has held a whole interval. A
-        // lane yielded to a health probe batch is the exception: while the
-        // batch answers on it, the connection is busy, and the clock starts
-        // over (see `log_download_dispatch_liveness_stall`).
+        // byte pressure) leaves it running but explains the pass
+        // (`download_dispatch_explained_at`): a stall is reported only once
+        // it has held a whole interval after the last pass a gate held back,
+        // so one that outlasts its gate is still reported. A lane yielded to
+        // a health probe batch is the exception: while the batch answers on
+        // it, the connection is busy, and the clock starts over (see
+        // `log_download_dispatch_liveness_stall`).
         if self.articles_in_flight != 0 || self.active_download_connections != 0 {
             self.download_dispatch_liveness_since = None;
         }
@@ -717,9 +735,25 @@ impl Pipeline {
         // Read once for the pass: every job's posting wait and the stall
         // watchdog test their own servers against this set.
         self.download_pass_posting_filled = self.servers_filled_by_posting();
+        // Posting filling every server explains every job's wait, with no
+        // job asked: one comparison per pass. Posting filling only some
+        // servers explains a job only by the servers its work may use,
+        // which is asked when a stall clock comes due.
+        let server_count = self.nntp.pool().server_count();
+        if server_count > 0
+            && self
+                .download_pass_posting_filled
+                .covers(weaver_nntp::ServerSet::first(server_count))
+        {
+            self.download_dispatch_explained_at = Some(now);
+        }
         if paused || self.shared_state.schedule_replay_paused() || self.rate_limiter.should_wait() {
             if paused || self.shared_state.schedule_replay_paused() {
                 self.download_dispatch_liveness_since = None;
+            } else {
+                // Held back by the rate limit: explained, and the window
+                // starts again once the limit lets a pass through.
+                self.download_dispatch_explained_at = Some(now);
             }
             if self.articles_in_flight == 0 {
                 debug!(
@@ -743,6 +777,7 @@ impl Pipeline {
         self.seat_waiting_probes(now, &mut sent_this_pass, &mut headroom_at_pass_start);
         let pressure = self.refresh_download_pressure();
         if pressure.is_hard() {
+            self.download_dispatch_explained_at = Some(now);
             self.update_queue_metrics();
             if self.articles_in_flight == 0 {
                 debug!(
@@ -764,6 +799,7 @@ impl Pipeline {
                 .download_pressure_soft_dispatch_after
                 .is_some_and(|ready_at| ready_at > now)
             {
+                self.download_dispatch_explained_at = Some(now);
                 self.update_queue_metrics();
                 if self.articles_in_flight == 0 {
                     debug!(

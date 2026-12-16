@@ -580,7 +580,9 @@ fn a_stop_mid_span_ends_the_workers() {
 }
 
 /// A run waiting for its read turn ends when it is stopped: every turn of
-/// the volume is held, and the stop wakes the wait.
+/// the volume is held, and the stop wakes the wait. A volume that reads
+/// whole pieces counts a piece, then waits to read it: the stop comes once
+/// it has, so it finds the run waiting or about to, and no piece follows.
 #[test]
 fn a_stop_ends_the_wait_for_a_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -589,7 +591,11 @@ fn a_stop_ends_the_wait_for_a_turn() {
     std::fs::write(root.join("a"), payload(100_000, 1)).unwrap();
     let listing = list_source(&root, false).unwrap();
     let plan = plan(&listing, TorrentFormat::Hybrid, Some(16 * 1024)).unwrap();
-    for reads in [SourceReads::AtOnce, SourceReads::InOrder] {
+    for (reads, whole_pieces) in [
+        (SourceReads::AtOnce, false),
+        (SourceReads::InOrder, false),
+        (SourceReads::InOrder, true),
+    ] {
         let turns = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
         let _held = turns.clone().try_acquire_many_owned(2).unwrap();
         let progress = AtomicU64::new(0);
@@ -597,19 +603,24 @@ fn a_stop_ends_the_wait_for_a_turn() {
         let run = HashRun {
             threads: 2,
             reads,
-            read_turns: ReadTurns::new(turns, false),
+            read_turns: ReadTurns::new(turns, whole_pieces),
             progress: &progress,
             stop: &stop,
             hints: &NoHints,
         };
         let err = std::thread::scope(|s| {
             let waiting = s.spawn(|| hash(&listing, &plan, &run));
+            while whole_pieces && progress.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
             stop.stop();
             waiting.join().unwrap()
         })
         .unwrap_err();
-        assert_eq!(err.code(), "STOPPED", "{reads:?}");
-        assert_eq!(progress.load(Ordering::Relaxed), 0, "{reads:?}");
+        let case = format!("{reads:?}, whole pieces {whole_pieces}");
+        assert_eq!(err.code(), "STOPPED", "{case}");
+        let counted = if whole_pieces { 16 * 1024 } else { 0 };
+        assert_eq!(progress.load(Ordering::Relaxed), counted, "{case}");
     }
 }
 

@@ -5,6 +5,7 @@ use sevenz_turbo::{ArchiveEntry, ArchiveWriter, BlockIv, SourceReader, stream_bl
 
 use super::*;
 use crate::archive::{lzma2_methods, lzma2_plan, stored_methods};
+use crate::par3_sizing::par3_shape;
 
 pub(crate) fn plan() -> JobPlan {
     let identity = IdentityPlan {
@@ -23,6 +24,7 @@ pub(crate) fn plan() -> JobPlan {
             WalkedFile {
                 path: base.join("set/a b.bin"),
                 name: "set/a b.bin".into(),
+                posted: "a b.bin".into(),
                 size: 70 * 716_800,
                 modified: FileTime {
                     secs: -5,
@@ -32,13 +34,17 @@ pub(crate) fn plan() -> JobPlan {
             WalkedFile {
                 path: base.join("set/ünï.bin"),
                 name: "set/ünï.bin".into(),
+                posted: "ünï.bin".into(),
                 size: 1,
                 modified: FileTime { secs: 7, nanos: 0 },
             },
         ],
         base,
         empty_files: vec!["set/empty".into()],
+        empty_paths: vec![PathBuf::from("/data/jobs/set/empty")],
         empty_dirs: vec!["set/nothing".into()],
+        renames: Renames::default(),
+        left_out: LeftOut::default(),
         archive: None,
         par2: Some(Par2Shape {
             slice_bytes: 716_800,
@@ -46,6 +52,7 @@ pub(crate) fn plan() -> JobPlan {
             recovery_blocks: 7,
             volumes: vec![1, 2, 4],
         }),
+        par3: None,
         settings,
     }
 }
@@ -86,6 +93,11 @@ pub(crate) fn checkpoint() -> PostCheckpoint {
                 first_accepted: Some(1_800_000_123),
                 mark: 66,
                 hashes: None,
+                owed: vec![
+                    (5, StableServerId(7)),
+                    (9, StableServerId(2)),
+                    (10, StableServerId(7)),
+                ],
             },
             FileCheckpoint {
                 delivered: DeliveredParts::new(1),
@@ -96,6 +108,7 @@ pub(crate) fn checkpoint() -> PostCheckpoint {
                     crc32: 0xdead_beef,
                     blake3: [0x11; 32],
                 }),
+                owed: Vec::new(),
             },
         ],
         archive: None,
@@ -119,6 +132,87 @@ fn a_plan_and_a_checkpoint_each_decode_to_themselves() {
     assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), fresh);
 }
 
+// A checkpoint saved before owed checks were listed (format 2) still loads:
+// its file lists none, so its checks go to any server.
+#[test]
+fn a_format_2_checkpoint_loads_with_no_owed_checks() {
+    let plan = plan();
+    let mut file = checkpoint().files.remove(0);
+    file.owed.clear();
+    let current = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![file],
+        archive: None,
+    };
+    let bytes = current.encode().unwrap();
+    // Format 2 is format 3 less the file's owed-server count (the four zero
+    // bytes before the archive's option byte).
+    let (head, tail) = bytes.split_at(bytes.len() - 5);
+    assert_eq!(tail, [0, 0, 0, 0, 0]);
+    let mut old = head.to_vec();
+    old.push(0);
+    old[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(PostCheckpoint::decode(&old, &plan).unwrap(), current);
+    // Format 3 bytes read as format 2 are refused, not misread.
+    let mut misread = bytes.clone();
+    misread[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert!(PostCheckpoint::decode(&misread, &plan).is_err());
+}
+
+// A checkpoint lists at most `MAX_OWED_CHECKS` owed checks over its files.
+#[test]
+fn a_checkpoint_past_the_owed_check_bound_is_refused() {
+    let plan = plan();
+    let parts = MAX_OWED_CHECKS as u32 + 1;
+    let file = |owed: u32| FileCheckpoint {
+        delivered: DeliveredParts::new(parts),
+        exceptions: Vec::new(),
+        first_accepted: None,
+        mark: 0,
+        hashes: None,
+        owed: (0..owed).map(|part| (part, StableServerId(1))).collect(),
+    };
+    let at_bound = PostCheckpoint {
+        staging: Vec::new(),
+        files: vec![file(MAX_OWED_CHECKS as u32 - 1), file(1)],
+        archive: None,
+    };
+    let bytes = at_bound.encode().unwrap();
+    assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), at_bound);
+    let past = PostCheckpoint {
+        files: vec![file(MAX_OWED_CHECKS as u32), file(1)],
+        ..at_bound
+    };
+    let bytes = past.encode().unwrap();
+    assert!(matches!(
+        PostCheckpoint::decode(&bytes, &plan),
+        Err(ResumeError::Value(_))
+    ));
+}
+
+// Owed checks are refused past the file's parts, or listed twice for one
+// part.
+#[test]
+fn owed_checks_past_the_parts_or_listed_twice_are_refused() {
+    let plan = plan();
+    for owed in [
+        vec![(70, StableServerId(1))],
+        vec![(5, StableServerId(1)), (5, StableServerId(2))],
+    ] {
+        let mut bad = checkpoint();
+        bad.files[0].owed = owed;
+        let bytes = bad.encode().unwrap();
+        assert!(
+            matches!(
+                PostCheckpoint::decode(&bytes, &plan),
+                Err(ResumeError::Value(_))
+            ),
+            "{:?}",
+            bad.files[0].owed
+        );
+    }
+}
+
 // A plan is not a checkpoint, nor a checkpoint a plan.
 #[test]
 fn a_plan_and_a_checkpoint_are_not_taken_for_each_other() {
@@ -135,7 +229,22 @@ fn a_plan_and_a_checkpoint_are_not_taken_for_each_other() {
     );
 }
 
-// Each recovery kind decodes to itself.
+// The fixture with `recovery` and the shapes its sets take.
+fn with_recovery(recovery: Recovery) -> JobPlan {
+    let mut plan = plan();
+    let sizes: Vec<u64> = plan.files.iter().map(|file| file.size).collect();
+    plan.settings.recovery = recovery;
+    if !recovery.par2() {
+        plan.par2 = None;
+    }
+    plan.par3 = recovery
+        .par3()
+        .then(|| par3_shape(&sizes, plan.settings.article_bytes).unwrap());
+    plan
+}
+
+// Each recovery kind decodes to itself, its PAR3 shape with it; a shape
+// for a set the job does not make, or none for one it does, is refused.
 #[test]
 fn each_recovery_kind_decodes_to_itself() {
     for recovery in [
@@ -144,10 +253,78 @@ fn each_recovery_kind_decodes_to_itself() {
         Recovery::Par3,
         Recovery::Par2AndPar3,
     ] {
-        let mut plan = plan();
-        plan.settings.recovery = recovery;
+        let plan = with_recovery(recovery);
         assert_eq!(decode(&plan).unwrap(), plan);
+        for other in [Recovery::None, Recovery::Par2AndPar3] {
+            if other == recovery {
+                continue;
+            }
+            let mut wrong = plan.clone();
+            wrong.settings.recovery = other;
+            assert_eq!(
+                decode(&wrong),
+                Err(ResumeError::Value("a recovery shape the job does not make")),
+                "{recovery:?} as {other:?}"
+            );
+        }
     }
+}
+
+// A PAR3 shape the sizing could not have made is refused on decode: a block
+// other than the article, input blocks other than the files lay out in, and
+// a recovery count or cohorts other than `par3-rs` resolves. A recovery
+// count other than the curve's, in whole rows, is kept as planned.
+#[test]
+fn a_par3_shape_no_sizing_could_make_is_refused() {
+    type Change = (fn(&mut Par3Shape), &'static str);
+    let cases: [Change; 7] = [
+        (|s| s.block_bytes += 4, "a PAR3 block size"),
+        (|s| s.input_blocks += 1, "a PAR3 input block count"),
+        (|s| s.cohorts = 2, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 += 1, "a PAR3 recovery geometry"),
+        (|s| s.capacity_log2 = 16, "a PAR3 recovery geometry"),
+        (
+            |s| s.recovery_blocks = 70 * 32_768 + 1,
+            "a PAR3 recovery geometry",
+        ),
+        (|s| s.recovery_blocks = 0, "a PAR3 recovery geometry"),
+    ];
+    for (change, what) in cases {
+        let mut plan = with_recovery(Recovery::Par3);
+        change(plan.par3.as_mut().unwrap());
+        assert_eq!(decode(&plan), Err(ResumeError::Value(what)), "{what}");
+    }
+    let mut kept = with_recovery(Recovery::Par3);
+    let shape = kept.par3.as_mut().unwrap();
+    shape.recovery_blocks = 5;
+    shape.capacity_log2 = 3;
+    assert_eq!(decode(&kept).unwrap(), kept);
+}
+
+// A 7z plan's PAR3 geometry, fixed over the archive's upper bound, decodes
+// to itself: an interleaved one over 60,000 blocks keeps its two cohorts and
+// each cohort's capacity.
+#[test]
+fn a_sevenz_plan_keeps_its_par3_geometry() {
+    let mut plan = sevenz_plan(false);
+    plan.files[0].size = 60_000 * plan.settings.article_bytes;
+    let archive = planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        vec![true, true],
+        &plan.settings.identity.seed,
+    );
+    plan.settings.recovery = Recovery::Par3;
+    plan.par2 = None;
+    let shape = par3_shape(&[archive.estimate_bytes], plan.settings.article_bytes).unwrap();
+    assert_eq!((shape.cohorts, shape.capacity_log2), (2, 12));
+    plan.archive = Some(archive);
+    plan.par3 = Some(shape);
+    assert_eq!(decode(&plan).unwrap(), plan);
 }
 
 // The 7z plan of a job: with Compress, its first member compressed and
@@ -300,13 +477,22 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 2u16.to_le_bytes());
-    assert_eq!(checkpoint_bytes[4..6], 2u16.to_le_bytes());
-    for found in [0u16, 1, 3] {
+    assert_eq!(plan_bytes[4..6], 5u16.to_le_bytes());
+    assert_eq!(checkpoint_bytes[4..6], 3u16.to_le_bytes());
+    // A plan of format 2, saved before PAR3 had a shape of its own, is
+    // refused rather than read under the new shape. Format 3 is read (see
+    // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
+    // (see `a_format_4_plan_loads_with_no_renames`).
+    for found in [0u16, 1, 2, 6] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 2 };
+        let refused = ResumeError::Version { found, expected: 5 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
+    }
+    // A checkpoint of format 2 is read (see
+    // `a_format_2_checkpoint_loads_with_no_owed_checks`).
+    for found in [0u16, 1, 4] {
+        checkpoint_bytes[4..6].copy_from_slice(&found.to_le_bytes());
+        let refused = ResumeError::Version { found, expected: 3 };
         assert_eq!(
             PostCheckpoint::decode(&checkpoint_bytes, &plan).unwrap_err(),
             refused
@@ -427,6 +613,8 @@ fn a_file_name_the_walk_could_not_make_is_refused() {
 fn a_name_listed_twice_is_refused() {
     let mut files = plan();
     files.files[1].name = files.files[0].name.clone();
+    // Read from its name, as the walk would read it.
+    files.files[1].path = files.files[0].path.clone();
     let mut empty = plan();
     empty.empty_files = vec![empty.files[0].name.clone()];
     for plan in [files, empty] {
@@ -554,6 +742,7 @@ fn a_plan_at_the_job_bound_encodes() {
         })
         .collect();
     plan.empty_files.clear();
+    plan.empty_paths.clear();
     plan.empty_dirs.clear();
     let bytes = encode_plan(&plan).unwrap();
     assert!(bytes.len() < MAX_RESUME_BYTES / 2, "{}", bytes.len());
@@ -570,6 +759,7 @@ fn a_plan_at_the_job_bound_encodes() {
                     crc32: 1,
                     blake3: [1; 32],
                 }),
+                owed: Vec::new(),
             })
             .collect(),
         archive: None,
@@ -587,4 +777,311 @@ fn a_plan_past_the_bound_is_not_encoded() {
         encode_plan(&plan),
         Err(ResumeError::TooLarge { .. })
     ));
+}
+
+// A plan of the job's one file in a folder below its base: posted under its
+// bare name, read from its path.
+fn lone_plan() -> JobPlan {
+    let mut plan = plan();
+    let mut file = plan.files.remove(0);
+    file.name = "a b.bin".into();
+    file.path = plan.base.join("deep/er/a b.bin");
+    plan.files = vec![file];
+    plan.empty_files.clear();
+    plan.empty_paths.clear();
+    plan.empty_dirs.clear();
+    plan
+}
+
+// `plan` as a plan saved before format 5 loads: each file posted under its
+// set name.
+fn posted_as_named(plan: &JobPlan) -> JobPlan {
+    let mut plan = plan.clone();
+    for file in &mut plan.files {
+        file.posted = file.name.clone();
+    }
+    plan
+}
+
+// Where the files start in a plan's bytes of format 4 or before: past its
+// version, name, folder and file count.
+fn files_at_before_5(plan: &JobPlan) -> usize {
+    6 + 4 + plan.name.len() + 4 + plan.base.to_str().unwrap().len() + 4
+}
+
+// The plan's bytes in format 4: no renames ahead of its name, no root after
+// its folder, no posted name option after each file's name, and no
+// empty-file read paths after its archive. `plan` must list no renames,
+// have its folder as its root, post each file under its set name's last
+// part, and read every empty file from its name.
+fn as_format_4(plan: &JobPlan) -> Vec<u8> {
+    let bytes = encode_plan(plan).unwrap();
+    assert_eq!(bytes[6..14], [0; 8], "no renames");
+    assert_eq!(
+        bytes[bytes.len() - 4..],
+        [0; 4],
+        "every empty file at its name"
+    );
+    let mut out = bytes[..6].to_vec();
+    out[4..6].copy_from_slice(&4u16.to_le_bytes());
+    let head = files_at_before_5(plan) - 6 - 4;
+    let mut at = 14;
+    out.extend_from_slice(&bytes[at..at + head]);
+    at += head;
+    assert_eq!(bytes[at..at + 4], [0; 4], "the root is the job's folder");
+    at += 4;
+    out.extend_from_slice(&bytes[at..at + 4]);
+    at += 4;
+    for file in &plan.files {
+        let name = 4 + file.name.len();
+        out.extend_from_slice(&bytes[at..at + name]);
+        at += name;
+        assert_eq!(bytes[at], 0, "{} is posted under its last part", file.name);
+        at += 1;
+        let read = if bytes[at] == 0 {
+            1
+        } else {
+            1 + 4 + u32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize
+        };
+        out.extend_from_slice(&bytes[at..at + read + 20]);
+        at += read + 20;
+    }
+    out.extend_from_slice(&bytes[at..bytes.len() - 4]);
+    out
+}
+
+// The plan's bytes in format 3: no read path option after each file's
+// name. Every file of `plan` must be read from its name.
+fn as_format_3(plan: &JobPlan) -> Vec<u8> {
+    let mut bytes = as_format_4(plan);
+    bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+    let mut at = files_at_before_5(plan);
+    for file in &plan.files {
+        at += 4 + file.name.len();
+        assert_eq!(bytes.remove(at), 0, "{} is read from its name", file.name);
+        at += 8 + 8 + 4;
+    }
+    bytes
+}
+
+// The format 4 bytes of a one-file `plan` whose file is read from `path`
+// below its folder, as that format saved a lone file below its base.
+fn lone_as_format_4(plan: &JobPlan, path: &[u8]) -> Vec<u8> {
+    let mut at_name = plan.clone();
+    at_name.files[0].path = at_name.base.join(&at_name.files[0].name);
+    let mut bytes = as_format_4(&at_name);
+    let at = files_at_before_5(plan) + 4 + plan.files[0].name.len();
+    assert_eq!(bytes[at], 0);
+    let mut option = vec![1];
+    option.extend_from_slice(&(path.len() as u32).to_le_bytes());
+    option.extend_from_slice(path);
+    bytes.splice(at..=at, option);
+    bytes
+}
+
+// The one file of a job keeps the path it is read from apart from its name,
+// through a save and a load, with no read path saved: the plan's root is
+// its folder.
+#[test]
+fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
+    let plan = lone_plan();
+    let bytes = encode_plan(&plan).unwrap();
+    assert!(!bytes.windows(15).any(|window| window == b"deep/er/a b.bin"));
+    assert!(bytes.windows(7).any(|window| window == b"deep/er"));
+    let decoded = decode(&plan).unwrap();
+    assert_eq!(decoded, plan);
+    assert_eq!(decoded.files[0].name, "a b.bin");
+    assert_eq!(decoded.files[0].path, plan.base.join("deep/er/a b.bin"));
+}
+
+// A file read from its name below the root saves no read path, and one
+// posted under its name's last part no posted name: with no renames, the
+// plan's bytes are those of format 3 but for two zero bytes a file, the
+// empty renames list, root and empty-file read paths, and its version.
+#[test]
+fn a_file_read_from_its_name_saves_no_read_path() {
+    let plan = plan();
+    let bytes = encode_plan(&plan).unwrap();
+    assert_eq!(
+        as_format_3(&plan).len(),
+        bytes.len() - 2 * plan.files.len() - 16
+    );
+}
+
+// A plan saved in format 4, before names were cleaned, loads with no
+// renames and each file posted under its set name, as it was posted; its
+// bytes are format 5's but for the version, the root, the posted name
+// options and the two empty lists.
+#[test]
+fn a_format_4_plan_loads_with_no_renames() {
+    let lone = lone_plan();
+    for (plan, bytes) in [
+        (plan(), as_format_4(&plan())),
+        (lone.clone(), lone_as_format_4(&lone, b"deep/er/a b.bin")),
+    ] {
+        let decoded = decode_plan(&bytes).unwrap();
+        assert_eq!(decoded, posted_as_named(&plan));
+        assert_eq!(plan_renames(&bytes).unwrap(), Renames::default());
+        for len in 0..bytes.len() {
+            assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+        }
+    }
+}
+
+// Cleaned names keep their read paths, files and empty files alike, and the
+// renames, through a save and a load; the renames read from the head alone
+// are the same.
+#[test]
+fn cleaned_names_keep_their_read_paths_and_renames() {
+    let mut plan = plan();
+    plan.files[0].name = "set/a_b.bin".into();
+    plan.files[0].posted = "a_b.bin".into();
+    plan.files[0].path = plan.base.join("set/a\u{1}b.bin");
+    plan.files[1].posted = "u.bin".into();
+    plan.empty_files = vec!["set/_mpty".into()];
+    plan.empty_paths = vec![plan.base.join("elsewhere/\u{1}mpty")];
+    let mut reasons = RenameReasons::default();
+    reasons.insert(crate::names::RenameReason::ControlCharacter);
+    plan.renames = Renames {
+        listed: vec![Rename {
+            from: "set/a\u{1}b.bin".into(),
+            to: Some("a_b.bin".into()),
+            set_name: "set/a_b.bin".into(),
+            reasons,
+        }],
+        count: 1,
+    };
+    let bytes = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+    assert_eq!(plan_renames(&bytes).unwrap(), plan.renames);
+    for len in 0..bytes.len() {
+        assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+    }
+    // A listed count past the total, or reasons no rule gives, are refused.
+    let mut listed_past = bytes.clone();
+    listed_past[6..10].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(
+        decode_plan(&listed_past),
+        Err(ResumeError::Value("the listed renames"))
+    );
+    let mut bad_reasons = bytes.clone();
+    let at =
+        6 + 4 + 4 + 4 + "set/a\u{1}b.bin".len() + 1 + 4 + "a_b.bin".len() + 4 + "set/a_b.bin".len();
+    assert_eq!(bad_reasons[at], reasons.bits());
+    bad_reasons[at] = 0;
+    assert_eq!(
+        decode_plan(&bad_reasons),
+        Err(ResumeError::Value("a rename's reasons"))
+    );
+    // Two files posted under one name, or a posted name with a folder, are
+    // refused.
+    let mut twice = plan.clone();
+    twice.files[1].posted = "a_b.bin".into();
+    assert_eq!(
+        decode_plan(&encode_plan(&twice).unwrap()),
+        Err(ResumeError::Value("a file's posted name, twice"))
+    );
+    let mut folder = plan.clone();
+    folder.files[1].posted = "set/u.bin".into();
+    assert_eq!(
+        decode_plan(&encode_plan(&folder).unwrap()),
+        Err(ResumeError::Value("a file's posted name"))
+    );
+}
+
+// A read path that is not UTF-8 is saved as the platform's bytes.
+#[cfg(unix)]
+#[test]
+fn a_read_path_that_is_not_utf8_is_saved_as_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut plan = plan();
+    plan.files[0].name = "set/bad_.bin".into();
+    plan.files[0].path = plan
+        .base
+        .join(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
+    let bytes = encode_plan(&plan).unwrap();
+    assert!(bytes.windows(4).any(|window| window == b"\xff\xfe.b"));
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+}
+
+// A plan saved in format 3, before read paths were saved, still loads: each
+// file is read from its name and posted under it, as it was.
+#[test]
+fn a_format_3_plan_reads_each_file_from_its_name() {
+    let plan = plan();
+    let bytes = as_format_3(&plan);
+    assert_eq!(bytes[4..6], 3u16.to_le_bytes());
+    let decoded = decode_plan(&bytes).unwrap();
+    assert_eq!(decoded, posted_as_named(&plan));
+    for file in &decoded.files {
+        assert_eq!(file.path, plan.base.join(&file.name));
+    }
+    // A cut format 3 plan is refused like a cut format 4 one.
+    for len in 0..bytes.len() {
+        assert!(decode_plan(&bytes[..len]).is_err(), "cut at {len}");
+    }
+}
+
+// A read path the walk could not have made is refused: one with an empty,
+// `.` or `..` part, one outside the base, and in format 4, one whose last
+// part is not the file's name or beside other entries (that walk kept a
+// file's path as its name there). From format 5 any file may be read from
+// a path other than its name, and a root the same way.
+#[test]
+fn a_read_path_the_walk_could_not_make_is_refused() {
+    // Saved over a read path of the same length, `..`, `.` and empty parts
+    // are refused, in a file's read path and in the root.
+    let mut elsewhere = plan();
+    elsewhere.files[1].path = elsewhere.base.join("deep/er/a b.bin");
+    let lone = encode_plan(&lone_plan()).unwrap();
+    for (bytes, good) in [
+        (encode_plan(&elsewhere).unwrap(), &b"deep/er/a b.bin"[..]),
+        (lone, b"deep/er"),
+    ] {
+        let at = bytes
+            .windows(good.len())
+            .position(|window| window == good)
+            .unwrap();
+        for bad in [
+            &b"../e/../a b.bin"[..],
+            b"deep/./a b.bin.",
+            b"deep//a b.bin..",
+            b"/eep/er/a b.bin",
+        ] {
+            let bad = &bad[..good.len()];
+            let mut changed = bytes.clone();
+            changed[at..at + bad.len()].copy_from_slice(bad);
+            assert_eq!(
+                decode_plan(&changed),
+                Err(ResumeError::Value("a file's read path")),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+    assert_eq!(decode(&elsewhere).unwrap(), elsewhere);
+
+    let lone = lone_plan();
+    assert_eq!(
+        decode_plan(&lone_as_format_4(&lone, b"deep/er/other.bin")),
+        Err(ResumeError::Value("a file's read path"))
+    );
+    let mut beside = lone_plan();
+    beside.empty_dirs = vec!["nothing".into()];
+    assert_eq!(decode(&beside).unwrap(), beside);
+    assert_eq!(
+        decode_plan(&lone_as_format_4(&beside, b"deep/er/a b.bin")),
+        Err(ResumeError::Value("a file's read path"))
+    );
+
+    // A file outside the base is not saved at all.
+    for outside in ["/elsewhere/a b.bin", "/data/jobs/../a b.bin"] {
+        let mut plan = plan();
+        plan.files[1].path = PathBuf::from(outside);
+        assert_eq!(
+            encode_plan(&plan),
+            Err(ResumeError::Value("a file outside the job's folder")),
+            "{outside}"
+        );
+    }
 }

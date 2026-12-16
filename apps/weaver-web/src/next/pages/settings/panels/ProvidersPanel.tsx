@@ -35,6 +35,8 @@ import {
 } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { Square } from "../../../components/chrome";
+import { RecordStatus } from "../../../components/cards";
+import { countLabel } from "../../../i18n/labels";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Icon } from "../../../components/icons";
 import {
@@ -623,6 +625,7 @@ export function ProvidersPanel() {
       kind: "table",
       id: "servers",
       title: t("next.providers.servers"),
+      noteIsHelp: true,
       note: t("next.settings.panel.serversNote"),
       columns:
         "minmax(0, 1.2fr) 132px minmax(0, 1fr) minmax(0, 0.8fr) 92px 208px",
@@ -649,9 +652,54 @@ export function ProvidersPanel() {
             },
       add: { label: t("next.providers.add"), onClick: addProvider },
       onRowClick: (id) => editProvider(Number(id)),
+      touchCards: true,
       rows: servers.map((server) => ({
         id: String(server.id),
         searchText: `${server.host} ${server.port} ${roleLabel(t, server)} ${transportLabel(t, server)}`,
+        touch: {
+          name: server.host,
+          status: (
+            <RecordStatus color={server.active ? WV.ok : WV.inert}>
+              {roleLabel(t, server)}
+            </RecordStatus>
+          ),
+          lines: [
+            <span key="line">
+              <span data-testid={settingsIds.providerConnections}>
+                {countLabel(
+                  t,
+                  "next.networking.flow.holding",
+                  server.connections,
+                )}
+              </span>
+              {" · "}
+              <span
+                data-testid={settingsIds.providerTransport(
+                  server.tls ? "tls" : "plain",
+                )}
+              >
+                {transportLabel(t, server)}
+              </span>
+            </span>,
+          ],
+          end: (
+            <Toggle
+              size="table"
+              checked={server.active}
+              onChange={(next) => void setActive(server, next)}
+              label={t("next.providers.enabledAria", { host: server.host })}
+              testId={settingsIds.providerEnabled}
+            />
+          ),
+          actions: (
+            <SecondaryButton
+              icon="speedTest"
+              onClick={() => void navigate(speedPage(`server:${server.id}`))}
+            >
+              {t("next.networking.speed.title")}
+            </SecondaryButton>
+          ),
+        },
         cells: [
           <span key="host" className="flex min-w-0 items-center gap-[10px]">
             <Square color={server.active ? WV.ok : WV.inert} />

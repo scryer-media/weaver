@@ -447,6 +447,7 @@ fn owned_article_not_found_keeps_the_lane_and_the_batch_clean() {
                 elapsed: Duration::from_millis(3),
                 outcome: weaver_nntp::client::FetchAttemptOutcome::NotFound,
                 error: Some("article not found".to_string()),
+                path_failure: false,
             }],
             result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
                 weaver_nntp::NntpError::NoSuchArticle {
@@ -622,6 +623,7 @@ fn an_article_on_a_lost_route_is_unanswered() {
                     elapsed: Duration::ZERO,
                     outcome,
                     error: None,
+                    path_failure: false,
                 }],
                 result: Err(weaver_nntp::client::DecodedBodyError::Nntp(
                     weaver_nntp::NntpError::Io(std::io::Error::new(

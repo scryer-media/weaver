@@ -37,8 +37,8 @@ fn mixed_set(root: &Path) -> Vec<(String, Vec<u8>)> {
     let notes: Vec<u8> = (0..6_000)
         .flat_map(|line| format!("line {line} of the notes\n").into_bytes())
         .collect();
-    for (name, data) in [("set/photo.jpg", photo), ("set/notes.txt", notes)] {
-        std::fs::write(root.join(name), &data).unwrap();
+    for (name, data) in [("photo.jpg", photo), ("notes.txt", notes)] {
+        std::fs::write(root.join("set").join(name), &data).unwrap();
         files.push((name.to_owned(), data));
     }
     files.sort();
@@ -47,7 +47,7 @@ fn mixed_set(root: &Path) -> Vec<(String, Vec<u8>)> {
 
 // Each entry of the archive at `path`: a file's bytes, or `None` for a
 // folder.
-fn entries(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+pub(super) fn entries(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     let mut reader = ArchiveReader::open(path, Password::empty()).expect("the archive opens");
     let mut out = BTreeMap::new();
     reader
@@ -73,8 +73,8 @@ fn expected_entries(files: &[(String, Vec<u8>)]) -> BTreeMap<String, Option<Vec<
         .iter()
         .map(|(name, data)| (name.clone(), Some(data.clone())))
         .collect();
-    expected.insert("set/empty.bin".into(), Some(Vec::new()));
-    expected.insert("set/nothing".into(), None);
+    expected.insert("empty.bin".into(), Some(Vec::new()));
+    expected.insert("nothing".into(), None);
     expected
 }
 
@@ -130,9 +130,9 @@ fn a_sevenz_plan_names_its_archive_and_decides_each_member() {
 
     let compressed = plan_set(&root.0, sevenz_settings(true));
     let archive = compressed.archive.clone().unwrap();
-    let photo = index_of(&compressed, "set/photo.jpg");
+    let photo = index_of(&compressed, "photo.jpg");
     assert!(archive.stored[photo]);
-    assert!(!archive.stored[index_of(&compressed, "set/notes.txt")]);
+    assert!(!archive.stored[index_of(&compressed, "notes.txt")]);
     assert_eq!(archive.coded_at, 32 + compressed.files[photo].size);
     assert_eq!(archive.iv_seed, stored.archive.unwrap().iv_seed);
     assert!(compressed.lzma2_memory_bytes().is_some());
@@ -191,7 +191,7 @@ fn each_setting_posts_one_archive_that_opens_to_the_inputs() {
         if compress {
             let photo = &files
                 .iter()
-                .find(|(name, _)| name == "set/photo.jpg")
+                .find(|(name, _)| name == "photo.jpg")
                 .unwrap()
                 .1;
             assert_eq!(&written[32..32 + photo.len()], &photo[..]);
@@ -691,8 +691,8 @@ fn a_stop_inside_a_stored_member_resumes_at_its_offset() {
     });
     let archive = state.archive.clone().expect("the archive's progress");
     let open = archive.writer.unwrap().open.unwrap();
-    assert_eq!(open.entry.name, "set/photo.jpg");
-    let photo = &plan.files[index_of(&plan, "set/photo.jpg")].path;
+    assert_eq!(open.entry.name, "photo.jpg");
+    let photo = &plan.files[index_of(&plan, "photo.jpg")].path;
     let before = reads_of(photo).len();
     resume_and_compare(&server, &plan, Some(state), &staging.0, &expected);
     assert_eq!(reads_of(photo)[before..], [open.plaintext_len]);

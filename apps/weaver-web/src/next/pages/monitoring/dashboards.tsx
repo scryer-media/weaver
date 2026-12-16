@@ -13,6 +13,8 @@ import {
 import { Navigate, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
+import { PhoneChips } from "../../components/phone-chips";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
 import { TorrentsOnly, useTorrentsShown } from "../../data/use-torrents-shown";
 import { LoadingMark } from "@/lib/loading-mark";
@@ -83,18 +85,23 @@ export function DashboardNav({ active }: { active: string }) {
     useTorrentsShown(),
     (dashboard) => dashboard.torrentOnly === true,
   );
-  return (
-    <Tabs
-      tabs={shown.map((dashboard) => ({
-        id: dashboard.id,
-        label: t(dashboard.label),
-      }))}
+  const touch = useTouchLayout();
+  const tabs = shown.map((dashboard) => ({
+    id: dashboard.id,
+    label: t(dashboard.label),
+  }));
+  const open = (id: string) =>
+    navigate(id === DASHBOARDS[0]!.id ? "/monitoring" : `/monitoring/${id}`);
+  return touch ? (
+    <PhoneChips
+      name="monitoring"
+      tabs={tabs}
       active={active}
-      testId="monitoring"
-      onSelect={(id) =>
-        navigate(id === DASHBOARDS[0]!.id ? "/monitoring" : `/monitoring/${id}`)
-      }
+      onSelect={open}
+      className="pb-3"
     />
+  ) : (
+    <Tabs tabs={tabs} active={active} testId="monitoring" onSelect={open} />
   );
 }
 

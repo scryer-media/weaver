@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod affinity;
+pub mod android_api;
 pub mod backlog_sizing;
 pub mod environment;
 pub mod glob;

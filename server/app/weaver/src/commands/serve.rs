@@ -33,6 +33,8 @@ pub(crate) async fn run(
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
+    #[cfg(target_os = "android")]
+    crate::android_host::start();
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -236,7 +238,11 @@ pub(crate) async fn run(
     .await?;
     let initial_history = recovered_state.initial_history;
     let to_restore = recovered_state.to_restore;
-    let initial_holds = recovered_state.initial_holds;
+    let mut initial_holds = recovered_state.initial_holds;
+    // The device's hold is in force before the first job runs.
+    if crate::android_host::off_wifi() {
+        initial_holds.hold(weaver_server_core::jobs::handle::Hold::wifi());
+    }
     let after_boot = recovered_state.after_boot;
     let crashed = recovered_state.crashed;
     let crashed_torrents = recovered_state.crashed_torrents;
@@ -437,6 +443,13 @@ pub(crate) async fn run(
                 data: PathBuf::from(&config.data_dir),
             }
         });
+        // The servers a job may choose are every configured one, active or
+        // not, read from the settings at each plan and create.
+        let servers_config = shared_config.clone();
+        env.server_ids = Arc::new(move || {
+            let config = servers_config.blocking_read();
+            config.servers.iter().map(|server| server.id).collect()
+        });
         env.capacity = Some(Arc::clone(&storage_capacity));
         env.reserve = pipeline.graph_budget().limits.min_free_bytes;
         env.nntp_changes = Some(handle.subscribe_nntp_clients());
@@ -464,6 +477,12 @@ pub(crate) async fn run(
         env.activity = posting.activity();
         TorrentCreateService::start(db.clone(), env, torrents.clone()).await
     };
+    #[cfg(target_os = "android")]
+    crate::android_host::follow(
+        handle.state().clone(),
+        handle.subscribe_events(),
+        torrents.clone(),
+    );
     let scheduled_resume =
         weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
 
@@ -569,9 +588,10 @@ pub(crate) async fn run(
     // build's embedded snapshot. The refresh is detached: it talks to the
     // network, and an upgrade must stay installable when that fails. With
     // release checks turned off no upgrade can ever start, so the refresh is
-    // not started either: the opt-out means no upgrade traffic at all.
+    // not started either: the opt-out means no upgrade traffic at all. On
+    // Android Weaver never upgrades itself, so it is not started there.
     weaver_server_core::application_upgrade::install_default_rustls_provider();
-    if update_check.enabled() {
+    if update_check.enabled() && !cfg!(target_os = "android") {
         weaver_server_core::application_upgrade::spawn_sigstore_trust_root_priming(proxies.clone());
     }
 

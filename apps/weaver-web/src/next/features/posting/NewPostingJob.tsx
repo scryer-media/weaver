@@ -8,11 +8,13 @@ import {
   CREATE_POSTING_JOB_MUTATION,
   POSTING_LAYERS_QUERY,
   POSTING_PLAN_QUERY,
+  POSTING_SERVER_CHOICES_QUERY,
   SAVE_POSTING_DEFAULTS_MUTATION,
   SAVE_POSTING_PROFILE_MUTATION,
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { FailedRequest } from "@/lib/refusal";
+import { postingIds } from "@/next/testids";
 import { DetailBlock, EmptyState, KeyValueRow } from "../../components/chrome";
 import { Dialog } from "../../components/Dialog";
 import {
@@ -21,6 +23,7 @@ import {
   TextField,
 } from "../../components/controls";
 import { RowIconButton } from "../../components/rows";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { formatCount, formatSize } from "../../data/format";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
@@ -34,19 +37,35 @@ import {
   needsFirstRun,
   parseGroups,
   planEmptyText,
+  planFoldersText,
   recoveryShare,
   type PostingJobDraft,
+  type PostingServerChoice,
+  type PostingServerRoute,
   type PostingSettingsLayer,
 } from "./data";
 import { LayerFields } from "./LayerFields";
+import { PostingServers } from "./PostingServers";
+import {
+  LeftOutFiles,
+  RenamedFiles,
+  type PostingLeftOut,
+  type PostingRenames,
+} from "./RenamedFiles";
 import { postingRefusal } from "./refusal";
+import { ServerPicker } from "./ServerPicker";
 
 export interface PostingLayersData {
   postingDefaults: Partial<PostingSettingsLayer> | null;
   postingProfiles: {
     name: string;
+    servers: number[];
     settings: Partial<PostingSettingsLayer>;
   }[];
+}
+
+export interface PostingServerChoicesData {
+  servers: PostingServerChoice[];
 }
 
 interface PostingPlan {
@@ -60,6 +79,11 @@ interface PostingPlan {
   emptyDirCount: number;
   packsEmptyEntries: boolean;
   par3RecordsEmptyEntries: boolean;
+  renamedFiles: PostingRenames;
+  leftOutFiles: PostingLeftOut;
+  filesInFolders: boolean;
+  foldersNotCarried: boolean;
+  postingServers: PostingServerRoute[];
   settings: { values: Partial<PostingSettingsLayer> };
 }
 
@@ -69,6 +93,7 @@ const EMPTY_DRAFT: PostingJobDraft = {
   inputs: [],
   profile: null,
   overrides: EMPTY_LAYER,
+  servers: null,
 };
 
 /** `over` laid on `under`: each field `over` sets, and the rest from `under`. */
@@ -109,6 +134,7 @@ function FirstRun({
   onSaved: () => void;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   // Newsgroups are typed as a list; the text is kept as typed between changes.
   const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
   const groupsShown =
@@ -169,9 +195,15 @@ function FirstRun({
   return (
     <DetailBlock
       title={t("next.posting.firstRunTitle")}
-      note={t(
-        admin ? "next.posting.firstRunNote" : "next.posting.firstRunNoteJob",
-      )}
+      note={
+        touch
+          ? undefined
+          : t(
+              admin
+                ? "next.posting.firstRunNote"
+                : "next.posting.firstRunNoteJob",
+            )
+      }
     >
       <FieldRows fields={fields} />
       {error ? (
@@ -185,6 +217,7 @@ function FirstRun({
             icon="save"
             disabled={!ready || fetching}
             onClick={() => void save()}
+            testId={postingIds.firstRunSave}
           >
             {t("next.posting.saveAsDefaults")}
           </PrimaryButton>
@@ -201,6 +234,7 @@ function FirstRun({
  */
 export function NewPostingJob({ admin }: { admin: boolean }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const navigate = useNavigate();
   const client = useClient();
   const [{ data: layers, error: layersError }, reexecuteLayers] =
@@ -208,6 +242,11 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const [, createJob] = useMutation(CREATE_POSTING_JOB_MUTATION);
   const [, saveDefaults] = useMutation(SAVE_POSTING_DEFAULTS_MUTATION);
   const [, saveProfile] = useMutation(SAVE_POSTING_PROFILE_MUTATION);
+  // The servers to choose from: the server list answers only an admin key.
+  const [{ data: choices }] = useQuery<PostingServerChoicesData>({
+    query: POSTING_SERVER_CHOICES_QUERY,
+    pause: !admin,
+  });
 
   const [draft, setDraft] = useState<PostingJobDraft>(EMPTY_DRAFT);
   const [plan, setPlan] = useState<PostingPlan | null>(null);
@@ -224,9 +263,11 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const profiles = (layers?.postingProfiles ?? []).map((profile) => ({
     name: profile.name,
     layer: layerOf(profile.settings),
+    servers: profile.servers,
   }));
-  const profile =
-    profiles.find((entry) => entry.name === draft.profile)?.layer ?? null;
+  const chosenProfile = profiles.find((entry) => entry.name === draft.profile);
+  const profile = chosenProfile?.layer ?? null;
+  const profileServers = chosenProfile?.servers ?? [];
 
   const change = (next: Partial<PostingJobDraft>) => {
     setDraft({ ...draft, ...next });
@@ -282,6 +323,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     const result = await saveProfile({
       name,
       settings: layerInput(laid(profile ?? EMPTY_LAYER, draft.overrides)),
+      servers: draft.servers ?? profileServers,
     });
     if (result.error) return failed(result.error);
     setBusy(false);
@@ -340,6 +382,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               <span
                 key={input}
                 className="flex min-w-0 items-center gap-2 font-wv-mono text-[12px]"
+                data-testid={postingIds.input(input)}
               >
                 <span className="min-w-0 flex-1 truncate" title={input}>
                   {input}
@@ -347,6 +390,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 <RowIconButton
                   icon="remove"
                   label={t("next.posting.removeInput")}
+                  testId={postingIds.inputRemove}
                   onClick={() =>
                     change({
                       inputs: draft.inputs.filter((held) => held !== input),
@@ -360,6 +404,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 icon="chooseFile"
                 size="compact"
                 onClick={() => setPicking("file")}
+                testId={postingIds.addFile}
               >
                 {t("next.posting.addFile")}
               </SecondaryButton>
@@ -367,6 +412,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
                 icon="browse"
                 size="compact"
                 onClick={() => setPicking("folder")}
+                testId={postingIds.addFolder}
               >
                 {t("next.posting.addFolder")}
               </SecondaryButton>
@@ -392,6 +438,38 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         onChange: (next) => change({ profile: next === "" ? null : next }),
       },
     },
+    ...(choices
+      ? [
+          {
+            id: "posting-servers",
+            label: t("next.providers.servers"),
+            help: t("next.posting.help.servers"),
+            stacked: true,
+            control: {
+              kind: "custom" as const,
+              control: (
+                <div className="flex flex-col gap-2">
+                  <ServerPicker
+                    value={draft.servers ?? profileServers}
+                    choices={choices.servers}
+                    onChange={(servers) => change({ servers })}
+                  />
+                  {draft.servers !== null && draft.profile !== null ? (
+                    <span>
+                      <SecondaryButton
+                        size="compact"
+                        onClick={() => change({ servers: null })}
+                      >
+                        {t("next.posting.useProfileServers")}
+                      </SecondaryButton>
+                    </span>
+                  ) : null}
+                </div>
+              ),
+            },
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -415,7 +493,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
       </DetailBlock>
       <DetailBlock
         title={t("next.posting.overrides")}
-        note={t("next.posting.overridesNote")}
+        note={touch ? undefined : t("next.posting.overridesNote")}
       >
         <LayerFields
           value={draft.overrides}
@@ -431,26 +509,38 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           <KeyValueRow
             label={t("next.posting.planFiles")}
             value={formatCount(plan.fileCount)}
+            testId={postingIds.planField("files")}
           />
           {plan.archiveName ? (
             <KeyValueRow
               label={t("next.posting.planArchive")}
               value={plan.archiveName}
+              testId={postingIds.planField("archive")}
+            />
+          ) : null}
+          {planFoldersText(t, plan) !== null ? (
+            <KeyValueRow
+              label={t("next.posting.planFolders")}
+              value={planFoldersText(t, plan)}
+              testId={postingIds.planField("folders")}
             />
           ) : null}
           {plan.emptyFileCount + plan.emptyDirCount > 0 ? (
             <KeyValueRow
               label={t("next.posting.planEmpty")}
               value={planEmptyText(t, plan)}
+              testId={postingIds.planField("empty")}
             />
           ) : null}
           <KeyValueRow
             label={t("next.posting.planArticles")}
             value={formatCount(plan.articleCount)}
+            testId={postingIds.planField("articles")}
           />
           <KeyValueRow
             label={t("next.posting.planPayload")}
             value={formatSize(plan.payloadBytes)}
+            testId={postingIds.planField("payload")}
           />
           <KeyValueRow
             label={
@@ -462,13 +552,22 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               </span>
             }
             value={formatSize(plan.recoveryBytes)}
+            testId={postingIds.planField("recovery")}
           />
           <KeyValueRow
             label={t("next.posting.planStaging")}
             value={formatSize(plan.stagingBytes)}
+            testId={postingIds.planField("staging")}
           />
         </DetailBlock>
       ) : null}
+      {plan && plan.renamedFiles.count > 0 ? (
+        <RenamedFiles renames={plan.renamedFiles} />
+      ) : null}
+      {plan && plan.leftOutFiles.count > 0 ? (
+        <LeftOutFiles leftOut={plan.leftOutFiles} />
+      ) : null}
+      {plan ? <PostingServers servers={plan.postingServers} /> : null}
       {error ? (
         <p
           role="alert"
@@ -508,6 +607,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               icon="save"
               disabled={busy || !fieldsValid}
               onClick={() => void saveAsDefaults()}
+              testId={postingIds.saveDefaults}
             >
               {t("next.posting.saveAsDefaults")}
             </SecondaryButton>
@@ -515,6 +615,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
               icon="save"
               disabled={busy || !fieldsValid}
               onClick={() => setProfileName(draft.profile ?? "")}
+              testId={postingIds.saveProfile}
             >
               {t("next.posting.saveAsProfile")}
             </SecondaryButton>
@@ -524,6 +625,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           icon="inspectFile"
           disabled={!canPlan}
           onClick={() => void preview()}
+          testId={postingIds.preview}
         >
           {t("next.posting.preview")}
         </SecondaryButton>
@@ -531,6 +633,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           icon="go"
           disabled={!canPlan || missing.length > 0}
           onClick={() => void start()}
+          testId={postingIds.start}
         >
           {t("next.posting.start")}
         </PrimaryButton>

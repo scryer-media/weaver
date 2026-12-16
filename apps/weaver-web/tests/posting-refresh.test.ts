@@ -69,12 +69,15 @@ interface Shown {
   running: boolean;
   torrentJobs?: boolean;
   torrentRunning?: boolean;
+  revision?: number;
 }
 
-/** The presence the shell holds: no torrent job unless the test says so. */
+/** The presence the shell holds: no torrent job, and the first revision, unless the test says so. */
 const whole = (shown: Shown) => ({
+  available: true,
   torrentJobs: false,
   torrentRunning: false,
+  revision: 0,
   ...shown,
 });
 
@@ -100,12 +103,13 @@ function listRefresh(
   };
 }
 
-test("a torrent job appearing or going changes the presence; nothing else does", () => {
+test("a job of either kind appearing, going or changing changes the presence", () => {
   const none = whole({ jobs: false, running: false });
   assert.equal(presenceChanged(none, { ...none }), false);
   assert.equal(presenceChanged(none, { ...none, torrentJobs: true }), true);
   assert.equal(presenceChanged(none, { ...none, torrentRunning: true }), true);
   assert.equal(presenceChanged(none, { ...none, jobs: true }), true);
+  assert.equal(presenceChanged(none, { ...none, revision: 1 }), true);
 });
 
 test("a torrent job made elsewhere reads the upload list once", () => {
@@ -302,6 +306,46 @@ test("one list refresh reads each loaded page once, with one timer and one liste
   assert.deepEqual(reads, [3, 2, 3], "a page gone is read no more");
 });
 
+test("a job changed or removed elsewhere while others stay reads an idle list once", () => {
+  const clock = fakeTimers();
+  const page = fakeVisibility(true);
+  let reads = 0;
+  const idle = { jobs: true, running: false };
+  const refresh = listRefresh(page, clock, () => reads++, idle);
+
+  refresh.presence({ ...idle, revision: 1 });
+  assert.equal(reads, 1, "a paused job cancelled elsewhere");
+  refresh.presence({ ...idle, revision: 1 });
+  assert.equal(reads, 1, "the same revision reads nothing");
+  refresh.presence({ ...idle, revision: 2 });
+  assert.equal(reads, 2, "one of several settled jobs removed elsewhere");
+  assert.equal(clock.pendingCount(), 0, "and no beat follows");
+
+  // Weaver started again counts from zero: another revision, so one read.
+  refresh.presence({ ...idle, revision: 0 });
+  assert.equal(reads, 3);
+
+  page.show(false);
+  refresh.presence({ ...idle, revision: 1 });
+  assert.equal(reads, 3, "nothing is read while hidden");
+  page.show(true);
+  assert.equal(reads, 4, "one read on return");
+});
+
+test("a job changing while a run is under way adds no read to the beat", () => {
+  const clock = fakeTimers();
+  const page = fakeVisibility(true);
+  let reads = 0;
+  const running = { jobs: true, running: true };
+  const refresh = listRefresh(page, clock, () => reads++, running);
+
+  refresh.presence({ ...running, revision: 1 });
+  refresh.presence({ ...running, revision: 2 });
+  assert.equal(reads, 0);
+  clock.advance(PERIOD);
+  assert.equal(reads, 1);
+});
+
 const DETAIL_PERIOD = 2_000;
 
 test("a job that cannot move by itself is read on presence changes and on return, not on a beat", () => {
@@ -315,7 +359,7 @@ test("a job that cannot move by itself is read on presence changes and on return
     clock.timers,
   );
   refresh.update(
-    { jobs: true, running: false },
+    whole({ jobs: true, running: false }),
     postingChangesItself("PAUSED"),
   );
 
@@ -323,17 +367,20 @@ test("a job that cannot move by itself is read on presence changes and on return
   assert.equal(reads, 0);
   assert.equal(clock.pendingCount(), 0);
 
-  refresh.update({ jobs: true, running: true }, postingChangesItself("PAUSED"));
+  refresh.update(
+    whole({ jobs: true, running: true }),
+    postingChangesItself("PAUSED"),
+  );
   assert.equal(reads, 1, "a run started elsewhere reads the job once");
   refresh.update(
-    { jobs: false, running: false },
+    whole({ jobs: false, running: false }),
     postingChangesItself("PAUSED"),
   );
   assert.equal(reads, 2, "a job removed elsewhere reads it once");
 
   page.show(false);
   refresh.update(
-    { jobs: true, running: false },
+    whole({ jobs: true, running: false }),
     postingChangesItself("POSTED"),
   );
   assert.equal(reads, 2, "nothing while hidden");
@@ -352,20 +399,20 @@ test("a job that can move by itself is polled, and a presence change adds no rea
     clock.timers,
   );
   refresh.update(
-    { jobs: true, running: true },
+    whole({ jobs: true, running: true }),
     postingChangesItself("POSTING"),
   );
   clock.advance(DETAIL_PERIOD);
   assert.equal(reads, 1);
   refresh.update(
-    { jobs: true, running: false },
+    whole({ jobs: true, running: false }),
     postingChangesItself("POSTING"),
   );
   assert.equal(reads, 1, "the beat covers it");
 
   // The poll found it posted: the beat stops, and nothing more is read.
   refresh.update(
-    { jobs: true, running: false },
+    whole({ jobs: true, running: false }),
     postingChangesItself("POSTED"),
   );
   assert.equal(reads, 1);

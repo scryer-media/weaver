@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::BufRead;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 use std::sync::{MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,8 +23,8 @@ mod socket_use;
 
 enum TestArticle {
     Body(Vec<u8>),
-    // Only the s2n socket-slice test, which does not build on Windows.
-    #[cfg(not(windows))]
+    // Only the s2n socket-slice test, which is not built under `rustls_tls`.
+    #[cfg(not(rustls_tls))]
     DelayedInitial {
         data: Vec<u8>,
         delay: Duration,
@@ -37,13 +37,13 @@ enum TestArticle {
     },
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn s2n_test_guard() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 fn assert_s2n_socket_timeout_slice(conn: &BlockingNntpConnection) {
     let BlockingTransport::S2n(stream) = &conn.transport else {
         panic!("expected blocking S2N transport");
@@ -238,7 +238,7 @@ fn spawn_tls_nntp_server_with_upgrade(
                                 stream.get_mut().write_all(&yenc_body(data)).await?;
                                 stream.get_mut().write_all(b".\r\n").await?;
                             }
-                            #[cfg(not(windows))]
+                            #[cfg(not(rustls_tls))]
                             Some(TestArticle::DelayedInitial { data, delay }) => {
                                 tokio::time::sleep(*delay).await;
                                 if stream
@@ -327,7 +327,7 @@ fn spawn_tls_nntp_server_with_upgrade(
     (config, handle, ca_path)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 // Forwards the session until the first large TLS record, sends half of it,
 // and then holds the connection open until the client closes it: only the
 // client's own budget can end its read of that record.
@@ -1064,6 +1064,57 @@ fn blocking_pipelined_setup_maps_a_rejected_password() {
     handle.join().unwrap();
 }
 
+// On a server known to pipeline, whose setup would send a GROUP after the
+// login, a refused AUTHINFO keeps the server's own reply line with the login
+// hidden in it, and nothing
+// after the refused line is sent.
+#[test]
+fn a_refused_login_in_pipelined_setup_keeps_the_servers_reply() {
+    for (auth, code, text) in [
+        (
+            vec![
+                ("AUTHINFO USER user", &b"381 password\r\n"[..]),
+                (
+                    "AUTHINFO PASS pass",
+                    &b"481 Authentication failed for user\r\n"[..],
+                ),
+            ],
+            481,
+            "Authentication failed for ***",
+        ),
+        (
+            vec![(
+                "AUTHINFO USER user",
+                &b"502 Access denied, no posting\r\n"[..],
+            )],
+            502,
+            "Access denied, no posting",
+        ),
+    ] {
+        let (port, handle) = spawn_blocking_pipelined_setup_server(auth, vec![], b"");
+        crate::server_caps::note_group_required("127.0.0.1", port);
+
+        let (result, refusal) = crate::blocking::with_setup_refusal(|| {
+            BlockingNntpConnection::connect_for_group(
+                &blocking_pipelined_setup_config(port),
+                Some("alt.test"),
+            )
+        });
+
+        assert!(result.is_err(), "{code}: the login is refused");
+        assert_eq!(
+            refusal,
+            Some(crate::blocking::SetupRefusal {
+                login: true,
+                code,
+                text: text.to_owned(),
+            })
+        );
+        handle.join().unwrap();
+        crate::server_caps::forget("127.0.0.1", port);
+    }
+}
+
 fn tls_lane_reads_single_body_response(backend: NntpTlsBackend) {
     let (config, handle, ca_path) = spawn_tls_nntp_server(vec![(
         "<solo@test>",
@@ -1264,6 +1315,66 @@ fn tls_pipeline_failure_drains_permits_before_any_reuse(backend: NntpTlsBackend)
     let _ = std::fs::remove_file(ca_path);
 }
 
+// A TLS server answers 441 part way through an article and hangs up: the
+// send fails, and the refusal behind it is still read. Windows may discard
+// it with the connection.
+#[cfg(not(windows))]
+fn tls_lane_keeps_a_refusal_behind_a_broken_send(backend: NntpTlsBackend) {
+    let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified_key.signing_key.serialize_der(),
+    ));
+    let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
+    let server_config = RustlsServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certified_key.cert.der().clone()], key)
+        .unwrap();
+    let ca_path = unique_ca_path("blocking-refusal-ca");
+    std::fs::write(&ca_path, certified_key.cert.pem()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let session = tokio_rustls::rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+        let mut tls =
+            std::io::BufReader::new(tokio_rustls::rustls::StreamOwned::new(session, socket));
+        tls.get_mut().write_all(b"200 posting allowed\r\n").unwrap();
+        loop {
+            let mut line = String::new();
+            tls.read_line(&mut line).unwrap();
+            if line.starts_with("POST") {
+                break;
+            }
+            tls.get_mut().write_all(b"500 what\r\n").unwrap();
+        }
+        tls.get_mut().write_all(b"340 send article\r\n").unwrap();
+        io::Read::read_exact(&mut tls, &mut [0; 4096]).unwrap();
+        tls.get_mut().write_all(b"441 Posting failed\r\n").unwrap();
+    });
+    let config = ServerConfig {
+        host: "localhost".into(),
+        port,
+        tls: true,
+        tls_ca_cert: Some(ca_path.clone()),
+        ..ServerConfig::default()
+    };
+
+    let mut conn = connect_with_backend(&config, backend);
+    assert_eq!(conn.send_command(&Command::Post).unwrap().code.raw(), 340);
+    let article = vec![b'a'; 64 << 20];
+    let deadline = Instant::now() + conn.command_timeout;
+    conn.write_bytes_before(&article, deadline).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(
+        conn.refusal_waiting(),
+        Some((441, "Posting failed".to_string()))
+    );
+    drop(conn);
+    let _ = std::fs::remove_file(ca_path);
+}
+
 fn tls_lane_reports_truncated_response(backend: NntpTlsBackend) {
     let (config, handle, ca_path) = spawn_tls_nntp_server(vec![(
         "<truncated@test>",
@@ -1371,7 +1482,7 @@ fn blocking_starttls_rustls_reads_a_body_after_the_upgrade() {
     starttls_lane_reads_a_body_after_the_upgrade(NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_starttls_s2n_reads_a_body_after_the_upgrade() {
     let _guard = s2n_test_guard();
@@ -1406,7 +1517,7 @@ fn blocking_rustls_reports_its_cipher_suite_and_capabilities_round_trip() {
     );
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_reports_its_cipher_suite_and_capabilities_round_trip() {
     let _guard = s2n_test_guard();
@@ -1617,54 +1728,67 @@ fn blocking_rustls_rate_wait_is_excluded_from_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
+#[cfg(not(windows))]
+#[test]
+fn blocking_rustls_keeps_a_refusal_behind_a_broken_send() {
+    tls_lane_keeps_a_refusal_behind_a_broken_send(NntpTlsBackend::ManualRustls);
+}
+
+#[cfg(not(any(rustls_tls, windows)))]
+#[test]
+fn blocking_s2n_keeps_a_refusal_behind_a_broken_send() {
+    let _guard = s2n_test_guard();
+    tls_lane_keeps_a_refusal_behind_a_broken_send(NntpTlsBackend::S2n);
+}
+
 #[test]
 fn blocking_rustls_pipeline_failure_drains_transfer_permits() {
     tls_pipeline_failure_drains_permits_before_any_reuse(NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reads_single_body_response() {
     let _guard = s2n_test_guard();
     tls_lane_reads_single_body_response(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reads_pipelined_body_responses() {
     let _guard = s2n_test_guard();
     tls_lane_reads_pipelined_body_responses(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_delivers_decoded_batches_to_chunk_callback() {
     let _guard = s2n_test_guard();
     tls_lane_delivers_decoded_batches_to_chunk_callback(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_reads_large_pipelined_body_responses() {
     let _guard = s2n_test_guard();
     tls_lane_reads_large_pipelined_body_responses(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reports_missing_article() {
     let _guard = s2n_test_guard();
     tls_lane_reports_missing_article(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_fd_reports_truncated_response() {
     let _guard = s2n_test_guard();
     tls_lane_reports_truncated_response(NntpTlsBackend::S2n);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_delayed_initial_consumes_active_budget() {
     let _guard = s2n_test_guard();
@@ -1688,7 +1812,7 @@ fn blocking_s2n_delayed_initial_consumes_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_retries_socket_slices_within_active_budget() {
     let _guard = s2n_test_guard();
@@ -1718,7 +1842,7 @@ fn blocking_s2n_retries_socket_slices_within_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn blocking_s2n_partial_tls_record_respects_active_budget() {
     let _guard = s2n_test_guard();

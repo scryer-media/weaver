@@ -12,7 +12,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
-use weaver_server_posting::UploadActivity;
+use weaver_server_posting::{UPLOADS_UNAVAILABLE, UploadActivity};
 use weaver_server_posting_store::{
     NewUploadJob, TorrentOptions, TorrentTexts, UploadJobRow, UploadKind, UploadStatus,
 };
@@ -45,6 +45,21 @@ impl Rig {
         std::fs::write(root.join("a.bin"), vec![7u8; 40_000]).unwrap();
         std::fs::write(root.join("sub/b.bin"), vec![9u8; 70_000]).unwrap();
         root
+    }
+
+    // Turn the torrent client on or off, as saving the setting does.
+    async fn switch_torrents(&self, enabled: bool) {
+        let settings = TorrentSettings {
+            upload_cap: None,
+            complete_dir: self.dir.path().join("complete"),
+            categories: Default::default(),
+            seeding: None,
+            torrent: TorrentConfig {
+                enabled,
+                ..TorrentConfig::default()
+            },
+        };
+        self.torrents.as_ref().unwrap().set_settings(settings).await;
     }
 
     fn row(&self, id: u64) -> UploadJobRow {
@@ -238,6 +253,7 @@ fn stored_job_as(
                 plan_format,
                 plan,
                 tags: Vec::new(),
+                servers: Vec::new(),
             },
             TorrentOptions {
                 source_path: source.to_string_lossy().into_owned(),
@@ -417,6 +433,40 @@ async fn a_preview_lays_out_pieces_and_a_bad_piece_size_is_refused() {
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Some("TORRENT_INVALID_PIECE_SIZE"));
+}
+
+// Torrents are on, and the server has no uploads: no torrent is made, and one
+// left queued by another server is not hashed.
+#[tokio::test]
+async fn a_server_without_uploads_makes_no_torrent() {
+    let rig = rig(true).await;
+    let source = rig.source("None");
+    rig.service.shutdown().await;
+    let listing = create::list_source(&source, false).unwrap();
+    let left = stored_job(rig.service.store(), &source, snapshot::encode(&listing));
+    let mut env = TorrentCreateEnv::new(rig.dir.path().join("data"));
+    env.activity = UploadActivity::new(false);
+    let service = TorrentCreateService::start(rig.db.clone(), env, rig.torrents.clone()).await;
+    let rig = Rig { service, ..rig };
+    let refusals = [
+        rig.service.create(request(&source)).await.unwrap_err(),
+        rig.service.plan(request(&source)).await.unwrap_err(),
+        rig.service
+            .add_tracker_copy(left, Vec::new())
+            .await
+            .unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+    }
+    rig.service
+        .looks()
+        .wait_for(|looks| *looks >= 1)
+        .await
+        .unwrap();
+    assert_eq!(rig.row(left).status, UploadStatus::Queued);
+    rig.service.remove(left).await.unwrap();
+    rig.service.shutdown().await;
 }
 
 #[tokio::test]
@@ -671,6 +721,54 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
     assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
 }
 
+// A shutdown that comes once a job is picked, before it is registered as
+// running, starts nothing: the job stays queued for the next start.
+#[tokio::test]
+async fn a_job_picked_as_the_service_stops_is_not_started() {
+    let (mut gate, hold) = gate(RunPoint::Picked);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("Stopping");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+
+    let mut stopping = std::pin::pin!(rig.service.shutdown());
+    tokio::select! {
+        biased;
+        () = &mut stopping => panic!("the runner is held"),
+        () = std::future::ready(()) => {}
+    }
+    gate.release.send(()).unwrap();
+    stopping.await;
+
+    let row = rig.row(job.id);
+    assert_eq!(row.status, UploadStatus::Queued);
+    assert_eq!(row.started_at, None);
+    assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+}
+
+// The same when torrents go off: the job waits queued until they are on.
+#[tokio::test]
+async fn a_job_picked_as_torrents_go_off_is_not_started() {
+    let (mut gate, hold) = gate(RunPoint::Picked);
+    let rig = rig_held(true, Some(hold)).await;
+    let source = rig.source("SwitchedOff");
+    let job = rig.service.create(request(&source)).await.unwrap();
+    gate.reached.recv().await.unwrap();
+
+    rig.switch_torrents(false).await;
+    let mut looks = rig.service.looks();
+    gate.release.send(()).unwrap();
+    looks.changed().await.unwrap();
+    let row = rig.row(job.id);
+    assert_eq!(row.status, UploadStatus::Queued);
+    assert_eq!(row.started_at, None);
+
+    drop(gate);
+    rig.switch_torrents(true).await;
+    let row = rig.settled(job.id).await;
+    assert_eq!(row.status, UploadStatus::Created, "{:?}", row.error_text);
+}
+
 // A run is registered in the same look that starts it: held before its
 // hashing, the job is preparing and running, a remove is refused, and a
 // pause stops it. It waits paused, nothing hashed is kept and no .torrent
@@ -706,10 +804,8 @@ async fn a_job_paused_while_hashing_waits_paused_with_nothing_made() {
 }
 
 // A job whose hash waits for a read turn of its volume, every turn held
-// elsewhere, is paused all the same: the pause wakes the wait, and the job
-// waits paused with nothing made.
-#[tokio::test]
-async fn a_job_waiting_for_a_read_turn_is_paused() {
+// until what is given back with it is dropped.
+async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphorePermit) {
     let dir = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
         [
@@ -732,19 +828,43 @@ async fn a_job_waiting_for_a_read_turn_is_paused() {
     // the same one; every one of its turns held.
     let volume = capacity.read_volume(&source);
     let reads = capacity.volume_reads(&volume);
-    assert!(!reads.whole_pieces());
     let turns = Arc::clone(reads.turns());
     let all = u32::try_from(turns.available_permits()).unwrap();
-    let _held = turns.acquire_many_owned(all).await.unwrap();
+    let held = turns.acquire_many_owned(all).await.unwrap();
 
     let job = rig.service.create(request(&source)).await.unwrap();
     gate.reached.recv().await.unwrap();
     gate.release.send(()).unwrap();
+    (rig, job, held)
+}
+
+// A job whose hash waits for a read turn of its volume, every turn held
+// elsewhere, is paused all the same: the pause wakes the wait, and the job
+// waits paused with nothing made.
+#[tokio::test]
+async fn a_job_waiting_for_a_read_turn_is_paused() {
+    let (rig, job, _held) = waiting_for_a_turn().await;
     rig.service.pause(job.id).await.unwrap();
     let row = rig.at(job.id, UploadStatus::Paused).await;
     assert_eq!(row.error_code, None);
     assert_eq!(rig.service.hashed_pieces(job.id), None, "the run ended");
     assert_eq!(rig.torrent_files(), Vec::<PathBuf>::new());
+}
+
+// Torrents going off stop the run under way though the client has no
+// torrent: its job goes back to the queue, and runs once they are on.
+#[tokio::test]
+async fn torrents_going_off_stop_a_run_and_coming_on_start_it_again() {
+    let (rig, job, held) = waiting_for_a_turn().await;
+    assert!(rig.db.list_torrents().unwrap().is_empty());
+    rig.switch_torrents(false).await;
+    let row = rig.at(job.id, UploadStatus::Queued).await;
+    assert_eq!(row.error_code, None);
+
+    drop(held);
+    rig.switch_torrents(true).await;
+    let row = rig.settled(job.id).await;
+    assert_eq!(row.status, UploadStatus::Created, "{:?}", row.error_text);
 }
 
 // A job deleted while hashing goes with anything it made; the source stays
@@ -850,6 +970,50 @@ async fn torrent_jobs_are_kept_for_upload_presence() {
     assert!(!activity.presence().torrent_running, "the run ended");
     rig.service.remove(job.id).await.unwrap();
     assert_eq!(activity.presence(), Default::default());
+}
+
+// The first job, kept as failed, counts as a torrent job at once: its
+// failure shows though nothing else changes after it.
+#[tokio::test]
+async fn a_job_kept_as_failed_counts_for_upload_presence() {
+    let rig = rig(true).await;
+    let (missing, activity) = (rig.dir.path().join("missing"), rig.activity.clone());
+    assert!(!activity.presence().torrent_jobs);
+    let error = ("SOURCE_MISSING".to_owned(), "it is not there".to_owned());
+    let row = rig
+        .service
+        .create_failed(request(&missing), error)
+        .await
+        .unwrap();
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert!(activity.presence().torrent_jobs);
+}
+
+// A queued job cancelled while another runs and others stay leaves the
+// presence as it was and moves the revision once, so a reader of the list
+// knows to read it again.
+#[tokio::test]
+async fn cancelling_one_of_several_jobs_moves_the_revision() {
+    let (mut gate, hold) = gate(RunPoint::Hashing);
+    let rig = rig_held(true, Some(hold)).await;
+    let running = rig
+        .service
+        .create(request(&rig.source("First")))
+        .await
+        .unwrap();
+    gate.reached.recv().await.unwrap();
+    let queued = rig
+        .service
+        .create(request(&rig.source("Second")))
+        .await
+        .unwrap();
+    let activity = rig.activity.clone();
+    let (presence, revision) = (activity.presence(), activity.revision());
+    rig.service.cancel(queued.id).await.unwrap();
+    assert_eq!(activity.presence(), presence);
+    assert_eq!(activity.revision(), revision + 1);
+    gate.release.send(()).unwrap();
+    rig.settled(running.id).await;
 }
 
 // Every thread reads at once only on a volume known to be solid-state; any

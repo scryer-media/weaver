@@ -12,6 +12,7 @@ export const nextDe: LocaleDictionary = {
   "next.nav.monitoring": "Überwachung",
   "next.nav.logs": "Protokolle",
   "next.nav.analyzer": "Analyse",
+  "next.nav.thisDevice": "Dieses Gerät",
   "next.shell.closeNavigation": "Navigation schließen",
   "next.shell.openNavigation": "Navigation öffnen",
   "next.shell.signOut": "Abmelden",
@@ -69,6 +70,7 @@ export const nextDe: LocaleDictionary = {
   "next.attention.quotaReached": "Anbieter-Kontingent erreicht",
   "next.attention.scheduleHold":
     "Downloads werden durch einen Zeitplan angehalten",
+  "next.attention.waitingForWifi": "Warten auf WLAN",
   "next.attention.resumes": "weiter um {{time}}",
   "next.provider.state.healthy": "fehlerfrei",
   "next.provider.state.degraded": "beeinträchtigt",
@@ -573,6 +575,7 @@ export const nextDe: LocaleDictionary = {
   "next.analyzer.report": "Bericht",
   "next.job.download": "Herunterladen",
   "next.job.downloadFileTitle": "{{name}} herunterladen",
+  "next.job.openFileTitle": "{{name}} öffnen",
   "next.job.fileSaving": "{{name}} wird gespeichert",
   "next.job.copiedPath": "Pfad von {{name}} kopiert",
   "next.job.copy": "Kopieren",
@@ -2462,6 +2465,10 @@ export const nextDe: LocaleDictionary = {
     "{{profile}} prüft DNSSEC, und nur die Auflösungen eines WireGuard-Tunnels lassen sich prüfen, daher schlagen die Verbindungen dieses Abschnitts fehl.",
   "next.networking.flow.dnsEditProfile": "DNS-Profil {{profile}} bearbeiten",
   "next.networking.flow.dnsEditList": "DNS-Serverliste {{list}} bearbeiten",
+  "next.networking.flow.fallbackInUse": "Ausweichweg aktiv",
+  "next.networking.flow.fallbacks.one": "{{count}} Ausweichweg",
+  "next.networking.flow.fallbacks.other": "{{count}} Ausweichwege",
+  "next.networking.flow.noFallback": "Kein Ausweichweg",
   "next.networking.flow.killSwitchNote": "kein Proxy, direkt ist aus",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · Pool",
@@ -2719,6 +2726,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.stated.HELD_SCHEDULED": "Durch den Zeitplan angehalten",
   "next.torrents.stated.HELD_SPEED_TEST":
     "Für einen Geschwindigkeitstest angehalten",
+  "next.torrents.stated.HELD_WIFI": "Angehalten, bis WLAN wieder da ist",
   "next.torrents.stated.FETCH_TRACKERS": "Frage Tracker nach Peers",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frage Tracker, DHT und LSD nach Peers",
@@ -2914,6 +2922,8 @@ export const nextDe: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Pausiert hinzufügen",
   "next.addNzb.existingDir": "Fortsetzen aus",
+  "next.addNzb.chooseFile": "Datei wählen",
+  "next.addNzb.pasteLink": "Link einfügen",
   "next.networking.egress.quota": "Kontingent",
   "next.networking.egress.enabled": "Aktiviert",
   "next.networking.egress.systemHelp":
@@ -3275,6 +3285,8 @@ export const nextDe: LocaleDictionary = {
   "next.overview.dataPeriods":
     "Woche {{week}} · Monat {{month}} · gesamt {{all}}",
   "next.overview.last30": "Letzte 30 Tage",
+  "next.overview.minuteAgo": "vor 1 Min.",
+  "next.overview.speedTrail": "Download-Geschwindigkeit der letzten Minute",
   "next.overview.allUp": "alle erreichbar",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Läuft",
@@ -3633,8 +3645,47 @@ export const nextDe: LocaleDictionary = {
     "Posting-Route ist nicht verfügbar",
   "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE":
     "Server nicht erreichbar; es wird weiter versucht",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server hatte Verbindungsfehler; Warten auf neuen Verbindungsversuch",
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Alle Serververbindungen sind belegt; es wird auf eine gewartet",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server gibt derzeit keine Verbindung; neuer Versuch in Kürze",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server hat die Anmeldung abgelehnt; Warten auf neuen Versuch",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server hat das Posten abgelehnt; Warten auf neuen Versuch",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Jeder Server hat das Konto oder die Anmeldung abgelehnt",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Jeder Server hat das Posten abgelehnt",
+  "next.posting.reason.REJECTED":
+    "Der Server hat einen Artikel abgelehnt, auch unter einer neuen Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Ein Artikel wurde nach dem Posten nie auf dem Server gefunden",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Ein Artikel wurde nach Serverfehlern zu oft erneut gesendet",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Der Server hat einen Artikel zu oft mit Fehlern beantwortet",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Die Verbindung eines Artikels ist zu oft abgebrochen",
+  "next.posting.reason.INPUT_CHANGED":
+    "Eine Eingabedatei hat sich während des Postens geändert",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Eine Eingabedatei konnte während des Postens nicht gelesen werden",
+  "next.posting.lastTry": "Letzter Versuch",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.stage": "Phase",
+  "next.posting.lastTry.reply": "Letzte Antwort",
+  "next.posting.lastTry.sends": "Sendungen",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.posting.stage.DIAL": "Verbinden",
+  "next.posting.stage.LOGIN": "Anmelden",
+  "next.posting.stage.AT_POST": "Bei POST",
+  "next.posting.stage.SENDING": "Artikel wird gesendet",
+  "next.posting.stage.AWAITING_REPLY": "Warten auf die Antwort",
+  "next.posting.stage.CHECK": "Prüfen",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.firstRunNote":
@@ -3661,6 +3712,19 @@ export const nextDe: LocaleDictionary = {
   "next.posting.planPayload": "Nutzdaten",
   "next.posting.planRecovery": "Wiederherstellung",
   "next.posting.planStaging": "Platz für Zwischendaten",
+  "next.posting.serverPostingRoute": "Posting-Route: {{name}}",
+  "next.posting.serverDownloadRoute": "Download-Route: {{name}}",
+  "next.posting.noPostingServers": "Kein Server darf posten.",
+  "next.posting.allPostingServers": "Alle Server, die Posten erlauben",
+  "next.posting.useProfileServers": "Server des Profils verwenden",
+  "next.posting.addServer": "Server hinzufügen",
+  "next.posting.removeServer": "Server entfernen",
+  "next.posting.serverMayNotPost": "Kann jetzt nicht posten",
+  "next.posting.serverGone": "Server {{id}}, gelöscht",
+  "next.posting.help.servers":
+    "Die Server, auf die der Auftrag postet, in dieser Reihenfolge. Ohne Auswahl jeder Server, der Posten erlaubt, nach Priorität.",
+  "next.posting.help.profileServers":
+    "Die Server, auf die die Aufträge des Profils posten, in dieser Reihenfolge. Ohne Auswahl jeder Server, der Posten erlaubt, nach Priorität.",
   "next.posting.preview": "Vorschau",
   "next.posting.start": "Starten",
   "next.posting.profileName": "Profilname",
@@ -3738,6 +3802,31 @@ export const nextDe: LocaleDictionary = {
   "next.posting.planEmptyFiles.other": "{{count}} Dateien",
   "next.posting.planEmptyFolders.one": "{{count}} Ordner",
   "next.posting.planEmptyFolders.other": "{{count}} Ordner",
+  "next.posting.renamedTitle.one":
+    "{{count}} Datei erhält einen geänderten Namen",
+  "next.posting.renamedTitle.other":
+    "{{count}} Dateien erhalten einen geänderten Namen",
+  "next.posting.renamedMore.one": "{{count}} weitere, nicht aufgeführt",
+  "next.posting.renamedMore.other": "{{count}} weitere, nicht aufgeführt",
+  "next.posting.renameReason.NOT_UTF8": "Kein UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Steuerzeichen",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "In PAR3 nicht erlaubt",
+  "next.posting.renameReason.TOO_LONG": "Zu lang für eine Kopfzeile",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Gleicher Name wie eine andere Datei",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Gleicher Name wie eine Datei in einem anderen Ordner",
+  "next.posting.renameSetName":
+    "Im Wiederherstellungssatz oder Archiv: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} Systemdatei ausgelassen",
+  "next.posting.leftOutTitle.other": "{{count}} Systemdateien ausgelassen",
+  "next.posting.leftOutNote":
+    "Dateien, die das Betriebssystem neben Ihren Dateien ablegt, etwa .DS_Store oder Thumbs.db, werden nicht gepostet.",
+  "next.posting.planFolders": "Ordner",
+  "next.posting.planFoldersKept":
+    "Dateien werden unter ihrem eigenen Namen gepostet; nur der Wiederherstellungssatz oder das Archiv behält ihre Ordner.",
+  "next.posting.planFoldersLost":
+    "Dateien werden unter ihrem eigenen Namen gepostet, und nichts behält ihre Ordner: Ein Download legt alle in einen Ordner.",
   "next.posting.planRecoveryNote":
     "Die mit dem Auftrag geposteten Wiederherstellungsdateien: {{share}} der Nutzdaten.",
   "next.posting.planRecoveryNoteBare":
@@ -3765,4 +3854,11 @@ export const nextDe: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Aus verlassen Posts den Server über eine eigene Route, unten festgelegt.",
   "next.providers.testPosting": "Posting-Route testen",
+  "next.nav.more": "Mehr",
+  "next.shell.mainNavigation": "Hauptnavigation",
+  "next.more.tools": "Werkzeuge",
+  "next.downloads.leftShort": "{{size}} übrig",
+  "next.downloads.left.one": "Noch {{count}} Download",
+  "next.downloads.left.other": "Noch {{count}} Downloads",
+  "next.appearance.customProgress": "Eigene",
 };

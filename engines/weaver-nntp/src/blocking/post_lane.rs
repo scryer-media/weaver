@@ -19,6 +19,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::login_text::{error_without_login, without_login};
 use super::{BlockingNntpConnection, MIN_TIMEOUT, clone_nntp_error};
 use crate::commands::Command;
 use crate::connection::ServerConfig;
@@ -49,9 +50,36 @@ pub enum PostPoint {
 pub struct PostFailure {
     pub point: PostPoint,
     pub error: NntpError,
+    // The connection's route went away under it (see
+    // `ConnectionOutcome::route_lost`): a failure of its transport then says
+    // nothing of the server.
+    pub route_lost: bool,
+    // The server's reply line behind the failure, when it answered: its
+    // code and text, the lane's own login hidden in it. Of an article cut
+    // short it is the refusal the server sent before its connection went;
+    // `error` is still the connection's, and the verdict with it.
+    pub reply: Option<(u16, String)>,
 }
 
 impl PostFailure {
+    // A failure at `point`, on a connection whose route stands.
+    pub fn new(point: PostPoint, error: NntpError) -> Self {
+        Self {
+            point,
+            error,
+            route_lost: false,
+            reply: None,
+        }
+    }
+
+    // A failure at `point` that is the server's reply `code` and `text`.
+    fn answered(point: PostPoint, code: u16, text: &str, error: NntpError) -> Self {
+        Self {
+            reply: Some((code, text.to_string())),
+            ..Self::new(point, error)
+        }
+    }
+
     pub fn verdict(&self) -> PostVerdict {
         post_verdict(self)
     }
@@ -77,10 +105,14 @@ pub enum PostDisposition {
 }
 
 // A failed POST's disposition, and whether its connection may post again.
+// `route_lost` when the failure is the loss of the connection's route, not
+// a fault of the server: it is booked against neither the server nor its
+// redial backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PostVerdict {
     pub disposition: PostDisposition,
     pub keep_connection: bool,
+    pub route_lost: bool,
 }
 
 // What a failure means for its article. A connection is kept only when the
@@ -95,11 +127,19 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
         (NntpError::PostingFailed { .. }, PostPoint::BeforeArticle | PostPoint::AwaitingReply) => {
             (PostDisposition::Rejected, true)
         }
+        // A 437 to the article ("article rejected") is a refusal of the
+        // article, as a 441 is; a 436 is not, and is checked for.
+        (NntpError::UnexpectedResponse { code, .. }, PostPoint::AwaitingReply)
+            if code.raw() == 437 =>
+        {
+            (PostDisposition::Rejected, true)
+        }
         (NntpError::TlsRequired, _) => (PostDisposition::ServerConfiguration, false),
         (
             NntpError::AuthenticationFailed
             | NntpError::AuthenticationRejected
-            | NntpError::AccessDenied,
+            | NntpError::AccessDenied
+            | NntpError::GreetingAccessDenied,
             _,
         ) => (PostDisposition::WaitForCredentials, false),
         (NntpError::TooManyConnections | NntpError::ServerOverLimit { .. }, _) => {
@@ -113,9 +153,24 @@ pub fn post_verdict(failure: &PostFailure) -> PostVerdict {
         }
         (_, PostPoint::AwaitingReply) => (PostDisposition::CheckBeforeResend, false),
     };
+    // Only a failure of the connection itself is the route's: an answer the
+    // server gave, however it reads, is the server's.
+    let route_lost = failure.route_lost
+        && !matches!(
+            failure.error,
+            NntpError::UnexpectedResponse { .. }
+                | NntpError::MalformedResponse(_)
+                | NntpError::PostingFailed { .. }
+                | NntpError::Stopped
+        )
+        && matches!(
+            disposition,
+            PostDisposition::ResendSameId | PostDisposition::CheckBeforeResend
+        );
     PostVerdict {
         disposition,
         keep_connection,
+        route_lost,
     }
 }
 
@@ -215,6 +270,20 @@ impl BlockingPostLane {
         self.server_id
     }
 
+    // The host the lane is connected to, as the server's settings name it.
+    pub fn host(&self) -> &str {
+        &self.conn.host
+    }
+
+    // The lane's route reports the stream aborted under it, as a route that
+    // went away does: see `ConnectionOutcome::route_lost`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_route_for_test(&mut self) {
+        let route = Arc::new(weaver_tunnel::bridge::ConnectionOutcome::default());
+        route.route_lost();
+        self.conn.route_outcome = Some(route);
+    }
+
     pub fn stable_server_id(&self) -> StableServerId {
         self.stable_server_id
     }
@@ -300,10 +369,7 @@ impl BlockingPostLane {
                 .lost
                 .as_ref()
                 .map_or(NntpError::ConnectionClosed, clone_nntp_error);
-            return Err(PostFailure {
-                point: PostPoint::BeforeArticle,
-                error,
-            });
+            return Err(self.on_route(PostFailure::new(PostPoint::BeforeArticle, error)));
         }
         if let Err(failure) = self.offer() {
             return Err(self.failed(failure));
@@ -323,11 +389,39 @@ impl BlockingPostLane {
     }
 
     // A failure of this lane's POST: a connection the server left in an
-    // unknown place is not used again.
+    // unknown place is not used again. What it quotes of the server's reply
+    // does not carry the lane's login.
     fn failed(&mut self, failure: PostFailure) -> PostFailure {
+        let mut failure = self.on_route(failure);
+        if failure.point == PostPoint::Sending && failure.reply.is_none() {
+            failure.reply = self.conn.refusal_waiting();
+        }
+        let login = self.login();
+        failure.error = error_without_login(failure.error, login);
+        failure.reply = failure
+            .reply
+            .map(|(code, text)| (code, without_login(&text, login)));
         if !failure.verdict().keep_connection {
             self.lose(clone_nntp_error(&failure.error));
         }
+        failure
+    }
+
+    // The name and password the lane logged in with, when it did.
+    fn login(&self) -> Option<(&str, &str)> {
+        self.conn
+            .credentials
+            .as_ref()
+            .map(|(name, password)| (name.as_str(), password.as_str()))
+    }
+
+    // `failure`, marked when the connection's route went away under it.
+    fn on_route(&self, mut failure: PostFailure) -> PostFailure {
+        failure.route_lost = self
+            .conn
+            .route_outcome
+            .as_ref()
+            .is_some_and(|route| route.lost_route());
         failure
     }
 
@@ -360,7 +454,7 @@ impl BlockingPostLane {
 
     // POST, and the server's offer to take the article (340).
     fn offer(&mut self) -> std::result::Result<(), PostFailure> {
-        let at = |point| move |error| PostFailure { point, error };
+        let at = |point| move |error| PostFailure::new(point, error);
 
         let before = self.conn.command_bytes_sent;
         let written = self.conn.write_command_frame(&Command::Post);
@@ -392,10 +486,12 @@ impl BlockingPostLane {
                     "server refuses posting"
                 );
             }
-            return Err(PostFailure {
-                point: PostPoint::BeforeArticle,
+            return Err(PostFailure::answered(
+                PostPoint::BeforeArticle,
+                offer.code.raw(),
+                &offer.message,
                 error,
-            });
+            ));
         }
         server_caps::note_posting_accepted(&self.conn.host, self.conn.port);
         Ok(())
@@ -403,7 +499,7 @@ impl BlockingPostLane {
 
     // The terminator, and the server's reply to the article.
     fn end_article(&mut self, deadline: Instant) -> std::result::Result<Posted, PostFailure> {
-        let at = |point| move |error| PostFailure { point, error };
+        let at = |point| move |error| PostFailure::new(point, error);
 
         self.conn
             .write_bytes_before(ARTICLE_TERMINATOR, deadline)
@@ -424,10 +520,12 @@ impl BlockingPostLane {
                 server_message_id: named_message_id(&reply.message),
             });
         }
-        Err(PostFailure {
-            point: PostPoint::AwaitingReply,
-            error: NntpError::from_status(reply.code, &reply.message),
-        })
+        Err(PostFailure::answered(
+            PostPoint::AwaitingReply,
+            reply.code.raw(),
+            &reply.message,
+            NntpError::from_status(reply.code, &reply.message),
+        ))
     }
 
     // Which of `message_ids` the server holds, on this lane's connection.
@@ -456,6 +554,43 @@ impl BlockingPostLane {
             .probe_exists_with(message_ids, super::StatProof::NamedArticle);
         self.charge_commands_since(before);
         found
+    }
+
+    // As `check_posted`, with the status line that settled each id not
+    // found, by its place in `message_ids` (none for one found).
+    pub fn check_posted_misses(
+        &mut self,
+        message_ids: &[String],
+    ) -> Result<(Vec<bool>, Vec<CheckMiss>)> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        let before = self.conn.command_bytes_sent;
+        let mut misses = Vec::new();
+        let found = self.conn.probe_misses_with(
+            message_ids,
+            super::StatProof::NamedArticle,
+            Some(&mut misses),
+        );
+        self.charge_commands_since(before);
+        let login = self.login();
+        let found = found.map_err(|error| error_without_login(error, login))?;
+        for (_, text) in misses.iter_mut().flatten() {
+            *text = without_login(text, login);
+        }
+        Ok((found, misses))
+    }
+
+    // Select `group` on the lane's connection: what a server that answers a
+    // check with 412 (no group selected) asks for before it answers again.
+    pub fn select_group(&mut self, group: &str) -> Result<()> {
+        if let Some(error) = &self.lost {
+            return Err(clone_nntp_error(error));
+        }
+        let before = self.conn.command_bytes_sent;
+        let selected = self.conn.select_group(group);
+        self.charge_commands_since(before);
+        selected
     }
 
     // End the session: QUIT on a healthy connection, a plain close otherwise.
@@ -513,19 +648,15 @@ impl PostInFlight<'_> {
                     Err(_) => {
                         self.ended = true;
                         self.lane.lose(NntpError::Stopped);
-                        Err(PostFailure {
-                            point: PostPoint::Sending,
-                            error: NntpError::Stopped,
-                        })
+                        Err(PostFailure::new(PostPoint::Sending, NntpError::Stopped))
                     }
                 }
             }
             Err(error) => {
                 self.ended = true;
-                Err(self.lane.failed(PostFailure {
-                    point: PostPoint::Sending,
-                    error,
-                }))
+                Err(self
+                    .lane
+                    .failed(PostFailure::new(PostPoint::Sending, error)))
             }
         }
     }
@@ -540,10 +671,9 @@ impl PostInFlight<'_> {
                 .lost
                 .as_ref()
                 .map_or(NntpError::ConnectionClosed, clone_nntp_error);
-            return Err(PostFailure {
-                point: PostPoint::Sending,
-                error,
-            });
+            return Err(self
+                .lane
+                .on_route(PostFailure::new(PostPoint::Sending, error)));
         }
         self.ended = true;
         let deadline = self.deadline;
@@ -603,3 +733,7 @@ fn write_budget(len: usize) -> Duration {
 
 #[cfg(test)]
 mod tests;
+
+/// The status line that settled a checked id as not found: its code and
+/// text, the lane's own login hidden in it. None for an id that was found.
+pub type CheckMiss = Option<(u16, String)>;

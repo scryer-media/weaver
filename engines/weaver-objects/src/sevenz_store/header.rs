@@ -154,7 +154,7 @@ impl Read for Sparse<'_> {
         let take = ahead
             .len()
             .min(buffer.len())
-            .min((self.len - self.position) as usize);
+            .min(usize::try_from(self.len - self.position).unwrap_or(usize::MAX));
         if take == 0 {
             let reach = (buffer.len() as u64).max(BID_AHEAD);
             let end = self

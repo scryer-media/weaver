@@ -99,6 +99,7 @@ const hu: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Szerverkvóta",
   "jobs.serverQuotaEta": "Várakozás a szerverkvótára",
   "jobs.speedTestBadge": "Tesztelés",
+  "jobs.wifiBadge": "Nincs Wi-Fi",
 
   // Table headers
   "table.name": "Név",

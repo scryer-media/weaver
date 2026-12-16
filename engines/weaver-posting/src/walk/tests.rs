@@ -34,8 +34,8 @@ fn names(walked: &Walked) -> Vec<&str> {
     walked.files.iter().map(|file| file.name.as_str()).collect()
 }
 
-// A folder's files are named from the job's folder in path order; empty
-// files and folders are listed apart.
+// One picked folder's files are named from inside it, in path order, each
+// posted under its bare name; empty files and folders are listed apart.
 #[test]
 fn a_folder_walks_to_its_files_in_path_order() {
     let root = dir();
@@ -45,11 +45,37 @@ fn a_folder_walks_to_its_files_in_path_order() {
     std::fs::create_dir_all(root.0.join("show/nothing/inside")).unwrap();
 
     let walked = walk_inputs(&root.0, &[PathBuf::from("show")]).unwrap();
-    assert_eq!(names(&walked), ["show/a dir/z ü.bin", "show/b.bin"]);
+    assert_eq!(names(&walked), ["a dir/z ü.bin", "b.bin"]);
+    assert_eq!(walked.files[0].posted, "z ü.bin");
     assert_eq!(walked.files[0].size, 1);
     assert_eq!(walked.files[0].path, root.0.join("show/a dir/z ü.bin"));
-    assert_eq!(walked.empty_files, ["show/a dir/empty.bin"]);
-    assert_eq!(walked.empty_dirs, ["show/nothing/inside"]);
+    assert_eq!(walked.empty_files, ["a dir/empty.bin"]);
+    assert_eq!(walked.empty_dirs, ["nothing/inside"]);
+}
+
+// With several inputs a picked file is its bare name and a picked folder's
+// files are named from the folder, its own name first; nothing above an
+// input is in any name.
+#[test]
+fn several_inputs_are_named_from_each_input() {
+    let root = dir();
+    write(&root.0, "up/one/a.bin", 1);
+    write(&root.0, "up/one/sub/b.bin", 1);
+    write(&root.0, "up/two/c.bin", 1);
+    write(&root.0, "up/three/solo.bin", 1);
+    let walked = walk_inputs(
+        &root.0,
+        &[
+            PathBuf::from("up/one"),
+            PathBuf::from("up/two"),
+            PathBuf::from("up/three/solo.bin"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        names(&walked),
+        ["one/a.bin", "one/sub/b.bin", "solo.bin", "two/c.bin"]
+    );
 }
 
 // A job of one file carries the bare name, wherever the file sits.
@@ -61,12 +87,72 @@ fn one_file_carries_its_bare_name() {
     assert_eq!(names(&walked), ["movie.mkv"]);
 }
 
+// A file reached through two inputs, one inside the other, is refused, and
+// so are two inputs that name two files alike.
 #[test]
 fn two_inputs_naming_one_file_are_refused() {
     let root = dir();
     write(&root.0, "a/x.bin", 2);
     let error = walk_inputs(&root.0, &[PathBuf::from("a"), PathBuf::from("a/x.bin")]).unwrap_err();
-    assert!(matches!(error, WalkError::Duplicate { name } if name == "a/x.bin"));
+    assert!(
+        matches!(&error, WalkError::Overlap { path } if *path == root.0.join("a/x.bin")),
+        "{error:?}"
+    );
+    write(&root.0, "b/x.bin", 2);
+    let error = walk_inputs(
+        &root.0,
+        &[PathBuf::from("a/x.bin"), PathBuf::from("b/x.bin")],
+    )
+    .unwrap_err();
+    assert!(matches!(error, WalkError::Duplicate { name } if name == "x.bin"));
+}
+
+// The operating system's own entries are left out, any case, a folder with
+// all it holds, and counted; a picked one is refused.
+#[test]
+fn os_metadata_is_left_out() {
+    let root = dir();
+    write(&root.0, "set/keep.bin", 1);
+    write(&root.0, "set/desktop.INI", 1);
+    // Windows takes no name with a control character.
+    if cfg!(not(windows)) {
+        write(&root.0, "set/Icon\r", 1);
+    }
+    write(&root.0, "set/sub/._x", 1);
+    write(&root.0, "set/$RECYCLE.BIN/y.bin", 1);
+    write(&root.0, "set/System Volume Information/z.bin", 1);
+    let walked = walk_inputs(&root.0, &[PathBuf::from("set")]).unwrap();
+    assert_eq!(names(&walked), ["keep.bin"]);
+    assert_eq!(walked.empty_dirs, ["sub"]);
+    let mut left_out = vec![
+        "$RECYCLE.BIN",
+        "Icon\r",
+        "System Volume Information",
+        "desktop.INI",
+        "sub/._x",
+    ];
+    if cfg!(windows) {
+        left_out.retain(|name| *name != "Icon\r");
+    }
+    assert_eq!(walked.left_out.count, left_out.len());
+    let mut listed = walked.left_out.listed.clone();
+    listed.sort();
+    assert_eq!(listed, left_out);
+    let error = walk_inputs(&root.0, &[PathBuf::from("set/desktop.INI")]).unwrap_err();
+    assert!(matches!(error, WalkError::OsMetadata { .. }), "{error:?}");
+    for name in [
+        ".DS_Store",
+        "Icon\r",
+        "._",
+        "THUMBS.db",
+        ".fseventsd",
+        ".apdisk",
+    ] {
+        assert!(is_os_metadata(name.as_bytes()), "{name}");
+    }
+    for name in ["DS_Store", "Icon", "_.x", "desktop.ini.bak"] {
+        assert!(!is_os_metadata(name.as_bytes()), "{name}");
+    }
 }
 
 #[test]
@@ -80,12 +166,18 @@ fn an_input_outside_the_folder_is_refused() {
     assert!(matches!(error, WalkError::OutsideBase { .. }));
 }
 
+// A control character an NZB cannot hold is posted as `_`, the file still
+// read from where it is. Windows takes no such name.
+#[cfg(not(windows))]
 #[test]
-fn a_control_character_in_a_name_is_refused() {
+fn a_control_character_in_a_name_is_cleaned() {
     let root = dir();
     write(&root.0, "bad\u{1}name.bin", 2);
-    let error = walk_inputs(&root.0, &[PathBuf::from("bad\u{1}name.bin")]).unwrap_err();
-    assert!(matches!(error, WalkError::ForbiddenCharacter { .. }));
+    write(&root.0, "good.bin", 2);
+    let walked = walk_inputs(&root.0, std::slice::from_ref(&root.0)).unwrap();
+    let names: Vec<&str> = walked.files.iter().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["bad_name.bin", "good.bin"]);
+    assert_eq!(walked.files[0].path, root.0.join("bad\u{1}name.bin"));
 }
 
 #[cfg(unix)]
@@ -126,22 +218,28 @@ fn a_walked_file_opens_only_as_a_regular_file_of_its_size() {
         open_walked(&root.0.join("a.bin"), 5),
         Err(OpenWalkedError::SizeChanged { found: 4 })
     ));
+    // Windows does not open a folder as a file at all.
+    let refused = if cfg!(windows) {
+        std::io::ErrorKind::PermissionDenied
+    } else {
+        std::io::ErrorKind::InvalidData
+    };
     assert!(matches!(
         open_walked(&root.0.join("folder"), 0),
-        Err(OpenWalkedError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData
+        Err(OpenWalkedError::Io(error)) if error.kind() == refused
     ));
 }
 
-// A lone file beside an empty folder keeps its path, so the folder's name
-// still sits beside it.
+// A lone file beside an empty folder is named from inside the picked
+// folder, the empty folder beside it.
 #[test]
 fn one_file_beside_an_empty_folder_keeps_its_path() {
     let root = dir();
     write(&root.0, "show/movie.mkv", 5);
     std::fs::create_dir_all(root.0.join("show/extras")).unwrap();
     let walked = walk_inputs(&root.0, &[PathBuf::from("show")]).unwrap();
-    assert_eq!(names(&walked), ["show/movie.mkv"]);
-    assert_eq!(walked.empty_dirs, ["show/extras"]);
+    assert_eq!(names(&walked), ["movie.mkv"]);
+    assert_eq!(walked.empty_dirs, ["extras"]);
 }
 
 #[test]
@@ -154,8 +252,15 @@ fn modified_times_before_the_epoch_keep_their_order() {
             nanos: 500_000_000
         }
     );
-    let after = UNIX_EPOCH + std::time::Duration::new(3, 9);
-    assert_eq!(FileTime::of(after), FileTime { secs: 3, nanos: 9 });
+    // Windows keeps times in steps of 100 ns.
+    let after = UNIX_EPOCH + std::time::Duration::new(3, 900);
+    assert_eq!(
+        FileTime::of(after),
+        FileTime {
+            secs: 3,
+            nanos: 900
+        }
+    );
 }
 
 // A seeded list of `files` files, `empty` empty files and `dirs` empty
@@ -171,12 +276,18 @@ pub(crate) fn seeded(files: usize, empty: usize, dirs: usize) -> Walked {
             .map(|index| WalkedFile {
                 path: PathBuf::from("/base").join(name('f', index)),
                 name: name('f', index),
+                posted: name('f', index),
                 size: 1,
                 modified: FileTime { secs: 0, nanos: 0 },
             })
             .collect(),
         empty_files: (0..empty).map(|index| name('e', index)).collect(),
+        empty_paths: (0..empty)
+            .map(|index| PathBuf::from("/base").join(name('e', index)))
+            .collect(),
         empty_dirs: (0..dirs).map(|index| name('d', index)).collect(),
+        raw: Default::default(),
+        left_out: Default::default(),
     }
 }
 

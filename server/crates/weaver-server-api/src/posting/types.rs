@@ -10,13 +10,16 @@ use weaver_server_core::posting::store::{
     RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
     UploadStatus, UploadTorrentRow,
 };
-use weaver_server_core::posting::{LiveProgress, PlanPreview, PostingService};
+use weaver_server_core::posting::{
+    LeftOut, LiveProgress, PlanPreview, PostingService, RenameReason, Renames,
+};
 use weaver_server_core::tags::TagsQueries;
 use weaver_server_core::torrent_create::{
     TorrentCreateService, TorrentFormat, TorrentPreview, TrackerCopyOutcome,
 };
 use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
 
+use super::servers::{PostingServerRouteGql, PostingServers};
 use crate::auth::CallerScope;
 use crate::observability::{spawn_blocking_with, state_error};
 
@@ -140,8 +143,9 @@ pub enum PostingRecoveryGql {
     None,
     /// A PAR2 set.
     Par2,
-    /// A PAR3 set with the PAR2 set's slice and recovery count. In direct
-    /// mode it also records the empty files and folders.
+    /// A PAR3 set whose blocks are the article size, so a lost article
+    /// costs one recovery block. In direct mode it also records the empty
+    /// files and folders.
     Par3,
     /// A PAR2 set, then a PAR3 set.
     Par2AndPar3,
@@ -408,9 +412,143 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
     }
 }
 
+/// Why a file is posted, or named in its recovery set or archive, under a
+/// name other than its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingRenameReason")]
+pub enum PostingRenameReasonGql {
+    /// Bytes that are not UTF-8: each run became `_`.
+    #[graphql(name = "NOT_UTF8")]
+    NotUtf8,
+    /// A control character: each became `_`.
+    ControlCharacter,
+    /// With PAR3 and no 7z, in its PAR3 name only: a character PAR3 does
+    /// not take became `_`, a trailing space or dot went, a Windows device
+    /// name gained a leading `_`, or a part past 255 bytes was shortened.
+    #[graphql(name = "NOT_ALLOWED_IN_PAR3")]
+    NotAllowedInPar3,
+    /// Its posted name was shortened so its `=ybegin` and `Subject` lines
+    /// fit in 998 octets.
+    TooLong,
+    /// Its cleaned name was another's: ` (n)` was added before its
+    /// extension.
+    DuplicateAfterCleaning,
+    /// Another file in another folder has the same name: ` (n)` was added
+    /// before the extension of its posted name.
+    SameNameInAnotherFolder,
+}
+
+impl From<RenameReason> for PostingRenameReasonGql {
+    fn from(reason: RenameReason) -> Self {
+        match reason {
+            RenameReason::NotUtf8 => Self::NotUtf8,
+            RenameReason::ControlCharacter => Self::ControlCharacter,
+            RenameReason::NotAllowedInPar3 => Self::NotAllowedInPar3,
+            RenameReason::TooLong => Self::TooLong,
+            RenameReason::DuplicateAfterCleaning => Self::DuplicateAfterCleaning,
+            RenameReason::SameNameInAnotherFolder => Self::SameNameInAnotherFolder,
+        }
+    }
+}
+
+/// A file, empty file or empty folder posted, or named in its recovery set
+/// or archive, under a name other than its own. A file whose folder is only
+/// left off its posted name is not one.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingRename")]
+pub struct PostingRenameGql {
+    /// Its path below its picked input as read, bytes that are not UTF-8
+    /// shown as U+FFFD, a long name cut in its middle for display.
+    pub from: String,
+    /// The bare name it is posted under, in the NZB, `Subject` and yEnc
+    /// line, a long name cut in its middle for display. Null when it is not
+    /// posted under a name of its own: an empty file or folder, or a member
+    /// of the job's 7z archive.
+    pub to: Option<String>,
+    /// Its path in the recovery set or 7z archive, a long name cut in its
+    /// middle for display.
+    pub set_name: String,
+    /// Every rule that changed it.
+    pub reasons: Vec<PostingRenameReasonGql>,
+}
+
+/// The entries a job posts under a name other than their own.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingRenames")]
+pub struct PostingRenamesGql {
+    /// The first 20, in the order they are posted.
+    pub listed: Vec<PostingRenameGql>,
+    /// All of them.
+    pub count: u64,
+}
+
+impl From<Renames> for PostingRenamesGql {
+    fn from(renames: Renames) -> Self {
+        Self {
+            listed: renames
+                .listed
+                .into_iter()
+                .map(|rename| PostingRenameGql {
+                    reasons: rename.reasons.iter().map(Into::into).collect(),
+                    from: rename.from,
+                    to: rename.to,
+                    set_name: rename.set_name,
+                })
+                .collect(),
+            count: renames.count as u64,
+        }
+    }
+}
+
+/// Why an entry the job's inputs hold is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "PostingLeftOutReason")]
+pub enum PostingLeftOutReasonGql {
+    /// A file or folder an operating system keeps beside the payload, such
+    /// as `.DS_Store`, `Thumbs.db` or `._` files. A folder is left out with
+    /// all it holds.
+    OsMetadata,
+}
+
+/// An entry the job's inputs hold that it leaves out.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingLeftOutEntry")]
+pub struct PostingLeftOutEntryGql {
+    /// Its path below its picked input, bytes that are not UTF-8 shown as
+    /// U+FFFD, a long name cut in its middle for display.
+    pub path: String,
+    pub reason: PostingLeftOutReasonGql,
+}
+
+/// The entries the job's inputs hold that it leaves out.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "PostingLeftOut")]
+pub struct PostingLeftOutGql {
+    /// The first 20 found.
+    pub listed: Vec<PostingLeftOutEntryGql>,
+    /// All of them.
+    pub count: u64,
+}
+
+impl From<LeftOut> for PostingLeftOutGql {
+    fn from(left_out: LeftOut) -> Self {
+        Self {
+            listed: left_out
+                .listed
+                .into_iter()
+                .map(|path| PostingLeftOutEntryGql {
+                    path,
+                    reason: PostingLeftOutReasonGql::OsMetadata,
+                })
+                .collect(),
+            count: left_out.count as u64,
+        }
+    }
+}
+
 /// What a posting job would be, before it is made.
 #[derive(Clone, Debug, SimpleObject)]
-#[graphql(name = "PostingPlan")]
+#[graphql(name = "PostingPlan", complex)]
 pub struct PostingPlanGql {
     /// The files it posts, recovery files not counted. In 7z mode, the
     /// files packed into its archive.
@@ -440,6 +578,23 @@ pub struct PostingPlanGql {
     /// a repair can make them: in direct mode with PAR3.
     pub par3_records_empty_entries: bool,
     pub settings: PostingResolvedSettingsGql,
+    /// The ids of the servers it chose, in the order it takes them: its
+    /// own list, or else its profile's. Empty when it posts to every server
+    /// that may post.
+    pub servers: Vec<u32>,
+    /// The files, empty files and empty folders it would post, or name in
+    /// its recovery set or archive, under a name other than their own.
+    pub renamed_files: PostingRenamesGql,
+    /// The operating system's own files and folders its inputs hold, which
+    /// it leaves out.
+    pub left_out_files: PostingLeftOutGql,
+    /// Whether some file sits in a folder below its picked input. Each file
+    /// is posted under its bare name; its folders are kept only by the
+    /// recovery set or 7z archive.
+    pub files_in_folders: bool,
+    /// Whether files sit in folders and no PAR2, PAR3 or 7z archive keeps
+    /// those folders: a download holds the files without them.
+    pub folders_not_carried: bool,
 }
 
 impl From<PlanPreview> for PostingPlanGql {
@@ -456,7 +611,24 @@ impl From<PlanPreview> for PostingPlanGql {
             packs_empty_entries: preview.packs_empty_entries,
             par3_records_empty_entries: preview.par3_records_empty_entries,
             settings: preview.settings.into(),
+            servers: preview.servers,
+            renamed_files: preview.renames.into(),
+            left_out_files: preview.left_out.into(),
+            files_in_folders: preview.files_in_folders,
+            folders_not_carried: preview.folders_not_carried,
         }
+    }
+}
+
+#[ComplexObject]
+impl PostingPlanGql {
+    /// The servers it would post to, by their saved settings, with the
+    /// route its posts take. Chose none: each active server that may post,
+    /// in the order they are taken (priority, then id). Chose some: those
+    /// of them that exist, in its order, each with whether it may post now.
+    /// Read when asked for.
+    async fn posting_servers(&self, ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
+        PostingServers::default().get(ctx, &self.servers).await
     }
 }
 
@@ -466,6 +638,11 @@ impl From<PlanPreview> for PostingPlanGql {
 pub struct PostingProfileGql {
     pub name: String,
     pub settings: PostingSettingsGql,
+    /// The ids of the servers its jobs post to, in the order they take
+    /// them; empty for every server that may post. An id whose server was
+    /// deleted stays until the profile is saved again; a job planned from
+    /// the profile then is refused with `POSTING_SERVERS_INVALID`.
+    pub servers: Vec<u32>,
 }
 
 impl From<PostingProfile> for PostingProfileGql {
@@ -473,6 +650,7 @@ impl From<PostingProfile> for PostingProfileGql {
         Self {
             name: profile.name,
             settings: profile.settings.into(),
+            servers: profile.servers,
         }
     }
 }
@@ -484,7 +662,8 @@ pub struct PostingProgressGql {
     pub phase: UploadJobStatusGql,
     /// Articles delivered, earlier runs included.
     pub posted_articles: u64,
-    /// Articles this run has sent, delivered or not yet checked.
+    /// Distinct articles a server accepted, earlier runs included, delivered
+    /// or not yet checked: a part posted again counts once.
     pub sent_articles: u64,
     /// Articles a check found, earlier runs included.
     pub checked_articles: u64,
@@ -504,12 +683,13 @@ pub struct PostingProgressGql {
 #[graphql(name = "PostingHold")]
 pub struct PostingHoldGql {
     /// `POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-    /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
-    /// `POSTING_HELD_CONNECTIONS_BUSY`.
+    /// `POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
+    /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+    /// `POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
+    /// `POSTING_HELD_SERVER_BUSY`.
     pub code: String,
-    /// The name of the egress that holds it; `None` for a route with no leg
-    /// up, for a server that cannot be reached and for connections all in
-    /// use.
+    /// The name of the egress that holds it; `None` for every code but the
+    /// two upload ones.
     pub egress: Option<String>,
 }
 
@@ -527,6 +707,16 @@ impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
             weaver_server_core::posting::PostHoldCode::ConnectionsBusy => {
                 "POSTING_HELD_CONNECTIONS_BUSY"
             }
+            weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
+                "POSTING_HELD_SERVER_BACKING_OFF"
+            }
+            weaver_server_core::posting::PostHoldCode::ServerRefused => {
+                "POSTING_HELD_SERVER_REFUSED"
+            }
+            weaver_server_core::posting::PostHoldCode::PostingNotPermitted => {
+                "POSTING_HELD_NOT_PERMITTED"
+            }
+            weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
         };
         Self {
             code: code.to_string(),
@@ -594,12 +784,24 @@ pub struct UploadJobGql {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub posted_articles: u64,
+    /// Distinct articles a server accepted, earlier runs included, as the
+    /// job's last run ended: delivered, or accepted and not found missing.
+    pub accepted_articles: u64,
     pub failed_tries: u64,
     pub reposts: u64,
     pub elapsed_ms: u64,
     /// The stable code of the error it failed or was held with.
     pub error_code: Option<String>,
     pub error_text: Option<String>,
+    /// Why it failed, beside `errorCode`, when it says: for
+    /// `POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
+    /// `SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
+    /// `INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
+    pub error_reason: Option<String>,
+    /// The last try of the part that was not delivered, when the job failed
+    /// on one; on a job held because every server refused it, the last
+    /// refusal.
+    pub failed_try: Option<UploadFailedTryGql>,
     /// The NZB's length in bytes, once written.
     pub nzb_length: Option<u64>,
     /// The NZB's BLAKE3 hash in hex, once written.
@@ -608,6 +810,10 @@ pub struct UploadJobGql {
     /// the job failed, and its head carries `x-weaver-incomplete`. False for
     /// a posted job's NZB, and when there is none.
     pub nzb_incomplete: bool,
+    /// The ids of the servers it chose when it was made, in the order it
+    /// takes them; empty when it posts to every server that may post. An id
+    /// whose server was deleted stays, and is never posted to.
+    pub servers: Vec<u32>,
     /// Its progress as a page read it for every job at once; `None` when
     /// it is read on its own.
     #[graphql(skip)]
@@ -624,11 +830,55 @@ pub struct UploadJobGql {
     /// once; `None` when it is read on its own.
     #[graphql(skip)]
     pub page_torrent: Option<Option<UploadTorrentGql>>,
+    /// The posting servers, loaded once for every job of a page.
+    #[graphql(skip)]
+    pub page_servers: PostingServers,
+    /// Read as one of a page, which never reads saved plans.
+    #[graphql(skip)]
+    pub in_page: bool,
+}
+
+/// The last try of a part a failed upload job did not deliver.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "UploadFailedTry")]
+pub struct UploadFailedTryGql {
+    /// The host of the server it went to; never its login.
+    pub server: Option<String>,
+    /// The Message-ID it went under; null for a try of no article, such as
+    /// a login the server refused.
+    pub message_id: Option<String>,
+    /// Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
+    /// `AWAITING_REPLY` or `CHECK`.
+    pub stage: String,
+    /// The server's last reply code to it.
+    pub reply_code: Option<u16>,
+    /// The server's last reply text, control characters removed and cut
+    /// short.
+    pub reply_text: Option<String>,
+    /// Its POSTs in the job's last run; null for a try of no article.
+    pub sends: Option<u32>,
+    /// The Message-IDs it has had; null for a try of no article.
+    pub message_ids: Option<u32>,
 }
 
 impl From<UploadJobRow> for UploadJobGql {
     fn from(row: UploadJobRow) -> Self {
         let nzb_incomplete = row.nzb_incomplete();
+        let (error_reason, failed_try) = match row.failure {
+            Some(failure) => (
+                Some(failure.reason),
+                failure.last_try.map(|last| UploadFailedTryGql {
+                    server: last.server,
+                    message_id: last.message_id,
+                    stage: last.stage,
+                    reply_code: last.reply_code,
+                    reply_text: last.reply_text,
+                    sends: last.sends,
+                    message_ids: last.message_ids,
+                }),
+            ),
+            None => (None, None),
+        };
         Self {
             id: row.id,
             kind: row.kind.into(),
@@ -642,18 +892,24 @@ impl From<UploadJobRow> for UploadJobGql {
             total_bytes: row.total_bytes,
             total_articles: row.total_articles,
             posted_articles: row.counters.posted_articles,
+            accepted_articles: row.counters.accepted_articles,
             failed_tries: row.counters.failed_tries,
             reposts: row.counters.reposts,
             elapsed_ms: row.counters.elapsed_ms,
             error_code: row.error_code,
             error_text: row.error_text,
+            error_reason,
+            failed_try,
             nzb_incomplete,
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
+            servers: row.servers,
             live: None,
             page_tags: None,
             page_hashed: None,
             page_torrent: None,
+            page_servers: PostingServers::default(),
+            in_page: false,
         }
     }
 }
@@ -720,6 +976,48 @@ impl UploadJobGql {
         let id = JobId(self.id);
         spawn_blocking_with(move || db.job_tags(id), state_error).await
     }
+
+    /// The files, empty files and empty folders it posts under a name other
+    /// than their own, read from its saved plan when asked for. Null once
+    /// it settles, when its plan goes, for a torrent job, and in a page of
+    /// jobs: read the job on its own.
+    async fn renamed_files(&self, ctx: &Context<'_>) -> Result<Option<PostingRenamesGql>> {
+        if self.in_page || self.kind == UploadKindGql::Torrent {
+            return Ok(None);
+        }
+        let Some(service) = ctx.data_opt::<PostingService>() else {
+            return Ok(None);
+        };
+        Ok(service
+            .renames(self.id)
+            .await
+            .map_err(super::posting_error)?
+            .map(Into::into))
+    }
+
+    /// The servers it posts to and the route each one's posts take, by the
+    /// saved settings now. Chose none: each active server that may post, in
+    /// the order they are taken (priority, then id). Chose some: those of
+    /// them that exist, in its order, each with whether it may post now.
+    /// The servers and routes a job used are not stored, so a settled job
+    /// (posted, failed or cancelled) answers null, as does a torrent job,
+    /// which posts to none. Read when asked for, once for a whole page.
+    async fn posting_servers(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<Option<Vec<PostingServerRouteGql>>> {
+        if self.kind == UploadKindGql::Torrent
+            || matches!(
+                self.status,
+                UploadJobStatusGql::Posted
+                    | UploadJobStatusGql::Failed
+                    | UploadJobStatusGql::Cancelled
+            )
+        {
+            return Ok(None);
+        }
+        self.page_servers.get(ctx, &self.servers).await.map(Some)
+    }
 }
 
 /// A page of upload jobs, newest first.
@@ -747,6 +1045,13 @@ pub struct PostingJobInputGql {
     /// refused with `POSTING_PLAN_INVALID`.
     #[graphql(default)]
     pub tags: Vec<String>,
+    /// The ids of the servers it posts to, in the order it takes them, in
+    /// place of its profile's: null takes the profile's list, an empty list
+    /// every server that may post. Fixed when the job is made. An id listed
+    /// twice, or one with no server, is refused with
+    /// `POSTING_SERVERS_INVALID`; a server that may not post now is kept,
+    /// and the job waits for one of its servers.
+    pub servers: Option<Vec<u32>>,
 }
 
 /// Which hashes a made torrent carries.

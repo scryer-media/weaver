@@ -196,6 +196,7 @@ impl DispatchFixture {
                         completion_critical: false,
                         exclude_servers: weaver_nntp::ServerSet::from([]),
                         avoid_server: None,
+                        place: None,
                     },
                 )]),
                 outstanding_bytes: 256,

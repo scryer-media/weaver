@@ -789,12 +789,27 @@ pub fn tracker_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
+// Whether this build uploads: posts to Usenet and makes torrents. The Android
+// app does neither. It reads only its own folder, and a phone may sleep
+// through a post, which stays public half sent.
+pub const UPLOADS_AVAILABLE: bool = !cfg!(target_os = "android");
+
 // Usenet posting (`[posting]`). Off until the operator turns it on; while it
 // is off nothing of posting runs, whatever is saved for it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostingConfig {
     pub enabled: bool,
+}
+
+impl PostingConfig {
+    // Posting as saved, off in a build that has no uploads: a backup from
+    // one that has them may say on.
+    pub fn saved(enabled: bool) -> Self {
+        Self {
+            enabled: enabled && UPLOADS_AVAILABLE,
+        }
+    }
 }
 
 // The torrent client (`[torrent]`).

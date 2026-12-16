@@ -916,6 +916,16 @@ pub enum ListError {
     State(#[from] StateError),
 }
 
+// How many ended downloads a slow listener may fall behind by.
+const FINISHED_TORRENTS_HELD: usize = 64;
+
+/// A torrent whose download ended, under the name it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishedTorrent {
+    pub job_id: JobId,
+    pub name: String,
+}
+
 pub struct Inner {
     pub db: Database,
     pub sessions: Sessions,
@@ -980,6 +990,8 @@ pub struct Inner {
     // How the torrents still running end while torrents are off: none when
     // they are on, or off with nothing left to end.
     wind_down: watch::Sender<Option<WindDown>>,
+    // Whether a new torrent is taken, as `takes_new` last stood.
+    taking: watch::Sender<bool>,
     // Held while sessions are turned on or off for the settings or for a
     // wind-down's end, so the two never cross.
     pub turning: tokio::sync::Mutex<()>,
@@ -1016,6 +1028,9 @@ pub struct Inner {
     pub pass_counts: watch::Sender<policy::PassCounts>,
     // Every torrent's row as a list shows it, as last published.
     pub snapshot: snapshot::Snapshot,
+    // Each torrent whose download ended, for whoever follows that. Sent
+    // only while one listens.
+    pub finished: tokio::sync::broadcast::Sender<FinishedTorrent>,
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
@@ -1093,6 +1108,7 @@ impl TorrentService {
     ) -> Self {
         sessions.set_config(settings.torrent.clone());
         let max_active = settings.torrent.max_active_downloads;
+        let taking = sessions.on() && settings.torrent.enabled;
         Self {
             inner: Arc::new(Inner {
                 db,
@@ -1127,6 +1143,7 @@ impl TorrentService {
                 hearing: Mutex::new(None),
                 settings_changed: Notify::new(),
                 wind_down: watch::channel(None).0,
+                taking: watch::channel(taking).0,
                 turning: tokio::sync::Mutex::new(()),
                 presence: watch::channel(Presence::default()).0,
                 downloading: AtomicBool::new(false),
@@ -1146,6 +1163,7 @@ impl TorrentService {
                 #[cfg(any(test, feature = "test-support"))]
                 pass_counts: watch::channel(policy::PassCounts::default()).0,
                 snapshot: snapshot::Snapshot::default(),
+                finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1222,6 +1240,20 @@ impl TorrentService {
                 .unwrap_or_else(PoisonError::into_inner)
                 .torrent
                 .enabled
+    }
+
+    /// Whether a new torrent is taken, rung when that changes: as torrents
+    /// go on or off, whether or not there is any torrent.
+    pub fn taking(&self) -> watch::Receiver<bool> {
+        self.inner.taking.subscribe()
+    }
+
+    // Ring `taking` when `takes_new` no longer stands as it last did.
+    pub(super) fn note_taking(&self) {
+        self.inner.taking.send_if_modified(|was| {
+            let now = self.takes_new();
+            std::mem::replace(was, now) != now
+        });
     }
 
     fn rules(&self) -> Arc<live::Rules> {
@@ -1342,6 +1374,13 @@ impl TorrentService {
     /// Every torrent's row as a list shows it, as last published.
     pub fn snapshot(&self) -> &snapshot::Snapshot {
         &self.inner.snapshot
+    }
+
+    /// Each torrent whose download ends from now on, once per ending, as
+    /// its download-end script event is raised. A listener that falls
+    /// behind loses the oldest.
+    pub fn subscribe_finished(&self) -> tokio::sync::broadcast::Receiver<FinishedTorrent> {
+        self.inner.finished.subscribe()
     }
 
     /// The time on the service's clock, in milliseconds since the epoch:
