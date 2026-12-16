@@ -3546,7 +3546,7 @@ export const nextEl: LocaleDictionary = {
     "Δώστε διεύθυνση From, για αυτή την εργασία, το προφίλ της ή τις προεπιλογές σας.",
 
   // Posting
-  "next.nav.upload": "Αποστολή",
+  "next.nav.upload": "Αποστολές",
   "next.settings.panel.posting": "Δημοσίευση Usenet",
   "next.posting.enabled": "Ενεργή",
   "next.posting.enabledHelp":

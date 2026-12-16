@@ -3483,7 +3483,7 @@ export const nextPt: LocaleDictionary = {
     "Indique um endereço From, para esta tarefa, o seu perfil ou as suas predefinições.",
 
   // Posting
-  "next.nav.upload": "Carregar",
+  "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Publicação na Usenet",
   "next.posting.enabled": "Ativado",
   "next.posting.enabledHelp":

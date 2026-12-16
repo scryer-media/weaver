@@ -3477,7 +3477,7 @@ export const nextFi: LocaleDictionary = {
     "Anna From-osoite tälle työlle, sen profiilille tai oletuksiisi.",
 
   // Posting
-  "next.nav.upload": "Lähetys",
+  "next.nav.upload": "Lähetykset",
   "next.settings.panel.posting": "Usenet-postaus",
   "next.posting.enabled": "Käytössä",
   "next.posting.enabledHelp":

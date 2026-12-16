@@ -8,10 +8,15 @@
 // testids:begin
 /** The Upload screen and an upload job's screen. */
 export const postingIds = {
-  // The screen's tabs, through the Tabs owner id: `upload-tab-<tab>`.
-  tabs: "upload",
   // The list's status filter.
   statusFilter: "upload-status-filter",
+  // The title bar's buttons: the add, which opens a new job, and the saved
+  // defaults and profiles; and the way back to the jobs from either.
+  addOpen: "upload-add-open",
+  defaultsOpen: "upload-defaults-open",
+  back: "upload-back",
+  // The empty list's own add.
+  emptyAdd: "upload-empty-add",
 
   // The new-job form: the inputs held, each by its path, with its remove;
   // the buttons that add a file or a folder; the servers chosen, each by its

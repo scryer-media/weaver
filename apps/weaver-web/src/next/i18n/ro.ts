@@ -3557,7 +3557,7 @@ export const nextRo: LocaleDictionary = {
     "Indicați o adresă From, pentru această sarcină, profilul ei sau valorile implicite.",
 
   // Posting
-  "next.nav.upload": "Încărcare",
+  "next.nav.upload": "Încărcări",
   "next.settings.panel.posting": "Postare Usenet",
   "next.posting.enabled": "Activat",
   "next.posting.enabledHelp":

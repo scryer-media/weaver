@@ -3384,7 +3384,7 @@ export const nextEn: LocaleDictionary = {
     "Give a From address, for this job, its profile or your defaults.",
 
   // Posting
-  "next.nav.upload": "Upload",
+  "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet posting",
   "next.posting.enabled": "Enabled",
   "next.posting.enabledHelp":

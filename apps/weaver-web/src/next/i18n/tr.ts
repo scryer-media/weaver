@@ -3429,7 +3429,7 @@ export const nextTr: LocaleDictionary = {
     "Bu iş, profili veya varsayılanlarınız için bir From adresi belirtin.",
 
   // Posting
-  "next.nav.upload": "Yükleme",
+  "next.nav.upload": "Yüklemeler",
   "next.settings.panel.posting": "Usenet yükleme",
   "next.posting.enabled": "Etkin",
   "next.posting.enabledHelp":

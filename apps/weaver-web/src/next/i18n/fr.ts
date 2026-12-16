@@ -3520,7 +3520,7 @@ export const nextFr: LocaleDictionary = {
     "Indiquez une adresse From, pour cette tâche, son profil ou vos valeurs par défaut.",
 
   // Posting
-  "next.nav.upload": "Téléverser",
+  "next.nav.upload": "Téléversements",
   "next.settings.panel.posting": "Publication Usenet",
   "next.posting.enabled": "Activé",
   "next.posting.enabledHelp":

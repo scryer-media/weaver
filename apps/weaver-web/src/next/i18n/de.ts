@@ -3529,7 +3529,7 @@ export const nextDe: LocaleDictionary = {
     "Geben Sie eine From-Adresse an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
 
   // Posting
-  "next.nav.upload": "Hochladen",
+  "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-Posting",
   "next.posting.enabled": "Aktiviert",
   "next.posting.enabledHelp":

@@ -27,7 +27,10 @@ function required(name: string): string {
 /** Leave the job id for the rig: it judges the job from there. */
 function leaveJobId(id: number) {
   fs.mkdirSync(artifactsDir, { recursive: true });
-  fs.writeFileSync(path.join(artifactsDir, `posting-${caseId}-${stage}.json`), JSON.stringify({ jobId: id }));
+  fs.writeFileSync(
+    path.join(artifactsDir, `posting-${caseId}-${stage}.json`),
+    JSON.stringify({ jobId: id }),
+  );
 }
 
 /** Choose a server folder through the directory dialog that is open. */
@@ -40,7 +43,10 @@ async function pickFolder(page: Page, folder: string) {
   await dialog.getByTestId(testIds.pickerPathInput).fill(folder);
   await dialog.getByTestId(testIds.pickerGo).click();
   // It chooses the folder it is showing, so let the browse land first.
-  await expect(dialog.getByTestId(testIds.pickerPath)).toHaveAttribute("title", folder);
+  await expect(dialog.getByTestId(testIds.pickerPath)).toHaveAttribute(
+    "title",
+    folder,
+  );
   await useFolder.click();
   await expect(dialog).toBeHidden();
 }
@@ -57,12 +63,14 @@ async function createFromForm(page: Page): Promise<number> {
 
   await page.goto("/");
   await page.getByTestId(testIds.navLink("post")).click();
-  await page.getByTestId(testIds.tab(postingIds.tabs, "new")).click();
+  await page.getByTestId(postingIds.addOpen).click();
 
   await page.getByTestId(testIds.field("posting-name")).fill(name);
   await page.getByTestId(testIds.browse(testIds.field("posting-base"))).click();
   await pickFolder(page, base);
-  await expect(page.getByTestId(testIds.field("posting-base"))).toHaveValue(base);
+  await expect(page.getByTestId(testIds.field("posting-base"))).toHaveValue(
+    base,
+  );
 
   await page.getByTestId(postingIds.addFolder).click();
   await pickFolder(page, input);
@@ -77,7 +85,8 @@ async function createFromForm(page: Page): Promise<number> {
     data?: { createPostingJob?: { id: number } | null };
   };
   const id = answer.data?.createPostingJob?.id;
-  if (typeof id !== "number") throw new Error(`CreatePostingJob made no job: ${JSON.stringify(answer)}`);
+  if (typeof id !== "number")
+    throw new Error(`CreatePostingJob made no job: ${JSON.stringify(answer)}`);
   await expect(page).toHaveURL(new RegExp(`/upload/${id}$`));
   return id;
 }
@@ -93,17 +102,23 @@ test("web-create-and-watch: a job made from the Upload form posts every article 
   // The job's own page follows it until it posts.
   await expect(page.getByTestId(postingIds.jobStatus("POSTED"))).toBeVisible();
   // copy-is-claim: every article the plan counted is posted
-  await expect(page.getByTestId(postingIds.field("posted"))).toHaveText(`${articles} / ${articles}`);
+  await expect(page.getByTestId(postingIds.field("posted"))).toHaveText(
+    `${articles} / ${articles}`,
+  );
 
   // Its row in the list says the same.
   await page.getByTestId(testIds.navLink("post")).click();
   const row = page.getByTestId(postingIds.row(id));
   await expect(row.getByTestId(postingIds.rowStatus("POSTED"))).toBeVisible();
   // copy-is-claim: every article the plan counted is posted
-  await expect(row.getByTestId(postingIds.rowPosted)).toHaveText(`${articles} / ${articles}`);
+  await expect(row.getByTestId(postingIds.rowPosted)).toHaveText(
+    `${articles} / ${articles}`,
+  );
 });
 
-test("web-held-shows-code: a held job's page shows why, and resumes from the page", async ({ cleanPage: page }) => {
+test("web-held-shows-code: a held job's page shows why, and resumes from the page", async ({
+  cleanPage: page,
+}) => {
   // The gate waits for the job to be held between the two stages: a job is
   // held only after the refusal cooldown, which the gate's clock owns.
   if (stage === "held") {
@@ -115,10 +130,16 @@ test("web-held-shows-code: a held job's page shows why, and resumes from the pag
   const id = Number(required("E2E_POSTING_JOB_ID"));
   await page.goto(`/upload/${id}`);
   await expect(page.getByTestId(postingIds.jobStatus("HELD"))).toBeVisible();
-  await expect(page.getByTestId(postingIds.errorCode("POSTING_SERVER_REFUSED"))).toBeVisible();
-  await expect(page.getByTestId(postingIds.lastTryStage("LOGIN"))).toBeVisible();
+  await expect(
+    page.getByTestId(postingIds.errorCode("POSTING_SERVER_REFUSED")),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId(postingIds.lastTryStage("LOGIN")),
+  ).toBeVisible();
   // copy-is-claim: the server's reply code is what the page reports
-  await expect(page.getByTestId(postingIds.lastTry("reply"))).toHaveText(/^481(\s|$)/);
+  await expect(page.getByTestId(postingIds.lastTry("reply"))).toHaveText(
+    /^481(\s|$)/,
+  );
   const resumed = operationResponse(page, "ResumeUploadJob");
   await page.getByTestId(postingIds.jobResume).click();
   const answer = await (await resumed).json();

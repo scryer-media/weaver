@@ -145,7 +145,7 @@ function PostingJobsPage({
             <PrimaryButton
               icon="add"
               onClick={onAdd}
-              testId={postingIds.addOpen}
+              testId={postingIds.emptyAdd}
             >
               {t("next.addNzb.title")}
             </PrimaryButton>

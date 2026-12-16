@@ -77,6 +77,20 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "upload/new",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "NewUploadRoute",
+          ),
+        },
+        {
+          path: "upload/defaults",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingDefaultsRoute",
+          ),
+        },
+        {
           path: "upload/:id",
           ...lazyRoute(
             () => import("./features/posting/PostingPage"),

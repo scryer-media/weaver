@@ -3418,7 +3418,7 @@ export const nextDa: LocaleDictionary = {
     "Angiv en From-adresse for dette job, dets profil eller dine standarder.",
 
   // Posting
-  "next.nav.upload": "Upload",
+  "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-postning",
   "next.posting.enabled": "Aktiveret",
   "next.posting.enabledHelp":

@@ -3476,7 +3476,7 @@ export const nextHu: LocaleDictionary = {
     "Adjon meg feladócímet (From) a feladathoz, a profiljához vagy az alapértelmezésekhez.",
 
   // Posting
-  "next.nav.upload": "Feltöltés",
+  "next.nav.upload": "Feltöltések",
   "next.settings.panel.posting": "Usenet-posztolás",
   "next.posting.enabled": "Engedélyezve",
   "next.posting.enabledHelp":

@@ -3496,7 +3496,7 @@ export const nextIt: LocaleDictionary = {
     "Indica un indirizzo From, per questo lavoro, il suo profilo o i tuoi predefiniti.",
 
   // Posting
-  "next.nav.upload": "Carica",
+  "next.nav.upload": "Upload",
   "next.settings.panel.posting": "Pubblicazione su Usenet",
   "next.posting.enabled": "Attivo",
   "next.posting.enabledHelp":

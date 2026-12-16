@@ -3486,7 +3486,7 @@ export const nextNl: LocaleDictionary = {
     "Geef een From-adres op, voor deze taak, het profiel ervan of je standaardwaarden.",
 
   // Posting
-  "next.nav.upload": "Upload",
+  "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-posten",
   "next.posting.enabled": "Ingeschakeld",
   "next.posting.enabledHelp":

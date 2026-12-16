@@ -3429,7 +3429,7 @@ export const nextSv: LocaleDictionary = {
     "Ange en From-adress, för jobbet, dess profil eller dina standardvärden.",
 
   // Posting
-  "next.nav.upload": "Uppladdning",
+  "next.nav.upload": "Uppladdningar",
   "next.settings.panel.posting": "Usenet-postning",
   "next.posting.enabled": "Aktiverad",
   "next.posting.enabledHelp":

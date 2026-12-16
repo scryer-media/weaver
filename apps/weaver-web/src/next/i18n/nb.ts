@@ -3425,7 +3425,7 @@ export const nextNb: LocaleDictionary = {
     "Oppgi en From-adresse, for denne jobben, profilen dens eller standardverdiene dine.",
 
   // Posting
-  "next.nav.upload": "Opplasting",
+  "next.nav.upload": "Opplastinger",
   "next.settings.panel.posting": "Usenet-posting",
   "next.posting.enabled": "Aktivert",
   "next.posting.enabledHelp":
