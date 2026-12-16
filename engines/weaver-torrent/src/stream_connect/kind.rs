@@ -237,24 +237,23 @@ mod tests {
     // as `error connecting: TCP=… uTP=…` did.
     #[test]
     fn listen_spans_keep_the_sessions_target_and_dial_errors_their_labels() {
-        let subscriber = tracing_subscriber::registry();
-        tracing::subscriber::with_default(subscriber, || {
-            let spans: Vec<_> = ConnectionKind::ALL
-                .iter()
-                .map(|kind| {
-                    let span = kind.listen_span(None, ([127, 0, 0, 1], 6881).into(), false);
-                    let meta = span.metadata().unwrap();
-                    (meta.name(), meta.target())
-                })
-                .collect();
-            assert_eq!(
-                spans,
-                [
-                    ("tcp_listen", "weaver_torrent::session"),
-                    ("utp_listen", "weaver_torrent::session"),
-                ]
-            );
-        });
+        let capture = crate::tests::test_util::LogLines::default().capture();
+        let spans: Vec<_> = ConnectionKind::ALL
+            .iter()
+            .map(|kind| {
+                let span = kind.listen_span(None, ([127, 0, 0, 1], 6881).into(), false);
+                let meta = span.metadata().unwrap();
+                (meta.name(), meta.target())
+            })
+            .collect();
+        drop(capture);
+        assert_eq!(
+            spans,
+            [
+                ("tcp_listen", "weaver_torrent::session"),
+                ("utp_listen", "weaver_torrent::session"),
+            ]
+        );
         let labels: Vec<_> = ConnectionKind::ALL
             .iter()
             .map(|kind| kind.names().dial_error)

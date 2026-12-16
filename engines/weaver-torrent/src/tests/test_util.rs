@@ -27,6 +27,17 @@ pub fn setup_test_logging() {
     let _ = tracing_subscriber::fmt::try_init();
 }
 
+/// Keeps one more dispatcher registered for the life of the test process.
+/// While one dispatcher alone is registered, tracing-core caches the
+/// interest of a callsite reached for the first time from the default of
+/// the thread that reaches it: a test with no subscriber that reaches a
+/// callsite first turns it off for a test capturing on another thread. With
+/// two registered, the interest is read from every live dispatcher.
+fn keep_two_dispatchers() {
+    static KEPT: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+}
+
 /// Every line the crate logs, at trace level, on the thread that holds
 /// [`LogLines::capture`].
 #[derive(Clone, Default)]
@@ -45,10 +56,16 @@ impl Write for LogLines {
 
 impl LogLines {
     pub fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        self.capture_at("weaver_torrent=trace")
+    }
+
+    /// As [`Self::capture`], keeping only what `directives` let through.
+    pub fn capture_at(&self, directives: &str) -> tracing::subscriber::DefaultGuard {
+        keep_two_dispatchers();
         let lines = self.clone();
         tracing::subscriber::set_default(
             tracing_subscriber::fmt()
-                .with_env_filter(tracing_subscriber::EnvFilter::new("weaver_torrent=trace"))
+                .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
                 .with_ansi(false)
                 .with_writer(move || lines.clone())
                 .finish(),
