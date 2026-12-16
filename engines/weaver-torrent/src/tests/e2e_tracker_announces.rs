@@ -1725,6 +1725,435 @@ async fn test_two_adds_of_one_magnet_at_once_start_it_once() -> anyhow::Result<(
     Ok(())
 }
 
+/// A tracker on `listener` that hands on each announce's query before it
+/// answers it, `started` with `started` and the rest with no peers: once
+/// a session's announces are answered, every one is on the channel.
+fn noting_tracker(
+    listener: TcpListener,
+    started: Vec<u8>,
+) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((conn, query)) = read_announce_query(&listener).await {
+            let body = match param(&query, "event") {
+                Some("started") => started.clone(),
+                _ => ANSWER.as_bytes().to_vec(),
+            };
+            if tx.send(query).is_err() || respond_bytes(conn, &body).await.is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// Stops `session`, its `stopped` announces answered, and returns what
+/// `heard` holds.
+async fn all_heard_once_stopped(
+    session: &Session,
+    heard: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Vec<String> {
+    session.stop().await;
+    session.stopped_announces().wait_idle().await;
+    let mut queries = Vec::new();
+    while let Ok(query) = heard.try_recv() {
+        queries.push(query);
+    }
+    queries
+}
+
+/// The events of the announces in `queries` made under peer id `byte`s,
+/// and under `info_hash` when given, in order.
+fn events_of(queries: &[String], byte: u8, info_hash: Option<&str>) -> Vec<String> {
+    let peer_id = char::from(byte).to_string().repeat(20);
+    queries
+        .iter()
+        .filter(|query| param(query, "peer_id") == Some(peer_id.as_str()))
+        .filter(|query| info_hash.is_none_or(|hash| param(query, "info_hash") == Some(hash)))
+        .map(|query| param(query, "event").unwrap_or("").to_owned())
+        .collect()
+}
+
+/// A hybrid torrent's hashes and info dict.
+fn hybrid_info() -> anyhow::Result<(crate::core::hash_id::InfoHashes, Vec<u8>)> {
+    use crate::core::v2_test_torrent::{TestTorrent, payload};
+    let mut t = TestTorrent::new(
+        vec![("a", payload(40000, 1)), ("b", payload(9000, 2))],
+        16384,
+    );
+    t.hybrid = true;
+    let bytes = t.torrent_bytes();
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(&bytes)?;
+    anyhow::ensure!(
+        parsed.info_hashes.v1.is_some() && parsed.info_hashes.v2.is_some(),
+        "not a hybrid"
+    );
+    Ok((parsed.info_hashes, parsed.info.raw_bytes.as_ref().to_vec()))
+}
+
+/// The hybrid's v1 hash alone, and its v2 hash alone.
+fn halves(
+    hashes: crate::core::hash_id::InfoHashes,
+) -> (
+    crate::core::hash_id::InfoHashes,
+    crate::core::hash_id::InfoHashes,
+) {
+    (
+        crate::core::hash_id::InfoHashes {
+            v1: hashes.v1,
+            v2: None,
+        },
+        crate::core::hash_id::InfoHashes {
+            v1: None,
+            v2: hashes.v2,
+        },
+    )
+}
+
+fn link_of(hashes: crate::core::hash_id::InfoHashes) -> String {
+    crate::core::magnet::Magnet::of(hashes, None, Vec::new()).to_string()
+}
+
+/// A peer that serves `info`'s metadata to every connection under the
+/// hash it greets with, and tells each such hash on the channel it returns.
+/// A connection greeting with a hash of `held` says it has the metadata
+/// only once its gate is open.
+async fn hybrid_peer(
+    info: Vec<u8>,
+    held: Vec<(
+        crate::core::hash_id::Id20,
+        tokio::sync::watch::Receiver<bool>,
+    )>,
+) -> anyhow::Result<(
+    SocketAddr,
+    tokio::sync::mpsc::UnboundedReceiver<crate::core::hash_id::Id20>,
+)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let (greeted_tx, greeted) = tokio::sync::mpsc::unbounded_channel();
+    let info = std::sync::Arc::new(info);
+    tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            let (info, greeted_tx) = (info.clone(), greeted_tx.clone());
+            let gate = held.clone();
+            tokio::spawn(async move {
+                let mut theirs = [0u8; 68];
+                conn.read_exact(&mut theirs).await?;
+                let hash = crate::core::hash_id::Id20::new(*theirs[28..48].as_array().unwrap());
+                answer_handshake(&mut conn, hash).await?;
+                let _ = greeted_tx.send(hash);
+                if let Some((_, mut open)) = gate.into_iter().find(|(held, _)| *held == hash) {
+                    open.wait_for(|open| *open).await?;
+                }
+                serve_metadata_after_handshake(conn, &info).await
+            });
+        }
+    });
+    Ok((addr, greeted))
+}
+
+type SpawnedAdd = tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>;
+
+/// Adds `link` to `session` on a task of its own, announcing to `url`
+/// under `byte`'s peer id, its hook `hook`. Returns the task and the
+/// fetch's announce table.
+async fn spawn_magnet_add(
+    session: &std::sync::Arc<Session>,
+    link: String,
+    url: &str,
+    byte: u8,
+    hook: crate::MetadataHook,
+) -> anyhow::Result<(SpawnedAdd, crate::TrackerStatus)> {
+    let (table_tx, table_rx) = tokio::sync::oneshot::channel();
+    let add = tokio::spawn({
+        let session = session.clone();
+        let opts = AddTorrentOptions {
+            tracker_tiers: Some(named(vec![vec![url]])),
+            identity: Some(identity_of(byte)),
+            metadata_fetch: Some(table_tx),
+            metadata_hook: Some(hook),
+            ..Default::default()
+        };
+        async move {
+            session
+                .add_torrent(AddTorrent::from_url(link), Some(opts))
+                .await
+        }
+    });
+    let table = table_rx.await?.trackers.context("trackers are on")?;
+    Ok((add, table))
+}
+
+/// Once the fetch's `started` was answered: it is owed `stopped`.
+async fn fetch_answered(table: &crate::TrackerStatus) -> anyhow::Result<()> {
+    table
+        .subscribe()
+        .wait_for(|a| !a[0].in_flight && a[0].last.is_some())
+        .await?;
+    Ok(())
+}
+
+/// A hook that tells what the fetch learned of an add the session ended
+/// for it, then answers with the data in memory.
+fn noting_hook() -> (
+    crate::MetadataHook,
+    tokio::sync::oneshot::Receiver<Option<crate::core::hash_id::InfoHashes>>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let hook: crate::MetadataHook = Box::new(move |learned| {
+        Box::pin(async move {
+            let _ = tx.send(learned.ended_add);
+            Ok(in_memory_after())
+        })
+    });
+    (hook, rx)
+}
+
+fn is_duplicate(result: &anyhow::Result<crate::AddTorrentResponse>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<crate::AddEnded>())
+        == Some(&crate::AddEnded::Duplicate)
+}
+
+/// A hybrid added at once by its v1 hash (peer id `a`s) and by its v2
+/// hash (`b`s), the metadata reaching the v2 add first when `v2_first`.
+/// Under the operator's ruling of 2026-12-15 the add that named the v1
+/// hash ends, as a duplicate, with one `stopped` to its tracker; the one
+/// that named the v2 hash goes on with one presence: under its v2 hash its
+/// tracker hears `started` once and, on pause, `stopped`, both under its
+/// own peer id and key. Its run announces under the v1 hash too, as one
+/// more hash of the torrent, as a hybrid named by one hash does.
+async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result<()> {
+    setup_test_logging();
+    let (hashes, info) = hybrid_info()?;
+    let (v1_only, v2_only) = halves(hashes);
+    let v1 = hashes.v1.context("v1")?;
+    let v2 = hashes.v2.context("v2")?.truncate_for_dht();
+    let (open_v1, v1_gate) = tokio::sync::watch::channel(false);
+    let (open_v2, v2_gate) = tokio::sync::watch::channel(false);
+    let (peer, mut greeted) = hybrid_peer(info, vec![(v1, v1_gate), (v2, v2_gate)]).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = noting_tracker(tracker, answer_with_peer(peer)?);
+    let out = TempDir::with_prefix(format!("{name}_out"))?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (v1_hook, _) = noting_hook();
+    let (by_v1, v1_table) = spawn_magnet_add(&session, link_of(v1_only), &url, b'a', v1_hook).await?;
+    let (v2_hook, v2_ended) = noting_hook();
+    let (by_v2, v2_table) = spawn_magnet_add(&session, link_of(v2_only), &url, b'b', v2_hook).await?;
+    fetch_answered(&v1_table).await?;
+    fetch_answered(&v2_table).await?;
+    // Each fetch has greeted the peer, which holds the metadata back.
+    let mut seen = std::collections::HashSet::new();
+    while !(seen.contains(&v1) && seen.contains(&v2)) {
+        seen.insert(greeted.recv().await.context("the peer stopped")?);
+    }
+
+    if v2_first {
+        open_v2.send_replace(true);
+        let ended = by_v1.await?;
+        assert!(is_duplicate(&ended), "{:?}", ended.err());
+    } else {
+        open_v1.send_replace(true);
+        let ended = by_v1.await?;
+        assert!(is_duplicate(&ended), "{:?}", ended.err());
+        open_v2.send_replace(true);
+    }
+    let handle = by_v2.await??.into_handle().context("the v2 add goes on")?;
+    assert_eq!(v2_ended.await?, Some(v1_only));
+    assert_eq!(session.db.read().fetching_count(), 0);
+    for hash in [v1, v2] {
+        let found = session.get(crate::api::TorrentIdOrHash::Hash(hash));
+        assert_eq!(found.map(|t| t.id()), Some(handle.id()));
+    }
+    handle.wait_until_initialized().await?;
+    session.pause(&handle).await?;
+
+    let queries = all_heard_once_stopped(&session, &mut heard).await;
+    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
+    let b_peer = "b".repeat(20);
+    let first = queries
+        .iter()
+        .find(|query| param(query, "peer_id") == Some(b_peer.as_str()))
+        .context("the v2 add announced")?;
+    let under_v2 = param(first, "info_hash").context("an info hash")?;
+    assert_eq!(
+        events_of(&queries, b'b', Some(under_v2)),
+        ["started", "stopped"],
+        "{queries:?}"
+    );
+    let key = param(first, "key").context("a key")?;
+    for query in queries
+        .iter()
+        .filter(|query| param(query, "peer_id") == Some(b_peer.as_str()))
+    {
+        assert_eq!(param(query, "key"), Some(key), "{query}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hybrid_added_by_each_hash_goes_on_as_the_v2_add_when_its_metadata_comes_first()
+-> anyhow::Result<()> {
+    hybrid_added_by_each_hash("test_hybrid_v2_first", true).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hybrid_added_by_each_hash_goes_on_as_the_v2_add_when_the_v1_metadata_comes_first()
+-> anyhow::Result<()> {
+    hybrid_added_by_each_hash("test_hybrid_v1_first", false).await
+}
+
+// A magnet naming one hash of a hybrid claims the other once its metadata
+// gives it, before the torrent goes on: while its hook runs, an add by the
+// other hash finds it, and is refused before it announces; live, the
+// torrent answers to both.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_naming_one_hash_of_a_hybrid_goes_live_answering_to_both()
+-> anyhow::Result<()> {
+    setup_test_logging();
+    let (hashes, info) = hybrid_info()?;
+    let (v1_only, v2_only) = halves(hashes);
+    let v1 = hashes.v1.context("v1")?;
+    let v2 = hashes.v2.context("v2")?.truncate_for_dht();
+    let (peer, _greeted) = hybrid_peer(info, Vec::new()).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = noting_tracker(tracker, answer_with_peer(peer)?);
+    let out = TempDir::with_prefix("test_hybrid_one_hash_out")?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let (add, _table) = spawn_magnet_add(&session, link_of(v2_only), &url, b'b', hook).await?;
+    let learned = learned.await?;
+    assert_eq!(learned.ended_add, None);
+    assert!(session.db.read().is_claimed(v1));
+    let other = session
+        .add_torrent(
+            AddTorrent::from_url(link_of(v1_only)),
+            Some(magnet_opts(&url, b'c')),
+        )
+        .await;
+    assert!(other.is_err(), "the add by the v1 hash went on");
+
+    let _ = answer.send(Ok(in_memory_after()));
+    let handle = add.await??.into_handle().context("expected a handle")?;
+    for hash in [v1, v2] {
+        let found = session.get(crate::api::TorrentIdOrHash::Hash(hash));
+        assert_eq!(found.map(|t| t.id()), Some(handle.id()));
+    }
+    let queries = all_heard_once_stopped(&session, &mut heard).await;
+    assert!(events_of(&queries, b'c', None).is_empty(), "{queries:?}");
+    Ok(())
+}
+
+/// Where the session ends a magnet's add, or the add's future is dropped.
+#[derive(Clone, Copy)]
+enum AddCut {
+    EndedFetching,
+    EndedInHook,
+    DroppedFetching,
+    DroppedInHook,
+}
+
+// An add the session ends, or whose future is dropped, while its metadata
+// is fetched or while its hook runs, leaves no claim: a new add of the
+// magnet is taken at once. Its tracker, which answered its `started`,
+// hears one `stopped`.
+async fn cut_add(name: &str, cut: AddCut) -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new(name, 4096, 1024).await?;
+    let v1 = info_hash_of(&t.torrent)?;
+    let in_hook = matches!(cut, AddCut::EndedInHook | AddCut::DroppedInHook);
+    let started = if in_hook {
+        let (_server, peer) = serve_metadata(&t.torrent).await?;
+        answer_with_peer(peer)?
+    } else {
+        // No peer: the metadata never comes.
+        ANSWER.as_bytes().to_vec()
+    };
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = noting_tracker(tracker, started);
+    let out = TempDir::with_prefix(format!("{name}_out"))?;
+    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+
+    let (hook, learned, _answer) = crate::test_support::gated_hook();
+    let (add, table) = spawn_magnet_add(&session, magnet_of(&t.torrent)?, &url, b'x', hook).await?;
+    fetch_answered(&table).await?;
+    if in_hook {
+        learned.await?;
+    }
+    assert!(session.db.read().is_claimed(v1));
+    match cut {
+        AddCut::EndedFetching | AddCut::EndedInHook => {
+            assert!(
+                session
+                    .db
+                    .write()
+                    .end_add(v1, crate::AddEnded::Duplicate)
+            );
+            let ended = add.await?;
+            assert!(is_duplicate(&ended), "{:?}", ended.err());
+        }
+        AddCut::DroppedFetching | AddCut::DroppedInHook => {
+            add.abort();
+            assert!(add.await.is_err_and(|e| e.is_cancelled()));
+        }
+    }
+    assert!(!session.db.read().is_claimed(v1));
+    assert_eq!(session.db.read().fetching_count(), 0);
+
+    // Added again, it is taken at once: it announces.
+    let (again, again_table) = spawn_magnet_add(
+        &session,
+        magnet_of(&t.torrent)?,
+        &url,
+        b'y',
+        crate::test_support::answering_hook(in_memory_after()),
+    )
+    .await?;
+    fetch_answered(&again_table).await?;
+    again.abort();
+    let _ = again.await;
+
+    let queries = all_heard_once_stopped(&session, &mut heard).await;
+    assert_eq!(
+        events_of(&queries, b'x', None),
+        ["started", "stopped"],
+        "{queries:?}"
+    );
+    assert_eq!(events_of(&queries, b'y', None)[0], "started");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_add_ended_while_fetching_leaves_no_claim_and_stops_once()
+-> anyhow::Result<()> {
+    cut_add("test_add_ended_fetching", AddCut::EndedFetching).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_add_ended_in_its_hook_leaves_no_claim_and_stops_once() -> anyhow::Result<()>
+{
+    cut_add("test_add_ended_in_hook", AddCut::EndedInHook).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_add_dropped_while_fetching_leaves_no_claim_and_stops_once()
+-> anyhow::Result<()> {
+    cut_add("test_add_dropped_fetching", AddCut::DroppedFetching).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_magnet_add_dropped_in_its_hook_leaves_no_claim_and_stops_once()
+-> anyhow::Result<()> {
+    cut_add("test_add_dropped_in_hook", AddCut::DroppedInHook).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_magnets_run_starts_from_the_peers_its_fetchs_tracker_gave() -> anyhow::Result<()> {
     setup_test_logging();
@@ -2254,9 +2683,33 @@ async fn serve_metadata_over(
     info_hash: crate::core::hash_id::Id20,
     info: &[u8],
 ) -> anyhow::Result<()> {
+    let mut theirs = [0u8; 68];
+    conn.read_exact(&mut theirs).await?;
+    answer_handshake(&mut conn, info_hash).await?;
+    serve_metadata_after_handshake(conn, info).await
+}
+
+/// Answers a peer's handshake for `info_hash`.
+async fn answer_handshake(
+    conn: &mut TcpStream,
+    info_hash: crate::core::hash_id::Id20,
+) -> anyhow::Result<()> {
+    let mut out = [0u8; 68];
+    let len = crate::peer_protocol::Handshake::new(
+        info_hash,
+        crate::core::hash_id::Id20::new([0x55; 20]),
+    )
+    .serialize_unchecked_len(&mut out);
+    conn.write_all(&out[..len]).await?;
+    Ok(())
+}
+
+/// Serves the metadata `info` over `conn`, its handshakes done, until the
+/// connection ends.
+async fn serve_metadata_after_handshake(mut conn: TcpStream, info: &[u8]) -> anyhow::Result<()> {
     use crate::buffers::ByteBuf;
     use crate::peer_protocol::{
-        Handshake, Message,
+        Message,
         extended::{
             ExtendedMessage, PeerExtendedMessageIds,
             handshake::ExtendedHandshake,
@@ -2264,12 +2717,7 @@ async fn serve_metadata_over(
         },
     };
     let size = u32::try_from(info.len())?;
-    let mut theirs = [0u8; 68];
-    conn.read_exact(&mut theirs).await?;
     let mut out = vec![0u8; 64 * 1024];
-    let len = Handshake::new(info_hash, crate::core::hash_id::Id20::new([0x55; 20]))
-        .serialize_unchecked_len(&mut out);
-    conn.write_all(&out[..len]).await?;
     let mut ours = ExtendedHandshake::new();
     ours.metadata_size = Some(size);
     let len = Message::Extended(ExtendedMessage::Handshake(ours))

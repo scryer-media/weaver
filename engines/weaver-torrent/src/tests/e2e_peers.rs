@@ -145,7 +145,8 @@ pub(super) struct GatedStorageFactory {
     pub(super) gate: Arc<Gate>,
     writes_fail: bool,
     pub(super) files_present: bool,
-    opens: OpensOnDrop,
+    // Held for its drop alone.
+    _opens: OpensOnDrop,
 }
 
 impl Default for GatedStorageFactory {
@@ -153,7 +154,7 @@ impl Default for GatedStorageFactory {
         let gate = Arc::<Gate>::default();
         Self {
             inner: MemoryStorageFactory::default(),
-            opens: OpensOnDrop(Some(Arc::clone(&gate))),
+            _opens: OpensOnDrop(Some(Arc::clone(&gate))),
             gate,
             writes_fail: false,
             files_present: false,

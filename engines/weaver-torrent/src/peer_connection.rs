@@ -1129,6 +1129,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
     /// [`Self::manage_peer_outgoing`], with the connection's parts once it
     /// is asked to hand over ([`WriterRequest::HandOver`]).
+    #[cfg(test)]
     pub(crate) async fn run_outgoing(
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,

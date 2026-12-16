@@ -813,6 +813,49 @@ impl TorrentService {
         }
     }
 
+    /// The magnet whose add its session ended as a duplicate so that the
+    /// add of `job_id` goes on, the one going by `ended`, fails with that
+    /// error before `job_id` takes the hashes it holds: a hybrid added once
+    /// by each of its hashes. Only a magnet still without its metainfo is
+    /// one. Its own add's end fails it too, and may have begun to: one that
+    /// has left the live torrents and whose job has not reached the
+    /// finished jobs is on its way to history, and is waited for, so the
+    /// hashes it holds are free before `job_id` takes them. One being
+    /// removed is failed too, which its removal keeps for itself: it ends
+    /// retired by the removal, or failed with this when the removal's mark
+    /// is refused. Every wait ends when `retired` rings for it; one whose
+    /// history write was lost leaves its row stored with no ring to come,
+    /// and is not waited for: the duplicate check refuses then.
+    pub async fn ended_as_duplicate(&self, job_id: JobId, ended: InfoHashes) {
+        let mut retired = self.inner.retired.subscribe();
+        loop {
+            retired.borrow_and_update();
+            let hashes = infohashes(ended);
+            let Ok(Some(other)) = self.db(move |db| db.torrent_job_by_infohash(&hashes)).await
+            else {
+                return;
+            };
+            if other == job_id {
+                return;
+            }
+            let fails = match self.inner.live.lock().await.get(&other) {
+                None if locked(&self.inner.leaving).contains(&other) => false,
+                // Stored, and nothing more comes of it in this run.
+                None => return,
+                // A torrent with its metainfo: the duplicate check refuses.
+                Some(torrent) if torrent.record.metainfo.is_some() => return,
+                Some(_) => true,
+            };
+            if fails {
+                self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
+                    .await;
+            }
+            if retired.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     // Why an add of a torrent that is already `job_id` is refused: still
     // being removed when a removal has marked it, a duplicate otherwise.
     // The add never waits on that removal.
@@ -1280,6 +1323,7 @@ impl TorrentService {
                 fetched.torrent_bytes,
                 &fetched.file_priorities,
                 fetched.peers,
+                fetched.ended_add,
             )
             .await
         {
@@ -1411,7 +1455,7 @@ impl TorrentService {
         peers: ResumePeers,
     ) -> Result<(), AddError> {
         if matches!(
-            self.prepare(job_id, bytes, selected, peers).await?,
+            self.prepare(job_id, bytes, selected, peers, None).await?,
             Prepared::Ready(_)
         ) {
             self.attach(job_id).await;
@@ -1428,15 +1472,21 @@ impl TorrentService {
     // with them as with any saved list, so a run after a pause or a restart
     // still knows them (libtorrent keeps the peer list across
     // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
-    // saves it).
+    // saves it). `ended` names the hashes of another magnet's add its
+    // session ended so this one goes on: a hybrid added once by each of its
+    // hashes.
     async fn prepare(
         &self,
         job_id: JobId,
         bytes: Bytes,
         selected: &[FilePriority],
         peers: ResumePeers,
+        ended: Option<InfoHashes>,
     ) -> Result<Prepared, AddError> {
         let parsed = parse_off(&bytes).await?;
+        if let Some(ended) = ended {
+            self.ended_as_duplicate(job_id, ended).await;
+        }
         let left_out = self.admit(&parsed.manifest).await?;
         let settings = self.settings();
         let Some(record) = self
