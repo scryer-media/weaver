@@ -2090,12 +2090,9 @@ async fn cut_add(name: &str, cut: AddCut) -> anyhow::Result<()> {
     assert!(session.db.read().is_claimed(v1));
     match cut {
         AddCut::EndedFetching | AddCut::EndedInHook => {
-            assert!(
-                session
-                    .db
-                    .write()
-                    .end_add(v1, crate::AddEnded::Duplicate)
-            );
+            // The hashes its magnet named.
+            let named = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
+            assert!(session.end_add(named, crate::AddEnded::Duplicate));
             let ended = add.await?;
             assert!(is_duplicate(&ended), "{:?}", ended.err());
         }

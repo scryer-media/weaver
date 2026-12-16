@@ -315,13 +315,26 @@ impl SessionDatabase {
         self.fetching.get(&key)?.ended
     }
 
-    /// Ends the add under way that answers to `hash`, as the session ends
-    /// one: its claim is released, then its end signal fires.
-    #[cfg(test)]
-    pub(crate) fn end_add(&mut self, hash: Id20, why: AddEnded) -> bool {
-        let Some(Indexed::Fetching(key)) = self.index.by_hash(hash) else {
+    /// Ends the magnet's add under way that named `named`, as the session
+    /// ends one: its claim is released, then its end signal fires. An add
+    /// whose metadata is known, or one that named other hashes, is left.
+    fn end_add(&mut self, named: InfoHashes, why: AddEnded) -> bool {
+        let Some(key) = named
+            .ids20()
+            .find_map(|hash| match self.index.by_hash(hash) {
+                Some(Indexed::Fetching(key)) => Some(key),
+                _ => None,
+            })
+        else {
             return false;
         };
+        if !self
+            .fetching
+            .get(&key)
+            .is_some_and(|claim| claim.named == named && claim.magnet.is_some())
+        {
+            return false;
+        }
         let Some(claim) = self.release_fetch(key) else {
             return false;
         };
@@ -1285,6 +1298,15 @@ impl Session {
             TorrentIdOrHash::Id(id) => self.db.read().torrents.get(&id).cloned(),
             TorrentIdOrHash::Hash(id) => self.db.read().by_hash(id).map(|(_, t)| t.clone()),
         }
+    }
+
+    /// Ends the magnet's add under way that named `named`, with `why`, as
+    /// the session ends one: its claim goes, its fetch, or its metadata
+    /// hook, is dropped where it waits, and its trackers that answered a
+    /// `started` hear `stopped`. The add returns `why`. False when no
+    /// magnet's add that named exactly `named` is under way here.
+    pub fn end_add(&self, named: InfoHashes, why: AddEnded) -> bool {
+        self.db.write().end_add(named, why)
     }
 
     pub fn listen_addr(&self) -> Option<SocketAddr> {

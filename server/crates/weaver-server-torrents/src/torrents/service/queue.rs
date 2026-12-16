@@ -534,7 +534,9 @@ fn refusal(error: AddError) -> AddRefusal {
         AddError::Invalid(_) => RefusalReason::Invalid,
         AddError::Refused(Refusal::Removing(_)) => RefusalReason::Removing,
         AddError::Refused(_) => RefusalReason::Refused,
-        AddError::Duplicate(job_id) => RefusalReason::Duplicate(*job_id),
+        AddError::Duplicate(job_id) | AddError::EndedFor(job_id) => {
+            RefusalReason::Duplicate(*job_id)
+        }
         AddError::NoNetwork(_) => RefusalReason::NoNetwork,
         AddError::Off => RefusalReason::Off,
         AddError::State(_) => RefusalReason::State,

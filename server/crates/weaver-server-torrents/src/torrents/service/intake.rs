@@ -251,6 +251,10 @@ pub enum AddError {
     Refused(#[from] Refusal),
     #[error("already added as job {}", .0.0)]
     Duplicate(JobId),
+    // A hybrid added once by each of its hashes, on two routes: this add,
+    // by its v1 hash, ends so that the add of `.0`, by its v2 hash, goes on.
+    #[error("{}", weaver_torrent::AddEnded::Duplicate)]
+    EndedFor(JobId),
     #[error("no network for this torrent: {0}")]
     NoNetwork(String),
     #[error("{}", status::TORRENTS_OFF)]
@@ -813,6 +817,83 @@ impl TorrentService {
         }
     }
 
+    // The duplicate check of the metainfo of the magnet of `job_id`, by the
+    // hashes its link did not name, `unknown`, beside those it `named`. A
+    // hybrid added once by each of its hashes on two routes resolves as
+    // one session resolves it (`weaver_torrent::Session::end_add`, the
+    // operator's ruling of 2026-12-15): when the other is a magnet whose
+    // add is under way on another session than `on`, the add that named
+    // the v2 hash goes on and the other ends with the duplicate error. The
+    // add by the v2 hash ends the other's add on its session while that
+    // add still fetches, before its metadata hook begins, then fails it
+    // and waits for it to leave (`ended_as_duplicate`); the add by the v1
+    // hash ends itself. Anything else the duplicate check refuses.
+    async fn duplicate_of_magnet(
+        &self,
+        job_id: JobId,
+        unknown: InfoHashes,
+        named: InfoHashes,
+        on: Option<&Arc<Session>>,
+    ) -> Result<(), AddError> {
+        let hashes = infohashes(unknown);
+        let other = match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
+            Ok(Some(other)) => other,
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(AddError::State(state_error(error))),
+        };
+        let elsewhere = match on {
+            Some(on) if other != job_id => self.adding_elsewhere(other, on).await,
+            _ => None,
+        };
+        let Some((other_named, key, session)) = elsewhere else {
+            return Err(self.already(other).await);
+        };
+        if named.v2.is_none() {
+            return Err(AddError::EndedFor(other));
+        }
+        {
+            let live = self.inner.live.lock().await;
+            // Under the live lock: its metadata hook, which takes this lock
+            // first, has done nothing yet, and is dropped where it waits.
+            if live.get(&other).is_some_and(|torrent| {
+                matches!(torrent.resolving, Some(Resolving::Fetching(_)))
+                    && torrent.route.key() == Some(&key)
+            }) {
+                session.end_add(other_named, weaver_torrent::AddEnded::Duplicate);
+            }
+        }
+        self.ended_as_duplicate(job_id, other_named).await;
+        self.duplicate(unknown).await
+    }
+
+    // The hashes `job_id` named, its route and that route's session, while
+    // it is a magnet without its metainfo whose add is under way on a
+    // session other than `on`.
+    async fn adding_elsewhere(
+        &self,
+        job_id: JobId,
+        on: &Arc<Session>,
+    ) -> Option<(
+        InfoHashes,
+        crate::torrents::sessions::RouteKey,
+        Arc<Session>,
+    )> {
+        let (named, key) = {
+            let live = self.inner.live.lock().await;
+            let torrent = live.get(&job_id)?;
+            let adding = matches!(
+                torrent.resolving,
+                Some(Resolving::Fetching(_) | Resolving::Adding)
+            );
+            if !adding || torrent.removing || torrent.record.metainfo.is_some() {
+                return None;
+            }
+            (hashes_of(&torrent.record), torrent.route.key()?.clone())
+        };
+        let session = self.inner.sessions.running_on(&key).await?;
+        (!Arc::ptr_eq(&session, on)).then_some((named, key, session))
+    }
+
     /// The magnet whose add its session ended as a duplicate so that the
     /// add of `job_id` goes on, the one going by `ended`, fails with that
     /// error before `job_id` takes the hashes it holds: a hybrid added once
@@ -1324,6 +1405,7 @@ impl TorrentService {
                 &fetched.file_priorities,
                 fetched.peers,
                 fetched.ended_add,
+                Some(&fetch.session),
             )
             .await
         {
@@ -1455,7 +1537,8 @@ impl TorrentService {
         peers: ResumePeers,
     ) -> Result<(), AddError> {
         if matches!(
-            self.prepare(job_id, bytes, selected, peers, None).await?,
+            self.prepare(job_id, bytes, selected, peers, None, None)
+                .await?,
             Prepared::Ready(_)
         ) {
             self.attach(job_id).await;
@@ -1474,7 +1557,7 @@ impl TorrentService {
     // `torrent::set_metadata` and a pause, and `torrent::write_resume_data`
     // saves it). `ended` names the hashes of another magnet's add its
     // session ended so this one goes on: a hybrid added once by each of its
-    // hashes.
+    // hashes. `on` is the session whose add fetched the metainfo.
     async fn prepare(
         &self,
         job_id: JobId,
@@ -1482,6 +1565,7 @@ impl TorrentService {
         selected: &[FilePriority],
         peers: ResumePeers,
         ended: Option<InfoHashes>,
+        on: Option<&Arc<Session>>,
     ) -> Result<Prepared, AddError> {
         let parsed = parse_off(&bytes).await?;
         if let Some(ended) = ended {
@@ -1502,10 +1586,15 @@ impl TorrentService {
         let known = hashes_of(&record);
         // A hash only the metainfo names may be another torrent's: a hybrid
         // added once by each of its hashes.
-        self.duplicate(InfoHashes {
-            v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
-            v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
-        })
+        self.duplicate_of_magnet(
+            job_id,
+            InfoHashes {
+                v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
+                v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
+            },
+            known,
+            on,
+        )
         .await?;
         let category = settings.category(record.category_id).cloned();
         let (dir, files_dir, adopted) = self
