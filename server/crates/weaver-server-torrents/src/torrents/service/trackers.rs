@@ -184,7 +184,9 @@ fn ban(torrent: &mut super::Live, ips: &[IpAddr]) {
         Some(peers) => torrent.resume = peers,
         // In no session, or stopped by an error: the bans join the list its
         // next start begins with.
-        None => ips.iter().for_each(|ip| torrent.resume.ban(*ip)),
+        None => ips
+            .iter()
+            .for_each(|ip| torrent.resume.ban(weaver_torrent::Ban::Operator(*ip))),
     }
 }
 

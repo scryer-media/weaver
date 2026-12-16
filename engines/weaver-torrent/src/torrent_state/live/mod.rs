@@ -494,7 +494,7 @@ impl TorrentStateLive {
 
     /// Bans `ip`; see [`PeerStates::ban`].
     pub(crate) fn ban_peer(&self, ip: std::net::IpAddr) {
-        self.peers.ban(ip);
+        self.peers.ban(peers::Ban::Operator(ip));
     }
 
     /// The torrent's files moved: the reads of the run take the turns of
@@ -519,10 +519,10 @@ impl TorrentStateLive {
     /// (`torrent::ban_peer`): a peer of the swarm by its address while peers
     /// at one address share one entry, else by the endpoint of its entry,
     /// as libtorrent's flag sits on that entry (`peer_list::ban_peer`)
-    /// ([`PeerStates::ban`]); a web seed, at no address, by its entry, not
+    /// ([`PeerStates::ban_entry`]); a web seed, at no address, by its entry, not
     /// connected to again ([`web_seed::WebSeeds::ban`]).
     pub(crate) fn ban_for_bad_data(&self, peer: PeerHandle) {
-        let Some(ip) = peer.ip() else {
+        if peer.ip().is_none() {
             if self.shared.web_seeds.ban(peer) {
                 // A seed's URL can carry a credential: the line names the
                 // seed by its entry alone.
@@ -531,15 +531,8 @@ impl TorrentStateLive {
                     .with_peer_mut(peer, "ban_web_seed", |p| p.ban(&self.peers));
             }
             return;
-        };
-        let ban = match self.peers.by_endpoint() {
-            true => self
-                .peers
-                .entry_endpoint(peer)
-                .map_or(peers::Ban::Address(ip), peers::Ban::Endpoint),
-            false => peers::Ban::Address(ip),
-        };
-        self.peers.ban(ban);
+        }
+        self.peers.ban_entry(peer);
     }
 
     pub fn peer_id(&self) -> Id20 {

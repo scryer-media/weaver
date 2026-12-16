@@ -361,15 +361,13 @@ impl PeerHandler {
         peers.settle_closed(pe.value_mut(), needed);
         trace!(state = %pe.value().get_state(), "peer settled after its connection closed");
         drop(pe);
-        // A connection to ourselves bans the address on this torrent, so it
-        // is not dialed again (libtorrent `peer_connection::disconnect`:
-        // `self_connection` bans the peer's `torrent_peer`, one per address
-        // with `allow_multiple_connections_per_ip` off).
-        if matches!(error, Some(crate::Error::ConnectingToOurselves))
-            && let Some(ip) = handle.ip()
-        {
+        // A connection to ourselves bans its entry on this torrent, so it is
+        // not dialed again, as bad data does (libtorrent
+        // `peer_connection::disconnect`: `self_connection` bans the peer's
+        // `torrent_peer`).
+        if matches!(error, Some(crate::Error::ConnectingToOurselves)) {
             debug!(addr = %handle, "the peer is ourselves");
-            peers.ban(ip);
+            peers.ban_entry(handle);
         }
         // A peer the IP filter came to refuse while it was connected leaves
         // the list now its connection is gone.

@@ -1082,3 +1082,39 @@ async fn a_dial_that_ends_after_the_pause_leaves_no_tcp_want() {
         Err(tokio::sync::oneshot::error::TryRecvError::Closed)
     );
 }
+
+// libtorrent `peer_connection::disconnect`: a connection to ourselves bans
+// the peer's `torrent_peer`, as bad data does. With peers at one address
+// sharing an entry that is the address; with an entry per endpoint, the
+// endpoint alone.
+#[tokio::test]
+async fn a_connection_to_ourselves_bans_its_entry_as_the_setting_says() {
+    for multiple in [false, true] {
+        let opts = SessionOptions {
+            allow_multiple_connections_per_ip: multiple,
+            ..isolated_session_opts(false)
+        };
+        let h = Harness::build_on(
+            "ourselves_banned",
+            0x00,
+            opts,
+            MemoryStorageFactory::default().clone_box(),
+        )
+        .await;
+        let ourselves = sock("127.0.0.1:6881");
+        let (peer, _rx) = h.peer("127.0.0.1:6881");
+        peer.on_peer_died(Some(crate::Error::ConnectingToOurselves))
+            .unwrap();
+        let other_port = sock("127.0.0.1:6882");
+        assert!(h.peers.is_banned(ourselves), "{multiple}");
+        assert_eq!(h.peers.is_banned(other_port), !multiple, "{multiple}");
+        assert_eq!(
+            h.resume_peers().banned,
+            [match multiple {
+                true => peers::Ban::Endpoint(ourselves),
+                false => peers::Ban::Address(ourselves.ip()),
+            }],
+            "{multiple}"
+        );
+    }
+}

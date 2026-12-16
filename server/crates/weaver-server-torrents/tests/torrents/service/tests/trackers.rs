@@ -351,10 +351,10 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
         .await
         .resume_peers()
         .unwrap();
-    assert_eq!(held.banned, [weaver_torrent::Ban::Address(in_session)]);
+    assert_eq!(held.banned, [weaver_torrent::Ban::Operator(in_session)]);
     assert_eq!(
         rig.db.torrent_peers(job_id).unwrap().banned,
-        [weaver_torrent::Ban::Address(in_session)]
+        [weaver_torrent::Ban::Operator(in_session)]
     );
     rig.service.stop().await;
     // Two peers it knows of when it next starts, beside the ban written.
@@ -374,7 +374,7 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
             .resume_peers()
             .unwrap()
             .banned,
-        [weaver_torrent::Ban::Address(in_session)]
+        [weaver_torrent::Ban::Operator(in_session)]
     );
 
     // In no session: torrents are off.
@@ -387,8 +387,8 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
     let saved = ResumePeers {
         peers: vec!["127.0.0.5:6881".parse().unwrap()],
         banned: vec![
-            weaver_torrent::Ban::Address(in_session),
-            weaver_torrent::Ban::Address(off),
+            weaver_torrent::Ban::Operator(in_session),
+            weaver_torrent::Ban::Operator(off),
         ],
         found: Vec::new(),
     };
@@ -427,7 +427,7 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
     rig.service.ban_peers(job_id, &[early]).await.unwrap();
     assert_eq!(
         rig.db.torrent_peers(job_id).unwrap().banned,
-        [weaver_torrent::Ban::Address(early)]
+        [weaver_torrent::Ban::Operator(early)]
     );
     rig.routes.set_down(None);
     on_loopback(&rig.routes);
@@ -438,7 +438,7 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
             .resume_peers()
             .unwrap()
             .banned,
-        [weaver_torrent::Ban::Address(early)]
+        [weaver_torrent::Ban::Operator(early)]
     );
     rig.service.stop().await;
 }
