@@ -2479,3 +2479,20 @@ kind = "sql"
 file = "migrations/0160_candidate_attributes/postgres_drop.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 161
+description = "index the duplicate reservations still running"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0161_duplicate_reservation_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0161_duplicate_reservation_index/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -421,7 +421,11 @@ impl Pipeline {
             let history = queue.clone();
             tokio::spawn(async move {
                 let result = history
-                    .delete_history(BTreeSet::from([job_id]), false)
+                    .delete_history(
+                        BTreeSet::from([job_id]),
+                        false,
+                        weaver_server_history::history::async_ops::DuplicateIdentityOnDelete::Forget,
+                    )
                     .await
                     .and_then(|mut outcome| outcome.refused.remove(&job_id).map_or(Ok(()), Err));
                 if let Err(error) = result {
@@ -569,7 +573,9 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
-            status: "cancelled".to_string(),
+            status: crate::jobs::model::HistoryStatus::Cancelled
+                .as_str()
+                .to_string(),
             // History has no Cancelled state: the row reads Failed, so it
             // names who ended it.
             error_message: origin
@@ -634,7 +640,9 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,
-            status: "cancelled".to_string(),
+            status: crate::jobs::model::HistoryStatus::Cancelled
+                .as_str()
+                .to_string(),
             error_message: origin
                 .is_user()
                 .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),

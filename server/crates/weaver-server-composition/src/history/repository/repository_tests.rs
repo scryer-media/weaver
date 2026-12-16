@@ -476,7 +476,10 @@ fn history_attributes_are_written_once_per_pair_and_replaced_on_rewrite() {
 fn history_attribute_filters_exclude_hidden_metadata_keys() {
     let db = Database::open_in_memory().unwrap();
     let mut entry = sample_history();
-    entry.metadata = attributes_of(&[(CLIENT_REQUEST_ID_ATTRIBUTE_KEY, "req-1"), ("public", "yes")]);
+    entry.metadata = attributes_of(&[
+        (CLIENT_REQUEST_ID_ATTRIBUTE_KEY, "req-1"),
+        ("public", "yes"),
+    ]);
     db.insert_job_history(&entry).unwrap();
 
     assert!(

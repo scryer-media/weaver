@@ -487,15 +487,17 @@ impl SemanticTerminalCause {
 // Classifies the terminal pipeline result once at the history boundary. This
 // intentionally does not become a caller-controlled string protocol.
 pub fn classify_semantic_terminal_cause(
-    status: &str,
+    status: super::model::HistoryStatus,
     raw_error: Option<&str>,
     health: u32,
     failed_bytes: u64,
 ) -> SemanticTerminalCause {
+    use super::model::HistoryStatus;
     match status {
-        "complete" | "succeeded" => return SemanticTerminalCause::Success,
-        "cancelled" => return SemanticTerminalCause::UserCancelled,
-        _ => {}
+        HistoryStatus::Complete => return SemanticTerminalCause::Success,
+        HistoryStatus::Cancelled => return SemanticTerminalCause::UserCancelled,
+        // Classified by what went wrong, below.
+        HistoryStatus::Partial | HistoryStatus::Failed => {}
     }
 
     let error = raw_error.unwrap_or_default().to_ascii_lowercase();

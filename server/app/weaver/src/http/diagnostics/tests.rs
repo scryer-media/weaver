@@ -240,7 +240,7 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(Stri
             protocol: Default::default(),
             job_hash: Some(vec![u8::try_from(id % 256).expect("byte"); 32]),
             name: name.to_string(),
-            status: "completed".to_string(),
+            status: "complete".to_string(),
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,

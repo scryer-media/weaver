@@ -55,8 +55,7 @@ pub use history::{
     CLIENT_REQUEST_ID_ATTRIBUTE_KEY, HistoryEditFields, HistoryFilter, HistoryMetadataEquals,
     HistoryOrder, HistoryOrderKey, HistoryOutput, IntegrationEventRow, JobEvent, JobHistoryRow,
     history_release_name, history_search_columns, is_public_history_attribute_key,
-    normalize_history_search_text, public_history_attributes,
-    split_history_metadata,
+    normalize_history_search_text, public_history_attributes, split_history_metadata,
 };
 pub use jobs::{
     ActiveJob, ArchiveHistoryOutcome, ArchiveHistoryResult, CallerScopedIdempotency,
@@ -95,11 +94,12 @@ pub use operations::metrics::{
 pub use operations::{
     ArchiveHistoryAcceptOutcome, ArchiveHistoryAcceptance, ArchiveHistorySettlement,
     AsyncOperationState, AsyncOperationTargetState, COUNTER_METRIC_KEYS, CounterRollupValue,
-    GAUGE_METRIC_KEYS, GaugeRollupValue, HistoryDeleteOperationInsertError,
-    HistoryDeleteOperationPayload, HistoryDeleteOperationRow, HistoryDeleteOperationSummary,
-    HistoryDeleteRowState, HistoryDeleteTargetWork, HistoryOperationAction, JOB_STATUS_KEYS,
-    MetricsHistoryChunkRow, MetricsHistoryQueryData, MetricsHistoryQueryResult, MetricsHistoryTier,
-    RETIRED_METRIC_KEY, RawMetricsHistoryPoint, RollupMetricsHistoryPoint, StableStateExport,
+    DuplicateIdentityOnDelete, GAUGE_METRIC_KEYS, GaugeRollupValue,
+    HistoryDeleteOperationInsertError, HistoryDeleteOperationPayload, HistoryDeleteOperationRow,
+    HistoryDeleteOperationSummary, HistoryDeleteRowState, HistoryDeleteTargetWork,
+    HistoryOperationAction, JOB_STATUS_KEYS, MetricsHistoryChunkRow, MetricsHistoryQueryData,
+    MetricsHistoryQueryResult, MetricsHistoryTier, RETIRED_METRIC_KEY, RawMetricsHistoryPoint,
+    RollupMetricsHistoryPoint, StableStateExport,
 };
 pub use persistence::{Database, LoadError, Refusal, StateError};
 pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};

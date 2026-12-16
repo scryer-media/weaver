@@ -259,7 +259,8 @@ async fn the_finished_count_matches_the_history_it_links_to() {
         (3, "cancelled"),
         (4, "paused"),
     ] {
-        harness.insert_history_row(&finished_row(id, status, start + 3_600 + id as i64));
+        // As stored: no writer uses `paused`.
+        harness.insert_stored_history_row(&finished_row(id, status, start + 3_600 + id as i64));
     }
     let response = harness
         .execute_with_variables(

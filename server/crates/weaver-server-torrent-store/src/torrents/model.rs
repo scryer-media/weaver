@@ -228,12 +228,18 @@ impl HistoryEnd {
     #[cfg(any(test, feature = "test-support"))]
     pub const ALL: [Self; 3] = [Self::Complete, Self::Failed, Self::Cancelled];
 
-    pub const fn as_str(self) -> &'static str {
+    // The history status it is written as.
+    pub const fn status(self) -> weaver_server_jobs::jobs::model::HistoryStatus {
+        use weaver_server_jobs::jobs::model::HistoryStatus;
         match self {
-            Self::Complete => "complete",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
+            Self::Complete => HistoryStatus::Complete,
+            Self::Failed => HistoryStatus::Failed,
+            Self::Cancelled => HistoryStatus::Cancelled,
         }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.status().as_str()
     }
 
     #[cfg(any(test, feature = "test-support"))]

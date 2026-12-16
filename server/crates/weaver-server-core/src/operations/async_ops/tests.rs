@@ -42,6 +42,70 @@ fn legacy_history_delete_payload_defaults_file_delete_authorization_to_false() {
     assert!(!payload.file_delete_authorized);
 }
 
+// An operation stored before deletes said what becomes of duplicate
+// identity forgets it, as every history delete did when it was queued.
+#[test]
+fn a_history_delete_stored_without_the_identity_flag_forgets() {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&history(10, 100)).unwrap();
+    let operation_id = db
+        .insert_history_delete_operation(&[10], false, false)
+        .unwrap();
+    let store = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&store, "test.legacy_history_delete_payload", |tx| {
+            Box::pin(async move {
+                tx.execute(
+                    "UPDATE async_operations SET payload_json = {} WHERE id = {}",
+                    &[
+                        SqlArg::Text(
+                            r#"{"delete_files":false,"file_delete_authorized":false}"#.into(),
+                        ),
+                        SqlArg::I64(operation_id as i64),
+                    ],
+                )
+                .await
+                .map(|_| ())
+            })
+        })
+        .await
+    })
+    .unwrap();
+
+    let claimed = db.next_history_delete_operation().unwrap().unwrap();
+    assert_eq!(claimed.id, operation_id);
+    assert_eq!(
+        claimed.duplicate_identity,
+        DuplicateIdentityOnDelete::Forget
+    );
+}
+
+// Each producer stores its own choice: an operator's delete forgets, the
+// retention shape keeps, and the payload carries it.
+#[test]
+fn history_delete_operations_store_whether_they_forget_identity() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&history(10, 100)).unwrap();
+    db.insert_job_history(&history(11, 100)).unwrap();
+    let operator = db
+        .insert_history_delete_operation(&[10], false, false)
+        .unwrap();
+    let claimed = db.next_history_delete_operation().unwrap().unwrap();
+    assert_eq!(claimed.id, operator);
+    assert_eq!(
+        claimed.duplicate_identity,
+        DuplicateIdentityOnDelete::Forget
+    );
+
+    let payload: HistoryDeleteOperationPayload =
+        serde_json::from_str(r#"{"delete_files":false,"keep_duplicate_identity":true}"#).unwrap();
+    assert!(payload.keep_duplicate_identity);
+    let legacy: HistoryDeleteOperationPayload =
+        serde_json::from_str(r#"{"delete_files":false}"#).unwrap();
+    assert!(!legacy.keep_duplicate_identity);
+}
+
 #[test]
 fn unproven_file_delete_fails_remaining_targets_without_removing_history() {
     let db = Database::open_in_memory().unwrap();

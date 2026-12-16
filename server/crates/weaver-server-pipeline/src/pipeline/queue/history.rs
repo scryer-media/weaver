@@ -930,6 +930,7 @@ impl Queue {
         self: Arc<Self>,
         ids: BTreeSet<JobId>,
         delete_files: bool,
+        duplicate_identity: weaver_server_history::history::async_ops::DuplicateIdentityOnDelete,
     ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
         let mut resources = self
             .resources
@@ -980,6 +981,7 @@ impl Queue {
                 &resources.staging_roots().await,
                 accepted,
                 delete_files,
+                duplicate_identity,
             )
             .await;
             self.write(|inner| {

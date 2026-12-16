@@ -266,6 +266,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -337,6 +338,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         false,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -363,6 +365,7 @@ async fn a_history_delete_with_files_of_a_removed_torrent_takes_what_it_listed()
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -496,6 +499,7 @@ async fn delete_entry(rig: &Rig, job_id: JobId, files: bool) {
         &[],
         std::collections::BTreeSet::from([job_id]),
         files,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();

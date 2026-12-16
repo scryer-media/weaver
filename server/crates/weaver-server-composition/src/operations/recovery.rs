@@ -663,13 +663,15 @@ fn try_archive_unfinished_terminal_job(
         return db.delete_active_job(job_id);
     }
 
-    let (status_str, error_message) = match status {
-        JobStatus::Complete => ("complete", None),
-        JobStatus::Partial => ("partial", None),
-        JobStatus::Failed { error } => ("failed", Some(error.clone())),
-        // Anything else reaching this branch is a status the active row calls
-        // finished but the runtime does not model as terminal; leave it alone.
-        _ => return Ok(()),
+    // Anything else reaching this branch is a status the active row calls
+    // finished but the runtime does not model as terminal; leave it alone.
+    let Some(history_status) = status.history_status() else {
+        return Ok(());
+    };
+    let status_str = history_status.as_str();
+    let error_message = match status {
+        JobStatus::Failed { error } => Some(error.clone()),
+        _ => None,
     };
     let completed_at = (crate::jobs::epoch_ms_now() / 1_000.0) as i64;
     let row = crate::JobHistoryRow {

@@ -2,10 +2,41 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Durable duplicate-admission identity records.
+//
+// Retention: a job's identity rows are kept after history retention prunes
+// its history entry, so the same release added again is still recognised.
+// They go only when an operator deletes the entry (which also writes its
+// `forgotten_duplicate_identities` tombstone) or forgets the job's identity;
+// nothing else prunes them, and they grow with every job ever admitted. Each
+// table below says what one of its rows costs.
+//
+// - `duplicate_job_snapshots`: one row per job (lifecycle, normalized name,
+//   admission outcome, origin, times); about a hundred bytes plus the name.
+// - `job_fingerprints`: up to one row per fingerprint kind per job (four
+//   today), each a kind, a version and a 32-byte digest, plus its lookup
+//   index entry.
+// - `duplicate_admission_claims`: one row per fingerprint digest, held by
+//   the first job admitted with it, the same shape as a fingerprint.
+// - `submission_idempotency`: one row per keyed submission (caller scope,
+//   key, 32-byte request hash).
+// - `forgotten_duplicate_identities`: one row per job an operator deleted or
+//   forgot (job id and time); kept so a backfill never brings the identity
+//   back.
+// - `semantic_duplicate_groups`: one row per distinct normalized release
+//   key; removed with its last candidate.
+// - `semantic_duplicate_candidates` and their attribute rows: one row per
+//   SCORE-mode job, holding its group, score and state, and the source it
+//   was submitted with (the compressed NZB, file name, password, category and
+//   attributes). The source is read only to promote a parked candidate, so
+//   when retention prunes a job's entry its candidate keeps only its key,
+//   group, score, state and promotion bookkeeping (about a hundred bytes):
+//   the source columns are cleared and the attribute rows deleted. A parked
+//   or claimed candidate has no entry to prune and keeps its source.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::job_id_reservation::reserve_next_job_id_tx;
+use super::model::HistoryStatus;
 use crate::jobs::duplicate::{
     CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
     DuplicateJobSnapshot, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
@@ -370,8 +401,8 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         })
     }
 
-    // Explicitly forgets durable duplicate identity. Normal history deletion
-    // must not call this: duplicate identity deliberately outlives retention.
+    // Explicitly forgets durable duplicate identity. History retention must
+    // not call this: duplicate identity deliberately outlives retention.
     fn forget_duplicate_identity(&self, job_id: JobId) -> Result<bool, StateError> {
         let datastore = self.datastore();
         let now = epoch_seconds();
@@ -1072,9 +1103,9 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         self.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT job_id, raw_job_hash, nzb_zstd, lifecycle, created_at FROM (
+                "SELECT job_id, raw_job_hash, nzb_zstd, history_status, created_at FROM (
                      SELECT a.job_id, a.nzb_hash AS raw_job_hash, n.nzb_zstd,
-                            'active' AS lifecycle, a.created_at
+                            CAST(NULL AS TEXT) AS history_status, a.created_at
                        FROM active_jobs AS a
                        LEFT JOIN job_nzbs AS n ON n.job_id = a.job_id
                       WHERE NOT EXISTS (
@@ -1082,12 +1113,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                         )
                      UNION ALL
                      SELECT h.job_id, h.job_hash AS raw_job_hash, hn.nzb_zstd,
-                            CASE
-                                WHEN h.status IN ('complete', 'succeeded') THEN 'succeeded'
-                                WHEN h.status = 'cancelled' THEN 'cancelled'
-                                ELSE 'failed'
-                            END AS lifecycle,
-                            h.created_at
+                            h.status AS history_status, h.created_at
                        FROM job_history AS h
                        LEFT JOIN job_nzbs AS hn ON hn.job_id = h.job_id
                  ) AS source
@@ -1107,7 +1133,7 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
             let mut active = Vec::new();
             let mut finished = Vec::new();
             for row in &rows {
-                if row.text("lifecycle")? == "active" {
+                if row.opt_text("history_status")?.is_none() {
                     active.push(row.i64("job_id")?);
                 } else {
                     finished.push(row.i64("job_id")?);
@@ -1135,13 +1161,15 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
                             history.remove(&job_id).unwrap_or_default(),
                         ),
                     };
-                    let lifecycle = row
-                        .text("lifecycle")
-                        .ok()
-                        .and_then(|value| DuplicateJobLifecycle::from_persisted(&value))
-                        .ok_or_else(|| {
-                            StateError::Database("invalid duplicate backfill lifecycle".to_string())
-                        })?;
+                    let lifecycle = match row.opt_text("history_status")? {
+                        None => DuplicateJobLifecycle::Active,
+                        Some(status) => match HistoryStatus::parse(&status) {
+                            Some(status) => history_lifecycle(status),
+                            // A word no writer uses reads as failed, as every
+                            // reader of a history row takes it.
+                            None => DuplicateJobLifecycle::Failed,
+                        },
+                    };
                     let raw_job_hash = row
                         .opt_bytes("raw_job_hash")?
                         .and_then(|bytes| bytes.try_into().ok());
@@ -1329,10 +1357,11 @@ async fn backfill_duplicate_evidence_tx(
         )
         .await?
     {
-        match row.text("status")?.as_str() {
-            "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-            "cancelled" => DuplicateJobLifecycle::Cancelled,
-            _ => DuplicateJobLifecycle::Failed,
+        match HistoryStatus::parse(&row.text("status")?) {
+            Some(status) => history_lifecycle(status),
+            // A word no writer uses reads as failed, as every reader of a
+            // history row takes it (`job_status_from_persisted_str`).
+            None => DuplicateJobLifecycle::Failed,
         }
     } else if tx
         .fetch_optional(
@@ -1483,24 +1512,30 @@ impl JobsDuplicatePersistenceApplySemanticTerminalCauseQueries for SqlDatabase {
     }
 }
 
+/// The lifecycle a job's duplicate identity takes when its history row is
+/// written with `status`. Every status ends the identity's run, so each
+/// clears its reservation.
+pub fn history_lifecycle(status: HistoryStatus) -> DuplicateJobLifecycle {
+    match status {
+        HistoryStatus::Complete => DuplicateJobLifecycle::Succeeded,
+        // A partial delivery reads as failed outside the engine.
+        HistoryStatus::Failed | HistoryStatus::Partial => DuplicateJobLifecycle::Failed,
+        HistoryStatus::Cancelled => DuplicateJobLifecycle::Cancelled,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn transition_duplicate_snapshot_for_history_tx(
     tx: &mut SqlTx<'_>,
     job_id: JobId,
-    history_status: &str,
+    history_status: HistoryStatus,
     raw_error: Option<&str>,
     typed_terminal_cause: Option<SemanticTerminalCause>,
     health: u32,
     failed_bytes: u64,
     now: i64,
 ) -> Result<(), StateError> {
-    let lifecycle = match history_status {
-        "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-        // A partial delivery reads as failed outside the engine.
-        "failed" | "partial" => DuplicateJobLifecycle::Failed,
-        "cancelled" => DuplicateJobLifecycle::Cancelled,
-        _ => return Ok(()),
-    };
+    let lifecycle = history_lifecycle(history_status);
     tx.execute(
         "UPDATE duplicate_job_snapshots
          SET lifecycle = {}, reservation_expires_at = NULL, updated_at = {}
@@ -1527,10 +1562,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
             ],
         )
         .await?;
-    } else if matches!(
-        lifecycle,
-        DuplicateJobLifecycle::Failed | DuplicateJobLifecycle::Cancelled
-    ) {
+    } else {
         let cause = typed_terminal_cause.unwrap_or_else(|| {
             classify_semantic_terminal_cause(history_status, raw_error, health, failed_bytes)
         });
@@ -1563,7 +1595,7 @@ pub async fn transition_duplicate_snapshot_for_history_tx(
 #[derive(Clone, Copy, Debug)]
 pub struct HistoryTransition<'a> {
     pub job_id: JobId,
-    pub history_status: &'a str,
+    pub history_status: HistoryStatus,
     pub raw_error: Option<&'a str>,
     pub typed_terminal_cause: Option<SemanticTerminalCause>,
     pub health: u32,
@@ -1584,13 +1616,7 @@ pub async fn transition_duplicate_snapshots_for_history_tx(
     let mut succeeded = Vec::new();
     let mut ended: BTreeMap<(String, String), Vec<(i64, i64)>> = BTreeMap::new();
     for one in moves {
-        let lifecycle = match one.history_status {
-            "complete" | "succeeded" => DuplicateJobLifecycle::Succeeded,
-            // A partial delivery reads as failed outside the engine.
-            "failed" | "partial" => DuplicateJobLifecycle::Failed,
-            "cancelled" => DuplicateJobLifecycle::Cancelled,
-            _ => continue,
-        };
+        let lifecycle = history_lifecycle(one.history_status);
         let row = (one.job_id.0 as i64, one.now);
         snapshots.entry(lifecycle.as_str()).or_default().push(row);
         if matches!(lifecycle, DuplicateJobLifecycle::Succeeded) {
@@ -2348,13 +2374,20 @@ fn existing_idempotency_outcome(
     }
 }
 
+// The admissions whose reservation ran out with no job behind them, bound by
+// the two live lifecycles (reserved, active) and `now`. Only a job not yet
+// finished holds a reservation time, so this is a range search of
+// `idx_duplicate_job_snapshots_reservation` (migration 161), never a scan of
+// every snapshot.
+pub const STALE_ADMISSIONS_SQL: &str = "SELECT s.job_id FROM duplicate_job_snapshots AS s
+     WHERE s.lifecycle IN ({}, {}) AND s.reservation_expires_at IS NOT NULL
+       AND s.reservation_expires_at <= {}
+       AND NOT EXISTS (SELECT 1 FROM active_jobs AS a WHERE a.job_id = s.job_id)";
+
 async fn cleanup_stale_admissions_tx(tx: &mut SqlTx<'_>, now: i64) -> Result<usize, StateError> {
     let rows = tx
         .fetch_all(
-            "SELECT s.job_id FROM duplicate_job_snapshots AS s
-             WHERE s.lifecycle IN ({}, {}) AND s.reservation_expires_at IS NOT NULL
-               AND s.reservation_expires_at <= {}
-               AND NOT EXISTS (SELECT 1 FROM active_jobs AS a WHERE a.job_id = s.job_id)",
+            STALE_ADMISSIONS_SQL,
             &[
                 SqlArg::Text(DuplicateJobLifecycle::Reserved.as_str().to_string()),
                 SqlArg::Text(DuplicateJobLifecycle::Active.as_str().to_string()),
@@ -2375,8 +2408,10 @@ async fn forget_duplicate_identity_tx(tx: &mut SqlTx<'_>, job_id: JobId) -> Resu
 }
 
 // Removes every id's durable duplicate identity with one `IN (...)` delete
-// per table and chunk, then sweeps the semantic groups left without a
-// candidate once for the whole set.
+// per table and chunk, then removes those of the ids' semantic groups that
+// are left without a candidate. Only the ids' own groups are looked at: the
+// group table keeps every release's group for as long as its identity is
+// kept, so it is never scanned whole.
 async fn forget_duplicate_identities_tx(
     tx: &mut SqlTx<'_>,
     job_ids: &[JobId],
@@ -2385,9 +2420,22 @@ async fn forget_duplicate_identities_tx(
         return Ok(());
     }
     let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
+    let mut groups = BTreeSet::new();
     for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
         let placeholders = vec!["{}"; chunk.len()].join(", ");
         let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        for row in tx
+            .fetch_all(
+                &format!(
+                    "SELECT DISTINCT group_id FROM semantic_duplicate_candidates
+                     WHERE job_id IN ({placeholders})"
+                ),
+                &args,
+            )
+            .await?
+        {
+            groups.insert(row.i64("group_id")?);
+        }
         for table in [
             "semantic_duplicate_candidates",
             "duplicate_admission_claims",
@@ -2402,15 +2450,23 @@ async fn forget_duplicate_identities_tx(
             .await?;
         }
     }
-    tx.execute(
-        "DELETE FROM semantic_duplicate_groups
-         WHERE NOT EXISTS (
-            SELECT 1 FROM semantic_duplicate_candidates AS c
-            WHERE c.group_id = semantic_duplicate_groups.group_id
-         )",
-        &[],
-    )
-    .await?;
+    let groups = groups.into_iter().collect::<Vec<_>>();
+    for chunk in groups.chunks(max_rows_for_tx(tx, 1)) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        tx.execute(
+            &format!(
+                "DELETE FROM semantic_duplicate_groups
+                 WHERE group_id IN ({placeholders})
+                   AND NOT EXISTS (
+                      SELECT 1 FROM semantic_duplicate_candidates AS c
+                      WHERE c.group_id = semantic_duplicate_groups.group_id
+                   )"
+            ),
+            &args,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -2441,6 +2497,50 @@ pub async fn forget_duplicate_identities_for_history_delete_tx(
         .await?;
     }
     forget_duplicate_identities_tx(tx, job_ids).await
+}
+
+// History retention's side of a pruned entry: the ids' identities stay, but
+// each candidate's submitted source (compressed NZB, file name, password,
+// category) is cleared and its attribute rows go, with one statement per
+// table and chunk. Only promotion reads the source, and it reads a parked or
+// a claimed candidate alone; neither is touched here, and a candidate that
+// is neither never becomes one again.
+pub async fn clear_pruned_duplicate_sources_tx(
+    tx: &mut SqlTx<'_>,
+    job_ids: &[JobId],
+) -> Result<(), StateError> {
+    let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
+    let parked = SemanticCandidateState::Parked.as_str();
+    let claimed = SemanticPromotionState::Claimed.as_str();
+    for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        let settled = format!(
+            "job_id IN ({placeholders}) AND candidate_state <> '{parked}'
+               AND promotion_state <> '{claimed}'"
+        );
+        tx.execute(
+            &format!(
+                "DELETE FROM semantic_duplicate_candidate_attributes
+                 WHERE job_id IN (
+                    SELECT job_id FROM semantic_duplicate_candidates WHERE {settled}
+                 )"
+            ),
+            &args,
+        )
+        .await?;
+        tx.execute(
+            &format!(
+                "UPDATE semantic_duplicate_candidates
+                 SET source_nzb_zstd = NULL, source_filename = NULL, source_password = NULL,
+                     source_category = NULL
+                 WHERE {settled}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 fn snapshot_from_row(

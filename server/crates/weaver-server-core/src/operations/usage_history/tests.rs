@@ -636,7 +636,8 @@ fn assert_finished_counts(db: &Database) {
         (6, "complete", 500),
         (7, "failed", 3_000),
     ] {
-        db.insert_job_history(&crate::JobHistoryRow {
+        // As stored: no writer uses `paused`.
+        db.insert_stored_job_history(&crate::JobHistoryRow {
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,

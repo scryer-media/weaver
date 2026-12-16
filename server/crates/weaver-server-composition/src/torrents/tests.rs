@@ -2682,7 +2682,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         db
     }
 
-    let statuses = ["complete", "failed", "cancelled", "partial", "queued"];
+    let statuses = ["complete", "failed", "cancelled", "partial"];
     let rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)> = (1..=COUNT)
         .map(|n| {
             let entry = JobHistoryRow {
@@ -2817,6 +2817,6 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
     );
     assert!(
         new.iter()
-            .any(|line| line.starts_with(r#"Some(5)|Some("succeeded")|Some(1005)|None|"#))
+            .any(|line| line.starts_with(r#"Some(4)|Some("succeeded")|Some(1004)|None|"#))
     );
 }

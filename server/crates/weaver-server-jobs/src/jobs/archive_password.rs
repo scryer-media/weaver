@@ -16,7 +16,8 @@ pub const VALIDATED_ARCHIVE_PASSWORD_ACTIVE_SQL: &str =
 // The same of every job in history. The predicate is the one a partial
 // index on the history attribute rows is built on, so the read walks only
 // those rows, not the whole of history.
-pub const VALIDATED_ARCHIVE_PASSWORD_HISTORY_SQL: &str = "SELECT value FROM job_history_attributes WHERE key = '__weaver_validated_archive_password'";
+pub const VALIDATED_ARCHIVE_PASSWORD_HISTORY_SQL: &str =
+    "SELECT value FROM job_history_attributes WHERE key = '__weaver_validated_archive_password'";
 
 pub trait JobsArchivePasswordInternalQueries {
     fn validated_archive_password_ciphertexts(&self) -> Result<Vec<String>, StateError>;

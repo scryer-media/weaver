@@ -16,9 +16,10 @@ pub use weaver_server_base::operations::{instrumentation, metrics};
 
 pub use async_ops::{
     ArchiveHistoryAcceptOutcome, ArchiveHistoryAcceptance, ArchiveHistorySettlement,
-    AsyncOperationState, AsyncOperationTargetState, HistoryDeleteOperationInsertError,
-    HistoryDeleteOperationPayload, HistoryDeleteOperationRow, HistoryDeleteOperationSummary,
-    HistoryDeleteRowState, HistoryDeleteTargetWork, HistoryOperationAction,
+    AsyncOperationState, AsyncOperationTargetState, DuplicateIdentityOnDelete,
+    HistoryDeleteOperationInsertError, HistoryDeleteOperationPayload, HistoryDeleteOperationRow,
+    HistoryDeleteOperationSummary, HistoryDeleteRowState, HistoryDeleteTargetWork,
+    HistoryOperationAction,
 };
 pub use backup::StableStateExport;
 pub use disk::{

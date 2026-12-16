@@ -146,14 +146,15 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             // The attributes of the history rows their jobs have, which
             // the row written for each keeps.
             let stored_ids: Vec<i64> = ids.iter().map(|id| *id as i64).collect();
-            let mut attributes = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
-                .load(
-                    weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
-                        &datastore,
-                    ),
-                    &stored_ids,
-                )
-                .await?;
+            let mut attributes =
+                weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+                    .load(
+                        weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                            &datastore,
+                        ),
+                        &stored_ids,
+                    )
+                    .await?;
             for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
                 let among = vec!["{}"; chunk.len()].join(", ");
                 let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
@@ -336,6 +337,9 @@ fn retiring_row(
         .opt_bytes("infohash_v1")?
         .or(row.opt_bytes("infohash_v2")?);
     let had = row.opt_text("had_status")?;
+    // The row its job already has keeps its status word as stored: one no
+    // writer uses is refused where the row is written, which leaves this
+    // torrent retiring and its row as it is.
     let status = had.clone().unwrap_or_else(|| {
         if completed.is_some() {
             HistoryEnd::Complete

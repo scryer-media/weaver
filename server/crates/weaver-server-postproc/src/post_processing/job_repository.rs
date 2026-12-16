@@ -151,6 +151,7 @@ pub async fn archive_job_sql(
     // the output folder; `None` when nothing could say which.
     incomplete_files: Option<std::sync::Arc<[String]>>,
 ) -> Result<Option<history::record::JobHistoryRow>, StateError> {
+    let status = weaver_server_jobs::jobs::model::HistoryStatus::for_write(&history.status)?;
     let archived = SqlRuntime::run_in_transaction(&datastore, "archive_job", |tx| {
         let mut history = history.clone();
         let incomplete_files = incomplete_files.clone();
@@ -162,7 +163,7 @@ pub async fn archive_job_sql(
                 let mut parameters: Vec<(String, String)> = history.metadata.to_vec();
                 effects.merge_parameters(&mut parameters);
                 history.metadata = parameters.into();
-                if history.status == "cancelled" && let Some(directory) = effects.directory {
+                if status == weaver_server_jobs::jobs::model::HistoryStatus::Cancelled && let Some(directory) = effects.directory {
                     history.output_dir = Some(directory.to_string_lossy().into_owned());
                 }
             }
@@ -270,7 +271,7 @@ pub async fn archive_job_sql(
                 weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
                     tx,
                     job_id,
-                    &row.status,
+                    status,
                     row.error_message.as_deref(),
                     typed_terminal_cause,
                     row.health,

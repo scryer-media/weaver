@@ -363,6 +363,49 @@ async fn duplicate_summary_projections_chunk_more_than_256_jobs() {
     assert_duplicate_summaries_for_ids(data["historyPage"]["items"].as_array().unwrap(), &job_ids);
 }
 
+// A job whose history entry retention pruned keeps its duplicate identity
+// rows; history answers with the entries that remain, each with its own
+// summary, and the pruned one is simply absent.
+#[tokio::test]
+async fn history_answers_beside_identity_rows_of_a_pruned_entry() {
+    use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+    use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+    let h = TestHarness::new().await;
+    let pruned = h.submit_test_nzb("retention-kept-identity").await;
+    let listed = h.submit_test_nzb("retention-listed-entry").await;
+    for (job_id, name) in [
+        (pruned, "retention-kept-identity"),
+        (listed, "retention-listed-entry"),
+    ] {
+        h.insert_history_row(&sample_history_row(job_id, name, "complete", 1_800_000_000));
+    }
+    h.shared_state.publish_jobs(Vec::new());
+    assert_eq!(
+        h.db.delete_job_histories(
+            &[weaver_server_core::JobId(pruned)],
+            weaver_server_core::DuplicateIdentityOnDelete::Keep,
+        )
+        .unwrap(),
+        vec![weaver_server_core::JobId(pruned)]
+    );
+    assert!(
+        h.db.duplicate_snapshot(weaver_server_core::JobId(pruned))
+            .unwrap()
+            .is_some()
+    );
+
+    let resp = h
+        .execute(&format!(
+            "{{ historyItem(id: {pruned}) {{ id }}
+                historyItems {{ id duplicateSummary {{ action primaryReason }} }} }}"
+        ))
+        .await;
+    assert_no_errors(&resp);
+    let data = response_data(&resp);
+    assert!(data["historyItem"].is_null());
+    assert_duplicate_summaries_for_ids(data["historyItems"].as_array().unwrap(), &[listed]);
+}
+
 #[tokio::test]
 async fn history_items_is_bounded_by_default_and_at_most() {
     let h = TestHarness::new().await;

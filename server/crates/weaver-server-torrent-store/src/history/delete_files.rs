@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 use weaver_server_history::history::job_history_queries::HistoryQueries;
 use weaver_server_history::history::output_files::OutputFileListing;
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
@@ -565,7 +566,9 @@ async fn remove_listed_files(
 // In order: one read of the
 // batch's history rows, the marker judgement of every directory, one delete
 // transaction for every row, then per job the script-stopped barrier and only
-// after it the job's directories. Returns the ids whose rows the transaction
+// after it the job's directories. `duplicate_identity` says whether the
+// transaction forgets the jobs' duplicate identity (an operator's delete) or
+// keeps it (history retention). Returns the ids whose rows the transaction
 // removed, and the batch outcome.
 pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     db: &D,
@@ -573,6 +576,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     staging_roots: &[PathBuf],
     job_ids: BTreeSet<JobId>,
     delete_files: bool,
+    duplicate_identity: DuplicateIdentityOnDelete,
 ) -> (
     BTreeSet<JobId>,
     Result<
@@ -696,7 +700,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     let delete_db = db.clone();
     let delete_set = delete_ids.clone();
     match tokio::task::spawn_blocking(move || {
-        delete_db.delete_job_histories_and_forget_duplicate_identities(&delete_set)
+        delete_db.delete_job_histories(&delete_set, duplicate_identity)
     })
     .await
     {

@@ -856,6 +856,75 @@ impl JobStatus {
         matches!(self, Self::Partial)
             .then_some(crate::jobs::failure_stage::PipelineFailureStage::Extract)
     }
+
+    // The status the job's history row records when the job finishes with
+    // this status, or `None` for one that does not end a job. A cancel is
+    // the operator's, not a status a job reaches: its row is written as
+    // `HistoryStatus::Cancelled` directly.
+    pub fn history_status(&self) -> Option<HistoryStatus> {
+        match self {
+            Self::Complete => Some(HistoryStatus::Complete),
+            Self::Partial => Some(HistoryStatus::Partial),
+            Self::Failed { .. } => Some(HistoryStatus::Failed),
+            Self::AwaitingQueueScripts
+            | Self::Queued
+            | Self::Downloading
+            | Self::Checking
+            | Self::Verifying
+            | Self::QueuedRepair
+            | Self::Repairing
+            | Self::QueuedExtract
+            | Self::Extracting
+            | Self::Moving
+            | Self::QueuedPostProcessing
+            | Self::PostProcessing
+            | Self::Paused
+            | Self::FetchingMetadata
+            | Self::CheckingFiles
+            | Self::Seeding
+            | Self::Stalled => None,
+        }
+    }
+}
+
+// The outcome a history row records, as its `status` column stores it.
+// Every writer of a history row names one of these; `parse` is the one read
+// of the stored word back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HistoryStatus {
+    Complete,
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+impl HistoryStatus {
+    pub const ALL: [Self; 4] = [Self::Complete, Self::Partial, Self::Failed, Self::Cancelled];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+
+    // `value` as a status a history row may be written with, or the error
+    // that refuses the write.
+    pub fn for_write(value: &str) -> Result<Self, weaver_server_db::persistence::StateError> {
+        Self::parse(value).ok_or_else(|| {
+            weaver_server_db::persistence::StateError::Database(format!(
+                "a history row cannot be written with status {value:?}"
+            ))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -18,9 +18,9 @@ use weaver_server_core::ingest::{
 };
 use weaver_server_core::{
     ActiveJob, CallerScopedIdempotency, Database, DuplicateAction, DuplicateAdmission,
-    DuplicateAdmissionRequest, DuplicateBackfillState, DuplicateMode, DuplicatePolicy, FileSpec,
-    FingerprintEvidence, FingerprintKind, JobHistoryRow, JobId, JobSpec, SegmentSpec,
-    SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
+    DuplicateAdmissionRequest, DuplicateBackfillState, DuplicateIdentityOnDelete, DuplicateMode,
+    DuplicatePolicy, FileSpec, FingerprintEvidence, FingerprintKind, JobHistoryRow, JobId, JobSpec,
+    SegmentSpec, SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
     SemanticDuplicateLifecycleEvent, SemanticPromotionState, SemanticTerminalCause,
     SubmissionOrigin, classify_semantic_terminal_cause, normalize_semantic_duplicate_key,
     record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
@@ -376,6 +376,451 @@ fn batched_history_delete_sweeps_every_emptied_group_and_keeps_the_rest() {
     assert_ne!(refounded_group, group_b);
 }
 
+// The job ids `sql` (the stale admissions read, or a variant of it) answers
+// at `now`.
+fn stale_ids(db: &Database, sql: String, now: i64) -> Vec<i64> {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    let mut ids = db
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_all(
+                store.read_exec(),
+                &sql,
+                &[
+                    SqlArg::Text("reserved".into()),
+                    SqlArg::Text("active".into()),
+                    SqlArg::I64(now),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.i64("job_id"))
+            .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    ids.sort_unstable();
+    ids
+}
+
+// The stale admissions read is a range search of the reservation index, not
+// a scan of every snapshot, and answers the rows the unindexed read answers:
+// live reservations that ran out by `now` with no job behind them.
+#[test]
+fn stale_admissions_search_the_reservation_index_and_answer_as_a_scan_does() {
+    use weaver_server_core::jobs::duplicate_persistence::STALE_ADMISSIONS_SQL;
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let db = Database::open_in_memory().unwrap();
+    db.create_active_job(&active_backfill_job(2, vec![0]))
+        .unwrap();
+    let store = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&store, "test.seed_reservations", |tx| {
+            Box::pin(async move {
+                for (job_id, lifecycle, expires_at) in [
+                    (1, "reserved", Some(100)),
+                    (2, "active", Some(100)),
+                    (3, "active", Some(100)),
+                    (4, "reserved", Some(4_000_000_000)),
+                    (5, "succeeded", None),
+                    (6, "parked", None),
+                    (7, "failed", Some(100)),
+                    (8, "reserved", Some(1_000)),
+                ] {
+                    tx.execute(
+                        "INSERT INTO duplicate_job_snapshots
+                            (job_id, lifecycle, normalized_name, admission_action, origin,
+                             created_at, updated_at, reservation_expires_at)
+                         VALUES ({}, {}, 'seeded', 'accept', 'api', 1, 1, {})",
+                        &[
+                            SqlArg::I64(job_id),
+                            SqlArg::Text(lifecycle.into()),
+                            SqlArg::OptI64(expires_at),
+                        ],
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    })
+    .unwrap();
+
+    let store = db.datastore();
+    let plan = db
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_all(
+                store.read_exec(),
+                &format!("EXPLAIN QUERY PLAN {STALE_ADMISSIONS_SQL}"),
+                &[
+                    SqlArg::Text("reserved".into()),
+                    SqlArg::Text("active".into()),
+                    SqlArg::I64(1_000),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.text("detail"))
+            .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step.starts_with("SEARCH s")
+            && step.contains("USING INDEX idx_duplicate_job_snapshots_reservation")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.starts_with("SCAN s")),
+        "{plan:?}"
+    );
+
+    let unindexed = STALE_ADMISSIONS_SQL.replace(
+        "duplicate_job_snapshots AS s",
+        "duplicate_job_snapshots AS s NOT INDEXED",
+    );
+    assert_ne!(unindexed, STALE_ADMISSIONS_SQL);
+    for now in [99, 100, 999, 1_000, 5_000_000_000] {
+        assert_eq!(
+            stale_ids(&db, STALE_ADMISSIONS_SQL.to_string(), now),
+            stale_ids(&db, unindexed.clone(), now),
+            "at {now}"
+        );
+    }
+    assert_eq!(
+        stale_ids(&db, STALE_ADMISSIONS_SQL.to_string(), 1_000),
+        vec![1, 3, 8]
+    );
+
+    // An admission clears exactly those; the rest keep their snapshots.
+    accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("fresh@example", 10)]]), 61))
+            .unwrap(),
+    );
+    for (job_id, kept) in [
+        (1, false),
+        (2, true),
+        (3, false),
+        (4, true),
+        (5, true),
+        (6, true),
+        (7, true),
+        (8, false),
+    ] {
+        assert_eq!(
+            db.duplicate_snapshot(JobId(job_id)).unwrap().is_some(),
+            kept,
+            "job {job_id}"
+        );
+    }
+}
+
+// Whether `job_id` has a `forgotten_duplicate_identities` tombstone.
+fn tombstoned(db: &Database, job_id: JobId) -> bool {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        Ok(SqlRuntime::fetch_optional(
+            store.read_exec(),
+            "SELECT 1 AS known FROM forgotten_duplicate_identities WHERE job_id = {}",
+            &[SqlArg::I64(job_id.0 as i64)],
+        )
+        .await?
+        .is_some())
+    })
+    .unwrap()
+}
+
+// The fingerprint kinds by which `decision` matched `job_id`, sorted.
+fn matched(
+    decision: &weaver_server_core::DuplicateDecision,
+    job_id: JobId,
+) -> Vec<FingerprintKind> {
+    let mut kinds = decision
+        .matches
+        .iter()
+        .filter(|entry| entry.job_id == job_id)
+        .map(|entry| entry.fingerprint.kind)
+        .collect::<Vec<_>>();
+    kinds.sort_by_key(|kind| kind.as_str());
+    kinds.dedup();
+    kinds
+}
+
+fn decision_of(admission: &DuplicateAdmission) -> &weaver_server_core::DuplicateDecision {
+    match admission {
+        DuplicateAdmission::Accepted { decision, .. }
+        | DuplicateAdmission::Parked { decision, .. }
+        | DuplicateAdmission::Blocked { decision } => decision,
+        other => panic!("expected a duplicate decision, got {other:?}"),
+    }
+}
+
+// A completed job whose history entry retention pruned is still recognised
+// by every identity the admission check reads: the idempotency key, and each
+// fingerprint kind with the action the default policy gives a succeeded job.
+// Retention writes no tombstone.
+#[test]
+fn retention_keeps_every_identity_of_a_pruned_job() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("one@example", 10), ("two@example", 20)]]);
+    let key = CallerScopedIdempotency::new("graphql:user-1", "retained").unwrap();
+    let mut first_request = request(&original, 1);
+    first_request.idempotency = Some(key.clone());
+    let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
+    db.activate_duplicate_admission(first).unwrap();
+    db.insert_job_history(&history(first.0, "complete"))
+        .unwrap();
+
+    assert_eq!(
+        db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Keep)
+            .unwrap(),
+        vec![first]
+    );
+    assert!(db.get_job_history(first.0).unwrap().is_none());
+    assert!(db.duplicate_snapshot(first).unwrap().is_some());
+    assert!(!tombstoned(&db, first));
+
+    // The same key still names the pruned job.
+    assert!(matches!(
+        db.admit_duplicate_submission(&first_request).unwrap(),
+        DuplicateAdmission::Idempotent { job_id, .. } if job_id == first
+    ));
+
+    // The same release: every fingerprint kind matches, and it is blocked.
+    let same = db
+        .admit_duplicate_submission(&request(&original, 2))
+        .unwrap();
+    assert!(matches!(same, DuplicateAdmission::Blocked { .. }));
+    let mut every = vec![
+        FingerprintKind::StrictArticleLayout,
+        FingerprintKind::ArticleLayout,
+        FingerprintKind::ArticleSet,
+        FingerprintKind::NormalizedName,
+    ];
+    every.sort_by_key(|kind| kind.as_str());
+    assert_eq!(matched(decision_of(&same), first), every);
+
+    // Article layout without the strict match: paused.
+    let bytes_changed = db
+        .admit_duplicate_submission(&request(
+            &spec(vec![vec![("one@example", 11), ("two@example", 20)]]),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(decision_of(&bytes_changed).action, DuplicateAction::Pause);
+    assert!(matched(decision_of(&bytes_changed), first).contains(&FingerprintKind::ArticleLayout));
+
+    // The article set alone: warned.
+    let reordered = db
+        .admit_duplicate_submission(&request(
+            &spec(vec![vec![("two@example", 20), ("one@example", 10)]]),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(decision_of(&reordered).action, DuplicateAction::Warn);
+    assert!(matched(decision_of(&reordered), first).contains(&FingerprintKind::ArticleSet));
+
+    // The name alone: warned.
+    let renamed_only = db
+        .admit_duplicate_submission(&request(&spec(vec![vec![("other@example", 10)]]), 5))
+        .unwrap();
+    assert_eq!(decision_of(&renamed_only).action, DuplicateAction::Warn);
+    assert_eq!(
+        matched(decision_of(&renamed_only), first),
+        vec![FingerprintKind::NormalizedName]
+    );
+}
+
+// A candidate's stored source as its row holds it: whether it has a
+// compressed NZB, its file name, raw (stored) password and category, and how
+// many attribute rows it has.
+type StoredSource = (bool, Option<String>, Option<String>, Option<String>, i64);
+
+fn stored_source(db: &Database, job_id: JobId) -> StoredSource {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        let row = SqlRuntime::fetch_optional(
+            store.read_exec(),
+            "SELECT c.source_nzb_zstd IS NOT NULL AS has_nzb, c.source_filename,
+                    c.source_password, c.source_category,
+                    (SELECT COUNT(*) FROM semantic_duplicate_candidate_attributes AS a
+                      WHERE a.job_id = c.job_id) AS attributes
+             FROM semantic_duplicate_candidates AS c WHERE c.job_id = {}",
+            &[SqlArg::I64(job_id.0 as i64)],
+        )
+        .await?
+        .expect("candidate row");
+        Ok((
+            row.i64("has_nzb")? != 0,
+            row.opt_text("source_filename")?,
+            row.opt_text("source_password")?,
+            row.opt_text("source_category")?,
+            row.i64("attributes")?,
+        ))
+    })
+    .unwrap()
+}
+
+// A SCORE winner whose history entry retention pruned still holds its group:
+// the same release at no better score is parked behind it. Its stored source
+// is cleared and its attribute rows go; a parked member of the group keeps
+// its own, its summary still reads, and the stored credentials still check.
+#[test]
+fn retention_keeps_a_pruned_semantic_winner() {
+    let db = Database::open_in_memory().unwrap();
+    let mut winner_request = score_request(
+        &spec(vec![vec![("winner@example", 10)]]),
+        41,
+        "semantic-release",
+        10,
+    );
+    let source = winner_request.semantic_source.as_mut().unwrap();
+    source.password = Some("winner-password".into());
+    source.category = Some("movies".into());
+    let (winner, _) = accepted(db.admit_duplicate_submission(&winner_request).unwrap());
+    let mut member_request = score_request(
+        &spec(vec![vec![("member@example", 10)]]),
+        40,
+        "semantic-release",
+        5,
+    );
+    member_request.semantic_source.as_mut().unwrap().password = Some("member-password".into());
+    let member = match db.admit_duplicate_submission(&member_request).unwrap() {
+        DuplicateAdmission::Parked { job_id, .. } => job_id,
+        outcome => panic!("expected a parked member, got {outcome:?}"),
+    };
+    let member_before = stored_source(&db, member);
+    assert_eq!(
+        (&member_before.1, member_before.2.is_some(), member_before.4),
+        (&Some("candidate-40.nzb".to_string()), true, 1)
+    );
+    let winner_before = stored_source(&db, winner);
+    assert!(winner_before.0 && winner_before.2.is_some() && winner_before.4 == 1);
+
+    db.activate_duplicate_admission(winner).unwrap();
+    db.insert_job_history(&history(winner.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[winner, member], DuplicateIdentityOnDelete::Keep)
+        .unwrap();
+
+    let pruned = db.semantic_candidate_snapshot(winner).unwrap().unwrap();
+    assert_eq!(pruned.score, 10);
+    assert_eq!(pruned.state, SemanticCandidateState::Active);
+    assert!(!pruned.source_stored);
+    assert_eq!(stored_source(&db, winner), (false, None, None, None, 0));
+    assert_eq!(stored_source(&db, member), member_before);
+
+    let summaries = db.duplicate_summaries(&[winner, member]).unwrap();
+    let member_summary = summaries[&member].semantic.as_ref().unwrap();
+    assert_eq!(member_summary.state, SemanticCandidateState::Parked);
+    assert!(member_summary.source_stored);
+    assert!(!summaries[&winner].semantic.as_ref().unwrap().source_stored);
+
+    db.migrate_plaintext_credentials().unwrap();
+    assert!(db.has_encrypted_credentials().unwrap());
+    db.validate_encrypted_credentials(db.encryption_key().unwrap())
+        .unwrap();
+
+    assert!(matches!(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("again@example", 10)]]),
+            42,
+            "semantic-release",
+            10,
+        ))
+        .unwrap(),
+        DuplicateAdmission::Parked { .. }
+    ));
+}
+
+// The same job deleted by an operator is forgotten: nothing matches it, the
+// same key and release are accepted anew, and its tombstone is written.
+#[test]
+fn operator_delete_forgets_what_retention_keeps() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("one@example", 10), ("two@example", 20)]]);
+    let key = CallerScopedIdempotency::new("graphql:user-1", "forgotten").unwrap();
+    let mut first_request = request(&original, 1);
+    first_request.idempotency = Some(key);
+    let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
+    db.activate_duplicate_admission(first).unwrap();
+    db.insert_job_history(&history(first.0, "complete"))
+        .unwrap();
+
+    assert_eq!(
+        db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Forget)
+            .unwrap(),
+        vec![first]
+    );
+    assert!(db.duplicate_snapshot(first).unwrap().is_none());
+    assert!(tombstoned(&db, first));
+
+    let again = db.admit_duplicate_submission(&first_request).unwrap();
+    assert!(matches!(again, DuplicateAdmission::Accepted { job_id, .. } if job_id != first));
+    assert!(matched(decision_of(&again), first).is_empty());
+}
+
+// A SCORE winner an operator deleted leaves its group: the same release at
+// the same score is admitted, not parked.
+#[test]
+fn operator_delete_forgets_a_semantic_winner() {
+    let db = Database::open_in_memory().unwrap();
+    let (winner, _) = accepted(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("winner@example", 10)]]),
+            43,
+            "semantic-forgotten",
+            10,
+        ))
+        .unwrap(),
+    );
+    db.activate_duplicate_admission(winner).unwrap();
+    db.insert_job_history(&history(winner.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[winner], DuplicateIdentityOnDelete::Forget)
+        .unwrap();
+    assert!(db.semantic_candidate_snapshot(winner).unwrap().is_none());
+    assert!(tombstoned(&db, winner));
+
+    assert!(matches!(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("again@example", 10)]]),
+            44,
+            "semantic-forgotten",
+            10,
+        ))
+        .unwrap(),
+        DuplicateAdmission::Accepted { .. }
+    ));
+}
+
+// Forgetting a pruned job's identity by its id works with its history entry
+// gone, and writes its tombstone.
+#[test]
+fn a_pruned_job_identity_can_still_be_forgotten() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("pruned@example", 10)]]);
+    let (job_id, _) = accepted(
+        db.admit_duplicate_submission(&request(&original, 51))
+            .unwrap(),
+    );
+    db.activate_duplicate_admission(job_id).unwrap();
+    db.insert_job_history(&history(job_id.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[job_id], DuplicateIdentityOnDelete::Keep)
+        .unwrap();
+
+    assert!(db.forget_duplicate_identity(job_id).unwrap());
+    assert!(db.duplicate_snapshot(job_id).unwrap().is_none());
+    assert!(tombstoned(&db, job_id));
+    assert!(matches!(
+        db.admit_duplicate_submission(&request(&original, 52))
+            .unwrap(),
+        DuplicateAdmission::Accepted { .. }
+    ));
+}
+
 #[test]
 fn backfill_checkpoint_is_resumable() {
     let db = Database::open_in_memory().unwrap();
@@ -569,28 +1014,196 @@ fn semantic_keys_use_nfkc_and_full_case_folding() {
 
 #[test]
 fn semantic_terminal_causes_are_typed_and_deterministic() {
+    use weaver_server_core::jobs::model::HistoryStatus;
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("PAR2 repair failed"), 1_000, 0),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
         SemanticTerminalCause::RepairFailure
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("disk full while moving"), 1_000, 0),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("disk full while moving"),
+            1_000,
+            0
+        ),
         SemanticTerminalCause::DiskOrPermissionFailure
     );
     assert_eq!(
-        classify_semantic_terminal_cause("cancelled", Some("missing article"), 0, 100),
+        classify_semantic_terminal_cause(HistoryStatus::Cancelled, Some("missing article"), 0, 100),
         SemanticTerminalCause::UserCancelled
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("NNTP connection timed out"), 0, 100),
+        classify_semantic_terminal_cause(
+            HistoryStatus::Failed,
+            Some("NNTP connection timed out"),
+            0,
+            100
+        ),
         SemanticTerminalCause::ServerAuthQuotaOrOutage
     );
     assert_eq!(
-        classify_semantic_terminal_cause("failed", Some("NNTP access denied"), 0, 100),
+        classify_semantic_terminal_cause(HistoryStatus::Failed, Some("NNTP access denied"), 0, 100),
         SemanticTerminalCause::ServerAuthQuotaOrOutage
+    );
+    // A partial delivery is classified by what went wrong, as a failure is;
+    // a complete one is a success whatever its text says.
+    assert_eq!(
+        classify_semantic_terminal_cause(
+            HistoryStatus::Partial,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
+        SemanticTerminalCause::RepairFailure
+    );
+    assert_eq!(
+        classify_semantic_terminal_cause(
+            HistoryStatus::Complete,
+            Some("PAR2 repair failed"),
+            1_000,
+            0
+        ),
+        SemanticTerminalCause::Success
     );
     assert!(SemanticTerminalCause::PasswordFailure.is_promotable());
     assert!(!SemanticTerminalCause::Shutdown.is_promotable());
+}
+
+// Each status a history row is written with moves the job's identity to one
+// lifecycle.
+#[test]
+fn every_history_status_maps_to_one_lifecycle() {
+    use weaver_server_core::jobs::duplicate::DuplicateJobLifecycle;
+    use weaver_server_core::jobs::duplicate_persistence::history_lifecycle;
+    use weaver_server_core::jobs::model::HistoryStatus;
+    let table = [
+        (HistoryStatus::Complete, DuplicateJobLifecycle::Succeeded),
+        (HistoryStatus::Partial, DuplicateJobLifecycle::Failed),
+        (HistoryStatus::Failed, DuplicateJobLifecycle::Failed),
+        (HistoryStatus::Cancelled, DuplicateJobLifecycle::Cancelled),
+    ];
+    assert_eq!(table.map(|(status, _)| status), HistoryStatus::ALL);
+    for (status, lifecycle) in table {
+        assert_eq!(history_lifecycle(status), lifecycle, "{status:?}");
+    }
+}
+
+// The stored words are the ones history has always held, each reads back
+// as itself, and no other word reads as a status.
+#[test]
+fn history_status_words_round_trip_and_nothing_else_parses() {
+    use weaver_server_core::jobs::model::HistoryStatus;
+    assert_eq!(
+        HistoryStatus::ALL.map(HistoryStatus::as_str),
+        ["complete", "partial", "failed", "cancelled"]
+    );
+    for status in HistoryStatus::ALL {
+        assert_eq!(HistoryStatus::parse(status.as_str()), Some(status));
+        assert_eq!(HistoryStatus::for_write(status.as_str()).unwrap(), status);
+    }
+    for word in [
+        "",
+        "succeeded",
+        "paused",
+        "downloading",
+        "queued",
+        "Complete",
+        " failed",
+    ] {
+        assert_eq!(HistoryStatus::parse(word), None, "{word:?}");
+        assert!(HistoryStatus::for_write(word).is_err(), "{word:?}");
+    }
+}
+
+// Written by either history writer, every status moves an admitted job's
+// identity to its lifecycle and ends its reservation, so a later
+// admission's sweep of lapsed reservations leaves it alone.
+#[test]
+fn every_history_status_ends_the_reservation_and_keeps_the_identity() {
+    use weaver_server_core::history::persistence::insert_job_histories_tx;
+    use weaver_server_core::jobs::duplicate_persistence::history_lifecycle;
+    use weaver_server_core::jobs::model::HistoryStatus;
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let db = Database::open_in_memory().unwrap();
+    let mut written = Vec::new();
+    for (index, status) in HistoryStatus::ALL.into_iter().enumerate() {
+        for batch in [false, true] {
+            let byte = 20 + (index * 2 + usize::from(batch)) as u8;
+            let (job_id, _) = accepted(
+                db.admit_duplicate_submission(&request(
+                    &spec(vec![vec![(&*format!("status-{byte}@example"), 10)]]),
+                    byte,
+                ))
+                .unwrap(),
+            );
+            db.activate_duplicate_admission(job_id).unwrap();
+            assert!(
+                db.duplicate_snapshot(job_id)
+                    .unwrap()
+                    .unwrap()
+                    .reservation_expires_at
+                    .is_some()
+            );
+            let row = history(job_id.0, status.as_str());
+            if batch {
+                let store = db.datastore();
+                db.run_sql_blocking(async move {
+                    SqlRuntime::run_in_transaction(&store, "test.history_batch", |tx| {
+                        let row = row.clone();
+                        Box::pin(async move { insert_job_histories_tx(tx, &[&row]).await })
+                    })
+                    .await
+                })
+                .unwrap();
+            } else {
+                db.insert_job_history(&row).unwrap();
+            }
+            written.push((job_id, status, batch));
+        }
+    }
+    accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("later@example", 10)]]), 90))
+            .unwrap(),
+    );
+    for (job_id, status, batch) in written {
+        let snapshot = db
+            .duplicate_snapshot(job_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{status:?} batch={batch}: identity forgotten"));
+        assert_eq!(
+            snapshot.lifecycle,
+            history_lifecycle(status),
+            "{status:?} batch={batch}"
+        );
+        assert_eq!(
+            snapshot.reservation_expires_at, None,
+            "{status:?} batch={batch}"
+        );
+    }
+}
+
+// A history row with a word no writer uses is refused before anything is
+// written: no row, and the job's identity as it was.
+#[test]
+fn a_history_row_with_an_unknown_status_is_refused_and_writes_nothing() {
+    use weaver_server_core::jobs::duplicate::DuplicateJobLifecycle;
+    let db = Database::open_in_memory().unwrap();
+    let (job_id, _) = accepted(
+        db.admit_duplicate_submission(&request(&spec(vec![vec![("unknown@example", 10)]]), 95))
+            .unwrap(),
+    );
+    db.activate_duplicate_admission(job_id).unwrap();
+    let before = db.duplicate_snapshot(job_id).unwrap().unwrap();
+    assert!(db.insert_job_history(&history(job_id.0, "paused")).is_err());
+    assert!(db.get_job_history(job_id.0).unwrap().is_none());
+    let after = db.duplicate_snapshot(job_id).unwrap().unwrap();
+    assert_eq!(after, before);
+    assert_eq!(after.lifecycle, DuplicateJobLifecycle::Active);
 }
 
 #[test]
