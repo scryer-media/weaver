@@ -11,7 +11,11 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
 import { useTouchLayout } from "../../components/use-touch-layout";
-import { Segmented, SecondaryButton } from "../../components/controls";
+import {
+  PrimaryButton,
+  Segmented,
+  SecondaryButton,
+} from "../../components/controls";
 import { UploadOnly, useUploadAddsOffered } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
 import { postingIds } from "@/next/testids";
@@ -57,7 +61,21 @@ function PostingScreen() {
       { replace: true },
     );
   return (
-    <NextShell title={t("next.nav.upload")} note={t("next.posting.note")}>
+    <NextShell
+      title={t("next.nav.upload")}
+      note={t("next.posting.note")}
+      controls={
+        tabs.includes("new") ? (
+          <PrimaryButton
+            icon="add"
+            onClick={() => select("new")}
+            testId={postingIds.addOpen}
+          >
+            {t("next.addNzb.title")}
+          </PrimaryButton>
+        ) : undefined
+      }
+    >
       {/* The shell lays its content out in a row; the tabs sit above theirs. */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Tabs

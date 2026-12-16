@@ -24,6 +24,8 @@ export const postingIds = {
   tabs: "upload",
   // The list's status filter.
   statusFilter: "upload-status-filter",
+  // The title bar's add, which opens the new-job tab.
+  addOpen: "upload-add-open",
 
   // The new-job form: the inputs held, each by its path, with its remove;
   // the buttons that add a file or a folder; the servers chosen, each by its
