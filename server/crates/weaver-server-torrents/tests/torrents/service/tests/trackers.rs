@@ -1438,7 +1438,8 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     let started = next_event(&mut announces).await;
     assert_eq!(started.event.as_deref(), Some("started"));
     assert!(started.peer_id.starts_with("-WV"), "{started:?}");
-    started_accepted(&rig.service, job_id).await;
+    // No announce waits for its answer, so the stop below owes `stopped`.
+    announces_answered(&rig.service, job_id).await;
 
     let rule = rig
         .db
