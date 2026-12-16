@@ -169,7 +169,7 @@ export const SHEET =
 
 /** A dialog's panel on a tablet: a centred card, 560px at most. */
 export const CARD =
-  "wv-touch:sm:!w-[560px] wv-touch:sm:rounded-[28px] wv-touch:sm:border-wv-hairline wv-touch:sm:bg-wv-app wv-touch:sm:shadow-wv-float";
+  "wv-touch:sm:!max-w-[min(560px,100%)] wv-touch:sm:rounded-[28px] wv-touch:sm:border-wv-hairline wv-touch:sm:bg-wv-app wv-touch:sm:shadow-wv-float";
 
 /** The grab handle at the top of a bottom sheet; drawn only at phone width. */
 export function SheetHandle() {

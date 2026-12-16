@@ -15,7 +15,8 @@ export const CHIP_IDLE = `${CHIP} border-wv-control text-wv-secondary`;
 /**
  * A list's tabs as a row of chips, for a phone: `lead` before them, such as a
  * filter in force, and `sort` at the end. `name` keys the test ids, as the
- * wide tabs' do.
+ * wide tabs' do. The chips scroll and the sort stays put at the row's end, so
+ * it is in reach however narrow the list.
  */
 export function PhoneChips<Id extends string>({
   name,
@@ -35,13 +36,8 @@ export function PhoneChips<Id extends string>({
   /** Its place: by default it sits in a list's padded column. */
   className?: string;
 }) {
-  return (
-    <div
-      className={cn(
-        "wv-xscroll flex flex-none items-center gap-2 px-4",
-        className,
-      )}
-    >
+  const chips = (
+    <>
       {lead}
       {tabs.map((tab) => {
         const chosen = tab.id === active;
@@ -71,12 +67,23 @@ export function PhoneChips<Id extends string>({
           </button>
         );
       })}
-      {sort === undefined ? null : (
-        <>
-          <span className="flex-1" />
-          {sort}
-        </>
+    </>
+  );
+  return sort === undefined ? (
+    <div
+      className={cn(
+        "wv-xscroll flex flex-none items-center gap-2 px-4",
+        className,
       )}
+    >
+      {chips}
+    </div>
+  ) : (
+    <div className={cn("flex flex-none items-center gap-2 pr-4", className)}>
+      <div className="wv-xscroll -my-1 flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 pl-4">
+        {chips}
+      </div>
+      {sort}
     </div>
   );
 }
