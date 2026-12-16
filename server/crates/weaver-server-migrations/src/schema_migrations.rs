@@ -14,6 +14,7 @@ pub mod script_concurrency_v58;
 pub mod script_instances_v55;
 pub mod torrent_metainfo_outputs_v140;
 pub mod torrent_private_v126;
+pub mod torrent_saved_peers_v156;
 pub mod tracker_hosts_v105;
 pub mod unwanted_extensions_v56;
 
@@ -633,7 +634,7 @@ pub async fn mirror_schema_version(
 
 use crate::{MIGRATION_21_BASE_SCHEMA_SQL, MIGRATION_22_SCHEMA_SQL};
 const LEGACY_SCHEMA_VERSION: i64 = 20;
-pub const CURRENT_SCHEMA_VERSION: i64 = 155;
+pub const CURRENT_SCHEMA_VERSION: i64 = 156;
 
 #[expect(
     clippy::disallowed_methods,

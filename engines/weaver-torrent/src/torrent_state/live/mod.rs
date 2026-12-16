@@ -492,6 +492,11 @@ impl TorrentStateLive {
         self.peers.resume_peers()
     }
 
+    /// Whether the operator may ban `ips` too.
+    pub(crate) fn operator_room(&self, ips: &[std::net::IpAddr]) -> Result<(), peers::TooManyBans> {
+        self.peers.operator_room(ips)
+    }
+
     /// Bans `ip`; see [`PeerStates::ban`].
     pub(crate) fn ban_peer(&self, ip: std::net::IpAddr) {
         self.peers.ban(peers::Ban::Operator(ip));

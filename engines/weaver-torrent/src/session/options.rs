@@ -109,9 +109,9 @@ pub struct AddTorrentOptions {
 
     /// Bans from the start, as a restart saved them (libtorrent
     /// `add_torrent_params::banned_peers`): no peer one covers joins the
-    /// peer list. A bare address bans every port of it. See
+    /// peer list. See
     /// [`ManagedTorrent::resume_peers`].
-    #[serde(default)]
+    #[serde(skip)]
     pub banned_peers: Vec<crate::Ban>,
 
     /// Of `initial_peers`, those a save found elsewhere than the torrent's

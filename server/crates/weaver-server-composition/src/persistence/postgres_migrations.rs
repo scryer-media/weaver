@@ -12,8 +12,8 @@ use crate::schema_migrations::{
     MigrationMode, egress_quotas_v53, history_release_name_v87, history_retention_v89,
     history_search_key_v88, networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125,
     proxy_resolver_v64, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_metainfo_outputs_v140, torrent_private_v126, tracker_hosts_v105,
-    unwanted_extensions_v56,
+    torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
+    tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -112,6 +112,9 @@ async fn run_postgres_rust_hook(
             torrent_metainfo_outputs_v140::move_torrent_metainfo_outputs(&mut SqlConn::Postgres(tx))
                 .await
         }
+        torrent_saved_peers_v156::HOOK_ID => {
+            torrent_saved_peers_v156::move_torrent_saved_peers(&mut SqlConn::Postgres(tx)).await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -137,6 +140,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         proxy_dns_v125::HOOK_ID,
         torrent_private_v126::HOOK_ID,
         torrent_metainfo_outputs_v140::HOOK_ID,
+        torrent_saved_peers_v156::HOOK_ID,
     ]
 }
 
@@ -1161,6 +1165,87 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(left, 0, "the rows go with their torrent");
+        })
+        .await;
+    }
+
+    // 0156: each torrent's saved lists move from its ledger row to the two
+    // tables; a list that does not read is skipped alone; the bans become
+    // the operator's, made in the order listed; the columns go, and the
+    // rows go with their torrent.
+    #[tokio::test]
+    async fn postgres_0156_moves_the_saved_peers_and_bans_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 155, |pool| async move {
+                for (job_id, peers, banned) in [
+                    (7_i64, r#"["10.0.0.1:6881"]"#, r#"["10.0.0.9","10.0.0.3:6881"]"#),
+                    (8, "not a list", r#"["10.0.0.8"]"#),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+                         VALUES ($1, $2, 'saved', 'file', 1, 'queued')",
+                    )
+                    .bind(job_id)
+                    .bind(vec![job_id as u8; 20])
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO torrent_counters (job_id, peers, banned_peers)
+                         VALUES ($1, $2, $3)",
+                    )
+                    .bind(job_id)
+                    .bind(peers)
+                    .bind(banned)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let columns: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'torrent_counters'
+                    AND column_name IN ('peers', 'banned_peers', 'found_peers')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(columns, 0);
+            let bans: Vec<(i64, Vec<u8>, i32, i16, i64)> = sqlx::query_as(
+                "SELECT job_id, addr, port, operator, made FROM torrent_bans ORDER BY job_id, made",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                bans,
+                vec![
+                    (7, vec![10, 0, 0, 9], 0, 1, 0),
+                    (7, vec![10, 0, 0, 3], 0, 1, 1),
+                    (8, vec![10, 0, 0, 8], 0, 1, 0),
+                ]
+            );
+            let peers: Vec<i64> =
+                sqlx::query_scalar("SELECT job_id FROM torrent_saved_peers ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(peers, vec![7], "a list that does not read is skipped alone");
+            sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+                .execute(&pool)
+                .await
+                .unwrap();
+            for count in [
+                "SELECT COUNT(*) FROM torrent_bans WHERE job_id = 7",
+                "SELECT COUNT(*) FROM torrent_saved_peers WHERE job_id = 7",
+            ] {
+                let left: i64 = sqlx::query_scalar(count)
+                    .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(left, 0, "the rows go with their torrent");
+            }
         })
         .await;
     }

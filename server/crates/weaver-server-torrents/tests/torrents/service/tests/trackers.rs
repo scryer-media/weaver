@@ -7,6 +7,16 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
+
+// The save of `peers` as all of `job_id`'s, as one over nothing known
+// writes it.
+fn whole(job_id: JobId, peers: &ResumePeers) -> PeersDelta {
+    PeersSaved::unknown()
+        .delta(i64::try_from(job_id.0).unwrap(), peers)
+        .unwrap()
+        .0
+}
 
 // The list of torrents carries each torrent's trackers, the same rows its
 // own view does, and no other torrent's.
@@ -279,10 +289,14 @@ async fn a_torrents_saved_peers_and_bans_outlive_a_restart() {
     );
     let saved = ResumePeers {
         peers: vec!["127.0.0.2:6881".parse().unwrap()],
-        banned: vec!["127.0.0.3".parse().unwrap()],
+        banned: vec![weaver_torrent::Ban::Address("127.0.0.3".parse().unwrap())],
         found: Vec::new(),
     };
-    assert!(rig.db.save_torrent_peers(job_id, &saved).unwrap());
+    assert!(
+        rig.db
+            .save_torrent_peers(job_id, &whole(job_id, &saved))
+            .unwrap()
+    );
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     reopen(&again).await;
@@ -363,7 +377,11 @@ async fn a_banned_peer_stays_banned_across_a_restart() {
         "127.0.0.4:6881".parse().unwrap(),
         "127.0.0.5:6881".parse().unwrap(),
     ];
-    assert!(rig.db.save_torrent_peers(job_id, &known).unwrap());
+    assert!(
+        rig.db
+            .save_torrent_peers(job_id, &whole(job_id, &known))
+            .unwrap()
+    );
 
     // The ban made in the session holds in the next one.
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
@@ -439,6 +457,134 @@ async fn a_ban_made_in_no_session_holds_once_the_torrent_is_in_one() {
             .unwrap()
             .banned,
         [weaver_torrent::Ban::Operator(early)]
+    );
+    rig.service.stop().await;
+}
+
+// The operator holds at most MAX_OPERATOR_BANS addresses banned on a
+// torrent. A ban of one torrent, or of many, that would pass it on any of
+// them is refused as invalid input naming the bound, and nothing of it is
+// banned or written on any torrent; in a session or in none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_operators_bans_past_the_bound_are_refused_whole() {
+    use std::net::IpAddr;
+    use weaver_torrent::MAX_OPERATOR_BANS;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, n) in [("set", 1), ("other", 2)] {
+        jobs.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(name, n)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let (full, other) = (jobs[0], jobs[1]);
+    let ip = |n: usize| -> IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    rig.service.ban_peers(full, &first).await.unwrap();
+    let held = rig.db.torrent_peers(full).unwrap();
+    assert_eq!(held.banned.len(), MAX_OPERATOR_BANS - 1);
+    let refused = |result: Result<(), ActionError>| match result {
+        Err(ActionError::Invalid(why)) => assert!(why.contains(&MAX_OPERATOR_BANS.to_string())),
+        other => panic!("not refused: {other:?}"),
+    };
+
+    let two = [ip(MAX_OPERATOR_BANS), ip(MAX_OPERATOR_BANS + 1)];
+    refused(rig.service.ban_peers(full, &two).await);
+    refused(rig.service.ban_peers_many(&jobs, &two).await);
+    for (job_id, banned) in [(full, held.banned.len()), (other, 0)] {
+        let handle = handle_of(&rig.service, job_id).await;
+        assert_eq!(handle.resume_peers().unwrap().banned.len(), banned);
+        assert_eq!(rig.db.torrent_peers(job_id).unwrap().banned.len(), banned);
+    }
+    // Within the bound, every torrent named is banned.
+    rig.service.ban_peers_many(&jobs, &two[..1]).await.unwrap();
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    assert_eq!(
+        rig.db.torrent_peers(other).unwrap().banned,
+        [weaver_torrent::Ban::Operator(two[0])]
+    );
+
+    // In no session the saved list is held to the same bound.
+    let mut settings = rig.service.settings();
+    settings.torrent.enabled = false;
+    rig.service.set_settings(settings).await;
+    refused(rig.service.ban_peers(full, &two[1..]).await);
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    rig.service.ban_peers(full, &two[..1]).await.unwrap();
+    rig.service.stop().await;
+}
+
+// A ban of many torrents counts each one's bans as its session holds them:
+// with a ban the session holds and the service has not taken from it, a
+// ban past the bound is refused with nothing banned on any torrent, the
+// one checked first included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_of_many_counts_the_sessions_bans() {
+    use std::net::IpAddr;
+    use weaver_torrent::MAX_OPERATOR_BANS;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, n) in [("other", 2), ("set", 1)] {
+        jobs.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(name, n)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let (other, full) = (jobs[0], jobs[1]);
+    let ip = |n: usize| -> IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    rig.service.ban_peers(full, &first).await.unwrap();
+    // One more made on the session alone: it holds the bound.
+    handle_of(&rig.service, full)
+        .await
+        .try_ban_peers(&[ip(MAX_OPERATOR_BANS)])
+        .unwrap();
+
+    let result = rig
+        .service
+        .ban_peers_many(&jobs, &[ip(MAX_OPERATOR_BANS + 1)])
+        .await;
+    assert!(
+        matches!(&result, Err(ActionError::Invalid(why)) if why.contains(&MAX_OPERATOR_BANS.to_string())),
+        "{result:?}"
+    );
+    for (job_id, banned) in [(other, 0), (full, MAX_OPERATOR_BANS)] {
+        let held = handle_of(&rig.service, job_id)
+            .await
+            .resume_peers()
+            .unwrap();
+        assert_eq!(held.banned.len(), banned);
+    }
+    assert!(rig.db.torrent_peers(other).unwrap().banned.is_empty());
+    assert_eq!(
+        rig.db.torrent_peers(full).unwrap().banned.len(),
+        MAX_OPERATOR_BANS - 1
     );
     rig.service.stop().await;
 }
@@ -1174,7 +1320,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     std::fs::create_dir_all(&free).unwrap();
     {
         let (at, theirs) = (free.join("a.bin"), strangers(&data));
-        *locked(&crate::torrents::service::MOVE_BEGIN_MEETS) =
+        *locked(&rig.service.inner.holds.seams.move_begin_meets) =
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;

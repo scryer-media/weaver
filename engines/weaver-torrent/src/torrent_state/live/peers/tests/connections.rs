@@ -2123,6 +2123,50 @@ fn peers_never_connected_to_fill_the_saved_list_to_a_hundred() {
     assert_eq!(distinct.len(), RESUME_PEERS);
 }
 
+// The peers never connected to that a saved list picked are picked again
+// while each is still listed and still never connected to: a list that did
+// not change saves the same peers, here and in the list a pause leaves. A
+// pick that connected, or left the list, gives its room to another, picked
+// at random; the others stay.
+#[test]
+fn the_peers_picked_to_save_stay_picked_while_nothing_changes() {
+    let peers = make_peer_states();
+    for i in 1..=150 {
+        peers.add_peer(peer_addr(i), PeerSourceFlag::Tracker);
+    }
+    let set = |saved: &[SocketAddr]| saved.iter().copied().collect::<HashSet<_>>();
+    let first = set(&peers.resume_peers().peers);
+    assert_eq!(first.len(), RESUME_PEERS);
+    assert_eq!(set(&peers.resume_peers().peers), first);
+    assert_eq!(set(&peers.idle_list().resume_peers().peers), first);
+
+    // One pick connects: it is saved as one we were connected to, which
+    // takes the room it held, and the other picks stay.
+    let connected = *first.iter().next().unwrap();
+    let _connection = peers
+        .with_peer_mut(connected.into(), "test", |peer| {
+            peer.connect_if_due(Instant::now(), &peers)
+                .expect("a due candidate")
+        })
+        .unwrap();
+    let saved = peers.resume_peers().peers;
+    assert_eq!(saved[0], connected);
+    let second = set(&saved);
+    assert_eq!(second, first);
+
+    // One pick leaves the list: its room goes to a peer not picked before,
+    // and every other pick stays.
+    let left = *second.iter().find(|addr| **addr != connected).unwrap();
+    peers.drop_peer(left.into());
+    let third = set(&peers.resume_peers().peers);
+    assert_eq!(third.len(), RESUME_PEERS);
+    assert!(!third.contains(&left));
+    let mut stayed = second.clone();
+    stayed.remove(&left);
+    assert!(stayed.is_subset(&third));
+    assert_eq!(third.difference(&second).count(), 1);
+}
+
 // libtorrent `torrent::read_resume_data` bans each saved address with
 // `peer_list::ban_peer`: the list a restart is founded on refuses a peer
 // there on any port, named or connecting to us.

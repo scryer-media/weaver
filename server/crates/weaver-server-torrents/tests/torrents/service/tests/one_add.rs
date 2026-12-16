@@ -505,7 +505,7 @@ async fn a_magnet_whose_metadata_comes_as_it_is_removed_ends_its_add_as_gone() {
     let service = scene.rig.service.clone();
     let (prepared, at_prepare) = tokio::sync::oneshot::channel();
     let (let_prepare, prepare_released) = tokio::sync::oneshot::channel();
-    *locked(&PREPARE_HOLD) = Some((prepared, prepare_released));
+    service.inner.holds.prepare.set(prepared, prepare_released);
     let magnet = format!("magnet:?xt=urn:btih:{}&x.pe={}", scene.hash, scene.peer);
     let job_id = scene.add(magnet, None, false).await;
     at_prepare.await.unwrap();
@@ -518,7 +518,7 @@ async fn a_magnet_whose_metadata_comes_as_it_is_removed_ends_its_add_as_gone() {
 
     let (marking, at_mark) = tokio::sync::oneshot::channel();
     let (let_mark, mark_released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((marking, mark_released));
+    service.inner.holds.mark.set(marking, mark_released);
     let removing = tokio::spawn({
         let service = service.clone();
         async move { service.remove(job_id, true).await }

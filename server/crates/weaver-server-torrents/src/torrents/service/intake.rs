@@ -1214,7 +1214,7 @@ impl TorrentService {
         terms: PeerTerms,
     ) {
         #[cfg(any(test, feature = "test-support"))]
-        super::locked(&super::RESOLVE_TIERS).push((
+        super::locked(&self.inner.holds.seams.resolve_tiers).push((
             job_id,
             tracker_tiers.as_ref().map(|tiers| {
                 tiers
@@ -1617,12 +1617,7 @@ impl TorrentService {
             .await
         };
         #[cfg(any(test, feature = "test-support"))]
-        let hold = locked(&super::PREPARE_HOLD).take();
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some((reached, release)) = hold {
-            let _ = reached.send(());
-            let _ = release.await;
-        }
+        self.inner.holds.prepare.wait().await;
         // One being removed is gone already: its row is retiring, and
         // nothing of the metainfo is written onto it.
         let mut live = self.inner.live.lock().await;
@@ -1670,9 +1665,7 @@ impl TorrentService {
         // A ban made while it fetched holds over the fetch's list.
         let peers = {
             let mut peers = peers;
-            for ip in &torrent.resume.banned {
-                peers.ban(*ip);
-            }
+            peers.ban_all(torrent.resume.banned.iter().copied());
             (peers != torrent.resume).then_some(peers)
         };
         let trackers = {
@@ -1682,25 +1675,30 @@ impl TorrentService {
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
             let peers = peers.clone();
             let operator = operator.clone();
-            self.db(move |db| {
-                db.set_torrent_metainfo(
-                    job_id,
-                    v1,
-                    v2,
-                    &name,
-                    &bytes,
-                    private,
-                    &dir,
-                    files_dir.as_deref(),
-                    &trackers,
-                    &held,
-                    &adopted,
-                    peers.as_ref(),
-                    &operator,
-                )
+            // On the torrent's lane, as each save of its peers is.
+            let saved = torrent.peers_saved();
+            self.queue_save(job_id, "torrent_metainfo", move |db| {
+                super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
+                    db.set_torrent_metainfo(
+                        job_id,
+                        v1,
+                        v2,
+                        &name,
+                        &bytes,
+                        private,
+                        &dir,
+                        files_dir.as_deref(),
+                        &trackers,
+                        &held,
+                        &adopted,
+                        peers.as_ref(),
+                        &operator,
+                    )
+                })
                 .map(|_| trackers)
             })
             .await
+            .map_err(|error| AddError::State(error.to_string()))?
             .map_err(|error| AddError::State(state_error(error)))?
         };
         if let Some(peers) = peers {

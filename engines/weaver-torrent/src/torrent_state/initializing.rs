@@ -224,6 +224,15 @@ impl TorrentStateInitializing {
         self.peers.lock().ban(ip);
     }
 
+    /// Whether the operator may ban `ips` too, on the list the first run is
+    /// founded on.
+    pub(crate) fn operator_room(
+        &self,
+        ips: &[std::net::IpAddr],
+    ) -> Result<(), super::live::peers::TooManyBans> {
+        self.peers.lock().operator_room(ips)
+    }
+
     /// The peers of `late`, those a magnet's fetch listed after the torrent
     /// was founded on its list, join the list the first run is founded on;
     /// see [`PeerList::join`].

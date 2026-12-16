@@ -1261,11 +1261,21 @@ async fn reopened_for_a_plain_file(restart: bool) {
         .filter(|piece| !first.contains(piece))
         .collect();
     // A placing run again would panic, and end the torrent short.
-    PLACE_PANICS.store(true, std::sync::atomic::Ordering::Release);
+    service
+        .inner
+        .holds
+        .seams
+        .place_panics
+        .store(true, std::sync::atomic::Ordering::Release);
     fetch_pieces(service, job_id, &whole, Some(&rest), |_| {}).await;
     stored_complete(service, &rig.db, job_id).await;
     assert!(
-        PLACE_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+        service
+            .inner
+            .holds
+            .seams
+            .place_panics
+            .swap(false, std::sync::atomic::Ordering::AcqRel),
         "no placing runs again"
     );
 
@@ -1346,13 +1356,23 @@ async fn reopened_after_ending_short(restart: bool, mark_fails: bool) {
         .unwrap();
     let first = pieces_of(&rig.service, job_id, |file| file == 0).await;
     if mark_fails {
-        UNPACK_OVER_FAILS.store(true, std::sync::atomic::Ordering::Release);
+        rig.service
+            .inner
+            .holds
+            .seams
+            .unpack_over_fails
+            .store(true, std::sync::atomic::Ordering::Release);
     }
     fetch_pieces(&rig.service, job_id, &whole, Some(&first), |_| {}).await;
     stored_complete(&rig.service, &rig.db, job_id).await;
     if mark_fails {
         assert!(
-            !UNPACK_OVER_FAILS.load(std::sync::atomic::Ordering::Acquire),
+            !rig.service
+                .inner
+                .holds
+                .seams
+                .unpack_over_fails
+                .load(std::sync::atomic::Ordering::Acquire),
             "the mark's own write was refused"
         );
         let mut settles = rig.service.inner.settled.subscribe();
@@ -1412,11 +1432,21 @@ async fn reopened_after_ending_short(restart: bool, mark_fails: bool) {
         .filter(|piece| !first.contains(piece))
         .collect();
     // A placing run again would panic, and end the torrent short.
-    PLACE_PANICS.store(true, std::sync::atomic::Ordering::Release);
+    service
+        .inner
+        .holds
+        .seams
+        .place_panics
+        .store(true, std::sync::atomic::Ordering::Release);
     fetch_pieces(service, job_id, &whole, Some(&rest), |_| {}).await;
     stored_complete(service, &rig.db, job_id).await;
     assert!(
-        PLACE_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+        service
+            .inner
+            .holds
+            .seams
+            .place_panics
+            .swap(false, std::sync::atomic::Ordering::AcqRel),
         "no placing runs again"
     );
 
@@ -1547,11 +1577,21 @@ async fn made_complete_and_reopened(restart: bool) {
         .filter(|piece| !first.contains(piece))
         .collect();
     // A placing run would panic, and end the torrent short.
-    PLACE_PANICS.store(true, std::sync::atomic::Ordering::Release);
+    service
+        .inner
+        .holds
+        .seams
+        .place_panics
+        .store(true, std::sync::atomic::Ordering::Release);
     fetch_pieces(service, job_id, &whole, Some(&rest), |_| {}).await;
     stored_complete(service, &rig.db, job_id).await;
     assert!(
-        PLACE_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+        service
+            .inner
+            .holds
+            .seams
+            .place_panics
+            .swap(false, std::sync::atomic::Ordering::AcqRel),
         "no placing runs"
     );
     // No unpacking ran: its folder is as the first end left it.
@@ -1923,11 +1963,21 @@ async fn a_volume_wanted_again_after_unpacking_is_over_goes_to_no_tee() {
         .unwrap();
     let rest = pieces_of(&rig.service, job_id, |file| file == 2).await;
     // A placing run again would panic, and end the torrent short.
-    PLACE_PANICS.store(true, std::sync::atomic::Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .place_panics
+        .store(true, std::sync::atomic::Ordering::Release);
     fetch_pieces(&rig.service, job_id, &whole, Some(&rest), |_| {}).await;
     stored_complete(&rig.service, &rig.db, job_id).await;
     assert!(
-        PLACE_PANICS.swap(false, std::sync::atomic::Ordering::AcqRel),
+        rig.service
+            .inner
+            .holds
+            .seams
+            .place_panics
+            .swap(false, std::sync::atomic::Ordering::AcqRel),
         "no placing runs again"
     );
     // Nothing but this test holds the tee the store let go of.

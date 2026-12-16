@@ -777,7 +777,7 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
 
     let (marking, at_mark) = tokio::sync::oneshot::channel();
     let (let_mark, mark_released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((marking, mark_released));
+    rig.service.inner.holds.mark.set(marking, mark_released);
     let removing = tokio::spawn({
         let service = rig.service.clone();
         async move { service.remove(ended, false).await }
@@ -826,7 +826,7 @@ async fn an_ended_add_whose_failure_is_dropped_on_its_way_is_not_waited_for() {
 
     let (failing, at_fail) = tokio::sync::oneshot::channel();
     let (_let_fail, fail_released) = tokio::sync::oneshot::channel::<()>();
-    *locked(&FAIL_HOLD) = Some((failing, fail_released));
+    rig.service.inner.holds.fail.set(failing, fail_released);
     let failure = tokio::spawn({
         let service = rig.service.clone();
         async move { service.fail(ended, "cut short".to_owned()).await }

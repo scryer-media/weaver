@@ -228,16 +228,23 @@ async fn a_save_on_its_way_at_stop_lands_before_stops_own() {
     // A ban the session holds and the database does not yet: stop writes
     // only what changed.
     let handle = handle_of(&rig.service, job_id).await;
-    handle.ban_peers(&["127.0.0.9".parse().unwrap()]);
+    handle
+        .try_ban_peers(&["127.0.0.9".parse().unwrap()])
+        .unwrap();
     let current = handle.resume_peers().unwrap();
-    // An older save of the torrent on its way: the writer runs it, held
-    // until the test lets it go.
+    // An older save of the torrent on its way, of all its bans: the writer
+    // runs it, held until the test lets it go. Run after stop's, it would
+    // delete the ban stop writes.
     let older = ResumePeers {
         peers: vec!["127.0.0.2:6881".parse().unwrap()],
-        banned: vec!["127.0.0.3".parse().unwrap()],
+        banned: vec![weaver_torrent::Ban::Address("127.0.0.3".parse().unwrap())],
         found: Vec::new(),
     };
     assert_ne!(older, current);
+    let older = crate::torrents::saved_peers::PeersSaved::unknown()
+        .delta(i64::try_from(job_id.0).unwrap(), &older)
+        .unwrap()
+        .0;
     let (running, run) = tokio::sync::oneshot::channel();
     let (release, held) = std::sync::mpsc::channel::<()>();
     rig.db
@@ -264,7 +271,11 @@ async fn a_save_on_its_way_at_stop_lands_before_stops_own() {
     assert!(!stopping.is_finished());
     release.send(()).unwrap();
     stopping.await.unwrap();
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap(), current);
+    // Stop's save writes the difference from what the service last wrote,
+    // and the older one ran outside it: what proves the order is that the
+    // ban stop wrote is held.
+    let banned = rig.db.torrent_peers(job_id).unwrap().banned;
+    assert!(banned.contains(&current.banned[0]), "{banned:?}");
 }
 
 // A checkpoint writes only what changed since the database last held the
@@ -442,6 +453,141 @@ async fn an_unchanged_ledger_is_not_written_and_wasted_bytes_are() {
     assert!(torrent.take_resume(now, false).is_none());
     drop(live);
     seeded.stop().await;
+}
+
+// A torrent in its session listing more peers never connected to than a
+// saved list holds: each take of its peers saves the ones picked last, so
+// once taken a list that did not change is not written again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_list_that_did_not_change_is_not_written_again() {
+    use crate::torrents::saved_peers::PeersSaved;
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+    rig.service.stop().await;
+    let listed = ResumePeers {
+        peers: (1..=150u8)
+            .map(|i| SocketAddr::from(([10, 0, 1, i], 6881)))
+            .collect(),
+        ..ResumePeers::default()
+    };
+    let id = i64::try_from(job_id.0).unwrap();
+    let (delta, _) = PeersSaved::unknown().delta(id, &listed).unwrap();
+    assert!(rig.db.save_torrent_peers(job_id, &delta).unwrap());
+
+    let clock = set_clock();
+    let restarted = service_on(
+        &rig.db,
+        rig.dir.path(),
+        &rig.routes,
+        job_env(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    reopen(&restarted).await;
+    let handle = handle_of(&restarted, job_id).await;
+    let picked = |peers: ResumePeers| peers.peers.into_iter().collect::<HashSet<_>>();
+    let first = picked(handle.resume_peers().unwrap());
+    assert_eq!(first.len(), 100);
+    assert_eq!(picked(handle.resume_peers().unwrap()), first);
+
+    let now = clock.unix_ms();
+    let mut live = restarted.inner.live.lock().await;
+    let torrent = live.get_mut(&job_id).unwrap();
+    // The first take may still find the list as the restore read it.
+    let _ = torrent.take_resume(now, true);
+    assert!(torrent.take_resume(now, true).is_none());
+    assert!(torrent.take_resume(now, true).is_none());
+    drop(live);
+    restarted.stop().await;
+}
+
+// The checkpoints of a tick are written together: one that fails writes
+// none of them, each goes back to unknown, and the next writes each whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_checkpoint_batch_writes_none_and_the_next_writes_each_whole() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let clock = set_clock();
+    let rig = rig(Arc::clone(&clock) as Arc<dyn Clock>);
+    // No session is built while the route is down.
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, seed) in [("first", 1), ("second", 2)] {
+        jobs.push(
+            rig.service
+                .add_opened(request(AddSource::Metainfo(plain(name, seed))))
+                .await
+                .unwrap(),
+        );
+    }
+    let all = BTreeSet::from_iter(jobs.iter().copied());
+    rig.service.save_checkpoints(all.clone()).await;
+    let uploaded = |job_id| {
+        rig.db
+            .get_torrent_counters(job_id)
+            .unwrap()
+            .unwrap()
+            .uploaded_bytes
+    };
+    let moved = |bytes: u64| {
+        let service = &rig.service;
+        let jobs = &jobs;
+        async move {
+            let mut live = service.inner.live.lock().await;
+            for (job_id, bytes) in jobs.iter().zip([bytes, bytes + 1]) {
+                live.get_mut(job_id).unwrap().counters.uploaded_bytes = bytes;
+            }
+        }
+    };
+    moved(5).await;
+    // The second torrent's row refuses every write; the first's would land.
+    let refused = jobs[1].0;
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                &format!(
+                    "CREATE TRIGGER refuse_counters BEFORE UPDATE ON torrent_counters \
+                     WHEN NEW.job_id = {refused} BEGIN SELECT RAISE(ABORT, 'refused'); END"
+                ),
+                &[],
+            )
+            .await?;
+            Ok(())
+        })
+        .unwrap();
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.save_checkpoints(all.clone()).await;
+    assert_eq!(uploaded(jobs[0]), 0);
+    assert_eq!(uploaded(jobs[1]), 0);
+
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(datastore.write_exec(), "DROP TRIGGER refuse_counters", &[])
+                .await?;
+            Ok(())
+        })
+        .unwrap();
+    // Nothing moved since the failed batch: only a write of each whole,
+    // as a failure leaves it, carries what it took.
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.save_checkpoints(all).await;
+    assert_eq!(uploaded(jobs[0]), 5);
+    assert_eq!(uploaded(jobs[1]), 6);
 }
 
 // Ten thousand torrents added one after another write their times spread
