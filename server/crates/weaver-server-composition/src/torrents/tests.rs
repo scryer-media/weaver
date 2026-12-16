@@ -326,6 +326,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             &[],
             &crate::torrents::model::Adopted::default(),
             None,
+            &[],
         )
         .unwrap()
     );
@@ -371,6 +372,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             &[],
             &crate::torrents::model::Adopted::default(),
             None,
+            &[],
         )
         .unwrap()
     );
@@ -601,6 +603,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             &[],
             &Adopted::default(),
             None,
+            &[],
         )
         .unwrap()
     );
@@ -1129,6 +1132,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             &[],
             &crate::torrents::model::Adopted::default(),
             None,
+            &[],
         )
         .unwrap()
     );

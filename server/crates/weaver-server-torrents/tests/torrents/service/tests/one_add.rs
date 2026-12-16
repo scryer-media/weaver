@@ -1158,3 +1158,67 @@ async fn a_magnet_removed_before_its_metadata_leaves_no_pending_web_seed() {
     service.stop().await;
     scene.seeding.stop().await;
 }
+
+// The operator's web seed added before a magnet's metadata stays theirs:
+// its run asks it on loopback once the metadata is in, and again after a
+// restart, which reads it back from its row. The metadata comes from a peer
+// with no piece, so the double hears the run, not a peer's race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operators_web_seed_before_a_magnets_metadata_is_asked_after_it_and_a_restart() {
+    use weaver_torrent::NamedBy;
+    let data: Vec<u8> = (0..65_536u32).map(|at| (at % 251) as u8).collect();
+    let torrent = metainfo("set", &[("set/a.bin", data.as_slice())], 16_384, false);
+    let info = torrent[b"d4:info".len()..torrent.len() - 1].to_vec();
+    let hash = parse(&torrent).unwrap().hashes.v1.unwrap();
+    let source = metadata_peer(info, hash.0).await;
+    let mut double = super::web_seeds::seed_double(Vec::new()).await;
+    let seed = format!("http://{}/m", double.addr);
+
+    let scene = scene().await;
+    let service = &scene.rig.service;
+    let mut settings = service.settings();
+    settings.torrent.encryption = TorrentEncryption::Disabled;
+    service.set_settings(settings).await;
+    service.inner.sessions.settled().await;
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(format!(
+                "magnet:?xt=urn:btih:{}&x.pe={source}",
+                hash.as_string()
+            )))
+        })
+        .await
+        .unwrap();
+    service
+        .add_web_seeds(job_id, vec![seed.clone()])
+        .await
+        .unwrap();
+    service.resume(job_id).await.unwrap();
+    assert!(double.paths.recv().await.unwrap().starts_with("/m"));
+    assert_eq!(stored_url_list(&scene.rig.db, job_id), [seed.clone()]);
+    assert_eq!(
+        scene.rig.db.torrent_operator_web_seed_rows(job_id).unwrap(),
+        1
+    );
+    assert_eq!(
+        run_seeds(service, job_id).await,
+        [(seed.clone(), NamedBy::Operator)]
+    );
+    service.stop().await;
+
+    let again = service_on(
+        &scene.rig.db,
+        scene.rig.dir.path(),
+        &scene.rig.routes,
+        disk_env(&scene.capacity),
+        set_clock(),
+    );
+    again.publish_to(scene.queue.clone());
+    without_discovery(&again).await;
+    reopen(&again).await;
+    assert!(double.paths.recv().await.unwrap().starts_with("/m"));
+    assert_eq!(run_seeds(&again, job_id).await, [(seed, NamedBy::Operator)]);
+    again.stop().await;
+    scene.seeding.stop().await;
+}

@@ -168,6 +168,9 @@ pub(super) struct Joining {
     saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
     verified: Option<Option<Vec<u8>>>,
+    // The web seeds of its metainfo the operator named, as a web seed edit
+    // leaves them under the same lock as `bytes`.
+    operator_web_seeds: Arc<[String]>,
 }
 
 // What the step after a torrent's add needs of it (`joined`): the session
@@ -1282,6 +1285,7 @@ impl TorrentService {
             saved,
             listed,
             verified,
+            operator_web_seeds,
         ) = {
             let mut live = self.inner.live.lock().await;
             let torrent = live.get_mut(&job_id)?;
@@ -1335,6 +1339,7 @@ impl TorrentService {
                 // for its metainfo's.
                 torrent.trackers.clone(),
                 torrent.verified_at_boot.take(),
+                Arc::clone(&torrent.operator_web_seeds),
             )
         };
         let plan = self.planned(job_id, scope).await;
@@ -1356,6 +1361,7 @@ impl TorrentService {
             saved,
             listed,
             verified,
+            operator_web_seeds,
         })
     }
 
@@ -1437,7 +1443,28 @@ impl TorrentService {
             saved,
             listed,
             verified,
+            operator_web_seeds,
         } = joining;
+        // The operator's web seeds are handed to its session as theirs, and
+        // taken out of the metainfo it reads, where they read as the
+        // torrent's: each seed is in its session once, named by whoever
+        // named it. The rewrite runs off the runtime.
+        let (bytes, web_seeds) = if operator_web_seeds.is_empty() {
+            (bytes, Vec::new())
+        } else {
+            let removed = operator_web_seeds.to_vec();
+            let stripped = bytes.clone();
+            let bytes = tokio::task::spawn_blocking(move || {
+                weaver_server_torrent_store::torrents::metainfo::with_web_seeds_edited(
+                    stripped,
+                    &removed,
+                    &[],
+                )
+            })
+            .await
+            .unwrap_or(bytes);
+            (bytes, super::trackers::operator_seeds(&operator_web_seeds))
+        };
         let pieces = intake as Arc<dyn Pieces>;
         let factory = PieceStorageFactory::new(
             Arc::clone(&layout),
@@ -1462,6 +1489,7 @@ impl TorrentService {
             sequential: picking.1,
             first_last_piece_first: picking.2,
             super_seeding: picking.3,
+            web_seeds,
             ..Default::default()
         };
         terms.apply(&mut options);
@@ -2280,6 +2308,7 @@ impl TorrentService {
             }
             Err(error) => unopened.or(Some(format!("a web seed URL: {error}"))),
         };
+        torrent.operator_web_seeds = Arc::from(row.operator_web_seeds);
         // A torrent whose stored secrets do not decrypt with the
         // instance key is held with why, as it was kept: never restored
         // from what it lacks, nor fetched again, nor failed.

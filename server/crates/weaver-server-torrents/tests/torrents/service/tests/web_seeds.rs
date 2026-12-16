@@ -311,3 +311,198 @@ async fn a_web_seed_url_past_its_bound_is_refused_after_the_metadata() {
     assert_eq!(listed(&rig.service, job_id).await, [ONE.to_owned(), at]);
     rig.service.stop().await;
 }
+
+// A web seed double on loopback: each request's path, in the order they
+// came, and each answered with the byte range it asks of the file `served`
+// names for its path. A path it serves no file for is answered 503 with a
+// `Retry-After` of an hour, so a run asks it once.
+pub(super) struct SeedDouble {
+    pub(super) addr: std::net::SocketAddr,
+    pub(super) paths: tokio::sync::mpsc::UnboundedReceiver<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SeedDouble {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub(super) async fn seed_double(served: Vec<(&'static str, Vec<u8>)>) -> SeedDouble {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = origin.local_addr().unwrap();
+    let (paths_tx, paths) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let served: Arc<HashMap<&'static str, Vec<u8>>> = Arc::new(served.into_iter().collect());
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = origin.accept().await.unwrap();
+            let paths_tx = paths_tx.clone();
+            let served = Arc::clone(&served);
+            tokio::spawn(async move {
+                let mut held = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let Some(end) = held.array_windows::<4>().position(|end| end == b"\r\n\r\n")
+                    else {
+                        match stream.read(&mut buf).await {
+                            Ok(read) if read > 0 => held.extend_from_slice(&buf[..read]),
+                            _ => return,
+                        }
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&held[..end]).into_owned();
+                    held.drain(..end + 4);
+                    let path = head
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let range = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("range: bytes=")
+                                .map(str::to_owned)
+                        })
+                        .and_then(|range| {
+                            let (from, to) = range.split_once('-')?;
+                            Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?))
+                        });
+                    let _ = paths_tx.send(path.clone());
+                    let Some(file) = served.get(path.as_str()) else {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 3600\r\n\
+                                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    };
+                    let Some((from, to)) =
+                        range.filter(|(from, to)| from <= to && *to < file.len())
+                    else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                        return;
+                    };
+                    let body = &file[from..=to];
+                    let answer = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\n\r\n",
+                        file.len(),
+                        body.len()
+                    );
+                    if stream.write_all(answer.as_bytes()).await.is_err()
+                        || stream.write_all(body).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    SeedDouble { addr, paths, task }
+}
+
+// The web seed rows of `job_id` kept as the operator's.
+fn operator_rows(db: &Database, job_id: JobId) -> u64 {
+    db.torrent_operator_web_seed_rows(job_id).unwrap()
+}
+
+// A web seed the operator adds after the metadata is theirs at any
+// address: its session asks it on loopback, and asks it again after a
+// restart, which reads it back as theirs. Removed, its row goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operators_web_seed_after_the_metadata_is_asked_on_loopback_across_a_restart() {
+    let data: Vec<u8> = (0..40_000u32).map(|at| (at % 229) as u8).collect();
+    let mut double = seed_double(Vec::new()).await;
+    let seed = format!("http://{}/set.bin", double.addr);
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set.bin",
+            &[("set.bin", &data)],
+            16_384,
+            false,
+        ))))
+        .await
+        .unwrap();
+    rig.service
+        .add_web_seeds(job_id, vec![seed.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 1);
+    assert_eq!(double.paths.recv().await.unwrap(), "/set.bin");
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert_eq!(double.paths.recv().await.unwrap(), "/set.bin");
+    again.remove_web_seeds(job_id, vec![seed]).await.unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    assert!(listed(&again, job_id).await.is_empty());
+    again.stop().await;
+}
+
+// A web seed the torrent file names is the torrent's: on loopback it is
+// never asked, and the operator naming the same URL again leaves it the
+// torrent's. The torrent completes from a seed the operator named, the
+// only path the double hears.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_files_own_web_seed_on_loopback_is_not_asked() {
+    use weaver_server_torrent_store::torrents::metainfo::with_web_seeds;
+    use weaver_torrent::{WebSeed, WebSeedKind};
+
+    let data: Vec<u8> = (0..40_000u32).map(|at| (at % 229) as u8).collect();
+    let mut double = seed_double(vec![("/operator.bin", data.clone())]).await;
+    let own = format!("http://{}/own.bin", double.addr);
+    let operator = format!("http://{}/operator.bin", double.addr);
+    let bytes = with_web_seeds(
+        bytes::Bytes::from(metainfo("set.bin", &[("set.bin", &data)], 16_384, false)),
+        &[WebSeed {
+            url: own.clone(),
+            kind: WebSeedKind::Url,
+            named_by: NamedBy::Torrent,
+        }],
+    );
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes.to_vec())))
+        .await
+        .unwrap();
+    rig.service
+        .add_web_seeds(job_id, vec![own.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    rig.service
+        .add_web_seeds(job_id, vec![operator.clone()])
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 1);
+    handle_of(&rig.service, job_id)
+        .await
+        .wait_until_completed()
+        .await
+        .unwrap();
+    assert_eq!(job_have(&rig.service, job_id).await, 3);
+    assert_eq!(listed(&rig.service, job_id).await, [own, operator]);
+    let mut heard = Vec::new();
+    while let Ok(path) = double.paths.try_recv() {
+        heard.push(path);
+    }
+    assert!(!heard.is_empty());
+    assert!(
+        heard.iter().all(|path| path == "/operator.bin"),
+        "{heard:?}"
+    );
+    rig.service.stop().await;
+}

@@ -99,6 +99,39 @@ pub async fn insert_tracker_rows(
     Ok(())
 }
 
+// The web seeds the operator named for torrent `job_id`, as `urls`, in
+// place of those it had: each by its URL's keyed digest, as a tracker's is.
+pub async fn replace_operator_web_seeds(
+    tx: &mut SqlTx<'_>,
+    job_id: i64,
+    urls: &[String],
+    key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
+) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM torrent_operator_web_seeds WHERE job_id = {}",
+        &[SqlArg::I64(job_id)],
+    )
+    .await?;
+    for chunk in urls.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
+        tx, 2,
+    )) {
+        let sql = format!(
+            "INSERT INTO torrent_operator_web_seeds (job_id, url_key) VALUES {} \
+             ON CONFLICT (job_id, url_key) DO NOTHING",
+            vec!["({}, {})"; chunk.len()].join(", ")
+        );
+        let mut args = Vec::with_capacity(chunk.len() * 2);
+        for url in chunk {
+            args.extend([
+                SqlArg::I64(job_id),
+                SqlArg::Bytes(super::sealed::url_key(key, url)?),
+            ]);
+        }
+        tx.execute(&sql, &args).await?;
+    }
+    Ok(())
+}
+
 // One column of each torrent `rows` names, each row its id and the value,
 // as `UPDATE ... CASE` statements of as many rows as their binds allow.
 // A torrent named twice takes the value named last, as one statement per
@@ -1128,12 +1161,14 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         held: &[String],
         adopted: &super::model::Adopted,
         peers: Option<&ResumePeers>,
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError>;
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
     fn set_torrent_metainfo_bytes(
         &self,
         job_id: JobId,
         metainfo: &[u8],
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError>;
     fn set_torrent_rate_limits(
         &self,
@@ -1490,9 +1525,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         held: &[String],
         adopted: &super::model::Adopted,
         peers: Option<&ResumePeers>,
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let resume = resume_update(job_id, None, peers)?;
+        let operator = operator_web_seeds.to_vec();
         let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
         let head = vec![
@@ -1518,6 +1555,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                 let held = held.clone();
                 let key = key.clone();
                 let resume = resume.clone();
+                let operator = operator.clone();
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -1548,12 +1586,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     insert_held_tx(tx, id, &held).await?;
-                    // The web seeds it held before are in the metainfo now.
+                    // The web seeds it held before are in the metainfo now,
+                    // the operator's known as theirs.
                     tx.execute(
                         "DELETE FROM torrent_pending_web_seeds WHERE job_id = {}",
                         &[SqlArg::I64(id)],
                     )
                     .await?;
+                    replace_operator_web_seeds(tx, id, &operator, key.as_ref()).await?;
                     if let Some((sql, args)) = &resume {
                         tx.execute(sql, args).await?;
                     }
@@ -1568,25 +1608,40 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // marked to be written again in the same statement, so a crash before
     // that write leaves the next start to write it (`held_set`). Returns
     // whether the torrent exists.
-    // The torrent's metainfo, and nothing else of it, as `metainfo`: sealed
-    // as kept, written over its row by key. False for no such torrent.
+    // The torrent's metainfo as `metainfo`, sealed as kept and written over
+    // its row by key, and the web seeds of it the operator named as
+    // `operator_web_seeds`, in one transaction. False for no such torrent.
     fn set_torrent_metainfo_bytes(
         &self,
         job_id: JobId,
         metainfo: &[u8],
+        operator_web_seeds: &[String],
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let key = self.borrow().encryption_key().cloned();
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
+        let operator = operator_web_seeds.to_vec();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            let changed = SqlRuntime::execute(
-                datastore.write_exec(),
-                "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
-                &[SqlArg::Bytes(sealed), SqlArg::I64(id)],
-            )
-            .await?;
-            Ok(changed > 0)
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_metainfo_bytes", |tx| {
+                let sealed = sealed.clone();
+                let operator = operator.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let changed = tx
+                        .execute(
+                            "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = {}",
+                            &[SqlArg::Bytes(sealed), SqlArg::I64(id)],
+                        )
+                        .await?;
+                    if changed == 0 {
+                        return Ok(false);
+                    }
+                    replace_operator_web_seeds(tx, id, &operator, key.as_ref()).await?;
+                    Ok(true)
+                })
+            })
+            .await
         })
     }
 

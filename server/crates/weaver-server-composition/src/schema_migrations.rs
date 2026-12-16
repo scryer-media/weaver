@@ -757,6 +757,91 @@ mod tests {
         assert_eq!(left, 0, "the rows go with their torrent");
     }
 
+    // 0152: the web seeds the operator named, one row a torrent and a URL's
+    // keyed digest, read by job id and gone with the torrent.
+    #[tokio::test]
+    async fn migration_152_adds_the_operator_web_seeds_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(151), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+             VALUES (7, ?, 'saved', 'file', 1, 'queued')",
+        )
+        .bind(vec![7_u8; 20])
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            152,
+            152,
+        )
+        .await
+        .unwrap();
+
+        let none: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_operator_web_seeds")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(none, 0, "nothing is backfilled");
+        let insert = "INSERT INTO torrent_operator_web_seeds (job_id, url_key) VALUES (?, ?)";
+        for key in [vec![1_u8; 32], vec![2_u8; 32]] {
+            sqlx::query(insert)
+                .bind(7_i64)
+                .bind(key)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (job_id, why) in [(7_i64, "one row a seed"), (8, "only a torrent's seeds")] {
+            assert!(
+                sqlx::query(insert)
+                    .bind(job_id)
+                    .bind(vec![1_u8; 32])
+                    .execute(&pool)
+                    .await
+                    .is_err(),
+                "{why}"
+            );
+        }
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT job_id, url_key FROM torrent_operator_web_seeds \
+             WHERE job_id IN (7, 8)",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .all(|(_, _, _, detail)| !detail.starts_with("SCAN")),
+            "{plan:?}"
+        );
+        sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_operator_web_seeds")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "the rows go with their torrent");
+    }
+
     #[tokio::test]
     async fn migration_135_deletes_the_stored_signing_secret() {
         let catalog = embedded_catalog().unwrap();
@@ -1168,7 +1253,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 151);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 152);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

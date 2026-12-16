@@ -1489,14 +1489,24 @@ impl TorrentService {
         // `url-list`, in their order, each once, and their rows go in the
         // metainfo's transaction. Read under the lock their edits take, so
         // none lands between; the rewrite runs off the runtime.
+        // The operator's among them are kept as theirs, those the rewrite
+        // listed.
         let web_seeds = session_seeds(&torrent.pending_web_seeds);
-        let bytes = if web_seeds.is_empty() {
-            bytes
+        let (bytes, operator) = if web_seeds.is_empty() {
+            (bytes, Vec::new())
         } else {
             let added = web_seeds.clone();
-            tokio::task::spawn_blocking(move || with_web_seeds(bytes, &added))
-                .await
-                .map_err(|error| AddError::State(error.to_string()))?
+            tokio::task::spawn_blocking(move || {
+                let bytes = with_web_seeds(bytes, &added);
+                let operator = super::trackers::listed_of(&bytes, |url| {
+                    added.iter().any(|seed| {
+                        seed.named_by == weaver_torrent::NamedBy::Operator && seed.url == url
+                    })
+                });
+                (bytes, operator)
+            })
+            .await
+            .map_err(|error| AddError::State(error.to_string()))?
         };
         torrent.record.metainfo = Some(bytes.clone());
         torrent.record.private = parsed.private;
@@ -1520,6 +1530,7 @@ impl TorrentService {
                 (parsed.manifest.name.clone(), bytes.clone(), parsed.private);
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
             let peers = peers.clone();
+            let operator = operator.clone();
             self.db(move |db| {
                 db.set_torrent_metainfo(
                     job_id,
@@ -1534,6 +1545,7 @@ impl TorrentService {
                     &held,
                     &adopted,
                     peers.as_ref(),
+                    &operator,
                 )
                 .map(|_| trackers)
             })
@@ -1544,6 +1556,7 @@ impl TorrentService {
             torrent.peers_written(peers);
         }
         torrent.pending_web_seeds = Vec::new();
+        torrent.operator_web_seeds = Arc::from(operator);
         // The table holds the merged list now, whatever the next write does.
         torrent.rule_id = self.rule_id(&trackers);
         torrent.trackers = in_table_order(trackers);
