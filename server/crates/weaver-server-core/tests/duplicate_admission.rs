@@ -18,9 +18,9 @@ use weaver_server_core::ingest::{
 };
 use weaver_server_core::{
     ActiveJob, CallerScopedIdempotency, Database, DuplicateAction, DuplicateAdmission,
-    DuplicateAdmissionRequest, DuplicateBackfillState, DuplicateMode, DuplicatePolicy, FileSpec,
-    FingerprintEvidence, FingerprintKind, JobHistoryRow, JobId, JobSpec, SegmentSpec,
-    SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
+    DuplicateAdmissionRequest, DuplicateBackfillState, DuplicateIdentityOnDelete, DuplicateMode,
+    DuplicatePolicy, FileSpec, FingerprintEvidence, FingerprintKind, JobHistoryRow, JobId, JobSpec,
+    SegmentSpec, SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
     SemanticDuplicateLifecycleEvent, SemanticPromotionState, SemanticTerminalCause,
     SubmissionOrigin, classify_semantic_terminal_cause, normalize_semantic_duplicate_key,
     record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
@@ -374,6 +374,243 @@ fn batched_history_delete_sweeps_every_emptied_group_and_keeps_the_rest() {
         .unwrap()
         .group_id;
     assert_ne!(refounded_group, group_b);
+}
+
+// Whether `job_id` has a `forgotten_duplicate_identities` tombstone.
+fn tombstoned(db: &Database, job_id: JobId) -> bool {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        Ok(SqlRuntime::fetch_optional(
+            store.read_exec(),
+            "SELECT 1 AS known FROM forgotten_duplicate_identities WHERE job_id = {}",
+            &[SqlArg::I64(job_id.0 as i64)],
+        )
+        .await?
+        .is_some())
+    })
+    .unwrap()
+}
+
+// The fingerprint kinds by which `decision` matched `job_id`, sorted.
+fn matched(
+    decision: &weaver_server_core::DuplicateDecision,
+    job_id: JobId,
+) -> Vec<FingerprintKind> {
+    let mut kinds = decision
+        .matches
+        .iter()
+        .filter(|entry| entry.job_id == job_id)
+        .map(|entry| entry.fingerprint.kind)
+        .collect::<Vec<_>>();
+    kinds.sort_by_key(|kind| kind.as_str());
+    kinds.dedup();
+    kinds
+}
+
+fn decision_of(admission: &DuplicateAdmission) -> &weaver_server_core::DuplicateDecision {
+    match admission {
+        DuplicateAdmission::Accepted { decision, .. }
+        | DuplicateAdmission::Parked { decision, .. }
+        | DuplicateAdmission::Blocked { decision } => decision,
+        other => panic!("expected a duplicate decision, got {other:?}"),
+    }
+}
+
+// A completed job whose history entry retention pruned is still recognised
+// by every identity the admission check reads: the idempotency key, and each
+// fingerprint kind with the action the default policy gives a succeeded job.
+// Retention writes no tombstone.
+#[test]
+fn retention_keeps_every_identity_of_a_pruned_job() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("one@example", 10), ("two@example", 20)]]);
+    let key = CallerScopedIdempotency::new("graphql:user-1", "retained").unwrap();
+    let mut first_request = request(&original, 1);
+    first_request.idempotency = Some(key.clone());
+    let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
+    db.activate_duplicate_admission(first).unwrap();
+    db.insert_job_history(&history(first.0, "complete"))
+        .unwrap();
+
+    assert_eq!(
+        db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Keep)
+            .unwrap(),
+        vec![first]
+    );
+    assert!(db.get_job_history(first.0).unwrap().is_none());
+    assert!(db.duplicate_snapshot(first).unwrap().is_some());
+    assert!(!tombstoned(&db, first));
+
+    // The same key still names the pruned job.
+    assert!(matches!(
+        db.admit_duplicate_submission(&first_request).unwrap(),
+        DuplicateAdmission::Idempotent { job_id, .. } if job_id == first
+    ));
+
+    // The same release: every fingerprint kind matches, and it is blocked.
+    let same = db
+        .admit_duplicate_submission(&request(&original, 2))
+        .unwrap();
+    assert!(matches!(same, DuplicateAdmission::Blocked { .. }));
+    let mut every = vec![
+        FingerprintKind::StrictArticleLayout,
+        FingerprintKind::ArticleLayout,
+        FingerprintKind::ArticleSet,
+        FingerprintKind::NormalizedName,
+    ];
+    every.sort_by_key(|kind| kind.as_str());
+    assert_eq!(matched(decision_of(&same), first), every);
+
+    // Article layout without the strict match: paused.
+    let bytes_changed = db
+        .admit_duplicate_submission(&request(
+            &spec(vec![vec![("one@example", 11), ("two@example", 20)]]),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(decision_of(&bytes_changed).action, DuplicateAction::Pause);
+    assert!(matched(decision_of(&bytes_changed), first).contains(&FingerprintKind::ArticleLayout));
+
+    // The article set alone: warned.
+    let reordered = db
+        .admit_duplicate_submission(&request(
+            &spec(vec![vec![("two@example", 20), ("one@example", 10)]]),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(decision_of(&reordered).action, DuplicateAction::Warn);
+    assert!(matched(decision_of(&reordered), first).contains(&FingerprintKind::ArticleSet));
+
+    // The name alone: warned.
+    let renamed_only = db
+        .admit_duplicate_submission(&request(&spec(vec![vec![("other@example", 10)]]), 5))
+        .unwrap();
+    assert_eq!(decision_of(&renamed_only).action, DuplicateAction::Warn);
+    assert_eq!(
+        matched(decision_of(&renamed_only), first),
+        vec![FingerprintKind::NormalizedName]
+    );
+}
+
+// A SCORE winner whose history entry retention pruned still holds its group:
+// the same release at no better score is parked behind it.
+#[test]
+fn retention_keeps_a_pruned_semantic_winner() {
+    let db = Database::open_in_memory().unwrap();
+    let (winner, _) = accepted(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("winner@example", 10)]]),
+            41,
+            "semantic-release",
+            10,
+        ))
+        .unwrap(),
+    );
+    db.activate_duplicate_admission(winner).unwrap();
+    db.insert_job_history(&history(winner.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[winner], DuplicateIdentityOnDelete::Keep)
+        .unwrap();
+    assert!(db.semantic_candidate_snapshot(winner).unwrap().is_some());
+
+    assert!(matches!(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("again@example", 10)]]),
+            42,
+            "semantic-release",
+            10,
+        ))
+        .unwrap(),
+        DuplicateAdmission::Parked { .. }
+    ));
+}
+
+// The same job deleted by an operator is forgotten: nothing matches it, the
+// same key and release are accepted anew, and its tombstone is written.
+#[test]
+fn operator_delete_forgets_what_retention_keeps() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("one@example", 10), ("two@example", 20)]]);
+    let key = CallerScopedIdempotency::new("graphql:user-1", "forgotten").unwrap();
+    let mut first_request = request(&original, 1);
+    first_request.idempotency = Some(key);
+    let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
+    db.activate_duplicate_admission(first).unwrap();
+    db.insert_job_history(&history(first.0, "complete"))
+        .unwrap();
+
+    assert_eq!(
+        db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Forget)
+            .unwrap(),
+        vec![first]
+    );
+    assert!(db.duplicate_snapshot(first).unwrap().is_none());
+    assert!(tombstoned(&db, first));
+
+    let again = db.admit_duplicate_submission(&first_request).unwrap();
+    assert!(matches!(again, DuplicateAdmission::Accepted { job_id, .. } if job_id != first));
+    assert!(matched(decision_of(&again), first).is_empty());
+}
+
+// A SCORE winner an operator deleted leaves its group: the same release at
+// the same score is admitted, not parked.
+#[test]
+fn operator_delete_forgets_a_semantic_winner() {
+    let db = Database::open_in_memory().unwrap();
+    let (winner, _) = accepted(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("winner@example", 10)]]),
+            43,
+            "semantic-forgotten",
+            10,
+        ))
+        .unwrap(),
+    );
+    db.activate_duplicate_admission(winner).unwrap();
+    db.insert_job_history(&history(winner.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[winner], DuplicateIdentityOnDelete::Forget)
+        .unwrap();
+    assert!(db.semantic_candidate_snapshot(winner).unwrap().is_none());
+    assert!(tombstoned(&db, winner));
+
+    assert!(matches!(
+        db.admit_duplicate_submission(&score_request(
+            &spec(vec![vec![("again@example", 10)]]),
+            44,
+            "semantic-forgotten",
+            10,
+        ))
+        .unwrap(),
+        DuplicateAdmission::Accepted { .. }
+    ));
+}
+
+// Forgetting a pruned job's identity by its id works with its history entry
+// gone, and writes its tombstone.
+#[test]
+fn a_pruned_job_identity_can_still_be_forgotten() {
+    let db = Database::open_in_memory().unwrap();
+    let original = spec(vec![vec![("pruned@example", 10)]]);
+    let (job_id, _) = accepted(
+        db.admit_duplicate_submission(&request(&original, 51))
+            .unwrap(),
+    );
+    db.activate_duplicate_admission(job_id).unwrap();
+    db.insert_job_history(&history(job_id.0, "complete"))
+        .unwrap();
+    db.delete_job_histories(&[job_id], DuplicateIdentityOnDelete::Keep)
+        .unwrap();
+
+    assert!(db.forget_duplicate_identity(job_id).unwrap());
+    assert!(db.duplicate_snapshot(job_id).unwrap().is_none());
+    assert!(tombstoned(&db, job_id));
+    assert!(matches!(
+        db.admit_duplicate_submission(&request(&original, 52))
+            .unwrap(),
+        DuplicateAdmission::Accepted { .. }
+    ));
 }
 
 #[test]

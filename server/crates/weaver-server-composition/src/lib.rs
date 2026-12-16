@@ -95,11 +95,12 @@ pub use operations::metrics::{
 pub use operations::{
     ArchiveHistoryAcceptOutcome, ArchiveHistoryAcceptance, ArchiveHistorySettlement,
     AsyncOperationState, AsyncOperationTargetState, COUNTER_METRIC_KEYS, CounterRollupValue,
-    GAUGE_METRIC_KEYS, GaugeRollupValue, HistoryDeleteOperationInsertError,
-    HistoryDeleteOperationPayload, HistoryDeleteOperationRow, HistoryDeleteOperationSummary,
-    HistoryDeleteRowState, HistoryDeleteTargetWork, HistoryOperationAction, JOB_STATUS_KEYS,
-    MetricsHistoryChunkRow, MetricsHistoryQueryData, MetricsHistoryQueryResult, MetricsHistoryTier,
-    RETIRED_METRIC_KEY, RawMetricsHistoryPoint, RollupMetricsHistoryPoint, StableStateExport,
+    DuplicateIdentityOnDelete, GAUGE_METRIC_KEYS, GaugeRollupValue,
+    HistoryDeleteOperationInsertError, HistoryDeleteOperationPayload, HistoryDeleteOperationRow,
+    HistoryDeleteOperationSummary, HistoryDeleteRowState, HistoryDeleteTargetWork,
+    HistoryOperationAction, JOB_STATUS_KEYS, MetricsHistoryChunkRow, MetricsHistoryQueryData,
+    MetricsHistoryQueryResult, MetricsHistoryTier, RETIRED_METRIC_KEY, RawMetricsHistoryPoint,
+    RollupMetricsHistoryPoint, StableStateExport,
 };
 pub use persistence::{Database, LoadError, Refusal, StateError};
 pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};

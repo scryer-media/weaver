@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::history::async_ops::DuplicateIdentityOnDelete;
 use crate::history::attributes::is_public_history_attribute_key;
 use crate::history::bundles::delete_job_history_bundles_tx;
 use crate::history::cache::HistoryCacheQueries;
@@ -327,6 +328,11 @@ pub trait HistoryPersistenceInsertJobHistoryQueries {
         &self,
         job_ids: &[JobId],
     ) -> Result<Vec<JobId>, StateError>;
+    fn delete_job_histories(
+        &self,
+        job_ids: &[JobId],
+        duplicate_identity: DuplicateIdentityOnDelete,
+    ) -> Result<Vec<JobId>, StateError>;
     fn insert_integration_events(&self, events: &[IntegrationEventRow]) -> Result<(), StateError>;
     fn delete_all_integration_events(&self) -> Result<(), StateError>;
 }
@@ -357,9 +363,10 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
             .map(|deleted| !deleted.is_empty())
     }
 
-    // Permanently removes visible history and the duplicate identity it owns.
-    // Unlike scheduler-internal history cleanup, this records a tombstone so a
-    // stale backfill cannot restore the identity after the delete commits.
+    // Permanently removes visible history and the duplicate identity it owns:
+    // an operator's delete. Unlike history retention and scheduler-internal
+    // history cleanup, this records a tombstone so a stale backfill cannot
+    // restore the identity after the delete commits.
     fn delete_job_history_and_forget_duplicate_identity(
         &self,
         job_id: u64,
@@ -376,6 +383,23 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         job_ids: &[JobId],
     ) -> Result<Vec<JobId>, StateError> {
         self.delete_job_history_bundles(job_ids, true)
+    }
+
+    // A history delete of `job_ids` in one transaction. `Forget` is
+    // `delete_job_histories_and_forget_duplicate_identities`. `Keep`, which
+    // history retention uses, removes the same history rows and leaves every
+    // duplicate identity row as it was, writing no tombstone, so the same
+    // release added again is still recognised. Returns the ids that had a
+    // history row.
+    fn delete_job_histories(
+        &self,
+        job_ids: &[JobId],
+        duplicate_identity: DuplicateIdentityOnDelete,
+    ) -> Result<Vec<JobId>, StateError> {
+        self.delete_job_history_bundles(
+            job_ids,
+            duplicate_identity == DuplicateIdentityOnDelete::Forget,
+        )
     }
 
     fn insert_integration_events(&self, events: &[IntegrationEventRow]) -> Result<(), StateError> {

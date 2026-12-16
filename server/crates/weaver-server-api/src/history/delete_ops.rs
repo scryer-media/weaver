@@ -19,7 +19,7 @@ use crate::history::types::{
 use crate::jobs::replay::QueueEventReplay;
 use crate::jobs::types::{PersistedQueueEvent, QueueEventKind};
 use weaver_server_core::{
-    AsyncOperationTargetState, Database, HISTORY_DELETE_BATCH_SIZE,
+    AsyncOperationTargetState, Database, DuplicateIdentityOnDelete, HISTORY_DELETE_BATCH_SIZE,
     HistoryDeleteOperationInsertError, HistoryDeleteOperationRow, HistoryOperationAction,
     SchedulerError, SchedulerHandle,
 };
@@ -210,9 +210,16 @@ impl HistoryDeleteManager {
         )
         .await?;
 
+        // Every batch of one operation carries that operation's own choice;
+        // a batch never holds targets of two operations.
         for batch in target_ids.chunks(HISTORY_DELETE_BATCH_SIZE) {
-            self.process_batch(operation.id, operation.delete_files, batch)
-                .await?;
+            self.process_batch(
+                operation.id,
+                operation.delete_files,
+                operation.duplicate_identity,
+                batch,
+            )
+            .await?;
         }
 
         let db = self.db.clone();
@@ -295,6 +302,7 @@ impl HistoryDeleteManager {
         &self,
         operation_id: u64,
         delete_files: bool,
+        duplicate_identity: DuplicateIdentityOnDelete,
         batch: &[u64],
     ) -> Result<()> {
         let job_ids = batch
@@ -304,7 +312,7 @@ impl HistoryDeleteManager {
             .collect::<BTreeSet<_>>();
         let result = self
             .handle
-            .delete_history_batch(job_ids, delete_files)
+            .delete_history_batch_with_identity(job_ids, delete_files, duplicate_identity)
             .await;
 
         // Targets grouped by the state and message they end in, and every id
@@ -919,6 +927,116 @@ mod tests {
         assert!(db.get_job_history(11).unwrap().is_none());
         assert!(db.get_job_history(12).unwrap().is_some());
         assert!(output_dir.join("payload.bin").is_file());
+    }
+
+    // A job admitted with a one-article release named `message_id`, run to
+    // completion, its history entry finished at `completed_at`.
+    fn admitted_history(db: &Database, message_id: &str, completed_at: i64) -> JobId {
+        use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+        let job_id = match db
+            .admit_duplicate_submission(&release_request(message_id, 1))
+            .unwrap()
+        {
+            weaver_server_core::DuplicateAdmission::Accepted { job_id, .. } => job_id,
+            other => panic!("expected an accepted admission, got {other:?}"),
+        };
+        db.activate_duplicate_admission(job_id).unwrap();
+        let mut row = history(job_id.0);
+        row.completed_at = completed_at;
+        db.insert_job_history(&row).unwrap();
+        job_id
+    }
+
+    fn release_request(
+        message_id: &str,
+        raw_hash_byte: u8,
+    ) -> weaver_server_core::DuplicateAdmissionRequest {
+        let spec = weaver_server_core::JobSpec {
+            name: format!("Release.{message_id}"),
+            password: None,
+            category: None,
+            metadata: Default::default(),
+            files: vec![weaver_server_core::FileSpec {
+                filename: "payload.rar".into(),
+                // This crate names no file role type; the unknown role
+                // read from its stored form.
+                role: serde_json::from_str("\"Unknown\"").unwrap(),
+                groups: vec![],
+                posted_at_epoch: None,
+                segments: vec![weaver_server_core::SegmentSpec {
+                    ordinal: 0,
+                    article_number: 1,
+                    bytes: 10,
+                    message_ids: weaver_server_core::MessageIds::new(vec![message_id.into()]),
+                }],
+            }],
+            total_bytes: 0,
+        };
+        weaver_server_core::DuplicateAdmissionRequest {
+            evidence: weaver_server_core::FingerprintEvidence::from_validated_spec(
+                &spec,
+                [raw_hash_byte; 32],
+            ),
+            mode: weaver_server_core::DuplicateMode::Enforce,
+            semantic: None,
+            semantic_source: None,
+            origin: weaver_server_core::SubmissionOrigin::Api,
+            idempotency: None,
+            policy: weaver_server_core::DuplicatePolicy::default(),
+        }
+    }
+
+    // Retention's operation and an operator's are claimed and run apart,
+    // each batch with its own operation's targets only: the entry retention
+    // pruned keeps its duplicate identity and the same release is still
+    // blocked; the entry the operator deleted is forgotten and the same
+    // release is admitted again.
+    #[tokio::test]
+    async fn the_worker_keeps_retention_identity_and_forgets_an_operators() {
+        use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+        const DAY: i64 = 86_400;
+        let now = 1_800_000_000;
+        let db = Database::open_in_memory().unwrap();
+        let pruned = admitted_history(&db, "pruned@example", now - 31 * DAY);
+        let deleted = admitted_history(&db, "deleted@example", now);
+
+        assert_eq!(db.prune_history_by_age(30, now).unwrap(), 1);
+        db.insert_history_delete_operation(&[deleted.0], false, false)
+            .unwrap();
+        let (manager, _pipeline, _root) = manager_with_idle_pipeline(&db).await;
+        let mut ran = Vec::new();
+        while let Some(operation) = db.next_history_delete_operation().unwrap() {
+            let targets = db
+                .list_history_delete_operation_targets(operation.id, operation.delete_files)
+                .unwrap()
+                .into_iter()
+                .map(|target| target.target_id)
+                .collect::<Vec<_>>();
+            ran.push((operation.duplicate_identity, targets));
+            manager.process_operation(operation).await.unwrap();
+        }
+        assert_eq!(
+            ran,
+            vec![
+                (DuplicateIdentityOnDelete::Keep, vec![pruned.0]),
+                (DuplicateIdentityOnDelete::Forget, vec![deleted.0]),
+            ]
+        );
+
+        assert!(db.get_job_history(pruned.0).unwrap().is_none());
+        assert!(db.get_job_history(deleted.0).unwrap().is_none());
+        assert!(db.duplicate_snapshot(pruned).unwrap().is_some());
+        assert!(db.duplicate_snapshot(deleted).unwrap().is_none());
+        assert!(matches!(
+            db.admit_duplicate_submission(&release_request("pruned@example", 2))
+                .unwrap(),
+            weaver_server_core::DuplicateAdmission::Blocked { .. }
+        ));
+        assert!(matches!(
+            db.admit_duplicate_submission(&release_request("deleted@example", 2))
+                .unwrap(),
+            weaver_server_core::DuplicateAdmission::Accepted { .. }
+        ));
     }
 
     // An archived entry keeps a record of its files; age

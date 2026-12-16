@@ -2,6 +2,32 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Durable duplicate-admission identity records.
+//
+// Retention: a job's identity rows are kept after history retention prunes
+// its history entry, so the same release added again is still recognised.
+// They go only when an operator deletes the entry (which also writes its
+// `forgotten_duplicate_identities` tombstone) or forgets the job's identity;
+// nothing else prunes them, and they grow with every job ever admitted. Each
+// table below says what one of its rows costs.
+//
+// - `duplicate_job_snapshots`: one row per job (lifecycle, normalized name,
+//   admission outcome, origin, times); about a hundred bytes plus the name.
+// - `job_fingerprints`: up to one row per fingerprint kind per job (four
+//   today), each a kind, a version and a 32-byte digest, plus its lookup
+//   index entry.
+// - `duplicate_admission_claims`: one row per fingerprint digest, held by
+//   the first job admitted with it, the same shape as a fingerprint.
+// - `submission_idempotency`: one row per keyed submission (caller scope,
+//   key, 32-byte request hash).
+// - `forgotten_duplicate_identities`: one row per job an operator deleted or
+//   forgot (job id and time); kept so a backfill never brings the identity
+//   back.
+// - `semantic_duplicate_groups`: one row per distinct normalized release
+//   key; removed with its last candidate.
+// - `semantic_duplicate_candidates` and their attribute rows: one row per
+//   SCORE-mode job, holding its group, score and state, and the source it
+//   was submitted with (the compressed NZB, file name, password, category and
+//   attributes). The source is read only to promote a parked candidate.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -370,8 +396,8 @@ impl JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries for SqlDatabase {
         })
     }
 
-    // Explicitly forgets durable duplicate identity. Normal history deletion
-    // must not call this: duplicate identity deliberately outlives retention.
+    // Explicitly forgets durable duplicate identity. History retention must
+    // not call this: duplicate identity deliberately outlives retention.
     fn forget_duplicate_identity(&self, job_id: JobId) -> Result<bool, StateError> {
         let datastore = self.datastore();
         let now = epoch_seconds();
@@ -2375,8 +2401,10 @@ async fn forget_duplicate_identity_tx(tx: &mut SqlTx<'_>, job_id: JobId) -> Resu
 }
 
 // Removes every id's durable duplicate identity with one `IN (...)` delete
-// per table and chunk, then sweeps the semantic groups left without a
-// candidate once for the whole set.
+// per table and chunk, then removes those of the ids' semantic groups that
+// are left without a candidate. Only the ids' own groups are looked at: the
+// group table keeps every release's group for as long as its identity is
+// kept, so it is never scanned whole.
 async fn forget_duplicate_identities_tx(
     tx: &mut SqlTx<'_>,
     job_ids: &[JobId],
@@ -2385,9 +2413,22 @@ async fn forget_duplicate_identities_tx(
         return Ok(());
     }
     let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
+    let mut groups = BTreeSet::new();
     for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
         let placeholders = vec!["{}"; chunk.len()].join(", ");
         let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        for row in tx
+            .fetch_all(
+                &format!(
+                    "SELECT DISTINCT group_id FROM semantic_duplicate_candidates
+                     WHERE job_id IN ({placeholders})"
+                ),
+                &args,
+            )
+            .await?
+        {
+            groups.insert(row.i64("group_id")?);
+        }
         for table in [
             "semantic_duplicate_candidates",
             "duplicate_admission_claims",
@@ -2402,15 +2443,23 @@ async fn forget_duplicate_identities_tx(
             .await?;
         }
     }
-    tx.execute(
-        "DELETE FROM semantic_duplicate_groups
-         WHERE NOT EXISTS (
-            SELECT 1 FROM semantic_duplicate_candidates AS c
-            WHERE c.group_id = semantic_duplicate_groups.group_id
-         )",
-        &[],
-    )
-    .await?;
+    let groups = groups.into_iter().collect::<Vec<_>>();
+    for chunk in groups.chunks(max_rows_for_tx(tx, 1)) {
+        let placeholders = vec!["{}"; chunk.len()].join(", ");
+        let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
+        tx.execute(
+            &format!(
+                "DELETE FROM semantic_duplicate_groups
+                 WHERE group_id IN ({placeholders})
+                   AND NOT EXISTS (
+                      SELECT 1 FROM semantic_duplicate_candidates AS c
+                      WHERE c.group_id = semantic_duplicate_groups.group_id
+                   )"
+            ),
+            &args,
+        )
+        .await?;
+    }
     Ok(())
 }
 

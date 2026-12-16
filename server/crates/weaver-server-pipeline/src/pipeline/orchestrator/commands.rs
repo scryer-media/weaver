@@ -421,7 +421,11 @@ impl Pipeline {
             let history = queue.clone();
             tokio::spawn(async move {
                 let result = history
-                    .delete_history(BTreeSet::from([job_id]), false)
+                    .delete_history(
+                        BTreeSet::from([job_id]),
+                        false,
+                        weaver_server_history::history::async_ops::DuplicateIdentityOnDelete::Forget,
+                    )
                     .await
                     .and_then(|mut outcome| outcome.refused.remove(&job_id).map_or(Ok(()), Err));
                 if let Err(error) = result {

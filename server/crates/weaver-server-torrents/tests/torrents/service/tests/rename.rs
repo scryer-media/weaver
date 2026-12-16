@@ -632,6 +632,7 @@ async fn a_written_file_renamed_is_deleted_at_its_new_name() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();

@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use crate::jobs::class::{ByProtocol, JobClasses, PipelineClass};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate, Protocol};
@@ -1411,17 +1412,34 @@ impl SchedulerHandle {
     }
 
     // Delete a batch of completed/failed/cancelled jobs from history in one
-    // pipeline command. Callers holding more than `HISTORY_DELETE_BATCH_SIZE`
-    // ids send them in batches of that size.
+    // pipeline command, as an operator does: their duplicate identity is
+    // forgotten. Callers holding more than `HISTORY_DELETE_BATCH_SIZE` ids
+    // send them in batches of that size.
     pub async fn delete_history_batch(
         &self,
         job_ids: BTreeSet<JobId>,
         delete_files: bool,
     ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
+        self.delete_history_batch_with_identity(
+            job_ids,
+            delete_files,
+            DuplicateIdentityOnDelete::Forget,
+        )
+        .await
+    }
+
+    // `delete_history_batch`, saying what becomes of the jobs' duplicate
+    // identity: the history delete worker passes what its operation stored.
+    pub async fn delete_history_batch_with_identity(
+        &self,
+        job_ids: BTreeSet<JobId>,
+        delete_files: bool,
+        duplicate_identity: DuplicateIdentityOnDelete,
+    ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
         self.state
             .queue
             .clone()
-            .delete_history(job_ids, delete_files)
+            .delete_history(job_ids, delete_files, duplicate_identity)
             .await
     }
 
