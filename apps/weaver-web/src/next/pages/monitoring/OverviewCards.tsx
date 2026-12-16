@@ -6,7 +6,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { usePageVisible } from "@/lib/page-visible";
 import { cn } from "@/lib/utils";
 import { Bar, Square } from "../../components/chrome";
-import { Card, GroupHeading } from "../../components/cards";
+import { Card, GroupHeading, MiddleCut } from "../../components/cards";
 import {
   CAVEAT_NOTE,
   storageMounts,
@@ -258,7 +258,7 @@ export const OverviewCards = memo(function OverviewCards({
               >
                 <div className="flex min-w-0 items-center gap-[10px] font-wv-mono text-[15px] leading-5 font-medium">
                   <Square color={color} size={8} />
-                  <span className="min-w-0 truncate">{mount.label}</span>
+                  <MiddleCut path={mount.label} />
                   <span className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted">
                     {mount.capacity
                       ? t("next.storage.usage", {

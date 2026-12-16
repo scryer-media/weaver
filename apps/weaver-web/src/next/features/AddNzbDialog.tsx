@@ -189,7 +189,7 @@ export function AddNzbDialog({
   return (
     <Dialog
       open={open}
-      title={t("next.addNzb.title")}
+      title={t(touch ? "next.addNzb.submitOne" : "next.addNzb.title")}
       onDismiss={onClose}
       width={620}
       testId={testIds.dialog("add")}

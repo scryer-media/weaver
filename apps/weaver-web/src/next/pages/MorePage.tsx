@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useMemo, type ReactNode } from "react";
-import { Link, Navigate, useNavigate } from "react-router";
+import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { androidApp, openAndroidDevice } from "@/lib/android-bridge";
 import { BrandMark } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -22,7 +22,12 @@ import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
 import { usePhone } from "../components/use-phone";
 import { WV } from "../data/palette";
-import { settingsPanels, settingsRail } from "./settings/panels";
+import {
+  PANEL_GROUPS,
+  settingsPanels,
+  settingsRail,
+  type PanelGroup,
+} from "./settings/panels";
 import { NextShell, useSignOut } from "../shell/NextShell";
 import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
 import { RailShortcuts } from "../shell/RailShortcuts";
@@ -35,18 +40,31 @@ import { RailShortcuts } from "../shell/RailShortcuts";
  */
 export function MorePage() {
   const phone = usePhone();
-  if (!phone) return <Navigate to="/settings" replace />;
-  return <PhoneMore />;
+  const { group } = useParams();
+  const known = group === undefined || group in PANEL_GROUPS;
+  if (!known) return <Navigate to="/more" replace />;
+  if (!phone) {
+    return (
+      <Navigate
+        to={group === undefined ? "/settings" : `/settings/${group}`}
+        replace
+      />
+    );
+  }
+  return group === undefined ? (
+    <PhoneMore />
+  ) : (
+    <PhoneGroup group={group as PanelGroup} />
+  );
 }
 
-function PhoneMore() {
+/** The settings rail as More lists it: a grouped row opens its group's list. */
+function useMoreSettings() {
   const t = useTranslate();
-  const navigate = useNavigate();
   const torrents = useTorrentsState();
   const serverCount = useNextDataSelector((data) => data.providers.length);
-  const uploadShown = useUploadShown();
   const uploads = useUploadPresence();
-  const settings = useMemo(
+  return useMemo(
     () =>
       settingsRail(
         t,
@@ -55,6 +73,50 @@ function PhoneMore() {
       ),
     [t, serverCount, torrents, uploads],
   );
+}
+
+/** The group a grouped settings row stands for, from the panel it opens. */
+function groupOf(to: string): PanelGroup | null {
+  const head = to.slice("/settings/".length).split("/")[0];
+  return head !== undefined && head in PANEL_GROUPS
+    ? (head as PanelGroup)
+    : null;
+}
+
+/** A group of settings panels, such as Networking, as a list of its own. */
+function PhoneGroup({ group }: { group: PanelGroup }) {
+  const t = useTranslate();
+  const settings = useMoreSettings();
+  const entry = settings.find((item) => groupOf(item.to) === group);
+  const title = t(PANEL_GROUPS[group].label);
+  if (entry === undefined) return <Navigate to="/more" replace />;
+  return (
+    <NextShell title={title} phoneBar={<PhoneTopBar title={title} back />}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4">
+        <Card>
+          <nav aria-label={title}>
+            {(entry.children ?? []).map((item) => (
+              <MoreRow
+                key={item.to}
+                to={item.to}
+                icon={item.icon}
+                label={item.label}
+                tag={item.tag}
+                testId={testIds.moreLink(item.to.slice("/settings/".length))}
+              />
+            ))}
+          </nav>
+        </Card>
+      </div>
+    </NextShell>
+  );
+}
+
+function PhoneMore() {
+  const t = useTranslate();
+  const navigate = useNavigate();
+  const uploadShown = useUploadShown();
+  const settings = useMoreSettings();
   const tools: { to: string; label: string; icon: IconName }[] = [
     ...(uploadShown
       ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
@@ -96,16 +158,21 @@ function PhoneMore() {
         <GroupHeading>{t("nav.settings")}</GroupHeading>
         <Card>
           <nav aria-label={t("nav.settings")} data-testid={settingsIds.nav}>
-            {settings.map((item) => (
-              <MoreRow
-                key={item.to}
-                to={item.to}
-                icon={item.icon}
-                label={item.label}
-                tag={item.tag}
-                testId={testIds.moreLink(item.to.slice("/settings/".length))}
-              />
-            ))}
+            {settings.map((item) => {
+              const group = item.children ? groupOf(item.to) : null;
+              return (
+                <MoreRow
+                  key={item.to}
+                  to={group === null ? item.to : `/more/${group}`}
+                  icon={item.icon}
+                  label={item.label}
+                  tag={item.tag}
+                  testId={testIds.moreLink(
+                    group ?? item.to.slice("/settings/".length),
+                  )}
+                />
+              );
+            })}
           </nav>
         </Card>
         <GroupHeading>{t("next.more.tools")}</GroupHeading>

@@ -14,6 +14,8 @@ import {
 import type { MetricsSnapshot } from "@/lib/metrics";
 import { EmptyState, KeyValueRow } from "../components/chrome";
 import { SectionGroup } from "../components/section-group";
+import { MiddleCut } from "../components/cards";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
 import { PhonePanel, PhoneRow } from "../components/phone-panel";
 import {
@@ -254,6 +256,7 @@ function KernelRow({ entry }: { entry: KernelSelection }) {
  */
 export function SystemInfoPage() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [{ data, error }] = useQuery<{ systemInfo: SystemInfo }>({
     query: SYSTEM_INFO_QUERY,
     requestPolicy: "cache-and-network",
@@ -549,12 +552,19 @@ export function SystemInfoPage() {
                           {volume.labels.join(" · ") ||
                             t("next.system.storageFallback")}
                         </span>
-                        <span
-                          title={volume.path}
-                          className="truncate font-wv-mono text-[11.5px] text-wv-faint"
-                        >
-                          {volume.path}
-                        </span>
+                        {touch ? (
+                          <MiddleCut
+                            path={volume.path}
+                            className="font-wv-mono text-[11.5px] text-wv-faint"
+                          />
+                        ) : (
+                          <span
+                            title={volume.path}
+                            className="truncate font-wv-mono text-[11.5px] text-wv-faint"
+                          >
+                            {volume.path}
+                          </span>
+                        )}
                       </div>
                       <StorageUsage
                         label={

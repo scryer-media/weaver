@@ -80,7 +80,7 @@ export default function SetupPage({
       />
 
       {!form.authenticatedAccess ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset role="radiogroup" className="flex flex-col gap-2">
           <legend className="mb-2.5">
             <Eyebrow tone="rail">Who can open Weaver?</Eyebrow>
           </legend>
@@ -161,7 +161,7 @@ export default function SetupPage({
       ) : null}
 
       {form.bindQuestionApplies ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset role="radiogroup" className="flex flex-col gap-2">
           <legend className="mb-2.5">
             <Eyebrow tone="rail">How can I access Weaver?</Eyebrow>
           </legend>
@@ -389,10 +389,14 @@ export function Choice({
         aria-hidden="true"
         className={cn(
           "mt-[3px] flex size-3.5 flex-none items-center justify-center border",
+          // On a touch screen a single choice has the round mark of a radio.
+          "wv-touch:mt-0 wv-touch:size-5 wv-touch:rounded-full wv-touch:border-2",
           checked ? "!border-wv-accent" : "!border-wv-faint",
         )}
       >
-        {checked ? <span className="size-1.5 bg-wv-accent" /> : null}
+        {checked ? (
+          <span className="size-1.5 bg-wv-accent wv-touch:size-2.5 wv-touch:rounded-full" />
+        ) : null}
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="text-[13px] font-medium text-wv-fg">{title}</span>

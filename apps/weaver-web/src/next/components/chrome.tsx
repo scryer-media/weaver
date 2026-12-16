@@ -285,7 +285,7 @@ export function DetailBlock({
           ? "border-r border-b border-wv-hairline pb-5"
           : "border-b border-wv-line-strong pb-[22px]",
         // On a phone each block is a card of its own.
-        "wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border-0 wv-touch:bg-wv-card wv-touch:pt-[14px] wv-touch:pb-4",
+        "wv-touch:mx-3 wv-touch:mb-2 wv-touch:first:mt-3 wv-touch:rounded-wv-card wv-touch:border-0 wv-touch:bg-wv-card wv-touch:pt-[14px] wv-touch:pb-4",
         className,
       )}
     >

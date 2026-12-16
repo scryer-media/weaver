@@ -8,6 +8,36 @@ import { Dialog } from "./Dialog";
 import { PrimaryButton } from "./controls";
 import { Icon, type IconName } from "./icons";
 
+/**
+ * A path that keeps its last folder in view: when it does not fit, the cut is
+ * made before the last segment, so paths that share a long start stay apart.
+ */
+export function MiddleCut({
+  path,
+  className,
+}: {
+  path: string;
+  className?: string;
+}) {
+  const end = /[\\/]$/.test(path) ? path.length - 2 : path.length - 1;
+  const at = Math.max(path.lastIndexOf("/", end), path.lastIndexOf("\\", end));
+  const head = at > 0 ? path.slice(0, at + 1) : "";
+  const tail = at > 0 ? path.slice(at + 1) : path;
+  return (
+    <span title={path} className={cn("flex min-w-0", className)}>
+      <span className="sr-only">{path}</span>
+      {head ? (
+        <span aria-hidden="true" className="min-w-[2ch] truncate">
+          {head}
+        </span>
+      ) : null}
+      <span aria-hidden="true" className="max-w-[75%] flex-none truncate">
+        {tail}
+      </span>
+    </span>
+  );
+}
+
 /** A small heading over a group of cards, at phone width. */
 export function GroupHeading({
   children,
@@ -47,7 +77,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "mx-3 flex-none overflow-hidden rounded-wv-card border border-wv-card-edge bg-wv-card",
+        "mx-3 flex-none overflow-hidden rounded-wv-card border wv-touch:first:mt-3 border-wv-card-edge bg-wv-card",
         className,
       )}
     >

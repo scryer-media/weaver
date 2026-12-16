@@ -893,7 +893,7 @@ function PerformanceProfile({
       {saved.selected === null ? (
         <p
           data-testid={settingsIds.profileUnconfirmed}
-          className="text-[11.5px] text-wv-dim"
+          className="text-[11.5px] text-wv-dim wv-touch:hidden"
         >
           {t("next.performance.notConfirmed")}
         </p>
@@ -915,13 +915,13 @@ function UpdateCheck() {
   const t = useTranslate();
   const { busy, summary, failed, check } = useUpdateCheck();
   return (
-    <div className="flex min-w-0 max-w-full flex-col items-end gap-2">
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-2 wv-touch:items-start">
       <SecondaryButton icon="refresh" disabled={busy} onClick={check}>
         {t("next.general.checkNow")}
       </SecondaryButton>
       <span
         role="status"
-        className={`max-w-full text-right text-[12.5px] whitespace-normal [overflow-wrap:anywhere] ${failed ? "text-wv-error" : "text-wv-dim"}`}
+        className={`max-w-full text-right text-[12.5px] wv-touch:text-left whitespace-normal [overflow-wrap:anywhere] ${failed ? "text-wv-error" : "text-wv-dim"}`}
       >
         {summary}
       </span>

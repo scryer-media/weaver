@@ -127,7 +127,7 @@ export function Dialog({
       >
         <SheetHandle />
         {/* Centred in the bar as a group; the title and note share a baseline inside it. */}
-        <header className="flex h-14 flex-none items-center border-b border-wv-line-strong px-4 sm:px-6 max-sm:h-auto max-sm:min-h-9 max-sm:border-b-0 max-sm:px-7 max-sm:pt-1 max-sm:pb-2">
+        <header className="flex h-14 flex-none items-center border-b border-wv-line-strong px-4 sm:px-6 max-sm:h-auto max-sm:min-h-9 max-sm:border-b-0 max-sm:px-7 max-sm:pt-2 max-sm:pb-4">
           <div className="flex min-w-0 items-baseline gap-[10px] max-sm:flex-wrap">
             <h2 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:flex-initial max-sm:text-[21px] max-sm:leading-[28px]">
               {title}
