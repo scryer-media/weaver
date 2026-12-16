@@ -11,6 +11,7 @@ export const nextPl: LocaleDictionary = {
   "next.nav.monitoring": "Monitorowanie",
   "next.nav.logs": "Logi",
   "next.nav.analyzer": "Analizator",
+  "next.nav.thisDevice": "To urządzenie",
   "next.shell.closeNavigation": "Zamknij nawigację",
   "next.shell.openNavigation": "Otwórz nawigację",
   "next.shell.signOut": "Wyloguj się",
@@ -67,6 +68,7 @@ export const nextPl: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} kolejnych błędów",
   "next.attention.quotaReached": "Osiągnięto limit danych dostawcy",
   "next.attention.scheduleHold": "Pobierania wstrzymane przez harmonogram",
+  "next.attention.waitingForWifi": "Oczekiwanie na Wi-Fi",
   "next.attention.resumes": "wznowienie {{time}}",
   "next.provider.state.healthy": "sprawny",
   "next.provider.state.degraded": "zakłócenia",
@@ -610,6 +612,7 @@ export const nextPl: LocaleDictionary = {
   "next.analyzer.report": "Raport",
   "next.job.download": "Pobierz",
   "next.job.downloadFileTitle": "Pobierz {{name}}",
+  "next.job.openFileTitle": "Otwórz {{name}}",
   "next.job.fileSaving": "Zapisywanie {{name}}",
   "next.job.copiedPath": "Skopiowano ścieżkę: {{name}}",
   "next.job.copy": "Kopiuj",
@@ -2523,6 +2526,12 @@ export const nextPl: LocaleDictionary = {
     "{{profile}} sprawdza DNSSEC, a sprawdzić można tylko wyszukiwania tunelu WireGuard, więc połączenia tej gałęzi kończą się niepowodzeniem.",
   "next.networking.flow.dnsEditProfile": "Edytuj profil DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Edytuj listę serwerów DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Używana zapasowa",
+  "next.networking.flow.fallbacks.one": "{{count}} zapasowa",
+  "next.networking.flow.fallbacks.other": "{{count}} zapasowych",
+  "next.networking.flow.fallbacks.few": "{{count}} zapasowe",
+  "next.networking.flow.fallbacks.many": "{{count}} zapasowych",
+  "next.networking.flow.noFallback": "Bez zapasowej",
   "next.networking.flow.killSwitchNote":
     "brak proxy, a połączenie bezpośrednie jest wyłączone",
   "next.networking.flow.pool": "Pula",
@@ -2781,6 +2790,7 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Wstrzymane ręcznie",
   "next.torrents.stated.HELD_SCHEDULED": "Wstrzymane przez harmonogram",
   "next.torrents.stated.HELD_SPEED_TEST": "Wstrzymane na czas testu prędkości",
+  "next.torrents.stated.HELD_WIFI": "Wstrzymano do powrotu Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Odpytywanie trackerów o peery",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Odpytywanie trackerów, DHT i LSD o peery",
@@ -2981,6 +2991,8 @@ export const nextPl: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Dodaj wstrzymane",
   "next.addNzb.existingDir": "Wznów z",
+  "next.addNzb.chooseFile": "Wybierz plik",
+  "next.addNzb.pasteLink": "Wklej link",
   "next.networking.egress.quota": "Limit danych",
   "next.networking.egress.enabled": "Włączone",
   "next.networking.egress.systemHelp":
@@ -3342,6 +3354,8 @@ export const nextPl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "tydzień {{week}} · miesiąc {{month}} · łącznie {{all}}",
   "next.overview.last30": "Ostatnie 30 dni",
+  "next.overview.minuteAgo": "1 min temu",
+  "next.overview.speedTrail": "Szybkość pobierania w ostatniej minucie",
   "next.overview.allUp": "wszystkie działają",
   "next.overview.downloads": "Pobierania",
   "next.overview.running": "Działa",
@@ -3826,4 +3840,95 @@ export const nextPl: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Po wyłączeniu publikacje wychodzą własną trasą, ustawioną poniżej.",
   "next.providers.testPosting": "Testuj trasę publikowania",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serwer miał błędy połączenia; oczekiwanie na ponowne połączenie",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serwer nie daje teraz połączenia; wkrótce kolejna próba",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serwer odrzucił logowanie; oczekiwanie na kolejną próbę",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serwer odmówił publikowania; oczekiwanie na kolejną próbę",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Wszystkie serwery odrzuciły konto lub jego logowanie",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Wszystkie serwery odmówiły publikowania",
+  "next.posting.reason.REJECTED":
+    "Serwer odrzucił artykuł, także z nowym Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Po opublikowaniu artykułu nigdy nie znaleziono na serwerze",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Artykuł wysłano ponownie zbyt wiele razy po błędach serwera",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serwer zbyt wiele razy odpowiedział błędem na artykuł",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Połączenie artykułu zrywało się zbyt wiele razy",
+  "next.posting.reason.INPUT_CHANGED":
+    "Plik wejściowy zmienił się podczas publikowania",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Nie udało się odczytać pliku wejściowego podczas publikowania",
+  "next.posting.lastTry": "Ostatnia próba",
+  "next.posting.lastTry.server": "Serwer",
+  "next.posting.lastTry.stage": "Etap",
+  "next.posting.lastTry.reply": "Ostatnia odpowiedź",
+  "next.posting.lastTry.sends": "Wysłania",
+  "next.posting.stage.DIAL": "Łączenie",
+  "next.posting.stage.LOGIN": "Logowanie",
+  "next.posting.stage.AT_POST": "Przy poleceniu POST",
+  "next.posting.stage.SENDING": "Wysyłanie artykułu",
+  "next.posting.stage.AWAITING_REPLY": "Oczekiwanie na odpowiedź",
+  "next.posting.stage.CHECK": "Sprawdzanie",
+  "next.posting.serverPostingRoute": "Trasa publikowania: {{name}}",
+  "next.posting.serverDownloadRoute": "Trasa pobierania: {{name}}",
+  "next.posting.noPostingServers": "Na żadnym serwerze nie można publikować.",
+  "next.posting.allPostingServers":
+    "Wszystkie serwery zezwalające na publikowanie",
+  "next.posting.useProfileServers": "Użyj serwerów profilu",
+  "next.posting.addServer": "Dodaj serwer",
+  "next.posting.removeServer": "Usuń serwer",
+  "next.posting.serverMayNotPost": "Teraz nie można publikować",
+  "next.posting.serverGone": "Serwer {{id}}, usunięty",
+  "next.posting.help.servers":
+    "Serwery, na których zadanie publikuje, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
+  "next.posting.help.profileServers":
+    "Serwery, na których publikują zadania profilu, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
+  "next.posting.renamedTitle.one": "{{count}} plik otrzyma zmienioną nazwę",
+  "next.posting.renamedTitle.few": "{{count}} pliki otrzymają zmienioną nazwę",
+  "next.posting.renamedTitle.many": "{{count}} plików otrzyma zmienioną nazwę",
+  "next.posting.renamedTitle.other": "{{count}} pliku otrzyma zmienioną nazwę",
+  "next.posting.renamedMore.one": "Jeszcze {{count}}, niewymieniony",
+  "next.posting.renamedMore.few": "Jeszcze {{count}}, niewymienione",
+  "next.posting.renamedMore.many": "Jeszcze {{count}}, niewymienionych",
+  "next.posting.renamedMore.other": "Jeszcze {{count}}, niewymienionego",
+  "next.posting.renameReason.NOT_UTF8": "To nie UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Znak sterujący",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Niedozwolone w PAR3",
+  "next.posting.renameReason.TOO_LONG": "Za długa na wiersz nagłówka",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Taka sama nazwa jak innego pliku",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Taka sama nazwa jak pliku w innym folderze",
+  "next.posting.renameSetName":
+    "W zestawie odzyskiwania lub archiwum: {{name}}",
+  "next.posting.leftOutTitle.one": "Pominięto {{count}} plik systemowy",
+  "next.posting.leftOutTitle.few": "Pominięto {{count}} pliki systemowe",
+  "next.posting.leftOutTitle.many": "Pominięto {{count}} plików systemowych",
+  "next.posting.leftOutTitle.other": "Pominięto {{count}} pliku systemowego",
+  "next.posting.leftOutNote":
+    "Pliki, które system operacyjny przechowuje obok Twoich, takie jak .DS_Store lub Thumbs.db, nie są publikowane.",
+  "next.posting.planFolders": "Foldery",
+  "next.posting.planFoldersKept":
+    "Pliki są publikowane pod własnymi nazwami; ich foldery zachowuje tylko zestaw odzyskiwania lub archiwum.",
+  "next.posting.planFoldersLost":
+    "Pliki są publikowane pod własnymi nazwami i nic nie zachowuje ich folderów: pobranie umieszcza je wszystkie w jednym folderze.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Więcej",
+  "next.shell.mainNavigation": "Nawigacja główna",
+  "next.more.tools": "Narzędzia",
+  "next.downloads.leftShort": "pozostało {{size}}",
+  "next.downloads.left.one": "Pozostało {{count}} pobieranie",
+  "next.downloads.left.few": "Pozostały {{count}} pobierania",
+  "next.downloads.left.many": "Pozostało {{count}} pobierań",
+  "next.downloads.left.other": "Pozostało {{count}} pobierań",
+  "next.appearance.customProgress": "Własne",
 };

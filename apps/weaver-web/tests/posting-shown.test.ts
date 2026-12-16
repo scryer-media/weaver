@@ -11,6 +11,7 @@ import {
   postingShown,
   postingStateFrom,
   postingView,
+  uploadsAvailable,
   uploadStateFrom,
   type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
@@ -33,11 +34,13 @@ const presence = (
   jobs: boolean,
   torrentJobs = false,
 ): UploadPresence => ({
+  available: true,
   enabled,
   jobs,
   running: jobs,
   torrentJobs,
   torrentRunning: false,
+  revision: 0,
 });
 
 test("posting stays hidden until the server has answered", () => {
@@ -113,6 +116,20 @@ test("the Upload section shows while posting or torrents are on, or a job is lef
   );
 });
 
+test("a server without uploads offers none, and shows the section only for a job left", () => {
+  const none = { ...presence(false, false), available: false };
+  assert.equal(uploadsAvailable(undefined), false);
+  assert.equal(uploadsAvailable(presence(false, false)), true);
+  assert.equal(uploadsAvailable(none), false);
+  // Torrents are on there, and still none is made.
+  assert.equal(uploadStateFrom(none, torrents(true)), "off");
+  assert.equal(
+    uploadStateFrom({ ...none, torrentJobs: true }, torrents(true)),
+    "on",
+  );
+  assert.equal(uploadStateFrom({ ...none, jobs: true }, torrents(true)), "on");
+});
+
 test("the server editor asks for no posting field while posting is hidden", () => {
   // The server's own read names nothing of posting.
   assert.doesNotMatch(print(SERVER_QUERY), /posting/i);
@@ -178,6 +195,7 @@ test("a job input sends only what the draft sets", () => {
       inputs: ["a.mkv"],
       profile: null,
       overrides: EMPTY_LAYER,
+      servers: null,
     }),
     { name: "Holiday", baseDir: "/data/out", inputs: ["a.mkv"] },
   );
@@ -188,6 +206,7 @@ test("a job input sends only what the draft sets", () => {
       inputs: ["a"],
       profile: "fast",
       overrides: layer({ check: false }),
+      servers: null,
     }),
     {
       name: "x",
@@ -197,6 +216,19 @@ test("a job input sends only what the draft sets", () => {
       overrides: { check: false },
     },
   );
+});
+
+test("a job input sends its chosen servers, an empty choice included", () => {
+  const draft = {
+    name: "x",
+    baseDir: "/d",
+    inputs: ["a"],
+    profile: "fast",
+    overrides: EMPTY_LAYER,
+  };
+  assert.deepEqual(jobInput({ ...draft, servers: [3, 1] }).servers, [3, 1]);
+  assert.deepEqual(jobInput({ ...draft, servers: [] }).servers, []);
+  assert.equal("servers" in jobInput({ ...draft, servers: null }), false);
 });
 
 test("actions follow the service's rules", () => {

@@ -164,6 +164,10 @@ fn cached_rotates(disk: Option<String>, ask: impl FnOnce() -> Option<bool>) -> O
 // through.
 #[cfg(target_os = "linux")]
 const NETWORK_MAGIC: [u64; 5] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x6573_5546];
+// On Android FUSE is how the device's own shared storage is mounted, so it
+// is no share there.
+#[cfg(target_os = "android")]
+const NETWORK_MAGIC: [u64; 4] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42];
 
 // Whether the open `file` lies on a share, by the filesystem its handle is
 // on: one `fstatfs`, and no path walked. False when the call fails. Asked
@@ -186,7 +190,7 @@ pub(crate) fn file_on_network(file: &std::fs::File) -> bool {
     NETWORK_MAGIC.contains(&magic)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn look(path: &Path) -> Look<impl FnOnce() -> Option<bool>> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
@@ -227,7 +231,7 @@ fn look(path: &Path) -> Look<impl FnOnce() -> Option<bool>> {
 
 // Whether the block device `dev` rotates, from sysfs. A partition has no
 // queue of its own: its disk's is read.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn rotational(dev: u64) -> Option<bool> {
     let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
     let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
@@ -238,7 +242,7 @@ fn rotational(dev: u64) -> Option<bool> {
 }
 
 // What sysfs's `queue/rotational` says.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn rotational_flag(flag: &str) -> Option<bool> {
     match flag.trim() {
         "0" => Some(false),
@@ -451,7 +455,12 @@ fn seek_penalty(letter: u16) -> Option<bool> {
     Some(descriptor.IncursSeekPenalty != 0)
 }
 
-#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn look(_: &Path) -> Look<impl FnOnce() -> Option<bool>> {
     Look {
         network: false,
@@ -473,7 +482,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_partition_is_read_by_its_disk() {
         // Whatever the disk, a local directory is never called a share.

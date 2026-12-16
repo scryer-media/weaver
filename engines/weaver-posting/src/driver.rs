@@ -40,8 +40,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use thiserror::Error;
-use weaver_nntp::PostDisposition;
 use weaver_nntp::post_article::{MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError};
+use weaver_nntp::transfer::StableServerId;
 use weaver_nzb::{
     INCOMPLETE_META, INCOMPLETE_META_VALUE, Nzb, NzbCheckFault, NzbError, NzbFile, NzbMeta,
     NzbSegment, PostedFile, PostedManifest, PostedPart, check_nzb_well_formed, check_posted_nzb,
@@ -59,6 +59,7 @@ use crate::holds::LaneHolds;
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::PostingLanes;
 use crate::resume::RecoveryFile;
+use crate::send_limits::send_limits;
 
 mod checkpoint;
 mod encoder;
@@ -94,40 +95,27 @@ const YBEGIN_BYTES: usize = 160;
 // Most due checks sent on a lane together, as one pipelined batch.
 const CHECK_BATCH: usize = 64;
 
+// The article's terminating ".\r\n", which the lane writes after its body.
+const ARTICLE_TERMINATOR_BYTES: usize = 3;
+
+// An NZB segment's `bytes` for an article whose yEnc text, from `=ybegin`
+// through its `=yend` line, is `yenc_len` long: that text and the article's
+// terminator, its headers left out.
+pub(crate) fn segment_bytes(yenc_len: usize) -> u64 {
+    (yenc_len + ARTICLE_TERMINATOR_BYTES) as u64
+}
+
 // How far past the next part in order a checkpoint moves a mark.
 pub const DEFAULT_CHECKPOINT_WINDOW: u32 = 1024;
 
 // The most often a checkpoint is saved for deliveries alone.
 pub const DEFAULT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 
-// How long a server's new lanes wait after its first connection fault in a
-// row. Each fault after it doubles the wait, up to `REDIAL_CAP`.
-pub const REDIAL_FIRST: Duration = Duration::from_secs(1);
-pub const REDIAL_CAP: Duration = Duration::from_secs(60);
-
-// A connection fault this soon after the server's last counted one counts
-// with it: lanes that drop together move the wait once.
-pub const FAULT_MERGE_WINDOW: Duration = Duration::from_secs(1);
-
-// A server with connection faults that has accepted no article for this
-// long, counted from the last it accepted or else from its first fault,
-// holds the job's waiting lanes with `PostHoldCode::ServerUnreachable`.
-pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(5 * 60);
-
-// How long a posting worker keeps its lane once it finds no work. Work that
-// comes within it goes out on that lane; past it the lane is given back, so
-// its connection is free for downloads while the job waits.
+// How long a job keeps its lanes once it has nothing to send, no article to
+// come from a pipeline worker and no check due. Work that comes within it
+// goes out on a lane still open; past it every lane is given back, so its
+// connection is free for downloads while the job waits.
 pub const IDLE_LANE_HOLD: Duration = Duration::from_secs(2);
-
-// Sends of an article lost under one Message-ID before the article goes out
-// under its next one. A send is lost when its connection goes after some of
-// the body was sent, or when its reply is lost and a check does not find
-// the article; both count here alike.
-pub const LOST_SENDS_PER_ID: u32 = 5;
-
-// New Message-IDs an article is given for lost sends before it fails with
-// `PartFailure::ConnectionDrops`.
-pub const LOST_SEND_REPOSTS: u32 = 3;
 
 // Where a job stood when it was last saved.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -153,6 +141,9 @@ pub struct FileCheckpoint {
     pub mark: u32,
     // The whole file's hashes, once it has been read whole.
     pub hashes: Option<WholeFileHashes>,
+    // By part, ascending: each part a server accepted that still owes its
+    // check, and the server that accepted it, which alone is asked.
+    pub owed: Vec<(u32, StableServerId)>,
 }
 
 impl FileCheckpoint {
@@ -164,6 +155,7 @@ impl FileCheckpoint {
             first_accepted: None,
             mark: 0,
             hashes: None,
+            owed: Vec::new(),
         }
     }
 }
@@ -240,13 +232,13 @@ pub struct PostLimits {
     // A missing article is posted this many times under a new Message-ID.
     pub missing_reposts: u32,
     // An article is sent again under its id this many times after a server
-    // answer that asks for it again. A check is taken again as often after
-    // an answer that is not its findings. A connection lost before any of
-    // the article's body was sent, or under a check, counts against no
-    // article; the server's new lanes back off instead. A lost send (a
+    // answer that asks for it again. A connection lost before any of the
+    // article's body was sent, and a check that gets no findings, count
+    // against no article; the server's new lanes back off instead. A lost
+    // send (a
     // connection lost after some of the body was sent, or a lost reply a
-    // check does not find) counts against `LOST_SENDS_PER_ID` and
-    // `LOST_SEND_REPOSTS`, not here.
+    // check does not find) counts against `SendLimits::lost_sends_per_id` and
+    // `SendLimits::lost_send_reposts`, not here.
     pub resends: u32,
     // With no lane to be had, a worker asks again after this long, or as
     // soon as another worker gives one back.
@@ -259,7 +251,7 @@ impl PostLimits {
     pub fn max_attempt(&self) -> u32 {
         self.rejected_reposts
             .saturating_add(self.missing_reposts)
-            .saturating_add(LOST_SEND_REPOSTS)
+            .saturating_add(send_limits().lost_send_reposts)
     }
 }
 
@@ -328,6 +320,14 @@ impl PostJob {
 pub struct PostProgress {
     pub parts_posted: AtomicU64,
     pub parts_delivered: AtomicU64,
+    // Distinct parts a server accepted, earlier runs included: delivered, or
+    // accepted and not since found missing. A part posted again counts once.
+    pub parts_accepted: AtomicU64,
+    // The job's bytes and articles as posted, once every one of its files is
+    // open and so sized: an archive and recovery files at their real sizes.
+    // Zero until then.
+    pub job_bytes: AtomicU64,
+    pub job_articles: AtomicU64,
     pub bytes_posted: AtomicU64,
     // Tries of an article that did not deliver it: a refusal (441), a send
     // or reply lost with its connection, or a check that did not find it.
@@ -368,12 +368,127 @@ pub enum PartFailure {
     Missing,
     // Its connection failed under it every time it was sent.
     Resends(String),
-    // The connection failed under its check every time it was checked.
-    Unchecked(String),
     // A send was lost (its connection after some of the body, or its reply
-    // with no check finding it) `LOST_SENDS_PER_ID` times under each of its
-    // Message-IDs, the last of `LOST_SEND_REPOSTS` new ones included.
+    // with no check finding it) `SendLimits::lost_sends_per_id` times under each of its
+    // Message-IDs, the last of `SendLimits::lost_send_reposts` new ones included.
     ConnectionDrops(String),
+    // As `ConnectionDrops`, but the server answered the last send with an
+    // error rather than losing it: its reply, code and text, or what was
+    // wrong with an answer that could not be read.
+    ServerErrors(String),
+}
+
+// Why the part failed, for the operator.
+impl std::fmt::Display for PartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(error) => write!(f, "the server refused it: {error}"),
+            Self::Missing => f.write_str("checks did not find it on the server"),
+            Self::Resends(error) => write!(f, "it was sent too many times, last: {error}"),
+            Self::ConnectionDrops(error) => {
+                write!(f, "its connection was lost too many times, last: {error}")
+            }
+            Self::ServerErrors(error) => {
+                write!(f, "the server answered with too many errors, last: {error}")
+            }
+        }
+    }
+}
+
+impl PartFailure {
+    // Why the part failed, as a stable code.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Rejected(_) => "REJECTED",
+            Self::Missing => "CHECK_NEVER_FOUND",
+            Self::Resends(_) => "RESENDS_EXHAUSTED",
+            Self::ConnectionDrops(_) => "LOST_SENDS_EXHAUSTED",
+            Self::ServerErrors(_) => "SERVER_ERRORS_EXHAUSTED",
+        }
+    }
+}
+
+// Where a part's last try stood when it went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostStage {
+    // Opening the connection.
+    Dial,
+    // Logging in.
+    Login,
+    // The POST, before the article.
+    AtPost,
+    // Sending the article.
+    Sending,
+    // Waiting for the reply to the article.
+    AwaitingReply,
+    // Checking for the article (STAT, then HEAD).
+    Check,
+}
+
+impl PostStage {
+    // The stage as a stable code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Dial => "DIAL",
+            Self::Login => "LOGIN",
+            Self::AtPost => "AT_POST",
+            Self::Sending => "SENDING",
+            Self::AwaitingReply => "AWAITING_REPLY",
+            Self::Check => "CHECK",
+        }
+    }
+}
+
+// The most characters of a server's reply kept with a failed part.
+pub const MAX_REPLY_TEXT_CHARS: usize = 200;
+
+// A server's reply text as kept with a failed part: control characters
+// removed, at most `MAX_REPLY_TEXT_CHARS` characters.
+pub fn reply_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_REPLY_TEXT_CHARS)
+        .collect()
+}
+
+// A server's reply as it is quoted in an error's text: its own code and text.
+fn reply_line(code: u16, text: &str) -> String {
+    format!("{code} {}", reply_text(text)).trim_end().to_owned()
+}
+
+// The last try of a part that failed: where it went and what came back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTry {
+    // The host of the server it went to, when it went to one.
+    pub server: Option<String>,
+    // The Message-ID it went under; none for a try of no article (a login
+    // the server refused).
+    pub message_id: Option<String>,
+    pub stage: PostStage,
+    // The server's last reply to it, code and text (see `reply_text`).
+    pub reply: Option<(u16, String)>,
+    // POSTs of the part in this run, and the Message-IDs it has had; none
+    // for a try of no article.
+    pub sends: Option<u32>,
+    pub ids: Option<u32>,
+}
+
+// Why every server a job may post to will not take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerRefusal {
+    // A server refused the account or its login.
+    Account,
+    // A server does not allow posting (440, 500 or 483).
+    NotPermitted,
+}
+
+impl std::fmt::Display for ServerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Account => "the account or its login",
+            Self::NotPermitted => "posting not permitted",
+        })
+    }
 }
 
 #[derive(Debug, Error)]
@@ -397,6 +512,9 @@ pub enum PostJobError {
         expected: u64,
         found: u64,
     },
+    // A part read again to be sent again is not what was first sent.
+    #[error("part {part} of {name} changed since it was first sent")]
+    PartChanged { name: String, part: u32 },
     #[error("reading {name}: {source}")]
     Read {
         name: String,
@@ -410,16 +528,23 @@ pub enum PostJobError {
     },
     #[error(transparent)]
     Buffer(OverBudget),
-    #[error("the server stopped the job ({disposition:?}): {message}")]
-    Stopped {
-        disposition: PostDisposition,
+    // Every server the job may post to refused it: the job is held, its
+    // state kept, until the servers change or it is resumed.
+    #[error("every server refused the job ({refusal}): {message}")]
+    ServersRefused {
+        refusal: ServerRefusal,
         message: String,
+        // Where the last refusal came, and what the server said, when it
+        // answered.
+        at: Option<Box<FailedTry>>,
     },
-    #[error("part {part} of {name} was not delivered: {why:?}")]
+    #[error("part {part} of {name} was not delivered: {why}")]
     PartFailed {
         name: String,
         part: u32,
         why: PartFailure,
+        // Its last try, when it had one.
+        at: Option<Box<FailedTry>>,
     },
     #[error("cancelled")]
     Cancelled,
@@ -431,6 +556,45 @@ pub enum PostJobError {
     Checkpoint(String),
     #[error("the job's state could not be saved: {0}")]
     StateSaveFailed(String),
+}
+
+impl PostJobError {
+    // Why the post ended, as a stable code: what a caller decides on beside
+    // the job's error code.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::PartFailed { why, .. } => why.reason(),
+            Self::NoFiles | Self::NoLanes | Self::LineLength(_) | Self::Geometry { .. } => {
+                "PLAN_INVALID"
+            }
+            Self::SizeChanged { .. } | Self::PartChanged { .. } => "INPUT_CHANGED",
+            Self::Open { .. } | Self::Read { .. } => "INPUT_UNREADABLE",
+            Self::Article { .. } => "ARTICLE_UNBUILDABLE",
+            Self::Buffer(_) => "BUFFER_EXHAUSTED",
+            Self::ServersRefused {
+                refusal: ServerRefusal::Account,
+                ..
+            } => "SERVER_REFUSED",
+            Self::ServersRefused {
+                refusal: ServerRefusal::NotPermitted,
+                ..
+            } => "NOT_PERMITTED",
+            Self::Cancelled => "CANCELLED",
+            Self::NzbUnwritable(_) => "NZB_UNWRITABLE",
+            Self::NzbFaults(_) => "NZB_FAULTS",
+            Self::Checkpoint(_) => "CHECKPOINT_MISMATCH",
+            Self::StateSaveFailed(_) => "STATE_SAVE_FAILED",
+        }
+    }
+
+    // The last try of the part that was not delivered, when it had one; for
+    // servers that refused the job, where the last refusal came.
+    pub fn failed_try(&self) -> Option<&FailedTry> {
+        match self {
+            Self::PartFailed { at, .. } | Self::ServersRefused { at, .. } => at.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 // The bytes one article of `article_bytes` takes from the posting buffer
@@ -608,8 +772,18 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         // ends every wait, recovery creation included.
         let inner = PostCancel::new();
         let ledger = Ledger::new(self, owners, workers.len());
+        ledger
+            .shared
+            .lock()
+            .set_servers(self.lanes.servers(), &self.lanes.stable_ids());
         let weak = Arc::downgrade(&ledger.shared);
         self.clock.on_move(Arc::new(move || {
+            if let Some(shared) = weak.upgrade() {
+                shared.wake();
+            }
+        }));
+        let weak = Arc::downgrade(&ledger.shared);
+        self.lanes.on_change(Arc::new(move || {
             if let Some(shared) = weak.upgrade() {
                 shared.wake();
             }
@@ -662,14 +836,20 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             self.buffer.wake_waiters();
         });
         drop(on_cancel);
+        // Every lane is done: the job is held no more.
+        self.progress.holds.ended();
         let worker_error = worker_error
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
         let shared = Arc::clone(&ledger.shared);
         let ended = ledger.into_finished();
-        if let (Some(slot), Err(Ended::Stopped(_) | Ended::WorkerFailed)) =
-            (accepted.as_deref_mut(), &ended)
-        {
+        // A job held for its servers resumes and writes the whole NZB.
+        let failed = match &ended {
+            Err(Ended::Stopped(PostJobError::ServersRefused { .. })) => false,
+            Err(Ended::Stopped(_) | Ended::WorkerFailed) => true,
+            _ => false,
+        };
+        if let (Some(slot), true) = (accepted.as_deref_mut(), failed) {
             *slot = self.accepted_nzb(&shared.lock());
         }
         match ended {
@@ -689,9 +869,11 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
     // left out. A part an earlier run delivered whose article this run has
     // not read again has no size, and is left out, as is a part an earlier
     // run sent that this run's check has not answered: the checkpoint keeps
-    // neither size. The head carries `INCOMPLETE_META` first, then
-    // the whole-file hashes of the listed files read whole. `None` when
-    // nothing qualifies, or the document is not well formed.
+    // neither size. The head carries `INCOMPLETE_META` first, then the
+    // whole-file hashes of every listed file whose hashes are known: read
+    // whole by this run, or, for a file this run has not read again, as the
+    // checkpoint it resumed from holds them. `None` when nothing qualifies,
+    // or the document is not well formed.
     fn accepted_nzb(&self, state: &ledger::State) -> Option<Vec<u8>> {
         let job = self.job;
         let total_files = u32::try_from(job.files.len()).unwrap_or(u32::MAX);
@@ -732,7 +914,10 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             if segments.is_empty() {
                 continue;
             }
-            if let Some(hashes) = held.hashes {
+            let known = held
+                .hashes
+                .or_else(|| held.prior.as_ref().and_then(|prior| prior.hashes));
+            if let Some(hashes) = known {
                 hash_entries.push((file.name.as_str(), hashes.crc32, hashes.blake3));
             }
             nzb_files.push(NzbFile {
@@ -869,6 +1054,16 @@ fn incomplete_nzb(mut nzb: Nzb) -> Option<Vec<u8>> {
 // whose every article was accepted but which failed after its NZB was made.
 pub(crate) fn mark_incomplete(bytes: &[u8]) -> Option<Vec<u8>> {
     incomplete_nzb(parse_nzb(bytes).ok()?)
+}
+
+// The articles an NZB, `bytes`, lists: its segments, over its files.
+pub(crate) fn nzb_articles(bytes: &[u8]) -> u64 {
+    parse_nzb(bytes).map_or(0, |nzb| {
+        nzb.files
+            .iter()
+            .map(|file| file.segments.len() as u64)
+            .sum()
+    })
 }
 
 // The loopback server, clock and harness here are shared with the job's

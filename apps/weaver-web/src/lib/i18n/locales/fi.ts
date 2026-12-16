@@ -97,6 +97,7 @@ const fi: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Palvelimen kiintiö",
   "jobs.serverQuotaEta": "Odotetaan palvelimen kiintiötä",
   "jobs.speedTestBadge": "Testataan",
+  "jobs.wifiBadge": "Ei Wi-Fiä",
 
   // Table headers
   "table.name": "Nimi",

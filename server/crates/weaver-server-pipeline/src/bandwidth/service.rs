@@ -213,6 +213,7 @@ pub fn to_download_block_state(held: Option<HoldOrigin>) -> DownloadBlockState {
         Some(HoldOrigin::Manual) => DownloadBlockKind::ManualPause,
         Some(HoldOrigin::SpeedTest) => DownloadBlockKind::SpeedTest,
         Some(HoldOrigin::Scheduled) => DownloadBlockKind::Scheduled,
+        Some(HoldOrigin::Wifi) => DownloadBlockKind::Wifi,
         None => DownloadBlockKind::None,
     };
     DownloadBlockState {

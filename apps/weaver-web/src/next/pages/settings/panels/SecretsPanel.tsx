@@ -45,6 +45,7 @@ export function SecretsPanel() {
       kind: "table",
       id: "secrets",
       title: t("next.settings.panel.secrets"),
+      noteIsHelp: true,
       note: t("next.secrets.note"),
       columns: "minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 0.8fr)",
       headers: [
@@ -66,6 +67,21 @@ export function SecretsPanel() {
       rows: secrets.map((secret) => ({
         id: secret.id,
         searchText: `${secret.name} ${usedByText(secret)}`,
+        touch: {
+          name: secret.name,
+          lines: [
+            <span key="used">
+              <span
+                data-testid={settingsIds.secretUsage(
+                  secret.usedBy.length > 0 ? "used" : "unused",
+                )}
+              >
+                {usedByText(secret) || t("next.secrets.unused")}
+              </span>
+              {` · ${formatDate(Date.parse(secret.updatedAt))}`}
+            </span>,
+          ],
+        },
         cells: [
           <Cell key="name" title={secret.name}>
             {secret.name}

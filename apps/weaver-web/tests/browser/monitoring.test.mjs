@@ -79,3 +79,80 @@ test("switching dashboards keeps the shell and swaps only what the dashboard fil
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
 });
+
+test("on a touch screen the overview takes two columns from 54rem of width and one below it", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseUrl
+      ? route.continue()
+      : route.abort(),
+  );
+  await page.goto(
+    `${baseUrl}/tests/browser/monitoring.html?dashboard=overview&full`,
+  );
+  const trail = page.getByRole("img", {
+    name: "Download speed over the last minute",
+  });
+  const storage = page.getByRole("heading", { name: "Storage", exact: true });
+  await trail.waitFor();
+  // Whether Storage sits beside the speed (two columns) or under it (one).
+  const beside = () =>
+    page.waitForFunction(() => {
+      const trail = document.querySelector(
+        "[role='img'][aria-label='Download speed over the last minute']",
+      );
+      const heading = [...document.querySelectorAll("h2")].find(
+        (node) => node.textContent === "Storage",
+      );
+      if (!trail || !heading) return null;
+      const a = trail.getBoundingClientRect();
+      const b = heading.getBoundingClientRect();
+      if (b.left >= a.right) return "two";
+      if (b.top >= a.bottom) return "one";
+      return null;
+    });
+  assert.equal(await (await beside()).jsonValue(), "two");
+  // With a busy server's figures, the day's figures sit two by two and
+  // none of their notes runs past two lines.
+  const figures = await page.evaluate(() =>
+    [...document.querySelectorAll(".wv-tap-kids")].map((note) => ({
+      lines: Math.round(
+        note.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(note).lineHeight),
+      ),
+      left: Math.round(note.getBoundingClientRect().left),
+    })),
+  );
+  assert.equal(figures.length, 3);
+  assert.ok(
+    figures.every((figure) => figure.lines <= 2),
+    JSON.stringify(figures),
+  );
+  assert.equal(new Set(figures.map((figure) => figure.left)).size, 2);
+  await storage.waitFor();
+  await page.setViewportSize({ width: 800, height: 1280 });
+  await page.waitForFunction(() => {
+    const heading = [...document.querySelectorAll("h2")].find(
+      (node) => node.textContent === "Storage",
+    );
+    const trail = document.querySelector(
+      "[role='img'][aria-label='Download speed over the last minute']",
+    );
+    return (
+      heading &&
+      trail &&
+      heading.getBoundingClientRect().top >=
+        trail.getBoundingClientRect().bottom
+    );
+  });
+  assert.equal(await (await beside()).jsonValue(), "one");
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await context.close();
+});

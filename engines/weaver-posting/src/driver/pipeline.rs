@@ -349,6 +349,18 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         file_crc32: Option<u32>,
     ) -> Result<(), Option<PostJobError>> {
         self.read(reader, post, parts)?;
+        // The bytes read again are the bytes first sent, or the file
+        // changed under the job.
+        if let Some(first) = post.read_crc32 {
+            let mut crc = Crc32::new();
+            crc.update(&reader.input);
+            if crc.finalize() != first {
+                return Err(Some(PostJobError::PartChanged {
+                    name: self.job.files[post.file as usize].name.clone(),
+                    part: post.part + 1,
+                }));
+            }
+        }
         self.ship(reader, post, parts, file_crc32).map(|_| ())
     }
 
@@ -539,7 +551,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
             file_crc32,
         };
         let encoded = encode(&input, self.job.line_length, measure);
-        let bytes = head.len() + measure.len();
+        let bytes = super::segment_bytes(measure.len());
         let (_, pcrc32) = encoded.map_err(|source| Some(self.article_error(post, source)))?;
         Ok((u32::try_from(bytes).unwrap_or(u32::MAX), pcrc32))
     }

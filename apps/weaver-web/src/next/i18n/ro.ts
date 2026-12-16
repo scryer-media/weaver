@@ -11,6 +11,7 @@ export const nextRo: LocaleDictionary = {
   "next.nav.monitoring": "Monitorizare",
   "next.nav.logs": "Jurnale",
   "next.nav.analyzer": "Analizor",
+  "next.nav.thisDevice": "Acest dispozitiv",
   "next.shell.closeNavigation": "Închide navigarea",
   "next.shell.openNavigation": "Deschide navigarea",
   "next.shell.signOut": "Deconectare",
@@ -67,6 +68,7 @@ export const nextRo: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} eșecuri consecutive",
   "next.attention.quotaReached": "Cota furnizorului a fost atinsă",
   "next.attention.scheduleHold": "Descărcările sunt reținute de un program",
+  "next.attention.waitingForWifi": "Se așteaptă Wi-Fi",
   "next.attention.resumes": "se reia {{time}}",
   "next.provider.state.healthy": "funcțional",
   "next.provider.state.degraded": "degradat",
@@ -587,6 +589,7 @@ export const nextRo: LocaleDictionary = {
   "next.analyzer.report": "Raport",
   "next.job.download": "Descarcă",
   "next.job.downloadFileTitle": "Descarcă {{name}}",
+  "next.job.openFileTitle": "Deschide {{name}}",
   "next.job.fileSaving": "Se salvează {{name}}",
   "next.job.copiedPath": "Calea pentru {{name}} a fost copiată",
   "next.job.copy": "Copiază",
@@ -2489,6 +2492,11 @@ export const nextRo: LocaleDictionary = {
     "{{profile}} verifică DNSSEC și doar interogările unui tunel WireGuard pot fi verificate, deci conexiunile acestui tronson eșuează.",
   "next.networking.flow.dnsEditProfile": "Editează profilul DNS {{profile}}",
   "next.networking.flow.dnsEditList": "Editează lista de servere DNS {{list}}",
+  "next.networking.flow.fallbackInUse": "Rezervă în uz",
+  "next.networking.flow.fallbacks.one": "{{count}} rezervă",
+  "next.networking.flow.fallbacks.other": "{{count}} de rezerve",
+  "next.networking.flow.fallbacks.few": "{{count}} rezerve",
+  "next.networking.flow.noFallback": "Fără rezervă",
   "next.networking.flow.killSwitchNote":
     "niciun proxy, iar conexiunea directă este dezactivată",
   "next.networking.flow.pool": "Pool",
@@ -2749,6 +2757,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Reținut de o întrerupere",
   "next.torrents.stated.HELD_SCHEDULED": "Reținut de program",
   "next.torrents.stated.HELD_SPEED_TEST": "Reținut pentru un test de viteză",
+  "next.torrents.stated.HELD_WIFI": "Reținut până revine Wi-Fi",
   "next.torrents.stated.FETCH_TRACKERS": "Se cer parteneri de la trackere",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Se cer parteneri de la trackere, DHT și LSD",
@@ -2947,6 +2956,8 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Adaugă întrerupt",
   "next.addNzb.existingDir": "Reia din",
+  "next.addNzb.chooseFile": "Alege fișierul",
+  "next.addNzb.pasteLink": "Lipește linkul",
   "next.networking.egress.quota": "Cotă",
   "next.networking.egress.enabled": "Activat",
   "next.networking.egress.systemHelp":
@@ -3308,6 +3319,8 @@ export const nextRo: LocaleDictionary = {
   "next.overview.dataPeriods":
     "săptămână {{week}} · lună {{month}} · total {{all}}",
   "next.overview.last30": "Ultimele 30 de zile",
+  "next.overview.minuteAgo": "acum 1 min",
+  "next.overview.speedTrail": "Viteza de descărcare în ultimul minut",
   "next.overview.allUp": "toate funcționale",
   "next.overview.downloads": "Descărcări",
   "next.overview.running": "Rulează",
@@ -3793,4 +3806,93 @@ export const nextRo: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Când este dezactivat, postările ies pe o rută proprie, setată mai jos.",
   "next.providers.testPosting": "Testează ruta de postare",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Serverul a avut erori de conexiune; se așteaptă reconectarea",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Serverul nu oferă conexiuni momentan; se reîncearcă în curând",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Serverul a refuzat autentificarea; se așteaptă o nouă încercare",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Serverul a refuzat postarea; se așteaptă o nouă încercare",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Toate serverele au refuzat contul sau autentificarea acestuia",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Toate serverele au refuzat postarea",
+  "next.posting.reason.REJECTED":
+    "Serverul a respins un articol, chiar și cu un Message-ID nou",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Un articol nu a fost găsit niciodată pe server după postare",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Un articol a fost retrimis de prea multe ori după erori ale serverului",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Serverul a răspuns cu erori la un articol de prea multe ori",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Conexiunea unui articol s-a întrerupt de prea multe ori",
+  "next.posting.reason.INPUT_CHANGED":
+    "Un fișier de intrare s-a schimbat în timpul postării",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Un fișier de intrare nu a putut fi citit în timpul postării",
+  "next.posting.lastTry": "Ultima încercare",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Etapă",
+  "next.posting.lastTry.reply": "Ultimul răspuns",
+  "next.posting.lastTry.sends": "Trimiteri",
+  "next.posting.stage.DIAL": "Se conectează",
+  "next.posting.stage.LOGIN": "Se autentifică",
+  "next.posting.stage.AT_POST": "La comanda POST",
+  "next.posting.stage.SENDING": "Se trimite articolul",
+  "next.posting.stage.AWAITING_REPLY": "Se așteaptă răspunsul",
+  "next.posting.stage.CHECK": "Se verifică",
+  "next.posting.serverPostingRoute": "Ruta de postare: {{name}}",
+  "next.posting.serverDownloadRoute": "Ruta de descărcare: {{name}}",
+  "next.posting.noPostingServers": "Nu se poate posta pe niciun server.",
+  "next.posting.allPostingServers": "Toate serverele care permit postarea",
+  "next.posting.useProfileServers": "Folosește serverele profilului",
+  "next.posting.addServer": "Adaugă un server",
+  "next.posting.removeServer": "Elimină serverul",
+  "next.posting.serverMayNotPost": "Nu se poate posta acum",
+  "next.posting.serverGone": "Serverul {{id}}, șters",
+  "next.posting.help.servers":
+    "Serverele pe care postează sarcina, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
+  "next.posting.help.profileServers":
+    "Serverele pe care postează sarcinile profilului, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
+  "next.posting.renamedTitle.one":
+    "{{count}} fișier va primi un nume modificat",
+  "next.posting.renamedTitle.few":
+    "{{count}} fișiere vor primi un nume modificat",
+  "next.posting.renamedTitle.other":
+    "{{count}} de fișiere vor primi un nume modificat",
+  "next.posting.renamedMore.one": "Încă {{count}}, nelistat",
+  "next.posting.renamedMore.few": "Încă {{count}}, nelistate",
+  "next.posting.renamedMore.other": "Încă {{count}}, nelistate",
+  "next.posting.renameReason.NOT_UTF8": "Nu este UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Caracter de control",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Nepermis în PAR3",
+  "next.posting.renameReason.TOO_LONG": "Prea lung pentru o linie de antet",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Același nume ca alt fișier",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Același nume ca un fișier din alt dosar",
+  "next.posting.renameSetName":
+    "În setul de recuperare sau în arhivă: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} fișier de sistem omis",
+  "next.posting.leftOutTitle.few": "{{count}} fișiere de sistem omise",
+  "next.posting.leftOutTitle.other": "{{count}} de fișiere de sistem omise",
+  "next.posting.leftOutNote":
+    "Fișierele pe care sistemul de operare le păstrează lângă ale tale, precum .DS_Store sau Thumbs.db, nu sunt postate.",
+  "next.posting.planFolders": "Dosare",
+  "next.posting.planFoldersKept":
+    "Fișierele sunt postate sub propriile nume; doar setul de recuperare sau arhiva le păstrează dosarele.",
+  "next.posting.planFoldersLost":
+    "Fișierele sunt postate sub propriile nume și nimic nu le păstrează dosarele: o descărcare le pune pe toate într-un singur dosar.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mai mult",
+  "next.shell.mainNavigation": "Navigare principală",
+  "next.more.tools": "Instrumente",
+  "next.downloads.leftShort": "{{size}} rămași",
+  "next.downloads.left.one": "A rămas {{count}} descărcare",
+  "next.downloads.left.few": "Au rămas {{count}} descărcări",
+  "next.downloads.left.other": "Au rămas {{count}} de descărcări",
+  "next.appearance.customProgress": "Personalizate",
 };

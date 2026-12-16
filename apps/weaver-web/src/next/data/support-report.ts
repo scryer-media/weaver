@@ -58,7 +58,7 @@ function reportFingerprint(report: SupportReport): string | null {
 }
 
 /** Save the JSON form under a name that carries no title. */
-export function downloadSupportReportJson(
+export async function downloadSupportReportJson(
   report: SupportReport,
   jobId?: number,
 ) {
@@ -66,7 +66,7 @@ export function downloadSupportReportJson(
     jobId === undefined
       ? (reportFingerprint(report) ?? "report")
       : `job-${jobId}`;
-  saveBlobAsDownload(
+  await saveBlobAsDownload(
     new Blob([report.json], { type: "application/json" }),
     `weaver-support-${stem}.json`,
   );

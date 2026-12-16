@@ -1,8 +1,22 @@
 # What a posting job would post and the settings it would use. Saves nothing.
 # Walks the inputs on the Weaver host and resolves each setting over the
 # overrides, the profile, the saved defaults and the built-in values;
-# `sources` names the layer of each. Refused with POSTING_DISABLED while
-# posting is off. Scope: CONTROL.
+# `sources` names the layer of each. `postingServers` lists the servers it
+# would post to, by their saved settings, in the order they are taken, and
+# for each whether its posts take its own posting route (POSTING_ROUTE) or
+# its download route (DOWNLOAD_ROUTE), and `mayPost`, whether it can be
+# posted to now. With `servers` in the input, or a profile that lists
+# servers, it is those servers in that order. Each file posts under its bare
+# name; its path below its picked input is kept only by the PAR2, PAR3 or 7z
+# set. `filesInFolders` says some file sits in a folder, and
+# `foldersNotCarried` that no such set keeps the folders. `renamedFiles`
+# lists the first 20 entries whose name changed, `from` as read, `to` as
+# posted (null for an entry not posted under its own name) and `setName` as
+# the set names it, each with its reasons, and counts all of them.
+# `leftOutFiles` lists the first 20 operating system files left out (such as
+# `.DS_Store`) and counts them. Refused with POSTING_DISABLED
+# while posting is off, and with POSTING_SERVERS_INVALID for an unknown or
+# repeated server id. Scope: CONTROL.
 # Variables: {"input": {"name": "Holiday photos", "baseDir": "/data/complete/photos",
 #   "inputs": ["2026"], "profile": null, "overrides": {"groups": ["alt.binaries.test"]}}}
 query PostingPlan($input: PostingJobInput!) {
@@ -17,6 +31,30 @@ query PostingPlan($input: PostingJobInput!) {
     emptyDirCount
     packsEmptyEntries
     par3RecordsEmptyEntries
+    renamedFiles {
+      listed {
+        from
+        to
+        setName
+        reasons
+      }
+      count
+    }
+    leftOutFiles {
+      listed {
+        path
+        reason
+      }
+      count
+    }
+    filesInFolders
+    foldersNotCarried
+    postingServers {
+      serverId
+      host
+      routeKind
+      mayPost
+    }
     settings {
       values {
         groups

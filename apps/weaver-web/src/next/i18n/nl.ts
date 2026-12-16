@@ -12,6 +12,7 @@ export const nextNl: LocaleDictionary = {
   "next.nav.monitoring": "Monitoring",
   "next.nav.logs": "Logboeken",
   "next.nav.analyzer": "Analyse",
+  "next.nav.thisDevice": "Dit apparaat",
   "next.shell.closeNavigation": "Navigatie sluiten",
   "next.shell.openNavigation": "Navigatie openen",
   "next.shell.signOut": "Afmelden",
@@ -67,6 +68,7 @@ export const nextNl: LocaleDictionary = {
   "next.attention.quotaReached": "Providerquotum bereikt",
   "next.attention.scheduleHold":
     "Downloads worden door een planning tegengehouden",
+  "next.attention.waitingForWifi": "Wacht op wifi",
   "next.attention.resumes": "hervat om {{time}}",
   "next.provider.state.healthy": "gezond",
   "next.provider.state.degraded": "verslechterd",
@@ -568,6 +570,7 @@ export const nextNl: LocaleDictionary = {
   "next.analyzer.report": "Rapport",
   "next.job.download": "Downloaden",
   "next.job.downloadFileTitle": "{{name}} downloaden",
+  "next.job.openFileTitle": "{{name}} openen",
   "next.job.fileSaving": "{{name}} opslaan",
   "next.job.copiedPath": "Pad van {{name}} gekopieerd",
   "next.job.copy": "Kopiëren",
@@ -2436,6 +2439,10 @@ export const nextNl: LocaleDictionary = {
     "{{profile}} controleert DNSSEC, en alleen de opzoekingen van een WireGuard-tunnel kunnen worden gecontroleerd, dus de verbindingen van dit traject mislukken.",
   "next.networking.flow.dnsEditProfile": "DNS-profiel {{profile}} bewerken",
   "next.networking.flow.dnsEditList": "DNS-serverlijst {{list}} bewerken",
+  "next.networking.flow.fallbackInUse": "Uitwijkroute in gebruik",
+  "next.networking.flow.fallbacks.one": "{{count}} uitwijkroute",
+  "next.networking.flow.fallbacks.other": "{{count}} uitwijkroutes",
+  "next.networking.flow.noFallback": "Geen uitwijkroute",
   "next.networking.flow.killSwitchNote": "geen proxy, en direct staat uit",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · pool",
@@ -2686,6 +2693,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Vastgehouden door een pauze",
   "next.torrents.stated.HELD_SCHEDULED": "Vastgehouden door de planning",
   "next.torrents.stated.HELD_SPEED_TEST": "Vastgehouden voor een snelheidstest",
+  "next.torrents.stated.HELD_WIFI": "Vastgehouden tot er weer wifi is",
   "next.torrents.stated.FETCH_TRACKERS": "Trackers om peers vragen",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Trackers, DHT en LSD om peers vragen",
@@ -2879,6 +2887,8 @@ export const nextNl: LocaleDictionary = {
   "next.addNzb.link": "Link",
   "next.addNzb.paused": "Gepauzeerd toevoegen",
   "next.addNzb.existingDir": "Hervatten vanaf",
+  "next.addNzb.chooseFile": "Bestand kiezen",
+  "next.addNzb.pasteLink": "Link plakken",
   "next.networking.egress.quota": "Quotum",
   "next.networking.egress.enabled": "Ingeschakeld",
   "next.networking.egress.systemHelp":
@@ -3236,6 +3246,8 @@ export const nextNl: LocaleDictionary = {
   "next.overview.dataPeriods":
     "week {{week}} · maand {{month}} · totaal {{all}}",
   "next.overview.last30": "Laatste 30 dagen",
+  "next.overview.minuteAgo": "1 min geleden",
+  "next.overview.speedTrail": "Downloadsnelheid in de laatste minuut",
   "next.overview.allUp": "alles online",
   "next.overview.downloads": "Downloads",
   "next.overview.running": "Actief",
@@ -3721,4 +3733,86 @@ export const nextNl: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Uit betekent dat posts via een eigen route vertrekken, die je hieronder instelt.",
   "next.providers.testPosting": "Route voor posten testen",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Server had verbindingsfouten; wacht om opnieuw te verbinden",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Server geeft nu geen verbinding; probeert het zo opnieuw",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Server weigerde de aanmelding; wacht om het opnieuw te proberen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Server weigerde posten; wacht om het opnieuw te proberen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Elke server weigerde het account of de aanmelding",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED": "Elke server weigerde posten",
+  "next.posting.reason.REJECTED":
+    "De server wees een artikel af, ook onder een nieuwe Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Een artikel is na het posten nooit op de server gevonden",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Een artikel is na serverfouten te vaak opnieuw verzonden",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "De server beantwoordde een artikel te vaak met fouten",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "De verbinding van een artikel viel te vaak weg",
+  "next.posting.reason.INPUT_CHANGED":
+    "Een invoerbestand veranderde tijdens het posten",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Een invoerbestand kon tijdens het posten niet worden gelezen",
+  "next.posting.lastTry": "Laatste poging",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Fase",
+  "next.posting.lastTry.reply": "Laatste antwoord",
+  "next.posting.lastTry.sends": "Verzendingen",
+  "next.posting.stage.DIAL": "Verbinden",
+  "next.posting.stage.LOGIN": "Aanmelden",
+  "next.posting.stage.AT_POST": "Bij POST",
+  "next.posting.stage.SENDING": "Artikel verzenden",
+  "next.posting.stage.AWAITING_REPLY": "Wachten op het antwoord",
+  "next.posting.stage.CHECK": "Controleren",
+  "next.posting.serverPostingRoute": "Postroute: {{name}}",
+  "next.posting.serverDownloadRoute": "Downloadroute: {{name}}",
+  "next.posting.noPostingServers": "Naar geen enkele server mag worden gepost.",
+  "next.posting.allPostingServers": "Alle servers die posten toestaan",
+  "next.posting.useProfileServers": "De servers van het profiel gebruiken",
+  "next.posting.addServer": "Server toevoegen",
+  "next.posting.removeServer": "Server verwijderen",
+  "next.posting.serverMayNotPost": "Kan nu niet posten",
+  "next.posting.serverGone": "Server {{id}}, verwijderd",
+  "next.posting.help.servers":
+    "De servers waarnaar de taak post, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
+  "next.posting.help.profileServers":
+    "De servers waarnaar de taken van het profiel posten, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
+  "next.posting.renamedTitle.one":
+    "{{count}} bestand krijgt een gewijzigde naam",
+  "next.posting.renamedTitle.other":
+    "{{count}} bestanden krijgen een gewijzigde naam",
+  "next.posting.renamedMore.one": "Nog {{count}}, niet vermeld",
+  "next.posting.renamedMore.other": "Nog {{count}}, niet vermeld",
+  "next.posting.renameReason.NOT_UTF8": "Geen UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Besturingsteken",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Niet toegestaan in PAR3",
+  "next.posting.renameReason.TOO_LONG": "Te lang voor een headerregel",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Dezelfde naam als een ander bestand",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Dezelfde naam als een bestand in een andere map",
+  "next.posting.renameSetName": "In de herstelset of het archief: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systeembestand weggelaten",
+  "next.posting.leftOutTitle.other": "{{count}} systeembestanden weggelaten",
+  "next.posting.leftOutNote":
+    "Bestanden die het besturingssysteem naast die van jou bewaart, zoals .DS_Store of Thumbs.db, worden niet gepost.",
+  "next.posting.planFolders": "Mappen",
+  "next.posting.planFoldersKept":
+    "Bestanden worden onder hun eigen naam gepost; alleen de herstelset of het archief bewaart hun mappen.",
+  "next.posting.planFoldersLost":
+    "Bestanden worden onder hun eigen naam gepost en niets bewaart hun mappen: een download zet ze allemaal in één map.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Meer",
+  "next.shell.mainNavigation": "Hoofdnavigatie",
+  "next.more.tools": "Hulpmiddelen",
+  "next.downloads.leftShort": "{{size}} resterend",
+  "next.downloads.left.one": "Nog {{count}} download",
+  "next.downloads.left.other": "Nog {{count}} downloads",
+  "next.appearance.customProgress": "Aangepast",
 };

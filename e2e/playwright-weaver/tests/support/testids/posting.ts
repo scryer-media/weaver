@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A copy of the web app's apps/weaver-web/src/next/testids/posting.ts, between the
+// markers. The package does not import across its boundary; the
+// testids-pin check keeps the two equal.
+
+// testids:begin
+/** The Upload screen and an upload job's screen. */
+export const postingIds = {
+  // The screen's tabs, through the Tabs owner id: `upload-tab-<tab>`.
+  tabs: "upload",
+  // The list's status filter.
+  statusFilter: "upload-status-filter",
+
+  // The new-job form: the inputs held, each by its path, with its remove;
+  // the buttons that add a file or a folder; the servers chosen, each by its
+  // id, and the menu that adds one; the first run's save; and the form's
+  // own actions.
+  input: (path: string) => `upload-input-${path}`,
+  inputRemove: "upload-input-remove",
+  addFile: "upload-add-file",
+  addFolder: "upload-add-folder",
+  server: (serverId: string | number) => `upload-server-${serverId}`,
+  serverRemove: "upload-server-remove",
+  serverAdd: "upload-server-add",
+  firstRunSave: "upload-first-run-save",
+  saveDefaults: "upload-save-defaults",
+  saveProfile: "upload-save-profile",
+  preview: "upload-preview",
+  start: "upload-start",
+
+  // The preview: a figure by its key (files, archive, folders, empty,
+  // articles, payload, recovery, staging), the renamed files and the files
+  // left out, each listed file, and a rename's reason by the product's value.
+  planField: (key: string) => `upload-plan-${key}`,
+  renamed: "upload-renamed",
+  renamedFile: "upload-renamed-file",
+  renamedReason: (reason: string) => `upload-renamed-reason-${reason}`,
+  leftOut: "upload-left-out",
+  leftOutFile: "upload-left-out-file",
+
+  // A list row, keyed by the job's id, and its parts: the status by the
+  // product's value and the posted articles. The parts are not under the
+  // row's `upload-row-` prefix, which finds rows.
+  row: (jobId: string | number) => `upload-row-${jobId}`,
+  rowPrefix: "upload-row-",
+  rowStatus: (status: string) => `upload-entry-status-${status}`,
+  rowPosted: "upload-entry-posted",
+  loadMore: "upload-load-more",
+
+  // An upload job's screen: its status and hold by the product's value, a
+  // progress figure by its key (status, posted, hashed, sent, checked, bytes, size,
+  // failed-tries, reposts, elapsed, profile, base-dir, tags), the error code
+  // and reason by the product's value and the error text, and the last try's
+  // rows by their key (server, message-id, reply, sends, message-ids), its
+  // stage by the product's value.
+  jobStatus: (status: string) => `upload-job-status-${status}`,
+  jobHold: (code: string) => `upload-job-hold-${code}`,
+  field: (key: string) => `upload-field-${key}`,
+  errorCode: (code: string) => `upload-error-code-${code}`,
+  errorReason: (reason: string) => `upload-error-reason-${reason}`,
+  errorText: "upload-error-text",
+  lastTry: (key: string) => `upload-last-try-${key}`,
+  lastTryStage: (stage: string) => `upload-last-try-stage-${stage}`,
+
+  // The job's actions, and its two confirmations' dialog ids.
+  jobPause: "upload-job-pause",
+  jobResume: "upload-job-resume",
+  jobCancel: "upload-job-cancel",
+  jobNzb: "upload-job-nzb",
+  jobRemove: "upload-job-remove",
+  cancelDialog: "upload-cancel",
+  removeDialog: "upload-remove",
+} as const;
+// testids:end

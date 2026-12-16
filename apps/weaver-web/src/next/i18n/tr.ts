@@ -11,6 +11,7 @@ export const nextTr: LocaleDictionary = {
   "next.nav.monitoring": "İzleme",
   "next.nav.logs": "Günlükler",
   "next.nav.analyzer": "Analiz",
+  "next.nav.thisDevice": "Bu cihaz",
   "next.shell.closeNavigation": "Gezinmeyi kapat",
   "next.shell.openNavigation": "Gezinmeyi aç",
   "next.shell.signOut": "Oturumu kapat",
@@ -66,6 +67,7 @@ export const nextTr: LocaleDictionary = {
   "next.attention.quotaReached": "Sağlayıcı kotasına ulaşıldı",
   "next.attention.scheduleHold":
     "İndirmeler bir zamanlama tarafından bekletiliyor",
+  "next.attention.waitingForWifi": "Wi-Fi bekleniyor",
   "next.attention.resumes": "sürme zamanı: {{time}}",
   "next.provider.state.healthy": "sağlıklı",
   "next.provider.state.degraded": "sorunlu",
@@ -558,6 +560,7 @@ export const nextTr: LocaleDictionary = {
   "next.analyzer.report": "Rapor",
   "next.job.download": "İndir",
   "next.job.downloadFileTitle": "İndir: {{name}}",
+  "next.job.openFileTitle": "Aç: {{name}}",
   "next.job.fileSaving": "Kaydediliyor: {{name}}",
   "next.job.copiedPath": "Yol kopyalandı: {{name}}",
   "next.job.copy": "Kopyala",
@@ -2389,6 +2392,10 @@ export const nextTr: LocaleDictionary = {
     "{{profile}} DNSSEC'i denetler ve yalnızca bir WireGuard tünelinin sorguları denetlenebilir, bu yüzden bu kolun bağlantıları başarısız olur.",
   "next.networking.flow.dnsEditProfile": "DNS profilini düzenle: {{profile}}",
   "next.networking.flow.dnsEditList": "DNS sunucu listesini düzenle: {{list}}",
+  "next.networking.flow.fallbackInUse": "Yedek kullanılıyor",
+  "next.networking.flow.fallbacks.one": "{{count}} yedek",
+  "next.networking.flow.fallbacks.other": "{{count}} yedek",
+  "next.networking.flow.noFallback": "Yedek yok",
   "next.networking.flow.killSwitchNote": "proksi yok ve doğrudan kapalı",
   "next.networking.flow.pool": "Havuz",
   "next.networking.flow.poolRung": "{{name}} · havuz",
@@ -2636,6 +2643,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Duraklatmayla bekletiliyor",
   "next.torrents.stated.HELD_SCHEDULED": "Zamanlamayla bekletiliyor",
   "next.torrents.stated.HELD_SPEED_TEST": "Hız testi için bekletiliyor",
+  "next.torrents.stated.HELD_WIFI": "Wi-Fi geri gelene kadar bekletiliyor",
   "next.torrents.stated.FETCH_TRACKERS": "İzleyicilerden eş isteniyor",
   "next.torrents.stated.FETCH_DISCOVERY":
     "İzleyicilerden, DHT'den ve LSD'den eş isteniyor",
@@ -2828,6 +2836,8 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.link": "Bağlantı",
   "next.addNzb.paused": "Duraklatılmış ekle",
   "next.addNzb.existingDir": "Şuradan sürdür",
+  "next.addNzb.chooseFile": "Dosya seç",
+  "next.addNzb.pasteLink": "Bağlantı yapıştır",
   "next.networking.egress.quota": "Kota",
   "next.networking.egress.enabled": "Etkin",
   "next.networking.egress.systemHelp":
@@ -3181,6 +3191,8 @@ export const nextTr: LocaleDictionary = {
   "next.overview.dataToday": "Bugünkü veri",
   "next.overview.dataPeriods": "hafta {{week}} · ay {{month}} · tümü {{all}}",
   "next.overview.last30": "Son 30 gün",
+  "next.overview.minuteAgo": "1 dk önce",
+  "next.overview.speedTrail": "Son bir dakikadaki indirme hızı",
   "next.overview.allUp": "hepsi çalışıyor",
   "next.overview.downloads": "İndirmeler",
   "next.overview.running": "Çalışıyor",
@@ -3657,4 +3669,87 @@ export const nextTr: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Kapalıyken yüklemeler aşağıda ayarlanan kendi rotalarından çıkar.",
   "next.providers.testPosting": "Yükleme rotasını test et",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Sunucuda bağlantı hataları oldu; yeniden bağlanmak için bekleniyor",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Sunucu şu anda bağlantı vermiyor; kısa süre sonra yeniden denenecek",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Sunucu oturum açmayı reddetti; yeniden denemek için bekleniyor",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Sunucu yüklemeyi reddetti; yeniden denemek için bekleniyor",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Tüm sunucular hesabı veya oturum açmasını reddetti",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Tüm sunucular yüklemeyi reddetti",
+  "next.posting.reason.REJECTED":
+    "Sunucu bir makaleyi yeni bir Message-ID ile de reddetti",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Bir makale yüklemeden sonra sunucuda hiç bulunamadı",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Bir makale sunucu hatalarından sonra çok fazla kez yeniden gönderildi",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Sunucu bir makaleye çok fazla kez hatayla yanıt verdi",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Bir makalenin bağlantısı çok fazla kez koptu",
+  "next.posting.reason.INPUT_CHANGED":
+    "Yükleme sırasında bir girdi dosyası değişti",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Yükleme sırasında bir girdi dosyası okunamadı",
+  "next.posting.lastTry": "Son deneme",
+  "next.posting.lastTry.server": "Sunucu",
+  "next.posting.lastTry.stage": "Aşama",
+  "next.posting.lastTry.reply": "Son yanıt",
+  "next.posting.lastTry.sends": "Gönderimler",
+  "next.posting.stage.DIAL": "Bağlanılıyor",
+  "next.posting.stage.LOGIN": "Oturum açılıyor",
+  "next.posting.stage.AT_POST": "POST komutunda",
+  "next.posting.stage.SENDING": "Makale gönderiliyor",
+  "next.posting.stage.AWAITING_REPLY": "Yanıt bekleniyor",
+  "next.posting.stage.CHECK": "Denetleniyor",
+  "next.posting.serverPostingRoute": "Yükleme rotası: {{name}}",
+  "next.posting.serverDownloadRoute": "İndirme rotası: {{name}}",
+  "next.posting.noPostingServers": "Hiçbir sunucuya yükleme yapılamaz.",
+  "next.posting.allPostingServers": "Yüklemeye izin veren tüm sunucular",
+  "next.posting.useProfileServers": "Profilin sunucularını kullan",
+  "next.posting.addServer": "Sunucu ekle",
+  "next.posting.removeServer": "Sunucuyu kaldır",
+  "next.posting.serverMayNotPost": "Şu anda yükleme yapılamaz",
+  "next.posting.serverGone": "Sunucu {{id}}, silindi",
+  "next.posting.help.servers":
+    "İşin yükleme yaptığı sunucular, bu sırayla. Hiçbiri seçilmezse yüklemeye izin veren tüm sunucular önceliğe göre kullanılır.",
+  "next.posting.help.profileServers":
+    "Profilin işlerinin yükleme yaptığı sunucular, bu sırayla. Hiçbiri seçilmezse yüklemeye izin veren tüm sunucular önceliğe göre kullanılır.",
+  "next.posting.renamedTitle.one": "{{count}} dosyanın adı değişecek",
+  "next.posting.renamedTitle.other": "{{count}} dosyanın adı değişecek",
+  "next.posting.renamedMore.one": "{{count}} tane daha, listelenmedi",
+  "next.posting.renamedMore.other": "{{count}} tane daha, listelenmedi",
+  "next.posting.renameReason.NOT_UTF8": "UTF-8 değil",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Denetim karakteri",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "PAR3'te izin verilmiyor",
+  "next.posting.renameReason.TOO_LONG": "Üst bilgi satırı için çok uzun",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Başka bir dosyayla aynı ad",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Başka klasördeki bir dosyayla aynı ad",
+  "next.posting.renameSetName": "Kurtarma kümesinde veya arşivde: {{name}}",
+  "next.posting.leftOutTitle.one":
+    "{{count}} sistem dosyası dışarıda bırakıldı",
+  "next.posting.leftOutTitle.other":
+    "{{count}} sistem dosyası dışarıda bırakıldı",
+  "next.posting.leftOutNote":
+    "İşletim sisteminin dosyalarınızın yanında tuttuğu .DS_Store veya Thumbs.db gibi dosyalar yüklenmez.",
+  "next.posting.planFolders": "Klasörler",
+  "next.posting.planFoldersKept":
+    "Dosyalar kendi adlarıyla yüklenir; klasörlerini yalnızca kurtarma kümesi veya arşiv korur.",
+  "next.posting.planFoldersLost":
+    "Dosyalar kendi adlarıyla yüklenir ve klasörlerini hiçbir şey korumaz: indirme hepsini tek bir klasöre koyar.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Daha fazla",
+  "next.shell.mainNavigation": "Ana gezinme",
+  "next.more.tools": "Araçlar",
+  "next.downloads.leftShort": "{{size}} kaldı",
+  "next.downloads.left.one": "{{count}} indirme kaldı",
+  "next.downloads.left.other": "{{count}} indirme kaldı",
+  "next.appearance.customProgress": "Özel",
 };

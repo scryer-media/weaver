@@ -30,6 +30,7 @@ import {
   EllipsisVertical,
   Eraser,
   ExternalLink,
+  File,
   FileDown,
   FileSearch,
   FileTerminal,
@@ -45,6 +46,7 @@ import {
   History,
   KeyRound,
   KeySquare,
+  Link,
   Languages,
   ListChecks,
   ListRestart,
@@ -64,6 +66,7 @@ import {
   Rss,
   Save,
   ScrollText,
+  Search,
   Server,
   Settings,
   Shield,
@@ -72,6 +75,7 @@ import {
   SlidersHorizontal,
   SquarePen,
   SquareTerminal,
+  Tag,
   Trash2,
   Undo2,
   Waypoints,
@@ -121,6 +125,7 @@ export const ICONS = {
   monitoring: Activity,
   systemInfo: Cpu,
   logs: ScrollText,
+  more: Menu,
   post: ArrowUpFromLine,
   settings: Settings,
   general: SlidersHorizontal,
@@ -147,6 +152,10 @@ export const ICONS = {
   scriptRuns: ListChecks,
   watchFolder: FolderEye,
   backup: DatabaseBackup,
+
+  // Things.
+  file: File,
+  tags: Tag,
 
   // Actions.
   add: Plus,
@@ -194,6 +203,9 @@ export const ICONS = {
   update: CircleArrowUp,
   external: ExternalLink,
   sponsor: Heart,
+  search: Search,
+  pasteLink: Link,
+  ticked: Check,
 
   // Affordances: what a control does when it is not a named action.
   dropdown: ChevronDown,

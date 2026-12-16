@@ -169,6 +169,7 @@ pub async fn deliver_fetch_failure(
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }

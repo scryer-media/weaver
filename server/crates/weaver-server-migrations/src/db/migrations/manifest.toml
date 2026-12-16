@@ -2210,51 +2210,102 @@ scope = "all"
 
 [[migration]]
 version = 150
-description = "web seeds a magnet holds before its metainfo"
+description = "upload jobs keep the distinct articles accepted"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0150_torrent_pending_web_seeds/sqlite.sql"
+file = "migrations/0150_upload_job_accepted_articles/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0150_torrent_pending_web_seeds/postgres.sql"
+file = "migrations/0150_upload_job_accepted_articles/postgres.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 151
-description = "peer encryption prefer is named allowed"
+description = "upload jobs keep the servers they chose"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0151_torrent_encryption_allowed/sqlite.sql"
+file = "migrations/0151_upload_job_servers/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0151_torrent_encryption_allowed/postgres.sql"
+file = "migrations/0151_upload_job_servers/postgres.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 152
-description = "web seeds the operator named for a torrent with its metainfo"
+description = "failed upload jobs keep the reason and their last try"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0152_torrent_operator_web_seeds/sqlite.sql"
+file = "migrations/0152_upload_job_failure/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0152_torrent_operator_web_seeds/postgres.sql"
+file = "migrations/0152_upload_job_failure/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 153
+description = "web seeds a magnet holds before its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0153_torrent_pending_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0153_torrent_pending_web_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 154
+description = "peer encryption prefer is named allowed"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0154_torrent_encryption_allowed/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0154_torrent_encryption_allowed/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 155
+description = "web seeds the operator named for a torrent with its metainfo"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0155_torrent_operator_web_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0155_torrent_operator_web_seeds/postgres.sql"
 engine = "postgres"
 scope = "all"

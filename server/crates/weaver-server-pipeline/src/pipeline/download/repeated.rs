@@ -601,6 +601,7 @@ mod tests {
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         }
     }
 

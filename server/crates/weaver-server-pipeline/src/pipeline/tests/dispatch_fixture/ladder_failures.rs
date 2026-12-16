@@ -41,6 +41,7 @@ async fn answer_nntp(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }

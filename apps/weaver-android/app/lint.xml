@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver -->
+<!--
+  The design fixes compileSdk and targetSdk at 36 and the ABIs at arm64-v8a and
+  armeabi-v7a. These checks report exactly those choices, and the newest
+  androidx.core, which needs compileSdk 37. They stay visible in the report as
+  information instead of failing the build. Every other check is an error.
+-->
+<lint>
+    <issue id="OldTargetApi" severity="informational" />
+    <issue id="GradleDependency" severity="informational" />
+    <issue id="ChromeOsAbiSupport" severity="informational" />
+</lint>

@@ -11,6 +11,7 @@ export const nextSv: LocaleDictionary = {
   "next.nav.monitoring": "Övervakning",
   "next.nav.logs": "Loggar",
   "next.nav.analyzer": "Analysverktyg",
+  "next.nav.thisDevice": "Den här enheten",
   "next.shell.closeNavigation": "Stäng navigering",
   "next.shell.openNavigation": "Öppna navigering",
   "next.shell.signOut": "Logga ut",
@@ -65,6 +66,7 @@ export const nextSv: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} misslyckanden i rad",
   "next.attention.quotaReached": "Leverantörskvoten är nådd",
   "next.attention.scheduleHold": "Nedladdningar hålls kvar av ett schema",
+  "next.attention.waitingForWifi": "Väntar på wifi",
   "next.attention.resumes": "återupptas {{time}}",
   "next.provider.state.healthy": "felfri",
   "next.provider.state.degraded": "försämrad",
@@ -549,6 +551,7 @@ export const nextSv: LocaleDictionary = {
   "next.analyzer.report": "Rapport",
   "next.job.download": "Ladda ner",
   "next.job.downloadFileTitle": "Ladda ner {{name}}",
+  "next.job.openFileTitle": "Öppna {{name}}",
   "next.job.fileSaving": "Sparar {{name}}",
   "next.job.copiedPath": "Kopierade sökvägen till {{name}}",
   "next.job.copy": "Kopiera",
@@ -2387,6 +2390,10 @@ export const nextSv: LocaleDictionary = {
     "{{profile}} kontrollerar DNSSEC, och bara en WireGuard-tunnels uppslag kan kontrolleras, så den här grenens anslutningar misslyckas.",
   "next.networking.flow.dnsEditProfile": "Redigera DNS-profilen {{profile}}",
   "next.networking.flow.dnsEditList": "Redigera DNS-serverlistan {{list}}",
+  "next.networking.flow.fallbackInUse": "Reserv används",
+  "next.networking.flow.fallbacks.one": "{{count}} reserv",
+  "next.networking.flow.fallbacks.other": "{{count}} reserver",
+  "next.networking.flow.noFallback": "Ingen reserv",
   "next.networking.flow.killSwitchNote": "ingen proxy, och direkt är av",
   "next.networking.flow.pool": "Pool",
   "next.networking.flow.poolRung": "{{name}} · pool",
@@ -2637,6 +2644,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Hålls kvar av en paus",
   "next.torrents.stated.HELD_SCHEDULED": "Hålls kvar av schemat",
   "next.torrents.stated.HELD_SPEED_TEST": "Hålls kvar för ett hastighetstest",
+  "next.torrents.stated.HELD_WIFI": "Hålls tills wifi är tillbaka",
   "next.torrents.stated.FETCH_TRACKERS": "Frågar spårare efter jämlikar",
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frågar spårare, DHT och LSD efter jämlikar",
@@ -2829,6 +2837,8 @@ export const nextSv: LocaleDictionary = {
   "next.addNzb.link": "Länk",
   "next.addNzb.paused": "Lägg till pausad",
   "next.addNzb.existingDir": "Återuppta från",
+  "next.addNzb.chooseFile": "Välj fil",
+  "next.addNzb.pasteLink": "Klistra in länk",
   "next.networking.egress.quota": "Kvot",
   "next.networking.egress.enabled": "Aktiverad",
   "next.networking.egress.systemHelp":
@@ -3183,6 +3193,8 @@ export const nextSv: LocaleDictionary = {
   "next.overview.dataPeriods":
     "vecka {{week}} · månad {{month}} · totalt {{all}}",
   "next.overview.last30": "Senaste 30 dagarna",
+  "next.overview.minuteAgo": "för 1 min sedan",
+  "next.overview.speedTrail": "Nedladdningshastighet den senaste minuten",
   "next.overview.allUp": "alla uppe",
   "next.overview.downloads": "Nedladdningar",
   "next.overview.running": "Körs",
@@ -3661,4 +3673,85 @@ export const nextSv: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Av: postningar går ut på en egen rutt, som anges nedan.",
   "next.providers.testPosting": "Testa postningsrutten",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Servern hade anslutningsfel; väntar på att ansluta igen",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Servern ger ingen anslutning just nu; försöker snart igen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Servern nekade inloggningen; väntar på att försöka igen",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Servern nekade postning; väntar på att försöka igen",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Alla servrar nekade kontot eller dess inloggning",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Alla servrar nekade postning",
+  "next.posting.reason.REJECTED":
+    "Servern avvisade en artikel, även under ett nytt Message-ID",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "En artikel hittades aldrig på servern efter postningen",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "En artikel skickades om för många gånger efter serverfel",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Servern svarade med fel på en artikel för många gånger",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "En artikels anslutning bröts för många gånger",
+  "next.posting.reason.INPUT_CHANGED": "En indatafil ändrades under postningen",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "En indatafil kunde inte läsas under postningen",
+  "next.posting.lastTry": "Senaste försök",
+  "next.posting.lastTry.server": "Server",
+  "next.posting.lastTry.stage": "Steg",
+  "next.posting.lastTry.reply": "Senaste svar",
+  "next.posting.lastTry.sends": "Sändningar",
+  "next.posting.stage.DIAL": "Ansluter",
+  "next.posting.stage.LOGIN": "Loggar in",
+  "next.posting.stage.AT_POST": "Vid POST",
+  "next.posting.stage.SENDING": "Skickar artikeln",
+  "next.posting.stage.AWAITING_REPLY": "Väntar på svaret",
+  "next.posting.stage.CHECK": "Kontrollerar",
+  "next.posting.serverPostingRoute": "Postningsrutt: {{name}}",
+  "next.posting.serverDownloadRoute": "Nedladdningsrutt: {{name}}",
+  "next.posting.noPostingServers": "Ingen server får postas till.",
+  "next.posting.allPostingServers": "Alla servrar som tillåter postning",
+  "next.posting.useProfileServers": "Använd profilens servrar",
+  "next.posting.addServer": "Lägg till server",
+  "next.posting.removeServer": "Ta bort server",
+  "next.posting.serverMayNotPost": "Kan inte posta nu",
+  "next.posting.serverGone": "Server {{id}}, borttagen",
+  "next.posting.help.servers":
+    "Servrarna som jobbet postar till, i denna ordning. Om ingen är vald används alla servrar som tillåter postning, efter prioritet.",
+  "next.posting.help.profileServers":
+    "Servrarna som profilens jobb postar till, i denna ordning. Om ingen är vald används alla servrar som tillåter postning, efter prioritet.",
+  "next.posting.renamedTitle.one": "{{count}} fil får ett ändrat namn",
+  "next.posting.renamedTitle.other": "{{count}} filer får ett ändrat namn",
+  "next.posting.renamedMore.one": "{{count}} till, visas inte",
+  "next.posting.renamedMore.other": "{{count}} till, visas inte",
+  "next.posting.renameReason.NOT_UTF8": "Inte UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Styrtecken",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Tillåts inte i PAR3",
+  "next.posting.renameReason.TOO_LONG": "För långt för en rubrikrad",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Samma namn som en annan fil",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Samma namn som en fil i en annan mapp",
+  "next.posting.renameSetName":
+    "I återställningsuppsättningen eller arkivet: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} systemfil utelämnad",
+  "next.posting.leftOutTitle.other": "{{count}} systemfiler utelämnade",
+  "next.posting.leftOutNote":
+    "Filer som operativsystemet lägger bredvid dina, till exempel .DS_Store eller Thumbs.db, postas inte.",
+  "next.posting.planFolders": "Mappar",
+  "next.posting.planFoldersKept":
+    "Filer postas under sina egna namn; bara återställningsuppsättningen eller arkivet behåller deras mappar.",
+  "next.posting.planFoldersLost":
+    "Filer postas under sina egna namn och inget behåller deras mappar: en nedladdning lägger alla i en mapp.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Mer",
+  "next.shell.mainNavigation": "Huvudnavigering",
+  "next.more.tools": "Verktyg",
+  "next.downloads.leftShort": "{{size}} kvar",
+  "next.downloads.left.one": "{{count}} nedladdning kvar",
+  "next.downloads.left.other": "{{count}} nedladdningar kvar",
+  "next.appearance.customProgress": "Anpassade",
 };

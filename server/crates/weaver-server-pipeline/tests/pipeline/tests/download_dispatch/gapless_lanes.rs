@@ -1005,3 +1005,242 @@ async fn a_lane_out_of_work_is_not_held_while_a_post_waits_for_its_server() {
     assert!(!post.join().unwrap(), "the post's wait ended on its stop");
     drop(permits);
 }
+
+// A client with one server of `connections` permits, never dialled here.
+fn client_with_connections(connections: usize) -> NntpClient {
+    NntpClient::new(NntpClientConfig {
+        servers: vec![weaver_nntp::pool::ServerPoolConfig {
+            server: weaver_nntp::ServerConfig {
+                host: "server0.example.invalid".into(),
+                port: 119,
+                tls: false,
+                ..Default::default()
+            },
+            max_connections: connections,
+            ..Default::default()
+        }],
+        max_idle_age: Duration::from_secs(300),
+        max_retries_per_server: 1,
+        soft_timeout: Duration::from_secs(1),
+    })
+}
+
+// A post on its own thread, waiting for a permit of server 0 as a posting
+// lane that found them all held does. Returns once the wait is counted on
+// the server; the thread answers whether a permit came back, or false on
+// the stop.
+fn post_waiting_for_server_0(
+    nntp: &Arc<NntpClient>,
+) -> (
+    std::thread::JoinHandle<bool>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let server = weaver_nntp::pool::ServerId(0);
+    let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let post = std::thread::spawn({
+        let nntp = Arc::clone(nntp);
+        move || {
+            let mut told = Some(waiting_tx);
+            let stop = std::future::poll_fn(move |context| {
+                if let Some(told) = told.take() {
+                    told.send(()).unwrap();
+                }
+                std::future::Future::poll(std::pin::Pin::new(&mut stop_rx), context).map(|_| ())
+            });
+            nntp.pool().wait_permit_returned(&[server], stop)
+        }
+    });
+    waiting_rx.recv().unwrap();
+    (post, stop_tx)
+}
+
+// A lane that refills without pause holds the only permit of server 0 when a
+// post begins to wait for it. The lane is given no more work at its next
+// refill: it finishes what it holds, parks out of work at the boundary
+// keeping its socket, and the post's recall takes the socket as it goes
+// idle. The post gets the permit. The work the lane was not given stays
+// queued, nothing is booked missing, and once the post has its permit and
+// lets it go a new lane is handed that work.
+#[tokio::test]
+async fn a_busy_lane_yields_its_connection_to_a_waiting_post_at_its_batch_boundary() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    pipeline.set_client(client_with_connections(1));
+    let job_id = JobId(41412);
+    pipeline
+        .add_files(job_id, "Yield To Post", "yield-to-post", 6)
+        .await;
+    let nntp = pipeline.nntp_client();
+    let server = weaver_nntp::pool::ServerId(0);
+
+    // The lane is fetching, and its connection holds the only permit.
+    let lane = pipeline.book_connected_lane(job_id, false);
+    let first = pipeline
+        .ask_sequential_refill(lane)
+        .try_recv()
+        .expect("answered at once")
+        .lease
+        .expect("the lane is handed work");
+    assert!(!first.works().is_empty());
+    let socket = nntp.pool().try_acquire_blocking_permit(server).unwrap();
+    assert_eq!(
+        nntp.pool().server_load(0).0,
+        0,
+        "the lane holds the only permit"
+    );
+    let queued_at_yield = queued(&pipeline, job_id);
+    assert!(queued_at_yield > 0, "work is left behind the lane's batch");
+
+    let (post, _stop) = post_waiting_for_server_0(&nntp);
+    assert_eq!(nntp.pool().post_waiters(server), 1);
+    assert_eq!(nntp.pool().unserved_post_waits(server), 1);
+
+    // The refill the lane sends before its pipe runs dry is denied: it is
+    // given nothing more, and nothing leaves the queue.
+    let answer = pipeline
+        .ask_sequential_refill(lane)
+        .try_recv()
+        .expect("a lane yielding to a post is answered at once");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work(), "parks keeping its socket");
+    assert_eq!(pipeline.lanes_yielding_to_posts(), 1);
+    assert_eq!(queued(&pipeline, job_id), queued_at_yield);
+
+    // It finishes what it holds; its drain-point retry is denied too.
+    pipeline.note_all_lane_results_arrived(lane, job_id);
+    let answer = pipeline
+        .ask_sequential_refill(lane)
+        .try_recv()
+        .expect("the retry is answered at once");
+    assert!(answer.lease.is_none());
+    assert!(answer.parked_for_no_work());
+    assert_eq!(queued(&pipeline, job_id), queued_at_yield);
+
+    // The lane parks and its socket goes idle: the post's recall takes it,
+    // and the socket's permit goes back to the post.
+    pipeline.park_lane_no_work(lane);
+    assert_eq!(pipeline.lanes_yielding_to_posts(), 0);
+    let (recalled_tx, recalled_rx) = std::sync::mpsc::channel();
+    socket.mark_idle_for_test(Arc::new(move |id| recalled_tx.send(id).unwrap()));
+    recalled_rx
+        .try_recv()
+        .expect("the idle socket is recalled for the waiting post");
+    assert_eq!(nntp.pool().unserved_post_waits(server), 0);
+    drop(socket);
+    assert!(post.join().unwrap(), "the post's wait ended on the permit");
+    assert_eq!(nntp.pool().post_waiters(server), 0);
+
+    // The post takes the permit, posts, and lets it go.
+    let posting = nntp
+        .pool()
+        .hold_post_lane_for_test(server)
+        .expect("the permit the lane gave up is free for the post");
+    assert_eq!(nntp.pool().server_load(0).0, 0);
+    drop(posting);
+
+    // The work the lane was not given is fetched after the post.
+    let next = pipeline.book_connected_lane(job_id, false);
+    let lease = pipeline
+        .ask_sequential_refill(next)
+        .try_recv()
+        .expect("answered at once")
+        .lease
+        .expect("the queued work is handed out once the post is done");
+    assert_eq!(lease.job_id(), job_id);
+    assert_eq!(
+        queued(&pipeline, job_id),
+        queued_at_yield - lease.works().len()
+    );
+    assert_eq!(pipeline.lost_articles(), 0, "nothing booked missing");
+}
+
+// With two permits of server 0 held by two busy lanes and one post waiting,
+// exactly one lane yields: the first to refill. The other keeps being
+// handed work.
+#[tokio::test]
+async fn one_waiting_post_takes_one_lane_out_of_two() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::scheduler(&temp_dir).await;
+    pipeline.set_client(client_with_connections(2));
+    let job_id = JobId(41413);
+    pipeline
+        .add_files(job_id, "One Of Two", "one-of-two", 64)
+        .await;
+    let nntp = pipeline.nntp_client();
+    let server = weaver_nntp::pool::ServerId(0);
+
+    let lanes = [
+        pipeline.book_connected_lane(job_id, false),
+        pipeline.book_connected_lane(job_id, false),
+    ];
+    let mut sockets = Vec::new();
+    for lane in lanes {
+        pipeline
+            .ask_sequential_refill(lane)
+            .try_recv()
+            .expect("answered at once")
+            .lease
+            .expect("each lane is handed work");
+        sockets.push(nntp.pool().try_acquire_blocking_permit(server).unwrap());
+    }
+    assert_eq!(
+        nntp.pool().server_load(0).0,
+        0,
+        "the lanes hold both permits"
+    );
+
+    let (post, stop) = post_waiting_for_server_0(&nntp);
+    assert_eq!(nntp.pool().unserved_post_waits(server), 1);
+
+    let yielded = pipeline
+        .ask_sequential_refill(lanes[0])
+        .try_recv()
+        .expect("answered at once");
+    assert!(yielded.lease.is_none());
+    assert!(yielded.parked_for_no_work());
+
+    // The other lane is not asked: one post, one lane. It is handed work at
+    // each refill while the first lane winds down.
+    for _ in 0..2 {
+        pipeline.note_all_lane_results_arrived(lanes[1], job_id);
+        let kept = pipeline
+            .ask_sequential_refill(lanes[1])
+            .try_recv()
+            .expect("answered at once");
+        let queued_now = queued(&pipeline, job_id);
+        let kept = kept.lease.as_ref().unwrap_or_else(|| {
+            panic!(
+                "the second lane keeps fetching; parked for no work: {}, probe: {}, queued: {queued_now}",
+                kept.parked_for_no_work(),
+                kept.yielded_to_probe()
+            )
+        });
+        assert!(!kept.works().is_empty());
+    }
+    assert_eq!(pipeline.lanes_yielding_to_posts(), 1);
+
+    // The first lane stays asked while the post still needs it.
+    pipeline.note_all_lane_results_arrived(lanes[0], job_id);
+    let again = pipeline
+        .ask_sequential_refill(lanes[0])
+        .try_recv()
+        .expect("answered at once");
+    assert!(again.lease.is_none());
+    assert!(again.parked_for_no_work());
+
+    stop.send(()).unwrap();
+    assert!(!post.join().unwrap(), "the post's wait ended on its stop");
+    assert_eq!(nntp.pool().unserved_post_waits(server), 0);
+
+    // With no post waiting, the lane asked to yield is handed work again.
+    let resumed = pipeline
+        .ask_sequential_refill(lanes[0])
+        .try_recv()
+        .expect("answered at once")
+        .lease
+        .expect("no post waits; the lane is handed work");
+    assert!(!resumed.works().is_empty());
+    assert_eq!(pipeline.lanes_yielding_to_posts(), 0);
+    drop(sockets);
+}

@@ -50,6 +50,8 @@ import {
 } from "@/next/components/controls";
 import { RecordEditor } from "@/next/components/RecordEditor";
 import { GridRow, RowIconButton } from "@/next/components/rows";
+import { useTouchLayout } from "@/next/components/use-touch-layout";
+import { RecordCard } from "@/next/components/cards";
 import { cn } from "@/lib/utils";
 import {
   EM_DASH,
@@ -100,7 +102,9 @@ const TRACKER_COLUMNS = {
   sm: "minmax(0,1.2fr) 150px 88px 56px 64px 56px minmax(0,1fr) max-content",
 };
 const FILE_COLUMNS = {
-  base: "14px minmax(0,1fr) 72px 120px",
+  // Below sm the box column is a finger wide, and the progress and rename
+  // sit under the name, which wraps.
+  base: "44px minmax(0,1fr) 120px",
   sm: "14px minmax(0,1fr) 90px 72px 120px",
 };
 const LIMIT_COLUMNS = { base: "minmax(0,1fr) max-content" };
@@ -638,6 +642,7 @@ function TrackersBlock({
   onReport: (message: string) => void;
 }) {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [addState, addTrackers] = useMutation(ADD_TORRENT_TRACKERS_MUTATION);
   const [replaceState, replaceTrackers] = useMutation(
     REPLACE_TORRENT_TRACKERS_MUTATION,
@@ -731,40 +736,96 @@ function TrackersBlock({
     </>
   );
 
+  const actions = (
+    <span className="flex gap-2 wv-touch:flex-wrap">
+      <SmallAction disabled={busy} onClick={() => announce(null)}>
+        {t("next.torrent.reannounce")}
+      </SmallAction>
+      {/* A private torrent is never looked up on the DHT. */}
+      {torrent.private ? null : (
+        <SmallAction
+          disabled={busy}
+          onClick={() =>
+            void dhtAnnounce({ id: torrent.id }).then((result) =>
+              settle(result, onReport),
+            )
+          }
+        >
+          {t("next.torrent.dhtAnnounce")}
+        </SmallAction>
+      )}
+      <SmallAction
+        tone="accent"
+        onClick={() => open({ kind: "add", urls: "" })}
+      >
+        {t("next.torrent.addTrackers")}
+      </SmallAction>
+    </span>
+  );
+
   return (
     <DetailBlock
       id="trackers"
       title={t("next.torrent.trackers")}
       note={countLabel(t, "next.torrent.trackerCount", torrent.trackers.length)}
-      right={
-        <span className="flex gap-2">
-          <SmallAction disabled={busy} onClick={() => announce(null)}>
-            {t("next.torrent.reannounce")}
-          </SmallAction>
-          {/* A private torrent is never looked up on the DHT. */}
-          {torrent.private ? null : (
-            <SmallAction
-              disabled={busy}
-              onClick={() =>
-                void dhtAnnounce({ id: torrent.id }).then((result) =>
-                  settle(result, onReport),
-                )
-              }
-            >
-              {t("next.torrent.dhtAnnounce")}
-            </SmallAction>
-          )}
-          <SmallAction
-            tone="accent"
-            onClick={() => open({ kind: "add", urls: "" })}
-          >
-            {t("next.torrent.addTrackers")}
-          </SmallAction>
-        </span>
-      }
+      right={touch ? undefined : actions}
     >
+      {touch ? actions : null}
       {torrent.trackers.length === 0 ? (
         <span className="text-[12.5px] text-wv-muted">{EM_DASH}</span>
+      ) : touch ? (
+        <div className="-mx-4 flex flex-col [&>*:last-child]:border-b-0">
+          {torrent.trackers.map((tracker) => (
+            <RecordCard
+              key={`${tracker.tier}-${tracker.url}`}
+              opens={false}
+              rowProps={{
+                "data-testid": torrentIds.tracker(tracker.url),
+                title: tracker.url,
+              }}
+              model={{
+                name: tracker.url,
+                title: (
+                  <span className="[overflow-wrap:anywhere] whitespace-normal text-[13px]">
+                    {tracker.url}
+                  </span>
+                ),
+                status: (
+                  <span
+                    data-testid={torrentIds.trackerStatus(
+                      tracker.updating ? "UPDATING" : tracker.status,
+                    )}
+                  >
+                    {t(
+                      tracker.updating
+                        ? "next.torrent.tracker.UPDATING"
+                        : `next.torrent.tracker.${tracker.status}`,
+                    )}
+                  </span>
+                ),
+                lines: [
+                  <span key="counts">
+                    {t("next.torrent.seeds")} {count(tracker.seeders)} ·{" "}
+                    {t("next.torrent.trackerLeeches")} {count(tracker.leechers)}{" "}
+                    · {t("next.torrent.peers")} {count(tracker.announcedPeers)}
+                  </span>,
+                  ...(tracker.message
+                    ? [
+                        <span key="message" className="text-wv-tertiary">
+                          {tracker.message}
+                        </span>,
+                      ]
+                    : []),
+                ],
+                actions: (
+                  <span className="flex flex-col gap-2 [&>*]:w-full">
+                    {rowActions(tracker)}
+                  </span>
+                ),
+              }}
+            />
+          ))}
+        </div>
       ) : (
         <>
           <GridRow
@@ -1150,6 +1211,7 @@ function FilesBlock({
             <CheckBox
               label={t("next.torrent.selectFiles")}
               checked={allPicked}
+              className="wv-touch:min-h-11 wv-touch:w-full"
               onChange={() =>
                 setPicked(
                   allPicked
@@ -1180,7 +1242,7 @@ function FilesBlock({
             <span className={`hidden text-right sm:block ${heading}`}>
               {t("table.size")}
             </span>
-            <span className={`text-right ${heading}`}>
+            <span className={`text-right max-sm:hidden ${heading}`}>
               {t("table.progress")}
             </span>
             <span className={heading}>{t("table.priority")}</span>
@@ -1192,7 +1254,7 @@ function FilesBlock({
               columns={FILE_COLUMNS}
               gap={14}
               selected={picked.has(file.index)}
-              className="h-[38px] border-t border-wv-hairline"
+              className="h-[38px] border-t border-wv-hairline wv-touch:h-auto wv-touch:min-h-[52px] wv-touch:py-1"
               title={
                 file.path === file.originalPath
                   ? file.path
@@ -1203,11 +1265,12 @@ function FilesBlock({
                 label={t("next.common.selectItem", { name: file.path })}
                 checked={picked.has(file.index)}
                 onChange={() => pick(file.index)}
+                className="max-sm:col-start-1 max-sm:row-span-2 max-sm:row-start-1 wv-touch:min-h-11 wv-touch:w-full"
               />
-              <span className="flex min-w-0 items-center gap-1">
+              <span className="flex min-w-0 items-center gap-1 max-sm:contents wv-touch:[&>button]:col-start-2 wv-touch:[&>button]:row-start-2 wv-touch:[&>button]:size-11 wv-touch:[&>button]:justify-self-end">
                 <span
                   data-testid={torrentIds.filePath}
-                  className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg"
+                  className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg max-sm:col-start-2 max-sm:row-start-1 wv-touch:whitespace-normal wv-touch:[overflow-wrap:anywhere]"
                 >
                   {file.path}
                 </span>
@@ -1224,7 +1287,7 @@ function FilesBlock({
               </span>
               <span
                 data-testid={torrentIds.fileProgress}
-                className="text-right font-wv-mono text-[12px] text-wv-muted"
+                className="text-right font-wv-mono max-sm:col-start-2 max-sm:row-start-2 max-sm:text-left text-[12px] text-wv-muted"
               >
                 {`${(file.progress * 100).toFixed(1)}%`}
               </span>
@@ -1234,7 +1297,7 @@ function FilesBlock({
                 options={levels}
                 disabled={prioritiesState.fetching}
                 onChange={(priority) => void prioritize([file.index], priority)}
-                className="h-[28px] w-full min-w-0 text-[12.5px]"
+                className="h-[28px] w-full min-w-0 text-[12.5px] max-sm:col-start-3 max-sm:row-span-2 max-sm:row-start-1"
               />
             </GridRow>
           ))}
@@ -1277,13 +1340,13 @@ function FilesBlock({
                   testId={torrentIds.unpackedFile}
                   columns={FILE_COLUMNS}
                   gap={14}
-                  className="h-[38px] border-t border-wv-hairline"
+                  className="h-[38px] border-t border-wv-hairline wv-touch:h-auto wv-touch:min-h-[52px] wv-touch:py-1"
                   title={file.path}
                 >
-                  <span />
+                  <span className="max-sm:row-span-2" />
                   <span
                     data-testid={torrentIds.filePath}
-                    className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg"
+                    className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg wv-touch:whitespace-normal wv-touch:[overflow-wrap:anywhere]"
                   >
                     {file.path}
                   </span>
@@ -1292,11 +1355,11 @@ function FilesBlock({
                   </span>
                   <span
                     data-testid={torrentIds.fileProgress}
-                    className="text-right font-wv-mono text-[12px] text-wv-muted"
+                    className="text-right font-wv-mono text-[12px] text-wv-muted max-sm:col-start-2 max-sm:row-start-2 max-sm:text-left"
                   >
                     100.0%
                   </span>
-                  <span className="truncate text-[12.5px] text-wv-muted">
+                  <span className="truncate text-[12.5px] text-wv-muted max-sm:col-start-3 max-sm:row-span-2 max-sm:row-start-1">
                     {t("next.torrent.unpacked")}
                   </span>
                 </GridRow>

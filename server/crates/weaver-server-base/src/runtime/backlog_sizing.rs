@@ -71,10 +71,11 @@ impl BacklogSizing {
 // when there is one.
 pub fn backlog_memory_ceiling_bytes(profile: &SystemProfile) -> usize {
     let available_bytes = profile.memory.available_bytes.max(256 * 1024 * 1024);
-    match profile.memory.cgroup_limit {
-        Some(cgroup_limit) => available_bytes.min(cgroup_limit) as usize,
-        None => available_bytes as usize,
-    }
+    let ceiling = match profile.memory.cgroup_limit {
+        Some(cgroup_limit) => available_bytes.min(cgroup_limit),
+        None => available_bytes,
+    };
+    usize::try_from(ceiling).unwrap_or(usize::MAX)
 }
 
 // The decoded bytes that may be parked in memory outside the volume writers
@@ -112,7 +113,12 @@ pub fn decode_backlog_bytes(
 ) -> usize {
     const DECODE_BACKLOG_BASE_MULTIPLIER: usize = 3;
     const DECODE_BACKLOG_MEMORY_FRACTION: usize = 8;
-    const DECODE_BACKLOG_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+    // 4 GiB, or the whole address space where that is smaller.
+    const DECODE_BACKLOG_MAX_BYTES: usize = if (usize::MAX as u64) < (4u64 << 30) {
+        usize::MAX
+    } else {
+        (4u64 << 30) as usize
+    };
 
     // A full download wave (every lane's leased runway decoding at once) must
     // fit under the soft limit on machines with memory to spare, or the

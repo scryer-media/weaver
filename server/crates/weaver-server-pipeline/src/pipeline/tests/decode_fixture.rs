@@ -373,6 +373,7 @@ pub async fn submit_fused_layout_mismatch(
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::from([3]),
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }
@@ -396,6 +397,7 @@ pub async fn submit_streamed_failure(pipeline: &mut Pipeline, segment_id: Segmen
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }
@@ -421,6 +423,7 @@ pub async fn raw_download(
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
         .await;
 }

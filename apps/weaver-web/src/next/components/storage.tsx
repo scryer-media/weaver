@@ -105,7 +105,7 @@ export function StorageUsage({
 }
 
 /** The line said under figures the daemon doubts, and what it means in full. */
-const CAVEAT_NOTE: Record<StorageCapacityCaveat, string> = {
+export const CAVEAT_NOTE: Record<StorageCapacityCaveat, string> = {
   DOCKER_DESKTOP_FILE_SHARE: "next.storage.caveat.dockerDesktop",
 };
 const CAVEAT_DETAIL: Record<StorageCapacityCaveat, string> = {

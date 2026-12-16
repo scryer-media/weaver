@@ -33,6 +33,7 @@ pub(super) fn tail_work(segment_number: u32, retry_count: u32) -> DownloadWork {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     }
 }
 

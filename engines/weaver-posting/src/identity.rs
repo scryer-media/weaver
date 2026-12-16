@@ -270,15 +270,81 @@ fn hex(bytes: &[u8]) -> String {
 // `N`, `size` the file's bytes, and every `"` removed from the name so the
 // quotes around it stay the only ones.
 fn subject(file: &FileRef, name: &str, part: u32) -> String {
-    let width = file.total_files.to_string().len();
-    let name = name.replace('"', "");
-    format!(
-        "[{:0width$}/{}] - \"{name}\" yEnc ({part}/{}) {}",
-        file.index + 1,
-        file.total_files,
-        file.parts,
-        file.file_size,
-    )
+    let mut out = String::new();
+    let _ = write_subject(&mut out, file, name, part);
+    out
+}
+
+fn write_subject(out: &mut impl fmt::Write, file: &FileRef, name: &str, part: u32) -> fmt::Result {
+    let width = decimal_digits(u64::from(file.total_files));
+    write!(
+        out,
+        "[{:0width$}/{}] - \"",
+        u64::from(file.index) + 1,
+        file.total_files
+    )?;
+    for piece in name.split('"') {
+        out.write_str(piece)?;
+    }
+    write!(out, "\" yEnc ({part}/{}) {}", file.parts, file.file_size)
+}
+
+// How many decimal digits `value` is written in.
+fn decimal_digits(value: u64) -> usize {
+    value.checked_ilog10().map_or(1, |log| log as usize + 1)
+}
+
+// A writer that keeps only how many bytes it was given.
+struct Count(usize);
+
+impl fmt::Write for Count {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0 += text.len();
+        Ok(())
+    }
+}
+
+// A stand-in for a derived name: every derived name is this long, and a
+// line's length depends on nothing else of it.
+const DERIVED_NAME_SPAN: &str = "aaaaaaaaaaaaaaaaaaaa";
+const _: () = assert!(DERIVED_NAME_SPAN.len() == DERIVED_NAME_CHARS);
+
+// The widest lines any part of a file goes out under, measured without
+// allocating: what the last part's Subject value is, in octets, and the
+// yEnc name every part carries, or a name of the same length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidestLines<'a> {
+    pub subject_octets: usize,
+    pub yenc_name: &'a str,
+}
+
+impl IdentityPlan {
+    // The widest lines `file`'s parts take at this plan's level. Every
+    // field of a Subject but the part number is the same on every part of
+    // a file, and the part number is unpadded, so the last part's Subject
+    // is the widest; the same holds for `=ybegin`, whose `part=` is the
+    // only field that changes.
+    pub fn widest_lines<'a>(&self, file: &FileRef<'a>) -> WidestLines<'a> {
+        let mut count = Count(0);
+        let yenc_name = match self.obfuscation {
+            Obfuscation::None => {
+                let _ = write_subject(&mut count, file, file.real_name, file.parts);
+                file.real_name
+            }
+            Obfuscation::Names => {
+                let _ = write_subject(&mut count, file, DERIVED_NAME_SPAN, file.parts);
+                DERIVED_NAME_SPAN
+            }
+            Obfuscation::Full => {
+                count.0 = FULL_SUBJECT_CHARS;
+                DERIVED_NAME_SPAN
+            }
+        };
+        WidestLines {
+            subject_octets: count.0,
+            yenc_name,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -541,6 +541,7 @@ impl TorrentService {
             settings,
         )
         .torrent;
+        self.note_taking();
         let turned_on = enabled && !was.enabled;
         {
             let _turning = self.inner.turning.lock().await;
@@ -556,6 +557,7 @@ impl TorrentService {
                 self.turn(on).await;
             }
         }
+        self.note_taking();
         if turned_on {
             self.resume_wound_down().await;
         }
@@ -667,6 +669,7 @@ impl TorrentService {
         }
         self.inner.wind_down.send_replace(kept);
         self.inner.sessions.turn(enabled || kept.is_some()).await;
+        self.note_taking();
     }
 
     // A wind-down with nothing left running ends: torrents are off. Rung

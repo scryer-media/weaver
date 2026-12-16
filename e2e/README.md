@@ -24,6 +24,7 @@ suite is the criterion, not the workaround.
 - [Commands](#commands)
 - [What `full` runs](#what-full-runs)
 - [The product-behavior release gate](#the-product-behavior-release-gate)
+- [The Usenet posting gate](#the-usenet-posting-gate)
 - [Configuration](#configuration)
 - [Benchmarking and PGO](#benchmarking-and-pgo)
 - [Notes](#notes)
@@ -219,6 +220,61 @@ CSS. Setup state, external-system controls and runtime introspection are only
 reachable through the narrow helpers under `tests/support/`. Run
 `npm run typecheck` and the audits before adding a flow to the registry.
 
+## The Usenet posting gate
+
+`posting` checks Weaver's Usenet posting end to end against two strict posting
+NNTP servers. It is opt-in: `full`, `functional`, `release-gate` and every
+default profile leave it out.
+
+```bash
+task posting                      # every group
+task posting -- faults            # one group
+task posting -- rt-folder-tree    # one case
+```
+
+It needs an `e2e-nntp` that serves posting (`NNTP_POSTING`) and its test
+controls: v0.1.5, the default, or later. With an older version the gate stops
+with one line naming the missing server.
+
+Groups: `roundtrip`, `oracle`, `refusals`, `faults`, `checks`, `two-servers`,
+`lifecycle`, `route`, `with-downloads` and `web`. Each group runs on its own
+Compose project, ports, subnet and run directory, layered from
+`docker-compose.yml` and `docker-compose.posting.yml`. Groups run in parallel,
+`E2E_WEAVER_POSTING_GATE_JOBS` at a time (default 4, at most 8). Cases in a
+group run in order. Before each case both servers are recreated with an empty
+article store; groups other than `roundtrip`, `oracle` and `with-downloads`
+also restart Weaver. The report names the clean-state kind of every case.
+
+| Group | Checks |
+| --- | --- |
+| `roundtrip` | Posted sets download back byte for byte in Weaver, SABnzbd and NZBGet, with the NZB, store and privacy checks |
+| `oracle` | yEnc article bodies match Nyuu's for the same input |
+| `refusals` | Greeting, login and POST refusals, once and sticky |
+| `faults` | Every server fault the test server can inject, once and sticky, plus size, group and pacing limits |
+| `checks` | Article checks: hidden, late, never found and STAT refusals |
+| `two-servers` | Which server posts and checks, peered and not |
+| `lifecycle` | Pause, resume, cancel, restart mid-post, held, queued and posting turned off |
+| `route` | Posting through a proxy, and no direct connection when the proxy is down |
+| `with-downloads` | A post and a download at the same time |
+| `web` | A job made and resumed from the Upload pages, driven in the browser by `playwright-weaver/tests/ui-posting.spec.ts` |
+
+Every case is judged on the server's own store and log: each article stored
+once and none lost, the NZB matches the store, the set downloads back intact,
+no local name, path or user name appears in any stored byte (UTF-8 or
+UTF-16LE), and each article reached the server the case expects.
+
+A job lists its renamed files only while it is live, so each rename case
+holds the job on server A and reads them from the held job as well as from
+the plan.
+
+A run writes `posting-gate.json` and, per case, its evidence (plan, job, NZB,
+server events and metrics, deliveries, Weaver log) under
+`/tmp/weaver-e2e-posting-gate/<run>/` or `E2E_WEAVER_POSTING_GATE_ROOT`. It
+exits non-zero if any case fails or is blocked; a failing case does not stop
+the others. `E2E_WEAVER_POSTING_SEED` fixes the generated inputs,
+`E2E_WEAVER_POSTING_CASE_TIMEOUT` bounds one case (default 15m) and
+`E2E_KEEP_STACKS=1` keeps each group's stack.
+
 ## Configuration
 
 Everything is an environment variable; nothing is required for the default
@@ -230,7 +286,7 @@ Docker path.
 | `E2E_WEAVER_REPO` | parent of `E2E_DIR` | Weaver source tree for `cargo build` and the local image build |
 | `E2E_PROJECT` | `e2e` | Compose project name for the current run |
 | `E2E_WEAVER_IMAGE` | `ghcr.io/scryer-media/weaver:latest` | Weaver image for shared-stack runs; unset builds `weaver-e2e-weaver:local` from `E2E_WEAVER_REPO` |
-| `E2E_NNTP_MODULE_VERSION` | `v0.1.1` | Published `e2e-nntp` module version the fake NNTP image is built from |
+| `E2E_NNTP_MODULE_VERSION` | `v0.1.5` | Published `e2e-nntp` module version the fake NNTP image is built from |
 | `E2E_NNTP_SOURCE_DIR` | unset | Developer override: build the fake NNTP image from this local module root instead. Never guessed; a missing directory is an error |
 | `E2E_NNTP_PIPELINING` / `E2E_NNTP2_PIPELINING` | `0` | Advertise RFC 4644 `PIPELINING` per fake server |
 | `E2E_FIXTURES` | `auto` | How missing fixtures are obtained before seeding: `auto` fetches from the published corpus then generates what is still missing; `fetch` never generates; `off` does nothing |

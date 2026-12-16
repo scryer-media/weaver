@@ -24,7 +24,7 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
-use weaver_server_posting::{PostingClock, UploadActivity};
+use weaver_server_posting::{PostingClock, UPLOADS_UNAVAILABLE, UploadActivity};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentJobFormat, TorrentOptions,
     TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
@@ -56,7 +56,8 @@ pub struct TorrentCreateEnv {
     // The threads one hash runs on.
     pub threads: usize,
     pub clock: Arc<PostingClock>,
-    // Where whether a torrent job is left is kept for upload presence.
+    // Whether the server has uploads, and where whether a torrent job is
+    // left is kept for upload presence.
     pub activity: UploadActivity,
     // Called on a blocking thread at each point a run passes, for a test to
     // hold the run there.
@@ -68,6 +69,8 @@ pub struct TorrentCreateEnv {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPoint {
+    // Picked, before it is registered as running: no stop finds it yet.
+    Picked,
     // Registered as running, before the source is listed and hashed.
     Hashing,
     // The .torrent written, before its seeding is added.
@@ -100,6 +103,8 @@ pub fn hash_threads() -> usize {
 pub enum TorrentCreateError {
     #[error("torrents are switched off")]
     Disabled,
+    #[error("this server has no uploads")]
+    Unavailable,
     #[error("{0}")]
     Refused(#[from] CreateError),
     #[error("{0}")]
@@ -135,6 +140,7 @@ impl TorrentCreateError {
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Disabled => codes::TORRENTS_DISABLED,
+            Self::Unavailable => UPLOADS_UNAVAILABLE,
             Self::Refused(error) => codes::of(error),
             Self::Invalid(_) | Self::Store(StoreError::TorrentOptions(_)) => {
                 codes::TORRENT_OPTIONS_INVALID
@@ -317,14 +323,28 @@ impl Inner {
     }
 
     fn changed(&self) {
+        self.env.activity.job_changed();
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     fn on(&self) -> bool {
-        self.torrents
-            .as_ref()
-            .is_some_and(TorrentService::takes_new)
+        self.env.activity.available()
+            && self
+                .torrents
+                .as_ref()
+                .is_some_and(TorrentService::takes_new)
+    }
+
+    // Refuses what is done only while jobs are made.
+    fn check_on(&self) -> Result<(), TorrentCreateError> {
+        if !self.env.activity.available() {
+            return Err(TorrentCreateError::Unavailable);
+        }
+        if !self.on() {
+            return Err(TorrentCreateError::Disabled);
+        }
+        Ok(())
     }
 
     // Read again whether a torrent job is left, after one is made or goes.
@@ -432,7 +452,7 @@ impl TorrentCreateService {
         if let Some(torrents) = &service.inner.torrents {
             tasks.push(tokio::spawn(watch_switch(
                 Arc::clone(&service.inner),
-                torrents.snapshot().subscribe(),
+                torrents.taking(),
             )));
         }
         *service
@@ -492,9 +512,7 @@ impl TorrentCreateService {
         &self,
         request: TorrentRequest,
     ) -> Result<TorrentPreview, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         check_request(&request)?;
         blocking(move || {
             let (listing, plan) = lay_out(&request)?;
@@ -509,9 +527,7 @@ impl TorrentCreateService {
         &self,
         mut request: TorrentRequest,
     ) -> Result<UploadJobRow, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         // A URL listed again, in any tier, keeps its first place only, as
         // libtorrent's `create_torrent::add_tracker` keeps it.
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
@@ -543,6 +559,7 @@ impl TorrentCreateService {
                     plan_format: snapshot::SNAPSHOT_FORMAT,
                     plan: snapshot::encode(&listing),
                     tags: request.tags.clone(),
+                    servers: Vec::new(),
                 },
                 options,
                 texts_of(&request),
@@ -570,9 +587,7 @@ impl TorrentCreateService {
         mut request: TorrentRequest,
         error: (String, String),
     ) -> Result<UploadJobRow, TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
         check_request(&request)?;
         let inner = Arc::clone(&self.inner);
@@ -615,12 +630,14 @@ impl TorrentCreateService {
                     plan_format: snapshot::SNAPSHOT_FORMAT,
                     plan: Vec::new(),
                     tags: request.tags.clone(),
+                    servers: Vec::new(),
                 },
                 options,
                 texts_of(&request),
                 now,
                 error,
             )?;
+            inner.count_jobs();
             drop(control);
             inner
                 .store
@@ -664,9 +681,7 @@ impl TorrentCreateService {
     // Resume paused job `id`: it goes back to the queue and is hashed from
     // its start. Refused while torrents are off.
     pub async fn resume(&self, id: u64) -> Result<(), TorrentCreateError> {
-        if !self.inner.on() {
-            return Err(TorrentCreateError::Disabled);
-        }
+        self.inner.check_on()?;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
             let _control = inner.control();
@@ -756,6 +771,16 @@ impl TorrentCreateService {
         Ok(())
     }
 
+    // The source of torrent job `id`, as it was given when it was made.
+    pub async fn source_path(&self, id: u64) -> Result<String, TorrentCreateError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            inner.torrent_job(id)?;
+            Ok(inner.torrent_row(id)?.options.source_path)
+        })
+        .await
+    }
+
     // The .torrent job `id` made: its name for a download, and its bytes,
     // checked against the length and hash the job recorded.
     pub async fn torrent_file(&self, id: u64) -> Result<(String, Bytes), TorrentCreateError> {
@@ -775,13 +800,16 @@ impl TorrentCreateService {
     // Add the tracker's copy of the torrent job `id` made, as a private
     // tracker hands one back: the same data seeds under it in place of the
     // made one. A copy of other data is refused, and nothing is added or
-    // changed. Refused while torrents are off.
+    // changed. Refused while torrents are off. It seeds where the job's
+    // source lies, whoever asks: an entry point checks its caller against
+    // `source_path` first.
     pub async fn add_tracker_copy(
         &self,
         id: u64,
         copy: Vec<u8>,
     ) -> Result<TrackerCopyOutcome, TorrentCreateError> {
-        let Some(torrents) = self.inner.torrents.clone().filter(|_| self.inner.on()) else {
+        self.inner.check_on()?;
+        let Some(torrents) = self.inner.torrents.clone() else {
             return Err(TorrentCreateError::Disabled);
         };
         if copy.len() > MAX_TORRENT_FILE_BYTES {
@@ -1055,24 +1083,21 @@ fn settle(
             elapsed_ms: elapsed,
             ..row.counters
         },
-        total_articles: None,
+        totals: None,
+        failure: None,
         error,
         nzb: None,
     }
 }
 
-// Each change of the torrent client: when torrents go off the run under
-// way stops and its job goes back to the queue; when they come on the
-// runner is rung. Only a change of the switch acts.
-async fn watch_switch(inner: Arc<Inner>, mut changes: watch::Receiver<u64>) {
-    let mut was = inner.on();
-    while changes.changed().await.is_ok() {
-        let on = inner.on();
-        if on == was {
-            continue;
-        }
-        was = on;
-        if !on && let Some(live) = &inner.control().running {
+// Each turn of the torrent switch: when torrents go off the run under way
+// stops and its job goes back to the queue; when they come on the runner is
+// rung.
+async fn watch_switch(inner: Arc<Inner>, mut taking: watch::Receiver<bool>) {
+    while taking.changed().await.is_ok() {
+        if !*taking.borrow_and_update()
+            && let Some(live) = &inner.control().running
+        {
             live.stop(StopReason::Off);
         }
         inner.wake.notify_one();
@@ -1127,7 +1152,8 @@ enum Begun {
     // Its saved listing could not be read back: it failed, and the next job
     // is picked.
     Unreadable,
-    // Nothing to start: gone, or no longer queued.
+    // Nothing to start: gone, no longer queued, or the runner is stopping
+    // or torrents went off since it was picked.
     Not,
 }
 
@@ -1135,7 +1161,16 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
     let begun = {
         let inner = Arc::clone(inner);
         blocking(move || {
+            #[cfg(test)]
+            if let Some(hold) = &inner.env.hold {
+                hold(RunPoint::Picked);
+            }
             let mut control = inner.control();
+            // A shutdown or switch-off that came since the pick found no run
+            // to stop; one that comes later finds this one registered.
+            if !inner.on() || inner.stopping.load(Ordering::Acquire) {
+                return Ok(Begun::Not);
+            }
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };

@@ -11,6 +11,7 @@ export const nextFi: LocaleDictionary = {
   "next.nav.monitoring": "Valvonta",
   "next.nav.logs": "Lokit",
   "next.nav.analyzer": "Analysaattori",
+  "next.nav.thisDevice": "Tämä laite",
   "next.shell.closeNavigation": "Sulje navigointi",
   "next.shell.openNavigation": "Avaa navigointi",
   "next.shell.signOut": "Kirjaudu ulos",
@@ -66,6 +67,7 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",
   "next.provider.state.degraded": "heikentynyt",
@@ -555,6 +557,7 @@ export const nextFi: LocaleDictionary = {
   "next.analyzer.report": "Raportti",
   "next.job.download": "Lataa",
   "next.job.downloadFileTitle": "Lataa {{name}}",
+  "next.job.openFileTitle": "Avaa {{name}}",
   "next.job.fileSaving": "Tallennetaan {{name}}",
   "next.job.copiedPath": "Polku kopioitu: {{name}}",
   "next.job.copy": "Kopioi",
@@ -2421,6 +2424,10 @@ export const nextFi: LocaleDictionary = {
     "{{profile}} tarkistaa DNSSEC:n, ja vain WireGuard-tunnelin hakuja voidaan tarkistaa, joten tämän haaran yhteydet epäonnistuvat.",
   "next.networking.flow.dnsEditProfile": "Muokkaa DNS-profiilia {{profile}}",
   "next.networking.flow.dnsEditList": "Muokkaa DNS-palvelinluetteloa {{list}}",
+  "next.networking.flow.fallbackInUse": "Varareitti käytössä",
+  "next.networking.flow.fallbacks.one": "{{count}} varareitti",
+  "next.networking.flow.fallbacks.other": "{{count}} varareittiä",
+  "next.networking.flow.noFallback": "Ei varareittiä",
   "next.networking.flow.killSwitchNote":
     "ei välityspalvelinta, ja suora yhteys on pois päältä",
   "next.networking.flow.pool": "Pooli",
@@ -2679,6 +2686,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.HELD_MANUAL": "Pidossa keskeytyksen vuoksi",
   "next.torrents.stated.HELD_SCHEDULED": "Pidossa aikataulun vuoksi",
   "next.torrents.stated.HELD_SPEED_TEST": "Pidossa nopeustestin ajan",
+  "next.torrents.stated.HELD_WIFI": "Pidossa, kunnes Wi-Fi palaa",
   "next.torrents.stated.FETCH_TRACKERS":
     "Kysytään vertaisia seurantapalvelimilta",
   "next.torrents.stated.FETCH_DISCOVERY":
@@ -2874,6 +2882,8 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.link": "Linkki",
   "next.addNzb.paused": "Lisää keskeytettynä",
   "next.addNzb.existingDir": "Jatka hakemistosta",
+  "next.addNzb.chooseFile": "Valitse tiedosto",
+  "next.addNzb.pasteLink": "Liitä linkki",
   "next.networking.egress.quota": "Kiintiö",
   "next.networking.egress.enabled": "Käytössä",
   "next.networking.egress.systemHelp":
@@ -3230,6 +3240,8 @@ export const nextFi: LocaleDictionary = {
   "next.overview.dataPeriods":
     "viikko {{week}} · kuukausi {{month}} · kaikki {{all}}",
   "next.overview.last30": "Viimeiset 30 päivää",
+  "next.overview.minuteAgo": "1 min sitten",
+  "next.overview.speedTrail": "Latausnopeus viimeisen minuutin ajalta",
   "next.overview.allUp": "kaikki ylhäällä",
   "next.overview.downloads": "Lataukset",
   "next.overview.running": "Käynnissä",
@@ -3706,4 +3718,86 @@ export const nextFi: LocaleDictionary = {
   "next.providers.postingDownloadRouteHelp":
     "Pois päältä postaukset lähtevät omaa reittiään, joka asetetaan alla.",
   "next.providers.testPosting": "Testaa postausreitti",
+  "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
+    "Palvelimella oli yhteysvirheitä; odotetaan uutta yhteysyritystä",
+  "next.posting.hold.POSTING_HELD_SERVER_BUSY":
+    "Palvelin ei anna nyt yhteyttä; yritetään pian uudelleen",
+  "next.posting.hold.POSTING_HELD_SERVER_REFUSED":
+    "Palvelin hylkäsi kirjautumisen; odotetaan uutta yritystä",
+  "next.posting.hold.POSTING_HELD_NOT_PERMITTED":
+    "Palvelin hylkäsi postauksen; odotetaan uutta yritystä",
+  "next.posting.errorCode.POSTING_SERVER_REFUSED":
+    "Kaikki palvelimet hylkäsivät tilin tai sen kirjautumisen",
+  "next.posting.errorCode.POSTING_NOT_PERMITTED":
+    "Kaikki palvelimet hylkäsivät postauksen",
+  "next.posting.reason.REJECTED":
+    "Palvelin hylkäsi artikkelin myös uudella Message-ID:llä",
+  "next.posting.reason.CHECK_NEVER_FOUND":
+    "Artikkelia ei löytynyt palvelimelta postauksen jälkeen",
+  "next.posting.reason.RESENDS_EXHAUSTED":
+    "Artikkeli lähetettiin liian monta kertaa palvelinvirheiden jälkeen",
+  "next.posting.reason.SERVER_ERRORS_EXHAUSTED":
+    "Palvelin vastasi artikkeliin virheellä liian monta kertaa",
+  "next.posting.reason.LOST_SENDS_EXHAUSTED":
+    "Artikkelin yhteys katkesi liian monta kertaa",
+  "next.posting.reason.INPUT_CHANGED":
+    "Syötetiedosto muuttui postauksen aikana",
+  "next.posting.reason.INPUT_UNREADABLE":
+    "Syötetiedostoa ei voitu lukea postauksen aikana",
+  "next.posting.lastTry": "Viimeisin yritys",
+  "next.posting.lastTry.server": "Palvelin",
+  "next.posting.lastTry.stage": "Vaihe",
+  "next.posting.lastTry.reply": "Viimeisin vastaus",
+  "next.posting.lastTry.sends": "Lähetykset",
+  "next.posting.stage.DIAL": "Yhdistetään",
+  "next.posting.stage.LOGIN": "Kirjaudutaan",
+  "next.posting.stage.AT_POST": "POST-komennossa",
+  "next.posting.stage.SENDING": "Lähetetään artikkelia",
+  "next.posting.stage.AWAITING_REPLY": "Odotetaan vastausta",
+  "next.posting.stage.CHECK": "Tarkistetaan",
+  "next.posting.serverPostingRoute": "Postausreitti: {{name}}",
+  "next.posting.serverDownloadRoute": "Latausreitti: {{name}}",
+  "next.posting.noPostingServers": "Mikään palvelin ei salli postausta.",
+  "next.posting.allPostingServers": "Kaikki postauksen sallivat palvelimet",
+  "next.posting.useProfileServers": "Käytä profiilin palvelimia",
+  "next.posting.addServer": "Lisää palvelin",
+  "next.posting.removeServer": "Poista palvelin",
+  "next.posting.serverMayNotPost": "Ei voi postata nyt",
+  "next.posting.serverGone": "Palvelin {{id}}, poistettu",
+  "next.posting.help.servers":
+    "Palvelimet, joille työ postaa, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
+  "next.posting.help.profileServers":
+    "Palvelimet, joille profiilin työt postaavat, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
+  "next.posting.renamedTitle.one": "{{count}} tiedosto saa muutetun nimen",
+  "next.posting.renamedTitle.other": "{{count}} tiedostoa saa muutetun nimen",
+  "next.posting.renamedMore.one": "{{count}} muu, ei luettelossa",
+  "next.posting.renamedMore.other": "{{count}} muuta, ei luettelossa",
+  "next.posting.renameReason.NOT_UTF8": "Ei UTF-8",
+  "next.posting.renameReason.CONTROL_CHARACTER": "Ohjausmerkki",
+  "next.posting.renameReason.NOT_ALLOWED_IN_PAR3": "Ei sallittu PAR3:ssa",
+  "next.posting.renameReason.TOO_LONG": "Liian pitkä otsakeriville",
+  "next.posting.renameReason.DUPLICATE_AFTER_CLEANING":
+    "Sama nimi kuin toisella tiedostolla",
+  "next.posting.renameReason.SAME_NAME_IN_ANOTHER_FOLDER":
+    "Sama nimi kuin toisen kansion tiedostolla",
+  "next.posting.renameSetName": "Palautusjoukossa tai arkistossa: {{name}}",
+  "next.posting.leftOutTitle.one": "{{count}} järjestelmätiedosto jätetty pois",
+  "next.posting.leftOutTitle.other":
+    "{{count}} järjestelmätiedostoa jätetty pois",
+  "next.posting.leftOutNote":
+    "Käyttöjärjestelmän omien tiedostojesi viereen tallentamia tiedostoja, kuten .DS_Store tai Thumbs.db, ei postata.",
+  "next.posting.planFolders": "Kansiot",
+  "next.posting.planFoldersKept":
+    "Tiedostot postataan omilla nimillään; vain palautusjoukko tai arkisto säilyttää niiden kansiot.",
+  "next.posting.planFoldersLost":
+    "Tiedostot postataan omilla nimillään, eikä mikään säilytä niiden kansioita: lataus laittaa ne kaikki yhteen kansioon.",
+  "next.posting.lastTry.messageId": "Message-ID",
+  "next.posting.lastTry.messageIds": "Message-IDs",
+  "next.nav.more": "Lisää",
+  "next.shell.mainNavigation": "Päävalikko",
+  "next.more.tools": "Työkalut",
+  "next.downloads.leftShort": "{{size}} jäljellä",
+  "next.downloads.left.one": "{{count}} lataus jäljellä",
+  "next.downloads.left.other": "{{count}} latausta jäljellä",
+  "next.appearance.customProgress": "Mukautettu",
 };

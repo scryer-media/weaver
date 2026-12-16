@@ -85,6 +85,7 @@ fn transport_failure(lane_id: u64, segment_id: SegmentId) -> DownloadResult {
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -128,6 +129,7 @@ fn decoded_whole_file(
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: true,
+        place: None,
     }
 }
 

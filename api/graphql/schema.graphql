@@ -1044,6 +1044,7 @@ enum DownloadBlockKindGql {
 	SCHEDULED
 	EGRESS_QUOTA
 	SERVER_QUOTA
+	WIFI
 }
 
 enum DownloadLayout {
@@ -1476,7 +1477,10 @@ type GeneralSettings {
 	duplicatePolicy: DuplicatePolicySettings!
 	seeding: SeedingPolicySettings
 	"""
-	The global upload cap in bytes per second; absent is none.
+	The upload cap each torrent takes, in bytes per second, when neither
+	its rule nor its category sets one; absent is none. It does not limit
+	usenet posting: the bandwidth upload rate (`setBandwidth`
+	`uploadBps`) limits posting and seeding together.
 	"""
 	uploadCap: Int
 	torrent: TorrentSettings!
@@ -1500,7 +1504,10 @@ input GeneralSettingsInput {
 	duplicatePolicy: DuplicatePolicySettingsInput
 	seeding: SeedingPolicyInput
 	"""
-	The global upload cap in bytes per second; null removes it.
+	The upload cap each torrent takes, in bytes per second, when neither
+	its rule nor its category sets one; null removes it. It does not
+	limit usenet posting: the bandwidth upload rate (`setBandwidth`
+	`uploadBps`) limits posting and seeding together.
 	"""
 	uploadCap: Int
 	torrent: TorrentSettingsInput
@@ -2798,7 +2805,9 @@ type MutationRoot {
 	trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
 	does not describe the same data is refused with
 	`TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
-	with `TORRENTS_DISABLED` while torrents are off.
+	with `TORRENTS_DISABLED` while torrents are off, and with `FORBIDDEN`
+	when the job's source is outside the folders the key may place
+	downloads in.
 	"""
 	addTrackerTorrent(id: Int!, torrent: Upload!): TrackerTorrentResult!
 	"""
@@ -2808,8 +2817,12 @@ type MutationRoot {
 	savePostingDefaults(settings: PostingJobSettingsInput!): PostingJobSettings!
 	"""
 	Save a posting profile under `name`, replacing one of that name.
+	`servers` are the ids of the servers its jobs post to, in the order
+	they take them; empty, null or left out, for every server that may post.
+	An id listed twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`.
 	"""
-	savePostingProfile(name: String!, settings: PostingJobSettingsInput!): PostingProfile!
+	savePostingProfile(name: String!, settings: PostingJobSettingsInput!, servers: [Int!]): PostingProfile!
 	"""
 	Delete the posting profile `name`: whether there was one. Jobs made
 	from it keep their frozen settings.
@@ -3774,14 +3787,15 @@ Why a running posting job sends nothing now. A live value, not a status.
 type PostingHold {
 	"""
 	`POSTING_HELD_UPLOAD_QUOTA`, `POSTING_HELD_UPLOAD_LIMIT_ZERO`,
-	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE` or
-	`POSTING_HELD_CONNECTIONS_BUSY`.
+	`POSTING_HELD_ROUTE_DOWN`, `POSTING_HELD_SERVER_UNREACHABLE`,
+	`POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
+	`POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
+	`POSTING_HELD_SERVER_BUSY`.
 	"""
 	code: String!
 	"""
-	The name of the egress that holds it; `None` for a route with no leg
-	up, for a server that cannot be reached and for connections all in
-	use.
+	The name of the egress that holds it; `None` for every code but the
+	two upload ones.
 	"""
 	egress: String
 }
@@ -3805,6 +3819,15 @@ input PostingJobInput {
 	refused with `POSTING_PLAN_INVALID`.
 	"""
 	tags: [String!]! = []
+	"""
+	The ids of the servers it posts to, in the order it takes them, in
+	place of its profile's: null takes the profile's list, an empty list
+	every server that may post. Fixed when the job is made. An id listed
+	twice, or one with no server, is refused with
+	`POSTING_SERVERS_INVALID`; a server that may not post now is kept,
+	and the job waits for one of its servers.
+	"""
+	servers: [Int!]
 }
 
 """
@@ -3883,6 +3906,44 @@ input PostingJobSettingsInput {
 	compressed; off, every member is stored.
 	"""
 	compress: Boolean
+}
+
+"""
+The entries the job's inputs hold that it leaves out.
+"""
+type PostingLeftOut {
+	"""
+	The first 20 found.
+	"""
+	listed: [PostingLeftOutEntry!]!
+	"""
+	All of them.
+	"""
+	count: Int!
+}
+
+"""
+An entry the job's inputs hold that it leaves out.
+"""
+type PostingLeftOutEntry {
+	"""
+	Its path below its picked input, bytes that are not UTF-8 shown as
+	U+FFFD, a long name cut in its middle for display.
+	"""
+	path: String!
+	reason: PostingLeftOutReason!
+}
+
+"""
+Why an entry the job's inputs hold is left out.
+"""
+enum PostingLeftOutReason {
+	"""
+	A file or folder an operating system keeps beside the payload, such
+	as `.DS_Store`, `Thumbs.db` or `._` files. A folder is left out with
+	all it holds.
+	"""
+	OS_METADATA
 }
 
 """
@@ -3969,6 +4030,41 @@ type PostingPlan {
 	"""
 	par3RecordsEmptyEntries: Boolean!
 	settings: PostingResolvedSettings!
+	"""
+	The ids of the servers it chose, in the order it takes them: its
+	own list, or else its profile's. Empty when it posts to every server
+	that may post.
+	"""
+	servers: [Int!]!
+	"""
+	The files, empty files and empty folders it would post, or name in
+	its recovery set or archive, under a name other than their own.
+	"""
+	renamedFiles: PostingRenames!
+	"""
+	The operating system's own files and folders its inputs hold, which
+	it leaves out.
+	"""
+	leftOutFiles: PostingLeftOut!
+	"""
+	Whether some file sits in a folder below its picked input. Each file
+	is posted under its bare name; its folders are kept only by the
+	recovery set or 7z archive.
+	"""
+	filesInFolders: Boolean!
+	"""
+	Whether files sit in folders and no PAR2, PAR3 or 7z archive keeps
+	those folders: a download holds the files without them.
+	"""
+	foldersNotCarried: Boolean!
+	"""
+	The servers it would post to, by their saved settings, with the
+	route its posts take. Chose none: each active server that may post,
+	in the order they are taken (priority, then id). Chose some: those
+	of them that exist, in its order, each with whether it may post now.
+	Read when asked for.
+	"""
+	postingServers: [PostingServerRoute!]!
 }
 
 """
@@ -3977,6 +4073,13 @@ A saved posting profile.
 type PostingProfile {
 	name: String!
 	settings: PostingJobSettings!
+	"""
+	The ids of the servers its jobs post to, in the order they take
+	them; empty for every server that may post. An id whose server was
+	deleted stays until the profile is saved again; a job planned from
+	the profile then is refused with `POSTING_SERVERS_INVALID`.
+	"""
+	servers: [Int!]!
 }
 
 """
@@ -3989,7 +4092,8 @@ type PostingProgress {
 	"""
 	postedArticles: Int!
 	"""
-	Articles this run has sent, delivered or not yet checked.
+	Distinct articles a server accepted, earlier runs included, delivered
+	or not yet checked: a part posted again counts once.
 	"""
 	sentArticles: Int!
 	"""
@@ -4026,8 +4130,9 @@ enum PostingRecovery {
 	"""
 	PAR_2
 	"""
-	A PAR3 set with the PAR2 set's slice and recovery count. In direct
-	mode it also records the empty files and folders.
+	A PAR3 set whose blocks are the article size, so a lost article
+	costs one recovery block. In direct mode it also records the empty
+	files and folders.
 	"""
 	PAR_3
 	"""
@@ -4037,12 +4142,135 @@ enum PostingRecovery {
 }
 
 """
+A file, empty file or empty folder posted, or named in its recovery set
+or archive, under a name other than its own. A file whose folder is only
+left off its posted name is not one.
+"""
+type PostingRename {
+	"""
+	Its path below its picked input as read, bytes that are not UTF-8
+	shown as U+FFFD, a long name cut in its middle for display.
+	"""
+	from: String!
+	"""
+	The bare name it is posted under, in the NZB, `Subject` and yEnc
+	line, a long name cut in its middle for display. Null when it is not
+	posted under a name of its own: an empty file or folder, or a member
+	of the job's 7z archive.
+	"""
+	to: String
+	"""
+	Its path in the recovery set or 7z archive, a long name cut in its
+	middle for display.
+	"""
+	setName: String!
+	"""
+	Every rule that changed it.
+	"""
+	reasons: [PostingRenameReason!]!
+}
+
+"""
+Why a file is posted, or named in its recovery set or archive, under a
+name other than its own.
+"""
+enum PostingRenameReason {
+	"""
+	Bytes that are not UTF-8: each run became `_`.
+	"""
+	NOT_UTF8
+	"""
+	A control character: each became `_`.
+	"""
+	CONTROL_CHARACTER
+	"""
+	With PAR3 and no 7z, in its PAR3 name only: a character PAR3 does
+	not take became `_`, a trailing space or dot went, a Windows device
+	name gained a leading `_`, or a part past 255 bytes was shortened.
+	"""
+	NOT_ALLOWED_IN_PAR3
+	"""
+	Its posted name was shortened so its `=ybegin` and `Subject` lines
+	fit in 998 octets.
+	"""
+	TOO_LONG
+	"""
+	Its cleaned name was another's: ` (n)` was added before its
+	extension.
+	"""
+	DUPLICATE_AFTER_CLEANING
+	"""
+	Another file in another folder has the same name: ` (n)` was added
+	before the extension of its posted name.
+	"""
+	SAME_NAME_IN_ANOTHER_FOLDER
+}
+
+"""
+The entries a job posts under a name other than their own.
+"""
+type PostingRenames {
+	"""
+	The first 20, in the order they are posted.
+	"""
+	listed: [PostingRename!]!
+	"""
+	All of them.
+	"""
+	count: Int!
+}
+
+"""
 Settings resolved over the job, its profile, the saved defaults and the
 built-in values, with the layer each came from.
 """
 type PostingResolvedSettings {
 	values: PostingJobSettings!
 	sources: [PostingSettingSource!]!
+}
+
+"""
+Which of a server's routes its posts take.
+"""
+enum PostingRouteKind {
+	"""
+	The server's own posting route.
+	"""
+	POSTING_ROUTE
+	"""
+	The server's download route: it has no posting route saved.
+	"""
+	DOWNLOAD_ROUTE
+}
+
+"""
+A server a posting job posts to, and the route its posts take.
+"""
+type PostingServerRoute {
+	"""
+	The server's id, as `Server.id`.
+	"""
+	serverId: Int!
+	"""
+	The server's host, as `Server.host`.
+	"""
+	host: String!
+	"""
+	Whether its posts take its own posting route or its download route.
+	"""
+	routeKind: PostingRouteKind!
+	"""
+	The route its posts take, as `Server.postingRoute` or `Server.route`
+	gives it. Null for a key below Admin, which `servers` does not
+	answer.
+	"""
+	route: Route
+	"""
+	Whether it can be posted to now: it is active and allows posting. A
+	server a job chose that cannot is listed with false, and the job
+	posts to none of them until one can.
+	"""
+	mayPost: Boolean!
 }
 
 """
@@ -4688,8 +4916,8 @@ type QueryRoot {
 	(50 when not given, at most 200) with an id below `after`, and the
 	`after` of the next page, null on the last. One job past the page is
 	read to know whether there is a next; nothing is counted. Jobs left
-	while posting is off are listed. A selected `progress` is read for
-	the whole page at once.
+	while posting is off are listed. A selected `progress` or
+	`postingServers` is read for the whole page at once.
 	"""
 	uploadJobs(first: Int, after: Int, status: UploadJobStatus): UploadJobPage!
 	"""
@@ -8846,6 +9074,10 @@ enum TorrentStateReason {
 	"""
 	HELD_SPEED_TEST
 	"""
+	Held in the queue while the device is off Wi-Fi.
+	"""
+	HELD_WIFI
+	"""
 	Fetching its metadata from its trackers.
 	"""
 	FETCH_TRACKERS
@@ -9397,6 +9629,43 @@ A multipart file upload
 scalar Upload
 
 """
+The last try of a part a failed upload job did not deliver.
+"""
+type UploadFailedTry {
+	"""
+	The host of the server it went to; never its login.
+	"""
+	server: String
+	"""
+	The Message-ID it went under; null for a try of no article, such as
+	a login the server refused.
+	"""
+	messageId: String
+	"""
+	Where it stood: `DIAL`, `LOGIN`, `AT_POST`, `SENDING`,
+	`AWAITING_REPLY` or `CHECK`.
+	"""
+	stage: String!
+	"""
+	The server's last reply code to it.
+	"""
+	replyCode: Int
+	"""
+	The server's last reply text, control characters removed and cut
+	short.
+	"""
+	replyText: String
+	"""
+	Its POSTs in the job's last run; null for a try of no article.
+	"""
+	sends: Int
+	"""
+	The Message-IDs it has had; null for a try of no article.
+	"""
+	messageIds: Int
+}
+
+"""
 An upload job. Its counts are as last saved; `progress` reads a running
 job's counts from memory.
 """
@@ -9422,6 +9691,11 @@ type UploadJob {
 	totalBytes: Int!
 	totalArticles: Int!
 	postedArticles: Int!
+	"""
+	Distinct articles a server accepted, earlier runs included, as the
+	job's last run ended: delivered, or accepted and not found missing.
+	"""
+	acceptedArticles: Int!
 	failedTries: Int!
 	reposts: Int!
 	elapsedMs: Int!
@@ -9430,6 +9704,19 @@ type UploadJob {
 	"""
 	errorCode: String
 	errorText: String
+	"""
+	Why it failed, beside `errorCode`, when it says: for
+	`POSTING_POST_FAILED`, `REJECTED`, `LOST_SENDS_EXHAUSTED`,
+	`SERVER_ERRORS_EXHAUSTED`, `CHECK_NEVER_FOUND`, `RESENDS_EXHAUSTED`,
+	`INPUT_CHANGED`, `INPUT_UNREADABLE` and others. Stable.
+	"""
+	errorReason: String
+	"""
+	The last try of the part that was not delivered, when the job failed
+	on one; on a job held because every server refused it, the last
+	refusal.
+	"""
+	failedTry: UploadFailedTry
 	"""
 	The NZB's length in bytes, once written.
 	"""
@@ -9445,6 +9732,12 @@ type UploadJob {
 	"""
 	nzbIncomplete: Boolean!
 	"""
+	The ids of the servers it chose when it was made, in the order it
+	takes them; empty when it posts to every server that may post. An id
+	whose server was deleted stays, and is never posted to.
+	"""
+	servers: [Int!]!
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
@@ -9456,6 +9749,23 @@ type UploadJob {
 	Its tags, in tag order.
 	"""
 	tags: [String!]!
+	"""
+	The files, empty files and empty folders it posts under a name other
+	than their own, read from its saved plan when asked for. Null once
+	it settles, when its plan goes, for a torrent job, and in a page of
+	jobs: read the job on its own.
+	"""
+	renamedFiles: PostingRenames
+	"""
+	The servers it posts to and the route each one's posts take, by the
+	saved settings now. Chose none: each active server that may post, in
+	the order they are taken (priority, then id). Chose some: those of
+	them that exist, in its order, each with whether it may post now.
+	The servers and routes a job used are not stored, so a settled job
+	(posted, failed or cancelled) answers null, as does a torrent job,
+	which posts to none. Read when asked for, once for a whole page.
+	"""
+	postingServers: [PostingServerRoute!]
 }
 
 """
@@ -9562,6 +9872,12 @@ type UploadPresence {
 	seeding.
 	"""
 	torrentRunning: Boolean!
+	"""
+	Moves each time an upload job of either kind is made, changes state
+	or goes, and not with a run's progress: a list read at another
+	revision is out of date. It starts again when Weaver does.
+	"""
+	revision: Int!
 }
 
 type UploadResult {

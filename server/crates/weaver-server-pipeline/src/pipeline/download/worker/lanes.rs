@@ -980,6 +980,7 @@ impl Pipeline {
                         retry_count: work.retry_count,
                         exclude_servers: work.exclude_servers,
                         release_connection_slot: false,
+                        place: work.place,
                     };
                     if !self.release_download_result(&result) {
                         continue;
@@ -1190,6 +1191,12 @@ impl Pipeline {
     pub(crate) fn handle_download_lane_parked(&mut self, mut parked: DownloadLaneParked) {
         if !self.download_lane_is_live(parked.lane_id) {
             return;
+        }
+        // A lane that yielded to a post has done so: its socket goes idle
+        // now and the post's recall takes it.
+        if !self.download_lanes_yielding_to_posts.is_empty() {
+            self.download_lanes_yielding_to_posts
+                .remove(&parked.lane_id);
         }
         if let Some(owner) = self.download_lane_owners.get_mut(&parked.lane_id) {
             // The owner is the booked truth: a refill may have moved the lane

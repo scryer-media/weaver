@@ -96,6 +96,7 @@ const da: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Serverkvote",
   "jobs.serverQuotaEta": "Venter på serverkvote",
   "jobs.speedTestBadge": "Tester",
+  "jobs.wifiBadge": "Intet wi-fi",
 
   // Table headers
   "table.name": "Navn",

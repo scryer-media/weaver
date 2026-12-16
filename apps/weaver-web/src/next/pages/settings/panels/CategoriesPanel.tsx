@@ -205,6 +205,7 @@ export function CategoriesPanel() {
       kind: "table",
       id: "categories",
       title: t("next.settings.panel.categories"),
+      noteIsHelp: true,
       note: t("next.categories.note"),
       columns: "minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr)",
       headers: [
@@ -223,6 +224,19 @@ export function CategoriesPanel() {
       rows: categories.map((category) => ({
         id: String(category.id),
         searchText: `${category.name} ${category.destDir ?? ""} ${category.aliases ?? ""}`,
+        touch: {
+          name: category.name,
+          title: (
+            <span className="flex min-w-0 items-center gap-[10px]">
+              <Square color={categoryColor(category.name)} />
+              <span className="min-w-0 truncate">{category.name}</span>
+            </span>
+          ),
+          lines: [
+            category.destDir || `${completeDir}/${category.name}`,
+            ...(category.aliases ? [category.aliases] : []),
+          ],
+        },
         cells: [
           <span key="name" className="flex min-w-0 items-center gap-[10px]">
             <Square color={categoryColor(category.name)} />

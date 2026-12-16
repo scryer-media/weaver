@@ -15,7 +15,6 @@
 
 use std::hint::black_box;
 use std::io::Write;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
@@ -163,16 +162,60 @@ fn leaf_cost() {
     }
 }
 
-unsafe extern "C" {
-    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-}
-const F_NOCACHE: i32 = 48;
-const F_RDADVISE: i32 = 44;
+#[cfg(target_os = "macos")]
+mod cache {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
 
-#[repr(C)]
-struct Radvisory {
-    offset: i64,
-    count: i32,
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const F_NOCACHE: i32 = 48;
+    const F_RDADVISE: i32 = 44;
+
+    #[repr(C)]
+    struct Radvisory {
+        offset: i64,
+        count: i32,
+    }
+
+    pub fn skip(file: &File) {
+        unsafe { fcntl(file.as_raw_fd(), F_NOCACHE, 1) };
+    }
+
+    pub fn will_read(file: &File, offset: u64, len: u64) {
+        let advice = Radvisory {
+            offset: offset as i64,
+            count: len.min(i32::MAX as u64) as i32,
+        };
+        unsafe { fcntl(file.as_raw_fd(), F_RDADVISE, &advice as *const Radvisory) };
+    }
+}
+
+// Elsewhere the cache is used as it comes: `nocache` and the hints do
+// nothing.
+#[cfg(not(target_os = "macos"))]
+mod cache {
+    use std::fs::File;
+
+    pub fn skip(_: &File) {}
+
+    pub fn will_read(_: &File, _: u64, _: u64) {}
+}
+
+#[cfg(not(windows))]
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], at: u64) {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, at).unwrap();
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut at: u64) {
+    while !buf.is_empty() {
+        let read = std::os::windows::fs::FileExt::seek_read(file, buf, at).unwrap();
+        assert!(read > 0, "the file ended early");
+        buf = &mut buf[read..];
+        at += read as u64;
+    }
 }
 
 // The read-ahead hint the server gives, as macOS takes it.
@@ -180,12 +223,7 @@ struct Advise;
 
 impl ReadHints for Advise {
     fn will_read(&self, file: &std::fs::File, offset: u64, len: u64) {
-        use std::os::fd::AsRawFd;
-        let advice = Radvisory {
-            offset: offset as i64,
-            count: len.min(i32::MAX as u64) as i32,
-        };
-        unsafe { fcntl(file.as_raw_fd(), F_RDADVISE, &advice as *const Radvisory) };
+        cache::will_read(file, offset, len);
     }
 }
 
@@ -201,13 +239,12 @@ fn read_ceiling(path: &Path, slice: usize, nocache: bool) {
         let disk = &listing.files[entry.source.unwrap()].disk;
         let file = std::fs::File::open(disk).unwrap();
         if nocache {
-            use std::os::fd::AsRawFd;
-            unsafe { fcntl(file.as_raw_fd(), F_NOCACHE, 1) };
+            cache::skip(&file);
         }
         let mut at = 0u64;
         while at < entry.length {
             let take = (entry.length - at).min(slice as u64) as usize;
-            file.read_exact_at(&mut buf[..take], at).unwrap();
+            read_exact_at(&file, &mut buf[..take], at);
             black_box(&buf[..take]);
             at += take as u64;
         }
@@ -259,7 +296,7 @@ fn read_parallel(path: &Path, threads: usize) {
                         open = Some((disk.clone(), std::fs::File::open(disk).unwrap()));
                     }
                     let file = &open.as_ref().unwrap().1;
-                    file.read_exact_at(&mut buf[..*len as usize], *at).unwrap();
+                    read_exact_at(file, &mut buf[..*len as usize], *at);
                     black_box(&buf[..*len as usize]);
                 }
             });
@@ -341,8 +378,7 @@ fn fill(buf: &mut [u8], seed: &mut u64) {
 fn write_file(path: &Path, len: u64, seed: &mut u64, buf: &mut [u8], nocache: bool) {
     let raw = std::fs::File::create(path).unwrap();
     if nocache {
-        use std::os::fd::AsRawFd;
-        unsafe { fcntl(raw.as_raw_fd(), F_NOCACHE, 1) };
+        cache::skip(&raw);
     }
     let mut file = std::io::BufWriter::with_capacity(8 << 20, raw);
     let mut left = len;

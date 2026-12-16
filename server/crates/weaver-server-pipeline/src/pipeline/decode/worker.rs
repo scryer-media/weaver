@@ -370,6 +370,7 @@ impl Pipeline {
                     completion_critical: self.segment_is_completion_critical(segment_id),
                     exclude_servers: exclude,
                     avoid_server: None,
+                    place: None,
                 };
                 self.metrics
                     .segments_retried

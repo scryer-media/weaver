@@ -42,3 +42,17 @@ export function releaseNotification(
   }
   return { version, url };
 }
+
+/**
+ * The release's Android package, from the address of its page on GitHub.
+ *
+ * Someone in the Android app installs a release by opening this one file, so
+ * the app's link goes to it rather than to a page that lists every platform.
+ * An address of any other shape is returned as it came.
+ */
+export function androidPackageUrl(releaseUrl: string): string {
+  return releaseUrl.replace(
+    /^(https:\/\/github\.com\/[^/]+\/[^/]+\/releases)\/tag\/([^/?#]+)$/,
+    "$1/download/$2/weaver-android.apk",
+  );
+}

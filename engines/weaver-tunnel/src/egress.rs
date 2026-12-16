@@ -6,6 +6,7 @@
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    sync::Arc,
     time::Duration,
 };
 
@@ -770,15 +771,12 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
             "interface name must be nonempty and contain no NUL",
         ));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let _ = ipv6;
         socket.bind_device(Some(name.as_bytes())).map_err(|error| {
             if error.kind() == io::ErrorKind::PermissionDenied {
-                io::Error::new(
-                    error.kind(),
-                    "interface binding needs Linux 5.7 or CAP_NET_RAW",
-                )
+                io::Error::new(error.kind(), BIND_DEVICE_DENIED)
             } else {
                 error
             }
@@ -793,7 +791,7 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
             socket.bind_device_by_index_v4(Some(index))
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
         let _ = (socket, ipv6);
         Err(io::Error::new(
@@ -802,6 +800,13 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
         ))
     }
 }
+
+// Why a refused device binding was refused.
+#[cfg(target_os = "linux")]
+const BIND_DEVICE_DENIED: &str = "interface binding needs Linux 5.7 or CAP_NET_RAW";
+#[cfg(target_os = "android")]
+const BIND_DEVICE_DENIED: &str =
+    "interface binding needs a kernel that allows it without privilege; use a source address";
 
 // The index of the interface called `name`.
 #[cfg(unix)]
@@ -854,8 +859,8 @@ pub fn address_flags_many(addresses: &[(&str, IpAddr)]) -> Vec<(bool, bool)> {
 // The platform's IPv6 address state, opened once and asked per address.
 // Unknown flags fail closed as tentative.
 struct NativeFlags {
-    #[cfg(target_os = "linux")]
-    table: Option<std::collections::HashMap<(String, u128), (bool, bool)>>,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    table: Option<Arc<AddressFlagTable>>,
     #[cfg(target_os = "macos")]
     socket: Option<std::os::fd::OwnedFd>,
 }
@@ -866,7 +871,9 @@ impl NativeFlags {
             #[cfg(target_os = "linux")]
             table: std::fs::read_to_string("/proc/net/if_inet6")
                 .ok()
-                .map(|text| parse_if_inet6(&text)),
+                .map(|text| Arc::new(parse_if_inet6(&text))),
+            #[cfg(target_os = "android")]
+            table: host_address_flags(),
             #[cfg(target_os = "macos")]
             socket: macos_flags_socket(),
         }
@@ -876,7 +883,7 @@ impl NativeFlags {
         self.native(name, address).unwrap_or((false, true))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn native(&self, name: &str, address: IpAddr) -> Option<(bool, bool)> {
         let IpAddr::V6(address) = address else {
             return Some((false, false));
@@ -892,10 +899,59 @@ impl NativeFlags {
         macos_address_flags(self.socket.as_ref()?, name, address)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     fn native(&self, name: &str, address: IpAddr) -> Option<(bool, bool)> {
         native_address_flags(name, address)
     }
+}
+
+// IPv6 address flags keyed by interface and address, as
+// (deprecated, tentative).
+type AddressFlagTable = std::collections::HashMap<(String, u128), (bool, bool)>;
+
+// The IPv6 address flags the host last reported, on a platform that keeps
+// them from the process (Android refuses `/proc/net/if_inet6` and
+// address netlink binds to apps). `None` until a report: every IPv6
+// address then fails closed as tentative.
+static HOST_ADDRESS_FLAGS: std::sync::RwLock<Option<Arc<AddressFlagTable>>> =
+    std::sync::RwLock::new(None);
+
+/// One IPv6 address's state, as the host reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostAddressFlags {
+    pub interface: String,
+    pub address: std::net::Ipv6Addr,
+    pub deprecated: bool,
+    pub tentative: bool,
+}
+
+/// Puts in force the IPv6 address state the host reports, replacing the
+/// last report whole. Read only where the platform keeps that state from
+/// the process; an address the report leaves out fails closed as
+/// tentative. The first entry for an address on an interface wins.
+pub fn set_host_address_flags(flags: &[HostAddressFlags]) {
+    let table = host_flag_table(flags);
+    *HOST_ADDRESS_FLAGS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(table));
+}
+
+fn host_flag_table(flags: &[HostAddressFlags]) -> AddressFlagTable {
+    let mut table = AddressFlagTable::with_capacity(flags.len());
+    for flag in flags {
+        table
+            .entry((flag.interface.clone(), u128::from(flag.address)))
+            .or_insert((flag.deprecated, flag.tentative));
+    }
+    table
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn host_address_flags() -> Option<Arc<AddressFlagTable>> {
+    HOST_ADDRESS_FLAGS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 // `/proc/net/if_inet6` rows keyed by interface and address, mapped to
@@ -1029,6 +1085,31 @@ malformed line
     }
 
     #[test]
+    fn host_reported_flags_map_by_interface_and_address() {
+        let flag = |interface: &str, address: &str, deprecated, tentative| HostAddressFlags {
+            interface: interface.into(),
+            address: address.parse().unwrap(),
+            deprecated,
+            tentative,
+        };
+        let table = host_flag_table(&[
+            flag("wlan0", "2001:db8::1", true, false),
+            flag("wlan0", "2001:db8::2", false, true),
+            flag("wlan0", "2001:db8::1", false, false),
+            flag("rmnet0", "2001:db8::1", false, false),
+        ]);
+        let flags = |name: &str, address: &str| {
+            let address: std::net::Ipv6Addr = address.parse().unwrap();
+            table.get(&(name.to_owned(), u128::from(address))).copied()
+        };
+        assert_eq!(flags("wlan0", "2001:db8::1"), Some((true, false)));
+        assert_eq!(flags("wlan0", "2001:db8::2"), Some((false, true)));
+        assert_eq!(flags("rmnet0", "2001:db8::1"), Some((false, false)));
+        assert_eq!(flags("rmnet0", "2001:db8::2"), None);
+        assert_eq!(table.len(), 3);
+    }
+
+    #[test]
     fn batch_flags_match_the_one_address_answer_in_order() {
         let mut pairs: Vec<(String, IpAddr)> = if_addrs::get_if_addrs()
             .unwrap()
@@ -1063,7 +1144,12 @@ malformed line
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+)))]
 fn native_address_flags(_name: &str, _address: IpAddr) -> Option<(bool, bool)> {
     None
 }

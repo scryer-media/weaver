@@ -16,6 +16,7 @@ import {
   queuePageInput,
   queueSelection,
   tabCounts,
+  everyJobPaused,
   tabStates,
   withoutIds,
 } from "../src/next/data/queue-page.ts";
@@ -110,6 +111,15 @@ test("tab counts come from the daemon's state counts, not the page", () => {
     ]),
     { all: 9052, downloading: 7, seeding: 5, queued: 9000, paused: 40 },
   );
+});
+
+test("a queue is paused only when every job in it is", () => {
+  const paused = { state: "PAUSED", count: 2 };
+  assert.equal(everyJobPaused([paused]), true);
+  assert.equal(everyJobPaused([paused, { state: "QUEUED", count: 0 }]), true);
+  for (const state of ["EXTRACTING", "VERIFYING", "SEEDING", "QUEUED"])
+    assert.equal(everyJobPaused([paused, { state, count: 1 }]), false, state);
+  assert.equal(everyJobPaused([]), false);
 });
 
 test("time left follows each row's bytes through it, and nothing without speed", () => {

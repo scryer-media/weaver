@@ -8,11 +8,33 @@
  * `bg-wv-chrome`, `text-wv-faint` and so on. Tailwind generates those
  * utilities from the `@theme` block below.
  *
- * Two rules the whole system depends on: the radius is 0 everywhere, and the
- * only shadow in the system belongs to floating menus.
+ * Two rules the whole system depends on. In the touch layout what is touched
+ * is rounded: cards, buttons, chips, fields, switches, sheets, menus and the
+ * navigation marker take the `wv-` radii below, always through a `wv-touch:`
+ * (or, for what only a phone has, `max-sm:`) utility. What is read stays square at
+ * every width: segmented progress bars, status squares and chart bars. Outside
+ * the touch layout the radius is 0 everywhere. The only shadows belong to what floats
+ * over the page: menus, and on a phone the add button and the notice above it.
  */
 
 @import "tailwindcss";
+
+/*
+ * The touch layout: cards, sheets' rows, buttons, chips, switches and fields
+ * drawn for a finger, on a phone (under 40rem, any pointer) and on a tablet
+ * (a coarse primary pointer), but never in the TV app. `useTouchLayout`
+ * (components/use-touch-layout.ts) holds the same query and the same
+ * exclusion for markup that differs by tree rather than by class; the two
+ * change together. `max-sm:` stays for what only a phone has: the bottom
+ * bar, the single column and full-width sheets.
+ */
+@custom-variant wv-touch {
+  @media (width < 40rem), (pointer: coarse) {
+    :where(:root:not([data-weaver-android="tv"])) & {
+      @slot;
+    }
+  }
+}
 
 @theme static {
   /* Surfaces. */
@@ -107,6 +129,32 @@
   --color-wv-dns-fill: light-dark(#dce7ee, #1b2633);
 
   /*
+   * A phone's surfaces. A list there is a column of cards on the page's
+   * ground, and a card's rows are parted by `card-line`. `chosen` is the
+   * ground of a chosen chip and of the bottom bar's marker.
+   */
+  --color-wv-card: light-dark(#fffdf6, #232429);
+  --color-wv-card-edge: transparent;
+  --color-wv-card-line: light-dark(#dedbd0, #32343b);
+  --color-wv-card-picked: color-mix(
+    in srgb,
+    var(--wv-accent) 10%,
+    var(--wv-picked-base, var(--color-wv-card))
+  );
+  --color-wv-chosen: var(--color-wv-ok-bg);
+  --color-wv-chosen-line: var(--color-wv-ok-line);
+
+  /* A phone's radii, by what carries them. */
+  --radius-wv-card: 18px;
+  --radius-wv-control: 14px;
+  --radius-wv-button: 16px;
+  --radius-wv-segment: 12px;
+  --radius-wv-chip: 10px;
+  --radius-wv-check: 7px;
+  --radius-wv-sheet: 28px;
+  --radius-wv-fab: 18px;
+
+  /*
    * Type. Three roles, and the weight belongs to the role: titles are the
    * title face at 600, emphasis inside the interface is 500, and everything
    * a person reads straight through is 400.
@@ -125,6 +173,9 @@
   /* The single shadow in the system. */
   --shadow-wv-menu: 0 18px 40px -18px
     light-dark(rgb(34 38 31 / 18%), rgb(0 0 0 / 90%));
+  /* What floats over a phone's list: the add button and the notice above it. */
+  --shadow-wv-float: 0 6px 16px
+    light-dark(rgb(34 38 31 / 22%), rgb(0 0 0 / 35%));
 }
 
 :root,
@@ -136,6 +187,8 @@
   --wv-preview-list: light-dark(#faf8f1, #1c1d21);
   --wv-accent: light-dark(#005e4f, #3fb39c);
   --wv-accent-hover: light-dark(#005346, #52c4ad);
+  /* What a picked card's accent tint is laid over: a green ground. */
+  --wv-picked-base: light-dark(#f7fdf5, #1f2422);
 }
 
 [data-palette="WEAVER"][data-mode="LIGHT"] {
@@ -160,6 +213,7 @@
 
 :is([data-palette="PHOSPHOR"], [data-palette="AMBER"]) {
   color-scheme: dark;
+  --wv-picked-base: var(--color-wv-card);
   --color-wv-app: var(--wv-ground);
   --color-wv-list: color-mix(in srgb, var(--wv-ground) 98%, var(--wv-ink));
   --color-wv-rail: color-mix(in srgb, var(--wv-ground) 80%, black);
@@ -186,9 +240,12 @@
   --color-wv-log-line: var(--color-wv-hairline);
   --color-wv-fg: var(--wv-ink);
   --color-wv-faint: #a7a69a;
+  --color-wv-card: var(--color-wv-section);
+  --color-wv-card-line: var(--color-wv-line-strong);
 }
 
 [data-palette="TERMINAL"] {
+  --wv-picked-base: var(--color-wv-card);
   color-scheme: dark;
   --wv-ground: #000;
   --wv-ink: #fff;
@@ -262,6 +319,9 @@
   --color-wv-inert: #808080;
   --color-wv-chip-off: #676767;
   --color-wv-pending: #262626;
+  --color-wv-card: #0d0d0d;
+  --color-wv-card-edge: #272727;
+  --color-wv-card-line: #202020;
 
   --font-wv-title: var(--font-wv-ui);
 }
@@ -343,6 +403,16 @@
     var(--color-wv-list)
   );
   --color-wv-page-current: var(--color-wv-bulk);
+  --color-wv-chosen: color-mix(
+    in srgb,
+    var(--wv-accent) 14%,
+    var(--color-wv-app)
+  );
+  --color-wv-chosen-line: color-mix(
+    in srgb,
+    var(--wv-accent) 70%,
+    var(--color-wv-app)
+  );
 }
 
 .wv-rail-shortcuts {
@@ -523,6 +593,141 @@
   html ::selection {
     color: var(--color-wv-on-accent);
     background: var(--wv-accent);
+  }
+}
+
+/*
+ * Focus on a TV, read from across a room with a remote: the same control-focus
+ * ring, heavier, and drawn inside the control so that a list, a scroller or a
+ * dialog edge never clips it. It overrides a control's own quieter focus (a
+ * field that only recolours its border) because there the ring is the only way
+ * to find the cursor. On a filled ground the accent ring would vanish, so it
+ * takes the colour drawn on that ground. Only the TV app sets the attribute.
+ */
+html[data-weaver-android="tv"] :focus-visible {
+  outline: 3px solid var(--color-wv-control-focus) !important;
+  outline-offset: -3px !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {
+  outline-color: var(--color-wv-on-accent) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-ok:focus-visible {
+  outline-color: var(--color-wv-on-ok) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-warn:focus-visible {
+  outline-color: var(--color-wv-on-warn) !important;
+}
+
+html[data-weaver-android="tv"] .bg-wv-error:focus-visible {
+  outline-color: var(--color-wv-on-error) !important;
+}
+
+/*
+ * A finger on a phone: a small control keeps its drawn size and takes taps
+ * from an invisible area around it, up to 44px each way. A side stops at
+ * --wv-hit-t, -r, -b or -l from the control's edge. In a .wv-hit-pack the
+ * controls stand --wv-hit-gap from the middle of the space between them, so
+ * that neighbours split that space and never overlap; the outer sides of the
+ * first and last keep the full reach. A .wv-hit-strip inside a fixed-height
+ * bar takes the bar's height, so its controls can reach that far.
+ */
+html[data-weaver-android="phone"] .wv-hit {
+  position: relative;
+}
+
+html[data-weaver-android="phone"] .wv-hit::after {
+  content: "";
+  position: absolute;
+  top: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-t, 22px)));
+  right: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-r, 22px)));
+  bottom: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-b, 22px)));
+  left: max(min(0px, calc(50% - 22px)), calc(0px - var(--wv-hit-l, 22px)));
+}
+
+html[data-weaver-android="phone"] .wv-hit-pack > .wv-hit {
+  --wv-hit-l: var(--wv-hit-gap);
+  --wv-hit-r: var(--wv-hit-gap);
+}
+
+html[data-weaver-android="phone"]
+  .wv-hit-pack
+  > .wv-hit:nth-child(1 of .wv-hit) {
+  --wv-hit-l: 22px;
+}
+
+html[data-weaver-android="phone"]
+  .wv-hit-pack
+  > .wv-hit:nth-last-child(1 of .wv-hit) {
+  --wv-hit-r: 22px;
+}
+
+html[data-weaver-android="phone"] .wv-hit-strip {
+  align-self: stretch;
+  overflow-y: hidden;
+}
+
+/*
+ * In the touch layout a control drawn shorter than a finger, such as a 36px chip,
+ * takes taps from an invisible band above and below it up to 44px tall. Its
+ * row leaves that room free. `.wv-tap-kids` does the same for the buttons a
+ * container holds.
+ */
+.wv-tap,
+.wv-tap-kids > button {
+  @variant wv-touch {
+    position: relative;
+  }
+}
+/* One rule each: a pseudo-element cannot sit in the list the variant wraps. */
+.wv-tap::after {
+  @variant wv-touch {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(50% - 22px));
+    bottom: min(0px, calc(50% - 22px));
+  }
+}
+.wv-tap-kids > button::after {
+  @variant wv-touch {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: min(0px, calc(50% - 22px));
+    bottom: min(0px, calc(50% - 22px));
+  }
+}
+
+/*
+ * A block drawn flat on the desk layout and as a card in the touch layout: a
+ * section's body under its group heading. Rows inside it drop the rule under
+ * the last of them, which the card's edge replaces.
+ */
+.wv-touch-card {
+  @variant wv-touch {
+    margin-inline: 0.75rem;
+    overflow: hidden;
+    border: 1px solid var(--color-wv-card-edge);
+    border-radius: var(--radius-wv-card);
+    background-color: var(--color-wv-card);
+  }
+}
+.wv-touch-card > :last-child {
+  @variant wv-touch {
+    border-bottom-width: 0;
+  }
+}
+
+/*
+ * A phone held sideways has about 360px of height. The summary above a list
+ * gives way there, so the list keeps room for its rows.
+ */
+@media (max-height: 480px) {
+  html[data-weaver-android="phone"] .wv-summary {
+    display: none;
   }
 }
 

@@ -6,12 +6,14 @@ import { useMutation, useQuery } from "urql";
 import {
   DELETE_POSTING_PROFILE_MUTATION,
   POSTING_LAYERS_QUERY,
+  POSTING_SERVER_CHOICES_QUERY,
   SAVE_POSTING_DEFAULTS_MUTATION,
   SAVE_POSTING_PROFILE_MUTATION,
 } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
 import { DetailBlock, EmptyState } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { postingRefusal } from "./refusal";
 import {
   PrimaryButton,
@@ -26,7 +28,11 @@ import {
   type PostingSettingsLayer,
 } from "./data";
 import { LayerFields } from "./LayerFields";
-import type { PostingLayersData } from "./NewPostingJob";
+import type {
+  PostingLayersData,
+  PostingServerChoicesData,
+} from "./NewPostingJob";
+import { ServerPicker } from "./ServerPicker";
 
 /** What is being edited: the saved defaults, a saved profile, or a new one. */
 type Editing =
@@ -35,19 +41,26 @@ type Editing =
       kind: "profile";
       name: string;
       layer: PostingSettingsLayer;
+      servers: number[];
       isNew: boolean;
     };
 
 /** The saved posting defaults and profiles: listed, edited and deleted. */
 export function PostingLayers() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const [{ data, error }, reexecute] = useQuery<PostingLayersData>({
     query: POSTING_LAYERS_QUERY,
   });
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [, saveDefaults] = useMutation(SAVE_POSTING_DEFAULTS_MUTATION);
   const [, saveProfile] = useMutation(SAVE_POSTING_PROFILE_MUTATION);
   const [, deleteProfile] = useMutation(DELETE_POSTING_PROFILE_MUTATION);
-  const [editing, setEditing] = useState<Editing | null>(null);
+  // The servers a profile may choose, read only while a profile is edited.
+  const [{ data: choices }] = useQuery<PostingServerChoicesData>({
+    query: POSTING_SERVER_CHOICES_QUERY,
+    pause: editing?.kind !== "profile",
+  });
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -78,6 +91,7 @@ export function PostingLayers() {
         : await saveProfile({
             name: editing.name.trim(),
             settings: layerInput(editing.layer),
+            servers: editing.servers,
           });
     setBusy(false);
     if (result.error) {
@@ -106,7 +120,7 @@ export function PostingLayers() {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <DetailBlock
         title={t("next.posting.defaults")}
-        note={t("next.posting.defaultsNote")}
+        note={touch ? undefined : t("next.posting.defaultsNote")}
         right={
           editing?.kind === "defaults" ? undefined : (
             <SecondaryButton
@@ -146,6 +160,7 @@ export function PostingLayers() {
                 kind: "profile",
                 name: "",
                 layer: EMPTY_LAYER,
+                servers: [],
                 isNew: true,
               })
             }
@@ -163,7 +178,7 @@ export function PostingLayers() {
             <GridRow
               key={profile.name}
               columns="minmax(0, 1fr) auto auto"
-              className="h-10 border-b border-wv-hairline"
+              className="h-10 border-b border-wv-hairline wv-touch:h-12"
             >
               <Cell mono>{profile.name}</Cell>
               <RowIconButton
@@ -174,6 +189,7 @@ export function PostingLayers() {
                     kind: "profile",
                     name: profile.name,
                     layer: layerOf(profile.settings),
+                    servers: profile.servers,
                     isNew: false,
                   })
                 }
@@ -208,6 +224,21 @@ export function PostingLayers() {
               resolved={null}
               onValidChange={setFieldsValid}
             />
+            {choices ? (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12.5px] font-medium">
+                  {t("next.providers.servers")}
+                </span>
+                <span className="text-[12px] text-wv-faint">
+                  {t("next.posting.help.profileServers")}
+                </span>
+                <ServerPicker
+                  value={editing.servers}
+                  choices={choices.servers}
+                  onChange={(servers) => setEditing({ ...editing, servers })}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </DetailBlock>

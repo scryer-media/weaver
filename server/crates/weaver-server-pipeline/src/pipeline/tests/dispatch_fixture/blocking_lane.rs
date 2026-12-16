@@ -160,6 +160,7 @@ pub async fn lane_guard(temp_dir: &TempDir, port: u16, job_id: JobId, segments: 
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         })
         .collect();
     let lease = DownloadBatchLease {
