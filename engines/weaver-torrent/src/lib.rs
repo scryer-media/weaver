@@ -128,7 +128,7 @@ pub use torrent_state::{
     live::RunGauges,
     live::UploadWatch,
     live::peer::info::{PeerFlags, PeerInfo},
-    live::peers::{Ban, ResumePeers},
+    live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
 pub use url::Url;

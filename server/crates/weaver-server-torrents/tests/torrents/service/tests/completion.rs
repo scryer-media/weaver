@@ -1712,12 +1712,22 @@ async fn a_move_whose_held_write_fails_leaves_the_destination_held_and_unset() {
     let (job_id, dir) = with_every_piece(&rig).await;
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    crate::torrents::service::SYNC_HELD_FAILS.store(1, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(1, Ordering::Relaxed);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    crate::torrents::service::SYNC_HELD_FAILS.store(0, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(0, Ordering::Relaxed);
     moved.unwrap();
     let there = PathBuf::from(
         rig.service
@@ -1745,12 +1755,22 @@ async fn a_move_whose_destination_cannot_be_held_moves_nothing() {
     let files = files_under(&dir);
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    crate::torrents::service::SYNC_HELD_FAILS.store(2, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(2, Ordering::Relaxed);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    crate::torrents::service::SYNC_HELD_FAILS.store(0, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(0, Ordering::Relaxed);
     let error = moved.expect_err("the move is refused");
     assert!(error.to_string().contains("not moved"), "{error}");
     assert_eq!(files_under(&dir), files, "nothing moved");
@@ -1793,7 +1813,7 @@ async fn hold_the_mark(
 ) {
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((reached, released));
+    rig.service.inner.holds.mark.set(reached, released);
     let service = rig.service.clone();
     let removing = tokio::spawn(async move { service.remove(job_id, delete_files).await });
     at.await.unwrap();
@@ -2036,7 +2056,7 @@ async fn a_removal_whose_request_is_dropped_at_its_mark_still_ends() {
     let mut retired = rig.service.retired();
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((reached, released));
+    rig.service.inner.holds.mark.set(reached, released);
     let mut asked = Box::pin(rig.service.remove(job_id, true));
     tokio::select! {
         biased;
@@ -2080,7 +2100,7 @@ async fn a_move_whose_request_is_dropped_while_moving_still_ends() {
     };
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MOVE_HOLD) = Some((reached, released));
+    rig.service.inner.holds.moving.set(reached, released);
     let mut asked = Box::pin(
         rig.service
             .set_location(job_id, elsewhere.to_string_lossy().into_owned()),
@@ -2178,12 +2198,21 @@ const SMALL_TXT: &[u8] = include_bytes!(concat!(
 // each holding its own name, and waits for it to complete: its unpacked
 // file is placed by then.
 async fn unpacked_beside(taken: &[&str]) -> (Rig, JobId, PathBuf) {
+    unpacked_beside_with(taken, |_| {}).await
+}
+
+// The same, `seams` set on the service before the torrent is added.
+async fn unpacked_beside_with(
+    taken: &[&str],
+    seams: impl FnOnce(&crate::torrents::service::Seams),
+) -> (Rig, JobId, PathBuf) {
     let archive = include_bytes!(concat!(
         std::env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
     ));
     let rig = rig(set_clock());
     rig.service.open().await.unwrap();
+    seams(&rig.service.inner.holds.seams);
     let sample = vec![0x5a_u8; 300];
     let files: [(&str, &[u8]); 2] = [("set.rar", archive), ("sample.mkv", &sample)];
     let bytes = metainfo("set", &files, 128, false);
@@ -2357,9 +2386,9 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
 // Another writer's file, put at `name` the one time an output of the next
 // placing is about to move there: after the look found the name free, and
 // before the move.
-fn another_takes(name: &'static str) {
+fn another_takes(seams: &crate::torrents::service::Seams, name: &'static str) {
     let mut taken = false;
-    *locked(&OUTPUT_MEETS) = Some(Box::new(move |to: &Path| {
+    *locked(&seams.output_meets) = Some(Box::new(move |to: &Path| {
         if !taken && to.ends_with(name) {
             taken = true;
             std::fs::write(to, b"another's").unwrap();
@@ -2373,8 +2402,8 @@ fn another_takes(name: &'static str) {
 // leaves the other writer's file as they wrote it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_another_writer_takes_before_the_move_is_never_on_the_torrents_row() {
-    another_takes("small.txt");
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) =
+        unpacked_beside_with(&[], |seams| another_takes(seams, "small.txt")).await;
     assert_eq!(rig.db.torrent_outputs(job_id).unwrap(), ["small (1).txt"]);
     assert_eq!(std::fs::read(dir.join("small (1).txt")).unwrap(), SMALL_TXT);
     assert_eq!(std::fs::read(dir.join("small.txt")).unwrap(), b"another's");
@@ -2393,8 +2422,10 @@ async fn a_name_another_writer_takes_before_the_move_is_never_on_the_torrents_ro
 // holds none, and the file that held the name is as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outputs_the_row_did_not_keep_go_back_where_unpacking_made_them() {
-    KEEP_FAILS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&["small.txt"]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&["small.txt"], |seams| {
+        seams.keep_fails.store(true, Ordering::Release)
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     assert!(!dir.join("small (1).txt").exists(), "it went back");
     assert_eq!(std::fs::read(dir.join("small.txt")).unwrap(), b"small.txt");
@@ -2413,9 +2444,11 @@ async fn outputs_the_row_did_not_keep_go_back_where_unpacking_made_them() {
 // folder, and a removal with the torrent's files leaves theirs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_another_writer_took_is_not_the_torrents_after_a_failed_row_write() {
-    another_takes("small.txt");
-    KEEP_FAILS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&[], |seams| {
+        another_takes(seams, "small.txt");
+        seams.keep_fails.store(true, Ordering::Release);
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     assert!(!dir.join("small (1).txt").exists());
     let work = rig.service.unpacking_dir(job_id);
@@ -2431,9 +2464,11 @@ async fn a_name_another_writer_took_is_not_the_torrents_after_a_failed_row_write
 // torrent's files takes neither it nor the other writer's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_placing_that_panicked_names_no_file_on_the_row() {
-    another_takes("small.txt");
-    PLACE_PANICS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&[], |seams| {
+        another_takes(seams, "small.txt");
+        seams.place_panics.store(true, Ordering::Release);
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     let base = resolved(&dir);
     let held = held_by(&rig, job_id);
@@ -2742,7 +2777,12 @@ async fn a_complete_torrents_move_never_puts_an_unpacked_file_over_another() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_is_not_recorded_puts_every_file_back() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&["small.txt"]).await;
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2783,11 +2823,16 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
     let whole = handle_of(&rig.service, job_id).await.stats().total_bytes;
     let taken = save.clone();
-    *locked(&crate::torrents::service::MOVE_RECORD_MEETS) = Some(Box::new(move || {
+    *locked(&rig.service.inner.holds.seams.move_record_meets) = Some(Box::new(move || {
         std::fs::write(taken.join("small.txt"), b"theirs").unwrap();
         std::fs::write(taken.join("first.mkv"), b"theirs too").unwrap();
     }));
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2845,8 +2890,18 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_move_whose_row_stays_set_aside_deletes_no_file() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
-    crate::torrents::service::MOVE_UNDO_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_undo_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2882,7 +2937,12 @@ async fn a_move_cut_off_by_a_crash_deletes_nothing_and_is_set_right_by_a_new_loc
         let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
         let whole = handle_of(&rig.service, job_id).await.stats().total_bytes;
         let there_text = there.to_string_lossy().into_owned();
-        crate::torrents::service::MOVE_RECORD_DIES.store(true, Ordering::Release);
+        rig.service
+            .inner
+            .holds
+            .seams
+            .move_record_dies
+            .store(true, Ordering::Release);
         rig.service
             .set_location(job_id, there_text.clone())
             .await

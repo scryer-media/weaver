@@ -2050,8 +2050,9 @@ async fn a_torrents_peers_are_listed_and_a_ban_is_kept() {
         .db
         .torrent_peers(weaver_server_core::jobs::ids::JobId(id))
         .unwrap();
+    // In the order the bans were made.
     let banned: Vec<String> = saved.banned.iter().map(ToString::to_string).collect();
-    assert_eq!(banned, ["127.0.0.3", "127.0.0.4", "::1"]);
+    assert_eq!(banned, ["127.0.0.3", "::1", "127.0.0.4"]);
 
     let refused = rig
         .execute(&format!(
@@ -2068,6 +2069,48 @@ async fn a_torrents_peers_are_listed_and_a_ban_is_kept() {
         .await;
     assert!(unknown.errors.is_empty(), "{:?}", unknown.errors);
     assert_eq!(unknown.data.into_json().unwrap()["torrent"], Value::Null);
+}
+
+// A ban that would hold more than MAX_OPERATOR_BANS addresses the operator
+// banned on the torrent is refused as invalid input, and nothing is banned;
+// an address already banned is no new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_past_the_operators_bound_is_invalid_input() {
+    use weaver_server_core::torrents::saved_peers::{Ban, MAX_OPERATOR_BANS};
+
+    let rig = rig().await;
+    let response = rig
+        .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    let job_id = weaver_server_core::jobs::ids::JobId(id);
+    let ip = |n: usize| -> std::net::IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let held: Vec<std::net::IpAddr> = (0..MAX_OPERATOR_BANS).map(ip).collect();
+    rig.torrents.ban_peers(job_id, &held).await.unwrap();
+
+    let refused = rig
+        .execute(&format!(
+            r#"mutation {{ banTorrentPeer(id: {id}, address: "{}") {{ id }} }}"#,
+            ip(MAX_OPERATOR_BANS)
+        ))
+        .await;
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    let banned = rig.harness.db.torrent_peers(job_id).unwrap().banned;
+    assert_eq!(banned.len(), MAX_OPERATOR_BANS);
+    assert!(!banned.contains(&Ban::Operator(ip(MAX_OPERATOR_BANS))));
+
+    let again = rig
+        .execute(&format!(
+            r#"mutation {{ banTorrentPeer(id: {id}, address: "{}") {{ id }} }}"#,
+            ip(0)
+        ))
+        .await;
+    assert!(again.errors.is_empty(), "{:?}", again.errors);
 }
 
 // libtorrent `torrent::set_upload_limit` / `set_download_limit`: a torrent's

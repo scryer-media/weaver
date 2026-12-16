@@ -174,20 +174,39 @@ pub(super) fn listed_of(metainfo: &[u8], kept: impl Fn(&str) -> bool) -> Vec<Str
 }
 
 // Ban each of `ips` from the torrent, in its session and in the peers and
-// bans its next start begins with.
-fn ban(torrent: &mut super::Live, ips: &[IpAddr]) {
-    match torrent
-        .attached
-        .as_ref()
-        .and_then(|attached| attached.handle.ban_peers(ips))
-    {
+// bans its next start begins with; or none of them, refused, when the
+// torrent would hold more than `MAX_OPERATOR_BANS` the operator banned.
+fn ban(torrent: &mut super::Live, ips: &[IpAddr]) -> Result<(), ActionError> {
+    room(torrent, ips)?;
+    let banned = match &torrent.attached {
+        Some(attached) => attached.handle.try_ban_peers(ips).map_err(refused)?,
+        None => None,
+    };
+    match banned {
         Some(peers) => torrent.resume = peers,
         // In no session, or stopped by an error: the bans join the list its
         // next start begins with.
-        None => ips
-            .iter()
-            .for_each(|ip| torrent.resume.ban(weaver_torrent::Ban::Operator(*ip))),
+        None => torrent
+            .resume
+            .ban_all(ips.iter().map(|ip| weaver_torrent::Ban::Operator(*ip))),
     }
+    Ok(())
+}
+
+// Whether the torrent has room for the operator to ban each of `ips`, as
+// its session counts its bans while it holds a list, and as the list its
+// next start begins with counts them otherwise.
+fn room(torrent: &super::Live, ips: &[IpAddr]) -> Result<(), ActionError> {
+    let held = torrent
+        .attached
+        .as_ref()
+        .and_then(|attached| attached.handle.operator_room(ips));
+    held.unwrap_or_else(|| weaver_torrent::operator_room(&torrent.resume.banned, ips))
+        .map_err(refused)
+}
+
+fn refused(error: weaver_torrent::TooManyBans) -> ActionError {
+    ActionError::Invalid(error.to_string())
 }
 
 // The trackers `edit` makes of the torrent's list, as they are kept, or why
@@ -313,7 +332,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let landing = self
             .with_torrent(job_id, |torrent| {
-                ban(torrent, ips);
+                ban(torrent, ips)?;
                 Ok(self.queue_resume(torrent, now, true))
             })
             .await?;
@@ -323,25 +342,38 @@ impl TorrentService {
     /// `ban_peers` on each of `job_ids` under one hold of the torrents, the
     /// writes of their ledgers and peers queued together and then awaited.
     /// A torrent not here is skipped; the first write that failed is the
-    /// error.
-    pub async fn ban_peers_many(&self, job_ids: &[JobId], ips: &[IpAddr]) -> Result<(), String> {
+    /// error. When any torrent would hold more than `MAX_OPERATOR_BANS` the
+    /// operator banned, none is banned and the call is refused.
+    pub async fn ban_peers_many(
+        &self,
+        job_ids: &[JobId],
+        ips: &[IpAddr],
+    ) -> Result<(), ActionError> {
         let now = self.inner.clock.unix_ms();
         self.ensure(job_ids).await;
         let landings: Vec<_> = {
             let mut live = self.inner.live.lock().await;
-            job_ids
-                .iter()
-                .filter_map(|job_id| {
-                    let torrent = live.get_mut(job_id)?;
-                    ban(torrent, ips);
-                    self.queue_resume(torrent, now, true)
-                })
-                .collect()
+            // Every torrent is checked before any is banned. Each operator
+            // ban the service makes holds the torrents, as this does, so
+            // none lands between the check and the bans, and a ban that
+            // passed it is not refused.
+            for torrent in job_ids.iter().filter_map(|job_id| live.get(job_id)) {
+                room(torrent, ips)?;
+            }
+            let mut landings = Vec::with_capacity(job_ids.len());
+            for job_id in job_ids {
+                let Some(torrent) = live.get_mut(job_id) else {
+                    continue;
+                };
+                ban(torrent, ips)?;
+                landings.extend(self.queue_resume(torrent, now, true));
+            }
+            landings
         };
         let mut failed = Ok(());
         for landing in landings {
             if let Err(error) = self.landed(Some(landing)).await {
-                failed = failed.and(Err(error));
+                failed = failed.and(Err(ActionError::State(error)));
             }
         }
         failed

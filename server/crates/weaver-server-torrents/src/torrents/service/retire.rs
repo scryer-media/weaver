@@ -5,8 +5,6 @@ use super::intake::Resolving;
 use super::live::Live;
 use super::scripts::{Ending, StoppedSeeding};
 use super::{ActionError, MemoryRelease, TorrentService, hashes_of, report, unpacking_dir};
-#[cfg(any(test, feature = "test-support"))]
-use super::{MARK_HOLD, MOVE_HOLD, SYNC_HELD_FAILS, locked};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
@@ -24,6 +22,7 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
+use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -85,7 +84,7 @@ impl TorrentService {
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
         self.inner.counters.event(TorrentEvent::Failed);
-        self.detach(&mut torrent).await;
+        self.leave_for_good(&mut torrent).await;
         let written = read_written(self.written_of(&torrent)).await;
         let retired = self
             .ready_history(
@@ -99,6 +98,48 @@ impl TorrentService {
             )
             .await;
         self.to_history(vec![retired]).await;
+    }
+
+    // A torrent leaving, failed or removed: its tee stopped first, so a
+    // checkpoint of it held on its lane ends before the saves it makes on
+    // leaving its session wait behind that lane; then out of its session,
+    // and what its store has queued to be written given up and its files
+    // let go. Its unpacking goes with it, so the checkpoint lost nothing a
+    // later start would read.
+    async fn leave_for_good(&self, torrent: &mut Live) {
+        let store = torrent.store.clone();
+        if let Some(tee) = store.as_ref().and_then(|store| store.tee()) {
+            self.stop_tee(torrent.record.job_id, &tee).await;
+        }
+        self.detach(torrent).await;
+        if let Some(store) = store {
+            store.forget().await;
+        }
+    }
+
+    // A torrent gone before its restored store was handed in lets go of
+    // that store: its tee stopped (`stop_tee`), then what it has queued to
+    // be written given up and its files let go. Nothing of it is left held,
+    // retrying, or standing in a flush's way.
+    pub(super) async fn let_go_of(&self, job_id: JobId, store: &TorrentStore) {
+        if let Some(tee) = store.tee() {
+            self.stop_tee(job_id, &tee).await;
+        }
+        store.forget().await;
+    }
+
+    // A tee's runs stopped and waited on, and no checkpoint of it taken
+    // after. One of its checkpoints that the stop ends records a failure;
+    // a write behind it on its lane lets that go.
+    pub(super) async fn stop_tee(&self, job_id: JobId, tee: &Tee) {
+        tee.stop().await;
+        tee.stop_checkpoints();
+        drop(
+            self.queue_save(job_id, "torrent_checkpoint_let_go", move |db| {
+                db.forget_checkpoint_failure(job_id);
+                Ok(())
+            }),
+        );
     }
 
     // A torrent that left the live ones, readied for history: its row, to
@@ -625,15 +666,9 @@ impl TorrentService {
             fetch.abort();
             self.inner.counters.fetch(FetchOutcome::Cancelled);
         }
-        self.detach(&mut torrent).await;
-        // Nothing of its unpacking writes as its files go.
-        if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
-            tee.stop().await;
-        }
-        // Nothing holds its files open as they go.
-        if let Some(store) = &torrent.store {
-            store.forget().await;
-        }
+        // Nothing of its unpacking writes, and nothing holds its files
+        // open, as they go.
+        self.leave_for_good(&mut torrent).await;
         let written = if delete_files {
             let deleted = tokio::task::spawn_blocking(move || {
                 delete_written(&written.deletion);
@@ -654,7 +689,7 @@ impl TorrentService {
 
     // A removal's mark on the torrent's row, written off the runtime.
     async fn mark_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
-        mark_hold().await;
+        self.mark_hold().await;
         self.db(move |db| db.mark_torrent_retiring(job_id, delete_files))
             .await
     }
@@ -701,12 +736,7 @@ impl TorrentService {
         to: (Option<String>, Option<String>),
     ) -> Result<(), StateError> {
         #[cfg(any(test, feature = "test-support"))]
-        let held = locked(&MOVE_HOLD).take();
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some((reached, release)) = held {
-            let _ = reached.send(());
-            let _ = release.await;
-        }
+        self.inner.holds.moving.wait().await;
         self.write_held(job_id, Some(to)).await
     }
 
@@ -730,6 +760,8 @@ impl TorrentService {
         let adding = to.is_some();
         let (storage, files) = to.unwrap_or((storage, files));
         let db = self.inner.db.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         tokio::task::spawn_blocking(move || {
             let outputs = db.torrent_outputs(job_id)?;
             let tops = layout.as_deref().and_then(|layout| {
@@ -744,7 +776,7 @@ impl TorrentService {
             });
             let held = held_of(storage.as_deref(), files.as_deref(), tops.as_ref());
             #[cfg(any(test, feature = "test-support"))]
-            if SYNC_HELD_FAILS.load(Ordering::Relaxed) == if adding { 2 } else { 1 } {
+            if seams.sync_held_fails.load(Ordering::Relaxed) == if adding { 2 } else { 1 } {
                 return Err(StateError::Database("the held paths were refused".into()));
             }
             if adding {
@@ -930,13 +962,10 @@ pub(super) async fn held_at(record: &TorrentRecord, tops: Option<BTreeSet<String
         })
 }
 
-// A test's hold on a removal just before its mark is written.
-pub(super) async fn mark_hold() {
-    #[cfg(any(test, feature = "test-support"))]
-    let held = locked(&MARK_HOLD).take();
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some((reached, release)) = held {
-        let _ = reached.send(());
-        let _ = release.await;
+impl TorrentService {
+    // A test's hold on a removal just before its mark is written.
+    pub(super) async fn mark_hold(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.mark.wait().await;
     }
 }

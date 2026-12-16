@@ -37,6 +37,7 @@ use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
+use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
@@ -945,6 +946,11 @@ impl TorrentService {
         let Ok((_restoring, store)) = restoring.await else {
             return false;
         };
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let mut held = self.inner.load_seam.made_held.subscribe();
+            let _ = held.wait_for(|held| !held).await;
+        }
         let (store, missing) = match store {
             Ok((store, notes)) => {
                 for note in &notes {
@@ -999,8 +1005,10 @@ impl TorrentService {
             }
             None => {
                 // Never handed to a session: it has nothing queued, and the
-                // wait is none.
-                store.forget().await;
+                // wait is none. Its tee took the pieces it had again and
+                // started its runs, so it may have queued a checkpoint: it
+                // is let go of as a leaving torrent's is.
+                self.let_go_of(job_id, &store).await;
                 (false, None)
             }
         };
@@ -1604,8 +1612,12 @@ impl TorrentService {
                         weaver_torrent::Ban::Address(_) | weaver_torrent::Ban::Endpoint(_) => None,
                     })
                     .collect();
-                if !since.is_empty() {
-                    handle.ban_peers(&since);
+                // Each was taken within the bound of the torrent's saved
+                // bans, which hold the session's, so none is refused here.
+                if !since.is_empty()
+                    && let Err(error) = handle.try_ban_peers(&since)
+                {
+                    tracing::warn!(job_id = job_id.0, %error, "bans made during a restore were refused");
                 }
                 // A tracker edit made while the session took the torrent,
                 // which found it in no session, reaches it too.
@@ -2271,7 +2283,9 @@ impl TorrentService {
     fn read_torrent(&self, row: RestoredTorrent, now: i64) -> Read {
         let record = row.record;
         let job_id = record.job_id;
-        let (ledger, resume, kept, stamps) = match row.counters {
+        // Saved peers that did not read leave what the database holds of
+        // them not known: the next save writes all of them.
+        let (ledger, (resume, saved), kept, stamps) = match row.counters {
             Some(stored) => (
                 stored.counters.unwrap_or_else(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's ledger");
@@ -2279,7 +2293,7 @@ impl TorrentService {
                 }),
                 stored.peers.unwrap_or_else(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's saved peers");
-                    ResumePeers::default()
+                    (ResumePeers::default(), PeersSaved::unknown())
                 }),
                 stored.kept.map_err(|error| {
                     tracing::warn!(job_id = job_id.0, error = %error, "could not read a torrent's pieces");
@@ -2288,7 +2302,7 @@ impl TorrentService {
             ),
             None => (
                 TorrentCounters::default(),
-                ResumePeers::default(),
+                (ResumePeers::default(), PeersSaved::unknown()),
                 Some(None),
                 Vec::new(),
             ),
@@ -2296,6 +2310,7 @@ impl TorrentService {
         // The rule is the one its trackers match now (libtorrent keeps
         // the trackers, not what was made of them).
         let mut torrent = Live::new(record, ledger, resume, now);
+        torrent.peers_saved_as(saved);
         torrent.renamed = Arc::new(row.renamed);
         torrent.restored_unjudged = true;
         let (listed, unopened) = match row.trackers {

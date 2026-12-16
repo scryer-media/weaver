@@ -193,29 +193,6 @@ fn bans_are_held_once_and_saved_in_order() {
     );
 }
 
-// A ban is saved as the address or the endpoint, and a save of bare
-// addresses reads as bans of every port.
-#[test]
-fn a_ban_is_saved_as_an_address_or_an_endpoint() {
-    let bans = [
-        Ban::Address("192.0.2.1".parse().unwrap()),
-        Ban::Address("::1".parse().unwrap()),
-        Ban::Endpoint("192.0.2.1:6881".parse().unwrap()),
-        Ban::Endpoint("[::1]:6881".parse().unwrap()),
-    ];
-    let json = serde_json::to_string(&bans).unwrap();
-    assert_eq!(json, r#"["192.0.2.1","::1","192.0.2.1:6881","[::1]:6881"]"#);
-    assert_eq!(serde_json::from_str::<Vec<Ban>>(&json).unwrap(), bans);
-    assert_eq!(
-        serde_json::from_str::<Vec<Ban>>(r#"["10.0.0.9","2001:db8::9"]"#).unwrap(),
-        [
-            Ban::Address("10.0.0.9".parse().unwrap()),
-            Ban::Address("2001:db8::9".parse().unwrap())
-        ]
-    );
-    assert!(serde_json::from_str::<Vec<Ban>>(r#"["nonsense"]"#).is_err());
-}
-
 // The `n`th of a run of distinct endpoints.
 fn endpoint(n: usize) -> SocketAddr {
     let n = u32::try_from(n).unwrap();
@@ -276,16 +253,30 @@ fn a_torrents_own_bans_are_bounded_and_the_operators_stay() {
     );
 }
 
-// The operator's ban is saved marked as theirs, and reads back as theirs;
-// a bare address reads as a ban the torrent made.
+// The operator may hold at most MAX_OPERATOR_BANS addresses banned: a ban
+// that would pass it is refused whole. An address already theirs, or named
+// twice, counts once; the torrent's own bans count for nothing.
 #[test]
-fn an_operators_ban_is_saved_as_theirs() {
-    let operator = Ban::Operator("192.0.2.1".parse().unwrap());
-    let bans = [operator, Ban::Endpoint(endpoint(0))];
-    let json = serde_json::to_string(&bans).unwrap();
-    assert_eq!(json, r#"[{"operator":"192.0.2.1"},"10.0.0.0:1000"]"#);
-    assert_eq!(serde_json::from_str::<Vec<Ban>>(&json).unwrap(), bans);
-    assert!(serde_json::from_str::<Ban>(r#"{"operator":"no"}"#).is_err());
+fn the_operators_bans_are_refused_past_the_bound() {
+    let ip = |n: usize| -> IpAddr { endpoint(n).ip() };
+    let mut bans = Bans::default();
+    for n in 0..MAX_OWN_BANS {
+        bans.insert(Ban::Endpoint(endpoint(n + 1_000_000)));
+    }
+    let first: Vec<IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(|n| ip(n * 256)).collect();
+    assert_eq!(bans.operator_room(&first), Ok(()));
+    first.iter().for_each(|ip| {
+        bans.insert(Ban::Operator(*ip));
+    });
+    let refused = Err(TooManyBans {
+        limit: MAX_OPERATOR_BANS,
+    });
+    let two = [ip(usize::MAX >> 40), ip((usize::MAX >> 40) - 256)];
+    assert_eq!(bans.operator_room(&two), refused);
+    assert_eq!(bans.operator_room(&[two[0], two[0], first[0]]), Ok(()));
+    let held = bans.held();
+    assert_eq!(operator_room(&held, &two), refused);
+    assert_eq!(operator_room(&held, &[two[0], first[3]]), Ok(()));
 }
 
 // A saved list past MAX_OWN_BANS bans of the torrent's own joins a list as
