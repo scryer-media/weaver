@@ -154,7 +154,13 @@ pub(crate) struct PeerStates {
 
     // Held while a peer joins, so the list never grows past MAX_PEERLIST_SIZE,
     // and while an address is banned, so no peer at it joins meanwhile.
+    // Held too while an entry moves to where its peer listens, which takes
+    // it out of `states` and puts it back: a reader that decides from the
+    // list takes it ([`Self::deciding`]), so it never sees a move half done.
+    // A reader that only shows the list does not.
     admission: Mutex<()>,
+    #[cfg(test)]
+    pub(crate) seams: MoveSeams,
     // The banned addresses: for sending bad data, or by the operator. One
     // host is one address, as
     // libtorrent's peer list keeps one peer per address
@@ -244,6 +250,18 @@ pub(crate) struct PeerStates {
     // What connect candidates are ordered by beyond the peers themselves;
     // see [`Self::connect_next`].
     connect_order: ConnectOrder,
+}
+
+/// Where a test holds a move of an entry, and learns that a reader waits
+/// for one.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MoveSeams {
+    /// Runs while a moving entry is out of the table, before it is back.
+    pub(crate) in_move: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Runs as a deciding reader finds the admission lock held, before it
+    /// waits for it.
+    pub(crate) reader_waits: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// The peers our PEX messages list, each where it listens, with what the
@@ -700,6 +718,8 @@ impl PeerStates {
             availability: Availability::new(total_pieces),
             total_pieces,
             admission: Mutex::new(()),
+            #[cfg(test)]
+            seams: MoveSeams::default(),
             banned: RwLock::new(list.banned),
             session_bans: Default::default(),
             candidates_changed: Notify::new(),
@@ -762,6 +782,7 @@ impl PeerStates {
         // are finished, so every candidate is filed again in the walk the
         // change needs anyway. It flips when a download completes, or files
         // or streams are chosen anew: a handful of times a run.
+        let _deciding = self.deciding();
         self.index.lock().basis.finished = finished;
         for mut peer in self.states.iter_mut() {
             let peer = peer.value_mut();
@@ -821,6 +842,7 @@ impl PeerStates {
     /// the list during a run. Taking the list closes no connection; see
     /// [`Peer::idle`].
     pub fn idle_list(&self) -> PeerList {
+        let _deciding = self.deciding();
         let mut smart_ban = self.smart_ban.lock().clone();
         let leaving = self.untracked_leaving.lock().clone();
         let mut ranked = Vec::new();
@@ -914,6 +936,33 @@ impl PeerStates {
         }
     }
 
+    // The admission lock, for a reader that decides from the list: no move
+    // of an entry is half done while it is held.
+    fn deciding(&self) -> parking_lot::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        {
+            let waits = self.seams.reader_waits.lock().clone();
+            if let Some(waits) = waits {
+                if let Some(held) = self.admission.try_lock() {
+                    return held;
+                }
+                waits();
+            }
+        }
+        self.admission.lock()
+    }
+
+    // A moving entry is out of the table: a test may hold the move here.
+    fn moving(&self) {
+        #[cfg(test)]
+        {
+            let seam = self.seams.in_move.lock().clone();
+            if let Some(seam) = seam {
+                seam();
+            }
+        }
+    }
+
     // Where the peer listed elsewhere that listens at `listen` is listed,
     // while peers at one address share one entry.
     fn listed_listening_at(&self, listen: SocketAddr) -> Option<SocketAddr> {
@@ -984,6 +1033,7 @@ impl PeerStates {
         idle.set_indexed(Indexed::default());
         self.untracked_leaving.lock().remove(&there);
         self.smart_ban.lock().moved(there, handle);
+        self.moving();
         let joined = self.with_peer_mut(handle, "absorb", |peer| {
             peer.absorb(&idle);
             peer.settle_idle(self);
@@ -1039,6 +1089,7 @@ impl PeerStates {
         peer.set_indexed(Indexed::default());
         self.smart_ban.lock().moved(handle, to);
         let leaving = self.untracked_leaving.lock().remove(&handle);
+        self.moving();
         let joined = self.with_peer_mut(to, "absorb", |there| {
             there.absorb(&peer);
             there.settle_idle(self);
@@ -1092,6 +1143,7 @@ impl PeerStates {
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
     /// A web seed is on no list, and is not saved.
     pub fn resume_peers(&self) -> ResumePeers {
+        let _deciding = self.deciding();
         let leaving = self.untracked_leaving.lock().clone();
         let entries: Vec<_> = self
             .states
@@ -1749,8 +1801,9 @@ impl PeerStates {
         piece: ValidPieceIndex,
         blocks: Vec<SentBlock>,
     ) -> BTreeSet<PeerHandle> {
+        let _deciding = self.deciding();
         let mut smart_ban = self.smart_ban.lock();
-        let moved = self.moved_senders(blocks.iter().map(SentBlock::sender));
+        let moved = self.moved_senders_now(blocks.iter().map(SentBlock::sender));
         let known = blocks.into_iter().filter_map(|b| {
             if let Some(&now) = moved.get(&b.sender()) {
                 return Some(b.sent_by(now));
@@ -1770,6 +1823,15 @@ impl PeerStates {
     /// still listed, or one with several entries or none at its address,
     /// is left out. Walks the list once, and only when a sender left it.
     pub(crate) fn moved_senders(
+        &self,
+        senders: impl IntoIterator<Item = PeerHandle>,
+    ) -> HashMap<PeerHandle, PeerHandle> {
+        let _deciding = self.deciding();
+        self.moved_senders_now(senders)
+    }
+
+    // [`Self::moved_senders`], with the admission lock held.
+    fn moved_senders_now(
         &self,
         senders: impl IntoIterator<Item = PeerHandle>,
     ) -> HashMap<PeerHandle, PeerHandle> {
@@ -1917,6 +1979,7 @@ impl PeerStates {
     /// clears every `torrent_peer::last_connected` to force a fast
     /// reconnect after leaving upload mode). One walk of the list per leave.
     pub fn reconnect_after_upload_mode(&self) {
+        let deciding = self.deciding();
         for mut e in self.states.iter_mut() {
             let banned = e.key().ip().is_some_and(|ip| self.is_banned(ip));
             let peer = e.value_mut();
@@ -1924,17 +1987,19 @@ impl PeerStates {
                 self.reindex(peer);
             }
         }
+        drop(deciding);
         self.candidates_changed.notify_one();
     }
 
     /// We want the peers we let go again.
     pub fn requeue_not_needed(&self) {
+        let deciding = self.deciding();
         for mut peer in self.states.iter_mut() {
             peer.value_mut().needed_again(self);
         }
+        drop(deciding);
         self.candidates_changed.notify_one();
     }
-
     pub fn with_peer<R>(&self, addr: PeerHandle, f: impl FnOnce(&Peer) -> R) -> Option<R> {
         self.states.get(&addr).map(|e| f(e.value()))
     }
