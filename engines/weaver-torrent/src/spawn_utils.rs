@@ -304,6 +304,41 @@ impl<T: Send + 'static> Drop for DropOffShard<T> {
     }
 }
 
+/// Whether a connection's stream runs on a runtime other than the one the
+/// connect ran on, so the connection moves there. A session has more than
+/// one uTP thread: being on one of them is not being on the stream's.
+pub(crate) fn runs_elsewhere(home: Option<&tokio::runtime::Handle>) -> bool {
+    home.is_some_and(|home| {
+        !tokio::runtime::Handle::try_current().is_ok_and(|here| here.id() == home.id())
+    })
+}
+
+/// Runs `fut` on `home`, the thread a connection's stream runs on, when
+/// that is another thread ([`runs_elsewhere`]), and here otherwise. The
+/// task ends when the returned future is dropped, wherever it runs. Err
+/// only when the task on `home` panicked or its runtime ended.
+pub(crate) async fn on_home_thread<T: Send + 'static>(
+    home: Option<&tokio::runtime::Handle>,
+    fut: impl Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    match home.filter(|home| runs_elsewhere(Some(home))) {
+        Some(home) => {
+            let mut task = AbortOnDrop(home.spawn(fut));
+            (&mut task.0).await
+        }
+        None => Ok(fut.await),
+    }
+}
+
+/// A task that ends when its handle is dropped.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Checks, in debug builds and tests, that the calling thread may block: a
 /// uTP thread may not, as every stream on it would wait.
 #[track_caller]

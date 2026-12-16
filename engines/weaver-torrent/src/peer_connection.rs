@@ -591,6 +591,41 @@ fn count_on_utp_thread(outgoing: bool) {
     }
 }
 
+// The connections carried over from a metadata fetch that a torrent took
+// up on a uTP thread, by session as `ON_UTP_THREADS` counts; they were
+// counted there already where they first ran, and are not counted again.
+#[cfg(test)]
+static RESUMED_ON_UTP_THREADS: std::sync::Mutex<std::collections::BTreeMap<String, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The connections [`RESUMED_ON_UTP_THREADS`] counted for the session whose
+/// uTP threads are named `name`.
+#[cfg(test)]
+pub(crate) fn resumed_on_utp_threads(name: &str) -> usize {
+    RESUMED_ON_UTP_THREADS
+        .lock()
+        .unwrap()
+        .get(name)
+        .copied()
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+fn count_resumed_on_utp_thread() {
+    if !weaver_utp::on_shard_thread() {
+        return;
+    }
+    let thread = std::thread::current();
+    let Some((session, _)) = thread.name().and_then(|name| name.rsplit_once('-')) else {
+        return;
+    };
+    *RESUMED_ON_UTP_THREADS
+        .lock()
+        .unwrap()
+        .entry(session.to_owned())
+        .or_default() += 1;
+}
+
 /// An outgoing connection open, our handshake sent and the peer's still to
 /// read.
 pub(crate) struct Connected {
@@ -1011,6 +1046,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         #[cfg(test)]
         if resumed.is_none() {
             count_on_utp_thread(false);
+        } else {
+            count_resumed_on_utp_thread();
         }
         // A peer speaks v2 when it greets with the truncated v2 hash or
         // offers v2, which a torrent without v2 refuses (libtorrent
@@ -1176,7 +1213,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         self.run_connected(connected, outgoing_chan).await.map(drop)
     }
 
-    async fn run_connected(
+    /// [`Self::manage_connected`], with the connection's parts once it is
+    /// asked to hand over ([`WriterRequest::HandOver`]).
+    pub(crate) async fn run_connected(
         &self,
         connected: Connected,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
