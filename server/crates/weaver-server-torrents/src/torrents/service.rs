@@ -1937,6 +1937,10 @@ pub struct Holds {
 
 // Test seam: the refusals and callbacks of one service, so that tests that
 // share a process never trip each other's.
+// A magnet fetch's tracker URLs, by tier.
+#[cfg(any(test, feature = "test-support"))]
+pub type Tiers = Vec<Vec<String>>;
+
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Seams {
@@ -1981,7 +1985,7 @@ pub struct Seams {
     // The tracker URLs, by tier, each magnet's fetch was handed, by its
     // job, in the order the fetches were asked for. `None` is a fetch that
     // announces to the link's own trackers.
-    pub resolve_tiers: Mutex<Vec<(JobId, Option<Vec<Vec<String>>>)>>,
+    pub resolve_tiers: Mutex<Vec<(JobId, Option<Tiers>)>>,
     // A write of what a torrent holds is refused, 1 once its files moved
     // (`sync_held`), 2 before they move (`hold_destination`).
     pub sync_held_fails: std::sync::atomic::AtomicU8,

@@ -314,13 +314,16 @@ fn land(
     (op, rx)
 }
 
+// Which jobs a write of several lanes ran without, once it ran.
+type LeftOut = oneshot::Receiver<BTreeSet<JobId>>;
+
 // A write of two jobs' lanes that notes "both" in `landed` and says which
 // jobs it ran without.
 fn land_both(
     landed: &Landed,
 ) -> (
     impl FnOnce(&Database, &BTreeSet<JobId>) -> Result<(), StateError> + Send + 'static,
-    oneshot::Receiver<BTreeSet<JobId>>,
+    LeftOut,
 ) {
     let landed = Arc::clone(landed);
     let (ran, rx) = oneshot::channel();

@@ -657,7 +657,7 @@ impl Pipeline {
             nzb_path: None,
             created_at: (info.created_at_epoch_ms / 1000.0) as i64,
             completed_at: timestamp_secs() as i64,
-            metadata: info.metadata.into(),
+            metadata: info.metadata,
             server_attribution: None,
             protocol: info.protocol,
             archived_at: None,

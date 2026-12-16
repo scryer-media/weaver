@@ -160,13 +160,12 @@ impl TorrentService {
         };
         tee.stop_checkpoints();
         tee.forget();
-        // The job's content policy, when it leaves unwanted files out.
-        let removes = tee.with(|job| job.writer().removes().cloned());
         if let Some(why) = nothing {
             return self
-                .delivered_nothing(job_id, store, tee, spent, removes, why, complete, to)
+                .delivered_nothing(job_id, (store, tee), spent, why, complete, to)
                 .await;
         }
+        let removes = removes_of(tee);
         let work = tee.work().to_path_buf();
         let (placing, tee, db) = (Arc::clone(store), Arc::clone(tee), self.inner.db.clone());
         #[cfg(any(test, feature = "test-support"))]
@@ -214,12 +213,15 @@ impl TorrentService {
             // written for this placing and names none of its files: any it
             // moved stay beside the torrent's, on no row.
             Err(error) => {
+                let left = Left {
+                    dropped: Vec::new(),
+                    there: Vec::new(),
+                };
                 return Placing::Recording(self.not_placed(
                     job_id,
                     &work,
                     &error.to_string(),
-                    Vec::new(),
-                    Vec::new(),
+                    left,
                     complete,
                     to,
                 ));
@@ -250,9 +252,7 @@ impl TorrentService {
         Placing::Recording(UnpackStep {
             job_id,
             stage: Stage::Placed {
-                placed,
-                work,
-                end,
+                placement: Placement { placed, work, end },
                 complete,
             },
         })
@@ -264,9 +264,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         recorded: Recorded,
-        placed: Placed,
-        work: PathBuf,
-        end: UnpackEnd,
+        Placement { placed, work, end }: Placement,
         complete: bool,
         to: &Landings,
     ) -> Option<UnpackStep> {
@@ -289,7 +287,11 @@ impl TorrentService {
             })
             .await
             .unwrap_or_default();
-            return Some(self.not_placed(job_id, &work, &error, gone, there, complete, to));
+            let left = Left {
+                dropped: gone,
+                there,
+            };
+            return Some(self.not_placed(job_id, &work, &error, left, complete, to));
         }
         self.unpack_over(job_id, end.clone()).await;
         self.unclaim_outputs(job_id).await;
@@ -319,8 +321,7 @@ impl TorrentService {
         job_id: JobId,
         work: &Path,
         error: &str,
-        dropped: Vec<String>,
-        there: Vec<String>,
+        Left { dropped, there }: Left,
         complete: bool,
         to: &Landings,
     ) -> UnpackStep {
@@ -365,15 +366,13 @@ impl TorrentService {
     async fn delivered_nothing(
         &self,
         job_id: JobId,
-        store: &Arc<TorrentStore>,
-        tee: &Arc<Tee>,
+        (store, tee): (&Arc<TorrentStore>, &Arc<Tee>),
         spent: Vec<PathBuf>,
-        removes: Option<crate::post_processing::model::PostProcessingSettings>,
         why: String,
         complete: bool,
         to: &Landings,
     ) -> Placing {
-        if let Some(policy) = removes {
+        if let Some(policy) = removes_of(tee) {
             let (store, tee) = (Arc::clone(store), Arc::clone(tee));
             let removed = tokio::task::spawn_blocking(move || {
                 let _job = JobScope::enter(job_id);
@@ -458,12 +457,10 @@ impl TorrentService {
     ) -> Option<UnpackStep> {
         match stage {
             Stage::Placed {
-                placed,
-                work,
-                end,
+                placement,
                 complete,
             } => {
-                self.placing_recorded(job_id, recorded, placed, work, end, complete, to)
+                self.placing_recorded(job_id, recorded, placement, complete, to)
                     .await
             }
             Stage::Unplaced { end, complete } => {
@@ -860,14 +857,33 @@ pub fn answering(
     }
 }
 
+// The job's content policy, when it leaves unwanted files out.
+fn removes_of(tee: &Tee) -> Option<crate::post_processing::model::PostProcessingSettings> {
+    tee.with(|job| job.writer().removes().cloned())
+}
+
+// A placing of outputs: what moved, the unpacking folder they came from,
+// and how the unpacking came out.
+pub(super) struct Placement {
+    placed: Placed,
+    work: PathBuf,
+    end: UnpackEnd,
+}
+
+// The names a placing that is not kept leaves: `dropped`, the ones the row
+// kept that hold no file, and `there`, the ones beside the torrent's files
+// that would not go back.
+struct Left {
+    dropped: Vec<String>,
+    there: Vec<String>,
+}
+
 // Which write a step waits on, with what follows it. `complete`: the
 // torrent completes once its unpacking's end is kept.
 pub(super) enum Stage {
     // The placing of its outputs, after their moves.
     Placed {
-        placed: Placed,
-        work: PathBuf,
-        end: UnpackEnd,
+        placement: Placement,
         complete: bool,
     },
     // A placing of none.

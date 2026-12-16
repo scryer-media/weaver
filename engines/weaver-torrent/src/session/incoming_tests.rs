@@ -1788,7 +1788,7 @@ async fn a_hybrids_known_add_and_its_magnet_today() {
             db.grow_claim(fetching, named, both),
             Grown::Ended(super::AddEnded::Duplicate)
         ));
-        assert!(db.fetching.get(&fetching).is_none());
+        assert!(!db.fetching.contains_key(&fetching));
         assert_eq!(db.ended_for(known), Some(named));
         db.release_fetch(known);
         assert!(db.fetching.is_empty());
