@@ -908,6 +908,18 @@ impl PieceTracker {
         }
     }
 
+    /// A write of a block of `piece` failed: the piece is fetched again as
+    /// if no block of it had arrived. It leaves flight, and its received
+    /// blocks and the record of who sent them go; a block of it still
+    /// being written stays so (libtorrent `piece_picker::restore_piece`
+    /// naming no block, after `write_failed`).
+    pub fn restore_piece(&mut self, piece: ValidPieceIndex) {
+        self.inflight.remove(&piece);
+        self.leave_flight(piece);
+        self.senders.remove(&piece);
+        self.chunks.mark_piece_broken_if_not_have(piece);
+    }
+
     // === QUERIES ===
 
     /// Get the inflight info for a piece, if it's currently being downloaded.
@@ -951,22 +963,33 @@ impl PieceTracker {
         self.chunks.iter_missing_chunks(piece)
     }
 
-    /// The chunks of `piece` `peer` is to request: its owner, those not yet
-    /// received; a peer that doubles a block of it in the end game, that
-    /// block.
+    /// The chunks of `piece` `peer` is to request: its owner, those neither
+    /// received nor being written; a peer that doubles a block of it in the
+    /// end game, that block (libtorrent picks only a block in
+    /// `block_info::state_none`, `piece_picker::add_blocks_downloading`).
     pub fn chunks_to_request(
         &self,
         piece: ValidPieceIndex,
         peer: PeerHandle,
     ) -> impl Iterator<Item = ChunkInfo> + '_ {
         let owner = self.is_owned_by(piece, peer);
-        let doubled = if owner {
-            Vec::new()
+        let (doubled, writing) = if owner {
+            let writing = self
+                .slots
+                .lock(piece)
+                .as_deref()
+                .map_or_default(|held| held.writing.clone());
+            (Vec::new(), writing)
         } else {
-            self.doubled_by(piece, peer)
+            (self.doubled_by(piece, peer), Vec::new())
         };
-        self.missing_chunks(piece)
-            .filter(move |chunk| owner || doubled.contains(&chunk.chunk_index))
+        self.missing_chunks(piece).filter(move |chunk| {
+            if owner {
+                !writing.contains(&chunk.chunk_index)
+            } else {
+                doubled.contains(&chunk.chunk_index)
+            }
+        })
     }
 
     /// Check if a piece is currently in-flight.

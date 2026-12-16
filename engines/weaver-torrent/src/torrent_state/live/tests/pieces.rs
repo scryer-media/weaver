@@ -821,6 +821,45 @@ async fn a_block_write_that_finds_no_room_is_fetched_again_after_upload_mode() {
     assert_eq!(h.missing_chunks(0), vec![1, 2, 3]);
 }
 
+// A block whose write fails is given back and asked for again, and its
+// piece with it, as if no block of it had arrived (libtorrent
+// `peer_connection::on_disk_write_complete`: `piece_picker::write_failed`,
+// then `async_clear_piece` and `piece_picker::restore_piece` naming no
+// block).
+#[tokio::test]
+async fn a_block_whose_write_fails_is_asked_again_with_its_piece() {
+    let storage = RefusingStorageFactory::default();
+    let h = Harness::build_on(
+        "write_fails_restores",
+        0x00,
+        isolated_session_opts(false),
+        storage.clone_box(),
+    )
+    .await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+
+    h.take(&peer, 0);
+    h.send(&peer, (0, 0), false).await.unwrap();
+    assert_eq!(h.missing_chunks(0), vec![1, 2, 3]);
+    storage.no_room_writes.store(1, Ordering::SeqCst);
+    h.send(&peer, (0, 1), false).await.unwrap();
+    assert!(h.upload_mode());
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
+    assert_eq!(h.queued_pieces(), vec![0, 1]);
+
+    h.wait_for_upload_mode(false).await;
+    h.take(&peer, 0);
+    let asked: Vec<u32> = h
+        .lock_read("test")
+        .get_pieces()
+        .unwrap()
+        .chunks_to_request(h.piece(0), peer.addr)
+        .map(|c| c.chunk_index)
+        .collect();
+    assert_eq!(asked, vec![0, 1, 2, 3]);
+}
+
 // A torrent added with `owner_wakes_full_disk` whose write found no room
 // stays in upload mode past `optimistic_disk_retry`, serving what it has,
 // until its owner says room was made; then it asks again. Weaver's own: its

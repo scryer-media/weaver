@@ -6,7 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use super::blocks::hash_landed_piece;
-use super::blocks::land_blocks;
+use super::blocks::land_queued;
 use super::blocks::{piece_passing, piece_stored, settle_landed_piece};
 use std::sync::Arc;
 
@@ -60,15 +60,20 @@ impl WriteJob {
                 .iter()
                 .take_while(|job| Arc::ptr_eq(&job.state, &state))
                 .count();
-            let jobs: Vec<WriteJob> = batch.drain(..run).collect();
+            let mut jobs: Vec<WriteJob> = batch.drain(..run).collect();
             // A torrent paused or removed writes nothing more: the blocks
             // are fetched again in a later run (libtorrent aborts the jobs
             // of a storage it closes, `peer_connection::on_disk_write_complete`
-            // marks the block cancelled). `land_blocks` refuses them under
+            // marks the block cancelled). `land_queued` refuses them under
             // the run's fence; here they are only spared its count.
             if state.cancellation_token.is_cancelled() {
                 drop(jobs);
                 continue;
+            }
+            // From here the landing marks each block written, or no longer
+            // being written.
+            for job in &mut jobs {
+                job.marked.0 = None;
             }
             landed.clear();
             {
@@ -80,7 +85,7 @@ impl WriteJob {
                     .zip(&pieces)
                     .map(|(job, piece)| (job.addr, piece, job.chunk))
                     .collect();
-                land_blocks(&state, &blocks, &mut landed);
+                land_queued(&state, &blocks, &mut landed);
             }
             for (job, landed) in jobs.into_iter().zip(landed.drain(..)) {
                 job.landed(landed);
@@ -103,10 +108,12 @@ impl WriteJob {
             chunk,
             block,
             room,
+            marked,
             written,
             ended,
             _run,
         } = self;
+        drop(marked);
         drop(block);
         drop(room);
         drop(written);
