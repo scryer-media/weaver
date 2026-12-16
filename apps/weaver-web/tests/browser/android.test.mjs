@@ -1163,7 +1163,8 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
     form: "phone",
     viewport: { width: 800, height: 360 },
   });
-  const second = page.getByRole("button", {
+  // Sideways a phone is wide enough for the touch layout's rail and cards.
+  const second = page.getByRole("checkbox", {
     name: "Select Fixture Release 2 1080p",
   });
   await second.waitFor();
@@ -1187,10 +1188,11 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
       `a row at ${top}-${bottom} is cut by the list at ${list[0]}-${list[1]}`,
     );
   }
-  // The pager moved to the end of the list rather than going away.
-  await page
-    .getByTestId("pagination-page-size-option-50")
-    .waitFor({ state: "attached" });
+  // As cards, one page of jobs draws no pager, as on a phone held upright.
+  assert.equal(
+    await page.getByTestId("pagination-page-size-option-50").count(),
+    0,
+  );
   assert.deepEqual(errors, []);
   await context.close();
 });

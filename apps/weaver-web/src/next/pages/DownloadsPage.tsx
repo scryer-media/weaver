@@ -147,6 +147,9 @@ import {
 import { usePhone } from "../components/use-phone";
 import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
+import { JobDetail } from "./JobDetailPage";
+import { useJobPane } from "../components/use-job-pane";
+import { PanelFrame } from "../shell/PhoneShell";
 import {
   AttentionBlock,
   CategoryListBlock,
@@ -487,11 +490,6 @@ export function DownloadsPage() {
   const [filesMissingId, setFilesMissingId] = useState<number | null>(null);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
   const navigate = useNavigate();
-  // A double-clicked row opens the job's own screen, where the inspector's detail link goes.
-  const openJob = useCallback(
-    (id: number) => void navigate(`/jobs/${id}`),
-    [navigate],
-  );
   // A selection batch the daemon refused because the queue moved since the
   // operator confirmed it: the count it matches now, and the batch to run again.
   const [reconfirm, setReconfirm] = useState<{
@@ -674,6 +672,19 @@ export function DownloadsPage() {
   const visibleGroups = DOWNLOAD_GROUP_ORDER.filter(
     (group) => grouped.get(group)!.length > 0,
   );
+  // The cards in the order they are drawn, for the job a tablet opens.
+  const listedIds = useMemo(
+    () =>
+      DOWNLOAD_GROUP_ORDER.flatMap((group) =>
+        sortJobs(
+          grouped.get(group)!,
+          sort,
+          sort === "eta" ? etaById : null,
+        ).map((job) => job.id),
+      ),
+    [grouped, sort, etaById],
+  );
+  const pane = useJobPane(listedIds, !page.isLoading);
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
   // A second click on the row that is open closes its inspector.
@@ -1072,8 +1083,7 @@ export function DownloadsPage() {
 
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
-  // The phone keeps its own bars: the top bar, the add button and the
-  // selection sheet.
+  // A phone has the add button over the list; a tablet has Add in its rail.
   const phone = usePhone();
   // In the touch layout the queue is cards, the tabs are chips at the top of
   // the list, and the pager ends the list.
@@ -1148,6 +1158,18 @@ export function DownloadsPage() {
   return (
     <NextShell
       title={t("next.nav.downloads")}
+      aside={
+        pane.openId === null ? undefined : (
+          <JobDetail
+            key={pane.openId}
+            jobId={pane.openId}
+            Frame={PanelFrame}
+            beside={pane.panes}
+            onBack={pane.close}
+          />
+        )
+      }
+      asideOnly={!pane.panes}
       phoneBar={
         pickedCount > 0 ? (
           <PhoneTopBar
@@ -1405,8 +1427,8 @@ export function DownloadsPage() {
       railFooter={<ProvidersBlock />}
       beforeContent={
         <>
-          {/* The time to finish and the disks give way to the queue on a phone. */}
-          <div className="wv-summary flex flex-none border-b border-wv-hairline bg-wv-app max-sm:hidden">
+          {/* The time to finish and the disks give way to the queue on a touch screen. */}
+          <div className="wv-summary flex flex-none border-b border-wv-hairline bg-wv-app wv-touch:hidden">
             <MetricCell
               eyebrow={t("next.downloads.completeIn")}
               value={
@@ -1493,7 +1515,7 @@ export function DownloadsPage() {
           />
 
           {/* From xl the actions sit in the tab row instead; below it there is no room. */}
-          {phone && (searchShown || query !== "") ? (
+          {touch && (searchShown || query !== "") ? (
             <div className="flex-none bg-wv-chrome px-4 pb-3">
               <TextField
                 label={t("next.downloads.search")}
@@ -1506,7 +1528,7 @@ export function DownloadsPage() {
               />
             </div>
           ) : null}
-          {pickedCount === 0 || phone ? null : (
+          {pickedCount === 0 || touch ? null : (
             <BulkBar
               count={pickedCount}
               onClear={clearPicked}
@@ -1569,7 +1591,7 @@ export function DownloadsPage() {
         <div
           aria-busy={showingStale}
           onScroll={
-            phone
+            touch
               ? (event) => {
                   const next = event.currentTarget.scrollTop > 24;
                   if (next !== scrolled) setScrolled(next);
@@ -1645,11 +1667,11 @@ export function DownloadsPage() {
                   rows={grouped.get(group)!}
                   sort={sort}
                   etaById={sort === "eta" ? etaById : null}
-                  selectedId={selectedId}
+                  selectedId={touch ? pane.openId : selectedId}
                   picked={picked}
                   onToggleGroup={toggleGroup}
                   onSelect={toggleSelected}
-                  onOpen={openJob}
+                  onOpen={pane.open}
                   onPick={togglePicked}
                   statusLabel={statusLabel}
                   onPause={pauseRow}
@@ -1698,7 +1720,7 @@ export function DownloadsPage() {
         </button>
       ) : null}
 
-      {phone ? (
+      {touch ? (
         <Dialog
           open={selectionSheet}
           title={t("bulk.selected", { count: pickedCount })}
@@ -1935,6 +1957,7 @@ const QueueGroup = memo(function QueueGroup({
               key={job.id}
               job={job}
               picked={picked.has(job.id)}
+              open={selectedId === job.id}
               selecting={selecting}
               onPick={onPick}
               onOpen={onOpen}

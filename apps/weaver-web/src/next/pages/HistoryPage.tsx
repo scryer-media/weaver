@@ -51,7 +51,9 @@ import {
   PhoneSortChip,
 } from "../components/phone-chips";
 import { useHoldToPick } from "../components/use-hold-to-pick";
-import { usePhone } from "../components/use-phone";
+import { useJobPane } from "../components/use-job-pane";
+import { PanelFrame } from "../shell/PhoneShell";
+import { JobDetail } from "./JobDetailPage";
 import { useTouchLayout } from "../components/use-touch-layout";
 import {
   PhoneIconButton,
@@ -732,7 +734,6 @@ export function HistoryPage() {
 
   // A phone held sideways has the pager at the end of the list, not under it.
   const shortPhone = useShortPhone();
-  const phone = usePhone();
   // In the touch layout the list is cards under chips, and the pager ends it.
   const touch = useTouchLayout();
   const [phoneMenu, setPhoneMenu] = useState<"sort" | null>(null);
@@ -740,10 +741,12 @@ export function HistoryPage() {
   const pagerAtEnd = touch || shortPhone;
   // Cards draw the pager only when the list can have pages.
   const pagerShown = !(touch && totalCount <= Math.min(...PAGE_SIZES));
-  const openRow = useCallback(
-    (id: number) => navigate(`/jobs/${id}`),
-    [navigate],
+  // The rows in the order they are drawn, for the job a tablet opens.
+  const listedIds = useMemo(
+    () => days.flatMap((day) => day.rows.map((row) => row.id)),
+    [days],
   );
+  const pane = useJobPane(listedIds, !fetching || data !== undefined);
   const tabs = [
     { id: "all" as const, label: t("history.filterAll"), count: counts.all },
     {
@@ -777,6 +780,18 @@ export function HistoryPage() {
 
   return (
     <NextShell
+      aside={
+        pane.openId === null ? undefined : (
+          <JobDetail
+            key={pane.openId}
+            jobId={pane.openId}
+            Frame={PanelFrame}
+            beside={pane.panes}
+            onBack={pane.close}
+          />
+        )
+      }
+      asideOnly={!pane.panes}
       title={t("next.nav.history")}
       phoneBar={
         picked.size > 0 ? (
@@ -911,8 +926,8 @@ export function HistoryPage() {
       }
       beforeContent={
         <>
-          {/* The day's figures give way to the list on a phone. */}
-          <MetricStrip className="wv-summary max-sm:hidden">
+          {/* The day's figures give way to the list on a touch screen. */}
+          <MetricStrip className="wv-summary wv-touch:hidden">
             <MetricCell
               variant="strip"
               eyebrow={t("next.day.today")}
@@ -1176,10 +1191,11 @@ export function HistoryPage() {
                     key={row.id}
                     row={row}
                     picked={picked.has(row.id)}
+                    open={pane.openId === row.id}
                     selecting={picked.size > 0}
                     locked={lockedIds.has(row.id)}
                     onPick={togglePicked}
-                    onOpen={openRow}
+                    onOpen={pane.open}
                   />
                 ))}
               </section>
@@ -1344,7 +1360,7 @@ export function HistoryPage() {
         ) : null}
       </div>
 
-      {phone ? (
+      {touch ? (
         <Dialog
           open={selectionSheet}
           title={t("bulk.selected", { count: picked.size })}
@@ -1449,6 +1465,7 @@ export function HistoryPage() {
 const HistoryCard = memo(function HistoryCard({
   row,
   picked,
+  open,
   selecting,
   locked,
   onPick,
@@ -1456,6 +1473,8 @@ const HistoryCard = memo(function HistoryCard({
 }: {
   row: HistoryRow;
   picked: boolean;
+  /** The job open beside the list on a tablet. */
+  open: boolean;
   selecting: boolean;
   /** Handed to a delete or an archive: shown, not picked. */
   locked: boolean;
@@ -1483,10 +1502,11 @@ const HistoryCard = memo(function HistoryCard({
   return (
     <div
       data-testid={testIds.historyRow(row.id)}
+      aria-current={open ? "true" : undefined}
       {...touch}
       className={cn(
         "flex flex-none cursor-pointer items-center gap-1 rounded-wv-card py-[14px] pr-1 pl-4 select-none [-webkit-touch-callout:none]",
-        picked
+        picked || open
           ? "bg-wv-card-picked shadow-[inset_0_0_0_1.5px_var(--color-wv-chosen-line)]"
           : "bg-wv-card",
         locked && "opacity-60",

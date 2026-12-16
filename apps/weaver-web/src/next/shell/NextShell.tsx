@@ -23,8 +23,6 @@ import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useLoginEnabled } from "@/lib/login-required";
-import { authHeaders } from "@/graphql/client";
-import { signOut } from "@/lib/logout";
 import { cn } from "@/lib/utils";
 import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { testIds } from "@/next/testids";
@@ -56,7 +54,10 @@ import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
 import { RailShortcuts } from "./RailShortcuts";
 import { PhoneShell } from "./PhoneShell";
-import { usePhone } from "../components/use-phone";
+import { useSignOut } from "./use-sign-out";
+
+export { useSignOut };
+import { useTouchLayout } from "../components/use-touch-layout";
 
 /**
  * The chrome every Next screen shares: a 236px rail, a 56px top bar, the
@@ -79,8 +80,9 @@ import { usePhone } from "../components/use-phone";
  * Sign out is the top bar's counterpart: while a login exists it closes the
  * right end of the bar on every screen, beside whatever header the screen drew.
  *
- * Below `sm` none of this is drawn: the screen gets `PhoneShell`, with a
- * compact top bar, a bottom bar and the More screen in place of the rail.
+ * In the touch layout none of this is drawn: the screen gets `PhoneShell`,
+ * with a compact top bar, the More screen in place of the rail's blocks, and
+ * a bottom bar on a phone or a narrow rail on a tablet.
  */
 
 interface NavEntry {
@@ -93,9 +95,9 @@ interface NavEntry {
 }
 
 export function NextShell(props: NextShellProps) {
-  const phone = usePhone();
+  const touch = useTouchLayout();
   useAndroidOpenRedirect();
-  return phone ? <PhoneShell {...props} /> : <WideShell {...props} />;
+  return touch ? <PhoneShell {...props} /> : <WideShell {...props} />;
 }
 
 /** Links and files the Android app hands over open in Downloads' Add dialog. */
@@ -155,6 +157,13 @@ export interface NextShellProps {
    * A screen whose top bar carries its own figures or actions gives one.
    */
   phoneBar?: ReactNode;
+  /**
+   * On a tablet, a pane beside the screen's own: the open job beside its list.
+   * `asideOnly` gives it the whole width and keeps the screen's pane mounted
+   * out of sight, so its scroll, search and selection survive.
+   */
+  aside?: ReactNode;
+  asideOnly?: boolean;
   children: ReactNode;
 }
 
@@ -653,27 +662,6 @@ const RailHead = memo(function RailHead({
   );
 });
 
-/**
- * Sign out, beside the title bar rather than inside it, so a screen that draws
- * its own header keeps it too. It stretches to the header's height to carry the
- * same bottom rule, and centres on the header's first row once the header's
- * controls wrap onto a second.
- */
-export function useSignOut() {
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const run = () => {
-    setBusy(true);
-    setFailed(false);
-    // Success leaves the page for the sign-in screen; only a refusal returns here.
-    signOut(document.baseURI, fetch, undefined, authHeaders()).catch(() => {
-      setBusy(false);
-      setFailed(true);
-    });
-  };
-  return { busy, failed, run };
-}
-
 /** The settings panels, listed in the phone drawer when Settings is tapped. */
 function SettingsPeek() {
   const t = useTranslate();
@@ -746,6 +734,12 @@ function PhoneSignOut({ variant }: { variant: "panel" | "drawer" }) {
   );
 }
 
+/**
+ * Sign out, beside the title bar rather than inside it, so a screen that draws
+ * its own header keeps it too. It stretches to the header's height to carry the
+ * same bottom rule, and centres on the header's first row once the header's
+ * controls wrap onto a second.
+ */
 function SignOutControl() {
   const t = useTranslate();
   const { busy, failed, run } = useSignOut();

@@ -11,13 +11,17 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router";
+import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
+import { BrandMark } from "@/lib/brand";
 import { useNextData } from "../data/next-data";
 import { Dialog } from "../components/Dialog";
 import { Icon, type IconName } from "../components/icons";
+import { useSettingsPanes, useTablet } from "../components/use-panes";
+import { AddNzbDialog } from "../features/AddNzbDialog";
+import { MoreList } from "./MoreList";
 
 /**
  * The chrome of a phone-width screen: a compact top bar, the content, and on
@@ -29,6 +33,11 @@ import { Icon, type IconName } from "../components/icons";
  * The top bar and the bottom bar take the chrome ground, the colour the
  * Android app paints behind its status and navigation bars, so the page's
  * edges meet the system's.
+ *
+ * On a tablet a rail at the left takes the bottom bar's place on every
+ * screen, with Add above the destinations. A screen may set a pane beside its
+ * own (`aside`), and the screens More lists stand beside that list once it
+ * fits.
  */
 
 export interface PhoneShellProps {
@@ -53,6 +62,8 @@ export interface PhoneShellProps {
   statusNoteId?: number;
   statusRight?: ReactNode;
   contentClassName?: string;
+  aside?: ReactNode;
+  asideOnly?: boolean;
   children: ReactNode;
 }
 
@@ -61,11 +72,23 @@ interface PhoneShellState {
   openOverflow: (() => void) | null;
   /** The overflow button's flag, so a custom top bar draws it the same way. */
   flag?: "warn" | "accent";
+  /** The More list stands beside the screen, so its top bar has no Back. */
+  beside?: boolean;
 }
 
 const PhoneShellContext = createContext<PhoneShellState>({
   openOverflow: null,
 });
+
+/** The screens drawn beside the More list on a tablet. */
+function besideMore(pathname: string): boolean {
+  return (
+    pathname.startsWith("/settings") ||
+    pathname === "/system-info" ||
+    pathname === "/logs" ||
+    pathname.startsWith("/tools/")
+  );
+}
 
 /** The overflow sheet's opener, for a screen that draws its own top bar. */
 export function usePhoneShell(): PhoneShellState {
@@ -119,10 +142,18 @@ export function PhoneShell({
   statusNote,
   statusNoteId,
   contentClassName,
+  aside,
+  asideOnly = false,
   children,
 }: PhoneShellProps) {
   const t = useTranslate();
   const { pathname } = useLocation();
+  const tablet = useTablet();
+  const settingsPanes = useSettingsPanes();
+  const moreList = settingsPanes !== null && besideMore(pathname);
+  const [adding, setAdding] = useState(false);
+  const stopAdding = useCallback(() => setAdding(false), []);
+  const startAdding = useCallback(() => setAdding(true), []);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const closeOverflow = useCallback(() => setOverflowOpen(false), []);
   const hasOverflow =
@@ -134,32 +165,68 @@ export function PhoneShell({
   const state: PhoneShellState = {
     openOverflow: hasOverflow ? openOverflow : null,
     flag: controlsFlyout?.flag,
+    beside: moreList,
   };
+  const besideAside = aside !== undefined && !asideOnly;
 
   return (
     <PhoneShellContext value={state}>
-      <div className="flex h-dvh flex-col overflow-hidden bg-wv-app text-wv-fg">
-        {phoneBar ?? header ?? (
-          <PhoneTopBar
-            title={title}
-            titleTag={titleTag}
-            back={!topLevel}
-            large={topLevel}
-          />
+      <div className="flex h-dvh overflow-hidden bg-wv-app text-wv-fg">
+        {tablet ? <Rail onAdd={startAdding} /> : null}
+        {moreList ? (
+          <nav
+            aria-label={t("next.nav.more")}
+            className={cn(
+              "flex flex-none flex-col overflow-y-auto border-r border-wv-hairline pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]",
+              settingsPanes === "wide" ? "w-[300px]" : "w-[232px]",
+            )}
+          >
+            <MoreList pane />
+          </nav>
+        ) : null}
+        <div
+          className={cn(
+            "flex min-w-0 flex-col",
+            aside !== undefined && asideOnly
+              ? "hidden"
+              : besideAside
+                ? "w-[448px] flex-none border-r border-wv-hairline"
+                : "flex-1",
+          )}
+        >
+          {phoneBar ?? header ?? (
+            <PhoneTopBar
+              title={title}
+              titleTag={titleTag}
+              back={!topLevel}
+              large={topLevel}
+            />
+          )}
+          {controls === undefined || controlsFlyout !== undefined ? null : (
+            <div className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3">
+              {controls}
+            </div>
+          )}
+          <ConnectionBar />
+          {beforeContent}
+          <main
+            className={cn("relative flex min-h-0 flex-1", contentClassName)}
+          >
+            {children}
+            <Snackbar note={statusNote} noteId={statusNoteId} />
+          </main>
+          {afterContent}
+          {tablet ? (
+            <BottomInset />
+          ) : topLevel ? (
+            <BottomNav />
+          ) : (
+            <BottomInset />
+          )}
+        </div>
+        {aside === undefined ? null : (
+          <div className="flex min-w-0 flex-1 flex-col">{aside}</div>
         )}
-        {controls === undefined || controlsFlyout !== undefined ? null : (
-          <div className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3">
-            {controls}
-          </div>
-        )}
-        <ConnectionBar />
-        {beforeContent}
-        <main className={cn("relative flex min-h-0 flex-1", contentClassName)}>
-          {children}
-          <Snackbar note={statusNote} noteId={statusNoteId} />
-        </main>
-        {afterContent}
-        {topLevel ? <BottomNav /> : <BottomInset />}
         {hasOverflow ? (
           <Dialog
             open={overflowOpen}
@@ -178,8 +245,31 @@ export function PhoneShell({
             </div>
           </Dialog>
         ) : null}
+        {tablet ? <AddNzbDialog open={adding} onClose={stopAdding} /> : null}
       </div>
     </PhoneShellContext>
+  );
+}
+
+/**
+ * A screen drawn as the pane beside a list on a tablet: its top bar and its
+ * content, with its reports over the content's foot.
+ */
+export function PanelFrame({
+  phoneBar,
+  statusNote,
+  statusNoteId,
+  contentClassName,
+  children,
+}: PhoneShellProps) {
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {phoneBar}
+      <main className={cn("relative flex min-h-0 flex-1", contentClassName)}>
+        {children}
+        <Snackbar note={statusNote} noteId={statusNoteId} />
+      </main>
+    </section>
   );
 }
 
@@ -250,15 +340,17 @@ export function PhoneTopBar({
   /** Replaces the title: Downloads' speed, a selection count. */
   children?: ReactNode;
 }) {
+  const { beside } = usePhoneShell();
+  const showBack = back && !beside;
   return (
     <header
       className={cn(
         "flex min-h-[60px] flex-none items-center bg-wv-chrome pt-[env(safe-area-inset-top)] pr-1",
-        back ? "pl-1" : "pl-4",
+        showBack ? "pl-1" : "pl-4",
         className,
       )}
     >
-      {back ? <PhoneBackButton /> : null}
+      {showBack ? <PhoneBackButton /> : null}
       {children ?? (
         <div className="flex min-w-0 flex-1 items-center gap-[10px]">
           <h1
@@ -424,11 +516,10 @@ interface Destination {
   testId: string;
 }
 
-/** The four top-level destinations. */
-const BottomNav = memo(function BottomNav() {
+/** The four top-level destinations, for the bottom bar and the rail. */
+function useDestinations(): Destination[] {
   const t = useTranslate();
-  const { update } = useNextData("update");
-  const destinations: Destination[] = [
+  return [
     {
       to: "/",
       label: t("next.nav.downloads"),
@@ -455,6 +546,13 @@ const BottomNav = memo(function BottomNav() {
       testId: testIds.bottomNav("more"),
     },
   ];
+}
+
+/** The four top-level destinations. */
+const BottomNav = memo(function BottomNav() {
+  const t = useTranslate();
+  const { update } = useNextData("update");
+  const destinations = useDestinations();
   return (
     <nav
       aria-label={t("next.shell.mainNavigation")}
@@ -500,6 +598,103 @@ const BottomNav = memo(function BottomNav() {
           )}
         </NavLink>
       ))}
+    </nav>
+  );
+});
+
+/** Whether a rail entry is the screen's: More owns the screens it lists. */
+function railActive(to: string, pathname: string): boolean {
+  if (to === "/") return pathname === "/" || pathname.startsWith("/jobs/");
+  if (to === "/more")
+    return (
+      pathname.startsWith("/more") ||
+      besideMore(pathname) ||
+      pathname.startsWith("/upload")
+    );
+  return pathname.startsWith(to);
+}
+
+/**
+ * The tablet's rail: the mark, Add, and the four destinations, each an icon
+ * over its label. Below 30rem of height the labels go and the rail narrows.
+ */
+const Rail = memo(function Rail({ onAdd }: { onAdd: () => void }) {
+  const t = useTranslate();
+  const { pathname } = useLocation();
+  const { update } = useNextData("update");
+  const destinations = useDestinations();
+  return (
+    <nav
+      aria-label={t("next.shell.mainNavigation")}
+      data-testid={testIds.railNavBar}
+      className={cn(
+        "flex w-[calc(88px+env(safe-area-inset-left))] flex-none flex-col items-center gap-2 overflow-y-auto border-r border-wv-hairline bg-wv-chrome pt-[max(16px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] pl-[env(safe-area-inset-left)]",
+        "[@media(height<30rem)]:w-[calc(64px+env(safe-area-inset-left))] [@media(height<30rem)]:gap-1 [@media(height<30rem)]:pt-[max(8px,env(safe-area-inset-top))]",
+      )}
+    >
+      <BrandMark
+        decorative
+        className={cn("h-7 w-auto flex-none", "[@media(height<30rem)]:hidden")}
+      />
+      <button
+        type="button"
+        aria-label={t("next.addNzb.title")}
+        title={t("next.addNzb.title")}
+        data-testid={testIds.railAdd}
+        onClick={onAdd}
+        className={cn(
+          "my-3 flex size-14 flex-none cursor-pointer items-center justify-center rounded-wv-fab bg-wv-accent text-wv-on-accent",
+          "[@media(height<30rem)]:my-1 [@media(height<30rem)]:size-12",
+        )}
+      >
+        <Icon name="add" size={26} />
+      </button>
+      {destinations.map((entry) => {
+        const active = railActive(entry.to, pathname);
+        return (
+          <Link
+            key={entry.to}
+            to={entry.to}
+            aria-current={active ? "page" : undefined}
+            aria-label={entry.label}
+            data-testid={entry.testId}
+            className={cn(
+              "flex min-h-16 w-full flex-none flex-col items-center justify-center gap-1 text-[12px] leading-4",
+              "[@media(height<30rem)]:min-h-12",
+              active ? "font-medium text-wv-fg" : "text-wv-muted",
+            )}
+          >
+            <span
+              className={cn(
+                "relative flex h-8 w-14 items-center justify-center rounded-wv-segment",
+                active && "bg-wv-chosen",
+              )}
+            >
+              <Icon
+                name={entry.icon}
+                size={22}
+                className={active ? "text-wv-accent" : undefined}
+              />
+              {entry.to === "/more" && update !== undefined ? (
+                // A newer release waits on the More screen.
+                <span
+                  aria-hidden="true"
+                  className="absolute top-[3px] right-[14px] size-[7px] bg-wv-accent"
+                />
+              ) : null}
+            </span>
+            <span
+              aria-hidden="true"
+              className={cn(
+                "max-w-full truncate px-1",
+                "[@media(height<30rem)]:hidden",
+              )}
+            >
+              {entry.label}
+            </span>
+          </Link>
+        );
+      })}
     </nav>
   );
 });

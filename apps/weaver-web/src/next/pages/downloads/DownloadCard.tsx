@@ -32,6 +32,7 @@ import { RowWait, SeedingBars, useHeldRate } from "./DownloadRow";
 export const DownloadCard = memo(function DownloadCard({
   job,
   picked,
+  open = false,
   selecting,
   onPick,
   onOpen,
@@ -44,6 +45,8 @@ export const DownloadCard = memo(function DownloadCard({
 }: {
   job: JobData;
   picked: boolean;
+  /** The job open beside the list on a tablet. */
+  open?: boolean;
   /** Some card is picked, so a tap picks rather than opens. */
   selecting: boolean;
   onPick: (id: number) => void;
@@ -72,10 +75,11 @@ export const DownloadCard = memo(function DownloadCard({
   return (
     <div
       data-testid={torrentIds.queueRow(job.id)}
+      aria-current={open ? "true" : undefined}
       {...touch}
       className={cn(
         "flex flex-none cursor-pointer items-center gap-1 rounded-wv-card py-[14px] pr-1 pl-4 select-none [-webkit-touch-callout:none]",
-        picked
+        picked || open
           ? "bg-wv-card-picked shadow-[inset_0_0_0_1.5px_var(--color-wv-chosen-line)]"
           : "bg-wv-card",
       )}

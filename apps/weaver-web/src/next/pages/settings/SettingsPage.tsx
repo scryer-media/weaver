@@ -15,7 +15,6 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell, type NextShellProps } from "../../shell/NextShell";
 import { PhoneIconButton, PhoneTopBar } from "../../shell/PhoneShell";
-import { usePhone } from "../../components/use-phone";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { cn } from "@/lib/utils";
 import { PanelListBlock } from "../../shell/rail-blocks";
@@ -194,7 +193,6 @@ export function SettingsScreen({
       (isUploadOnlyPanel(slug) && uploads === undefined));
   const serverCount = useNextDataSelector((data) => data.providers.length);
 
-  const phone = usePhone();
   const touch = useTouchLayout();
   const location = useLocation();
   // More's search button opens a panel with the field already showing.
@@ -308,7 +306,7 @@ export function SettingsScreen({
         />
       }
       beforeContent={
-        phone ? (
+        touch ? (
           <>
             {searchShown || searching ? (
               <div className="flex-none bg-wv-chrome px-4 pb-3">
@@ -332,12 +330,12 @@ export function SettingsScreen({
         />
       }
       statusRight={<span className={statusTone}>{statusRight}</span>}
-      // At phone width there is no status bar; a failed save says so here.
+      // A touch screen has no status bar; a failed save says so here.
       statusNote={
-        phone && flags.failed ? (flags.status ?? undefined) : undefined
+        touch && flags.failed ? (flags.status ?? undefined) : undefined
       }
       controls={
-        phone ? undefined : (
+        touch ? undefined : (
           <>
             {/*
             A measured field, not a greedy one: `w-full` here asked for the
@@ -379,7 +377,8 @@ export function SettingsScreen({
       <div
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
-          touch ? "pb-4" : "bg-wv-list",
+          // A tablet keeps a panel's column to 720px.
+          touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
         )}
       >
         <SettingsShellProvider

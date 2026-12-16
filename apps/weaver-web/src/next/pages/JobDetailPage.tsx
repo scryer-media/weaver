@@ -109,7 +109,11 @@ import { usePageVisible } from "../data/timers";
 import { countLabel } from "../i18n/labels";
 import { NextShell, type NextShellProps } from "../shell/NextShell";
 import { useReport } from "../shell/use-report";
-import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
+import {
+  PhoneBackButton,
+  PhoneIconButton,
+  PhoneTopBar,
+} from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
 import { useTouchLayout } from "../components/use-touch-layout";
 import {
@@ -366,7 +370,7 @@ function HeaderMoreMenu({
   ];
 
   return (
-    <div className="relative sm:hidden">
+    <div className={inBar ? "relative" : "relative sm:hidden"}>
       {inBar ? (
         <PhoneIconButton
           icon="moreActions"
@@ -503,15 +507,23 @@ export function JobDetailPage() {
 export function JobDetail({
   jobId,
   Frame = NextShell,
+  beside = false,
+  onBack,
 }: {
   jobId: number;
   Frame?: ComponentType<NextShellProps>;
+  /** Drawn beside its list on a tablet, so its header has no Back. */
+  beside?: boolean;
+  /** What Back does in place of leaving the screen. */
+  onBack?: () => void;
 }) {
   const t = useTranslate();
   // The phone's own bars: the top bar's menu and the foot strip.
   const phone = usePhone();
   // The content drawn for a finger: cards, the title on its own lines.
   const touch = useTouchLayout();
+  // A tablet's header holds the title and the two main actions.
+  const tablet = touch && !phone;
   const navigate = useNavigate();
   const active = useRef(false);
   useEffect(() => {
@@ -766,9 +778,28 @@ export function JobDetail({
   const outputDir = firstFiles?.outputDir || job?.outputDir || null;
   const duplicate = duplicateData?.duplicateSnapshot ?? null;
 
+  // A tablet's Back: none beside the list, the pane's own where it covers
+  // the list, the screen's otherwise.
+  const backControl = beside ? null : onBack === undefined ? (
+    <PhoneBackButton />
+  ) : (
+    <PhoneIconButton
+      icon="back"
+      label={t("next.firstRun.back")}
+      onClick={onBack}
+      testId={testIds.shellBack}
+    />
+  );
+  // While the job loads or is missing, a tablet's header holds Back alone.
+  const plainBar = tablet ? (
+    <header className="flex min-h-[76px] flex-none items-center bg-wv-chrome pt-[env(safe-area-inset-top)] pl-1">
+      {backControl}
+    </header>
+  ) : undefined;
+
   if (!Number.isFinite(jobId) || (!job && !fetching)) {
     return (
-      <Frame title={t("next.job.title")} note={`#${jobId}`}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`} phoneBar={plainBar}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             title={t("next.job.missingTitle")}
@@ -786,7 +817,7 @@ export function JobDetail({
 
   if (!job) {
     return (
-      <Frame title={t("next.job.title")} note={`#${jobId}`}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`} phoneBar={plainBar}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             loading
@@ -1486,87 +1517,148 @@ export function JobDetail({
           onSelect: () => setConfirm("delete"),
         },
       ];
-  const phoneStrip = (
-    <div className="flex flex-none items-center gap-2 border-t border-wv-hairline bg-wv-chrome px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] [&>*]:h-12 [&>*]:min-w-0 [&>*]:rounded-wv-button">
-      {running ? (
-        <>
-          {isTorrent ? (
-            <DangerButton
-              icon="remove"
-              disabled={busy}
-              className="flex-1"
-              onClick={() => setRemovingTorrent(true)}
-              testId={torrentIds.jobRemove}
-            >
-              {t("next.common.remove")}
-            </DangerButton>
-          ) : (
-            <DangerButton
-              disabled={busy}
-              className="flex-1"
-              onClick={() => setConfirm("cancel")}
-            >
-              {t("action.cancel")}
-            </DangerButton>
-          )}
-          <PrimaryButton
-            icon={token === "paused" ? "resume" : "pause"}
-            disabled={busy}
-            className="flex-[2]"
-            testId={
-              isTorrent
-                ? token === "paused"
-                  ? torrentIds.jobResume
-                  : torrentIds.jobPause
-                : undefined
-            }
-            onClick={pauseResume}
-          >
-            {token === "paused" ? t("action.resume") : t("action.pause")}
-          </PrimaryButton>
-        </>
-      ) : (
-        <>
+  const endActions = (endClass: string, mainClass: string) =>
+    running ? (
+      <>
+        {isTorrent ? (
           <DangerButton
             icon="remove"
             disabled={busy}
-            className="flex-1"
-            onClick={() => setConfirm("deleteAll")}
+            className={endClass}
+            onClick={() => setRemovingTorrent(true)}
+            testId={torrentIds.jobRemove}
           >
-            {t("action.delete")}
+            {t("next.common.remove")}
           </DangerButton>
-          <PrimaryButton
-            icon={usenet ? "redownload" : "postProcessing"}
-            disabled={finishedMain.disabled}
-            className="flex-[2]"
-            onClick={finishedMain.onSelect}
+        ) : (
+          <DangerButton
+            disabled={busy}
+            className={endClass}
+            onClick={() => setConfirm("cancel")}
           >
-            {finishedMain.label}
-          </PrimaryButton>
-        </>
-      )}
+            {t("action.cancel")}
+          </DangerButton>
+        )}
+        <PrimaryButton
+          icon={token === "paused" ? "resume" : "pause"}
+          disabled={busy}
+          className={mainClass}
+          testId={
+            isTorrent
+              ? token === "paused"
+                ? torrentIds.jobResume
+                : torrentIds.jobPause
+              : undefined
+          }
+          onClick={pauseResume}
+        >
+          {token === "paused" ? t("action.resume") : t("action.pause")}
+        </PrimaryButton>
+      </>
+    ) : (
+      <>
+        <DangerButton
+          icon="remove"
+          disabled={busy}
+          className={endClass}
+          onClick={() => setConfirm("deleteAll")}
+        >
+          {t("action.delete")}
+        </DangerButton>
+        <PrimaryButton
+          icon={usenet ? "redownload" : "postProcessing"}
+          disabled={finishedMain.disabled}
+          className={mainClass}
+          onClick={finishedMain.onSelect}
+        >
+          {finishedMain.label}
+        </PrimaryButton>
+      </>
+    );
+  const phoneStrip = (
+    <div className="flex flex-none items-center gap-2 border-t border-wv-hairline bg-wv-chrome px-3 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] [&>*]:h-12 [&>*]:min-w-0 [&>*]:rounded-wv-button">
+      {endActions("flex-1", "flex-[2]")}
     </div>
+  );
+
+  const statusLine = (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-[7px] font-wv-mono text-[13.5px] leading-5">
+      <Square color={color} size={8} />
+      <span
+        className={cn(failed || partial ? "text-wv-error-text" : "text-wv-fg")}
+      >
+        {stateKey
+          ? t(stateKey)
+          : partial
+            ? t("next.job.partial")
+            : statusLabel(progress.status)}
+      </span>
+      {[
+        t(isTorrent ? "next.protocol.torrent" : "next.protocol.usenet"),
+        job.category,
+        !inQueue && job.archivedAt ? t("next.historyArchive.mark") : null,
+      ]
+        .filter((part): part is string => !!part)
+        .map((part) => (
+          <span key={part} className="text-wv-muted">
+            {`· ${part}`}
+          </span>
+        ))}
+    </div>
+  );
+
+  // A tablet's header: Back where the list is not beside it, the title and
+  // the state, the way to end the job and its main action, and the menu.
+  const tabletBar = (
+    <header
+      className={cn(
+        "flex min-h-[76px] flex-none items-center gap-2 bg-wv-chrome pt-[env(safe-area-inset-top)] pr-2",
+        beside ? "pl-6" : "pl-1",
+      )}
+    >
+      {backControl}
+      <div className="flex min-w-0 flex-1 flex-col gap-[3px] py-2">
+        <h1 className="m-0 line-clamp-2 font-wv-title text-[22px] leading-7 font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]">
+          {jobTitle}
+        </h1>
+        {statusLine}
+      </div>
+      <div className="flex flex-none items-center gap-2 [&>*]:h-[46px] [&>*]:rounded-wv-button">
+        {endActions("px-5", "px-5")}
+      </div>
+      <HeaderMoreMenu
+        jobId={job.id}
+        onReport={setReport}
+        leading={leadingMore}
+        trailing={phoneTrailing}
+        inBar
+      />
+    </header>
   );
 
   return (
     <Frame
       title={jobTitle}
       phoneBar={
-        // The title is under the bar, whole; the bar holds Back and the menu.
-        <PhoneTopBar
-          back
-          actions={
-            <HeaderMoreMenu
-              jobId={job.id}
-              onReport={setReport}
-              leading={leadingMore}
-              trailing={phoneTrailing}
-              inBar
-            />
-          }
-        >
-          <div className="min-w-0 flex-1" />
-        </PhoneTopBar>
+        tablet ? (
+          tabletBar
+        ) : (
+          // The title is under the bar, whole; the bar holds Back and the menu.
+          <PhoneTopBar
+            back
+            actions={
+              <HeaderMoreMenu
+                jobId={job.id}
+                onReport={setReport}
+                leading={leadingMore}
+                trailing={phoneTrailing}
+                inBar
+              />
+            }
+          >
+            <div className="min-w-0 flex-1" />
+          </PhoneTopBar>
+        )
       }
       afterContent={phone ? phoneStrip : undefined}
       header={
@@ -1596,7 +1688,7 @@ export function JobDetail({
       }
       statusNoteId={reportId}
       statusNote={
-        phone
+        touch
           ? (report ?? undefined)
           : (report ?? (
               <span className="flex min-w-0 items-center gap-[7px]">
@@ -1619,38 +1711,12 @@ export function JobDetail({
       statusRight={t("next.job.statusId", { id: job.id })}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-wv-app wv-touch:pt-1 wv-touch:pb-4">
-        {touch ? (
+        {touch && !tablet ? (
           <div className="flex flex-none flex-col gap-[6px] px-7 pt-1 pb-4">
             <h1 className="m-0 font-wv-title text-[24px] leading-[30px] font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]">
               {jobTitle}
             </h1>
-            <div className="flex min-w-0 flex-wrap items-center gap-x-[7px] font-wv-mono text-[13.5px] leading-5">
-              <Square color={color} size={8} />
-              <span
-                className={cn(
-                  failed || partial ? "text-wv-error-text" : "text-wv-fg",
-                )}
-              >
-                {stateKey
-                  ? t(stateKey)
-                  : partial
-                    ? t("next.job.partial")
-                    : statusLabel(progress.status)}
-              </span>
-              {[
-                t(isTorrent ? "next.protocol.torrent" : "next.protocol.usenet"),
-                job.category,
-                !inQueue && job.archivedAt
-                  ? t("next.historyArchive.mark")
-                  : null,
-              ]
-                .filter((part): part is string => !!part)
-                .map((part) => (
-                  <span key={part} className="text-wv-muted">
-                    {`· ${part}`}
-                  </span>
-                ))}
-            </div>
+            {statusLine}
             {archiveFailedNote === null ? null : (
               <span className="text-[13px] text-wv-error-text">
                 {archiveFailedNote}

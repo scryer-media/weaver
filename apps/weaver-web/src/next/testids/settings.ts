@@ -88,6 +88,9 @@ export const testIds = {
   shellConnectionState: (state: "connected" | "reconnecting" | "polling") => `shell-connection-${state}`,
   /** Phone width: the bottom bar, its four links, Back, and the overflow sheet. */
   bottomNavBar: "bottom-nav",
+  railNavBar: "rail-nav",
+  railAdd: "rail-add",
+  holdStrip: "hold-strip",
   bottomNav: (screen: "downloads" | "history" | "monitoring" | "more") => `bottom-nav-${screen}`,
   shellBack: "shell-back",
   shellOverflowOpen: "shell-overflow-open",
