@@ -699,6 +699,48 @@ mod tests {
         drop(tx);
     }
 
+    // A peer whose connection failed is found unable; a later connection to
+    // the same address whose extended handshake names ut_metadata finds it
+    // able again.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_found_unable_by_a_failed_connection_is_able_once_a_later_one_names_ut_metadata()
+    {
+        use crate::peer_info_reader::{
+            MetadataFetch,
+            tests::{metadata, names_ut_metadata},
+        };
+        let fetch = MetadataFetch::new(metadata(10).1, None);
+        let mut found_unable = fetch.unable.subscribe();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let ask = {
+            let (fetch, asked) = (fetch.clone(), asked.clone());
+            move |addr, _: &Arc<PeerStates>| {
+                let mut asked = asked.lock().unwrap();
+                asked.push(fetch.unable.borrow().contains(&addr));
+                std::future::ready(if asked.len() == 1 {
+                    Err(anyhow::anyhow!("{addr} closed"))
+                } else {
+                    names_ut_metadata(&fetch, addr);
+                    Ok(Fetched::<_, ()>::Metadata(addr, None))
+                })
+            }
+        };
+        let (found, _, _, _) = first_answer(
+            listing([addr(1)]),
+            Default::default(),
+            futures::stream::pending(),
+            &fetch.unable,
+            ask,
+        )
+        .await;
+
+        assert_eq!(found.map(|(found, _)| found), Some(addr(1)));
+        // Unable when asked again, after the failure; able since.
+        assert_eq!(*asked.lock().unwrap(), [false, true]);
+        assert!(found_unable.has_changed().unwrap());
+        assert!(found_unable.borrow_and_update().is_empty());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_peer_named_while_another_failed_is_asked_at_once() {
         let (asked, ask) = asker(1);

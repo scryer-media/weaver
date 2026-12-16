@@ -822,6 +822,14 @@ fn naming(metadata_size: u32) -> ExtendedHandshake<ByteBuf<'static>> {
     }
 }
 
+/// A connection of `fetch`'s to `addr` reads an extended handshake that
+/// names ut_metadata and a size.
+pub(crate) fn names_ut_metadata(fetch: &Arc<MetadataFetch>, addr: SocketAddr) {
+    let (mut peer, _writes) = handler(fetch);
+    peer.addr = addr;
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+}
+
 /// The pieces the peer may be asked for right now.
 fn requested(handler: &Handler) -> Vec<u32> {
     handler
