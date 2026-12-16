@@ -860,6 +860,81 @@ async fn a_block_whose_write_fails_is_asked_again_with_its_piece() {
     assert_eq!(asked, vec![0, 1, 2, 3]);
 }
 
+// A piece whose last block's write fails is restored as if none of it had
+// arrived (`piece_picker::restore_piece`): no peer is told it is had, and a
+// request for a block of it, one that was written included, is refused,
+// while a piece the torrent has is served (libtorrent
+// `peer_connection::incoming_request` rejects a piece it does not have).
+#[tokio::test]
+async fn a_piece_whose_write_fails_is_told_to_no_peer_and_served_to_none() {
+    let storage = RefusingStorageFactory::default();
+    let add = AddTorrentOptions {
+        storage_factory: Some(storage.clone_box()),
+        ..Default::default()
+    };
+    // Three pieces, the last had.
+    let h = Harness::build_added(
+        "write_fails_unserved",
+        3,
+        0x20,
+        isolated_session_opts(false),
+        add,
+    )
+    .await;
+    tokio::time::pause();
+    let (fetcher, _fetcher_rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
+    let (leecher, mut leecher_rx) = h.peer_with("127.0.0.3:6881", &[]).await;
+    h.speak_fast(&leecher);
+    let leecher = &leecher;
+    leecher
+        .on_received_message(Message::Interested)
+        .await
+        .unwrap();
+    // What the leecher is sent, past its allowed fast set.
+    async fn told(rx: &mut PeerRx) -> Sent {
+        loop {
+            match next_sent(rx).await {
+                Sent::AllowedFast(_) => {}
+                sent => return sent,
+            }
+        }
+    }
+    assert_eq!(told(&mut leecher_rx).await, Sent::Unchoke);
+
+    h.take(&fetcher, 0);
+    for chunk in 0..CHUNKS_PER_PIECE - 1 {
+        h.send(&fetcher, (0, chunk), false).await.unwrap();
+    }
+    storage.no_room_writes.store(1, Ordering::SeqCst);
+    h.send(&fetcher, (0, CHUNKS_PER_PIECE - 1), false)
+        .await
+        .unwrap();
+    assert!(!h.have(0));
+    assert_eq!(
+        h.missing_chunks(0),
+        (0..CHUNKS_PER_PIECE).collect::<Vec<_>>()
+    );
+    for msg in messages_sent(&mut leecher_rx) {
+        assert!(!matches!(msg, Message::Have(0)), "{msg:?}");
+    }
+
+    for chunk in [0, CHUNKS_PER_PIECE - 1] {
+        leecher
+            .on_received_message(Message::Request(request(0, chunk)))
+            .await
+            .unwrap();
+        assert_eq!(
+            told(&mut leecher_rx).await,
+            Sent::Reject(0, chunk * CHUNK_SIZE)
+        );
+    }
+    leecher
+        .on_received_message(Message::Request(request(2, 0)))
+        .await
+        .unwrap();
+    assert_eq!(told(&mut leecher_rx).await, Sent::Block(2, 0));
+}
+
 // A torrent added with `owner_wakes_full_disk` whose write found no room
 // stays in upload mode past `optimistic_disk_retry`, serving what it has,
 // until its owner says room was made; then it asks again. Weaver's own: its
