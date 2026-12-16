@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A magnet's metadata step: its writes hold no lock the other torrents
+// wait on, and an edit of the magnet made meanwhile lands after its
+// metadata, kept.
+
+use super::completion::hold_graph_checkpoint;
+use super::*;
+use crate::persistence::checkpoint_write::CheckpointControl;
+use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+use crate::torrents::queries::TorrentsQueries;
+use std::net::IpAddr;
+use std::sync::atomic::Ordering;
+
+const LINKED: &str = "http://y.invalid/announce";
+const EDITED: &str = "http://x.invalid/announce";
+const SEED: &str = "http://w.invalid/seed/";
+
+// A paused magnet of the hash of `bytes`, its link naming one tracker.
+async fn paused_magnet(rig: &Rig, bytes: &[u8]) -> JobId {
+    let v1 = parse(bytes).unwrap().hashes.v1.unwrap().0;
+    let hash: String = v1.iter().map(|byte| format!("{byte:02x}")).collect();
+    rig.service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(format!(
+                "magnet:?xt=urn:btih:{hash}&tr=http%3A%2F%2Fy.invalid%2Fannounce"
+            )))
+        })
+        .await
+        .unwrap()
+}
+
+// A magnet's metadata step under way, its metainfo write held on its
+// job's lane: the step's task, and the hold's control and end.
+struct HeldStep {
+    resolving: tokio::task::JoinHandle<Result<(), AddError>>,
+    control: CheckpointControl,
+    ended: tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+}
+
+impl HeldStep {
+    // The write goes on, the step ends, and how it ended.
+    async fn release(self) -> Result<(), AddError> {
+        self.control.cancel();
+        assert!(self.ended.await.unwrap().is_err());
+        self.resolving.await.unwrap()
+    }
+}
+
+// The metadata step of `job_id` on `bytes`, begun once its job's lane is
+// held, and returned once it holds its claim.
+async fn held_step(rig: &Rig, job_id: JobId, bytes: Vec<u8>) -> HeldStep {
+    let db = rig.db.clone();
+    let (control, ended) = tokio::task::spawn_blocking(move || hold_graph_checkpoint(&db, job_id))
+        .await
+        .unwrap();
+    let (claimed, at_claim) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.claimed.set(claimed, released);
+    let resolving = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .resolved(job_id, Bytes::from(bytes), &[], Default::default())
+                .await
+        }
+    });
+    at_claim.await.unwrap();
+    go_on.send(()).unwrap();
+    HeldStep {
+        resolving,
+        control,
+        ended,
+    }
+}
+
+// Until `count` edits in all began to wait for a metadata step.
+async fn edits_waiting(service: &TorrentService, count: usize) {
+    let seams = &service.inner.holds.seams;
+    loop {
+        let rung = seams.edit_waited.notified();
+        tokio::pin!(rung);
+        rung.as_mut().enable();
+        if seams.edit_waits.load(Ordering::SeqCst) >= count {
+            return;
+        }
+        rung.await;
+    }
+}
+
+fn waits_so_far(service: &TorrentService) -> usize {
+    service.inner.holds.seams.edit_waits.load(Ordering::SeqCst)
+}
+
+// The four edits of `job_id`: a tracker added, a peer banned, a web seed
+// added and its first file set to `level`.
+async fn four_edits(
+    service: &TorrentService,
+    job_id: JobId,
+    ip: IpAddr,
+    level: FilePriority,
+) -> Vec<Result<(), ActionError>> {
+    vec![
+        service
+            .add_trackers(job_id, vec![vec![EDITED.to_owned()]])
+            .await,
+        service.ban_peers(job_id, &[ip]).await,
+        service.add_web_seeds(job_id, vec![SEED.to_owned()]).await,
+        service.set_file_priorities(job_id, &[(0, level)]).await,
+    ]
+}
+
+// The four edits as they stand on `job_id`, in memory and in its rows.
+async fn four_edits_kept(rig: &Rig, job_id: JobId, ip: IpAddr, level: FilePriority) {
+    let ban = weaver_torrent::Ban::Operator(ip);
+    {
+        let live = rig.service.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        assert!(torrent.trackers.iter().any(|tracker| tracker.url == EDITED));
+        assert!(torrent.banned().contains(&ban));
+        assert_eq!(torrent.levels.first(), Some(&level));
+    }
+    assert!(
+        rig.db
+            .list_torrent_trackers(job_id)
+            .unwrap()
+            .iter()
+            .any(|tracker| tracker.url == EDITED)
+    );
+    assert!(rig.db.torrent_peers(job_id).unwrap().banned.contains(&ban));
+    assert_eq!(
+        rig.db.torrent_file_priorities(job_id).unwrap().first(),
+        Some(&level)
+    );
+    assert_eq!(
+        rig.service.web_seeds_of(&[job_id]).await.get(&job_id),
+        Some(&vec![SEED.to_owned()])
+    );
+    let stored = rig
+        .db
+        .get_torrent(job_id)
+        .unwrap()
+        .unwrap()
+        .metainfo
+        .unwrap();
+    assert!(stored.windows(SEED.len()).any(|at| at == SEED.as_bytes()));
+}
+
+// While one magnet's metainfo write is held, the other torrents go on: a
+// tick and a settle turn end, another torrent's checkpoint lands, and its
+// edits return. The magnet reads in its view, its list row and the
+// snapshot as it did before its metadata came. Once the write lands, the
+// metadata is the magnet's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnets_held_metadata_write_holds_up_no_other_torrent() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let other_bytes = vec![0x3c_u8; 3000];
+    let other = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(metainfo(
+                "other",
+                &[("other/a.bin", &other_bytes)],
+                1024,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    rig.service.publish().await;
+    let view = rig.service.torrent(magnet).await.unwrap();
+    let listed_of =
+        |listed: Vec<TorrentView>| listed.into_iter().find(|view| view.job_id == magnet);
+    let listed = listed_of(rig.service.torrents(None).await);
+    assert!(listed.is_some());
+    let row = rig.service.snapshot().row(magnet).unwrap();
+
+    let step = held_step(&rig, magnet, bytes).await;
+    rig.service.tick().await;
+    let mut settled = rig.service.inner.settled.subscribe();
+    let turn = *settled.borrow_and_update();
+    rig.service.inner.signal.look(other);
+    settled.wait_for(|now| *now > turn).await.unwrap();
+    let (intake, layout) = {
+        let live = rig.service.inner.live.lock().await;
+        let torrent = &live[&other];
+        (
+            torrent.intake.clone().unwrap(),
+            torrent.layout.clone().unwrap(),
+        )
+    };
+    let range = layout.piece_range(0);
+    intake
+        .verified(
+            0,
+            &Bytes::copy_from_slice(&other_bytes[range.start as usize..range.end as usize]),
+        )
+        .unwrap();
+    rig.service.save_checkpoints([other, magnet].into()).await;
+    assert_eq!(kept_pieces(&rig.db, other), 1);
+    let ip: IpAddr = "192.0.2.7".parse().unwrap();
+    let waits = waits_so_far(&rig.service);
+    // A level that leaves it short of complete, so the queue is as it was.
+    for edit in four_edits(&rig.service, other, ip, FilePriority::High).await {
+        edit.unwrap();
+    }
+    assert_eq!(waits_so_far(&rig.service), waits);
+    four_edits_kept(&rig, other, ip, FilePriority::High).await;
+    rig.service.publish().await;
+    assert_eq!(rig.service.torrent(magnet).await.unwrap(), view);
+    assert_eq!(listed_of(rig.service.torrents(None).await), listed);
+    assert_eq!(rig.service.snapshot().row(magnet).unwrap(), row);
+    assert!(
+        rig.db
+            .get_torrent(magnet)
+            .unwrap()
+            .unwrap()
+            .metainfo
+            .is_none()
+    );
+
+    step.release().await.unwrap();
+    let live = rig.service.inner.live.lock().await;
+    let torrent = &live[&magnet];
+    assert!(torrent.record.metainfo.is_some());
+    assert!(torrent.layout.is_some());
+    assert!(!torrent.taking_metadata());
+    drop(live);
+    rig.service.stop().await;
+}
+
+// A tracker edit, a ban, a web seed edit and a file level edit of a magnet
+// made while its metainfo write is held each return once its metadata
+// landed, and each is kept, in memory and in its rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edits_of_a_magnet_during_its_metadata_land_after_it_and_are_kept() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let step = held_step(&rig, magnet, bytes).await;
+    let ip: IpAddr = "192.0.2.9".parse().unwrap();
+    let waits = waits_so_far(&rig.service);
+    let edits: Vec<_> = (0..4)
+        .map(|edit| {
+            let service = rig.service.clone();
+            tokio::spawn(async move {
+                let made = match edit {
+                    0 => {
+                        service
+                            .add_trackers(magnet, vec![vec![EDITED.to_owned()]])
+                            .await
+                    }
+                    1 => service.ban_peers(magnet, &[ip]).await,
+                    2 => service.add_web_seeds(magnet, vec![SEED.to_owned()]).await,
+                    _ => {
+                        service
+                            .set_file_priorities(magnet, &[(0, FilePriority::Ignored)])
+                            .await
+                    }
+                };
+                // Returned with the metadata in place.
+                let metainfo = service.inner.live.lock().await[&magnet]
+                    .record
+                    .metainfo
+                    .is_some();
+                (made, metainfo)
+            })
+        })
+        .collect();
+    edits_waiting(&rig.service, waits + 4).await;
+    assert!(edits.iter().all(|edit| !edit.is_finished()));
+
+    step.release().await.unwrap();
+    for edit in edits {
+        let (made, metainfo) = edit.await.unwrap();
+        made.unwrap();
+        assert!(metainfo);
+    }
+    four_edits_kept(&rig, magnet, ip, FilePriority::Ignored).await;
+    // The link's tracker and the metainfo's stay beside the edit.
+    let urls: Vec<String> = rig
+        .db
+        .list_torrent_trackers(magnet)
+        .unwrap()
+        .into_iter()
+        .map(|tracker| tracker.url)
+        .collect();
+    assert!(urls.iter().any(|url| url == LINKED), "{urls:?}");
+    rig.service.stop().await;
+}
+
+// A removal of a magnet made while its metainfo write is held waits for
+// its metadata and then removes it, as when it waited for the lock the
+// step held throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_removed_during_its_metadata_is_removed_after_it() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let step = held_step(&rig, magnet, bytes).await;
+    let waits = waits_so_far(&rig.service);
+    let removing = tokio::spawn({
+        let service = rig.service.clone();
+        async move { service.remove(magnet, true).await }
+    });
+    edits_waiting(&rig.service, waits + 1).await;
+    assert!(!removing.is_finished());
+    step.release().await.unwrap();
+    removing.await.unwrap().unwrap();
+    assert!(rig.service.torrent(magnet).await.is_none());
+    assert!(rig.db.get_torrent(magnet).unwrap().is_none());
+    rig.service.stop().await;
+}
+
+// The step's task ended while its write is held lets go of its claim: an
+// edit waiting for it goes on, and the next one does not wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnets_metadata_step_cancelled_lets_its_waiting_edit_go_on() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let step = held_step(&rig, magnet, bytes).await;
+    let waits = waits_so_far(&rig.service);
+    let editing = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .add_trackers(magnet, vec![vec![EDITED.to_owned()]])
+                .await
+        }
+    });
+    edits_waiting(&rig.service, waits + 1).await;
+    step.resolving.abort();
+    assert!(step.resolving.await.unwrap_err().is_cancelled());
+    editing.await.unwrap().unwrap();
+    rig.service
+        .ban_peers(magnet, &["192.0.2.3".parse().unwrap()])
+        .await
+        .unwrap();
+    assert_eq!(waits_so_far(&rig.service), waits + 1);
+    assert!(!rig.service.inner.live.lock().await[&magnet].taking_metadata());
+    step.control.cancel();
+    assert!(step.ended.await.unwrap().is_err());
+    rig.service.stop().await;
+}
+
+// The metainfo write refused lets go of the claim: the step fails as
+// before, what it set before its write is set, and an edit waiting for it
+// goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnets_failed_metadata_write_lets_its_waiting_edit_go_on() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let refuse = format!(
+        "CREATE TRIGGER refuse_metainfo_{job} BEFORE INSERT ON torrent_metainfo \
+         WHEN NEW.job_id = {job} BEGIN SELECT RAISE(FAIL, 'refused'); END",
+        job = magnet.0
+    );
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(datastore.write_exec(), &refuse, &[]).await?;
+            Ok(())
+        })
+        .unwrap();
+    let step = held_step(&rig, magnet, bytes).await;
+    let waits = waits_so_far(&rig.service);
+    let editing = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .add_trackers(magnet, vec![vec![EDITED.to_owned()]])
+                .await
+        }
+    });
+    edits_waiting(&rig.service, waits + 1).await;
+    assert!(step.release().await.is_err());
+    editing.await.unwrap().unwrap();
+    let live = rig.service.inner.live.lock().await;
+    let torrent = &live[&magnet];
+    assert!(!torrent.taking_metadata());
+    assert_eq!(torrent.record.name, "magnet");
+    assert!(torrent.record.metainfo.is_some());
+    assert!(torrent.layout.is_none());
+    assert!(torrent.trackers.iter().any(|tracker| tracker.url == EDITED));
+    drop(live);
+    rig.service.stop().await;
+}
+
+// A magnet's metadata with nothing held and no edit: its row, trackers,
+// file levels, peers, view and list row, and what the service wrote, as
+// one text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnets_metadata_lands_whole() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("magnet", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    rig.service
+        .resolved(magnet, Bytes::from(bytes.clone()), &[], Default::default())
+        .await
+        .unwrap();
+    rig.service.publish().await;
+    let row = rig.db.get_torrent(magnet).unwrap().unwrap();
+    assert_eq!(row.metainfo.as_deref(), Some(&bytes[..]));
+    assert_eq!(row.name, "magnet");
+    assert_eq!(
+        row.storage_dir.as_deref(),
+        Some(&*rig.dir.path().join("complete/magnet").to_string_lossy())
+    );
+    assert_eq!(
+        rig.db.torrent_file_priorities(magnet).unwrap(),
+        Vec::<FilePriority>::new()
+    );
+    assert_eq!(
+        rig.db.torrent_peers(magnet).unwrap(),
+        ResumePeers::default()
+    );
+    let urls: Vec<String> = rig
+        .db
+        .list_torrent_trackers(magnet)
+        .unwrap()
+        .into_iter()
+        .map(|tracker| tracker.url)
+        .collect();
+    assert_eq!(urls, [LINKED]);
+    let view = rig.service.torrent(magnet).await.unwrap();
+    assert_eq!(view.name, "magnet");
+    assert_eq!(view.total_bytes, 3000);
+    assert_eq!(view.queue_position, Some(1));
+    let listed = rig.service.snapshot().row(magnet).unwrap();
+    assert_eq!(listed.view.name, view.name);
+    assert_eq!(listed.view.total_bytes, view.total_bytes);
+    assert_eq!(listed.trackers.count, 1);
+    rig.service.stop().await;
+}
+
+// Tracker rules reloaded while a magnet's metadata step runs, after its
+// trackers are written and before what it made is set: the magnet ends
+// under the rule its trackers match now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rules_reloaded_during_a_magnets_metadata_step_are_kept() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let bytes = announcing(&plain("ruled", 7), LINKED);
+    let magnet = paused_magnet(&rig, &bytes).await;
+    let (reached, at_took) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.took.set(reached, released);
+    let resolving = tokio::spawn({
+        let service = rig.service.clone();
+        async move {
+            service
+                .resolved(magnet, Bytes::from(bytes), &[], Default::default())
+                .await
+        }
+    });
+    at_took.await.unwrap();
+
+    let rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                transports: Default::default(),
+                archive_passwords: Default::default(),
+                bound: None,
+                id: 0,
+                name: "linked".into(),
+                host_patterns: vec!["y.invalid".into()],
+                seeding: None,
+                never_pause: false,
+                unpack: None,
+                client: None,
+                torrent_route: false,
+                dht: None,
+                pex: None,
+                lsd: None,
+                encryption: None,
+                upload_cap: Default::default(),
+                forced: false,
+                ssl: None,
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+
+    go_on.send(()).unwrap();
+    resolving.await.unwrap().unwrap();
+    let live = rig.service.inner.live.lock().await;
+    assert!(live[&magnet].record.metainfo.is_some());
+    assert_eq!(live[&magnet].rule_id, Some(rule.id));
+    drop(live);
+    rig.service.stop().await;
+}

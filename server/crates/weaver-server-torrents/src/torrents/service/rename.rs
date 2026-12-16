@@ -69,7 +69,7 @@ impl TorrentService {
         }
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let custom = (name != torrent.record.name).then_some(name);
             if custom == torrent.record.custom_name {

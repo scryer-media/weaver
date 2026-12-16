@@ -9,8 +9,8 @@ use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
     Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, held_by, identity_of, ignored_of, in_table_order, locked, placed,
-    queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
+    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
+    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -43,7 +43,9 @@ use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
 use crate::torrents::tee::{Parts, Plan, Reading, Tee};
-use crate::torrents::{FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TrackerEntry};
+use crate::torrents::{
+    FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
+};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
@@ -540,17 +542,37 @@ impl TorrentService {
 
     // What a torrent's store is made from, read under the torrent's lock.
     fn making(&self, torrent: &Live, global: &[ArchivePasswordCandidate]) -> Option<Making> {
+        self.making_of(
+            &torrent.record,
+            torrent.rule_id,
+            torrent.layout.as_ref(),
+            &torrent.levels,
+            &torrent.renamed,
+            global,
+        )
+    }
+
+    // `making` of a torrent with these parts.
+    fn making_of(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        layout: Option<&Arc<PieceLayout>>,
+        levels: &[FilePriority],
+        renamed: &Arc<crate::torrents::model::Renamed>,
+        global: &[ArchivePasswordCandidate],
+    ) -> Option<Making> {
         Some(Making {
-            files: files_dir(torrent),
-            layout: Arc::clone(torrent.layout.as_ref()?),
-            tee: torrent.unpacking() && !torrent.complete(),
-            passwords: self.archive_passwords(torrent, global),
-            seeded: torrent.record.seed_mode,
-            side: self.side_store(torrent.record.job_id),
-            ignored: ignored_of(&torrent.levels),
+            files: files_dir_of(record),
+            layout: Arc::clone(layout?),
+            tee: super::live::unpacking(record) && !super::live::complete(record),
+            passwords: torrent_archive_passwords(self.rules().of(rule_id), global),
+            seeded: record.seed_mode,
+            side: self.side_store(record.job_id),
+            ignored: ignored_of(levels),
             kept: None,
             stamps: None,
-            renamed: Arc::clone(&torrent.renamed),
+            renamed: Arc::clone(renamed),
         })
     }
 
@@ -632,7 +654,30 @@ impl TorrentService {
         parsed: &Parsed,
         left_out: &[usize],
     ) -> Result<bool, String> {
-        let job_id = torrent.record.job_id;
+        let made = self
+            .metainfo_made(
+                &torrent.record,
+                torrent.rule_id,
+                &torrent.renamed,
+                parsed,
+                left_out,
+            )
+            .await;
+        self.give_made(torrent, made)
+    }
+
+    // `give_metainfo` short of the torrent: what its metainfo makes of a
+    // torrent with `record`, `rule_id` and `renamed`, its rows written and
+    // its store made, for `give_made` to give it.
+    pub(super) async fn metainfo_made(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        renamed: &Arc<crate::torrents::model::Renamed>,
+        parsed: &Parsed,
+        left_out: &[usize],
+    ) -> MetainfoMade {
+        let job_id = record.job_id;
         let mut stored = self
             .db(move |db| db.torrent_file_priorities(job_id))
             .await
@@ -655,11 +700,18 @@ impl TorrentService {
                 }
             }
             let levels = stored.clone();
-            self.db(move |db| db.set_torrent_file_priorities(job_id, &levels))
+            if let Err(error) = self
+                .db(move |db| db.set_torrent_file_priorities(job_id, &levels))
                 .await
-                .map_err(state_error)?;
+            {
+                return MetainfoMade {
+                    described: None,
+                    store: Err(state_error(error)),
+                };
+            }
         }
-        if let Some(unpack) = self.describe(torrent, parsed, stored)
+        let described = self.described(record, rule_id, parsed, stored);
+        if let Some(unpack) = described.fixed
             && let Err(error) = self
                 .db(move |db| db.set_torrent_unpack_in_force(job_id, unpack))
                 .await
@@ -667,9 +719,50 @@ impl TorrentService {
             tracing::warn!(job_id = job_id.0, error = %error, "could not record whether a torrent unpacks");
         }
         let global = self.global_passwords().await;
-        let Some(made) = self.making(torrent, &global) else {
+        let mut record = record.clone();
+        if let Some(unpack) = described.fixed {
+            record.unpack_in_force = Some(unpack);
+        }
+        let made = self.making_of(
+            &record,
+            rule_id,
+            Some(&described.layout),
+            &described.levels,
+            renamed,
+            &global,
+        );
+        let store = match made {
+            Some(made) => self.store_made(job_id, made, &described.levels).await,
+            None => Ok(None),
+        };
+        MetainfoMade {
+            described: Some(described),
+            store,
+        }
+    }
+
+    // The torrent of `give_metainfo` given what `metainfo_made` made of
+    // it: true when its store holds every file it wants.
+    pub(super) fn give_made(&self, torrent: &mut Live, made: MetainfoMade) -> Result<bool, String> {
+        if let Some(described) = made.described {
+            described.give(torrent);
+        }
+        let Some((store, missing, whole)) = made.store? else {
             return Ok(false);
         };
+        torrent.files_missing = missing;
+        self.give_store(torrent, store);
+        Ok(whole)
+    }
+
+    // The store `made` makes, whether its files are missing, and whether
+    // it holds every file `levels` wants.
+    async fn store_made(
+        &self,
+        job_id: JobId,
+        made: Making,
+        levels: &[FilePriority],
+    ) -> Result<Option<(TorrentStore, bool, bool)>, String> {
         // Off the runtime, as a restore makes it: it reads the database and
         // the files. One that panics fails the torrent.
         let making = {
@@ -696,18 +789,9 @@ impl TorrentService {
         for note in &notes {
             note.say(job_id);
         }
-        torrent.files_missing = Note::absent(&notes);
-        let wanted = |file: usize| {
-            torrent
-                .levels
-                .get(file)
-                .copied()
-                .unwrap_or_default()
-                .wanted()
-        };
+        let wanted = |file: usize| levels.get(file).copied().unwrap_or_default().wanted();
         let whole = store.has_files(wanted);
-        self.give_store(torrent, store);
-        Ok(whole)
+        Ok(Some((store, Note::absent(&notes), whole)))
     }
 
     // What the metainfo says of the torrent, without its job. Whether it
@@ -720,27 +804,39 @@ impl TorrentService {
         parsed: &Parsed,
         stored: Vec<FilePriority>,
     ) -> Option<bool> {
-        let fixed = torrent.record.unpack_in_force.is_none().then(|| {
-            let unpack = self
-                .settings()
-                .unpack(&torrent.record, torrent.rule(&self.rules()));
-            torrent.record.unpack_in_force = Some(unpack);
-            unpack
-        });
-        torrent.names = parsed.manifest.paths.clone();
-        torrent.total = parsed.total;
-        torrent.layout = Some(Arc::clone(&parsed.layout));
-        torrent.levels = parsed
-            .layout
-            .files()
-            .enumerate()
-            .map(|(index, file)| {
-                let level = stored.get(index).copied().unwrap_or_default();
-                level.held_by(file.padding)
-            })
-            .collect();
-        torrent.about = parsed.about.clone();
-        fixed
+        self.described(&torrent.record, torrent.rule_id, parsed, stored)
+            .give(torrent)
+    }
+
+    // `describe` of a torrent with `record` and `rule_id`, for `give` to
+    // set on it.
+    fn described(
+        &self,
+        record: &TorrentRecord,
+        rule_id: Option<u32>,
+        parsed: &Parsed,
+        stored: Vec<FilePriority>,
+    ) -> Described {
+        let fixed = record
+            .unpack_in_force
+            .is_none()
+            .then(|| self.settings().unpack(record, self.rules().of(rule_id)));
+        Described {
+            fixed,
+            names: parsed.manifest.paths.clone(),
+            total: parsed.total,
+            layout: Arc::clone(&parsed.layout),
+            levels: parsed
+                .layout
+                .files()
+                .enumerate()
+                .map(|(index, file)| {
+                    let level = stored.get(index).copied().unwrap_or_default();
+                    level.held_by(file.padding)
+                })
+                .collect(),
+            about: parsed.about.clone(),
+        }
     }
 
     // `restore_jobs` as a pass of its own, begun off the caller's path: the
@@ -1794,31 +1890,44 @@ impl TorrentService {
     // it is behind the job, and what changed in its ledger and peers taken
     // before the session lets it go. Its tee stays with it, and writes its
     // own checkpoint when that is due, as it does in a session.
+    // Its saves are left out while its job's graph checkpoint is held or
+    // waits to retry, and due at the next tick.
     pub async fn detach(&self, torrent: &mut Live) {
-        self.leave(torrent, false).await;
+        self.leave(torrent, false, false).await;
+    }
+
+    // `detach` for a torrent leaving for good: its saves wait on its lane
+    // behind every write of its job, so they land before its removal.
+    pub(super) async fn detach_for_good(&self, torrent: &mut Live) {
+        self.leave(torrent, false, true).await;
     }
 
     // `detach` for a route move: the torrent goes on in another session, so
     // its trackers hear no `stopped`, and the session it joins goes on from
     // where its announces stand.
     pub(super) async fn move_out(&self, torrent: &mut Live) {
-        self.leave(torrent, true).await;
+        self.leave(torrent, true, false).await;
     }
 
-    async fn leave(&self, torrent: &mut Live, moving: bool) {
+    async fn leave(&self, torrent: &mut Live, moving: bool, for_good: bool) {
         let job_id = torrent.record.job_id;
         let now = self.inner.clock.unix_ms();
-        if self.inner.signal.take_unsaved_one(job_id)
-            && let Some(save) = self.queue_checkpoint(torrent, now)
-        {
-            self.checkpoint_landed(save).await;
+        if self.inner.signal.take_unsaved_one(job_id) {
+            let save = if for_good {
+                self.queue_checkpoint_behind(torrent, now)
+            } else {
+                self.queue_checkpoint(torrent, now)
+            };
+            if let Some(save) = save {
+                self.checkpoint_landed(save).await;
+            }
         }
         torrent.settle(now);
-        let landing = torrent
-            .attached
-            .is_some()
-            .then(|| self.queue_resume(torrent, now, true))
-            .flatten();
+        let landing = match (torrent.attached.is_some(), for_good) {
+            (false, _) => None,
+            (true, true) => self.queue_resume_behind(torrent, now),
+            (true, false) => self.queue_resume(torrent, now, true),
+        };
         if let Some(attached) = torrent.attached.take() {
             if moving {
                 attached.handle.hand_over();
@@ -2881,4 +2990,40 @@ struct Making {
     stamps: Option<Vec<(u32, i64)>>,
     // The names its renamed files go by.
     renamed: Arc<crate::torrents::model::Renamed>,
+}
+
+// What a torrent's metainfo says of it, for `give` to set on it at once.
+pub(super) struct Described {
+    // Whether it unpacks, when its record did not fix that before.
+    fixed: Option<bool>,
+    names: Vec<String>,
+    total: u64,
+    layout: Arc<PieceLayout>,
+    levels: Vec<FilePriority>,
+    about: super::intake::About,
+}
+
+impl Described {
+    // Sets it on `torrent`; gives back whether it unpacks when that was
+    // fixed here.
+    fn give(self, torrent: &mut Live) -> Option<bool> {
+        if let Some(unpack) = self.fixed {
+            torrent.record.unpack_in_force = Some(unpack);
+        }
+        torrent.names = self.names;
+        torrent.total = self.total;
+        torrent.layout = Some(self.layout);
+        torrent.levels = self.levels;
+        torrent.about = self.about;
+        self.fixed
+    }
+}
+
+// What `metainfo_made` made: what the metainfo says of the torrent, none
+// when its file levels could not be written, and its store, with whether
+// its files are missing and whether it holds every file it wants; none
+// when it has no store to make.
+pub(super) struct MetainfoMade {
+    described: Option<Described>,
+    store: Result<Option<(TorrentStore, bool, bool)>, String>,
 }

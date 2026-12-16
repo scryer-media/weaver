@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::completion::Placing;
+use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::intake::Resolving;
 use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
 use crate::jobs::JobId;
@@ -20,6 +20,78 @@ use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Identity, Session};
+
+// The steps of torrents' unpacking ending the settle loop has out, one a
+// torrent at most: each a write queued on its torrent's lane, which a held
+// graph checkpoint of its job can stand before. Only torrents whose
+// unpacking is ending are here, and each for one write.
+// Each with whether a settle passed its torrent by while it was out. Every
+// step's write answers on one channel these own (`landings`), so a step
+// that lands is one receive and one removal.
+pub(super) struct UnpackSteps {
+    out: HashMap<JobId, (UnpackStep, bool)>,
+    to: Landings,
+    answers: tokio::sync::mpsc::UnboundedReceiver<Landing>,
+}
+
+impl Default for UnpackSteps {
+    fn default() -> Self {
+        let (to, answers) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            out: HashMap::new(),
+            to,
+            answers,
+        }
+    }
+}
+
+impl UnpackSteps {
+    pub(super) fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
+
+    // Where a step queued for these answers.
+    pub(super) fn landings(&self) -> Landings {
+        self.to.clone()
+    }
+
+    pub(super) fn hold(&mut self, step: UnpackStep) {
+        self.hold_again(step, false);
+    }
+
+    // The next step of a torrent whose last one answered.
+    fn hold_again(&mut self, step: UnpackStep, passed_by: bool) {
+        let previous = self.out.insert(step.job_id, (step, passed_by));
+        debug_assert!(previous.is_none(), "a torrent has one step out at most");
+    }
+
+    // Whether a settle passes `job_id` by: a step of it is out. What it was
+    // marked for stays with it, and it is looked at once the step is over.
+    fn passes_by(&mut self, job_id: JobId) -> bool {
+        match self.out.get_mut(&job_id) {
+            Some((_, passed_by)) => {
+                *passed_by = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // The next step whose write answered, taken out, with whether its
+    // torrent was passed by and the answer.
+    // An answer for no step out is not one of these, and is passed over.
+    pub(super) async fn landed(&mut self) -> (UnpackStep, bool, Recorded) {
+        loop {
+            // These hold a sender, so the channel never closes under them.
+            let Some(Landing { job_id, recorded }) = self.answers.recv().await else {
+                return std::future::pending().await;
+            };
+            if let Some((step, passed_by)) = self.out.remove(&job_id) {
+                return (step, passed_by, recorded);
+            }
+        }
+    }
+}
 
 /// A torrent route as it stands: the scopes that run on it, with their
 /// names, and its session, open or held, once one was asked for.
@@ -142,14 +214,94 @@ impl TorrentService {
         }));
     }
 
+    // The settle loop. It waits in place on no write of a torrent's
+    // unpacking ending, which its job's held or retrying graph checkpoint
+    // can stand before: it holds each such write it queued in `steps`, and
+    // runs what follows one on its own turn once that write answers, the
+    // only place a step runs, so one torrent's steps keep their order.
     pub(super) fn spawn_settle(&self) {
         let service = self.clone();
         self.keep(tokio::spawn(async move {
+            let mut steps = UnpackSteps::default();
             loop {
-                service.inner.signal.wake.notified().await;
-                service.settle().await;
+                tokio::select! {
+                    biased;
+                    (step, passed_by, recorded) = steps.landed(), if !steps.is_empty() => {
+                        service.settling(true);
+                        let job_id = step.job_id;
+                        let to = steps.landings();
+                        match service.step_landed(job_id, step.into_stage(), recorded, &to).await {
+                            Some(next) => steps.hold_again(next, passed_by),
+                            None => {
+                                // Its unpacking's end is kept: what the settle
+                                // that queued the step did after it, done now.
+                                service.settle_over(&BTreeSet::from([job_id])).await;
+                                // One that a settle passed by while the step
+                                // was out is looked at once, now.
+                                if passed_by {
+                                    service.inner.signal.look(job_id);
+                                }
+                            }
+                        }
+                    }
+                    () = service.inner.signal.wake.notified() => {
+                        service.settling(true);
+                        service.settle_with(&mut steps).await;
+                    }
+                }
+                service.settled(!steps.is_empty());
             }
         }));
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn settling(&self, settling: bool) {
+        self.inner
+            .settling
+            .store(settling, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn settling(&self, _: bool) {}
+
+    // A turn of the settle loop is over: it is still settling while a step
+    // of it is out.
+    #[cfg(any(test, feature = "test-support"))]
+    fn settled(&self, out: bool) {
+        self.settling(out);
+        self.inner.settled.send_modify(|settled| *settled += 1);
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn settled(&self, _: bool) {}
+
+    /// A settle run on its own, as the settle loop runs one, with each step
+    /// of a torrent's unpacking ending it queues waited on in place.
+    pub async fn settle(&self) {
+        self.settling(true);
+        let mut steps = UnpackSteps::default();
+        self.settle_with(&mut steps).await;
+        self.run_steps(&mut steps, true).await;
+        self.settled(false);
+    }
+
+    // The steps out in `steps` waited on in place, each torrent's to its
+    // last write, as a settle run on its own does, and what its settle did
+    // after them done then when `settle_over`.
+    pub(super) async fn run_steps(&self, steps: &mut UnpackSteps, settle_over: bool) {
+        while !steps.is_empty() {
+            let (step, _, recorded) = steps.landed().await;
+            let job_id = step.job_id;
+            let to = steps.landings();
+            match self
+                .step_landed(job_id, step.into_stage(), recorded, &to)
+                .await
+            {
+                Some(next) => steps.hold(next),
+                None if settle_over => self.settle_over(&BTreeSet::from([job_id])).await,
+                None => {}
+            }
+        }
     }
 
     // What the torrents that spoke did: a write the store could not make
@@ -158,13 +310,15 @@ impl TorrentService {
     // unpacked when it has a tee, completes.
     // A tee whose moves wait on a checkpoint has it written, and a torrent
     // whose pieces fell [`CHECKPOINT_PIECES`] behind has them written.
-    pub async fn settle(&self) {
-        #[cfg(any(test, feature = "test-support"))]
-        self.inner
-            .settling
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+    // A torrent with a step of its unpacking ending out in `steps` is
+    // passed by, and looked at once that step is over; a step queued here
+    // goes into `steps`.
+    async fn settle_with(&self, steps: &mut UnpackSteps) {
         let dirty = self.inner.signal.take();
         for &job_id in &dirty {
+            if steps.passes_by(job_id) {
+                continue;
+            }
             let made_whole = self.inner.signal.take_whole(job_id);
             let found = {
                 let live = self.inner.live.lock().await;
@@ -227,9 +381,11 @@ impl TorrentService {
                 // Its unpacking is over, refused; the torrent goes on as
                 // one with nothing to unpack: done downloading with every
                 // file it wants, downloading on otherwise.
-                self.unpack_ended(job_id, UnpackEnd::refused(error)).await;
-                if whole {
-                    self.completed(job_id).await;
+                if let Some(step) = self
+                    .unpack_ended(job_id, UnpackEnd::refused(error), whole, &steps.landings())
+                    .await
+                {
+                    steps.hold(step);
                 }
                 continue;
             }
@@ -238,12 +394,21 @@ impl TorrentService {
             }
             if whole && tee.done() {
                 let delivered = tee.delivery(wanted);
-                if let Placing::Ended(end) = self.unpacked(job_id, &store, &tee, delivered).await {
-                    self.unpack_ended(job_id, end).await;
-                    self.completed(job_id).await;
+                if let Placing::Recording(step) = self
+                    .unpacked(job_id, &store, &tee, delivered, true, &steps.landings())
+                    .await
+                {
+                    steps.hold(step);
                 }
             }
         }
+        self.settle_over(&dirty).await;
+    }
+
+    // The end of a settle of `dirty`, and of a step of a torrent's
+    // unpacking ending that answered: the checkpoints due are written, and
+    // the torrents picked and shown.
+    async fn settle_over(&self, dirty: &BTreeSet<JobId>) {
         let due = self.inner.signal.take_due();
         self.save_checkpoints(due.jobs().clone()).await;
         due.queued();
@@ -255,17 +420,10 @@ impl TorrentService {
             self.apply_queue_and_picking().await;
             self.publish().await;
         } else {
-            self.pick(Some(&dirty)).await;
-            for &job_id in &dirty {
+            self.pick(Some(dirty)).await;
+            for &job_id in dirty {
                 self.publish_job(job_id).await;
             }
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.inner
-                .settling
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            self.inner.settled.send_modify(|settled| *settled += 1);
         }
     }
 
@@ -294,7 +452,7 @@ impl TorrentService {
         }
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_rate_limits(job_id, upload, download))
                 .await
@@ -323,7 +481,7 @@ impl TorrentService {
         let policy = SeedingPolicy::kept(policy);
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_policy_override(job_id, policy))
                 .await
@@ -355,7 +513,7 @@ impl TorrentService {
         let rules = self.rules();
         self.ensure(&[job_id]).await;
         let moved = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let rule = torrent.rule(&rules);
             let before = settings.scope(torrent.record.category_id, rule);
@@ -627,7 +785,7 @@ impl TorrentService {
         priorities: &[(u32, FilePriority)],
     ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>)>, ActionError> {
         self.ensure(&[job_id]).await;
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
         // A change asked while a copy is out builds on the one
         // already waiting for it, or on the one under way.
@@ -1039,7 +1197,7 @@ impl TorrentService {
     pub async fn set_sequential(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_sequential(job_id, on))
                 .await
@@ -1059,7 +1217,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_first_last_piece_first(job_id, on))
                 .await
@@ -1077,7 +1235,7 @@ impl TorrentService {
     pub async fn set_super_seeding(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_super_seeding(job_id, on))
                 .await

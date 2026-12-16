@@ -1567,10 +1567,8 @@ fn postgres_lane_tails_keep_only_lanes_with_unfinished_writes() {
     // A writer that never fully drains still forgets lanes whose last write
     // finished: one job's finished tail, one whose write panicked and dropped
     // its sender, and one still running, which alone stays.
-    let tail = |done| LaneTail {
-        done,
-        earlier: None,
-    };
+    let counts = WriterCounts::default();
+    let tail = |done| LaneNode::new(done, None);
     let mut tails = HashMap::new();
     let (finished_tx, finished_rx) = watch::channel(LaneSignal::Waiting);
     let (panicked_tx, panicked_rx) = watch::channel(LaneSignal::Waiting);
@@ -1581,7 +1579,9 @@ fn postgres_lane_tails_keep_only_lanes_with_unfinished_writes() {
     finished_tx.send(LaneSignal::Freed).unwrap();
     drop(panicked_tx);
 
-    prune_finished_lane_tails(&mut tails);
+    let mut ended = vec![WriteLane::Job(1), WriteLane::Job(2)];
+    prune_lane_tails(&mut tails, &mut ended, &counts);
+    assert!(ended.is_empty());
     assert_eq!(tails.len(), 1);
     assert!(tails.contains_key(&WriteLane::Events));
 
@@ -1589,14 +1589,104 @@ fn postgres_lane_tails_keep_only_lanes_with_unfinished_writes() {
     // never holds more than the lane still running beside them.
     for job in 10..1_000 {
         let (done_tx, done_rx) = watch::channel(LaneSignal::Waiting);
-        prune_finished_lane_tails(&mut tails);
+        prune_lane_tails(&mut tails, &mut ended, &counts);
         tails.insert(WriteLane::Job(job), tail(done_rx));
         assert!(tails.len() <= 2, "{} tails after job {job}", tails.len());
         done_tx.send(LaneSignal::Freed).unwrap();
+        ended.push(WriteLane::Job(job));
     }
     running_tx.send(LaneSignal::Freed).unwrap();
-    prune_finished_lane_tails(&mut tails);
+    ended.push(WriteLane::Events);
+    prune_lane_tails(&mut tails, &mut ended, &counts);
     assert!(tails.is_empty());
+}
+
+#[test]
+fn pruning_looks_only_at_the_lanes_of_writes_that_ended() {
+    // Ten thousand lanes with a write still running sit beside one whose
+    // write ended: pruning looks at that lane alone, and leaves the rest.
+    let counts = WriterCounts::default();
+    let mut running = Vec::new();
+    let mut tails = HashMap::new();
+    for job in 0..10_000 {
+        let (done_tx, done_rx) = watch::channel(LaneSignal::Waiting);
+        running.push(done_tx);
+        tails.insert(WriteLane::Job(job), LaneNode::new(done_rx, None));
+    }
+    let (done_tx, done_rx) = watch::channel(LaneSignal::Waiting);
+    tails.insert(WriteLane::Events, LaneNode::new(done_rx, None));
+    done_tx.send(LaneSignal::Freed).unwrap();
+
+    let mut ended = vec![WriteLane::Events];
+    prune_lane_tails(&mut tails, &mut ended, &counts);
+    assert_eq!(counts.tails_pruned.load(Ordering::Relaxed), 1);
+    assert_eq!(tails.len(), 10_000);
+    assert!(!tails.contains_key(&WriteLane::Events));
+
+    // With nothing ended, a take looks at no tail.
+    prune_lane_tails(&mut tails, &mut ended, &counts);
+    assert_eq!(counts.tails_pruned.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn overlapping_writes_on_a_lane_carry_only_the_unfinished() {
+    // K writes of several lanes taken on one lane before any ends, ending in
+    // every order: each take hands out a tail holding only the writes not
+    // yet ended, so its depth is at most the unfinished count, and a long
+    // run of them does not grow it.
+    const K: usize = 4;
+    fn orders(k: usize) -> Vec<Vec<usize>> {
+        if k == 0 {
+            return vec![Vec::new()];
+        }
+        let mut all = Vec::new();
+        for order in orders(k - 1) {
+            for at in 0..=order.len() {
+                let mut order = order.clone();
+                order.insert(at, k - 1);
+                all.push(order);
+            }
+        }
+        all
+    }
+    let lane = WriteLane::Job(1);
+    for (run, order) in orders(K).into_iter().enumerate() {
+        let counts = WriterCounts::default();
+        let mut tails: HashMap<WriteLane, LaneTail> = HashMap::new();
+        let mut ended = Vec::new();
+        // Rounds of K overlapping writes, each round's writes ending in this
+        // order, each left out or freeing the lane by turn.
+        for round in 0..50 {
+            let mut turns: Vec<Option<LaneTurn>> = Vec::new();
+            for _ in 0..K {
+                prune_lane_tails(&mut tails, &mut ended, &counts);
+                let turn = take_turn(&mut tails, lane, &counts);
+                let open = turns.iter().flatten().count() + 1;
+                assert!(
+                    depth(&tails[&lane]) <= open,
+                    "run {run} round {round}: depth {} with {open} unfinished",
+                    depth(&tails[&lane])
+                );
+                turns.push(Some(turn));
+            }
+            for (place, &at) in order.iter().enumerate() {
+                let turn = turns[at].take().unwrap();
+                let signal = if (place + round) % 3 == 0 {
+                    LaneSignal::Freed
+                } else {
+                    LaneSignal::LeftOut
+                };
+                let _ = turn.signal.send(signal);
+                ended.push(lane);
+                prune_lane_tails(&mut tails, &mut ended, &counts);
+                let open = turns.iter().flatten().count();
+                if let Some(tail) = unfinished(tails.get(&lane).cloned()) {
+                    assert!(depth(&tail) <= open, "run {run} round {round}");
+                }
+            }
+        }
+        assert!(counts.deepest_tail.load(Ordering::Relaxed) <= K);
+    }
 }
 
 #[test]
@@ -1609,35 +1699,49 @@ fn a_lane_left_out_time_after_time_keeps_one_tail() {
     let counts = WriterCounts::default();
     let lane = WriteLane::Job(1);
     let (_held_tx, held) = watch::channel(LaneSignal::Waiting);
-    let mut tails = HashMap::from([(
-        lane,
-        LaneTail {
-            done: held.clone(),
-            earlier: None,
-        },
-    )]);
+    let mut tails = HashMap::from([(lane, LaneNode::new(held.clone(), None))]);
+    let mut ended = Vec::new();
     for _ in 0..1_000 {
-        prune_finished_lane_tails(&mut tails);
+        prune_lane_tails(&mut tails, &mut ended, &counts);
         let turn = take_turn(&mut tails, lane, &counts);
         assert!(turn.earlier.as_ref().unwrap().done.same_channel(&held));
-        assert_eq!(tails[&lane].depth(), 2);
+        assert_eq!(depth(&tails[&lane]), 2);
         turn.signal.send(LaneSignal::LeftOut).unwrap();
+        ended.push(lane);
     }
-    prune_finished_lane_tails(&mut tails);
+    prune_lane_tails(&mut tails, &mut ended, &counts);
     assert!(tails[&lane].done.same_channel(&held));
-    assert_eq!(tails[&lane].depth(), 1);
+    assert_eq!(depth(&tails[&lane]), 1);
     assert_eq!(counts.deepest_tail.load(Ordering::Relaxed), 2);
 
     // Taken before the last has ended, they carry each other until each
     // ends; a later write waits for the held one through all of them.
     let first = take_turn(&mut tails, lane, &counts);
     let second = take_turn(&mut tails, lane, &counts);
-    assert_eq!(tails[&lane].depth(), 3);
+    assert_eq!(depth(&tails[&lane]), 3);
     first.signal.send(LaneSignal::LeftOut).unwrap();
+    // The next take is handed the tail cut past the write that ended.
+    let third = take_turn(&mut tails, lane, &counts);
+    assert_eq!(depth(&tails[&lane]), 3);
+    assert!(
+        third
+            .earlier
+            .as_ref()
+            .unwrap()
+            .done
+            .same_channel(&second.signal.subscribe())
+    );
     second.signal.send(LaneSignal::LeftOut).unwrap();
-    assert!(tails[&lane].unlanded().unwrap().done.same_channel(&held));
-    prune_finished_lane_tails(&mut tails);
-    assert_eq!(tails[&lane].depth(), 1);
+    third.signal.send(LaneSignal::LeftOut).unwrap();
+    assert!(
+        unlanded(tails.get(&lane).cloned())
+            .unwrap()
+            .done
+            .same_channel(&held)
+    );
+    ended.extend([lane, lane, lane]);
+    prune_lane_tails(&mut tails, &mut ended, &counts);
+    assert_eq!(depth(&tails[&lane]), 1);
 }
 
 #[tokio::test]

@@ -266,6 +266,83 @@ pub struct Live {
     // never cross: a torrent removed is never put in a session after, and
     // one put in a session is removed from it.
     pub gate: Arc<tokio::sync::Mutex<()>>,
+    // Held while its metadata is taken (`prepare`), from the read of what
+    // is written with its metainfo to the setting of what was written: an
+    // edit of the torrent waits for it, in the order the edits came.
+    pub(super) metadata: MetadataClaim,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Live {
+    /// The peers it bans.
+    pub fn banned(&self) -> &[weaver_torrent::Ban] {
+        &self.resume.banned
+    }
+
+    /// Whether its metadata step runs.
+    pub fn taking_metadata(&self) -> bool {
+        self.metadata.held()
+    }
+}
+
+// `Live::complete` of a torrent with `record`.
+pub(super) fn complete(record: &TorrentRecord) -> bool {
+    record.completed_at_ms.is_some()
+}
+
+// `Live::unpacking` of a torrent with `record`.
+pub(super) fn unpacking(record: &TorrentRecord) -> bool {
+    record.unpack_in_force.unwrap_or_default() && !record.unpack_over
+}
+
+// A torrent's metadata step under way, and the turns of the edits that
+// came while it ran.
+#[derive(Default)]
+pub(super) struct MetadataClaim {
+    // Alive while the step runs. The step holds the token, so one that
+    // ends any way, failed, cancelled or panicked, lets go of it.
+    token: std::sync::Weak<()>,
+    // The edits that came while the step ran take their turns here, first
+    // come first: the step holds it until it ends.
+    turns: Option<Arc<tokio::sync::Mutex<()>>>,
+}
+
+impl MetadataClaim {
+    // Whether the step runs: a pass leaves what it would write of the
+    // torrent for after it.
+    pub(super) fn held(&self) -> bool {
+        self.token.strong_count() > 0
+    }
+
+    // What an edit waits on before it changes the torrent: the step while
+    // it runs, and the edits that came during it while they take their
+    // turns. None when nothing is before it.
+    pub(super) fn before_an_edit(&self) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        let turns = self.turns.as_ref()?;
+        (self.held() || turns.try_lock().is_err()).then(|| Arc::clone(turns))
+    }
+
+    // What the step runs under: an edit that comes from now waits for it.
+    pub(super) fn begin(&mut self) -> MetadataStep {
+        let token = Arc::new(());
+        let turns = Arc::new(tokio::sync::Mutex::new(()));
+        let turn = Arc::clone(&turns)
+            .try_lock_owned()
+            .expect("a new lock is free");
+        self.token = Arc::downgrade(&token);
+        self.turns = Some(turns);
+        MetadataStep {
+            _token: token,
+            _turn: turn,
+        }
+    }
+}
+
+// A torrent's metadata step, from its claim to its end: dropped, the edits
+// that waited for it go on.
+pub(super) struct MetadataStep {
+    _token: Arc<()>,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl Live {
@@ -370,11 +447,12 @@ impl Live {
             stamps_at_boot: None,
             verified_at_boot: None,
             gate: Arc::default(),
+            metadata: MetadataClaim::default(),
         }
     }
 
     pub fn complete(&self) -> bool {
-        self.record.completed_at_ms.is_some()
+        complete(&self.record)
     }
 
     // Short of complete, with its store holding every file it wants whole:
@@ -421,7 +499,7 @@ impl Live {
     // downloads again, as when a file it ignored is wanted, makes none: its
     // unpacking does not run again, and its outputs and history stay.
     pub fn unpacking(&self) -> bool {
-        self.record.unpack_in_force.unwrap_or_default() && !self.record.unpack_over
+        unpacking(&self.record)
     }
 
     // Whether it super-seeds, in its record and in its session at once: a
@@ -527,6 +605,12 @@ impl Live {
     }
 
     pub fn take_resume(&mut self, now: i64, at_once: bool) -> Option<Resume> {
+        // While its metadata is taken its peers and bans are written with
+        // its metainfo, and set once that lands: nothing is taken meanwhile,
+        // and the next take after it writes what changed.
+        if self.metadata.held() {
+            return None;
+        }
         if self.ledger.lost.swap(false, Ordering::AcqRel) {
             self.ledger.written = None;
         }

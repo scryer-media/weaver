@@ -2836,6 +2836,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         new.iter()
             .any(|line| line.starts_with(r#"Some(1)|Some("nonblocking")|"#))
     );
+    // Job 5 ended complete: its identity succeeded.
     assert!(
         new.iter()
             .any(|line| line.starts_with(r#"Some(5)|Some("succeeded")|Some(1005)|None|"#))

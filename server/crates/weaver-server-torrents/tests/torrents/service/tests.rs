@@ -54,6 +54,7 @@ mod disk_room;
 mod intake;
 mod listing;
 mod magnet;
+mod magnet_metadata;
 mod memory;
 mod moves;
 mod one_add;
