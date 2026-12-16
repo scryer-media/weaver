@@ -3554,8 +3554,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης δημοσίευσης.",
   "next.posting.note": "Αρχεία στο Usenet ή νέο torrent",
-  "next.posting.tab.jobs": "Εργασίες",
-  "next.posting.tab.new": "Νέα αποστολή",
   "next.posting.tab.settings": "Προεπιλογές και προφίλ",
   "next.posting.jobs": "Εργασίες αποστολής",
   "next.posting.listFailed":
@@ -3582,10 +3580,12 @@ export const nextEl: LocaleDictionary = {
   "next.posting.status.CREATED": "Δημιουργήθηκε",
   "next.posting.kind.USENET": "Usenet",
   "next.posting.kind.TORRENT": "Torrent",
-  "next.posting.kindChoice": "Τι θα δημιουργηθεί",
   "next.posting.kindColumn": "Είδος",
   "next.posting.hashedPieces": "Κομμάτια με hash",
   "next.posting.newTorrent": "Νέο torrent",
+  "next.posting.upload": "Αποστολή",
+  "next.posting.addUsenet": "Αποστολή στο Usenet",
+  "next.posting.addTorrent": "Δημιουργία torrent",
   "next.posting.chooseFile": "Επιλογή αρχείου",
   "next.posting.chooseFolder": "Επιλογή φακέλου",
   "next.posting.pieceSizeAuto": "Αυτόματο",

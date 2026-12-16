@@ -326,15 +326,13 @@ export function postingAbilities(
   };
 }
 
-export type PostingTab = "jobs" | "new" | "settings";
-
 /** Which new-job forms the server takes now: Usenet while posting is on, torrent while torrents are. */
 export interface UploadAddsOffered {
   usenet: boolean;
   torrent: boolean;
 }
 
-/** The kinds of new job offered, in the order the New tab shows them. */
+/** The kinds of new job offered, in the order the Upload menu shows them. */
 export function offeredKinds(offered: UploadAddsOffered): UploadKind[] {
   return [
     ...(offered.usenet ? (["USENET"] as const) : []),
@@ -343,21 +341,14 @@ export function offeredKinds(offered: UploadAddsOffered): UploadKind[] {
 }
 
 /**
- * The tabs the Upload screen offers: the jobs always, a new job only while
- * posting or torrents are on and the key may make one, and the saved
- * defaults and profiles only to a key that may save them.
+ * The kinds of new job a key may make now: each kind whose switch is on,
+ * Usenet first, and none to a key that may not make a job.
  */
-export function postingTabs(
+export function newJobKinds(
   offered: UploadAddsOffered,
   abilities: PostingAbilities,
-): PostingTab[] {
-  return [
-    "jobs",
-    ...(offeredKinds(offered).length > 0 && abilities.control
-      ? (["new"] as const)
-      : []),
-    ...(abilities.admin ? (["settings"] as const) : []),
-  ];
+): UploadKind[] {
+  return abilities.control ? offeredKinds(offered) : [];
 }
 
 /** The numeric fields the form offers. */

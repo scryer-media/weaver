@@ -22,7 +22,7 @@ import {
   planFoldersText,
   POSTING_NUMBER_BOUNDS,
   postingAbilities,
-  postingTabs,
+  newJobKinds,
   recoveryShare,
   refusedNumbers,
   type PostingSettingsLayer,
@@ -49,19 +49,18 @@ test("each scope gets the posting actions its API guards allow", () => {
   });
 });
 
-test("the new-job tab needs posting or torrents on and a key that may make a job", () => {
-  const tabs = (scope: string, usenet: boolean, torrent = false) =>
-    postingTabs({ usenet, torrent }, postingAbilities(scope));
-  assert.deepEqual(tabs("READ", true), ["jobs"]);
-  assert.deepEqual(tabs("CONTROL", true), ["jobs", "new"]);
-  assert.deepEqual(tabs("CONTROL", false), ["jobs"]);
-  assert.deepEqual(tabs("CONTROL", false, true), ["jobs", "new"]);
-  assert.deepEqual(tabs("READ", false, true), ["jobs"]);
-  assert.deepEqual(tabs("ADMIN", true), ["jobs", "new", "settings"]);
-  assert.deepEqual(tabs("ADMIN", false), ["jobs", "settings"]);
+test("a new job needs posting or torrents on and a key that may make a job", () => {
+  const kinds = (scope: string, usenet: boolean, torrent = false) =>
+    newJobKinds({ usenet, torrent }, postingAbilities(scope));
+  assert.deepEqual(kinds("READ", true), []);
+  assert.deepEqual(kinds("CONTROL", true), ["USENET"]);
+  assert.deepEqual(kinds("CONTROL", false), []);
+  assert.deepEqual(kinds("CONTROL", false, true), ["TORRENT"]);
+  assert.deepEqual(kinds("READ", false, true), []);
+  assert.deepEqual(kinds("ADMIN", true, true), ["USENET", "TORRENT"]);
 });
 
-test("the New tab offers each kind whose switch is on, Usenet first", () => {
+test("each kind whose switch is on is offered, Usenet first", () => {
   assert.deepEqual(offeredKinds({ usenet: true, torrent: true }), [
     "USENET",
     "TORRENT",

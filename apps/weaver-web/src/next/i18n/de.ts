@@ -3537,8 +3537,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.saveFailed":
     "Die Posting-Einstellung konnte nicht gespeichert werden.",
   "next.posting.note": "Dateien ins Usenet oder ein neuer Torrent",
-  "next.posting.tab.jobs": "Aufträge",
-  "next.posting.tab.new": "Neuer Upload",
   "next.posting.tab.settings": "Standardwerte und Profile",
   "next.posting.jobs": "Posting-Aufträge",
   "next.posting.listFailed":
@@ -3565,10 +3563,12 @@ export const nextDe: LocaleDictionary = {
   "next.posting.status.CREATED": "Erstellt",
   "next.posting.kind.USENET": "Usenet",
   "next.posting.kind.TORRENT": "Torrent",
-  "next.posting.kindChoice": "Was erstellt wird",
   "next.posting.kindColumn": "Art",
   "next.posting.hashedPieces": "Gehashte Teile",
   "next.posting.newTorrent": "Neuer Torrent",
+  "next.posting.upload": "Hochladen",
+  "next.posting.addUsenet": "Ins Usenet hochladen",
+  "next.posting.addTorrent": "Torrent erstellen",
   "next.posting.chooseFile": "Datei wählen",
   "next.posting.chooseFolder": "Ordner wählen",
   "next.posting.pieceSizeAuto": "Automatisch",

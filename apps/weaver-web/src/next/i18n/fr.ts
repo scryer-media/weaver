@@ -3528,8 +3528,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.saveFailed":
     "Le paramètre de publication n'a pas pu être enregistré.",
   "next.posting.note": "fichiers vers Usenet ou nouveau torrent",
-  "next.posting.tab.jobs": "Tâches",
-  "next.posting.tab.new": "Nouvel envoi",
   "next.posting.tab.settings": "Valeurs par défaut et profils",
   "next.posting.jobs": "Tâches de publication",
   "next.posting.listFailed":
@@ -3556,10 +3554,12 @@ export const nextFr: LocaleDictionary = {
   "next.posting.status.CREATED": "Créée",
   "next.posting.kind.USENET": "Usenet",
   "next.posting.kind.TORRENT": "Torrent",
-  "next.posting.kindChoice": "Que créer",
   "next.posting.kindColumn": "Type",
   "next.posting.hashedPieces": "Morceaux hachés",
   "next.posting.newTorrent": "Nouveau torrent",
+  "next.posting.upload": "Téléverser",
+  "next.posting.addUsenet": "Téléverser sur Usenet",
+  "next.posting.addTorrent": "Créer un torrent",
   "next.posting.chooseFile": "Choisir un fichier",
   "next.posting.chooseFolder": "Choisir un dossier",
   "next.posting.pieceSizeAuto": "Automatique",

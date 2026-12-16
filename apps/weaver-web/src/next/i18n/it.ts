@@ -3504,8 +3504,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.saveFailed":
     "Non è stato possibile salvare l'impostazione di pubblicazione.",
   "next.posting.note": "file su Usenet o un nuovo torrent",
-  "next.posting.tab.jobs": "Lavori",
-  "next.posting.tab.new": "Nuovo caricamento",
   "next.posting.tab.settings": "Predefiniti e profili",
   "next.posting.jobs": "Lavori di pubblicazione",
   "next.posting.listFailed":
@@ -3532,10 +3530,12 @@ export const nextIt: LocaleDictionary = {
   "next.posting.status.CREATED": "Creato",
   "next.posting.kind.USENET": "Usenet",
   "next.posting.kind.TORRENT": "Torrent",
-  "next.posting.kindChoice": "Cosa creare",
   "next.posting.kindColumn": "Tipo",
   "next.posting.hashedPieces": "Parti elaborate",
   "next.posting.newTorrent": "Nuovo torrent",
+  "next.posting.upload": "Carica",
+  "next.posting.addUsenet": "Carica su Usenet",
+  "next.posting.addTorrent": "Crea torrent",
   "next.posting.chooseFile": "Scegli file",
   "next.posting.chooseFolder": "Scegli cartella",
   "next.posting.pieceSizeAuto": "Automatica",

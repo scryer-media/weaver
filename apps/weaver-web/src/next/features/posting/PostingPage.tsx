@@ -1,25 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Navigate, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useTouchLayout } from "../../components/use-touch-layout";
-import {
-  PrimaryButton,
-  Segmented,
-  SecondaryButton,
-} from "../../components/controls";
+import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import { Icon } from "../../components/icons";
+import { Menu, MenuItem } from "../../components/Menu";
 import { UploadOnly, useUploadAddsOffered } from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
 import { postingIds } from "@/next/testids";
 import { NextRouteFallback } from "../../shell/route-states";
-import {
-  offeredKinds,
-  postingTabs,
-  type UploadJobStatus,
-  type UploadKind,
-} from "./data";
+import { newJobKinds, type UploadJobStatus, type UploadKind } from "./data";
 import { NewPostingJob } from "./NewPostingJob";
 import { NewTorrentJob } from "./NewTorrentJob";
 import { PostingJobDetail } from "./PostingJobDetail";
@@ -30,12 +23,75 @@ import { usePostingAbilities } from "./use-posting-abilities";
 // Until the server has said whether posting and torrents are on, the screen waits.
 const pending = <NextRouteFallback />;
 
-/** The Defaults and profiles button and the Add, each where this key may use it. */
+/** The route segment of each kind of new job. */
+const KIND_PATH: Record<UploadKind, "usenet" | "torrent"> = {
+  USENET: "usenet",
+  TORRENT: "torrent",
+};
+
+const KIND_ADD_LABEL: Record<UploadKind, string> = {
+  USENET: "next.posting.addUsenet",
+  TORRENT: "next.posting.addTorrent",
+};
+
+const newJobPath = (kind: UploadKind) => `/upload/new/${KIND_PATH[kind]}`;
+
+/** The title bar's Upload: a menu of the kinds of new job this key may make. */
+function UploadMenu({ kinds }: { kinds: UploadKind[] }) {
+  const t = useTranslate();
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <div className="relative flex">
+      <button
+        type="button"
+        data-wv-menu-trigger=""
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-testid={postingIds.addOpen}
+        onClick={() => setOpen((previous) => !previous)}
+        className="flex h-[34px] cursor-pointer items-center whitespace-nowrap bg-wv-accent px-4 text-[13px] font-medium text-wv-on-accent hover:bg-wv-accent-hover"
+      >
+        <Icon name="add" size={14} className="-ml-[2px] mr-[7px] flex-none" />
+        {t("next.posting.upload")}
+        <Icon
+          name="dropdown"
+          size={14}
+          className="ml-[7px] -mr-[4px] flex-none"
+        />
+      </button>
+      <Menu
+        open={open}
+        onDismiss={close}
+        label={t("next.posting.upload")}
+        className="top-[38px] right-0 w-[164px]"
+        testId={postingIds.addMenu}
+      >
+        {kinds.map((kind) => (
+          <MenuItem
+            key={kind}
+            action
+            onSelect={() => {
+              setOpen(false);
+              void navigate(newJobPath(kind));
+            }}
+            testId={postingIds.addKind(KIND_PATH[kind])}
+          >
+            {t(`next.posting.kind.${kind}`)}
+          </MenuItem>
+        ))}
+      </Menu>
+    </div>
+  );
+}
+
+/** The Defaults and profiles button and the Upload menu, each where this key may use it. */
 function PostingActions({
-  add,
+  kinds,
   defaults,
 }: {
-  add: boolean;
+  kinds: UploadKind[];
   defaults: boolean;
 }) {
   const t = useTranslate();
@@ -51,26 +107,42 @@ function PostingActions({
           {t("next.posting.tab.settings")}
         </SecondaryButton>
       ) : null}
-      {add ? (
-        <PrimaryButton
-          icon="add"
-          onClick={() => void navigate("/upload/new")}
-          testId={postingIds.addOpen}
-        >
-          {t("next.addNzb.title")}
-        </PrimaryButton>
-      ) : null}
+      {kinds.length > 0 ? <UploadMenu kinds={kinds} /> : null}
     </>
   );
 }
 
-function PostingScreen() {
+/** The empty list's way to start: one button for each kind of new job. */
+function EmptyAdds({ kinds }: { kinds: UploadKind[] }) {
   const t = useTranslate();
   const navigate = useNavigate();
+  if (kinds.length === 0) return null;
+  return (
+    <div className="flex flex-wrap justify-center gap-3">
+      {kinds.map((kind) => (
+        <PrimaryButton
+          key={kind}
+          icon="add"
+          onClick={() => void navigate(newJobPath(kind))}
+          testId={postingIds.emptyAdd(KIND_PATH[kind])}
+        >
+          {t(KIND_ADD_LABEL[kind])}
+        </PrimaryButton>
+      ))}
+    </div>
+  );
+}
+
+/** The kinds of new job this key may make now. */
+function useNewKinds(): UploadKind[] {
+  return newJobKinds(useUploadAddsOffered(), usePostingAbilities());
+}
+
+function PostingScreen() {
+  const t = useTranslate();
   const touch = useTouchLayout();
-  const views = postingTabs(useUploadAddsOffered(), usePostingAbilities());
-  const add = views.includes("new");
-  const defaults = views.includes("settings");
+  const kinds = useNewKinds();
+  const defaults = usePostingAbilities().admin;
   const [status, setStatus] = useState<UploadJobStatus | null>(null);
   return (
     <NextShell
@@ -80,7 +152,7 @@ function PostingScreen() {
         touch ? undefined : (
           <>
             <PostingStatusFilter value={status} onChange={setStatus} />
-            <PostingActions add={add} defaults={defaults} />
+            <PostingActions kinds={kinds} defaults={defaults} />
           </>
         )
       }
@@ -89,12 +161,12 @@ function PostingScreen() {
         {touch ? (
           <div className="flex flex-wrap gap-2 px-3 pt-3 [&>*:first-child]:flex-1">
             <PostingStatusFilter value={status} onChange={setStatus} />
-            <PostingActions add={add} defaults={defaults} />
+            <PostingActions kinds={kinds} defaults={defaults} />
           </div>
         ) : null}
         <PostingJobsList
           status={status}
-          onAdd={add ? () => void navigate("/upload/new") : undefined}
+          emptyAction={<EmptyAdds kinds={kinds} />}
         />
       </div>
     </NextShell>
@@ -137,31 +209,13 @@ function PostingSubScreen({ children }: { children: ReactNode }) {
 }
 
 function NewUploadScreen() {
-  const t = useTranslate();
-  const addsOffered = useUploadAddsOffered();
   const abilities = usePostingAbilities();
-  const kinds = offeredKinds(addsOffered);
-  const [chosenKind, setKind] = useState<UploadKind | null>(null);
-  if (!postingTabs(addsOffered, abilities).includes("new")) {
-    return <Navigate to="/upload" replace />;
-  }
-  const kind =
-    chosenKind !== null && kinds.includes(chosenKind) ? chosenKind : kinds[0];
+  const kinds = useNewKinds();
+  const { kind: segment } = useParams();
+  const kind = kinds.find((each) => KIND_PATH[each] === segment);
+  if (kind === undefined) return <Navigate to="/upload" replace />;
   return (
     <PostingSubScreen>
-      {kinds.length > 1 ? (
-        <div className="flex border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
-          <Segmented<UploadKind>
-            value={kind ?? "USENET"}
-            options={kinds.map((value) => ({
-              value,
-              label: t(`next.posting.kind.${value}`),
-            }))}
-            onChange={setKind}
-            label={t("next.posting.kindChoice")}
-          />
-        </div>
-      ) : null}
       {kind === "TORRENT" ? (
         <NewTorrentJob />
       ) : (
@@ -181,8 +235,7 @@ export function NewUploadRoute() {
 }
 
 function PostingDefaultsScreen() {
-  const views = postingTabs(useUploadAddsOffered(), usePostingAbilities());
-  if (!views.includes("settings")) return <Navigate to="/upload" replace />;
+  if (!usePostingAbilities().admin) return <Navigate to="/upload" replace />;
   return (
     <PostingSubScreen>
       <PostingLayers />

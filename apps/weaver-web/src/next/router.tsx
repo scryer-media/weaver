@@ -77,7 +77,7 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
-          path: "upload/new",
+          path: "upload/new/:kind",
           ...lazyRoute(
             () => import("./features/posting/PostingPage"),
             "NewUploadRoute",
