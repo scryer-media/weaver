@@ -131,9 +131,10 @@ fn metainfo_keys(bytes: &[u8]) -> Vec<String> {
 #[derive(Default)]
 pub struct SessionDatabase {
     torrents: HashMap<TorrentId, ManagedTorrentHandle>,
-    /// The magnets whose metadata is being fetched, each while its fetch
-    /// runs: a peer that connects to one joins the fetch.
-    fetching: HashMap<FetchKey, Arc<FetchingMagnet>>,
+    /// The adds under way, each from its start until its torrent is added
+    /// in its place: a magnet's while its metadata is fetched, which a peer
+    /// that connects to it joins, and one whose metadata is known.
+    fetching: HashMap<FetchKey, Claim>,
     next_fetch: FetchKey,
     index: TorrentIndex,
     // Rings as a torrent is added: a magnet's torrent enters the session
@@ -174,15 +175,28 @@ impl SessionDatabase {
     fn target_of(&self, hash: Id20) -> Option<Target> {
         match self.index.by_hash(hash)? {
             Indexed::Torrent(id) => Some(Target::Torrent(id, self.torrents.get(&id)?.clone())),
-            Indexed::Fetching(key) => Some(Target::Fetching(self.fetching.get(&key)?.clone())),
+            Indexed::Fetching(key) => Some(Target::Fetching(
+                self.fetching.get(&key)?.magnet.as_ref()?.clone(),
+            )),
         }
     }
 
-    /// Registers `magnet`'s fetch under every 20-byte id of its link, so a
-    /// peer greeting one joins it. Nothing is registered when one of them
-    /// already names a torrent or another fetch.
-    fn register_fetch(&mut self, magnet: Arc<FetchingMagnet>) -> Registered {
-        for hash in magnet.info_hashes.ids20() {
+    /// Claims every 20-byte id of `info_hashes` for an add, before the add
+    /// does anything outside the session: an add finds the session's
+    /// torrent, or another add under way, by one of them, and stops there
+    /// (libtorrent `session_impl::add_torrent_impl` looks the torrent up by
+    /// its hashes before it makes it, `src/session_impl.cpp:5327-5336`).
+    /// A magnet's `magnet` is the fetch a peer greeting one joins; an add
+    /// whose metadata is known has none, and a peer greeting it is refused
+    /// until its torrent is in. Its encryption counts in what the listener
+    /// accepts.
+    fn claim(
+        &mut self,
+        info_hashes: InfoHashes,
+        encryption: Option<crate::mse::EncryptionPolicy>,
+        magnet: Option<Arc<FetchingMagnet>>,
+    ) -> Registered {
+        for hash in info_hashes.ids20() {
             match self.index.by_hash(hash) {
                 Some(Indexed::Torrent(id)) => {
                     if let Some(handle) = self.torrents.get(&id) {
@@ -196,21 +210,25 @@ impl SessionDatabase {
         }
         let key = self.next_fetch;
         self.next_fetch += 1;
-        self.index.insert(
-            Indexed::Fetching(key),
-            magnet.info_hashes,
-            magnet.peer_opts.encryption,
+        self.index
+            .insert(Indexed::Fetching(key), info_hashes, encryption);
+        self.fetching.insert(
+            key,
+            Claim {
+                info_hashes,
+                encryption,
+                magnet,
+            },
         );
-        self.fetching.insert(key, magnet);
         Registered::Fetch(key)
     }
 
     fn release_fetch(&mut self, key: FetchKey) {
-        if let Some(magnet) = self.fetching.remove(&key) {
+        if let Some(claim) = self.fetching.remove(&key) {
             self.index.remove(
                 Indexed::Fetching(key),
-                magnet.info_hashes,
-                magnet.peer_opts.encryption,
+                claim.info_hashes,
+                claim.encryption,
             );
         }
     }
@@ -237,12 +255,19 @@ pub(crate) enum Target {
     Fetching(Arc<FetchingMagnet>),
 }
 
-/// How a magnet's fetch was registered.
+/// An add's claim on its ids ([`SessionDatabase::claim`]).
+struct Claim {
+    info_hashes: InfoHashes,
+    encryption: Option<crate::mse::EncryptionPolicy>,
+    magnet: Option<Arc<FetchingMagnet>>,
+}
+
+/// How an add claimed its ids.
 enum Registered {
     Fetch(FetchKey),
-    /// A torrent of the session answers to one of the link's ids.
+    /// A torrent of the session answers to one of them.
     Torrent(TorrentId, ManagedTorrentHandle),
-    /// Another fetch answers to one of them: this one fetches unregistered.
+    /// Another add under way answers to one of them.
     Taken,
 }
 
@@ -1139,8 +1164,6 @@ pub(crate) struct ResolveMagnetResult {
     /// The torrent's peer list, as the metadata connections left it.
     pub peers: PeerList,
     pub seen_peers: Vec<SocketAddr>,
-    /// The fetch's registration, released as the torrent is added.
-    pub registration: Option<FetchRegistration>,
     /// The fetch's connections, handed over to be the torrent's.
     pub kept: Vec<crate::peer_info_reader::KeptConnection>,
     /// Where peers that connect for the magnet still come while the fetch
@@ -1152,13 +1175,6 @@ pub(crate) struct ResolveMagnetResult {
     pub opening_at: Vec<SocketAddr>,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
-}
-
-/// What resolving a magnet came to.
-pub(crate) enum Resolved {
-    Fetched(Box<ResolveMagnetResult>),
-    /// A torrent of the session already answers to the link.
-    AlreadyManaged(TorrentId, ManagedTorrentHandle),
 }
 
 // Ad adapter for converting stats into the format that tracker_comms accepts.
