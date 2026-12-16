@@ -184,6 +184,12 @@ pub(crate) struct SavedBlock {
 }
 
 impl Drop for SavedBlock {
+    // A kept block dropped unused (its piece finished elsewhere, a pause,
+    // the seed disabled) counts its HTTP bytes as redundant, so `downloaded`
+    // leaves them out. libtorrent counts them in `downloaded` when they
+    // arrive and never takes them back out. Weaver does not follow it here
+    // on purpose: it never reports a discarded byte as downloaded. Ruled to
+    // stay so by the operator, 2026-12-15.
     fn drop(&mut self) {
         if let Some(waste) = self.waste.take()
             && self.moved > 0
