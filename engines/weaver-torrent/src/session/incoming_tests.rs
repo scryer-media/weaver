@@ -1718,6 +1718,84 @@ async fn a_fetch_with_its_queue_full_or_ended_refuses_the_next_connection() {
     session.stop().await;
 }
 
+// Today's behaviour of a hybrid's add whose metadata is known (a .torrent)
+// against a magnet of it that named one hash. The known add claims both
+// hashes, so whichever claims second, the magnet or the known add, is
+// refused at its claim, and no magnet grows into the known add's claim.
+// A known claim that held only the hash the magnet did not name ends the
+// magnet as it grows, whichever hash the magnet named, and the known claim
+// is told the hashes of the add it ended.
+#[tokio::test]
+async fn a_hybrids_known_add_and_its_magnet_today() {
+    use super::{Grown, Registered};
+    use crate::{
+        core::{
+            hash_id::InfoHashes,
+            v2_test_torrent::{TestTorrent, payload},
+        },
+        tests::embedder_util::isolated_session_opts,
+    };
+
+    let mut torrent = TestTorrent::new(vec![("a", payload(40000, 1))], 16384);
+    torrent.hybrid = true;
+    let bytes = torrent.torrent_bytes();
+    let both = crate::core::torrent_metainfo::torrent_from_bytes(&bytes)
+        .unwrap()
+        .info_hashes;
+    let v1_only = InfoHashes {
+        v1: both.v1,
+        v2: None,
+    };
+    let v2_only = InfoHashes {
+        v1: None,
+        v2: both.v2,
+    };
+    let dir = TempDir::with_prefix("known_and_magnet").unwrap();
+    let session = Session::new_with_opts(dir.path().into(), isolated_session_opts(false))
+        .await
+        .unwrap();
+    let magnet = || {
+        let (incoming, _) = tokio::sync::mpsc::channel(1);
+        Some(Arc::new(super::FetchingMagnet {
+            peer_id: super::Id20::new([1; 20]),
+            peer_opts: Default::default(),
+            incoming,
+            end: Default::default(),
+        }))
+    };
+    let fetch = |registered: Registered| match registered {
+        Registered::Fetch(key) => key,
+        _ => panic!("not claimed"),
+    };
+
+    for (named, other) in [(v1_only, v2_only), (v2_only, v1_only)] {
+        // The known add first: the magnet is refused at its claim.
+        let mut db = session.db.write();
+        let known = fetch(db.claim(both, None, None));
+        assert!(matches!(db.claim(named, None, magnet()), Registered::Taken));
+        db.release_fetch(known);
+
+        // The magnet first: the known add is refused at its claim.
+        let fetching = fetch(db.claim(named, None, magnet()));
+        assert!(matches!(db.claim(both, None, None), Registered::Taken));
+        db.release_fetch(fetching);
+
+        // A known claim of the other hash alone: the magnet ends as it
+        // grows, whichever hash it named.
+        let known = fetch(db.claim(other, None, None));
+        let fetching = fetch(db.claim(named, None, magnet()));
+        assert!(matches!(
+            db.grow_claim(fetching, named, both),
+            Grown::Ended(super::AddEnded::Duplicate)
+        ));
+        assert!(db.fetching.get(&fetching).is_none());
+        assert_eq!(db.ended_for(known), Some(named));
+        db.release_fetch(known);
+        assert!(db.fetching.is_empty());
+    }
+    session.stop().await;
+}
+
 /// A session that dials through `dials` with encryption off, so a
 /// [`MockPeer`](crate::peer_info_reader::tests::MockPeer) greets in plain.
 async fn dialling(
