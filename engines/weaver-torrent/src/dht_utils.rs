@@ -91,18 +91,18 @@ pub struct MetadataPeers<A> {
 }
 
 /// Ask `peers` for the metadata `fetch` gathers; the peers asked fill its
-/// one buffer between them.
+/// one buffer between them, and those found unable go into its `unable`.
 pub(crate) async fn read_metainfo_from_peer_receiver<
     A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
 >(
     peer_id: Id20,
     fetch: Arc<MetadataFetch>,
     peers: MetadataPeers<A>,
-    unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
     peer_connection_options: Option<PeerConnectionOptions>,
     connector: Arc<StreamConnector>,
     client_name_and_version: String,
 ) -> ReadMetainfoResult<A> {
+    let unable = &fetch.unable.clone();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_METADATA_CONNECTIONS));
 
     let slots = peers.slots.clone();
@@ -838,7 +838,6 @@ mod tests {
                 incoming: None,
                 slots: crate::test_support::slots(),
             },
-            &unable(),
             None,
             Arc::new(
                 StreamConnector::new(crate::stream_connect::StreamConnectorArgs::over(

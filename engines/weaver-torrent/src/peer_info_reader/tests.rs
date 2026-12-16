@@ -735,7 +735,7 @@ async fn a_metadata_connection_is_counted_in_the_sessions_connection_counts() {
         peer
     };
     let swarm = Arc::new(SwarmStats::default());
-    let fetch = MetadataFetch::counted_in(hashes, None, swarm.clone());
+    let fetch = MetadataFetch::counted_in(hashes, None, swarm.clone(), Default::default());
 
     let (fetched, _peer) = tokio::join!(fetch_into(addr(1), fetch, connector), peer);
     assert_eq!(fetched.unwrap().1.as_ref(), metadata.as_ref());
@@ -1032,7 +1032,6 @@ async fn two_peers_send_the_metadata_between_them() {
             incoming: None,
             slots: crate::test_support::slots(),
         },
-        &tokio::sync::watch::Sender::new(Default::default()),
         None,
         connector,
         "test".to_owned(),
@@ -1074,7 +1073,6 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
         peer.send_piece(&metadata, piece).await;
         peer
     };
-    let unable = tokio::sync::watch::Sender::new(Default::default());
     let fetch = read_metainfo_from_peer_receiver(
         Id20::new([1; 20]),
         MetadataFetch::new(hashes, None),
@@ -1085,7 +1083,6 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
             incoming: None,
             slots: crate::test_support::slots(),
         },
-        &unable,
         None,
         connector.clone(),
         "test".to_owned(),
@@ -1558,6 +1555,50 @@ async fn a_peer_without_ut_metadata_stays_connected_and_is_asked_nothing() {
     assert_eq!(fetch.set.lock().size(), 0);
 }
 
+// A peer that speaks no extension protocol, or names no ut_metadata, is
+// found unable to serve the metadata as its handshake is read, while its
+// connection stays open; one that names ut_metadata is not, whether or not
+// it names a size.
+#[tokio::test]
+async fn a_peer_without_ut_metadata_is_found_unable_at_its_handshake() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let mut unable = fetch.unable.subscribe();
+
+    let (mut plain, _plain_writes) = handler(&fetch);
+    plain.addr = addr(1);
+    let mut handshake = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
+    handshake.reserved = 0;
+    plain
+        .on_handshake(handshake, crate::stream_connect::ConnectionKind::Tcp, false)
+        .unwrap();
+    assert!(unable.has_changed().unwrap());
+    assert_eq!(*unable.borrow_and_update(), [addr(1)].into());
+
+    let (mut no_ut, _no_ut_writes) = handler(&fetch);
+    no_ut.addr = addr(2);
+    let extended = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
+    assert!(extended.supports_extended());
+    no_ut
+        .on_handshake(extended, crate::stream_connect::ConnectionKind::Tcp, false)
+        .unwrap();
+    assert!(!unable.has_changed().unwrap());
+    let mut named = naming(40_000);
+    named.m.ut_metadata = None;
+    no_ut.on_extended_handshake(&named).unwrap();
+    assert_eq!(*unable.borrow_and_update(), [addr(1), addr(2)].into());
+
+    let (mut sized, _sized_writes) = handler(&fetch);
+    sized.addr = addr(3);
+    sized.on_extended_handshake(&naming(40_000)).unwrap();
+    let (mut unsized_peer, _unsized_writes) = handler(&fetch);
+    unsized_peer.addr = addr(4);
+    unsized_peer
+        .on_extended_handshake(&ExtendedHandshake::new())
+        .unwrap();
+    assert!(!unable.has_changed().unwrap());
+    assert_eq!(*unable.borrow(), [addr(1), addr(2)].into());
+}
+
 // At its connection cap the fetch closes, for a peer waiting to join, first
 // one that speaks no ut_metadata, then one that rejected a request, the one
 // longest since its reject first, then one that named no metadata_size and
@@ -1621,7 +1662,6 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
     let first: Vec<SocketAddr> = (1..=128).map(addr).collect();
     let newcomer = addr(1000);
     let (named_tx, named) = futures::channel::mpsc::unbounded();
-    let unable = tokio::sync::watch::Sender::new(Default::default());
     let options = PeerConnectionOptions {
         read_write_timeout: Some(NO_TIMEOUT),
         ..Default::default()
@@ -1636,7 +1676,6 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
             incoming: None,
             slots: crate::test_support::slots(),
         },
-        &unable,
         Some(options),
         connector,
         "test".to_owned(),
@@ -1686,7 +1725,7 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
     };
     assert_eq!(info_bytes.as_ref(), metadata.as_ref());
     assert_eq!(closed, oldest);
-    assert!(!unable.borrow().contains(&closed));
+    assert!(!fetch.unable.borrow().contains(&closed));
     let list = PeerStates::founded_on(peers, Default::default(), 0);
     assert_eq!(
         list.with_peer(closed.into(), |peer| peer.failcount()),
@@ -1706,7 +1745,6 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
     let first: Vec<SocketAddr> = (1..=128).map(addr).collect();
     let newcomer = addr(1000);
     let (named_tx, named) = futures::channel::mpsc::unbounded();
-    let unable = tokio::sync::watch::Sender::new(Default::default());
     let options = PeerConnectionOptions {
         read_write_timeout: Some(NO_TIMEOUT),
         ..Default::default()
@@ -1721,7 +1759,6 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
             incoming: None,
             slots: crate::test_support::slots(),
         },
-        &unable,
         Some(options),
         connector,
         "test".to_owned(),
@@ -1778,7 +1815,11 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
     assert_eq!(kept.len(), first.len());
     assert!(kept.contains(&newcomer));
     assert!(!kept.contains(&closed));
-    assert!(!unable.borrow().contains(&closed));
+    // Each of the 128 was found unable at its extended handshake, and stays
+    // so; the newcomer, which named ut_metadata, was not.
+    let unable = fetch.unable.borrow().clone();
+    assert_eq!(unable, first.iter().copied().collect());
+    assert!(!unable.contains(&newcomer));
     let list = PeerStates::founded_on(peers, Default::default(), 0);
     assert_eq!(
         list.with_peer(closed.into(), |peer| peer.failcount()),

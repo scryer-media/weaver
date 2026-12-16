@@ -593,6 +593,7 @@ impl Session {
                             info_hashes,
                             fetch_dht,
                             self.stats.swarm.clone(),
+                            unable_tx,
                         ),
                         &identity,
                         MetadataPeers {
@@ -602,7 +603,6 @@ impl Session {
                             incoming: fetch_incoming.take(),
                             slots: self.connection_slots.clone(),
                         },
-                        &unable_tx,
                         &tracker_tiers,
                         opts.peer_opts,
                     )
@@ -1138,7 +1138,6 @@ impl Session {
         fetch: Arc<peer_info_reader::MetadataFetch>,
         identity: &Identity,
         peers: MetadataPeers<PeerStream>,
-        unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
         tracker_tiers: &[Vec<Tracker>],
         peer_opts: Option<PeerConnectionOptions>,
     ) -> anyhow::Result<ResolveMagnetResult> {
@@ -1148,7 +1147,6 @@ impl Session {
             identity.peer_id,
             fetch,
             peers,
-            unable,
             Some(peer_opts),
             self.connector.clone(),
             identity.version.clone(),
