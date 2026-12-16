@@ -250,6 +250,11 @@ par3-rs = { version = "0.9.0", default-features = false }
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
 unrar-rs = { version = "0.16.11", default-features = false, features = ["crypto-aws-lc"] }
 
+[profile.dev]
+debug = 0
+split-debuginfo = "off"
+incremental = false
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
