@@ -42,6 +42,7 @@ Torrent files, magnets, trackers, peers, DHT nodes and web seeds are attacker in
   - A host named by the torrent is checked as a resolved address. Where the proxy resolves names, a plainly local name is refused: `localhost`, a single label, `.lan`, `.local`, `.internal`, `.home.arpa`.
   - A loopback tracker follows libtorrent's rule exactly: the path starts with `/announce` and has no `/`, `\` or `%` after it.
   - A redirect from a public address to a local one is refused. Trust granted to an operator-added tracker does not carry across a redirect.
+  - A web seed the operator adds is the operator's on any key that may add one, and stays so across its metadata and restarts; it may be on a local address. A web seed a torrent file or magnet link names is asked only at a public address.
   - Internationalised host names are refused where libtorrent refuses them.
   - TLS certificates are always verified.
   - One switch lifts the address, local-name and loopback-path rules for trackers, for test rigs that serve trackers on loopback or a container network: a run started with `WEAVER_E2E_LOCAL_TRACKERS=1`. It is off unless set to exactly `1`, is read once at start, and a run it turns on logs a warning. Web seeds keep every rule above. Never set it on a server that takes torrents from anyone else.
