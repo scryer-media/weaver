@@ -1214,7 +1214,9 @@ jobs:
   # The Android app people install by hand: one APK for 64-bit and 32-bit
   # devices, signed on a release with the app's own key. Android only updates
   # an app from the key it was first installed with, so that key never changes.
-  # Pull requests build the same package with a throwaway key.
+  # A run started by hand builds a beta signed with that same key, so testers
+  # can install it and update to the release. Pull requests build the same
+  # package with a throwaway key.
   rust-package-android:
     name: rust-package-android
     runs-on: ubuntu-26.04
@@ -1266,13 +1268,14 @@ jobs:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
       - name: Build app for a pull request
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ github.event_name == 'pull_request' }}
         run: |
           packaging/android/build.sh --skip-web --bundle
           mv target/android/weaver-debug-universal.apk weaver-android.apk
       - name: Build signed app
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ github.event_name != 'pull_request' }}
         env:
+          BETA: ${{ github.event_name == 'workflow_dispatch' && github.run_number || '' }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
           WEAVER_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
           WEAVER_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
@@ -1280,18 +1283,37 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "ANDROID_SIGNING_KEYSTORE is not set; a release APK is signed with the app's own key" >&2
+            echo "ANDROID_SIGNING_KEYSTORE is not set; release and beta APKs are signed with the app's own key" >&2
             exit 1
           fi
           export WEAVER_ANDROID_KEYSTORE="$RUNNER_TEMP/weaver-android.p12"
           trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
           (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
           unset KEYSTORE_BASE64
-          packaging/android/build.sh --release --skip-web --bundle
+          if [ -n "$BETA" ]; then
+            packaging/android/build.sh --release --skip-web --beta "$BETA"
+          else
+            packaging/android/build.sh --release --skip-web --bundle
+            mv target/android/weaver-release.aab weaver-android.aab
+          fi
           mv target/android/weaver-release-universal.apk weaver-android.apk
-          mv target/android/weaver-release.aab weaver-android.aab
       - name: Show package signer
         run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'
+      # The certificate registered for media.scryer.weaver. A package signed
+      # with any other neither updates an installed app nor installs as a
+      # verified one.
+      - name: Check package signer
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          SIGNER_SHA256: 19a4491ca2700345112d36957e451c600391d4edaf80af624a8b547878b6da4f
+        run: |
+          set -euo pipefail
+          found=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk \
+            | sed -n 's/^.*certificate SHA-256 digest: //p' | sort -u)
+          if [ "$found" != "$SIGNER_SHA256" ]; then
+            echo "weaver-android.apk is signed with ${found:-no certificate}, not the app's own key" >&2
+            exit 1
+          fi
       - name: Upload release package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

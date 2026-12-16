@@ -1959,7 +1959,7 @@ fn dispatch_kernel_matches_scalar_on_hinted_encoded_streams() {
 // `line_length` columns of data separated by raw `\r\n`, containing no `=`,
 // `.`, `\r` or `\n` outside those breaks, so any terminator in a case body is
 // exactly the one the test spliced in.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 fn search_end_body(len: usize, line_length: usize) -> Vec<u8> {
     let mut body = Vec::with_capacity(len + 2);
     let mut col = 0usize;
@@ -1978,7 +1978,7 @@ fn search_end_body(len: usize, line_length: usize) -> Vec<u8> {
     body
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 fn splice_at(body: &[u8], at: usize, seq: &[u8]) -> Vec<u8> {
     let mut out = body.to_vec();
     out[at..at + seq.len()].copy_from_slice(seq);
@@ -1987,7 +1987,7 @@ fn splice_at(body: &[u8], at: usize, seq: &[u8]) -> Vec<u8> {
 
 // Decode `input` as exactly two chunks split at `split`, carrying state
 // across the boundary (the shape that drives the search-end head resolution).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[allow(clippy::type_complexity)]
 fn run_kernel_split_once(
     input: &[u8],
@@ -2033,7 +2033,7 @@ fn run_kernel_split_once(
 
 // The search-end flat kernel must agree with the scalar oracle for a
 // terminator/control sequence placed anywhere around a 64-byte window edge.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_matches_scalar_around_window_boundaries() {
     let base = search_end_body(4096, 128);
@@ -2062,9 +2062,29 @@ fn neon_search_end_matches_scalar_around_window_boundaries() {
     }
 }
 
+// Short escaped lines put several `\r\n=` starts in every window, one of
+// them often across the window's last bytes; the one `\r\n=y` among them
+// must be found at every offset.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+#[test]
+fn neon_search_end_finds_the_end_among_many_line_starts() {
+    let base: Vec<u8> = b"=J=M=}\r\n".iter().copied().cycle().take(1024).collect();
+    for at in 64..64 + 96 {
+        let input = splice_at(&base, at, b"\r\n=y");
+        let simd = run_kernel_whole(&input, true, true, true, false, None).unwrap();
+        let reference = run_kernel_whole(&input, true, true, true, true, None).unwrap();
+        assert_eq!(
+            reference.2,
+            RapidyencDecodeEnd::Control,
+            "reference end at {at}"
+        );
+        assert_eq!(simd, reference, "at {at}");
+    }
+}
+
 // `=y` inside a data line is an escaped `y`, never a control boundary: the
 // in-kernel probe must not fire without a preceding `\r\n`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_ignores_mid_line_eq_y() {
     let base = search_end_body(4096, 128);
@@ -2089,7 +2109,7 @@ fn neon_search_end_ignores_mid_line_eq_y() {
 // An escape at the last byte of a window carries `escFirst` into the window
 // the probe aborts; the break state must be `Eq` so the scalar rescan
 // unescapes the terminator's `\r` before resolving the boundary.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_handles_escape_at_window_edge() {
     let base = search_end_body(4096, 128);
@@ -2116,7 +2136,7 @@ fn neon_search_end_handles_escape_at_window_edge() {
 // Terminator sequences straddling a chunk entry: the leading `\r\n` lands in
 // chunk 1, so only the head resolution can see it. Covers chunk-1 tails of
 // `\r`, `\r\n`, `\r\n.`, `\r\n=` and `\r\n.\r`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_head_resolution_matches_scalar_across_chunk_entry() {
     let base = search_end_body(4096, 128);
@@ -2150,7 +2170,7 @@ fn neon_search_end_head_resolution_matches_scalar_across_chunk_entry() {
 // window's own 64 bytes; the last three shapes below run off the end of it and
 // are only resolvable by the tail carry, tested against the *next* window.
 // `-8` is the control: entirely inside one window.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 const WINDOW_EDGE_OFFSETS: [(i64, &str); 5] = [
     (-8, "\\r\\n=y| entirely within the window"),
     (-4, "\\r\\n=y| ending exactly on the boundary"),
@@ -2169,7 +2189,7 @@ const WINDOW_EDGE_OFFSETS: [(i64, &str); 5] = [
 //
 // Boundary 3968 is past the last window the flat loop can take on a 4096-byte
 // body (`simd_limit` is 4029), so it exercises the post-loop carry flush.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_carry_resolves_trailer_at_every_window_alignment() {
     let base = search_end_body(4096, 128);
@@ -2205,7 +2225,7 @@ fn neon_search_end_carry_resolves_trailer_at_every_window_alignment() {
 // The same window-edge alignments driven through the chunked entry, so the
 // carry has to survive a kernel call boundary landing anywhere in or around
 // the control sequence (each split also re-phases every later window).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_carry_survives_chunked_entry_at_every_split() {
     let base = search_end_body(4096, 128);
@@ -2246,7 +2266,7 @@ fn neon_search_end_carry_survives_chunked_entry_at_every_split() {
 // "not an end" and resume the SIMD loop with byte-identical output — the shape
 // that would silently fall back to the scalar drain if a false candidate broke
 // out of the window loop.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 #[test]
 fn neon_search_end_line_start_escapes_are_not_trailers() {
     fn line_start_escape_body(lines: usize, columns: usize) -> Vec<u8> {
@@ -2448,7 +2468,15 @@ fn forced_tier_kernels() -> Vec<(&'static str, bool, TierKernelFn)> {
     {
         vec![("neon", true, decode_kernel_neon as TierKernelFn)]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        vec![(
+            "neon",
+            arm::neon_available(),
+            decode_kernel_neon as TierKernelFn,
+        )]
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
     {
         Vec::new()
     }
@@ -2746,4 +2774,160 @@ fn raw_stretches_match_one_whole_call() {
             );
         }
     }
+}
+
+// Escape-dense stream: every byte drawn from the specials and their
+// neighbours, so windows hold `=` chains, bare and escaped breaks, stuffed
+// dots and end-sequence near misses at every offset.
+fn escape_dense_stream(seed: &mut u64, len: usize) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"==\r\n.yA\xd6\x2a\x00\xff";
+    (0..len)
+        .map(|_| ALPHABET[(lcg(seed) % ALPHABET.len() as u64) as usize])
+        .collect()
+}
+
+// One forced-tier call against the scalar kernel at a given source and
+// destination alignment, comparing output, consumption, end and state.
+fn sweep_case(
+    label: &str,
+    kernel: TierKernelFn,
+    body: &[u8],
+    src_align: usize,
+    dst_align: usize,
+    entry: DecoderState,
+    mode: (bool, bool, bool),
+) {
+    let (dot, preserve, search) = mode;
+    let mut src_buf = vec![0u8; body.len() + 32];
+    src_buf[src_align..src_align + body.len()].copy_from_slice(body);
+    let input = &src_buf[src_align..src_align + body.len()];
+
+    let run = |simd: bool| {
+        let mut out_buf = vec![0u8; body.len() + 48];
+        let mut state = KernelState {
+            state: entry,
+            ..KernelState::body()
+        };
+        let output = &mut out_buf[dst_align..];
+        let outcome = if simd {
+            // SAFETY: the tier's availability gate was checked by the caller,
+            // and `output` is longer than `input`.
+            unsafe { kernel(input, output, &mut state, dot, preserve, search) }
+        } else {
+            decode_kernel_scalar(input, output, &mut state, dot, preserve, search)
+        };
+        outcome
+            .map(|o| {
+                let written = output[..o.written].to_vec();
+                (written, o.consumed, o.end, state)
+            })
+            .map_err(|err| err.to_string())
+    };
+    let simd = run(true);
+    let scalar = run(false);
+    assert_eq!(
+        simd,
+        scalar,
+        "{label}: len={} src_align={src_align} dst_align={dst_align} entry={entry:?} mode={mode:?} body={body:?}",
+        body.len()
+    );
+}
+
+// Every tier against scalar at every length from 0 through well past two
+// windows beyond the flat loop's entry (64-byte windows enter above 128
+// bytes, 32-byte windows above 64), at every source and destination
+// alignment 0..15, over random, adversarial and escape-dense bytes, in every
+// mode and the entry states the loop takes.
+#[test]
+fn forced_tier_kernels_match_scalar_at_every_length_and_alignment() {
+    let tiers: Vec<_> = forced_tier_kernels()
+        .into_iter()
+        .filter(|(_, available, _)| *available)
+        .collect();
+    if tiers.is_empty() {
+        return;
+    }
+    const MAX_LEN: usize = 330;
+    let modes = [
+        (true, true, true),
+        (true, true, false),
+        (false, true, false),
+        (false, true, true),
+    ];
+    let entries = [
+        DecoderState::CrLf,
+        DecoderState::None,
+        DecoderState::Eq,
+        DecoderState::Cr,
+    ];
+    let mut seed = 0x5eed_a11a_u64;
+    let adversarial = adversarial_stream(&mut seed, MAX_LEN + 64);
+    let dense = escape_dense_stream(&mut seed, MAX_LEN);
+    let random: Vec<u8> = (0..MAX_LEN).map(|_| lcg(&mut seed) as u8).collect();
+    let sources: [(&str, &[u8]); 3] = [
+        ("adversarial", &adversarial[..MAX_LEN]),
+        ("escape-dense", &dense),
+        ("random", &random),
+    ];
+
+    for (tier, _, kernel) in &tiers {
+        for (name, source) in sources {
+            let label = format!("{tier}/{name}");
+            for len in 0..=MAX_LEN {
+                // Every source alignment at every length; the destination
+                // alignment and entry state rotate with it.
+                for src_align in 0..16 {
+                    let dst_align = (src_align * 7 + len) % 16;
+                    let entry = entries[(len + src_align) % entries.len()];
+                    let mode = modes[(len / 3 + src_align) % modes.len()];
+                    sweep_case(
+                        &label,
+                        *kernel,
+                        &source[..len],
+                        src_align,
+                        dst_align,
+                        entry,
+                        mode,
+                    );
+                }
+            }
+            // Every source x destination alignment pair at lengths around the
+            // window and loop boundaries, in every mode.
+            for len in [31usize, 32, 33, 63, 64, 65, 66, 97, 128, 129, 130, 161, 257] {
+                for src_align in 0..16 {
+                    for dst_align in 0..16 {
+                        for mode in modes {
+                            sweep_case(
+                                &label,
+                                *kernel,
+                                &source[..len],
+                                src_align,
+                                dst_align,
+                                DecoderState::CrLf,
+                                mode,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// On 32-bit ARM the dispatcher selects the NEON tier exactly when the CPU
+// reports NEON, and that tier is the assembly kernel, not the scalar one.
+#[cfg(target_arch = "arm")]
+#[test]
+fn arm_dispatch_selects_neon_when_the_cpu_has_it() {
+    let neon = arm::neon_available();
+    eprintln!(
+        "arm: neon_available={neon} tier={}",
+        selected_decoder_tier().as_str()
+    );
+    let expected = if neon {
+        SelectedDecoderTier::Neon
+    } else {
+        SelectedDecoderTier::Scalar
+    };
+    assert_eq!(selected_decoder_tier(), expected);
 }

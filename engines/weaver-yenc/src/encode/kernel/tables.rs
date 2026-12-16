@@ -66,3 +66,62 @@ const fn is_always_critical(b: u8) -> bool {
         || b == ALWAYS_CRITICAL[2]
         || b == ALWAYS_CRITICAL[3]
 }
+
+// rapidyenc `shufLUT` (src/encoder_neon.cc:528-546): for an 8-bit escape
+// mask, the `tbx` indices that expand 8 bytes, '=' (61, out of range so `tbx`
+// keeps it) before each escaped one. Unused tail entries are `8+p+0x80`.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+pub(super) static SHUF_LUT: [[u8; 16]; 256] = build_shuf_lut();
+
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+const fn build_shuf_lut() -> [[u8; 16]; 256] {
+    let mut lut = [[0u8; 16]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut k = i;
+        let mut p = 0;
+        let mut j = 0;
+        while j < 8 {
+            if k & 1 != 0 {
+                lut[i][j + p] = b'=';
+                p += 1;
+            }
+            lut[i][j + p] = j as u8;
+            k >>= 1;
+            j += 1;
+        }
+        while p < 8 {
+            lut[i][8 + p] = (8 + p + 0x80) as u8;
+            p += 1;
+        }
+        i += 1;
+    }
+    lut
+}
+
+// End-of-line encoding of a source byte (rapidyenc escapes TAB, SPACE and
+// the always-critical bytes there, not '.'): low 16 bits the bytes in output
+// order, bits 16.. the length.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+pub(super) static END_ENC: [u32; 256] = build_edge_enc(false);
+// Start-of-line encoding: as `END_ENC`, '.' escaped too.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+pub(super) static START_ENC: [u32; 256] = build_edge_enc(true);
+
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+const fn build_edge_enc(start: bool) -> [u32; 256] {
+    let mut t = [0u32; 256];
+    let mut n = 0;
+    while n < 256 {
+        let b = n as u8;
+        let e = ESCAPED[n];
+        let esc = e[0] != 0 && (start || b != DOT);
+        t[n] = if esc {
+            (e[0] as u32) | ((e[1] as u32) << 8) | (2 << 16)
+        } else {
+            (b.wrapping_add(42) as u32) | (1 << 16)
+        };
+        n += 1;
+    }
+    t
+}

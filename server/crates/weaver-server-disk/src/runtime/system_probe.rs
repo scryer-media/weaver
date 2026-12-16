@@ -190,8 +190,25 @@ fn detect_simd() -> SimdSupport {
 
         #[cfg(target_arch = "aarch64")]
         neon: true, // NEON is mandatory on AArch64.
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(target_arch = "arm")]
+        neon: arm_neon(),
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
         neon: false,
+    }
+}
+
+// NEON on 32-bit ARM is optional: AT_HWCAP bit 12 on Linux and Android.
+#[cfg(target_arch = "arm")]
+fn arm_neon() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const HWCAP_NEON: libc::c_ulong = 1 << 12;
+        // SAFETY: `getauxval` takes a plain number and reads no caller memory.
+        unsafe { libc::getauxval(libc::AT_HWCAP) & HWCAP_NEON != 0 }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        false
     }
 }
 

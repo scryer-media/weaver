@@ -1225,22 +1225,16 @@ async fn removing_one_of_two_jobs_moves_the_revision() {
     service.shutdown().await;
 }
 
-// As a download start does, the oldest job whose staging does not fit on
-// its disk is passed over for a later one that fits, and waits Queued.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
+// `instance`'s environment on a disk with room for `room` bytes of staging.
+fn tight_env(instance: &Instance, room: u64) -> PostingEnv {
     const RESERVE: u64 = 1 << 20;
-    let root = temp();
-    let files = inputs(root.path());
-    let server = Server::start();
-    let instance = Instance::new(memory_db(), Some(server.client()));
     let capacity = StorageCapacity::with_probe(
         [0, 1, 2].map(|_| instance.work.path().to_path_buf()),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(|_: &Path| {
+        Arc::new(move |_: &Path| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
-                available_bytes: RESERVE + 1000,
+                available_bytes: RESERVE + room,
             })
         }),
     );
@@ -1250,6 +1244,18 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
     let mut env = instance.env();
     env.capacity = Some(Arc::new(capacity));
     env.reserve = RESERVE;
+    env
+}
+
+// As a download start does, the oldest job whose staging does not fit on
+// its disk is passed over for a later one that fits, and waits Queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let env = tight_env(&instance, 1000);
     let db = instance.db.clone();
     blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
     let service = PostingService::start(instance.db.clone(), env, true).await;
@@ -1264,6 +1270,36 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
     let waiting = row(&service, large.id).await.unwrap();
     assert_eq!(waiting.status, UploadStatus::Queued);
     assert!(waiting.started_at.is_none());
+    service.shutdown().await;
+}
+
+// A job stopped with its recovery set made needs no more staging for it: it
+// resumes on a disk with no room for the set a second time, to the NZB an
+// uninterrupted run gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_job_asks_no_room_for_the_staging_it_holds() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(FIRST_RECOVERY_POST);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    service.pause(job.id).await.unwrap();
+    server.open();
+    wait_status(&service, job.id, UploadStatus::Paused).await;
+    assert!(staged(&instance, job.id));
+    service.shutdown().await;
+
+    let env = tight_env(&instance, 1000);
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    service.resume(job.id).await.unwrap();
+    let posted = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&posted), reference);
+    no_repeats(&server.posted());
     service.shutdown().await;
 }
 
@@ -1777,6 +1813,29 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
         Some("/first")
     );
     assert_eq!(store.start(small, 2, "/second").unwrap(), None);
+
+    // A job that ran is looked at whatever room there is, until what it
+    // still needs is measured.
+    let queue = |id| {
+        store
+            .set_status(id, &[UploadStatus::Preparing], UploadStatus::Queued, None)
+            .unwrap()
+    };
+    assert!(queue(small));
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(0)).unwrap(),
+        Some(small)
+    );
+    store.set_staging_left(small, 30).unwrap();
+    assert_eq!(store.job(small).unwrap().unwrap().staging_bytes, 30);
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(29)).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(30)).unwrap(),
+        Some(small)
+    );
 }
 
 // A cancelled job's staging and state are gone and it settles Cancelled.
