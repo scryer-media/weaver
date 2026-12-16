@@ -3924,5 +3924,9 @@ export const nextPl: LocaleDictionary = {
   "next.shell.mainNavigation": "Nawigacja główna",
   "next.more.tools": "Narzędzia",
   "next.downloads.leftShort": "pozostało {{size}}",
+  "next.downloads.left.one": "Pozostało {{count}} pobieranie",
+  "next.downloads.left.few": "Pozostały {{count}} pobierania",
+  "next.downloads.left.many": "Pozostało {{count}} pobierań",
+  "next.downloads.left.other": "Pozostało {{count}} pobierań",
   "next.appearance.customProgress": "Własne",
 };

@@ -3856,5 +3856,9 @@ export const nextRu: LocaleDictionary = {
   "next.shell.mainNavigation": "Основная навигация",
   "next.more.tools": "Инструменты",
   "next.downloads.leftShort": "осталось {{size}}",
+  "next.downloads.left.one": "Осталась {{count}} загрузка",
+  "next.downloads.left.few": "Осталось {{count}} загрузки",
+  "next.downloads.left.many": "Осталось {{count}} загрузок",
+  "next.downloads.left.other": "Осталось {{count}} загрузок",
   "next.appearance.customProgress": "Свои",
 };

@@ -3772,5 +3772,7 @@ export const nextJa: LocaleDictionary = {
   "next.shell.mainNavigation": "メインナビゲーション",
   "next.more.tools": "ツール",
   "next.downloads.leftShort": "残り {{size}}",
+  "next.downloads.left.one": "残り {{count}} 件のダウンロード",
+  "next.downloads.left.other": "残り {{count}} 件のダウンロード",
   "next.appearance.customProgress": "カスタム",
 };

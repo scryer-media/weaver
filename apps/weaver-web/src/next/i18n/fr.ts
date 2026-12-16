@@ -3847,5 +3847,7 @@ export const nextFr: LocaleDictionary = {
   "next.shell.mainNavigation": "Navigation principale",
   "next.more.tools": "Outils",
   "next.downloads.leftShort": "{{size}} restants",
+  "next.downloads.left.one": "{{count}} téléchargement restant",
+  "next.downloads.left.other": "{{count}} téléchargements restants",
   "next.appearance.customProgress": "Personnalisées",
 };

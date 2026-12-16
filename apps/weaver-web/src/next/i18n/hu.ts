@@ -3799,5 +3799,7 @@ export const nextHu: LocaleDictionary = {
   "next.shell.mainNavigation": "Fő navigáció",
   "next.more.tools": "Eszközök",
   "next.downloads.leftShort": "{{size}} van hátra",
+  "next.downloads.left.one": "{{count}} letöltés van hátra",
+  "next.downloads.left.other": "{{count}} letöltés van hátra",
   "next.appearance.customProgress": "Egyéni",
 };

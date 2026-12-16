@@ -149,6 +149,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
 import { JobDetail } from "./JobDetailPage";
 import { useJobPane } from "../components/use-job-pane";
+import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
 import {
   AttentionBlock,
@@ -1604,6 +1605,7 @@ export function DownloadsPage() {
             showingStale && "opacity-60",
           )}
         >
+          <HoldStrip />
           {touch ? (
             <PhoneChips
               name="queue"

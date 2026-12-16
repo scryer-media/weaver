@@ -3879,5 +3879,7 @@ export const nextEl: LocaleDictionary = {
   "next.shell.mainNavigation": "Κύρια πλοήγηση",
   "next.more.tools": "Εργαλεία",
   "next.downloads.leftShort": "απομένουν {{size}}",
+  "next.downloads.left.one": "Απομένει {{count}} λήψη",
+  "next.downloads.left.other": "Απομένουν {{count}} λήψεις",
   "next.appearance.customProgress": "Προσαρμοσμένα",
 };

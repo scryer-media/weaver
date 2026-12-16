@@ -52,6 +52,7 @@ import {
 } from "../components/phone-chips";
 import { useHoldToPick } from "../components/use-hold-to-pick";
 import { useJobPane } from "../components/use-job-pane";
+import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
 import { JobDetail } from "./JobDetailPage";
 import { useTouchLayout } from "../components/use-touch-layout";
@@ -1122,6 +1123,7 @@ export function HistoryPage() {
           touch ? "gap-2 px-3 pb-4" : "bg-wv-list",
         )}
       >
+        <HoldStrip />
         {touch ? (
           <PhoneChips
             name="history"

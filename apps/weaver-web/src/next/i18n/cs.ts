@@ -3792,5 +3792,9 @@ export const nextCs: LocaleDictionary = {
   "next.shell.mainNavigation": "Hlavní navigace",
   "next.more.tools": "Nástroje",
   "next.downloads.leftShort": "zbývá {{size}}",
+  "next.downloads.left.one": "Zbývá {{count}} stahování",
+  "next.downloads.left.few": "Zbývají {{count}} stahování",
+  "next.downloads.left.many": "Zbývá {{count}} stahování",
+  "next.downloads.left.other": "Zbývá {{count}} stahování",
   "next.appearance.customProgress": "Vlastní",
 };

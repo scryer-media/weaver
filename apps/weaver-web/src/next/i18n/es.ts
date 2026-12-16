@@ -3819,5 +3819,7 @@ export const nextEs: LocaleDictionary = {
   "next.shell.mainNavigation": "Navegación principal",
   "next.more.tools": "Herramientas",
   "next.downloads.leftShort": "quedan {{size}}",
+  "next.downloads.left.one": "Queda {{count}} descarga",
+  "next.downloads.left.other": "Quedan {{count}} descargas",
   "next.appearance.customProgress": "Personalizados",
 };

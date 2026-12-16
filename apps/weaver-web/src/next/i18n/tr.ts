@@ -3747,5 +3747,7 @@ export const nextTr: LocaleDictionary = {
   "next.shell.mainNavigation": "Ana gezinme",
   "next.more.tools": "Araçlar",
   "next.downloads.leftShort": "{{size}} kaldı",
+  "next.downloads.left.one": "{{count}} indirme kaldı",
+  "next.downloads.left.other": "{{count}} indirme kaldı",
   "next.appearance.customProgress": "Özel",
 };

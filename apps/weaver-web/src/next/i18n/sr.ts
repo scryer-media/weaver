@@ -3796,5 +3796,8 @@ export const nextSr: LocaleDictionary = {
   "next.shell.mainNavigation": "Главна навигација",
   "next.more.tools": "Алати",
   "next.downloads.leftShort": "преостало {{size}}",
+  "next.downloads.left.one": "Преостало је {{count}} преузимање",
+  "next.downloads.left.few": "Преостала су {{count}} преузимања",
+  "next.downloads.left.other": "Преостало је {{count}} преузимања",
   "next.appearance.customProgress": "Прилагођено",
 };

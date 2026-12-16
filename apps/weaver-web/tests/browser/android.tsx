@@ -374,7 +374,11 @@ function TouchProbe() {
 
 function Root() {
   const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
-  Object.assign(fixture, { setTorrents });
+  const [downloadBlock, setBlock] = useState(nextData.downloadBlock);
+  // A hold on every download, as the daemon reports one: "WIFI", "SERVER_QUOTA".
+  const holdDownloads = (kind: NextData["downloadBlock"]["kind"]) =>
+    setBlock({ ...nextData.downloadBlock, kind });
+  Object.assign(fixture, { setTorrents, holdDownloads });
   if (query.get("screen") === "setup")
     return (
       <SetupPage
@@ -397,6 +401,7 @@ function Root() {
     <NextDataContext.Provider
       value={{
         ...nextData,
+        downloadBlock,
         torrents,
         torrentPresence:
           torrents === "unknown"

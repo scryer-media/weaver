@@ -3903,5 +3903,9 @@ export const nextUk: LocaleDictionary = {
   "next.shell.mainNavigation": "Основна навігація",
   "next.more.tools": "Інструменти",
   "next.downloads.leftShort": "залишилось {{size}}",
+  "next.downloads.left.one": "Залишилося {{count}} завантаження",
+  "next.downloads.left.few": "Залишилося {{count}} завантаження",
+  "next.downloads.left.many": "Залишилося {{count}} завантажень",
+  "next.downloads.left.other": "Залишилося {{count}} завантажень",
   "next.appearance.customProgress": "Власні",
 };

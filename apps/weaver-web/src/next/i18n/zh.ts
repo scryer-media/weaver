@@ -3481,5 +3481,7 @@ export const nextZh: LocaleDictionary = {
   "next.shell.mainNavigation": "主导航",
   "next.more.tools": "工具",
   "next.downloads.leftShort": "剩余 {{size}}",
+  "next.downloads.left.one": "还剩 {{count}} 个下载",
+  "next.downloads.left.other": "还剩 {{count}} 个下载",
   "next.appearance.customProgress": "自定义",
 };

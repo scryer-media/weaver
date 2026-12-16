@@ -17,6 +17,7 @@ import {
   SYSTEM_INFO_QUERY,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import type { DownloadBlockState } from "@/lib/context/live-data-context";
 import type { JobProtocol } from "@/lib/job-types";
 import { cn } from "@/lib/utils";
 import { RailBlock, RailMetric } from "./NextShell";
@@ -270,6 +271,27 @@ export interface AttentionItem {
  * metrics stream, unhealthy servers from server health, and an active download
  * block — rather than from a dedicated alerts API.
  */
+/**
+ * What holds every download back, in the words the attention list uses: the
+ * device off Wi-Fi, a quota or a schedule. Null while nothing does, and for a
+ * quota or schedule while the queue is paused anyway.
+ */
+export function downloadHoldText(
+  t: Translate,
+  downloadBlock: DownloadBlockState,
+  isPaused: boolean,
+): string | null {
+  if (downloadBlock.kind === "WIFI") return t("next.attention.waitingForWifi");
+  if (downloadBlock.kind === "NONE" || isPaused) return null;
+  return downloadBlock.kind === "EGRESS_QUOTA"
+    ? t("next.attention.egressQuotaReached", {
+        name: downloadBlock.egressName ?? "",
+      })
+    : downloadBlock.kind === "SERVER_QUOTA"
+      ? t("next.attention.quotaReached")
+      : t("next.attention.scheduleHold");
+}
+
 export function useAttentionItems(): AttentionItem[] {
   const t = useTranslate();
   const counting = useNextDataSelector((data) =>
@@ -334,24 +356,18 @@ function attentionItems(
     });
   }
 
+  const hold = downloadHoldText(t, downloadBlock, isPaused);
   if (downloadBlock.kind === "WIFI") {
     items.push({
       id: "download-block",
-      text: t("next.attention.waitingForWifi"),
+      text: hold!,
       meta: "",
       color: WV.warn,
     });
-  } else if (downloadBlock.kind !== "NONE" && !isPaused) {
+  } else if (hold !== null) {
     items.push({
       id: "download-block",
-      text:
-        downloadBlock.kind === "EGRESS_QUOTA"
-          ? t("next.attention.egressQuotaReached", {
-              name: downloadBlock.egressName ?? "",
-            })
-          : downloadBlock.kind === "SERVER_QUOTA"
-            ? t("next.attention.quotaReached")
-            : t("next.attention.scheduleHold"),
+      text: hold,
       meta: downloadBlock.windowEndsAtEpochMs
         ? t("next.attention.resumes", {
             // An egress quota's window can run for days, so its end names the day too.

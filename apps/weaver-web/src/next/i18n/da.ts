@@ -3735,5 +3735,7 @@ export const nextDa: LocaleDictionary = {
   "next.shell.mainNavigation": "Hovednavigation",
   "next.more.tools": "Værktøjer",
   "next.downloads.leftShort": "{{size}} tilbage",
+  "next.downloads.left.one": "{{count}} download tilbage",
+  "next.downloads.left.other": "{{count}} downloads tilbage",
   "next.appearance.customProgress": "Tilpasset",
 };

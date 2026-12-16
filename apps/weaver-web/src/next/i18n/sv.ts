@@ -3749,5 +3749,7 @@ export const nextSv: LocaleDictionary = {
   "next.shell.mainNavigation": "Huvudnavigering",
   "next.more.tools": "Verktyg",
   "next.downloads.leftShort": "{{size}} kvar",
+  "next.downloads.left.one": "{{count}} nedladdning kvar",
+  "next.downloads.left.other": "{{count}} nedladdningar kvar",
   "next.appearance.customProgress": "Anpassade",
 };

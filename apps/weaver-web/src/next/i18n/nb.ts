@@ -3744,5 +3744,7 @@ export const nextNb: LocaleDictionary = {
   "next.shell.mainNavigation": "Hovednavigasjon",
   "next.more.tools": "Verktøy",
   "next.downloads.leftShort": "{{size}} igjen",
+  "next.downloads.left.one": "{{count}} nedlasting igjen",
+  "next.downloads.left.other": "{{count}} nedlastinger igjen",
   "next.appearance.customProgress": "Egendefinert",
 };

@@ -3889,5 +3889,8 @@ export const nextRo: LocaleDictionary = {
   "next.shell.mainNavigation": "Navigare principală",
   "next.more.tools": "Instrumente",
   "next.downloads.leftShort": "{{size}} rămași",
+  "next.downloads.left.one": "A rămas {{count}} descărcare",
+  "next.downloads.left.few": "Au rămas {{count}} descărcări",
+  "next.downloads.left.other": "Au rămas {{count}} de descărcări",
   "next.appearance.customProgress": "Personalizate",
 };

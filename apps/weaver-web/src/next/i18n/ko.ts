@@ -3683,5 +3683,7 @@ export const nextKo: LocaleDictionary = {
   "next.shell.mainNavigation": "주 탐색",
   "next.more.tools": "도구",
   "next.downloads.leftShort": "{{size}} 남음",
+  "next.downloads.left.one": "남은 다운로드 {{count}}개",
+  "next.downloads.left.other": "남은 다운로드 {{count}}개",
   "next.appearance.customProgress": "사용자 지정",
 };

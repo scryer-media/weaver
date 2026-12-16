@@ -3795,5 +3795,7 @@ export const nextFi: LocaleDictionary = {
   "next.shell.mainNavigation": "Päävalikko",
   "next.more.tools": "Työkalut",
   "next.downloads.leftShort": "{{size}} jäljellä",
+  "next.downloads.left.one": "{{count}} lataus jäljellä",
+  "next.downloads.left.other": "{{count}} latausta jäljellä",
   "next.appearance.customProgress": "Mukautettu",
 };
