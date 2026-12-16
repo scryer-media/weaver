@@ -40,7 +40,7 @@ const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settl
      reposts, elapsed_ms, \
      error_code, error_text, error_reason, failed_server, failed_message_id, failed_stage, \
      failed_reply_code, failed_reply_text, failed_sends, failed_message_ids, \
-     nzb_path, nzb_len, nzb_blake3, staging_dir, servers";
+     nzb_path, nzb_len, nzb_blake3, staging_dir, staging_bytes, servers";
 
 // The columns a job's failure is kept in, in the order `failure_args`
 // gives them.
@@ -270,6 +270,7 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             .transpose()?,
         nzb_blake3,
         staging_dir: row.opt_text("staging_dir")?,
+        staging_bytes: count(row, "staging_bytes")?,
         servers: match row.opt_text("servers")? {
             Some(text) => decode_servers(&text)?,
             None => Vec::new(),
@@ -908,10 +909,35 @@ where
         Ok(moved > 0)
     }
 
+    // What the staging of queued job `id` still needs, as measured when it
+    // was turned away for room. Nothing shown of the job changes.
+    pub fn set_staging_left(&self, id: u64, bytes: u64) -> Result<(), StateError> {
+        let datastore = self.db.datastore();
+        self.db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "upload.staging_left", |tx| {
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE upload_jobs SET staging_bytes = {} WHERE id = {} AND status = {}",
+                        &[
+                            SqlArg::I64(db_i64(bytes)),
+                            SqlArg::I64(db_i64(id)),
+                            SqlArg::I64(UploadStatus::Queued.code()),
+                        ],
+                    )
+                    .await
+                })
+            })
+            .await
+        })?;
+        Ok(())
+    }
+
     // A queued job `id` starts preparing at `now`. Its staging folder is
     // `staging` when it never started before, and the folder it recorded
     // then when it did. The folder it runs in, or none when it was not
-    // queued.
+    // queued. What its staging still needs is no longer what it was made
+    // with: it counts as none until [`Self::set_staging_left`] says, so the
+    // job is looked at whatever room there is.
     pub fn start(&self, id: u64, now: i64, staging: &str) -> Result<Option<String>, StateError> {
         let datastore = self.db.datastore();
         let staging = staging.to_owned();
@@ -925,7 +951,8 @@ where
                                 "UPDATE upload_jobs SET status = {{}}, error_code = NULL, \
                                  error_text = NULL, {CLEAR_FAILURE}, \
                                  started_at = COALESCE(started_at, {{}}), \
-                                 staging_dir = COALESCE(staging_dir, {{}}) \
+                                 staging_dir = COALESCE(staging_dir, {{}}), \
+                                 staging_bytes = 0 \
                                  WHERE id = {{}} AND status = {{}}"
                             ),
                             &[
