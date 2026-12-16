@@ -80,16 +80,16 @@ fn is_handshake_for(answer: &[u8], handle: &super::ManagedTorrentHandle) -> bool
 async fn an_incoming_plaintext_connection_is_judged_by_its_torrents_encryption() {
     use crate::{mse::EncryptionPolicy, peer_connection::PeerConnectionOptions};
     for (session_policy, torrent_policy, kept) in [
-        (EncryptionPolicy::Prefer, None, true),
+        (EncryptionPolicy::Allow, None, true),
         (
-            EncryptionPolicy::Prefer,
+            EncryptionPolicy::Allow,
             Some(EncryptionPolicy::Require),
             false,
         ),
         (EncryptionPolicy::Require, None, false),
         (
             EncryptionPolicy::Require,
-            Some(EncryptionPolicy::Prefer),
+            Some(EncryptionPolicy::Allow),
             true,
         ),
     ] {
@@ -790,6 +790,7 @@ async fn greet_encrypted(session: &Session, skey: super::Id20, greeted: super::I
         write,
         &skey,
         crate::mse::outgoing_offer(crate::mse::EncryptionPolicy::Require),
+        false,
         &handshake[..len],
     )
     .await
@@ -811,7 +812,7 @@ async fn an_encrypted_connection_greets_only_the_torrent_its_stream_was_keyed_to
     // disconnects with invalid_info_hash. A hybrid's two ids name one
     // torrent.
     let (_dir, session, hybrid) =
-        seeding_v2_under(&v2_torrent(true), crate::mse::EncryptionPolicy::Prefer).await;
+        seeding_v2_under(&v2_torrent(true), crate::mse::EncryptionPolicy::Allow).await;
     let other_torrent = v2_torrent(false);
     let other_dir = TempDir::with_prefix("v2_other").unwrap();
     for (name, data) in &other_torrent.files {
@@ -1098,7 +1099,7 @@ async fn memory_a_metadata_connection_leaves_is_read_by_the_torrents_connector_a
         dir.path().into(),
         SessionOptions {
             socket_factory: Arc::new(Dialed(tx)),
-            encryption: EncryptionPolicy::Prefer,
+            encryption: EncryptionPolicy::Allow,
             connect: Some(super::ConnectionOptions {
                 enable_tcp: true,
                 enable_utp: None,
@@ -1174,7 +1175,7 @@ async fn a_new_peer_is_sent_the_plain_handshake_first_unless_encryption_is_requi
     let (_, hashes) = metadata(10);
     for (policy, plain) in [
         (EncryptionPolicy::Disabled, true),
-        (EncryptionPolicy::Prefer, true),
+        (EncryptionPolicy::Allow, true),
         (EncryptionPolicy::Require, false),
     ] {
         let (tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
@@ -1307,7 +1308,7 @@ async fn a_peer_that_dials_a_magnet_being_fetched_supplies_its_metadata_and_cont
     };
     use anyhow::Context;
 
-    for encryption in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+    for encryption in [EncryptionPolicy::Allow, EncryptionPolicy::Require] {
         let t = TestTorrent::new("magnet_dialled", 3 * 16384 + 100, 16384).await?;
         let hashes = torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
         let out = TempDir::with_prefix("magnet_dialled_out")?;
@@ -1531,7 +1532,7 @@ async fn a_magnets_hash_is_answered_only_while_its_fetch_runs() {
     let session = Session::new_with_opts(
         dir.path().into(),
         SessionOptions {
-            encryption: crate::mse::EncryptionPolicy::Prefer,
+            encryption: crate::mse::EncryptionPolicy::Allow,
             ..isolated_session_opts(true)
         },
     )
@@ -3304,7 +3305,7 @@ async fn a_fetch_connection_carried_to_its_torrent_keeps_its_encryption() {
     let dir = TempDir::with_prefix("fetch_carried_encryption").unwrap();
     // The fetch's own peer is dialled and never answers.
     let (session, _dials) = dialling(&dir).await;
-    session.set_encryption(crate::mse::EncryptionPolicy::Prefer);
+    session.set_encryption(crate::mse::EncryptionPolicy::Allow);
     let add = fetching(
         &session,
         hashes,
@@ -3622,7 +3623,9 @@ async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
     liar.send(Message::Reject(rest)).await;
     // The torrent read the bad block, and the rest went back.
     while live.stats_snapshot().fetched_bytes < u64::from(asked.length)
-        || live.peer_states().with_live(from.into(), |l| l.inflight_requests().count())
+        || live
+            .peer_states()
+            .with_live(from.into(), |l| l.inflight_requests().count())
             != Some(0)
     {
         tokio::task::yield_now().await;

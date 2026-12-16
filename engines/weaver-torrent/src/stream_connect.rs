@@ -415,15 +415,17 @@ pub(crate) struct StreamConnector {
 const fn policy_code(policy: EncryptionPolicy) -> u8 {
     match policy {
         EncryptionPolicy::Disabled => 0,
-        EncryptionPolicy::Prefer => 1,
+        EncryptionPolicy::Allow => 1,
         EncryptionPolicy::Require => 2,
+        EncryptionPolicy::Prefer => 3,
     }
 }
 
 const fn policy_of(code: u8) -> EncryptionPolicy {
     match code {
-        1 => EncryptionPolicy::Prefer,
+        1 => EncryptionPolicy::Allow,
         2 => EncryptionPolicy::Require,
+        3 => EncryptionPolicy::Prefer,
         _ => EncryptionPolicy::Disabled,
     }
 }
@@ -485,8 +487,10 @@ impl StreamConnector {
     /// Connect to a peer over `transports` and send it our BitTorrent
     /// `handshake`: inside TLS under [`Guard::Tls`], else inside the
     /// encrypted handshake when the [`Guard::Mse`] policy says so.
-    /// Under [`EncryptionPolicy::Prefer`] `encrypt` says which, asked once the
-    /// transport is open (libtorrent `bt_peer_connection::on_connected`
+    /// Under [`EncryptionPolicy::Allow`] and [`EncryptionPolicy::Prefer`]
+    /// `encrypt` says which, asked once the transport is open with whether a
+    /// peer with no handshake completed is tried encrypted: not under Allow,
+    /// and under Prefer (libtorrent `bt_peer_connection::on_connected`
     /// chooses there, so a peer we never reach is never asked). An encrypted
     /// handshake that fails ends the connection: the next one to the peer
     /// tries what `encrypt` says then. The returned halves carry the peer's
@@ -503,7 +507,7 @@ impl StreamConnector {
         guard: Guard<'_>,
         info_hash: &Id20,
         handshake: &[u8],
-        encrypt: impl FnOnce() -> bool,
+        encrypt: impl FnOnce(bool) -> bool,
         connect_timeout: Duration,
         rw_timeout: Duration,
         wants: Option<&TcpWants>,
@@ -580,7 +584,8 @@ impl StreamConnector {
         let encrypted = !caps.encrypted
             && match policy {
                 EncryptionPolicy::Disabled => false,
-                EncryptionPolicy::Prefer => encrypt(),
+                EncryptionPolicy::Allow => encrypt(false),
+                EncryptionPolicy::Prefer => encrypt(true),
                 EncryptionPolicy::Require => true,
             };
         if !encrypted {
@@ -598,7 +603,7 @@ impl StreamConnector {
         let mut unended = Unended(Some(stats));
         let offer = mse::outgoing_offer(policy);
         let established = with_timeout("encryption handshake", rw_timeout, async {
-            Ok(mse::initiate(r, w, info_hash, offer, handshake).await?)
+            Ok(mse::initiate(r, w, info_hash, offer, policy.prefers_rc4(), handshake).await?)
         })
         .await;
         unended.0 = None;
@@ -790,7 +795,7 @@ mod tests {
             guard: Guard<'_>,
             info_hash: &Id20,
             handshake: &[u8],
-            encrypt: impl FnOnce() -> bool,
+            encrypt: impl FnOnce(bool) -> bool,
             connect_timeout: Duration,
             rw_timeout: Duration,
         ) -> Result<(
@@ -1649,7 +1654,7 @@ mod tests {
 
     async fn send_handshake(
         connector: &StreamConnector,
-        encrypt: impl FnOnce() -> bool,
+        encrypt: impl FnOnce(bool) -> bool,
     ) -> Result<bool> {
         connector
             .connect_and_send_handshake(
@@ -1670,10 +1675,10 @@ mod tests {
     // preferred, the peer's `pe_support` says which handshake the
     // connection sends, plaintext here, over the one connection.
     #[tokio::test(start_paused = true)]
-    async fn a_preferring_connection_sends_the_handshake_it_is_told_to() {
+    async fn an_allowing_connection_sends_the_handshake_it_is_told_to() {
         use tokio::io::AsyncReadExt;
-        let (connector, mut dialed) = dialing(EncryptionPolicy::Prefer).await;
-        let encrypted = send_handshake(&connector, || false).await.unwrap();
+        let (connector, mut dialed) = dialing(EncryptionPolicy::Allow).await;
+        let encrypted = send_handshake(&connector, |_| false).await.unwrap();
         assert!(!encrypted);
         let (_, mut theirs) = dialed.recv().await.unwrap();
         let mut got = vec![0u8; HANDSHAKE.len()];
@@ -1689,12 +1694,12 @@ mod tests {
     // one, tries plaintext.
     #[tokio::test(start_paused = true)]
     async fn a_refused_encrypted_handshake_ends_the_connection_and_opens_no_other() {
-        let (connector, mut dialed) = dialing(EncryptionPolicy::Prefer).await;
+        let (connector, mut dialed) = dialing(EncryptionPolicy::Allow).await;
         let refuse = async {
             let (_, theirs) = dialed.recv().await.unwrap();
             drop(theirs);
         };
-        let (sent, ()) = tokio::join!(send_handshake(&connector, || true), refuse);
+        let (sent, ()) = tokio::join!(send_handshake(&connector, |_| true), refuse);
         assert!(matches!(sent, Err(Error::Mse(_))), "{sent:?}");
         assert!(dialed.try_recv().is_err());
         assert_eq!(tcp_attempts(&connector), 1);
@@ -1721,7 +1726,7 @@ mod tests {
         };
         tokio::select! {
             biased;
-            sent = send_handshake(&connector, || true) => panic!("it ended: {sent:?}"),
+            sent = send_handshake(&connector, |_| true) => panic!("it ended: {sent:?}"),
             _theirs = began => {}
         }
         let stats = connector.stats().encryption.snapshot();
@@ -1749,16 +1754,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_encrypted_handshake_the_peer_closes_or_leaves_silent_is_no_failure() {
         use tokio::io::AsyncWriteExt;
-        let (connector, mut dialed) = dialing(EncryptionPolicy::Prefer).await;
+        let (connector, mut dialed) = dialing(EncryptionPolicy::Allow).await;
         let info_hash = Id20::new([7; 20]);
         let handshake = |rw_timeout| {
             connector.connect_and_send_handshake(
                 (Ipv4Addr::LOCALHOST, 6881).into(),
                 Transports::Any,
-                Guard::Mse(EncryptionPolicy::Prefer),
+                Guard::Mse(EncryptionPolicy::Allow),
                 &info_hash,
                 HANDSHAKE,
-                || true,
+                |_| true,
                 Duration::MAX,
                 rw_timeout,
             )
@@ -1807,12 +1812,32 @@ mod tests {
         assert!(refused.is_failure());
     }
 
+    // Under Allow a peer with no handshake completed is asked about as one
+    // tried plain first, and under Prefer as one tried encrypted first.
+    #[tokio::test(start_paused = true)]
+    async fn allow_and_prefer_ask_with_what_an_untried_peer_starts_with() {
+        for (policy, untried) in [
+            (EncryptionPolicy::Allow, false),
+            (EncryptionPolicy::Prefer, true),
+        ] {
+            let (connector, _dialed) = dialing(policy).await;
+            let mut told = None;
+            let sent = send_handshake(&connector, |starts| {
+                told = Some(starts);
+                false
+            })
+            .await;
+            assert!(!sent.unwrap(), "{policy:?}");
+            assert_eq!(told, Some(untried), "{policy:?}");
+        }
+    }
+
     // libtorrent `bt_peer_connection::on_connected` reads `pe_support`
     // only under `pe_enabled`: `pe_forced` sends the encrypted handshake
     // and `pe_disabled` the plaintext one, whatever the peer showed.
     #[tokio::test(start_paused = true)]
     async fn require_and_disabled_never_ask_which_handshake() {
-        let asked = || panic!("asked which handshake");
+        let asked = |_| panic!("asked which handshake");
         let (connector, mut dialed) = dialing(EncryptionPolicy::Require).await;
         let refuse = async {
             let (_, theirs) = dialed.recv().await.unwrap();
@@ -1833,7 +1858,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_next_connection_is_made_under_the_encryption_set_last() {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
-        assert!(!send_handshake(&connector, || false).await.unwrap());
+        assert!(!send_handshake(&connector, |_| false).await.unwrap());
         let _plain = dialed.recv().await.unwrap();
 
         connector.set_encryption(EncryptionPolicy::Require);
@@ -1842,7 +1867,7 @@ mod tests {
             let (_, theirs) = dialed.recv().await.unwrap();
             drop(theirs);
         };
-        let asked = || panic!("asked which handshake");
+        let asked = |_| panic!("asked which handshake");
         let (sent, ()) = tokio::join!(send_handshake(&connector, asked), refuse);
         assert!(matches!(sent, Err(Error::Mse(_))), "{sent:?}");
         let stats = connector.stats().encryption.snapshot();
@@ -1853,9 +1878,9 @@ mod tests {
     // is open: a peer we never reach is never asked, so its memory stays.
     #[tokio::test(start_paused = true)]
     async fn a_peer_never_reached_is_never_asked() {
-        let (connector, dialed) = dialing(EncryptionPolicy::Prefer).await;
+        let (connector, dialed) = dialing(EncryptionPolicy::Allow).await;
         drop(dialed);
-        let sent = send_handshake(&connector, || panic!("asked which handshake")).await;
+        let sent = send_handshake(&connector, |_| panic!("asked which handshake")).await;
         assert!(matches!(sent, Err(Error::TcpConnect(_))), "{sent:?}");
     }
 
@@ -1942,7 +1967,7 @@ mod tests {
                 Guard::Mse(EncryptionPolicy::Disabled),
                 &Id20::new([7; 20]),
                 HANDSHAKE,
-                || false,
+                |_| false,
                 Duration::from_secs(60),
                 Duration::MAX,
             )

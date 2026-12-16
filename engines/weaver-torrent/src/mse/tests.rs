@@ -128,7 +128,7 @@ async fn run_pair(
     let ((ar, aw), (br, bw)) = pipe();
     let ia = bt_handshake(initiator_hash, 1);
     let (initiator, responder) = tokio::join!(
-        initiate(ar, aw, &initiator_hash, offer, &ia),
+        initiate(ar, aw, &initiator_hash, offer, false, &ia),
         respond(br, bw, true, |o| torrents.get(o).copied()),
     );
     if let Ok((_, skey)) = &responder {
@@ -202,6 +202,12 @@ impl Wiretap {
 /// is under `policy`, then [`exchange`] over the result, the initiator's
 /// bytes recorded.
 async fn tapped(offer: u32, policy: EncryptionPolicy) -> Wiretap {
+    tapped_with(offer, false, policy).await
+}
+
+/// [`tapped`], the initiator running RC4 for a select of both methods when
+/// `rc4_first`.
+async fn tapped_with(offer: u32, rc4_first: bool, policy: EncryptionPolicy) -> Wiretap {
     let ih = Id20::new([7; 20]);
     let torrents = by_obfuscated(&[ih], policy);
     let ((ar, aw), (br, bw)) = pipe();
@@ -213,7 +219,7 @@ async fn tapped(offer: u32, policy: EncryptionPolicy) -> Wiretap {
     let ia = bt_handshake(ih, 1);
     let mut reader = br;
     let (a, b) = tokio::join!(
-        initiate(ar, aw, &ih, offer, &ia),
+        initiate(ar, aw, &ih, offer, rc4_first, &ia),
         upgrade_incoming(incoming(policy), &mut reader, bw, Duration::MAX, |o| {
             torrents.get(o).copied()
         }),
@@ -298,7 +304,7 @@ async fn test_handshake_completes_and_carries_the_bt_handshake() {
 #[tokio::test]
 async fn test_header_only_encryption_when_the_responder_selects_plaintext() {
     let ih = Id20::new([7; 20]);
-    let pair = run_pair(ih, CRYPTO_PLAINTEXT, vec![ih], EncryptionPolicy::Prefer).await;
+    let pair = run_pair(ih, CRYPTO_PLAINTEXT, vec![ih], EncryptionPolicy::Allow).await;
     let a = pair.initiator.unwrap();
     let b = pair.responder.unwrap();
     assert_eq!(a.encryption, Encryption::HeaderOnly);
@@ -378,8 +384,8 @@ async fn test_require_responder_drops_plaintext() {
 }
 
 #[tokio::test]
-async fn test_prefer_responder_accepts_plaintext() {
-    let (res, mut reader, _initiator) = plaintext_against(EncryptionPolicy::Prefer).await;
+async fn test_allow_responder_accepts_plaintext() {
+    let (res, mut reader, _initiator) = plaintext_against(EncryptionPolicy::Allow).await;
     assert_eq!(res.unwrap(), Encryption::None);
     let h = read_bt_handshake(&mut reader).await;
     assert_eq!(h.info_hash, Id20::new([7; 20]));
@@ -460,7 +466,14 @@ async fn mse_over_utp(
     let mut reader = br;
     let torrents = by_obfuscated(&[ih], responder_policy);
     let (a, b) = tokio::join!(
-        initiate(ar, aw, &ih, outgoing_offer(offer_policy), &ia),
+        initiate(
+            ar,
+            aw,
+            &ih,
+            outgoing_offer(offer_policy),
+            offer_policy.prefers_rc4(),
+            &ia
+        ),
         upgrade_incoming(
             incoming(responder_policy),
             &mut reader,
@@ -508,19 +521,19 @@ async fn test_rc4_over_utp_moves_data_under_require() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_header_only_over_utp_moves_data_under_prefer() {
+async fn test_header_only_over_utp_moves_data_under_allow() {
     mse_over_utp(
-        EncryptionPolicy::Prefer,
-        EncryptionPolicy::Prefer,
+        EncryptionPolicy::Allow,
+        EncryptionPolicy::Allow,
         Encryption::HeaderOnly,
     )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_rc4_over_utp_moves_data_from_prefer_to_require() {
+async fn test_rc4_over_utp_moves_data_from_allow_to_require() {
     mse_over_utp(
-        EncryptionPolicy::Prefer,
+        EncryptionPolicy::Allow,
         EncryptionPolicy::Require,
         Encryption::Rc4,
     )
@@ -533,20 +546,23 @@ async fn test_rc4_over_utp_moves_data_from_prefer_to_require() {
 #[test]
 fn test_select_method_keeps_the_least_significant_common_method() {
     let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
-    let prefer = EncryptionPolicy::Prefer.methods();
+    let prefer = EncryptionPolicy::Allow.methods();
     let require = EncryptionPolicy::Require.methods();
-    assert_eq!(select_method(both, prefer), Some(CRYPTO_PLAINTEXT));
-    assert_eq!(select_method(CRYPTO_RC4, prefer), Some(CRYPTO_RC4));
+    assert_eq!(select_method(both, prefer, false), Some(CRYPTO_PLAINTEXT));
+    assert_eq!(select_method(CRYPTO_RC4, prefer, false), Some(CRYPTO_RC4));
     assert_eq!(
-        select_method(CRYPTO_PLAINTEXT, prefer),
+        select_method(CRYPTO_PLAINTEXT, prefer, false),
         Some(CRYPTO_PLAINTEXT)
     );
-    assert_eq!(select_method(both, require), Some(CRYPTO_RC4));
-    assert_eq!(select_method(CRYPTO_RC4, require), Some(CRYPTO_RC4));
-    assert_eq!(select_method(CRYPTO_PLAINTEXT, require), None);
+    assert_eq!(select_method(both, require, false), Some(CRYPTO_RC4));
+    assert_eq!(select_method(CRYPTO_RC4, require, false), Some(CRYPTO_RC4));
+    assert_eq!(select_method(CRYPTO_PLAINTEXT, require, false), None);
     // Methods neither side knows are never selected.
-    assert_eq!(select_method(0xfc, prefer), None);
-    assert_eq!(select_method(0xfc | both, prefer), Some(CRYPTO_PLAINTEXT));
+    assert_eq!(select_method(0xfc, prefer, false), None);
+    assert_eq!(
+        select_method(0xfc | both, prefer, false),
+        Some(CRYPTO_PLAINTEXT)
+    );
 }
 
 /// libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`
@@ -555,29 +571,75 @@ fn test_select_method_keeps_the_least_significant_common_method() {
 #[test]
 fn test_accept_select_masks_the_select_with_the_offer() {
     let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
-    let prefer = outgoing_offer(EncryptionPolicy::Prefer);
+    let prefer = outgoing_offer(EncryptionPolicy::Allow);
     let require = outgoing_offer(EncryptionPolicy::Require);
-    assert_eq!(accept_select(both, prefer), Some(CRYPTO_PLAINTEXT));
+    assert_eq!(accept_select(both, prefer, false), Some(CRYPTO_PLAINTEXT));
     assert_eq!(
-        accept_select(CRYPTO_PLAINTEXT, prefer),
+        accept_select(CRYPTO_PLAINTEXT, prefer, false),
         Some(CRYPTO_PLAINTEXT)
     );
-    assert_eq!(accept_select(CRYPTO_RC4, prefer), Some(CRYPTO_RC4));
-    assert_eq!(accept_select(0xfc | both, prefer), Some(CRYPTO_PLAINTEXT));
-    assert_eq!(accept_select(0xfc | CRYPTO_RC4, prefer), Some(CRYPTO_RC4));
-    assert_eq!(accept_select(0xfc, prefer), None);
-    assert_eq!(accept_select(0, prefer), None);
+    assert_eq!(accept_select(CRYPTO_RC4, prefer, false), Some(CRYPTO_RC4));
+    assert_eq!(
+        accept_select(0xfc | both, prefer, false),
+        Some(CRYPTO_PLAINTEXT)
+    );
+    assert_eq!(
+        accept_select(0xfc | CRYPTO_RC4, prefer, false),
+        Some(CRYPTO_RC4)
+    );
+    assert_eq!(accept_select(0xfc, prefer, false), None);
+    assert_eq!(accept_select(0, prefer, false), None);
     // Under Require a select that would mean plaintext is refused, and one
     // of both methods runs RC4.
-    assert_eq!(accept_select(both, require), Some(CRYPTO_RC4));
-    assert_eq!(accept_select(CRYPTO_RC4, require), Some(CRYPTO_RC4));
-    assert_eq!(accept_select(CRYPTO_PLAINTEXT, require), None);
-    assert_eq!(accept_select(0xfc | CRYPTO_PLAINTEXT, require), None);
+    assert_eq!(accept_select(both, require, false), Some(CRYPTO_RC4));
+    assert_eq!(accept_select(CRYPTO_RC4, require, false), Some(CRYPTO_RC4));
+    assert_eq!(accept_select(CRYPTO_PLAINTEXT, require, false), None);
+    assert_eq!(accept_select(0xfc | CRYPTO_PLAINTEXT, require, false), None);
+}
+
+/// libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`
+/// (src/bt_peer_connection.cpp:3157-3171): with `prefer_rc4` the responder
+/// keeps the most significant method both sides allow, so RC4 whenever the
+/// peer offered it; plaintext only when it offered plaintext alone. As
+/// initiator under Prefer a select of both methods runs RC4.
+#[test]
+fn test_prefer_keeps_rc4_over_plaintext() {
+    let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;
+    let prefer = EncryptionPolicy::Prefer;
+    assert!(prefer.prefers_rc4());
+    assert!(!EncryptionPolicy::Allow.prefers_rc4());
+    assert_eq!(prefer.methods(), both);
+    assert_eq!(
+        select_method(both, prefer.methods(), true),
+        Some(CRYPTO_RC4)
+    );
+    assert_eq!(
+        select_method(CRYPTO_RC4, prefer.methods(), true),
+        Some(CRYPTO_RC4)
+    );
+    assert_eq!(
+        select_method(CRYPTO_PLAINTEXT, prefer.methods(), true),
+        Some(CRYPTO_PLAINTEXT)
+    );
+    assert_eq!(
+        select_method(0xfc | both, prefer.methods(), true),
+        Some(CRYPTO_RC4)
+    );
+    assert_eq!(select_method(0xfc, prefer.methods(), true), None);
+
+    let offer = outgoing_offer(prefer);
+    assert_eq!(accept_select(both, offer, true), Some(CRYPTO_RC4));
+    assert_eq!(accept_select(CRYPTO_RC4, offer, true), Some(CRYPTO_RC4));
+    assert_eq!(
+        accept_select(CRYPTO_PLAINTEXT, offer, true),
+        Some(CRYPTO_PLAINTEXT)
+    );
+    assert_eq!(accept_select(0xfc, offer, true), None);
 }
 
 #[tokio::test]
-async fn test_prefer_responder_selects_plaintext_from_an_offer_of_both() {
-    let tap = tapped(CRYPTO_RC4 | CRYPTO_PLAINTEXT, EncryptionPolicy::Prefer).await;
+async fn test_allow_responder_selects_plaintext_from_an_offer_of_both() {
+    let tap = tapped(CRYPTO_RC4 | CRYPTO_PLAINTEXT, EncryptionPolicy::Allow).await;
     assert_eq!(tap.initiator, Encryption::HeaderOnly);
     assert_eq!(tap.responder, Encryption::HeaderOnly);
     assert!(!tap.handshake_in_clear(), "the handshake went out in clear");
@@ -585,8 +647,8 @@ async fn test_prefer_responder_selects_plaintext_from_an_offer_of_both() {
 }
 
 #[tokio::test]
-async fn test_prefer_responder_selects_rc4_from_an_rc4_only_offer() {
-    let tap = tapped(CRYPTO_RC4, EncryptionPolicy::Prefer).await;
+async fn test_allow_responder_selects_rc4_from_an_rc4_only_offer() {
+    let tap = tapped(CRYPTO_RC4, EncryptionPolicy::Allow).await;
     assert_eq!(tap.initiator, Encryption::Rc4);
     assert_eq!(tap.responder, Encryption::Rc4);
     assert!(!tap.handshake_in_clear(), "the handshake went out in clear");
@@ -594,10 +656,10 @@ async fn test_prefer_responder_selects_rc4_from_an_rc4_only_offer() {
 }
 
 #[tokio::test]
-async fn test_two_prefer_ends_are_header_only() {
+async fn test_two_allow_ends_are_header_only() {
     let tap = tapped(
-        outgoing_offer(EncryptionPolicy::Prefer),
-        EncryptionPolicy::Prefer,
+        outgoing_offer(EncryptionPolicy::Allow),
+        EncryptionPolicy::Allow,
     )
     .await;
     assert_eq!(tap.initiator, Encryption::HeaderOnly);
@@ -607,9 +669,9 @@ async fn test_two_prefer_ends_are_header_only() {
 }
 
 #[tokio::test]
-async fn test_prefer_initiator_runs_rc4_when_the_responder_selects_it() {
+async fn test_allow_initiator_runs_rc4_when_the_responder_selects_it() {
     let tap = tapped(
-        outgoing_offer(EncryptionPolicy::Prefer),
+        outgoing_offer(EncryptionPolicy::Allow),
         EncryptionPolicy::Require,
     )
     .await;
@@ -619,9 +681,55 @@ async fn test_prefer_initiator_runs_rc4_when_the_responder_selects_it() {
     assert!(!tap.payload_in_clear(), "the payload went out in clear");
 }
 
+// Under Prefer as responder, a peer that offers both methods is selected
+// RC4, and one that offers plaintext alone gets plaintext, kept.
+#[tokio::test]
+async fn test_prefer_responder_selects_rc4_unless_the_peer_offers_plaintext_alone() {
+    let tap = tapped(CRYPTO_RC4 | CRYPTO_PLAINTEXT, EncryptionPolicy::Prefer).await;
+    assert_eq!(tap.initiator, Encryption::Rc4);
+    assert_eq!(tap.responder, Encryption::Rc4);
+    assert!(!tap.handshake_in_clear(), "the handshake went out in clear");
+    assert!(!tap.payload_in_clear(), "the payload went out in clear");
+
+    let tap = tapped(CRYPTO_PLAINTEXT, EncryptionPolicy::Prefer).await;
+    assert_eq!(tap.initiator, Encryption::HeaderOnly);
+    assert_eq!(tap.responder, Encryption::HeaderOnly);
+    assert!(tap.payload_in_clear(), "the payload went out enciphered");
+}
+
+// Under Allow the same two offers give plaintext after the handshake.
+#[tokio::test]
+async fn test_allow_responder_gives_plaintext_to_both_offers() {
+    for offer in [CRYPTO_RC4 | CRYPTO_PLAINTEXT, CRYPTO_PLAINTEXT] {
+        let tap = tapped(offer, EncryptionPolicy::Allow).await;
+        assert_eq!(tap.initiator, Encryption::HeaderOnly, "{offer}");
+        assert_eq!(tap.responder, Encryption::HeaderOnly, "{offer}");
+        assert!(tap.payload_in_clear(), "{offer}: payload enciphered");
+    }
+}
+
+// Under Prefer as initiator Weaver offers both methods; against a peer
+// that accepts both and keeps RC4 the connection runs RC4, and the payload
+// is not readable on the wire. Against one that picks plaintext it is
+// plaintext, as libtorrent's initiator takes the pick.
+#[tokio::test]
+async fn test_prefer_initiator_runs_rc4_where_the_peer_allows_it() {
+    let offer = outgoing_offer(EncryptionPolicy::Prefer);
+    assert_eq!(offer, CRYPTO_RC4 | CRYPTO_PLAINTEXT);
+    let tap = tapped_with(offer, true, EncryptionPolicy::Prefer).await;
+    assert_eq!(tap.initiator, Encryption::Rc4);
+    assert_eq!(tap.responder, Encryption::Rc4);
+    assert!(!tap.handshake_in_clear(), "the handshake went out in clear");
+    assert!(!tap.payload_in_clear(), "the payload went out in clear");
+
+    let tap = tapped_with(offer, true, EncryptionPolicy::Allow).await;
+    assert_eq!(tap.initiator, Encryption::HeaderOnly);
+    assert!(tap.payload_in_clear(), "the payload went out enciphered");
+}
+
 #[tokio::test]
 async fn test_require_initiator_runs_rc4_against_either_responder() {
-    for policy in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+    for policy in [EncryptionPolicy::Allow, EncryptionPolicy::Require] {
         let tap = tapped(outgoing_offer(EncryptionPolicy::Require), policy).await;
         assert_eq!(tap.initiator, Encryption::Rc4, "{policy:?}");
         assert_eq!(tap.responder, Encryption::Rc4, "{policy:?}");
@@ -630,15 +738,22 @@ async fn test_require_initiator_runs_rc4_against_either_responder() {
 }
 
 #[tokio::test]
-async fn test_prefer_and_require_responders_accept_encrypted() {
-    for policy in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+async fn test_allow_and_require_responders_accept_encrypted() {
+    for policy in [EncryptionPolicy::Allow, EncryptionPolicy::Require] {
         let ih = Id20::new([7; 20]);
         let ((ar, aw), (br, bw)) = pipe();
         let ia = bt_handshake(ih, 1);
         let mut reader = br;
         let torrents = by_obfuscated(&[ih], policy);
         let (a, b) = tokio::join!(
-            initiate(ar, aw, &ih, outgoing_offer(EncryptionPolicy::Require), &ia),
+            initiate(
+                ar,
+                aw,
+                &ih,
+                outgoing_offer(EncryptionPolicy::Require),
+                false,
+                &ia
+            ),
             upgrade_incoming(incoming(policy), &mut reader, bw, Duration::MAX, |o| {
                 torrents.get(o).copied()
             }),

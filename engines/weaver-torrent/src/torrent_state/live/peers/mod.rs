@@ -1187,9 +1187,11 @@ impl PeerStates {
     /// Whether the connection being made to the peer at `addr` tries the
     /// encrypted handshake; see [`Peer::encrypt_outgoing`]. Every connection
     /// to the peer asks here, whether it fetches metadata or pieces.
-    pub fn encrypt_outgoing(&self, addr: PeerHandle) -> bool {
-        self.with_peer_mut(addr, "encrypt_outgoing", |peer| peer.encrypt_outgoing())
-            .unwrap_or(false)
+    pub fn encrypt_outgoing(&self, addr: PeerHandle, untried: bool) -> bool {
+        self.with_peer_mut(addr, "encrypt_outgoing", |peer| {
+            peer.encrypt_outgoing(untried)
+        })
+        .unwrap_or(untried)
     }
 
     /// A dial to the peer at `addr` tried uTP; see [`Peer::utp_dialed`].
@@ -1716,7 +1718,10 @@ impl PeerStates {
         let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
         for e in self.states.iter() {
             let handle = *e.key();
-            if let Some(ip) = handle.ip().filter(|ip| handle.is_listed() && ips.contains(ip)) {
+            if let Some(ip) = handle
+                .ip()
+                .filter(|ip| handle.is_listed() && ips.contains(ip))
+            {
                 at.entry(ip)
                     .and_modify(|one| *one = None)
                     .or_insert(Some(handle));

@@ -49,6 +49,7 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
     use crate::mse::{EncryptionPolicy, Incoming, obfuscated_hash};
     let policies = [
         EncryptionPolicy::Disabled,
+        EncryptionPolicy::Allow,
         EncryptionPolicy::Prefer,
         EncryptionPolicy::Require,
     ];
@@ -74,8 +75,8 @@ fn the_torrent_index_finds_what_a_scan_of_every_torrent_finds() {
             },
             Some(EncryptionPolicy::Disabled),
         ),
-        (3, v1(5), Some(EncryptionPolicy::Prefer)),
-        (4, v1(6), None),
+        (3, v1(5), Some(EncryptionPolicy::Allow)),
+        (4, v1(6), Some(EncryptionPolicy::Prefer)),
     ];
     let removed = (5, v1(7), Some(EncryptionPolicy::Prefer));
     let unknown = Id20::new([8; 20]);

@@ -917,7 +917,7 @@ mod tests {
         );
         s += match r.encryption {
             EncryptionPolicy::Disabled => "",
-            EncryptionPolicy::Prefer => "&supportcrypto=1",
+            EncryptionPolicy::Allow | EncryptionPolicy::Prefer => "&supportcrypto=1",
             EncryptionPolicy::Require => "&supportcrypto=1&requirecrypto=1",
         };
         if let Some(key) = r.key {
@@ -1010,6 +1010,7 @@ mod tests {
             ] {
                 for encryption in [
                     EncryptionPolicy::Disabled,
+                    EncryptionPolicy::Allow,
                     EncryptionPolicy::Prefer,
                     EncryptionPolicy::Require,
                 ] {
@@ -1051,7 +1052,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 13 * 5 * 3 * 2 * 3 * 2 * 2);
+        assert_eq!(checked, 13 * 5 * 4 * 2 * 3 * 2 * 2);
     }
 
     // The request a tracker reads off the wire for a GET of `tracker` in

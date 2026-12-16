@@ -439,12 +439,13 @@ pub(crate) struct Peer {
     // `torrent_peer::last_connected`, set in `peer_list::connection_closed`).
     last_connected: Option<Instant>,
     // Whether the next connection we make to the peer tries the encrypted
-    // handshake where encryption is preferred: plain at first, encrypted
-    // when the PEX message that first named it says its sender reached it
-    // so, then the method our last connection to it completed, or the
-    // other one after a connection that completed neither (libtorrent
-    // `torrent_peer::pe_support`).
-    encrypt: bool,
+    // handshake where either may be tried: unset at first, so the policy
+    // the connection is made under says (plain under Allow, encrypted under
+    // Prefer); encrypted when the PEX message that first named it says its
+    // sender reached it so; then the method our last connection to it
+    // completed, or the other one after a connection that completed neither
+    // (libtorrent `torrent_peer::pe_support`).
+    encrypt: Option<bool>,
     // The connections to the peer that followed a failed encrypted
     // handshake at once (libtorrent `torrent_peer::fast_reconnects`).
     fast_reconnects: u8,
@@ -505,7 +506,7 @@ impl Peer {
             upload_only: false,
             maybe_upload_only: false,
             last_connected: None,
-            encrypt: false,
+            encrypt: None,
             fast_reconnects: 0,
             fast_reconnect: false,
             last_optimistic_unchoke: None,
@@ -543,7 +544,7 @@ impl Peer {
             upload_only: false,
             maybe_upload_only: false,
             last_connected: None,
-            encrypt: false,
+            encrypt: None,
             fast_reconnects: 0,
             fast_reconnect: false,
             last_optimistic_unchoke: None,
@@ -827,14 +828,15 @@ impl Peer {
     }
 
     /// Whether the connection we are making to the peer, its transport just
-    /// open where encryption is preferred, tries the encrypted handshake.
-    /// The next tries the other method unless this one completes its
+    /// open where either handshake may be tried, tries the encrypted one;
+    /// `untried` says which a peer with no handshake completed starts with
+    /// (see [`crate::EncryptionPolicy::Prefer`]). The next tries the other method unless this one completes its
     /// handshake, and follows at once when an encrypted one does not, at
     /// most [`MAX_FAST_RECONNECTS`] times (libtorrent
     /// `bt_peer_connection::on_connected`, `peer_connection::fast_reconnect`).
-    pub(crate) fn encrypt_outgoing(&mut self) -> bool {
-        let encrypt = self.encrypt;
-        self.encrypt = !encrypt;
+    pub(crate) fn encrypt_outgoing(&mut self, untried: bool) -> bool {
+        let encrypt = self.encrypt.unwrap_or(untried);
+        self.encrypt = Some(!encrypt);
         self.fast_reconnect = encrypt && self.fast_reconnects < MAX_FAST_RECONNECTS;
         encrypt
     }
@@ -862,7 +864,7 @@ impl Peer {
     /// `peer_list::insert_peer` sets `pe_support` for a new peer only).
     pub(crate) fn pex_named_new(&mut self, flags: u8) {
         if flags & PEX_ENCRYPTION != 0 {
-            self.encrypt = true;
+            self.encrypt = Some(true);
         }
     }
 
@@ -874,7 +876,7 @@ impl Peer {
     /// The next connection tries it first again. libtorrent writes
     /// `pe_support` there only under `pe_enabled`, and only outgoing.
     pub(crate) fn outgoing_method_worked(&mut self, encrypted: bool) {
-        self.encrypt = encrypted;
+        self.encrypt = Some(encrypted);
     }
 
     /// The peer's connection completed its handshake as `encryption` says,

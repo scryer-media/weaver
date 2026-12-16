@@ -1142,8 +1142,8 @@ impl PeerConnectionHandler for Handler {
         Ok(0)
     }
 
-    fn encrypt_outgoing(&self) -> bool {
-        self.peers.encrypt_outgoing(self.addr.into())
+    fn encrypt_outgoing(&self, untried: bool) -> bool {
+        self.peers.encrypt_outgoing(self.addr.into(), untried)
     }
 
     fn on_outgoing_method_worked(&self, encrypted: bool) {

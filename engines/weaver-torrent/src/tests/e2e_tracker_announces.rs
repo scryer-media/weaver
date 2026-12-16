@@ -2333,8 +2333,9 @@ async fn test_a_private_magnets_tracker_fetch_and_its_run_ask_neither_the_dht_no
 }
 
 // An announce tells the tracker the encryption the torrent's connections
-// are made under: on a session that prefers it, a torrent that takes the
-// session's policy says `supportcrypto`, one that requires it says
+// are made under: on a session that allows it, a torrent that takes the
+// session's policy, or allows or prefers it, says `supportcrypto`, one that
+// requires it says
 // `requirecrypto` too, and one that never encrypts says neither.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_an_announce_says_the_encryption_the_torrent_connects_under() -> anyhow::Result<()> {
@@ -2344,13 +2345,25 @@ async fn test_an_announce_says_the_encryption_the_torrent_connects_under() -> an
     let session = Session::new_with_opts(
         out.path().into(),
         SessionOptions {
-            encryption: EncryptionPolicy::Prefer,
+            encryption: EncryptionPolicy::Allow,
             ..tracker_session_opts()?
         },
     )
     .await?;
     for (name, policy, support, require) in [
         ("announce_crypto_session", None, Some("1"), None),
+        (
+            "announce_crypto_allow",
+            Some(EncryptionPolicy::Allow),
+            Some("1"),
+            None,
+        ),
+        (
+            "announce_crypto_prefer",
+            Some(EncryptionPolicy::Prefer),
+            Some("1"),
+            None,
+        ),
         (
             "announce_crypto_require",
             Some(EncryptionPolicy::Require),

@@ -431,16 +431,17 @@ struct TorrentIndex {
     by_hash: HashMap<Id20, Indexed>,
     /// The id and the policy its torrent sets over the session's.
     by_obfuscated: HashMap<Id20, (Id20, Indexed, Option<crate::mse::EncryptionPolicy>)>,
-    /// Torrents setting `Disabled`, `Prefer` and `Require`.
-    overrides: [usize; 3],
+    /// Torrents setting `Disabled`, `Allow`, `Require` and `Prefer`.
+    overrides: [usize; 4],
 }
 
 impl TorrentIndex {
     fn slot(policy: crate::mse::EncryptionPolicy) -> usize {
         match policy {
             crate::mse::EncryptionPolicy::Disabled => 0,
-            crate::mse::EncryptionPolicy::Prefer => 1,
+            crate::mse::EncryptionPolicy::Allow => 1,
             crate::mse::EncryptionPolicy::Require => 2,
+            crate::mse::EncryptionPolicy::Prefer => 3,
         }
     }
 
@@ -500,11 +501,11 @@ impl TorrentIndex {
     /// `session` and every torrent's policy. A torrent with none of its own
     /// keeps `session`, which already counts.
     fn incoming(&self, session: crate::mse::EncryptionPolicy) -> crate::mse::Incoming {
-        use crate::mse::EncryptionPolicy::{Disabled, Prefer, Require};
+        use crate::mse::EncryptionPolicy::{Allow, Disabled, Prefer, Require};
         let any = |policy| self.overrides[Self::slot(policy)] > 0;
         crate::mse::Incoming {
-            encrypted: session != Disabled || any(Prefer) || any(Require),
-            plaintext: session != Require || any(Disabled) || any(Prefer),
+            encrypted: session != Disabled || any(Allow) || any(Prefer) || any(Require),
+            plaintext: session != Require || any(Disabled) || any(Allow) || any(Prefer),
         }
     }
 }
