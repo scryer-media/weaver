@@ -817,23 +817,35 @@ impl TorrentService {
     // add of `job_id` goes on, the one going by `ended`, fails with that
     // error before `job_id` takes the hashes it holds: a hybrid added once
     // by each of its hashes. Only a magnet still without its metainfo is
-    // one; its own add's end finds it gone.
+    // one. Its own add's end fails it too, and may have begun to: one that
+    // has left the live torrents and whose row is still stored is on its
+    // way to history, and is waited for, so the hashes it holds are free
+    // before `job_id` takes them.
     async fn ended_as_duplicate(&self, job_id: JobId, ended: InfoHashes) {
-        let hashes = infohashes(ended);
-        let Ok(Some(other)) = self.db(move |db| db.torrent_job_by_infohash(&hashes)).await else {
-            return;
-        };
-        let magnet = other != job_id
-            && self
-                .inner
-                .live
-                .lock()
-                .await
-                .get(&other)
-                .is_some_and(|torrent| torrent.record.metainfo.is_none());
-        if magnet {
-            self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
-                .await;
+        let mut retired = self.inner.retired.subscribe();
+        loop {
+            retired.borrow_and_update();
+            let hashes = infohashes(ended);
+            let Ok(Some(other)) = self.db(move |db| db.torrent_job_by_infohash(&hashes)).await
+            else {
+                return;
+            };
+            if other == job_id {
+                return;
+            }
+            let leaving = match self.inner.live.lock().await.get(&other) {
+                None => true,
+                Some(torrent) if torrent.removing => true,
+                Some(torrent) if torrent.record.metainfo.is_none() => false,
+                // A torrent with its metainfo: the duplicate check refuses.
+                Some(_) => return,
+            };
+            if !leaving {
+                self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
+                    .await;
+            } else if retired.changed().await.is_err() {
+                return;
+            }
         }
     }
 

@@ -454,6 +454,136 @@ async fn a_v2_torrent_is_added_and_found_by_either_hash() {
     assert_eq!(stored.infohash_v2, Some([0xab; 32]));
 }
 
+// A tracker on loopback that answers every announce once its gate holds
+// the compact peers to name, and the gate.
+async fn gated_tracker() -> (u16, tokio::sync::watch::Sender<Option<Vec<u8>>>) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (gate, opened) = tokio::sync::watch::channel(None::<Vec<u8>>);
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = heard_request(&listener).await;
+            let mut opened = opened.clone();
+            tokio::spawn(async move {
+                let Ok(peers) = opened.wait_for(Option::is_some).await.map(|peers| peers.clone())
+                else {
+                    return;
+                };
+                let peers = peers.unwrap_or_default();
+                let mut body = format!("d8:intervali1800e5:peers{}:", peers.len()).into_bytes();
+                body.extend_from_slice(&peers);
+                body.push(b'e');
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat()).await;
+            });
+        }
+    });
+    (port, gate)
+}
+
+// The magnet `xt` fetching its metainfo from a gated tracker the operator
+// names, and the tracker's gate.
+async fn fetching_by(
+    service: &TorrentService,
+    xt: &str,
+) -> (JobId, tokio::sync::watch::Sender<Option<Vec<u8>>>) {
+    let (port, gate) = gated_tracker().await;
+    let url = format!("http://127.0.0.1:{port}/announce");
+    let job_id = service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Magnet(format!(
+                "magnet:?xt={xt}&tr=http%3A%2F%2F127.0.0.1%3A{port}%2Fannounce"
+            )))
+        })
+        .await
+        .unwrap();
+    tracked(service, job_id, &url).await;
+    service.resume(job_id).await.unwrap();
+    (job_id, gate)
+}
+
+// A peer on loopback holding the hybrid's metainfo and none of its pieces,
+// and its compact address.
+async fn hybrid_seeder(dir: &Path) -> (Arc<Session>, Vec<u8>) {
+    let (seeding, _) = sharing(dir, V2_HYBRID, &[]).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let mut compact = peer.ip().octets().to_vec();
+    compact.extend_from_slice(&peer.port().to_be_bytes());
+    (seeding, compact)
+}
+
+// A hybrid added once by each of its hashes, on one session: whichever
+// metadata comes first, the add by its v1 hash ends in history with the
+// duplicate error, and the add by its v2 hash is the one torrent left,
+// holding both hashes.
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let (by_v1, v1_tracker) =
+        fetching_by(&rig.service, &format!("urn:btih:{}", v1.as_string())).await;
+    let (by_v2, v2_tracker) =
+        fetching_by(&rig.service, &format!("urn:btmh:1220{}", v2.as_string())).await;
+    if v2_first {
+        v1_tracker.send_replace(Some(Vec::new()));
+        v2_tracker.send_replace(Some(seeder));
+    } else {
+        v1_tracker.send_replace(Some(seeder.clone()));
+        rig.service.fetches_ended(1).await;
+        v2_tracker.send_replace(Some(seeder));
+    }
+    rig.service.fetches_ended(2).await;
+
+    let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
+    assert_eq!(history.status, "failed");
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    let stored = rig.db.get_torrent(by_v2).unwrap().unwrap_or_else(|| {
+        let ended = rig.db.get_job_history(by_v2.0).unwrap();
+        panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
+    });
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1).unwrap().is_none());
+    let left: Vec<JobId> = rig
+        .service
+        .torrents(None)
+        .await
+        .iter()
+        .map(|view| view.job_id)
+        .collect();
+    assert_eq!(left, [by_v2]);
+    rig.service.stop().await;
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_its_metadata_comes_first() {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add_when_the_v1_metadata_comes_first() {
+    a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false).await;
+}
+
 // The metainfo's own word on who made it, when, and why stays with the
 // torrent; a torrent without it says nothing.
 #[test]
