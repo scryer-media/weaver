@@ -218,6 +218,13 @@ impl TorrentStateInitializing {
         self.peers.lock().ban(ip);
     }
 
+    /// The peers of `late`, those a magnet's fetch listed after the torrent
+    /// was founded on its list, join the list the first run is founded on;
+    /// see [`PeerList::join`].
+    pub(crate) fn join_peers(&self, late: PeerList) {
+        self.peers.lock().join(late);
+    }
+
     // The peer list, out of the torrent being checked and into the state
     // that takes its place. Only that change of state takes it, under the
     // torrent's lock, so nothing reads the torrent between with no list.

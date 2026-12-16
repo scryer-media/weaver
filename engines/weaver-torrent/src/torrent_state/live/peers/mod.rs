@@ -302,6 +302,43 @@ impl PeerList {
         ResumePeers::of(self.peers.iter().filter_map(resume_entry), &self.banned)
     }
 
+    /// The peers of `late`, a later list of the same torrent's peers, join
+    /// this one by address: a peer listed here takes in its later entry
+    /// ([`Peer::absorb`]) and, with no address to connect to yet, the one
+    /// the later entry learned; a peer new to the list joins it while it
+    /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. A peer at an address
+    /// banned here stays off. Whether a private torrent's list owes its
+    /// untracked peers stays as it is: `late` is taken as
+    /// [`Self::taking_trackers_alone`] left it, with a tracker's answer
+    /// read no earlier than this list's.
+    pub(crate) fn join(&mut self, late: PeerList) {
+        let mut at: HashMap<PeerHandle, usize> = self
+            .peers
+            .iter()
+            .enumerate()
+            .map(|(i, peer)| (peer.addr, i))
+            .collect();
+        for peer in late.peers {
+            if peer.addr.ip().is_some_and(|ip| self.banned.contains(&ip)) {
+                continue;
+            }
+            match at.get(&peer.addr) {
+                Some(&i) => {
+                    let listed = &mut self.peers[i];
+                    listed.absorb(&peer);
+                    if listed.outgoing_address.is_none() {
+                        listed.outgoing_address = peer.outgoing_address;
+                    }
+                }
+                None if self.peers.len() < MAX_PAUSED_PEERLIST_SIZE => {
+                    at.insert(peer.addr, self.peers.len());
+                    self.peers.push(peer);
+                }
+                None => {}
+            }
+        }
+    }
+
     /// Bans `ip` on a list no run holds: a peer at it rejoins the next run
     /// as no connect candidate, and is saved as its ban (libtorrent
     /// `peer_list::ban_peer`).

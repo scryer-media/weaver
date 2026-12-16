@@ -399,14 +399,16 @@ impl FetchHandover {
         )
     }
 
-    // The connections taken since [`Self::before_build`], and those still
-    // opening: the fetch takes no peer that connects from now, and those it
-    // was taking are kept or let go first.
+    // The connections taken since [`Self::before_build`], those still
+    // opening, and the peer list as the fetch left it, the peers that
+    // connected since among it: the fetch takes no peer that connects from
+    // now, and those it was taking are kept or let go first.
     async fn finish(
         mut self,
     ) -> (
         Vec<crate::peer_info_reader::KeptConnection>,
         crate::dht_utils::Openings,
+        PeerList,
     ) {
         let mut opening = crate::dht_utils::Openings::default();
         if let Some(mut late) = self.late.take() {
@@ -417,7 +419,7 @@ impl FetchHandover {
             }
         }
         self.kept.stop().await;
-        (self.kept.take(), opening)
+        (self.kept.take(), opening, self.peers.idle_list())
     }
 }
 

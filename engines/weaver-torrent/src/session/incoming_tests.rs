@@ -3570,6 +3570,133 @@ async fn a_pause_during_the_check_closes_the_kept_connections() {
     session.stop().await;
 }
 
+// Removing a torrent during its check closes the connections kept for the
+// run at once, and one the fetch was still opening closes as it opens, with
+// no keepalive written to either (libtorrent `torrent::abort` disconnects
+// every connection).
+#[tokio::test(start_paused = true)]
+async fn removing_a_torrent_during_the_check_closes_the_kept_connections() {
+    use crate::peer_info_reader::tests::{MockPeer, metadata};
+
+    let (info, hashes) = metadata(10);
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let slow: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("removed_while_checking").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec![source, slow]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (mut opening, mut source_peer) = (None, None);
+    for _ in 0..2 {
+        let (addr, stream) = dials.recv().await.unwrap();
+        if addr == slow {
+            opening = Some(stream);
+        } else {
+            source_peer = Some(MockPeer::greet(stream, hashes).await);
+        }
+    }
+    let mut source_peer = source_peer.unwrap();
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    assert_eq!(handle.shared.fetch_connections.len(), 1);
+
+    session.delete(handle.id().into(), false).await.unwrap();
+    let at = tokio::time::Instant::now();
+    let (sent, came) = source_peer.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
+    assert_eq!(tokio::time::Instant::now(), at);
+    assert_eq!(handle.shared.fetch_connections.len(), 0);
+
+    let mut slow_peer = MockPeer::greet(opening.unwrap(), hashes).await;
+    let at = tokio::time::Instant::now();
+    let (sent, came) = slow_peer.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
+    assert_eq!(tokio::time::Instant::now(), at);
+    assert_eq!(handle.shared.fetch_connections.len(), 0);
+    session.stop().await;
+}
+
+// The peers that connect for a magnet while its metadata hook runs, one
+// taken before the torrent is built and one taken as it is, are on the list
+// the torrent's first run is founded on, and saved with it, as libtorrent
+// `torrent::set_metadata` keeps the peer list. They connect over uTP, from
+// the port they listen on, so the list has where to dial them.
+#[tokio::test(start_paused = true)]
+async fn the_peers_that_connect_while_the_hook_runs_join_the_torrents_list() {
+    use crate::peer_info_reader::tests::{MockPeer, metadata};
+
+    let (info, hashes) = metadata(10);
+    let v1 = hashes.v1.unwrap();
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let first: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let second: std::net::SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("late_peers_listed").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec![source]),
+            metadata_hook: Some(hook),
+            ..in_memory()
+        },
+    )
+    .await;
+    let over_utp = |from: std::net::SocketAddr| {
+        let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(v1) else {
+            panic!("the fetch is not registered");
+        };
+        let (mut checked, theirs) = incoming(&from.to_string(), v1);
+        checked.kind = crate::stream_connect::ConnectionKind::Utp;
+        let slot = session.connection_slots.try_accept().unwrap();
+        session.hand_to_fetch(&magnet, checked, slot, None);
+        theirs
+    };
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut source_peer = MockPeer::greet(stream, hashes).await;
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    learned.await.unwrap();
+
+    // One connects while the hook runs, and is answered by the fetch.
+    let _first_peer = MockPeer::answered(over_utp(first)).await;
+    // One connects as the hook returns, before the add goes on: the fetch
+    // takes it, before the torrent's build or after it.
+    let _ = answer.send(Ok(crate::AfterMetadata {
+        output_folder: dir.path().into(),
+        ..Default::default()
+    }));
+    let second_stream = over_utp(second);
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    let _second_peer = MockPeer::answered(second_stream).await;
+
+    let saved = handle.resume_peers().unwrap();
+    for addr in [source, first, second] {
+        assert!(saved.peers.contains(&addr), "{addr}: {saved:?}");
+    }
+    session.stop().await;
+}
+
 // A connection the fetch kept that the torrent refuses as it goes live, a
 // peer banned meanwhile, closes as one the torrent does not allow, and is
 // counted once.

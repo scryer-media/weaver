@@ -1019,3 +1019,42 @@ async fn weeding_forgets_the_peers_a_full_sort_would() {
     }
     assert!(checked > 0, "no run forgot a peer");
 }
+
+// A later list of the same torrent's peers joins by address: a peer on both
+// is one entry, which a save marks found elsewhere only when both said so;
+// a peer at an address banned here stays off; a new peer joins while the
+// list holds fewer than its bound, and not once it is full.
+#[test]
+fn a_later_list_joins_by_address_within_bans_and_the_bound() {
+    let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let banned: SocketAddr = "10.0.0.3:6881".parse().unwrap();
+    let new: SocketAddr = "10.0.0.4:6881".parse().unwrap();
+    let mut list = PeerList::resumed([named, found], &[found], [banned.ip()]);
+    list.join(PeerList::resumed(
+        [named, found, banned, new],
+        &[named, found],
+        [],
+    ));
+    assert_eq!(list.addrs(), vec![named, found, new]);
+    let saved = list.resume_peers();
+    assert_eq!(saved.found, vec![found]);
+    assert_eq!(saved.banned, vec![banned.ip()]);
+
+    let full = |i: usize| {
+        SocketAddr::from((
+            [
+                10,
+                1,
+                u8::try_from(i / 256).unwrap(),
+                u8::try_from(i % 256).unwrap(),
+            ],
+            6881,
+        ))
+    };
+    let mut list = PeerList::resumed((0..MAX_PAUSED_PEERLIST_SIZE).map(full), &[], []);
+    list.join(PeerList::resumed([full(0), new], &[], []));
+    let addrs = list.addrs();
+    assert_eq!(addrs.len(), MAX_PAUSED_PEERLIST_SIZE);
+    assert!(!addrs.contains(&new));
+}
