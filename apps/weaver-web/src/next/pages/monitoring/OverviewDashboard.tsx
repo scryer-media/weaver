@@ -34,6 +34,7 @@ import {
 import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import {
+  everyJobPaused,
   nothingDownloading,
   queuePageInput,
   queueSelection,
@@ -156,7 +157,12 @@ export function OverviewDashboard() {
   };
   const finishedCount = finished.complete + finished.partial + finished.failed;
   const up = providersUp(providers, t, now);
-  const block = downloadsState(isPaused, downloadBlock);
+  const held = downloadsState(isPaused, downloadBlock);
+  // Every job paused by itself holds the queue as a global pause does.
+  const block =
+    held.state === "running" && everyJobPaused(page.stateCounts)
+      ? { ...held, state: "paused" as const }
+      : held;
   const days = total?.days ?? [];
   const last30 = sumDays(days);
 

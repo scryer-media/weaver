@@ -1153,10 +1153,12 @@ export function DownloadsPage() {
       ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
       : page.isLoading
         ? t("next.downloads.fetchingQueue")
-        : // Jobs with nothing left to run are held, not a clear queue.
-          tabCounts.all > 0
-          ? t("status.paused")
-          : t("next.downloads.queueClear");
+        : tabCounts.all === 0
+          ? t("next.downloads.queueClear")
+          : // With nothing left to fetch, a job may still be unpacking.
+            tabCounts.paused === tabCounts.all
+            ? t("status.paused")
+            : t("next.downloads.leftShort", { size: formatSize(0) });
   const phoneSpeed = splitSpeed(
     (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
   );
@@ -1649,6 +1651,7 @@ export function DownloadsPage() {
             <EmptyState
               centered
               testId={testIds.queueEmpty}
+              help
               title={t("next.downloads.emptyTitle")}
               body={t(
                 torrentAdds
