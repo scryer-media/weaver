@@ -600,11 +600,21 @@ impl Session {
                 if metadata.info.info().private {
                     opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
                 }
+                // The peers still opening wait to be dialled as though their
+                // connection had closed now, as the torrent takes it once it
+                // opens. An SSL torrent takes no plain connection: those
+                // attempts are let go, and their peers are dialled under its
+                // identity at once.
+                let opening: &[SocketAddr] = if metadata.info.info().ssl_cert.is_some() {
+                    &[]
+                } else {
+                    &resolved_magnet.opening_at
+                };
                 let (kept, peers) = carried_over(
                     resolved_magnet.kept,
                     resolved_magnet
                         .peers
-                        .opening(&resolved_magnet.opening_at, tokio::time::Instant::now()),
+                        .opening(opening, tokio::time::Instant::now()),
                     metadata.info.info(),
                     handover
                         .as_ref()

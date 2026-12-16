@@ -760,3 +760,101 @@ async fn test_an_ssl_magnet_added_paused_stops_at_its_tracker() -> anyhow::Resul
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
     Ok(())
 }
+
+// A peer an SSL magnet's fetch was still dialling plain when the metadata
+// came is dialled under TLS at once: the plain attempt is let go, as an SSL
+// torrent takes no plain connection, so no wait to reconnect guards it.
+#[tokio::test(start_paused = true)]
+async fn test_an_ssl_magnet_dials_at_once_a_peer_its_fetch_was_opening_plain() -> anyhow::Result<()>
+{
+    use crate::peer_info_reader::tests::{Dialed, MockPeer};
+    setup_test_logging();
+    let ca = Ca::new("test_ssl_ca")?;
+    let t = SslTestTorrent::new("test_ssl_magnet_opening", &ca).await?;
+    let info = Bytes::from(
+        crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?
+            .info
+            .raw_bytes
+            .as_ref()
+            .to_vec(),
+    );
+    let (tx, mut dials) = tokio::sync::mpsc::unbounded_channel();
+    let out = TempDir::with_prefix("test_ssl_magnet_opening_out")?;
+    let session = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            socket_factory: Arc::new(Dialed(tx)),
+            encryption: crate::mse::EncryptionPolicy::Disabled,
+            connect: Some(crate::ConnectionOptions {
+                enable_tcp: true,
+                enable_utp: None,
+                utp_on_demand: false,
+                peer_opts: None,
+            }),
+            ..isolated_session_opts(false)
+        },
+    )
+    .await?;
+    let source: SocketAddr = "127.0.0.1:6881".parse()?;
+    let opening: SocketAddr = "127.0.0.2:6881".parse()?;
+    let magnet = format!(
+        "{}&x.pe={source}&x.pe={opening}",
+        super::e2e_tracker_announces::magnet_of(&t.torrent)?
+    );
+    let start = tokio::time::Instant::now();
+    let add = session.add_torrent(
+        AddTorrent::from_url(magnet),
+        Some(AddTorrentOptions {
+            metadata_hook: Some(crate::test_support::answering_hook(crate::AfterMetadata {
+                ssl_identity: Some(ca.peer("downloader", &t)?),
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }),
+    );
+    // The source serves the metadata; the other peer takes the plain dial
+    // and never answers it, so it is still opening as the metadata comes.
+    let peers = async {
+        let mut plain = Vec::new();
+        let mut served = None;
+        while served.is_none() {
+            let (addr, stream) = dials.recv().await.context("no dial")?;
+            if addr == source {
+                let mut peer = MockPeer::greet(stream, t.info_hashes).await;
+                peer.send_extended_handshake(u32::try_from(info.len())?)
+                    .await;
+                let (_, piece) = peer.read_until_metadata_request().await;
+                peer.send_piece(&info, piece.context("no metadata request")?)
+                    .await;
+                served = Some(peer);
+            } else {
+                assert_eq!(addr, opening);
+                plain.push(stream);
+            }
+        }
+        anyhow::Ok((plain, served))
+    };
+    let (added, peers) = tokio::join!(add, peers);
+    let _handle = added?.into_handle().context("expected a handle")?;
+    let (plain, _served) = peers?;
+    assert_eq!(plain.len(), 1, "the fetch dialled the other peer plain");
+
+    // The next dial to it carries a ClientHello naming the torrent.
+    let stream = loop {
+        let (addr, stream) = dials.recv().await.context("no dial")?;
+        if addr == opening {
+            break stream;
+        }
+    };
+    let hello =
+        tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    let sni = hello
+        .client_hello()
+        .server_name()
+        .context("no server name")?
+        .to_owned();
+    assert_eq!(SslTorrent::hash_named(&sni), Some(t.info_hash()));
+    assert_eq!(tokio::time::Instant::now(), start, "the clock advanced");
+    Ok(())
+}
