@@ -83,18 +83,18 @@ pub fn gen_input(seed: u64, len: usize, dist: Dist) -> Vec<u8> {
         match dist {
             Dist::Uniform => out.push(r as u8),
             Dist::CriticalHeavy => out.push(if r & 1 == 0 {
-                HOT[(r >> 8) as usize % HOT.len()]
+                HOT[((r >> 8) % HOT.len() as u64) as usize]
             } else {
                 (r >> 16) as u8
             }),
-            Dist::AllCritical => out.push(ALWAYS[(r >> 8) as usize % ALWAYS.len()]),
+            Dist::AllCritical => out.push(ALWAYS[((r >> 8) % ALWAYS.len() as u64) as usize]),
             Dist::EdgeHeavy => out.push(if r & 1 == 0 {
-                EDGE[(r >> 8) as usize % EDGE.len()]
+                EDGE[((r >> 8) % EDGE.len() as u64) as usize]
             } else {
                 (r >> 16) as u8
             }),
             Dist::Sparse => out.push(if r.is_multiple_of(61) {
-                HOT[(r >> 8) as usize % HOT.len()]
+                HOT[((r >> 8) % HOT.len() as u64) as usize]
             } else {
                 0x30 + ((r >> 16) as u8 % 64)
             }),
@@ -102,7 +102,7 @@ pub fn gen_input(seed: u64, len: usize, dist: Dist) -> Vec<u8> {
                 let byte = if r & 3 == 0 {
                     (r >> 8) as u8
                 } else {
-                    HOT[(r >> 8) as usize % HOT.len()]
+                    HOT[((r >> 8) % HOT.len() as u64) as usize]
                 };
                 let run = 1 + ((r >> 24) % 200) as usize;
                 for _ in 0..run.min(len - out.len()) {

@@ -1946,11 +1946,13 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
     use weaver_server_net_runtime::vpn_providers::{
         ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
     };
-    // A port nothing listens on once its listener is gone.
-    let addr = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap()
-    };
+    // The port of a connection this test holds open: nothing listens on it,
+    // and no other socket can take it while the requests are made.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let addr = held.local_addr().unwrap();
     let runtime = direct_runtime();
     runtime.set_allow_private_network(true);
     let http = RoutedProviderHttp {
@@ -1971,4 +1973,5 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
         assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_REFUSED");
     }
     runtime.stop_all().await;
+    drop(held);
 }

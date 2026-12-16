@@ -6,7 +6,11 @@
 // job runs, so both are estimates from each set's shape, made a little over
 // the packet sizes so the staging need is not under what is written.
 
-use weaver_posting::{FileParts, JobPlan, Par2Shape, par3_peak_bytes};
+use std::path::Path;
+
+use weaver_posting::{
+    FileParts, JobPlan, Par2Shape, PostCheckpoint, par2_names, par3_names, par3_peak_bytes,
+};
 
 // A PAR2 packet's header.
 const PACKET_HEADER: u64 = 64;
@@ -62,8 +66,8 @@ fn critical_copies(blocks: u32) -> u64 {
 
 // The size of each recovery file a plan's sets will have, the PAR2 index
 // then each volume, then the PAR3 index then each volume; and the most
-// staging holds of them while they are written.
-fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> (Vec<u64>, u64) {
+// staging holds of each set while it is written, PAR2 then PAR3.
+fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> (Vec<u64>, [u64; 2]) {
     let mut sizes = Vec::new();
     if let Some(shape) = &plan.par2 {
         let critical = critical_bytes(posted, shape);
@@ -73,9 +77,9 @@ fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> (Vec<u64>, u64) {
             critical_copies(blocks) * critical + CREATOR + u64::from(blocks) * slice
         }));
     }
-    let mut staged: u64 = sizes.iter().sum();
+    let mut staged = [sizes.iter().sum(), 0];
     if let (Some(shape), Some(par3)) = (&plan.par3, plan.par3_sizes()) {
-        staged += par3_peak_bytes(shape, &par3);
+        staged[1] = par3_peak_bytes(shape, &par3);
         sizes.extend(par3);
     }
     (sizes, staged)
@@ -103,7 +107,7 @@ impl PlanSize {
         let parts =
             |size: u64| FileParts::new(size, article).map_or(0, |parts| u64::from(parts.count()));
         let posted = posted(plan);
-        let (recovery, recovery_staging_bytes) = recovery_sizes(plan, &posted);
+        let (recovery, staged) = recovery_sizes(plan, &posted);
         Self {
             files: plan.files.len(),
             payload_bytes: posted.iter().map(|&(_, size)| size).sum(),
@@ -114,7 +118,7 @@ impl PlanSize {
                 .archive
                 .as_ref()
                 .map_or(0, |archive| archive.estimate_bytes),
-            recovery_staging_bytes,
+            recovery_staging_bytes: staged.iter().sum(),
         }
     }
 
@@ -133,12 +137,62 @@ impl PlanSize {
     }
 }
 
+// What staging must still take for a run of `plan` that carries on from
+// `checkpoint` over the job's own folder `dir`. A part the checkpoint lists
+// whole and that is there at its size is read again, not written; what is
+// there of any other is carried on or deleted before it is written again,
+// so its bytes are the run's to use either way.
+pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &Path) -> u64 {
+    let listed = checkpoint.map_or(&[][..], |checkpoint| &checkpoint.staging);
+    let left = |names: &[String], most: u64| {
+        let (mut whole, mut held) = (true, 0u64);
+        for name in names {
+            let found = std::fs::symlink_metadata(dir.join(name))
+                .ok()
+                .filter(std::fs::Metadata::is_file);
+            whole &= found.as_ref().is_some_and(|found| {
+                listed
+                    .iter()
+                    .any(|file| &file.name == name && file.size == found.len())
+            });
+            held = held.saturating_add(found.as_ref().map_or(0, on_disk));
+        }
+        if whole { 0 } else { most.saturating_sub(held) }
+    };
+    let (_, [par2, par3]) = recovery_sizes(plan, &posted(plan));
+    let archive = plan.archive.as_ref().map_or(0, |archive| {
+        left(std::slice::from_ref(&archive.name), archive.estimate_bytes)
+    });
+    let par2 = plan
+        .par2
+        .as_ref()
+        .map_or(0, |shape| left(&par2_names(&plan.name, shape), par2));
+    let par3 = plan
+        .par3
+        .as_ref()
+        .map_or(0, |shape| left(&par3_names(&plan.name, shape), par3));
+    archive + par2 + par3
+}
+
+// The bytes of a file its disk holds: an archive is set to its whole length
+// before its members are written, and the part not yet written takes no
+// room where the filesystem keeps it as a hole.
+fn on_disk(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.len().min(meta.blocks().saturating_mul(512))
+    }
+    #[cfg(not(unix))]
+    meta.len()
+}
+
 #[cfg(test)]
 mod tests {
     use weaver_posting::recovery::{Par2Request, create_par2};
     use weaver_posting::{
         IdentityPlan, JobSeed, JobSettings, MIN_ARTICLE_BYTES, Obfuscation, PostCancel, Recovery,
-        plan_job,
+        RecoveryFile, plan_job,
     };
 
     use super::*;
@@ -247,5 +301,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    // What staging holds of a set is not asked for again: a set listed and
+    // there whole needs nothing, one cut short needs what is not there, and
+    // one whose files are gone needs all of it.
+    #[test]
+    fn staging_left_counts_what_the_job_holds() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = plan(root.path(), &[200_000, 70_000], &[1, 2, 4]);
+        let whole = PlanSize::of(&plan).staging_bytes();
+        let staging = tempfile::tempdir().unwrap();
+        let dir = staging.path();
+        assert_eq!(staging_left(&plan, None, dir), whole);
+
+        let names = par2_names(&plan.name, plan.par2.as_ref().unwrap());
+        let mut checkpoint = PostCheckpoint::default();
+        for name in &names {
+            std::fs::write(dir.join(name), vec![1; 4096]).unwrap();
+            checkpoint.staging.push(RecoveryFile {
+                name: name.clone(),
+                size: 4096,
+                blake3: [0; 32],
+            });
+        }
+        assert_eq!(staging_left(&plan, Some(&checkpoint), dir), 0);
+        // Not listed, the set is written again, over its own room.
+        let held: u64 = names
+            .iter()
+            .map(|name| on_disk(&std::fs::metadata(dir.join(name)).unwrap()))
+            .sum();
+        assert_eq!(staging_left(&plan, None, dir), whole.saturating_sub(held));
+        for name in &names {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        assert_eq!(staging_left(&plan, Some(&checkpoint), dir), whole);
     }
 }

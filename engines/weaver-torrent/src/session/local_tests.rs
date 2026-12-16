@@ -1268,6 +1268,256 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
     }
 }
 
+/// An announce table whose one tracker answered, naming `peers`.
+fn answered_naming(peers: Vec<std::net::SocketAddr>) -> Vec<crate::TrackerAnnounce> {
+    use crate::{AnnounceOk, LastAnnounce, TrackerAnnounce};
+    vec![TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Ok(AnnounceOk {
+                interval: std::time::Duration::from_secs(1800),
+                min_interval: std::time::Duration::from_secs(60),
+                seeders: None,
+                leechers: None,
+                downloaded: None,
+                peers,
+                warning: None,
+            }),
+        }),
+        ..Default::default()
+    }]
+}
+
+/// A connection of `fetch`'s to `addr`, dialled over `connector` as a
+/// fetch's connections are, kept up as long as libtorrent keeps a quiet
+/// one (`settings_pack::peer_timeout`).
+fn dial_for(
+    fetch: &Arc<crate::peer_info_reader::MetadataFetch>,
+    connector: &Arc<crate::stream_connect::StreamConnector>,
+    addr: std::net::SocketAddr,
+) -> tokio::task::JoinHandle<anyhow::Result<crate::peer_info_reader::Fetched>> {
+    let options = crate::peer_connection::PeerConnectionOptions {
+        read_write_timeout: Some(std::time::Duration::from_secs(120)),
+        ..Default::default()
+    };
+    tokio::spawn(crate::peer_info_reader::read_metainfo_from_peer(
+        addr,
+        Arc::new(crate::torrent_state::live::peers::PeerStates::founded_on(
+            crate::torrent_state::live::peers::PeerList::default(),
+            Default::default(),
+            0,
+        )),
+        crate::core::hash_id::Id20::new([1; 20]),
+        fetch.clone(),
+        Some(options),
+        crate::spawn_utils::BlockingSpawner::new(1),
+        connector.clone(),
+        "test".to_owned(),
+        crate::test_support::slots().try_open().unwrap(),
+    ))
+}
+
+/// An extended handshake naming ut_metadata and no metadata_size.
+fn naming_no_size() -> crate::peer_protocol::Message<'static> {
+    use crate::peer_protocol::extended::{ExtendedMessage, handshake::ExtendedHandshake};
+    crate::peer_protocol::Message::Extended(ExtendedMessage::Handshake(ExtendedHandshake::new()))
+}
+
+// The one peer the trackers named names ut_metadata and no metadata_size,
+// and rejects a request: it is fetching the metadata itself. The fetch
+// goes on from its trackers at the reject, to discovery or to waiting; the
+// peer stays connected and is asked again after its limit (libtorrent
+// `ut_metadata_peer_plugin::on_extended`, `dont_have`: a minute). Once it
+// names a size, or sends a piece, it may serve: a waiting fetch asks its
+// trackers again, and the metadata arrives over it.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_goes_on_when_its_one_named_peer_rejects_without_a_size() {
+    use super::FetchPhase::{Discovery, Trackers, Waiting};
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let peer_addr = reader::addr(1);
+    for discovery in [false, true] {
+        for by_piece in [false, true] {
+            let fetch = MetadataFetch::new(hashes, None);
+            let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![peer_addr]));
+            let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+            let follow = tokio::spawn(super::peer_sources::follow_fetch(
+                Some(table_rx),
+                fetch.unable.subscribe(),
+                discovery,
+                phase_tx,
+                None,
+            ));
+            let (connector, mut dials) = reader::connector().await;
+            let run = dial_for(&fetch, &connector, peer_addr);
+            let (dialled, stream) = dials.recv().await.unwrap();
+            assert_eq!(dialled, peer_addr);
+            let mut peer = reader::MockPeer::greet(stream, hashes).await;
+            peer.send(naming_no_size()).await;
+            assert_eq!(peer.next_request().await, Some(0));
+            assert_eq!(*phase.borrow(), Trackers);
+            assert!(fetch.unable.borrow().is_empty());
+
+            peer.send_reject(0).await;
+            let settled = if discovery { Discovery } else { Waiting };
+            phase.wait_for(|now| *now == settled).await.unwrap();
+            let rejected = tokio::time::Instant::now();
+            // Still connected, and asked again once its limit passed.
+            assert_eq!(peer.next_request().await, Some(0));
+            assert!(tokio::time::Instant::now() >= rejected + std::time::Duration::from_secs(60));
+
+            if by_piece {
+                peer.send_piece(&info, 0).await;
+            } else {
+                peer.send_extended_handshake(size).await;
+            }
+            let mut unable = fetch.unable.subscribe();
+            unable.wait_for(|unable| unable.is_empty()).await.unwrap();
+            if discovery {
+                // Gone on: the phase stays.
+                follow.await.unwrap();
+                assert_eq!(*phase.borrow(), Discovery);
+            } else {
+                phase.wait_for(|now| *now == Trackers).await.unwrap();
+                follow.abort();
+            }
+            if !by_piece {
+                peer.send_piece(&info, 0).await;
+            }
+            let Fetched::Metadata((_, info_bytes), _) = run.await.unwrap().unwrap() else {
+                panic!("no metadata, discovery {discovery}, by piece {by_piece}");
+            };
+            assert_eq!(info_bytes.as_ref(), info.as_ref());
+        }
+    }
+}
+
+// The one peer the trackers named shows the extension bit, then sends
+// keepalives and no extended handshake. The fetch goes on from its
+// trackers at the BitTorrent handshake's bound and not before, the peer
+// still connected; its late extended handshake naming ut_metadata shows it
+// may serve: a waiting fetch asks its trackers again, and the peer is asked
+// and gives the metadata.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_goes_on_when_its_one_named_peer_sends_no_extended_handshake_in_time() {
+    use super::FetchPhase::{Discovery, Trackers, Waiting};
+    use crate::peer_connection::DEFAULT_HANDSHAKE_TIMEOUT;
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+    use crate::peer_protocol::Message;
+    use std::time::Duration;
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let peer_addr = reader::addr(1);
+    for discovery in [false, true] {
+        let fetch = MetadataFetch::new(hashes, None);
+        let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![peer_addr]));
+        let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+        let follow = tokio::spawn(super::peer_sources::follow_fetch(
+            Some(table_rx),
+            fetch.unable.subscribe(),
+            discovery,
+            phase_tx,
+            None,
+        ));
+        let (connector, mut dials) = reader::connector().await;
+        let run = dial_for(&fetch, &connector, peer_addr);
+        let (_, stream) = dials.recv().await.unwrap();
+        let mut peer = reader::MockPeer::greet(stream, hashes).await;
+        while fetch.shaken() < 1 {
+            tokio::task::yield_now().await;
+        }
+        let shaken = tokio::time::Instant::now();
+
+        peer.send(Message::KeepAlive).await;
+        tokio::time::advance(DEFAULT_HANDSHAKE_TIMEOUT - Duration::from_millis(1)).await;
+        peer.send(Message::KeepAlive).await;
+        tokio::task::yield_now().await;
+        assert_eq!(*phase.borrow(), Trackers);
+        assert!(fetch.unable.borrow().is_empty());
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let settled = if discovery { Discovery } else { Waiting };
+        phase.wait_for(|now| *now == settled).await.unwrap();
+        assert_eq!(
+            tokio::time::Instant::now(),
+            shaken + DEFAULT_HANDSHAKE_TIMEOUT
+        );
+        assert_eq!(*fetch.unable.borrow(), [peer_addr].into());
+
+        peer.send_extended_handshake(size).await;
+        let mut unable = fetch.unable.subscribe();
+        unable.wait_for(|unable| unable.is_empty()).await.unwrap();
+        if discovery {
+            follow.await.unwrap();
+            assert_eq!(*phase.borrow(), Discovery);
+        } else {
+            phase.wait_for(|now| *now == Trackers).await.unwrap();
+            follow.abort();
+        }
+        let piece = peer.next_request().await.unwrap();
+        peer.send_piece(&info, piece).await;
+        let Fetched::Metadata((_, info_bytes), _) = run.await.unwrap().unwrap() else {
+            panic!("no metadata, discovery {discovery}");
+        };
+        assert_eq!(info_bytes.as_ref(), info.as_ref());
+    }
+}
+
+// The trackers named a peer that rejects without a size and one that has
+// the metadata: the fetch stays on its trackers throughout, and the
+// metadata arrives.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_stays_on_its_trackers_while_one_named_peer_of_two_rejects() {
+    use super::FetchPhase::Trackers;
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let (rejecting, good) = (reader::addr(1), reader::addr(2));
+    let fetch = MetadataFetch::new(hashes, None);
+    let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![rejecting, good]));
+    let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+    let follow = tokio::spawn(super::peer_sources::follow_fetch(
+        Some(table_rx),
+        fetch.unable.subscribe(),
+        true,
+        phase_tx,
+        None,
+    ));
+    let (connector, mut dials) = reader::connector().await;
+    let rejecting_run = dial_for(&fetch, &connector, rejecting);
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut first = reader::MockPeer::greet(stream, hashes).await;
+    first.send(naming_no_size()).await;
+    assert_eq!(first.next_request().await, Some(0));
+    first.send_reject(0).await;
+    let mut unable = fetch.unable.subscribe();
+    unable
+        .wait_for(|unable| unable.contains(&rejecting))
+        .await
+        .unwrap();
+    assert!(!phase.has_changed().unwrap());
+    assert_eq!(*phase.borrow_and_update(), Trackers);
+
+    let good_run = dial_for(&fetch, &connector, good);
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut second = reader::MockPeer::greet(stream, hashes).await;
+    second.send_extended_handshake(size).await;
+    let piece = second.next_request().await.unwrap();
+    second.send_piece(&info, piece).await;
+    let Fetched::Metadata((_, info_bytes), _) = good_run.await.unwrap().unwrap() else {
+        panic!("no metadata");
+    };
+    assert_eq!(info_bytes.as_ref(), info.as_ref());
+    assert!(!phase.has_changed().unwrap());
+    assert_eq!(*phase.borrow(), Trackers);
+    rejecting_run.abort();
+    follow.abort();
+}
+
 #[test]
 fn the_session_caps_utp_syns_without_setting_a_receive_buffer() {
     let mut utp = weaver_utp::SocketOpts::default();

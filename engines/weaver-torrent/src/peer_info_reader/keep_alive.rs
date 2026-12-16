@@ -533,7 +533,10 @@ async fn hold(
     listening: Arc<Mutex<Listening>>,
     unasked: Arc<AtomicU64>,
 ) -> Held {
-    match read_and_keep_alive(&mut kept, due, interval, timeout, stop, &listening, &unasked).await
+    match read_and_keep_alive(
+        &mut kept, due, interval, timeout, stop, &listening, &unasked,
+    )
+    .await
     {
         None => Held::Kept(kept),
         Some(reason) => {

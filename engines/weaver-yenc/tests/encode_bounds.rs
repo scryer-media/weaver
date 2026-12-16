@@ -53,11 +53,11 @@ mod guard {
             prot: i32,
             flags: i32,
             fd: i32,
-            off: i64,
+            off: std::ffi::c_long,
         ) -> *mut c_void;
         fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
         fn munmap(addr: *mut c_void, len: usize) -> i32;
-        fn sysconf(name: i32) -> i64;
+        fn sysconf(name: i32) -> std::ffi::c_long;
     }
 
     const PROT_NONE: i32 = 0;

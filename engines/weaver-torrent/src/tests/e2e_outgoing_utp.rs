@@ -481,7 +481,10 @@ async fn a_magnets_kept_utp_connection_runs_on_a_utp_thread_through_its_fetch_an
 -> anyhow::Result<()> {
     let client = magnet_downloaded_over("kept_utp_on_its_thread", ListenerMode::UtpOnly).await?;
     let [_, outgoing, _] = client.on_utp_threads();
-    assert!(outgoing > 0, "the fetch's connection ran off the uTP threads");
+    assert!(
+        outgoing > 0,
+        "the fetch's connection ran off the uTP threads"
+    );
     assert!(
         client.resumed_on_utp_threads() > 0,
         "the torrent took the fetch's connection up off the uTP threads"

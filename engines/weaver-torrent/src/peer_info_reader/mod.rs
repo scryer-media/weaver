@@ -41,8 +41,8 @@ use crate::{
     connection_slots::ConnectionSlot,
     dht::Dht,
     peer_connection::{
-        HandOver, HandedOver, PeerConnection, PeerConnectionHandler, PeerConnectionOptions,
-        WriterRequest,
+        DEFAULT_HANDSHAKE_TIMEOUT, HandOver, HandedOver, PeerConnection, PeerConnectionHandler,
+        PeerConnectionOptions, WriterRequest,
     },
     session::CheckedIncomingConnection,
     session::FetchPhase,
@@ -300,7 +300,10 @@ async fn read_metainfo_over(
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), crate::bencode::DeserializeError>,
     >();
     let (writer_tx, writer_rx) = tokio::sync::mpsc::unbounded_channel::<WriterRequest>();
-    let requests = Arc::new(Requests::new());
+    let requests = Arc::new(Requests::new(peer_connection_options.as_ref().map_or(
+        DEFAULT_HANDSHAKE_TIMEOUT,
+        PeerConnectionOptions::handshake_timeout,
+    )));
     let request_tx = writer_tx.clone();
     let transport = Arc::new(AtomicU8::new(0));
     let mut closing = Closing {
@@ -364,6 +367,11 @@ async fn read_metainfo_over(
         }
     };
     let mut connection_runner = Box::pin(connection_runner);
+    // The peer showed the extension bit and sent no extended handshake
+    // within the bound: the fetch marks it unable.
+    let silent = || {
+        fetch.found_silent(&standing, addr);
+    };
 
     let metadata = tokio::select! {
         biased;
@@ -390,7 +398,7 @@ async fn read_metainfo_over(
                 return Ok(Fetched::Metadata(metadata, None));
             }
         },
-        e = requests.send(&request_tx) => {
+        e = requests.send(&request_tx, &silent) => {
             closing.reason = CloseReason::Timeout;
             return Err(e);
         }
@@ -423,10 +431,28 @@ async fn read_metainfo_over(
                     return Err(e);
                 }
             }
-            hand_over(addr, request_tx, connection_runner, closing, slot, None, &home).await
+            hand_over(
+                addr,
+                request_tx,
+                connection_runner,
+                closing,
+                slot,
+                None,
+                &home,
+            )
+            .await
         })));
     }
-    hand_over(addr, request_tx, connection_runner, closing, slot, metadata, &home).await
+    hand_over(
+        addr,
+        request_tx,
+        connection_runner,
+        closing,
+        slot,
+        metadata,
+        &home,
+    )
+    .await
 }
 
 // Hands the connection over once its writer has sent what it holds and its
@@ -543,16 +569,47 @@ struct Standing {
     /// from, on the port its extended handshake stated. Set under the
     /// fetch's `standing` hold.
     listens_at: std::sync::OnceLock<SocketAddr>,
+    /// The fetch's [`Mark`] on the connection, as a `u8`. Set and cleared
+    /// under the fetch's `standing` hold.
+    mark: AtomicU8,
+    /// An extended handshake came. Set under the fetch's `standing` hold.
+    extended: AtomicBool,
+}
+
+/// Why a connection that stays open was marked unable to serve the
+/// metadata, until it shows it can ([`MetadataFetch::withdraw`]). The mark
+/// is the fetch's alone: the connection is asked, kept and closed for room
+/// as it would be without it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Mark {
+    None = 0,
+    /// It named no metadata_size and rejected a request: it is still
+    /// fetching the metadata itself.
+    Rejected = 1,
+    /// It showed the extension bit and sent no extended handshake within
+    /// the BitTorrent handshake's bound.
+    Silent = 2,
 }
 
 impl Standing {
     /// The addresses this connection keeps able: its own and where its peer
-    /// listens, once the peer named ut_metadata.
+    /// listens, once the peer named ut_metadata, and none while the fetch
+    /// marks it ([`Mark`]).
     fn keeps_able(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        let named = self.named_ut_metadata.get().copied();
+        let named = self
+            .named_ut_metadata
+            .get()
+            .copied()
+            .filter(|_| !self.marked());
         named
             .into_iter()
             .chain(named.and(self.listens_at.get().copied()))
+    }
+
+    /// The fetch marks the connection ([`Mark`]).
+    fn marked(&self) -> bool {
+        self.mark.load(Ordering::Relaxed) != Mark::None as u8
     }
 
     /// The peer names ut_metadata and no metadata_size.
@@ -566,12 +623,15 @@ impl Standing {
         }
     }
 
-    /// A peer that named no metadata_size rejected a request now.
-    fn rejected(&self, at: Instant) {
+    /// A peer that named no metadata_size rejected a request now. Whether
+    /// it was one.
+    fn rejected(&self, at: Instant) -> bool {
         let mut shown = self.shown.lock();
-        if matches!(*shown, Shown::NoSize | Shown::Rejected(_)) {
+        let rejected = matches!(*shown, Shown::NoSize | Shown::Rejected(_));
+        if rejected {
             *shown = Shown::Rejected(at);
         }
+        rejected
     }
 
     fn show(&self, shown: Shown) {
@@ -623,7 +683,16 @@ pub(crate) struct MetadataFetch {
     /// What each open connection showed it can give.
     standing: Mutex<Vec<Weak<Standing>>>,
     /// The peers found unable to serve the metadata, which decide when the
-    /// fetch goes on from its trackers ([`FetchPhase::of`]).
+    /// fetch goes on from its trackers ([`FetchPhase::of`]). A peer is found
+    /// so when its connection ends without the metadata, when it shows no
+    /// extension bit or names no ut_metadata, and, with its connection
+    /// open, when it named no metadata_size and rejects a request, or
+    /// showed the extension bit and sent no extended handshake within the
+    /// BitTorrent handshake's bound ([`Mark`]). A marked peer is unable no
+    /// more once it names a metadata_size, sends a piece, or, marked for no
+    /// extended handshake, sends one. libtorrent, Transmission and rqbit
+    /// have no trackers-first phase for this to settle: the set is
+    /// Weaver's own.
     pub(crate) unable: tokio::sync::watch::Sender<HashSet<SocketAddr>>,
 }
 
@@ -691,23 +760,106 @@ impl MetadataFetch {
     /// `standing`'s connection, to `addr`, named ut_metadata: `addr` is
     /// able, and so is where its peer listens when it connected to us and
     /// stated it ([`Self::listens_at`]). Both stay so while that connection
-    /// stands ([`Self::found_unable_by_failure`]). Decided under the same
-    /// hold.
-    fn names_ut_metadata(&self, standing: &Standing, addr: SocketAddr) -> bool {
+    /// stands unmarked ([`Self::found_unable_by_failure`]). The handshake
+    /// withdraws a [`Mark::Silent`], and a [`Mark::Rejected`] when it
+    /// `names_size`. Decided under the same hold.
+    fn names_ut_metadata(&self, standing: &Standing, addr: SocketAddr, names_size: bool) -> bool {
         let _all = self.standing.lock();
+        standing.extended.store(true, Ordering::Relaxed);
+        let mark = standing.mark.load(Ordering::Relaxed);
+        if mark == Mark::Silent as u8 || names_size {
+            standing.mark.store(Mark::None as u8, Ordering::Relaxed);
+        }
         let _ = standing.named_ut_metadata.set(addr);
         self.found_able_at(standing.keeps_able())
+    }
+
+    /// `standing`'s connection read an extended handshake that names no
+    /// ut_metadata: a [`Mark::Silent`] is withdrawn, the peer being found
+    /// unable for what the handshake names instead.
+    fn heard_extended(&self, standing: &Standing) {
+        let _all = self.standing.lock();
+        standing.extended.store(true, Ordering::Relaxed);
+        let _ = standing.mark.compare_exchange(
+            Mark::Silent as u8,
+            Mark::None as u8,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 
     /// `standing`'s peer, which connected to us, listens at `listen`: its
     /// address on the port it stated. Once it named ut_metadata, in either
     /// order, `listen` is able as its connection's own address is
     /// (libtorrent `peer_list::update_peer_port` takes the connection and
-    /// the entry at `listen` for one peer). Decided under the same hold.
+    /// the entry at `listen` for one peer), and unable while the fetch
+    /// marks the connection. Decided under the same hold.
     fn listens_at(&self, standing: &Standing, listen: SocketAddr) -> bool {
-        let _all = self.standing.lock();
+        let all = self.standing.lock();
         let _ = standing.listens_at.set(listen);
+        if standing.marked() {
+            return self.mark_at(&all, standing, std::iter::once(listen));
+        }
         self.found_able_at(standing.keeps_able())
+    }
+
+    /// `standing`'s connection, to `addr`, named no metadata_size and
+    /// rejected a request: it is marked unable ([`Mark::Rejected`]).
+    fn found_rejected(&self, standing: &Standing, addr: SocketAddr) -> bool {
+        let all = self.standing.lock();
+        standing.mark.store(Mark::Rejected as u8, Ordering::Relaxed);
+        self.mark_at(&all, standing, Self::addresses_of(standing, addr))
+    }
+
+    /// `standing`'s connection, to `addr`, showed the extension bit and no
+    /// extended handshake came within the bound: it is marked unable
+    /// ([`Mark::Silent`]), unless one came as the bound passed.
+    fn found_silent(&self, standing: &Standing, addr: SocketAddr) -> bool {
+        let all = self.standing.lock();
+        if standing.extended.load(Ordering::Relaxed) || standing.marked() {
+            return false;
+        }
+        standing.mark.store(Mark::Silent as u8, Ordering::Relaxed);
+        self.mark_at(&all, standing, Self::addresses_of(standing, addr))
+    }
+
+    /// `standing`'s connection, marked, sent a metadata piece: the mark is
+    /// withdrawn, and what it keeps able is able again.
+    fn withdraw(&self, standing: &Standing) -> bool {
+        let _all = self.standing.lock();
+        if !standing.marked() {
+            return false;
+        }
+        standing.mark.store(Mark::None as u8, Ordering::Relaxed);
+        self.found_able_at(standing.keeps_able())
+    }
+
+    /// The addresses of `standing`'s connection to `addr`: `addr`, and where
+    /// its peer listens when it stated it.
+    fn addresses_of(standing: &Standing, addr: SocketAddr) -> impl Iterator<Item = SocketAddr> {
+        std::iter::once(addr).chain(standing.listens_at.get().copied())
+    }
+
+    /// Each of `addrs` of the marked `standing` is unable, but one another
+    /// connection keeps able, which says more of the peer. Under the hold,
+    /// `all` being what it holds.
+    fn mark_at(
+        &self,
+        all: &[Weak<Standing>],
+        standing: &Standing,
+        addrs: impl Iterator<Item = SocketAddr>,
+    ) -> bool {
+        let kept = |addr: SocketAddr| {
+            all.iter().filter_map(Weak::upgrade).any(|other| {
+                !std::ptr::eq(Arc::as_ptr(&other), standing)
+                    && other.keeps_able().any(|kept| kept == addr)
+            })
+        };
+        self.unable.send_if_modified(|unable| {
+            addrs
+                .filter(|&addr| !kept(addr))
+                .fold(false, |added, addr| unable.insert(addr) | added)
+        })
     }
 
     /// Each of `addrs` is unable no more, in one change.
@@ -720,7 +872,8 @@ impl MetadataFetch {
     /// A connection to `addr` ended without the metadata: `addr` is found
     /// unable, unless a connection standing now named ut_metadata and is to
     /// `addr`, or is from a peer that listens at `addr`: that says more of
-    /// the peer than one that ended. Decided under the hold that
+    /// the peer than one that ended. One the fetch marks ([`Mark`]) keeps
+    /// nothing able until its mark is withdrawn. Decided under the hold that
     /// [`Self::names_ut_metadata`] and [`Self::listens_at`] take, so they
     /// cannot cross.
     pub(crate) fn found_unable_by_failure(&self, addr: SocketAddr) -> bool {
@@ -746,7 +899,7 @@ impl MetadataFetch {
     /// How many open connections finished their BitTorrent handshake and
     /// sent no extended handshake yet.
     #[cfg(test)]
-    fn shaken(&self) -> usize {
+    pub(crate) fn shaken(&self) -> usize {
         self.standing
             .lock()
             .iter()
@@ -776,6 +929,8 @@ impl MetadataFetch {
             evict: Notify::new(),
             named_ut_metadata: std::sync::OnceLock::new(),
             listens_at: std::sync::OnceLock::new(),
+            mark: AtomicU8::new(Mark::None as u8),
+            extended: AtomicBool::new(false),
         });
         let mut all = self.standing.lock();
         all.retain(|standing| standing.strong_count() > 0);
@@ -1027,10 +1182,16 @@ impl PieceSet {
 /// MAX_OUTSTANDING at a time. A peer that rejects a request, or whose
 /// metadata fails its hash check, is asked again on the same connection
 /// once its limit has passed; one that leaves a request unanswered for
-/// REQUEST_TIMEOUT loses its connection.
+/// REQUEST_TIMEOUT loses its connection. Its clock also says when a peer
+/// that showed the extension bit is overdue with its extended handshake.
 struct Requests {
     state: Mutex<RequestsState>,
     changed: Notify,
+    /// How long after its BitTorrent handshake a peer that showed the
+    /// extension bit has to send its extended handshake before the fetch
+    /// marks it unable: the BitTorrent handshake's own bound (libtorrent
+    /// `settings_pack::handshake_timeout`, [`DEFAULT_HANDSHAKE_TIMEOUT`]).
+    extended_bound: Duration,
 }
 
 struct RequestsState {
@@ -1040,18 +1201,47 @@ struct RequestsState {
     sent: HashMap<u32, Instant>,
     /// The metadata the peer fills, from its extended handshake on.
     set: Option<Arc<Mutex<PieceSet>>>,
+    /// When the extended handshake of a peer that showed the extension bit
+    /// is overdue, until it comes.
+    extended_by: Option<Instant>,
 }
 
 impl Requests {
-    fn new() -> Self {
+    fn new(extended_bound: Duration) -> Self {
         Self {
             state: Mutex::new(RequestsState {
                 limit: Instant::now(),
                 sent: HashMap::new(),
                 set: None,
+                extended_by: None,
             }),
             changed: Notify::new(),
+            extended_bound,
         }
+    }
+
+    /// The peer's BitTorrent handshake, showing the extension bit, ended
+    /// now: its extended handshake is due within the bound.
+    fn shaken(&self) {
+        self.state.lock().extended_by = Some(Instant::now() + self.extended_bound);
+        self.changed.notify_one();
+    }
+
+    /// The peer's extended handshake came: nothing is overdue.
+    fn heard_extended(&self) {
+        if self.state.lock().extended_by.take().is_some() {
+            self.changed.notify_one();
+        }
+    }
+
+    /// Whether the peer's extended handshake is overdue now; it is so once.
+    fn extended_overdue(&self) -> bool {
+        let mut state = self.state.lock();
+        let overdue = state.extended_by.is_some_and(|by| Instant::now() >= by);
+        if overdue {
+            state.extended_by = None;
+        }
+        overdue
     }
 
     fn set(&self) -> Option<Arc<Mutex<PieceSet>>> {
@@ -1102,9 +1292,13 @@ impl Requests {
 
     /// The pieces to ask for now, outstanding from here, once there are
     /// any. An error once a request has gone unanswered for
-    /// REQUEST_TIMEOUT.
-    async fn next(&self) -> anyhow::Result<Vec<u32>> {
+    /// REQUEST_TIMEOUT. Calls `silent` once the peer's extended handshake
+    /// is overdue.
+    async fn next(&self, silent: &(dyn Fn() + Send + Sync)) -> anyhow::Result<Vec<u32>> {
         loop {
+            if self.extended_overdue() {
+                silent();
+            }
             let wake = {
                 let mut state = self.state.lock();
                 let now = Instant::now();
@@ -1134,6 +1328,7 @@ impl Requests {
                     .map(|oldest| oldest + REQUEST_TIMEOUT)
                     .into_iter()
                     .chain(limit)
+                    .chain(state.extended_by)
                     .min()
             };
             match wake {
@@ -1148,11 +1343,16 @@ impl Requests {
         }
     }
 
-    /// Sends the peer's requests as they may go out. Ends when a request
-    /// times out or the connection's writer is gone.
-    async fn send(&self, writer_tx: &UnboundedSender<WriterRequest>) -> anyhow::Error {
+    /// Sends the peer's requests as they may go out, and calls `silent`
+    /// once its extended handshake is overdue. Ends when a request times
+    /// out or the connection's writer is gone.
+    async fn send(
+        &self,
+        writer_tx: &UnboundedSender<WriterRequest>,
+        silent: &(dyn Fn() + Send + Sync),
+    ) -> anyhow::Error {
         loop {
-            let pieces = match self.next().await {
+            let pieces = match self.next(silent).await {
                 Ok(pieces) => pieces,
                 Err(e) => return e,
             };
@@ -1290,6 +1490,7 @@ impl PeerConnectionHandler for Handler {
     ) -> anyhow::Result<()> {
         if handshake.supports_extended() {
             self.standing.show(Shown::Shaken(Instant::now()));
+            self.requests.shaken();
         } else {
             self.standing.show(Shown::NoUtMetadata);
             self.cannot_serve();
@@ -1331,9 +1532,14 @@ impl PeerConnectionHandler for Handler {
         let utdata = match msg {
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Data(utdata))) => utdata,
             // A Reject answers its request: the piece is not coming yet.
+            // From a peer that named no metadata_size it says the peer is
+            // fetching the metadata itself: the fetch marks it unable, and
+            // asks it again as before.
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Reject(piece))) => {
                 self.requests.rejected(piece);
-                self.standing.rejected(Instant::now());
+                if self.standing.rejected(Instant::now()) {
+                    self.fetch.found_rejected(&self.standing, self.addr);
+                }
                 return Ok(());
             }
             Message::Port(port) => {
@@ -1364,6 +1570,10 @@ impl PeerConnectionHandler for Handler {
             return Ok(());
         };
         self.standing.show(Shown::Source);
+        // A piece shows the peer can serve: a mark is withdrawn.
+        if self.standing.marked() {
+            self.fetch.withdraw(&self.standing);
+        }
         let recorded = set
             .lock()
             .record(&utdata, &self.requests, &self.fetch.info_hashes)?;
@@ -1400,6 +1610,7 @@ impl PeerConnectionHandler for Handler {
         &self,
         extended_handshake: &ExtendedHandshake<ByteBuf>,
     ) -> anyhow::Result<()> {
+        self.requests.heard_extended();
         // A peer fills one buffer, from the first extended handshake that
         // names ut_metadata on; a later one sizes it when it names a size
         // (libtorrent `ut_metadata_plugin::metadata_size` sizes the
@@ -1426,15 +1637,24 @@ impl PeerConnectionHandler for Handler {
         // connection and keeps the connection). A later handshake may name
         // it (BEP 10).
         if extended_handshake.m.ut_metadata.is_none() {
+            self.fetch.heard_extended(&self.standing);
             if self.requests.set().is_none() {
                 self.standing.show(Shown::NoUtMetadata);
                 self.cannot_serve();
             }
             return Ok(());
         }
-        // One that named none in an earlier handshake may serve it now: the
-        // fetch finds it unable no more.
-        self.fetch.names_ut_metadata(&self.standing, self.addr);
+        // A size the fetch takes in (libtorrent
+        // `ut_metadata_plugin::metadata_size` returns for a size `<= 0` or
+        // past its limit, and the peer stays).
+        let size = extended_handshake
+            .metadata_size
+            .filter(|&size| size > 0 && size <= MAX_METADATA_SIZE);
+        // One that named none in an earlier handshake may serve it now, as
+        // may one marked for no extended handshake; one marked for a reject
+        // once it names a size: the fetch finds it unable no more.
+        self.fetch
+            .names_ut_metadata(&self.standing, self.addr, size.is_some());
         self.peer_ut_metadata.store(true, Ordering::Relaxed);
         // A peer with no metadata_size, or one of zero, stays connected and
         // is asked as any other, for the first piece while the size is
@@ -1451,11 +1671,9 @@ impl PeerConnectionHandler for Handler {
             return Ok(());
         }
         // A size past what the fetch takes in is ignored, and the peer is
-        // asked as one that named none (libtorrent
-        // `ut_metadata_plugin::metadata_size` returns for a size `<= 0` or
-        // past its limit, and the peer stays).
-        let joined = match extended_handshake.metadata_size {
-            Some(metadata_size) if metadata_size > 0 && metadata_size <= MAX_METADATA_SIZE => {
+        // asked as one that named none.
+        let joined = match size {
+            Some(metadata_size) => {
                 let joined = self.fetch.join(metadata_size);
                 self.named_size.store(true, Ordering::Relaxed);
                 self.standing.show(Shown::Source);

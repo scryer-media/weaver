@@ -1983,8 +1983,20 @@ async fn an_announce_finds_a_hybrid_by_either_of_its_ids() {
     };
     for (hashes, found) in [
         (both, Some(hybrid.id())),
-        (super::InfoHashes { v1: Some(v1), v2: None }, Some(hybrid.id())),
-        (super::InfoHashes { v1: None, v2: Some(v2) }, Some(hybrid.id())),
+        (
+            super::InfoHashes {
+                v1: Some(v1),
+                v2: None,
+            },
+            Some(hybrid.id()),
+        ),
+        (
+            super::InfoHashes {
+                v1: None,
+                v2: Some(v2),
+            },
+            Some(hybrid.id()),
+        ),
         (unknown, None),
     ] {
         let info = super::PeerRxTorrentInfo {

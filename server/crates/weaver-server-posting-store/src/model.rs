@@ -149,6 +149,9 @@ pub struct UploadJobRow {
     // The folder its staging is in, fixed when it first started; none for
     // a job that never started, which has no staging.
     pub staging_dir: Option<String>,
+    // What its staging still needs, as the queue's pick reads it: what it
+    // was made with, none once it started, then what was last measured.
+    pub staging_bytes: u64,
     // The servers it chose to post to, in the order it takes them; empty
     // for every server that may post. Fixed when it was made.
     pub servers: Vec<u32>,

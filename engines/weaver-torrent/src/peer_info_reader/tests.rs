@@ -35,7 +35,9 @@ use crate::{
         AsyncReadVectoredIntoCompat, BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture,
         DatagramSocket, SocketFactory, StreamListener,
     },
-    peer_connection::{PeerConnectionHandler, PeerConnectionOptions, WriterRequest},
+    peer_connection::{
+        DEFAULT_HANDSHAKE_TIMEOUT, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
+    },
     peer_protocol::{
         Handshake, Message,
         extended::{
@@ -271,7 +273,7 @@ impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Watched<R> {
     }
 }
 
-pub(super) async fn connector() -> (
+pub(crate) async fn connector() -> (
     Arc<StreamConnector>,
     mpsc::UnboundedReceiver<(SocketAddr, DuplexStream)>,
 ) {
@@ -294,7 +296,7 @@ fn no_peers() -> Arc<PeerStates> {
     ))
 }
 
-pub(super) fn addr(port: u16) -> SocketAddr {
+pub(crate) fn addr(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
 
@@ -622,7 +624,7 @@ impl MockPeer {
         .await;
     }
 
-    pub(super) async fn send_reject(&mut self, piece: u32) {
+    pub(crate) async fn send_reject(&mut self, piece: u32) {
         self.send(Message::Extended(ExtendedMessage::UtMetadata(
             UtMetadata::Reject(piece),
         )))
@@ -804,7 +806,7 @@ fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<Writ
         fetch: fetch.clone(),
         writer_tx,
         result_tx: Mutex::new(None),
-        requests: Arc::new(Requests::new()),
+        requests: Arc::new(Requests::new(DEFAULT_HANDSHAKE_TIMEOUT)),
         client_name_and_version: "test".to_owned(),
         dht_node_named: Mutex::new(None),
         incoming: false,
@@ -959,7 +961,7 @@ async fn an_incoming_peer_keeps_able_only_its_own_ip_on_its_stated_port() {
 fn requested(handler: &Handler) -> Vec<u32> {
     handler
         .requests
-        .next()
+        .next(&|| {})
         .now_or_never()
         .map_or_default(|pieces| pieces.unwrap())
 }
@@ -1239,10 +1241,10 @@ type Found = oneshot::Receiver<Result<TorrentAndInfoBytes, crate::bencode::Deser
 fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Found) {
     let (writer_tx, writer_rx) = mpsc::unbounded_channel();
     let (result_tx, result_rx) = oneshot::channel();
-    let requests = Arc::new(Requests::new());
+    let requests = Arc::new(Requests::new(DEFAULT_HANDSHAKE_TIMEOUT));
     let sender = requests.clone();
     let request_tx = writer_tx.clone();
-    tokio::spawn(async move { sender.send(&request_tx).await });
+    tokio::spawn(async move { sender.send(&request_tx, &|| {}).await });
     let fetch = MetadataFetch::new(hashes_of(info), None);
     let handler = Handler {
         transport: Arc::default(),
@@ -1758,6 +1760,182 @@ async fn a_peer_that_names_ut_metadata_later_is_unable_no_more() {
 
     peer.on_extended_handshake(&naming(40_000)).unwrap();
     assert!(!unable.has_changed().unwrap());
+}
+
+async fn reject(peer: &Handler, piece: u32) {
+    peer.on_received_message(Message::Extended(ExtendedMessage::UtMetadata(
+        UtMetadata::Reject(piece),
+    )))
+    .await
+    .unwrap();
+}
+
+// A peer that named ut_metadata and no metadata_size and rejects a request
+// is fetching the metadata itself: the fetch marks it unable at the reject,
+// and while marked it keeps nothing able against a stale failed
+// connection. It is asked again after its limit as before. A later
+// handshake naming no size keeps the mark; one naming a size, or a piece it
+// sends, withdraws it, and the connection keeps its address able again.
+#[tokio::test(start_paused = true)]
+async fn a_peer_with_no_metadata_size_that_rejects_is_unable_until_it_shows_it_can_serve() {
+    let info = info_bytes(1);
+    let size = u32::try_from(info.len()).unwrap();
+    for by_piece in [false, true] {
+        let fetch = MetadataFetch::new(hashes_of(&info), None);
+        let mut unable = fetch.unable.subscribe();
+        let (peer, _writes) = handler(&fetch);
+        let (result_tx, result) = oneshot::channel();
+        *peer.result_tx.lock() = Some(result_tx);
+
+        peer.on_extended_handshake(&ExtendedHandshake::new())
+            .unwrap();
+        assert_eq!(requested(&peer), [0]);
+        // Named ut_metadata: it keeps its address able.
+        assert!(!fetch.found_unable_by_failure(addr(1)));
+        assert!(!unable.has_changed().unwrap());
+
+        reject(&peer, 0).await;
+        assert!(unable.has_changed().unwrap());
+        assert_eq!(*unable.borrow_and_update(), [addr(1)].into());
+        // Marked, it shields nothing: a stale failure marks its address.
+        assert!(fetch.found_able(addr(1)));
+        assert!(fetch.found_unable_by_failure(addr(1)));
+        unable.borrow_and_update();
+        // A handshake naming no size: still marked.
+        peer.on_extended_handshake(&ExtendedHandshake::new())
+            .unwrap();
+        assert!(!unable.has_changed().unwrap());
+
+        // Asked again once its limit has passed, on the same connection.
+        assert!(requested(&peer).is_empty());
+        tokio::time::advance(REJECTED_WAIT).await;
+        assert_eq!(requested(&peer), [0]);
+        if by_piece {
+            answer(&peer, &info, 0).await;
+        } else {
+            peer.on_extended_handshake(&naming(size)).unwrap();
+        }
+        assert!(unable.has_changed().unwrap(), "by piece {by_piece}");
+        assert!(unable.borrow_and_update().is_empty(), "by piece {by_piece}");
+        // Unmarked, it keeps its address able again.
+        assert!(!fetch.found_unable_by_failure(addr(1)));
+        if by_piece {
+            let (_, info_bytes) = result.await.unwrap().unwrap();
+            assert_eq!(info_bytes.as_ref(), &info[..]);
+        }
+    }
+}
+
+// A peer that sized the metadata is never marked for a reject.
+#[tokio::test]
+async fn a_peer_that_named_a_size_is_not_marked_for_a_reject() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, _writes) = handler(&fetch);
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert_eq!(requested(&peer), [0, 1]);
+    reject(&peer, 0).await;
+    assert!(fetch.unable.borrow().is_empty());
+    assert!(!fetch.found_unable_by_failure(addr(1)));
+}
+
+// A peer that showed the extension bit and sent no extended handshake within
+// the bound is marked unable, and while marked shields nothing; its late
+// extended handshake naming ut_metadata withdraws the mark, whether it
+// names a size or not, and one naming no ut_metadata leaves it unable for
+// that. A handshake in before the bound passes leaves nothing to mark.
+#[tokio::test]
+async fn a_peer_silent_past_the_bound_is_unable_until_its_extended_handshake_comes() {
+    let mut no_ut_metadata = naming(40_000);
+    no_ut_metadata.m.ut_metadata = None;
+    for (late, withdrawn) in [
+        (naming(40_000), true),
+        (ExtendedHandshake::new(), true),
+        (no_ut_metadata, false),
+    ] {
+        let fetch = MetadataFetch::new(metadata(10).1, None);
+        let (peer, _writes) = handler(&fetch);
+        assert!(fetch.found_silent(&peer.standing, peer.addr));
+        assert_eq!(*fetch.unable.borrow(), [addr(1)].into());
+        assert!(fetch.found_able(addr(1)));
+        assert!(fetch.found_unable_by_failure(addr(1)));
+
+        peer.on_extended_handshake(&late).unwrap();
+        if withdrawn {
+            assert!(fetch.unable.borrow().is_empty());
+            assert!(!fetch.found_unable_by_failure(addr(1)));
+        } else {
+            assert_eq!(*fetch.unable.borrow(), [addr(1)].into());
+        }
+        // The bound passing again changes nothing.
+        assert!(!fetch.found_silent(&peer.standing, peer.addr));
+    }
+
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, _writes) = handler(&fetch);
+    peer.on_extended_handshake(&ExtendedHandshake::new())
+        .unwrap();
+    assert!(!fetch.found_silent(&peer.standing, peer.addr));
+    assert!(fetch.unable.borrow().is_empty());
+}
+
+// The mark falls on the connection's address only where no other
+// connection keeps it able: a peer connected to us twice, once marked and
+// once able, stays able.
+#[tokio::test]
+async fn a_mark_spares_an_address_another_connection_keeps_able() {
+    let from = SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let listen = SocketAddr::from(([10, 0, 0, 1], 6881));
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let _able = incoming_names_ut_metadata(&fetch, from, listen.port(), false);
+    let (mut silent, _writes) = handler(&fetch);
+    silent.addr = listen;
+    assert!(!fetch.found_silent(&silent.standing, silent.addr));
+    assert!(fetch.unable.borrow().is_empty());
+
+    // An incoming peer marked for a reject marks where it listens too.
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, _writes) = incoming(&fetch, from);
+    let mut no_size = stating(listen.port().into(), true);
+    no_size.metadata_size = None;
+    peer.on_extended_handshake(&no_size).unwrap();
+    reject(&peer, 0).await;
+    assert_eq!(*fetch.unable.borrow(), [from, listen].into());
+}
+
+// The extended handshake is overdue the bound after the BitTorrent
+// handshake that showed the extension bit, and not before; the request
+// loop's own clock says so, once. One that comes in time leaves nothing
+// overdue.
+#[tokio::test(start_paused = true)]
+async fn the_extended_handshake_is_overdue_at_the_handshake_bound() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, _writes) = handler(&fetch);
+    let handshake = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
+    peer.on_handshake(handshake, crate::stream_connect::ConnectionKind::Tcp, false)
+        .unwrap();
+    let overdue = std::sync::atomic::AtomicUsize::new(0);
+    let silent = || {
+        overdue.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+    let mut next = Box::pin(peer.requests.next(&silent));
+    assert!((&mut next).now_or_never().is_none());
+    tokio::time::advance(DEFAULT_HANDSHAKE_TIMEOUT - Duration::from_millis(1)).await;
+    assert!((&mut next).now_or_never().is_none());
+    assert_eq!(overdue.load(std::sync::atomic::Ordering::Relaxed), 0);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert!((&mut next).now_or_never().is_none());
+    assert_eq!(overdue.load(std::sync::atomic::Ordering::Relaxed), 1);
+    tokio::time::advance(DEFAULT_HANDSHAKE_TIMEOUT).await;
+    assert!((&mut next).now_or_never().is_none());
+    assert_eq!(overdue.load(std::sync::atomic::Ordering::Relaxed), 1);
+    drop(next);
+
+    let (peer, _writes) = handler(&fetch);
+    let handshake = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
+    peer.on_handshake(handshake, crate::stream_connect::ConnectionKind::Tcp, false)
+        .unwrap();
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert!(peer.requests.state.lock().extended_by.is_none());
 }
 
 // At its connection cap the fetch closes, for a peer waiting to join, first

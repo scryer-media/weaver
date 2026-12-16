@@ -61,7 +61,7 @@ impl FileAttrs {
     }
 }
 
-fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
+pub(super) fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
     let since = meta
         .modified()
         .ok()?
