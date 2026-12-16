@@ -60,7 +60,7 @@ async fn checkpoint_cancelled_while_waiting_for_execution_does_not_write() {
         finished: Box::new(|result| assert!(result.is_err())),
     };
     let (_shutdown, stopped) = watch::channel(false);
-    let run = write.run(job, &db, stopped, &permits);
+    let run = write.run(job, &db, stopped, &permits, |_| {});
     tokio::pin!(run);
     assert!(
         std::future::poll_fn(|cx| {
@@ -686,6 +686,381 @@ async fn left_out_writes_past_the_cap_do_not_stall_the_writer() {
     completion.await.unwrap().unwrap();
     flush_lane_writer(&tx).await;
     assert_eq!(landed.lock().unwrap().last(), Some(&"later_held"));
+    drop(tx);
+    worker.await.unwrap();
+}
+
+// A checkpoint whose refusal callback panics leaves no job held: the panic
+// is recorded as its failure, the job leaves the held set, and a write of
+// several lanes after it takes the job in.
+#[tokio::test]
+async fn a_checkpoint_that_panics_leaves_its_job_unheld() {
+    let db = Database::open_in_memory().unwrap();
+    let job = JobId(4340);
+    let other = JobId(4341);
+    for job in [job, other] {
+        db.create_active_job(&postgres_sample_job(job)).unwrap();
+    }
+    reject_verdict(&db);
+    let mut failures = db.checkpoint_failures.subscribe();
+    db.try_queue_graph_checkpoint(job, move || CheckpointWrite {
+        delta: Some(Arc::new(checkpoint())),
+        control: CheckpointControl::default(),
+        blocked: Box::new(|_, _| panic!("refusal callback panics")),
+        finished: Box::new(|_| {}),
+    })
+    .unwrap();
+    failures
+        .wait_for(|failures| {
+            failures
+                .get(&job)
+                .is_some_and(|error| error.contains("panic"))
+        })
+        .await
+        .unwrap();
+    assert!(db.paused_checkpoints.borrow().is_empty());
+
+    let landed = Landed::default();
+    let (both, both_ran) = land_both(&landed);
+    db.try_queue_jobs_write(&[job, other], "both", both)
+        .unwrap();
+    assert_eq!(both_ran.await.unwrap(), BTreeSet::new());
+    let (later, later_ran) = land(&landed, "later");
+    db.try_queue_job_write(job, "later", later).unwrap();
+    later_ran.await.unwrap();
+    assert_eq!(*landed.lock().unwrap(), ["both", "later"]);
+    // A write of no lane runs once every write taken before it has ended.
+    let (no_lane, no_lane_ran) = land(&landed, "no_lane");
+    db.try_queue_write("no_lane", no_lane).unwrap();
+    no_lane_ran.await.unwrap();
+    assert_eq!(db.writes_unfinished(), 0);
+}
+
+// A checkpoint waiting to retry a failure that passes is left out of a write
+// of several lanes, as a held one is, while a write of no lane still waits
+// for it.
+#[tokio::test]
+async fn a_write_of_several_lanes_leaves_out_a_job_whose_checkpoint_waits_to_retry() {
+    let db = Database::open_in_memory().unwrap();
+    let job = JobId(4350);
+    let other = JobId(4351);
+    for job in [job, other] {
+        db.create_active_job(&postgres_sample_job(job)).unwrap();
+    }
+    // A failure the checkpoint retries and SQLite's own writer does not.
+    execute(
+        &db,
+        "CREATE TRIGGER busy_verdict BEFORE UPDATE OF feed_verdict ON active_jobs BEGIN SELECT RAISE(FAIL, 'deadlock detected'); END",
+        vec![],
+    );
+    let mut paused = db.paused_checkpoints.subscribe();
+    let control = CheckpointControl::default();
+    let retry = control.clone();
+    let (completed, completion) = oneshot::channel();
+    db.try_queue_graph_checkpoint(job, move || CheckpointWrite {
+        delta: Some(Arc::new(checkpoint())),
+        control: retry,
+        blocked: Box::new(|_, _| panic!("a failure that passes is not refused")),
+        finished: Box::new(move |result| {
+            let _ = completed.send(result);
+        }),
+    })
+    .unwrap();
+    paused
+        .wait_for(|paused| paused.get(&job) == Some(&CheckpointPause::Retrying))
+        .await
+        .unwrap();
+
+    let landed = Landed::default();
+    let (both, both_ran) = land_both(&landed);
+    db.try_queue_jobs_write(&[job, other], "both", both)
+        .unwrap();
+    assert_eq!(both_ran.await.unwrap(), BTreeSet::from([job]));
+
+    let (no_lane, no_lane_ran) = oneshot::channel();
+    db.try_queue_write("no_lane", move |db| {
+        let _ = no_lane.send(db.load_graph_checkpoint(job)?.is_some());
+        Ok(())
+    })
+    .unwrap();
+    execute(&db, "DROP TRIGGER busy_verdict", vec![]);
+    control.resume();
+    completion.await.unwrap().unwrap();
+    assert!(
+        no_lane_ran.await.unwrap(),
+        "the write of no lane waited for it"
+    );
+    assert!(db.paused_checkpoints.borrow().is_empty());
+    db.flush_write_queue().await.unwrap();
+}
+
+// A write of several lanes whose job lane has an unfinished write that is
+// not held waits for it, and then runs with that job in.
+#[tokio::test]
+async fn a_write_of_several_lanes_waits_for_an_unheld_predecessor_and_takes_its_job_in() {
+    let db = Database::open_in_memory().unwrap();
+    let (tx, worker) = spawn_lane_writer(&db, 2);
+    let send = |command| {
+        tx.try_send(QueuedWrite {
+            queued_at: Instant::now(),
+            command,
+        })
+        .unwrap();
+    };
+    let landed = Landed::default();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let earlier = {
+        let landed = Arc::clone(&landed);
+        move |_: &Database| {
+            let _ = gate.recv();
+            landed.lock().unwrap().push("earlier");
+            Ok(())
+        }
+    };
+    send(lane_write(Some(WriteLane::Job(4360)), earlier).command);
+    let (both, both_ran) = land_both(&landed);
+    send(DbWriteCommand::LanesWrite {
+        label: "both",
+        lanes: Arc::from([WriteLane::Job(4360), WriteLane::Job(4361)]),
+        op: Box::new(both),
+    });
+    let (marker, marker_ran) = land(&landed, "marker");
+    send(lane_write(Some(WriteLane::Job(4362)), marker).command);
+    marker_ran.await.unwrap();
+    assert_eq!(*landed.lock().unwrap(), ["marker"]);
+
+    open.send(()).unwrap();
+    assert_eq!(both_ran.await.unwrap(), BTreeSet::new());
+    assert_eq!(*landed.lock().unwrap(), ["marker", "earlier", "both"]);
+    flush_lane_writer(&tx).await;
+    drop(tx);
+    worker.await.unwrap();
+}
+
+// A write of several lanes still running holds back a later write on each
+// lane it wrote until it ends.
+#[tokio::test]
+async fn a_running_write_of_several_lanes_holds_back_later_writes_on_its_lanes() {
+    let db = Database::open_in_memory().unwrap();
+    let (tx, worker) = spawn_lane_writer(&db, 2);
+    let send = |command| {
+        tx.try_send(QueuedWrite {
+            queued_at: Instant::now(),
+            command,
+        })
+        .unwrap();
+    };
+    let landed = Landed::default();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let (started, running) = oneshot::channel();
+    let both = {
+        let landed = Arc::clone(&landed);
+        move |_: &Database, _: &BTreeSet<JobId>| {
+            let _ = started.send(());
+            let _ = gate.recv();
+            landed.lock().unwrap().push("both");
+            Ok(())
+        }
+    };
+    send(DbWriteCommand::LanesWrite {
+        label: "both",
+        lanes: Arc::from([WriteLane::Job(4370), WriteLane::Events]),
+        op: Box::new(both),
+    });
+    running.await.unwrap();
+    let (later_job, later_job_ran) = land(&landed, "later_job");
+    send(lane_write(Some(WriteLane::Job(4370)), later_job).command);
+    let (later_events, later_events_ran) = land(&landed, "later_events");
+    send(lane_write(Some(WriteLane::Events), later_events).command);
+    // One slot is the running write's; the marker takes the other once every
+    // write above has been taken.
+    let (marker, marker_ran) = land(&landed, "marker");
+    send(lane_write(Some(WriteLane::Job(4371)), marker).command);
+    marker_ran.await.unwrap();
+    assert_eq!(*landed.lock().unwrap(), ["marker"]);
+
+    open.send(()).unwrap();
+    later_job_ran.await.unwrap();
+    later_events_ran.await.unwrap();
+    let landed = landed.lock().unwrap().clone();
+    assert_eq!(landed[..2], ["marker", "both"]);
+    assert_eq!(landed.len(), 4);
+    flush_lane_writer(&tx).await;
+    drop(tx);
+    worker.await.unwrap();
+}
+
+// A write of several lanes whose op panics frees its lanes: later writes on
+// them run, and nothing of it stays in flight.
+#[tokio::test]
+async fn a_write_of_several_lanes_that_panics_frees_its_lanes() {
+    let db = Database::open_in_memory().unwrap();
+    let (tx, worker) = spawn_lane_writer(&db, 2);
+    let send = |command| {
+        tx.try_send(QueuedWrite {
+            queued_at: Instant::now(),
+            command,
+        })
+        .unwrap();
+    };
+    send(DbWriteCommand::LanesWrite {
+        label: "panics",
+        lanes: Arc::from([WriteLane::Job(4380), WriteLane::Job(4381)]),
+        op: Box::new(|_, _| panic!("a write of several lanes panics")),
+    });
+    let landed = Landed::default();
+    let (first, first_ran) = land(&landed, "first");
+    send(lane_write(Some(WriteLane::Job(4380)), first).command);
+    let (second, second_ran) = land(&landed, "second");
+    send(lane_write(Some(WriteLane::Job(4381)), second).command);
+    first_ran.await.unwrap();
+    second_ran.await.unwrap();
+    flush_lane_writer(&tx).await;
+    assert_eq!(db.writes_unfinished(), 0);
+    drop(tx);
+    worker.await.unwrap();
+}
+
+// A held job's later write waits through a write of several lanes that left
+// the job out and ended: it lands once the held checkpoint has, after it.
+#[tokio::test]
+async fn a_later_write_waits_through_a_write_that_left_its_job_out() {
+    let db = Database::open_in_memory().unwrap();
+    let held_job = JobId(4390);
+    let other = JobId(4391);
+    let marker = JobId(4392);
+    for job in [held_job, other, marker] {
+        db.create_active_job(&postgres_sample_job(job)).unwrap();
+    }
+    reject_verdict(&db);
+    let (tx, worker) = spawn_lane_writer(&db, 2);
+    let send = |command| {
+        tx.try_send(QueuedWrite {
+            queued_at: Instant::now(),
+            command,
+        })
+        .unwrap();
+    };
+    let (control, mut failures, completion, prepare) = held_checkpoint();
+    send(DbWriteCommand::GraphCheckpoint {
+        job_id: held_job,
+        prepare: Box::new(prepare),
+    });
+    failures.recv().await.unwrap();
+
+    let landed = Landed::default();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let (started, running) = oneshot::channel();
+    let both = {
+        let landed = Arc::clone(&landed);
+        move |_: &Database, left_out: &BTreeSet<JobId>| {
+            let _ = started.send(left_out.clone());
+            let _ = gate.recv();
+            landed.lock().unwrap().push("both");
+            Ok(())
+        }
+    };
+    send(DbWriteCommand::LanesWrite {
+        label: "both",
+        lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
+        op: Box::new(both),
+    });
+    assert_eq!(running.await.unwrap(), BTreeSet::from([held_job]));
+    // Its tail is the running write, which carries the held checkpoint.
+    let later = {
+        let landed = Arc::clone(&landed);
+        move |db: &Database| {
+            if db.load_graph_checkpoint(held_job)?.is_some() {
+                landed.lock().unwrap().push("later_held");
+            }
+            Ok(())
+        }
+    };
+    send(lane_write(Some(WriteLane::Job(held_job.0)), later).command);
+    let (marked, marker_ran) = land(&landed, "marker");
+    send(lane_write(Some(WriteLane::Job(marker.0)), marked).command);
+    marker_ran.await.unwrap();
+
+    open.send(()).unwrap();
+    let (no_lane, no_lane_ran) = land(&landed, "no_lane");
+    send(lane_write(None, no_lane).command);
+    no_lane_ran.await.unwrap();
+    assert_eq!(*landed.lock().unwrap(), ["marker", "both", "no_lane"]);
+
+    execute(&db, "DROP TRIGGER reject_verdict", vec![]);
+    control.resume();
+    completion.await.unwrap().unwrap();
+    flush_lane_writer(&tx).await;
+    assert_eq!(
+        *landed.lock().unwrap(),
+        ["marker", "both", "no_lane", "later_held"]
+    );
+    drop(tx);
+    worker.await.unwrap();
+}
+
+// A write of several lanes that names a lane twice takes it once; one that
+// names none is a barrier.
+#[tokio::test]
+async fn the_writer_takes_each_lane_of_a_write_once_and_none_as_a_barrier() {
+    let db = Database::open_in_memory().unwrap();
+    let (tx, worker) = spawn_lane_writer(&db, 2);
+    let send = |command| {
+        tx.try_send(QueuedWrite {
+            queued_at: Instant::now(),
+            command,
+        })
+        .unwrap();
+    };
+    let landed = Landed::default();
+    let (twice, twice_ran) = land_both(&landed);
+    send(DbWriteCommand::LanesWrite {
+        label: "twice",
+        lanes: Arc::from([
+            WriteLane::Job(4400),
+            WriteLane::Job(4400),
+            WriteLane::Job(4401),
+        ]),
+        op: Box::new(twice),
+    });
+    let (after, after_ran) = land(&landed, "after");
+    send(lane_write(Some(WriteLane::Job(4400)), after).command);
+    assert_eq!(twice_ran.await.unwrap(), BTreeSet::new());
+    after_ran.await.unwrap();
+
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    let earlier = {
+        let landed = Arc::clone(&landed);
+        move |_: &Database| {
+            let _ = gate.recv();
+            landed.lock().unwrap().push("earlier");
+            Ok(())
+        }
+    };
+    send(lane_write(Some(WriteLane::Job(4402)), earlier).command);
+    let (none_done, none_ran) = oneshot::channel();
+    let none_op = {
+        let landed = Arc::clone(&landed);
+        move |_: &Database, _: &BTreeSet<JobId>| {
+            landed.lock().unwrap().push("none");
+            let _ = none_done.send(());
+            Ok(())
+        }
+    };
+    send(DbWriteCommand::LanesWrite {
+        label: "none",
+        lanes: Arc::from([]),
+        op: Box::new(none_op),
+    });
+    let (next, next_ran) = land(&landed, "next");
+    send(lane_write(Some(WriteLane::Job(4403)), next).command);
+    open.send(()).unwrap();
+    none_ran.await.unwrap();
+    next_ran.await.unwrap();
+    assert_eq!(
+        *landed.lock().unwrap(),
+        ["both", "after", "earlier", "none", "next"]
+    );
     drop(tx);
     worker.await.unwrap();
 }

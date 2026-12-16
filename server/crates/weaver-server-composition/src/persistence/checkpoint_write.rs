@@ -71,6 +71,9 @@ impl CheckpointWrite {
         db: &Database,
         shutdown: watch::Receiver<bool>,
         permits: &Arc<Semaphore>,
+        // Told after each attempt whether it failed in a way that passes, so
+        // the checkpoint waits to retry.
+        retrying: impl Fn(bool),
     ) -> Result<bool, String> {
         let delta = self.delta;
         let result = replay(
@@ -99,6 +102,7 @@ impl CheckpointWrite {
                 }
             },
             |revision, error| (self.blocked)(revision, &error.to_string()),
+            retrying,
         )
         .await;
         let reported = result.as_ref().copied().map_err(ToString::to_string);
@@ -133,6 +137,7 @@ async fn replay<F, Fut>(
     mut shutdown: watch::Receiver<bool>,
     mut write: F,
     blocked: impl Fn(u64, &StateError),
+    retrying: impl Fn(bool),
 ) -> Result<bool, StateError>
 where
     F: FnMut() -> Fut,
@@ -147,6 +152,8 @@ where
         }
         // A blocking database call retains ownership until it returns.
         let result = write().await;
+        // Retrying from a failure that passes until the next attempt ends.
+        retrying(result.as_ref().is_err_and(retryable));
         if control.cancelled() {
             return result.map(|()| false);
         }
