@@ -25,6 +25,7 @@ mod e2e_ssl;
 mod e2e_stream;
 pub(crate) mod e2e_tracker_announces;
 mod e2e_utp_interop;
+mod e2e_waste_announces;
 pub mod embedder_util;
 mod idle_wakes;
 pub mod test_util;
