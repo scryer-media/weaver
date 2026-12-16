@@ -3168,6 +3168,20 @@ async fn pex_added_at(
     peer: &mut crate::peer_info_reader::tests::MockPeer,
     ip: &str,
 ) -> Vec<String> {
+    pex_added_with_flags_at(peer, ip)
+        .await
+        .into_iter()
+        .map(|(addr, _)| addr)
+        .collect()
+}
+
+// The peers at `ip` the next PEX message `peer` reads adds, each as text
+// with the flags the message gives it; each keepalive before it is
+// answered.
+async fn pex_added_with_flags_at(
+    peer: &mut crate::peer_info_reader::tests::MockPeer,
+    ip: &str,
+) -> Vec<(String, u8)> {
     use crate::peer_protocol::{Message, extended::ExtendedMessage};
     let pex = loop {
         let (read, came) = peer
@@ -3190,7 +3204,10 @@ async fn pex_added_at(
         .split([',', '[', ']'])
         .map(str::trim)
         .filter(|peer| peer.starts_with(&format!("{ip}:")))
-        .map(|peer| peer.split(';').next().unwrap().to_owned())
+        .map(|peer| match peer.split_once(";flags=") {
+            Some((addr, flags)) => (addr.to_owned(), flags.parse().unwrap()),
+            None => (peer.to_owned(), 0),
+        })
         .collect()
 }
 
@@ -3262,6 +3279,103 @@ async fn pex_names_a_peer_once_where_it_listens_before_and_after_its_entry_moves
         pex_added_at(&mut told, "10.0.0.1").await,
         [listen.to_string()]
     );
+    session.stop().await;
+}
+
+// A connection made for a magnet's fetch and carried on under its torrent
+// keeps the encryption its handshake was made with: our PEX tells another
+// peer the carried peer takes encrypted connections, and its handshake is
+// counted once, by the fetch (libtorrent's metadata connection is the
+// torrent's one `bt_peer_connection`: `m_encrypted` is set at its
+// handshake, and `ut_pex_plugin::tick` reads `supports_encryption`).
+#[tokio::test(start_paused = true)]
+async fn a_fetch_connection_carried_to_its_torrent_keeps_its_encryption() {
+    use crate::{
+        buffers::ByteBuf,
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake, ut_pex::PEX_ENCRYPTION},
+        },
+        session_stats::swarm::{Direction, Encryption, Transport},
+    };
+    let (info, hashes) = metadata(10);
+    let v1 = hashes.v1.unwrap();
+    let dir = TempDir::with_prefix("fetch_carried_encryption").unwrap();
+    // The fetch's own peer is dialled and never answers.
+    let (session, _dials) = dialling(&dir).await;
+    session.set_encryption(crate::mse::EncryptionPolicy::Prefer);
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec!["127.0.0.9:6881".parse().unwrap()]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:6881".parse().unwrap();
+
+    let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(v1) else {
+        panic!("the fetch is not registered");
+    };
+    let (mut checked, theirs) = incoming(&from.to_string(), v1);
+    checked.encryption = crate::mse::Encryption::Rc4;
+    let slot = session.connection_slots.try_accept().unwrap();
+    session.hand_to_fetch(&magnet, checked, slot, None);
+    let mut carried = MockPeer::answered(theirs).await;
+    carried.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
+    carried
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = carried.read_until_metadata_request().await;
+    carried.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    let live = loop {
+        let changed = handle.next_state_change();
+        if let Some(live) = handle.live() {
+            break live;
+        }
+        changed.await;
+    };
+    // Where it listens, which our PEX names it at.
+    let mut listens = ExtendedHandshake::new();
+    listens.p = Some(u32::from(listen.port()));
+    carried
+        .send(Message::Extended(ExtendedMessage::Handshake(listens)))
+        .await;
+    let peers = live.peer_states();
+    while peers.with_peer(from.into(), |peer| peer.outgoing_address) != Some(Some(listen)) {
+        tokio::task::yield_now().await;
+    }
+    let _carried = kept_alive(carried);
+
+    let mut told = connected_from(
+        &session,
+        &live,
+        "10.0.0.9:50000".parse().unwrap(),
+        None,
+        0x80,
+    )
+    .await;
+    let added = pex_added_with_flags_at(&mut told, "10.0.0.1").await;
+    assert_eq!(added.len(), 1, "{added:?}");
+    let (at, flags) = &added[0];
+    assert_eq!(*at, listen.to_string());
+    assert_ne!(flags & PEX_ENCRYPTION, 0, "{added:?}");
+
+    let handshakes = session.stats.swarm.snapshot().handshakes;
+    assert_eq!(
+        handshakes[Transport::Tcp as usize][Direction::In as usize][Encryption::Rc4 as usize],
+        1
+    );
+    let rc4: u64 = handshakes
+        .iter()
+        .flatten()
+        .map(|by| by[Encryption::Rc4 as usize])
+        .sum();
+    assert_eq!(rc4, 1);
     session.stop().await;
 }
 

@@ -79,6 +79,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         self.state.peers.handshake_encryption(self.addr, encryption);
     }
 
+    fn on_resumed_encryption(&self, encryption: crate::mse::Encryption) {
+        self.state.peers.handshake_encryption(self.addr, encryption);
+    }
+
     async fn on_received_block(&self, block: Block) -> anyhow::Result<()> {
         // As a Piece message first (see `on_received_message`).
         if !self.first_message_received.swap(true, Ordering::Relaxed) {

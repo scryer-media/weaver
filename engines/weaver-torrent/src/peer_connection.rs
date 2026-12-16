@@ -105,6 +105,12 @@ pub trait PeerConnectionHandler {
     /// as `encryption` says; told right after
     /// [`Self::on_handshake`].
     fn on_handshake_encryption(&self, _encryption: Encryption) {}
+    /// The connection, carried over with its handshake done and counted
+    /// where it was made, is taken up here as `encryption` says; told right
+    /// after [`Self::on_handshake`] in place of
+    /// [`Self::on_handshake_encryption`], so the handshake is not counted
+    /// twice.
+    fn on_resumed_encryption(&self, _encryption: Encryption) {}
     fn should_send_bitfield(&self) -> bool;
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize>;
     /// The bitfield a connection opens with, in `buf`, and its length; none
@@ -1046,6 +1052,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .map_err(handler_error)?;
         if resumed.is_none() {
             self.handler.on_handshake_encryption(incoming.encryption);
+        } else {
+            self.handler.on_resumed_encryption(incoming.encryption);
         }
 
         self.manage_peer(ManagePeerArgs {
