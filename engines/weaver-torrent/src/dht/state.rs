@@ -825,10 +825,16 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
     // answer, torrent.cpp:2931-2944, v2.0.15), where its DHT started on a
     // route that already carried datagrams.
     fn request_peers_forever(self: Arc<Self>, is_v4: bool) -> tokio::task::JoinHandle<()> {
+        // Held by the task's future, so a task aborted before it first runs
+        // counts too.
+        #[cfg(test)]
+        let stop = CountsStop(self.dht.clone(), self.info_hash);
         spawn::<Error>(
             debug_span!(parent: None, "get_peers", is_v4, info_hash = format!("{:?}", self.info_hash)),
             "get_peers",
             async move {
+                #[cfg(test)]
+                let _stop = stop;
                 let entered = self.table(is_v4).read().entered();
                 let growth = self.dht.growth(is_v4);
                 let mut wait = announce_slot(&self.info_hash);
@@ -863,6 +869,9 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                     let reissue =
                         std::mem::replace(&mut first, false) && candidates.leans_on_routers;
                     let outcome = self.walk(candidates).await?;
+                    #[cfg(test)]
+                    self.dht
+                        .search_ended(self.info_hash, |ends| ends.walks += 1);
                     drop(turn);
                     trace!(?outcome, "search finished");
                     let now = tokio::time::Instant::now();
@@ -1604,9 +1613,54 @@ pub struct DhtState {
 
     // What the node sent, was sent and found.
     counts: DhtCounts,
+
+    // How each info hash's peer searches have ended, for a test to wait on.
+    #[cfg(test)]
+    search_ends: tokio::sync::watch::Sender<std::collections::HashMap<Id20, SearchEnds>>,
+}
+
+/// How the peer searches for one info hash have ended, as a test reads
+/// them ([`DhtState::search_ends`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SearchEnds {
+    /// Walks that ended, the queries a walk sends as it ends sent with
+    /// them.
+    pub(crate) walks: usize,
+    /// Searches that stopped: their task ended, as when the stream that
+    /// asked for them is dropped.
+    pub(crate) stopped: usize,
+}
+
+// Counts its search as stopped once the search's task ends, its future
+// dropped: an abort ([`RequestPeersStream`]'s drop) counts when it takes
+// effect, after which the search sends nothing more.
+#[cfg(test)]
+struct CountsStop(Arc<DhtState>, Id20);
+
+#[cfg(test)]
+impl Drop for CountsStop {
+    fn drop(&mut self) {
+        self.0.search_ended(self.1, |ends| ends.stopped += 1);
+    }
 }
 
 impl DhtState {
+    #[cfg(test)]
+    fn search_ended(&self, info_hash: Id20, end: impl FnOnce(&mut SearchEnds)) {
+        self.search_ends
+            .send_modify(|ends| end(ends.entry(info_hash).or_default()));
+    }
+
+    /// How each info hash's peer searches have ended so far, and as they
+    /// end.
+    #[cfg(test)]
+    pub(crate) fn search_ends(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::HashMap<Id20, SearchEnds>> {
+        self.search_ends.subscribe()
+    }
+
     fn new_internal(
         id: Id20,
         sender: UnboundedSender<WorkerSendRequest>,
@@ -1648,6 +1702,8 @@ impl DhtState {
             client_version,
             walk_admission: WalkAdmission::new(),
             counts: DhtCounts::default(),
+            #[cfg(test)]
+            search_ends: tokio::sync::watch::Sender::default(),
         }
     }
 

@@ -2235,6 +2235,35 @@ async fn asked_for_peers_by_now<S: crate::network::DatagramSocket + ?Sized>(
     node: &std::sync::Arc<S>,
     info_hash: crate::core::hash_id::Id20,
 ) -> anyhow::Result<bool> {
+    use crate::dht::bprotocol::MessageKind;
+    heard_by_now(session, node, |kind| {
+        matches!(kind, MessageKind::GetPeersRequest(request) if request.info_hash == info_hash)
+    })
+    .await
+}
+
+/// Whether `session`'s DHT sent `node` an announce_peer for `info_hash`
+/// before it answered a ping `node` sends it now, as
+/// [`asked_for_peers_by_now`].
+async fn announced_by_now<S: crate::network::DatagramSocket + ?Sized>(
+    session: &Session,
+    node: &std::sync::Arc<S>,
+    info_hash: crate::core::hash_id::Id20,
+) -> anyhow::Result<bool> {
+    use crate::dht::bprotocol::MessageKind;
+    heard_by_now(session, node, |kind| {
+        matches!(kind, MessageKind::AnnouncePeer(announce) if announce.info_hash == info_hash)
+    })
+    .await
+}
+
+/// Whether `session`'s DHT sent `node` a message `heard` holds of before it
+/// answered a ping `node` sends it now (see [`asked_for_peers_by_now`]).
+async fn heard_by_now<S: crate::network::DatagramSocket + ?Sized>(
+    session: &Session,
+    node: &std::sync::Arc<S>,
+    heard: impl Fn(&crate::dht::bprotocol::MessageKind<crate::bencode::ByteBufOwned>) -> bool,
+) -> anyhow::Result<bool> {
     use crate::bencode::ByteBufOwned;
     use crate::dht::bprotocol::{MessageKind, PingRequest, deserialize_message, serialize_message};
     let mut dht = session.get_dht().context("no DHT")?.listen_addr();
@@ -2253,7 +2282,7 @@ async fn asked_for_peers_by_now<S: crate::network::DatagramSocket + ?Sized>(
         }),
     )?;
     node.send_to(&ping, dht).await?;
-    let mut asked = false;
+    let mut seen = false;
     let mut buf = [0u8; 2048];
     loop {
         let (len, _) = node.recv_from(&mut buf).await?;
@@ -2261,11 +2290,8 @@ async fn asked_for_peers_by_now<S: crate::network::DatagramSocket + ?Sized>(
             continue;
         };
         match message.kind {
-            MessageKind::GetPeersRequest(request) if request.info_hash == info_hash => {
-                asked = true;
-            }
-            MessageKind::Response(_) if message.transaction_id == ping_id => return Ok(asked),
-            _ => {}
+            MessageKind::Response(_) if message.transaction_id == ping_id => return Ok(seen),
+            kind => seen |= heard(&kind),
         }
     }
 }
@@ -3177,6 +3203,44 @@ async fn dht_names<S: crate::network::DatagramSocket + ?Sized>(
     Ok(())
 }
 
+/// `node` answers the DHT's next get_peers for `info_hash` with a token and
+/// nothing else: no peers and no nodes, so a search that asked only `node`
+/// ends on the answer.
+async fn dht_gives_token<S: crate::network::DatagramSocket + ?Sized>(
+    node: &std::sync::Arc<S>,
+    info_hash: crate::core::hash_id::Id20,
+) -> anyhow::Result<()> {
+    use crate::dht::bprotocol::{MessageKind, Response, serialize_message};
+    let (transaction_id, dht) = next_get_peers(node, info_hash).await?;
+    let mut answer = Vec::new();
+    serialize_message(
+        &mut answer,
+        transaction_id,
+        None,
+        None,
+        MessageKind::Response(Response {
+            id: crate::core::hash_id::Id20::new([0x33; 20]),
+            token: Some(b"t".as_slice().into()),
+            ..Default::default()
+        }),
+    )?;
+    node.send_to(&answer, dht).await?;
+    Ok(())
+}
+
+/// Waits until `ends` shows `done` of the searches for `info_hash`.
+async fn searches_until(
+    ends: &mut tokio::sync::watch::Receiver<
+        std::collections::HashMap<crate::core::hash_id::Id20, crate::dht::SearchEnds>,
+    >,
+    info_hash: crate::core::hash_id::Id20,
+    done: impl Fn(&crate::dht::SearchEnds) -> bool,
+) -> anyhow::Result<()> {
+    ends.wait_for(|ends| ends.get(&info_hash).is_some_and(&done))
+        .await?;
+    Ok(())
+}
+
 /// Adds `magnet` to `session`, running, announcing to `url`. Returns the add
 /// and the view of its metadata fetch.
 async fn add_running_magnet(
@@ -3768,6 +3832,85 @@ async fn test_a_fetch_on_discovery_announces_nothing_on_local_discovery() -> any
     assert!(!add.is_finished());
     add.abort();
     session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A public magnet's fetch on discovery asks the DHT and announces itself to
+// no node: the node that answered its lookup with a token is sent no
+// announce_peer once the search has ended. A running torrent on the same
+// session, answered the same way, is announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fetch_on_discovery_announces_nothing_on_the_dht() -> anyhow::Result<()> {
+    setup_test_logging();
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_fetch_no_dht_announce_out")?;
+    // A port to tell, so a running torrent announces it.
+    let (session, _sent) = dht_and_lsd_session_on(
+        &out,
+        &node,
+        Some(ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+            announce_port: Some(6881),
+            ..Default::default()
+        }),
+    )
+    .await?;
+    let mut ends = session.get_dht().context("no DHT")?.search_ends();
+    let t = TestTorrent::new("test_fetch_no_dht_announce", 4096, 1024).await?;
+    let info_hash = info_hash_of(&t.torrent)?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+
+    let (add, mut view) = add_running_magnet(&session, magnet_of(&t.torrent)?, &url).await?;
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond(conn, REFUSED).await?;
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    dht_gives_token(&node, info_hash).await?;
+    // The search's walk has ended, and with it whatever it sends as it ends.
+    searches_until(&mut ends, info_hash, |ends| ends.walks >= 1).await?;
+    assert!(!announced_by_now(&session, &node, info_hash).await?);
+    assert!(!add.is_finished());
+
+    // A running torrent's search, given a token the same way, announces.
+    let running = TestTorrent::new("test_fetch_no_dht_announce_running", 4096, 1024).await?;
+    let running_hash = info_hash_of(&running.torrent)?;
+    let running_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let running_url = format!("http://{}/announce", running_tracker.local_addr()?);
+    let _running = add_running(&session, running.torrent.clone(), &running_url).await?;
+    dht_gives_token(&node, running_hash).await?;
+    searches_until(&mut ends, running_hash, |ends| ends.walks >= 1).await?;
+    assert!(announced_by_now(&session, &node, running_hash).await?);
+    assert!(!announced_by_now(&session, &node, info_hash).await?);
+    add.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// A private magnet's fetch that went on to the DHT finds its metadata on a
+// peer a node named. The metadata says private: the fetch's search has
+// ended, and the DHT asks the node nothing more for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_magnets_dht_search_ends_once_its_metadata_lands() -> anyhow::Result<()> {
+    setup_test_logging();
+    let scene = MagnetScene::new("test_private_dht_search_ends", true).await?;
+    let mut ends = scene.session.get_dht().context("no DHT")?.search_ends();
+    let (server, seeder) = serve_metadata(&scene.t.torrent).await?;
+
+    let handle = scene.add_found_on_the_dht(&[seeder]).await?;
+    assert!(handle.is_private());
+    // The fetch searched once per family; both searches have stopped.
+    searches_until(&mut ends, scene.info_hash, |ends| ends.stopped == 2).await?;
+    // A query the search sent before it stopped may still be on its way:
+    // the first ping passes it. Nothing is sent after the second.
+    asked_for_peers_by_now(&scene.session, &scene.node, scene.info_hash).await?;
+    live_run(&handle).await;
+    assert!(!asked_for_peers_by_now(&scene.session, &scene.node, scene.info_hash).await?);
+    assert_eq!(ends.borrow()[&scene.info_hash].stopped, 2);
+    server.abort();
+    scene.session.cancellation_token().cancel();
     Ok(())
 }
 
