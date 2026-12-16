@@ -49,7 +49,7 @@ use weaver_server_torrent_store::torrents::metainfo::same_web_seed_url;
 use weaver_server_torrent_store::torrents::metainfo::{self, tracker};
 pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_web_seeds};
 use weaver_server_torrent_store::torrents::model::{
-    MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
 };
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
@@ -330,19 +330,19 @@ enum Prepared {
 
 // The web seeds a magnet's link names (`ws=`), as it holds them until its
 // metainfo is in: each that reads as a web seed URL (`web_seed_url`) and is
-// within `MAX_PENDING_WEB_SEED_URL_BYTES`, as written, once, the first
-// `MAX_PENDING_WEB_SEEDS` of them. The add is never refused for them: those
+// within `MAX_ADDED_WEB_SEED_URL_BYTES`, as written, once, the first
+// `MAX_ADDED_WEB_SEEDS` of them. The add is never refused for them: those
 // left out are told in one line, with how many and why and no URL.
 fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
     let (mut long, mut invalid, mut past) = (0_usize, 0_usize, 0_usize);
     let mut kept: Vec<PendingWebSeed> = Vec::new();
     for url in urls {
-        if url.len() > MAX_PENDING_WEB_SEED_URL_BYTES {
+        if url.len() > MAX_ADDED_WEB_SEED_URL_BYTES {
             long += 1;
         } else if super::trackers::web_seed_url(url).is_err() {
             invalid += 1;
         } else if kept.iter().any(|seed| same_web_seed_url(&seed.url, url)) {
-        } else if kept.len() == MAX_PENDING_WEB_SEEDS {
+        } else if kept.len() == MAX_ADDED_WEB_SEEDS {
             past += 1;
         } else {
             kept.push(PendingWebSeed {
@@ -357,8 +357,8 @@ fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
             too_long = long,
             not_a_web_seed_url = invalid,
             past_the_limit = past,
-            max_url_bytes = MAX_PENDING_WEB_SEED_URL_BYTES,
-            max_web_seeds = MAX_PENDING_WEB_SEEDS,
+            max_url_bytes = MAX_ADDED_WEB_SEED_URL_BYTES,
+            max_web_seeds = MAX_ADDED_WEB_SEEDS,
             "a magnet's web seeds were left out"
         );
     }

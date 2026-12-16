@@ -3053,6 +3053,9 @@ fn web_seeds_changed(result: Result<(), ActionError>) -> Response {
         Ok(()) => ok(),
         Err(ActionError::NotFound(_)) => not_found(),
         Err(error @ ActionError::Conflict(_)) => text(StatusCode::CONFLICT, error.to_string()),
+        // A change past a bound is the caller's, answered as an invalid
+        // URL is.
+        Err(error @ ActionError::Invalid(_)) => text(StatusCode::BAD_REQUEST, error.to_string()),
         Err(error) => internal(error),
     }
 }

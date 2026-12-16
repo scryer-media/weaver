@@ -271,3 +271,34 @@ fn a_web_seed_edited_is_replaced_in_one_rewrite() {
     );
     assert_eq!(info_hash(&both), info_hash(&original));
 }
+
+// A rewrite that would pass what any torrent file may hold is told as
+// such, not given back as the metainfo unchanged: a metainfo just inside
+// `MAX_TORRENT_FILE_BYTES` takes no added seed that carries it past.
+#[test]
+fn a_web_seed_the_metainfo_would_not_hold_is_told() {
+    use super::metainfo::{WouldNotHold, try_web_seeds_edited};
+    use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
+
+    let bare = metainfo_around("", "8:url-list0:").len();
+    // The one seed the metainfo lists fills it to 50 bytes short of the
+    // bound, its length's digits counted.
+    let mut seed = MAX_TORRENT_FILE_BYTES - 50 - bare;
+    while bare + seed + seed.to_string().len() > MAX_TORRENT_FILE_BYTES - 50 {
+        seed -= 1;
+    }
+    let url = format!("http://a.example/{}", "a".repeat(seed - 17));
+    let original = metainfo_around("", &format!("8:url-list{}:{url}", url.len()));
+    assert!(original.len() <= MAX_TORRENT_FILE_BYTES - 50);
+    assert!(weaver_torrent::torrent_from_bytes(&original).is_ok());
+    let long = format!("http://b.example/{}", "b".repeat(100));
+    assert_eq!(
+        try_web_seeds_edited(&original, &[], &operators(&[&long])),
+        Err(WouldNotHold)
+    );
+    let small = metainfo_around("", "");
+    assert!(matches!(
+        try_web_seeds_edited(&small, &[], &operators(&[&long])),
+        Ok(Some(_))
+    ));
+}

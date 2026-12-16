@@ -629,11 +629,14 @@ pub struct PendingWebSeed {
     pub named_by: NamedBy,
 }
 
-/// The longest web seed URL a magnet holds before its metainfo, in bytes.
-pub const MAX_PENDING_WEB_SEED_URL_BYTES: usize = 8_192;
+/// The longest web seed URL a torrent is given beside its file's own list,
+/// in bytes: one its magnet link names, or one the operator adds, before
+/// its metainfo and after it.
+pub const MAX_ADDED_WEB_SEED_URL_BYTES: usize = 8_192;
 
-/// The most web seeds a magnet holds before its metainfo.
-pub const MAX_PENDING_WEB_SEEDS: usize = 100;
+/// The most web seeds a magnet holds before its metainfo: those its link
+/// names and those the operator adds.
+pub const MAX_ADDED_WEB_SEEDS: usize = 100;
 
 /// How a tracker's naming is stored.
 pub fn named_by_str(named_by: NamedBy) -> &'static str {

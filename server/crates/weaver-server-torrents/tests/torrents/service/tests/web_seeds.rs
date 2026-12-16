@@ -258,3 +258,56 @@ async fn a_web_seed_added_after_the_start_serves_the_torrent() {
     served.abort();
     proxies.network.shutdown().await;
 }
+
+// A web seed URL past `MAX_ADDED_WEB_SEED_URL_BYTES` is refused whole once
+// the torrent's metainfo is in, as it is before, by add and by edit: the
+// refusal names the bound and nothing of the change is kept. One at the
+// bound is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_web_seed_url_past_its_bound_is_refused_after_the_metadata() {
+    use weaver_server_torrent_store::torrents::model::MAX_ADDED_WEB_SEED_URL_BYTES;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("bounded", 1)))
+        })
+        .await
+        .unwrap();
+    let of_length = |bytes: usize| {
+        let head = "http://long.invalid/";
+        format!("{head}{}", "a".repeat(bytes - head.len()))
+    };
+    let refused = |result: Result<(), ActionError>| match result {
+        Err(ActionError::Invalid(message)) => {
+            assert!(message.contains(&MAX_ADDED_WEB_SEED_URL_BYTES.to_string()));
+        }
+        other => panic!("not refused as invalid: {other:?}"),
+    };
+    let over = of_length(MAX_ADDED_WEB_SEED_URL_BYTES + 1);
+    refused(
+        rig.service
+            .add_web_seeds(job_id, vec![ONE.to_owned(), over.clone()])
+            .await,
+    );
+    assert!(listed(&rig.service, job_id).await.is_empty());
+    rig.service
+        .add_web_seeds(job_id, values(&[ONE]))
+        .await
+        .unwrap();
+    refused(
+        rig.service
+            .edit_web_seed(job_id, ONE.to_owned(), over)
+            .await,
+    );
+    assert_eq!(listed(&rig.service, job_id).await, [ONE]);
+    let at = of_length(MAX_ADDED_WEB_SEED_URL_BYTES);
+    rig.service
+        .add_web_seeds(job_id, vec![at.clone()])
+        .await
+        .unwrap();
+    assert_eq!(listed(&rig.service, job_id).await, [ONE.to_owned(), at]);
+    rig.service.stop().await;
+}

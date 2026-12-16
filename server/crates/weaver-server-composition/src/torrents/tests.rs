@@ -520,7 +520,7 @@ fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
 #[test]
 fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     use crate::torrents::model::{
-        Adopted, MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+        Adopted, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
     };
     let db = Database::open_in_memory().unwrap();
     let seed = |url: &str, named_by| PendingWebSeed {
@@ -571,13 +571,13 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     assert!(db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
     assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), edited);
     // Past either bound nothing is written.
-    let many = (0..=MAX_PENDING_WEB_SEEDS)
+    let many = (0..=MAX_ADDED_WEB_SEEDS)
         .map(|n| seed(&format!("https://seed.invalid/{n}"), NamedBy::Operator))
         .collect::<Vec<_>>();
     assert!(db.set_torrent_pending_web_seeds(JobId(5), &many).is_err());
     let long = format!(
         "https://seed.invalid/{}",
-        "a".repeat(MAX_PENDING_WEB_SEED_URL_BYTES)
+        "a".repeat(MAX_ADDED_WEB_SEED_URL_BYTES)
     );
     assert!(
         db.set_torrent_pending_web_seeds(JobId(5), &[seed(&long, NamedBy::Operator)])

@@ -8,9 +8,9 @@ use weaver_server_db::persistence::{
 use weaver_server_settings::settings::model::tracker_host;
 
 use super::model::{
-    FilePriority, KeptIntent, MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS,
-    PendingWebSeed, TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEntry,
-    UnpackEnd, file_priorities_str, named_by_str,
+    FilePriority, KeptIntent, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEntry, UnpackEnd,
+    file_priorities_str, named_by_str,
 };
 use super::pieces::Kept;
 use super::queries::{
@@ -658,17 +658,17 @@ async fn insert_pending_web_seeds_tx(
 // A magnet's pending web seeds within their bounds: so many at most, and
 // no URL longer than the bound.
 fn check_pending_web_seeds(pending: &[PendingWebSeed]) -> Result<(), StateError> {
-    if pending.len() > MAX_PENDING_WEB_SEEDS {
+    if pending.len() > MAX_ADDED_WEB_SEEDS {
         return Err(StateError::Database(format!(
-            "a magnet holds at most {MAX_PENDING_WEB_SEEDS} web seeds before its metainfo"
+            "a magnet holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metainfo"
         )));
     }
     if pending
         .iter()
-        .any(|seed| seed.url.len() > MAX_PENDING_WEB_SEED_URL_BYTES)
+        .any(|seed| seed.url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
     {
         return Err(StateError::Database(format!(
-            "a web seed URL is at most {MAX_PENDING_WEB_SEED_URL_BYTES} bytes"
+            "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
         )));
     }
     Ok(())
