@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { torrentAddsOffered, type TorrentPresence } from "./torrents-shown.ts";
-
 /** Whether posting is on, and the upload jobs there are, as the server says. */
 export interface UploadPresence {
   /** The server has uploads; the Android app's has none. */
@@ -59,28 +57,26 @@ export function postingAddsOffered(
 }
 
 /**
- * Whether the Upload section shows: while posting is on, while torrents are
- * on and the server has uploads (a torrent can be made), and while any upload
- * job of either kind is left. Unknown until the server has said both; a failed
- * read is never taken for off.
+ * Whether the Upload section shows: while the server has uploads, since
+ * Usenet uploads are turned on from there, and while any upload job of
+ * either kind is left. Unknown until the server has said; a failed read is
+ * never taken for off.
  */
 export function uploadStateFrom(
   uploads: UploadPresence | null | undefined,
-  torrents: TorrentPresence | null | undefined,
 ): PostingState {
-  if (!uploads || !torrents) return "unknown";
-  return uploads.enabled ||
+  if (!uploads) return "unknown";
+  return uploads.available ||
+    uploads.enabled ||
     uploads.jobs ||
-    uploads.torrentJobs ||
-    (uploads.available && torrentAddsOffered(torrents))
+    uploads.torrentJobs
     ? "on"
     : "off";
 }
 
 /**
  * Whether the server can post and make torrents, turned on or not: only once
- * known to. What shows even while posting is off, its settings panel, shows
- * by this.
+ * known to.
  */
 export function uploadsAvailable(
   presence: UploadPresence | null | undefined,

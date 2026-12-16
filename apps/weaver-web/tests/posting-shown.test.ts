@@ -15,7 +15,6 @@ import {
   uploadStateFrom,
   type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
-import type { TorrentPresence } from "../src/next/data/torrents-shown.ts";
 import {
   connectionTestKey,
   EMPTY_LAYER,
@@ -85,35 +84,12 @@ test("posting shows and offers new jobs while on", () => {
   }
 });
 
-const torrents = (enabled: boolean): TorrentPresence => ({
-  available: true,
-  enabled,
-  jobs: false,
-  running: false,
-  windingDown: false,
-  windDown: null,
-});
-
-test("the Upload section shows while posting or torrents are on, or a job is left", () => {
-  assert.equal(uploadStateFrom(undefined, torrents(true)), "unknown");
-  assert.equal(uploadStateFrom(presence(true, false), undefined), "unknown");
-  assert.equal(uploadStateFrom(presence(false, false), torrents(false)), "off");
-  assert.equal(uploadStateFrom(presence(false, false), torrents(true)), "on");
-  assert.equal(uploadStateFrom(presence(true, false), torrents(false)), "on");
-  assert.equal(uploadStateFrom(presence(false, true), torrents(false)), "on");
-  // A torrent job left shows it while posting and torrents are off.
-  assert.equal(
-    uploadStateFrom(presence(false, false, true), torrents(false)),
-    "on",
-  );
-  // A server without torrents makes none, whatever its settings say.
-  assert.equal(
-    uploadStateFrom(presence(false, false), {
-      ...torrents(true),
-      available: false,
-    }),
-    "off",
-  );
+test("the Upload section shows while the server has uploads, or a job is left", () => {
+  assert.equal(uploadStateFrom(undefined), "unknown");
+  // Posting and torrents off: it still shows, to turn Usenet uploads on.
+  assert.equal(uploadStateFrom(presence(false, false)), "on");
+  assert.equal(uploadStateFrom(presence(true, false)), "on");
+  assert.equal(uploadStateFrom(presence(false, true)), "on");
 });
 
 test("a server without uploads offers none, and shows the section only for a job left", () => {
@@ -122,12 +98,9 @@ test("a server without uploads offers none, and shows the section only for a job
   assert.equal(uploadsAvailable(presence(false, false)), true);
   assert.equal(uploadsAvailable(none), false);
   // Torrents are on there, and still none is made.
-  assert.equal(uploadStateFrom(none, torrents(true)), "off");
-  assert.equal(
-    uploadStateFrom({ ...none, torrentJobs: true }, torrents(true)),
-    "on",
-  );
-  assert.equal(uploadStateFrom({ ...none, jobs: true }, torrents(true)), "on");
+  assert.equal(uploadStateFrom(none), "off");
+  assert.equal(uploadStateFrom({ ...none, torrentJobs: true }), "on");
+  assert.equal(uploadStateFrom({ ...none, jobs: true }), "on");
 });
 
 test("the server editor asks for no posting field while posting is hidden", () => {

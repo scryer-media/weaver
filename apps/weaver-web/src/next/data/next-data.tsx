@@ -590,7 +590,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // Posting rides the same reading, and is unknown, never off, the same way.
   const uploadPresence = useSettled(snapshot?.uploads, samePresence);
   const posting = postingStateFrom(uploadPresence);
-  const upload = uploadStateFrom(uploadPresence, torrentPresence);
+  const upload = uploadStateFrom(uploadPresence);
   const pageVisible = usePageVisible();
   useEffect(() => {
     if (pageVisible && torrentPresence === undefined && metricsQueryError) {
