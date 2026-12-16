@@ -357,6 +357,14 @@ impl FetchHandover {
                     std::sync::atomic::AtomicBool::new(true),
                 )),
         );
+        // A peer of a connection kept that says where it listens is listed
+        // there, as the fetch listed it.
+        let listing = Arc::downgrade(&peers);
+        kept.listened_by(Arc::new(move |from, listen| {
+            if let Some(peers) = listing.upgrade() {
+                let _ = peers.listens_at(from.into(), listen);
+            }
+        }));
         // Its connections still opening are kept as their handshakes end,
         // by the same task.
         let late = late.filter(|_| registration.is_some());

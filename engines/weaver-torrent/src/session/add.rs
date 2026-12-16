@@ -944,6 +944,23 @@ impl Session {
                 shared: minfo,
                 metadata: ArcSwapOption::new(Some(metadata.clone())),
             });
+            // A peer of a connection held through the check that says where
+            // it listens is listed there, as the torrent's own connection
+            // lists it once live.
+            let torrent = Arc::downgrade(&handle);
+            handle
+                .shared
+                .fetch_connections
+                .listened_by(Arc::new(move |from, listen| {
+                    let Some(torrent) = torrent.upgrade() else {
+                        return;
+                    };
+                    torrent.with_state(|state| {
+                        if let ManagedTorrentState::Initializing(init) = state {
+                            init.peer_listens_at(from, listen);
+                        }
+                    });
+                }));
 
             g.add_torrent(handle.clone(), id);
             (handle, metadata)

@@ -359,6 +359,18 @@ impl PeerList {
         }
     }
 
+    /// The peer listed at `from`, connected from there, said it listens at
+    /// `listen`: a save names it there, and a run founded on the list dials
+    /// it there, as [`PeerStates::listens_at`] gives a live entry its
+    /// address (libtorrent `peer_list::update_peer_port`). A peer not on the
+    /// list is not added.
+    pub(crate) fn listens_at(&mut self, from: SocketAddr, listen: SocketAddr) {
+        let from = PeerHandle::from(from);
+        if let Some(peer) = self.peers.iter_mut().find(|peer| peer.addr == from) {
+            peer.outgoing_address = Some(listen);
+        }
+    }
+
     /// Bans `ip` on a list no run holds: a peer at it rejoins the next run
     /// as no connect candidate, and is saved as its ban (libtorrent
     /// `peer_list::ban_peer`).
