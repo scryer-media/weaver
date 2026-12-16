@@ -24,7 +24,8 @@ import "@/next/theme.css";
 /*
  * The job page on synthetic data, as the app draws it: Downloads and History
  * with the job's pane beside or over them, and the job's own screen. One
- * download is running, one finished, and any other id is no job at all.
+ * download is running, one finished, one just finished and still answered
+ * from the queue, and any other id is no job at all.
  * `?path=` opens a screen, `?job=` a list's pane, and `?held` keeps the
  * job's snapshot from arriving, so it stays loading.
  * `?mode=LIGHT` draws the light palette. Nothing leaves the page.
@@ -41,6 +42,7 @@ const GB = 1024 ** 3;
 const now = Date.now();
 const LIVE = 7;
 const DONE = 12;
+const JUST_DONE = 13;
 
 // A download well on its way: two servers serving it, its recovery set skipped so far.
 const liveTotal = 30.8 * GB;
@@ -228,6 +230,13 @@ const snapshots: Record<number, unknown> = {
     ],
     downloadSummary: null,
   },
+};
+// The queue's record of a job that just ended: it names no finish time.
+const { completedAt: _, ...ended } = done;
+snapshots[JUST_DONE] = {
+  ...(snapshots[DONE] as object),
+  queueItem: { ...ended, id: JUST_DONE, status: "COMPLETED" },
+  historyItem: null,
 };
 const doneFiles = [
   ["Sintel 2160p.mkv", 4.6],

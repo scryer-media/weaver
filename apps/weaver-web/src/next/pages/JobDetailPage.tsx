@@ -911,6 +911,13 @@ export function JobDetail({
   // it, so whether the job is over comes from its status, not from where the
   // snapshot found it: pausing or cancelling a finished job means nothing.
   const terminal = done || failed || partial;
+  // A job that just ended is still answered from the queue, which keeps no
+  // finish time; its timeline does.
+  const completedAt =
+    job.completedAt ??
+    (terminal
+      ? normalizeGraphqlTimestamp(snapshot?.jobTimeline?.endedAt)
+      : null);
   const color = statusColor(progress.status);
   const percent = job.progress * 100;
   // While queued, the payload is what the download is out to bring, so a
@@ -929,8 +936,8 @@ export function JobDetail({
   const verified = stageIds.has("VERIFYING");
   const repaired = stageIds.has("REPAIRING");
   const elapsedMs =
-    job.createdAt && job.completedAt && job.completedAt >= job.createdAt
-      ? job.completedAt - job.createdAt
+    job.createdAt && completedAt && completedAt >= job.createdAt
+      ? completedAt - job.createdAt
       : null;
   const downloadMs = downloadingMs(snapshot?.jobTimeline);
   const savedBytes = Math.max(
@@ -955,12 +962,12 @@ export function JobDetail({
 
   const statusSentence = partial
     ? t("next.job.deliveredInPart", {
-        time: formatClockSeconds(job.completedAt),
+        time: formatClockSeconds(completedAt),
         reason: job.error || t("next.job.partialReason"),
       })
     : failed
       ? t("next.job.stopped", {
-          time: formatClockSeconds(job.completedAt),
+          time: formatClockSeconds(completedAt),
           reason: job.error || t("next.job.stoppedReason"),
         })
       : done && isTorrent
@@ -968,14 +975,13 @@ export function JobDetail({
           // for days: its own completion date, with no pipeline after it.
           t("next.job.finished", {
             time: formatDate(
-              normalizeGraphqlTimestamp(torrent?.completedAt) ??
-                job.completedAt,
+              normalizeGraphqlTimestamp(torrent?.completedAt) ?? completedAt,
             ),
           })
         : done
           ? [
               t("next.job.finished", {
-                time: formatClockSeconds(job.completedAt),
+                time: formatClockSeconds(completedAt),
               }),
               elapsedMs === null
                 ? null

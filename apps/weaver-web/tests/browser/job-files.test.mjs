@@ -254,3 +254,15 @@ test("a missing job names the list it was opened from, and its own screen offers
   assert.equal(errors.length, 0, errors.join("\n"));
   await context.close();
 });
+
+test("a job that just finished shows its finish time before History answers for it", async () => {
+  const { page, context, errors } = await openJob("/jobs/13", PHONE);
+  const line = page.getByText(/^Finished /);
+  await line.waitFor();
+  assert.match(
+    await line.innerText(),
+    /^Finished \d\d:\d\d:\d\d · 2m 48s end to end/,
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
