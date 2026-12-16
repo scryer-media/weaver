@@ -8,9 +8,10 @@ import {
   useRef,
   useState,
   type ComponentType,
+  type ReactNode,
 } from "react";
 import { JobScriptResults } from "@/next/components/JobScriptResults";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { useClient, useMutation, useQuery, useSubscription } from "urql";
 import {
   ACCEPT_HISTORY_DELETE_MUTATION,
@@ -62,6 +63,7 @@ import {
   Bar,
   DetailBlock,
   EmptyState,
+  Eyebrow,
   Field,
   MetricCell,
   MetricStrip,
@@ -506,6 +508,7 @@ export function JobDetail({
   // A tablet's header holds the title and the two main actions.
   const tablet = touch && !phone;
   const navigate = useNavigate();
+  const location = useLocation();
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
@@ -771,16 +774,76 @@ export function JobDetail({
       testId={testIds.shellBack}
     />
   );
-  // While the job loads or is missing, a tablet's header holds Back alone.
-  const plainBar = tablet ? (
-    <header className="flex min-h-[76px] flex-none items-center bg-wv-chrome pt-[env(safe-area-inset-top)] pl-1">
-      {backControl}
-    </header>
-  ) : undefined;
+  // While the job loads, the title and its state line are quiet bars of
+  // their own heights, so nothing moves when the job arrives.
+  const placeholderLines = (
+    <>
+      <span className="my-[4px] h-[20px] w-[min(60%,320px)] rounded-[6px] bg-wv-card-line" />
+      <span className="my-[5px] h-[10px] w-[min(35%,180px)] rounded-[5px] bg-wv-card-line" />
+    </>
+  );
+  const plainBar = (loading: boolean) =>
+    phone ? (
+      loading ? (
+        <PhoneTopBar back>
+          <div className="min-w-0 flex-1" />
+        </PhoneTopBar>
+      ) : undefined
+    ) : tablet ? (
+      <header
+        className={cn(
+          "flex min-h-[76px] flex-none items-center gap-2 bg-wv-chrome pt-[env(safe-area-inset-top)] pr-2",
+          beside ? "pl-6" : "pl-1",
+        )}
+      >
+        {backControl}
+        {loading ? (
+          <div
+            aria-hidden="true"
+            className="flex min-w-0 flex-1 flex-col gap-[3px] py-2"
+          >
+            {placeholderLines}
+          </div>
+        ) : null}
+      </header>
+    ) : undefined;
 
   if (!Number.isFinite(jobId) || (!job && !fetching)) {
+    if (touch) {
+      // Beside its list the list is the way back; over it, Back returns to
+      // the list it covers, named; on its own screen the bar's Back does.
+      const list =
+        beside || onBack === undefined
+          ? null
+          : location.pathname === "/history"
+            ? t("next.nav.history")
+            : t("next.nav.downloads");
+      return (
+        <Frame
+          title={t("next.job.title")}
+          note={`#${jobId}`}
+          phoneBar={beside ? <span /> : plainBar(false)}
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-app">
+            <EmptyState
+              centered
+              help
+              title={t("next.job.missingTitle")}
+              body={t("next.job.missingBody")}
+              action={
+                list === null ? undefined : (
+                  <SecondaryButton icon="back" onClick={onBack}>
+                    {list}
+                  </SecondaryButton>
+                )
+              }
+            />
+          </div>
+        </Frame>
+      );
+    }
     return (
-      <Frame title={t("next.job.title")} note={`#${jobId}`} phoneBar={plainBar}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             title={t("next.job.missingTitle")}
@@ -797,8 +860,36 @@ export function JobDetail({
   }
 
   if (!job) {
+    if (touch) {
+      // Quiet: the bars hold their place and the progress card its spot,
+      // with no words that the job would replace.
+      return (
+        <Frame
+          title={t("next.job.title")}
+          note={`#${jobId}`}
+          phoneBar={plainBar(true)}
+        >
+          <div
+            role="status"
+            aria-busy="true"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-app pt-1 pb-4"
+          >
+            <span className="sr-only">{t("next.common.loading")}</span>
+            {tablet ? null : (
+              <div
+                aria-hidden="true"
+                className="flex flex-none flex-col gap-[6px] px-7 pt-[6px] pb-4"
+              >
+                {placeholderLines}
+              </div>
+            )}
+            <div className="mx-3 mb-2 h-[132px] flex-none rounded-wv-card bg-wv-card" />
+          </div>
+        </Frame>
+      );
+    }
     return (
-      <Frame title={t("next.job.title")} note={`#${jobId}`} phoneBar={plainBar}>
+      <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
           <EmptyState
             loading
@@ -1588,6 +1679,54 @@ export function JobDetail({
     </div>
   );
 
+  const filesBlock = (
+    <JobOutputFiles
+      files={files}
+      fileTotal={fileTotal}
+      totalBytes={firstFiles?.totalBytes ?? 0}
+      outputDir={outputDir}
+      archived={entryArchived}
+      touch={touch}
+      more={
+        showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
+          <ShowMore
+            label={t("next.job.showMore")}
+            testId={jobIds.jobFilesShowMore}
+            disabled={loadingMore !== null}
+            onClick={() => {
+              void loadMoreFiles();
+            }}
+          />
+        ) : null
+      }
+      onDownload={downloadOutputFile}
+      onReport={setReport}
+    />
+  );
+  const routeFlow =
+    usenet || torrent !== null ? (
+      <JobRouteFlow
+        routes={
+          torrent !== null
+            ? [torrent.routeConsumer]
+            : providers.map((provider) => `server:${provider.serverId}`)
+        }
+        title={job.displayTitle || job.name}
+        onReport={setReport}
+        proxyEditor={(proxyId, onClose, onChanged) => (
+          <ProxyEditorFor
+            key={proxyId}
+            id={proxyId}
+            onClose={onClose}
+            onChanged={onChanged}
+          />
+        )}
+      />
+    ) : null;
+  // The figures under the progress: what came down, its integrity and the
+  // recovery set for usenet, the rate, and a torrent's upload.
+  const figureCount = 1 + (usenet ? 2 : 0) + (isTorrent ? 2 : 1);
+
   // A tablet's header: Back where the list is not beside it, the title and
   // the state, the way to end the job and its main action, and the menu.
   const tabletBar = (
@@ -1732,9 +1871,12 @@ export function JobDetail({
           </div>
         </div>
 
-        <MetricStrip min={168}>
-          <MetricCell
-            variant="stat"
+        {/* On touch a finished job's files come first, a live one's after its figures. */}
+        {touch && terminal ? filesBlock : null}
+
+        <JobFigures touch={touch} count={figureCount}>
+          <JobFigure
+            touch={touch}
             eyebrow={t("next.job.downloaded")}
             value={formatSize(job.downloadedBytes)}
             unit={
@@ -1755,8 +1897,8 @@ export function JobDetail({
           {/* PAR2 repair is a usenet job's; a torrent piece that fails its
               hash is fetched again and counted as wasted. */}
           {usenet ? (
-            <MetricCell
-              variant="stat"
+            <JobFigure
+              touch={touch}
               eyebrow={t("next.job.integrity")}
               value={
                 verified || terminal
@@ -1793,8 +1935,8 @@ export function JobDetail({
               over its time active once it ends, its rate while it runs. */}
           {isTorrent ? (
             <>
-              <MetricCell
-                variant="stat"
+              <JobFigure
+                touch={touch}
                 eyebrow={
                   terminal
                     ? t("next.job.averageDownloadSpeed")
@@ -1809,8 +1951,8 @@ export function JobDetail({
                 }
               />
               {/* It uploads for as long as it is held, so the average reads at any point. */}
-              <MetricCell
-                variant="stat"
+              <JobFigure
+                touch={touch}
                 eyebrow={t("next.job.averageUploadSpeed")}
                 value={
                   torrent === null ? EM_DASH : formatRate(torrent.uploadAvgBps)
@@ -1818,8 +1960,8 @@ export function JobDetail({
               />
             </>
           ) : (
-            <MetricCell
-              variant="stat"
+            <JobFigure
+              touch={touch}
               eyebrow={
                 terminal
                   ? t("next.job.averageDownloadSpeed")
@@ -1851,8 +1993,8 @@ export function JobDetail({
           )}
           {/* Only a usenet job has a recovery set to fetch or skip. */}
           {!usenet ? null : (
-            <MetricCell
-              variant="stat"
+            <JobFigure
+              touch={touch}
               eyebrow={
                 job.optionalRecoveryDownloadedBytes > 0
                   ? t("next.job.recovery")
@@ -1892,7 +2034,9 @@ export function JobDetail({
               }
             />
           )}
-        </MetricStrip>
+        </JobFigures>
+
+        {touch && !terminal ? filesBlock : null}
 
         {torrent ? (
           <TorrentDetail torrent={torrent} onReport={setReport} />
@@ -1917,34 +2061,13 @@ export function JobDetail({
               />
             ) : (
               <span className="text-[12.5px] text-wv-muted">
-                {t("next.job.noStages")}
+                {touch ? t("next.job.none") : t("next.job.noStages")}
               </span>
             )}
           </DetailBlock>
         ) : null}
 
-        <JobOutputFiles
-          files={files}
-          fileTotal={fileTotal}
-          totalBytes={firstFiles?.totalBytes ?? 0}
-          outputDir={outputDir}
-          archived={entryArchived}
-          touch={touch}
-          more={
-            showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
-              <ShowMore
-                label={t("next.job.showMore")}
-                testId={jobIds.jobFilesShowMore}
-                disabled={loadingMore !== null}
-                onClick={() => {
-                  void loadMoreFiles();
-                }}
-              />
-            ) : null
-          }
-          onDownload={downloadOutputFile}
-          onReport={setReport}
-        />
+        {touch ? null : filesBlock}
 
         <DetailBlock
           id="log"
@@ -1976,7 +2099,7 @@ export function JobDetail({
         >
           {events.length === 0 ? (
             <span className="text-[12.5px] text-wv-muted">
-              {t("next.job.noEvents")}
+              {touch ? t("next.job.none") : t("next.job.noEvents")}
             </span>
           ) : (
             <>
@@ -2024,29 +2147,14 @@ export function JobDetail({
 
         <JobScriptResults key={`${job.id}-${job.status}`} jobId={job.id} />
 
+        {/* On touch each route is a card across the page's width. */}
+        {touch ? routeFlow : null}
+
         <PanelGrid>
           {/* The routes the job leaves on, live: a torrent's own route, or
               the servers that served a usenet job (every server's before
               one has). Drawn once the torrent says which route it is on. */}
-          {usenet || torrent !== null ? (
-            <JobRouteFlow
-              routes={
-                torrent !== null
-                  ? [torrent.routeConsumer]
-                  : providers.map((provider) => `server:${provider.serverId}`)
-              }
-              title={job.displayTitle || job.name}
-              onReport={setReport}
-              proxyEditor={(proxyId, onClose, onChanged) => (
-                <ProxyEditorFor
-                  key={proxyId}
-                  id={proxyId}
-                  onClose={onClose}
-                  onChanged={onChanged}
-                />
-              )}
-            />
-          ) : null}
+          {touch ? null : routeFlow}
           {/* Posts, articles and newsgroups, and the NZB duplicate record:
               a usenet job's only. The posts' summary is kept once the job
               has one; until then the route above stands in its place. */}
@@ -2161,7 +2269,7 @@ export function JobDetail({
             >
               {providers.length === 0 ? (
                 <div className="text-[12.5px] leading-[1.5] text-wv-muted">
-                  {t("next.job.providersEmpty")}
+                  {touch ? t("next.job.none") : t("next.job.providersEmpty")}
                 </div>
               ) : (
                 providers.map((provider, index) => (
@@ -2589,6 +2697,101 @@ export function JobDetail({
         onDismiss={() => setRemovingTorrent(false)}
       />
     </Frame>
+  );
+}
+
+// The touch figures' columns by how many there are: four across from where
+// each keeps the desktop strip's 168px, three from where each keeps the same,
+// and two by two below, a lone last one taking the whole row.
+const TOUCH_FIGURE_COLUMNS: Record<number, string> = {
+  3: "grid-cols-2 [&>:last-child]:col-span-2 @min-[31.5rem]:grid-cols-3 @min-[31.5rem]:[&>:last-child]:col-span-1",
+  4: "grid-cols-2 @min-[42rem]:grid-cols-4",
+};
+
+/**
+ * The job's figures under its progress. On touch they are one card, laid out
+ * by the width the page gives them rather than the window's, since a pane is
+ * narrower than the window.
+ */
+function JobFigures({
+  touch,
+  count,
+  children,
+}: {
+  touch: boolean;
+  count: number;
+  children: ReactNode;
+}) {
+  if (!touch) return <MetricStrip min={168}>{children}</MetricStrip>;
+  return (
+    <div className="@container mx-3 mb-2 flex-none">
+      <div
+        className={cn(
+          "grid gap-px overflow-hidden rounded-wv-card bg-wv-card-line",
+          TOUCH_FIGURE_COLUMNS[count] ?? "grid-cols-2",
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One of the job's figures. On touch nothing is cut: the second part takes
+ * its own line where the cell is too narrow for both, and the note wraps.
+ */
+function JobFigure({
+  touch,
+  eyebrow,
+  value,
+  unit,
+  note,
+  valueClassName,
+}: {
+  touch: boolean;
+  eyebrow: string;
+  value: ReactNode;
+  unit?: ReactNode;
+  note?: ReactNode;
+  valueClassName?: string;
+}) {
+  if (!touch) {
+    return (
+      <MetricCell
+        variant="stat"
+        eyebrow={eyebrow}
+        value={value}
+        unit={unit}
+        note={note}
+        valueClassName={valueClassName}
+      />
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-[7px] bg-wv-card px-4 py-[14px]">
+      <Eyebrow tone="rail">{eyebrow}</Eyebrow>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-1">
+        <span
+          className={cn(
+            "min-w-0 text-[21px] leading-none font-semibold tracking-[-0.02em] [overflow-wrap:anywhere]",
+            valueClassName ?? "text-wv-fg",
+          )}
+        >
+          {value}
+        </span>
+        {unit === undefined ? null : (
+          <span className="text-[12px] whitespace-nowrap text-wv-muted">
+            {unit}
+          </span>
+        )}
+      </div>
+      {note === undefined ? null : (
+        <div className="font-wv-mono text-[10.5px] leading-[1.4] [overflow-wrap:anywhere] text-wv-faint">
+          {note}
+        </div>
+      )}
+    </div>
   );
 }
 

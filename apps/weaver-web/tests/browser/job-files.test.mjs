@@ -135,3 +135,122 @@ test("with a mouse on a wide screen the files keep their desktop rows, even insi
   assert.equal(errors.length, 0, errors.join("\n"));
   await context.close();
 });
+
+/** The job page fixture at `path`, under a finger, in a browser. */
+async function openJob(path, viewport) {
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: true,
+    userAgent: WEBVIEW,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // Nothing leaves the page, and nothing reaches a daemon.
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    return url.origin === baseUrl &&
+      !url.pathname.startsWith("/graphql") &&
+      !url.pathname.startsWith("/api")
+      ? route.continue()
+      : route.abort();
+  });
+  await page.goto(
+    `${baseUrl}/tests/browser/job-page.html?${new URLSearchParams({ path })}`,
+  );
+  return { page, context, errors };
+}
+
+/** What of the job's figures, or its stage labels, the page cuts off. */
+async function cutFigures(page) {
+  const cell = page.getByText("Downloaded", { exact: true }).first();
+  await cell.waitFor();
+  return cell.evaluate((eyebrow) => {
+    const grid = eyebrow.closest(".grid");
+    const cut = [];
+    for (const element of grid.querySelectorAll("*")) {
+      if (!element.textContent.trim() || element.children.length > 0) continue;
+      const box = element.getBoundingClientRect();
+      const cellBox = element.closest(".grid > *").getBoundingClientRect();
+      if (
+        element.scrollWidth > element.clientWidth + 1 ||
+        box.right > cellBox.right + 0.5
+      )
+        cut.push(element.textContent.trim());
+    }
+    for (const label of document.querySelectorAll("[title] span")) {
+      if (label.scrollHeight > label.clientHeight + 1 && label.textContent)
+        cut.push(label.textContent.trim());
+    }
+    return { width: grid.getBoundingClientRect().width, cut };
+  });
+}
+
+test("a job's figures and stage names show whole in a 448px and an 800px column", async () => {
+  for (const [viewport, width] of [
+    [{ width: 472, height: 900 }, 448],
+    [{ width: 912, height: 1280 }, 800],
+  ]) {
+    for (const path of ["/jobs/7", "/jobs/12", "/history?job=12"]) {
+      if (path.includes("?") && viewport.width < 600) continue;
+      const { page, context, errors } = await openJob(path, viewport);
+      const figures = await cutFigures(page);
+      assert.equal(figures.width, width, path);
+      assert.deepEqual(figures.cut, [], `${path} at ${width}px`);
+      assert.equal(errors.length, 0, errors.join("\n"));
+      await context.close();
+    }
+  }
+});
+
+test("in a tablet's job pane each route is its card, with Edit route a finger's size", async () => {
+  for (const viewport of [
+    { width: 1280, height: 800 },
+    { width: 800, height: 1280 },
+  ]) {
+    const { page, context, errors } = await openJob(
+      "/history?job=12",
+      viewport,
+    );
+    const network = page.locator("#network");
+    await network.getByText("No fallback").first().waitFor();
+    assert.equal(await network.getByText("Egress interfaces").count(), 0);
+    assert.equal(await network.getByText("Amsterdam").count(), 1);
+    const edit = await network
+      .getByRole("button", { name: "Edit route" })
+      .boundingBox();
+    assert.ok(edit.height >= 44 && edit.width >= 44);
+    assert.equal(errors.length, 0, errors.join("\n"));
+    await context.close();
+  }
+});
+
+test("a missing job names the list it was opened from, and its own screen offers only Back", async () => {
+  for (const [path, list] of [
+    ["/history?job=99", "History"],
+    ["/?job=99", "Downloads"],
+  ]) {
+    const { page, context, errors } = await openJob(path, {
+      width: 800,
+      height: 1280,
+    });
+    await page.getByText("No such job").waitFor();
+    const button = page.getByRole("button", { name: list, exact: true });
+    const box = await button.boundingBox();
+    assert.ok(box.height >= 44);
+    assert.equal(await page.getByText("Back to History").count(), 0);
+    await button.click();
+    await page.waitForURL((url) => !url.search.includes("job="));
+    assert.equal(errors.length, 0, errors.join("\n"));
+    await context.close();
+  }
+  const { page, context, errors } = await openJob("/jobs/99", PHONE);
+  await page.getByText("No such job").waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: /History|Downloads/ }).count(),
+    0,
+  );
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await context.close();
+});
