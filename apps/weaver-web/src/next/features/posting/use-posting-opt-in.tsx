@@ -9,7 +9,11 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Dialog } from "../../components/Dialog";
-import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import {
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+} from "../../components/controls";
 import {
   CONFIRM_ONCE,
   confirmOnceDismissed,
@@ -117,9 +121,13 @@ export function usePostingOptIn(): {
         testId={postingIds.optInDialog}
         footer={
           <>
-            <SecondaryButton onClick={close} testId={testIds.confirmDismiss}>
+            <DangerButton
+              onClick={close}
+              className="basis-full !border-wv-danger-border bg-wv-danger-bg hover:!border-wv-danger-border-hover hover:bg-wv-danger-bg-hover wv-touch:bg-wv-danger-bg"
+              testId={testIds.confirmDismiss}
+            >
               {t("action.cancel")}
-            </SecondaryButton>
+            </DangerButton>
             {/* The acknowledgement is a sentence: it wraps on its own line. */}
             <PrimaryButton
               onClick={() =>
