@@ -18,10 +18,24 @@ use crate::{Error, peer_connection::AnswerBacklog};
 
 use super::{
     peer::{PeerRx, PeerTx},
-    web_seed::{SeedLink, WEB_SEED_TICK, WebSeedConnection},
+    web_seed::{SeedLink, WEB_SEED_TICK, WebSeedConnection, WebSeedHandler},
 };
 
 use super::{Held, PeerFlowControl, PeerHandler, PeerLifetime, TorrentStateLive};
+use crate::{buffers::ByteBuf, peer_protocol::Piece};
+
+impl WebSeedHandler for &'_ PeerHandler {
+    async fn on_web_seed_block(
+        &self,
+        piece: Piece<ByteBuf<'_>>,
+        moved: u32,
+    ) -> anyhow::Result<()> {
+        use anyhow::Context;
+        self.on_received_piece_moved(piece, moved.into())
+            .await
+            .context("on_received_piece")
+    }
+}
 
 impl TorrentStateLive {
     /// Connects to the web seeds that are due every WEB_SEED_TICK, and as

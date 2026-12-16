@@ -738,6 +738,30 @@ struct Reached {
     client: reqwest::Client,
 }
 
+/// What a web seed's connection tells the torrent beyond what a peer's
+/// connection does.
+pub(crate) trait WebSeedHandler: PeerConnectionHandler {
+    /// A block the seed sent, `moved` of its bytes over HTTP, the rest the
+    /// zeros of a pad file made here, which count as nothing received
+    /// (libtorrent `web_peer_connection::incoming_zeroes`).
+    async fn on_web_seed_block(
+        &self,
+        piece: Piece<ByteBuf<'_>>,
+        moved: u32,
+    ) -> anyhow::Result<()> {
+        let _ = moved;
+        self.on_received_message(Message::Piece(piece)).await
+    }
+}
+
+/// A block read whole: its request, its bytes, and how many of them came
+/// over HTTP.
+struct Fetched {
+    request: Request,
+    data: Bytes,
+    moved: u32,
+}
+
 /// A connection to one web seed.
 pub(crate) struct WebSeedConnection<'a> {
     // Builds a client for each address a request is checked at.
@@ -801,11 +825,7 @@ impl<'a> WebSeedConnection<'a> {
     /// files it serves and does not choke, then fetches what `rx` asks for
     /// and hands each block back as a PIECE, until the torrent closes the
     /// connection or the seed fails.
-    pub async fn run<H: PeerConnectionHandler>(
-        &self,
-        handler: H,
-        mut rx: PeerRx,
-    ) -> crate::Result<()> {
+    pub async fn run<H: WebSeedHandler>(&self, handler: H, mut rx: PeerRx) -> crate::Result<()> {
         let anyhow = crate::Error::Anyhow;
         // A seed banned once its connection was opening is told nothing.
         if self.link.cancel.is_cancelled() {
@@ -829,12 +849,13 @@ impl<'a> WebSeedConnection<'a> {
             .await
             .map_err(anyhow)?;
 
-        let (blocks_tx, mut blocks_rx) = mpsc::channel::<(Request, Bytes)>(BLOCKS_BUFFERED);
+        let (blocks_tx, mut blocks_rx) = mpsc::channel::<Fetched>(BLOCKS_BUFFERED);
         let mut queue: VecDeque<Request> = VecDeque::new();
         let mut fetches = FuturesUnordered::new();
-        let deliver = async |(r, data): (Request, Bytes)| {
+        let deliver = async |f: Fetched| {
+            let r = f.request;
             handler
-                .on_received_message(Message::Piece(Piece::from_data(r.index, r.begin, &data)))
+                .on_web_seed_block(Piece::from_data(r.index, r.begin, &f.data), f.moved)
                 .await
                 .map_err(anyhow)
         };
@@ -904,19 +925,23 @@ impl<'a> WebSeedConnection<'a> {
         Some(run)
     }
 
-    async fn fetch(&self, run: Run, out: mpsc::Sender<(Request, Bytes)>) -> anyhow::Result<()> {
+    async fn fetch(&self, run: Run, out: mpsc::Sender<Fetched>) -> anyhow::Result<()> {
         let first = *run.requests.front().context("bug: an empty run")?;
         let mut blocks = Blocks {
             requests: run.requests,
             buf: BytesMut::new(),
+            made: Vec::new(),
             out,
         };
         match self.link.seed.kind {
             WebSeedKind::Url => {
                 for slice in self.layout.slices(run.offset, run.len) {
                     if self.layout.files[slice.file].pad {
+                        // A pad file's zeros are made here, not asked of
+                        // the seed (libtorrent
+                        // `web_peer_connection::handle_padfile`).
                         #[allow(clippy::cast_possible_truncation)]
-                        blocks.push(&vec![0; slice.len as usize]).await?;
+                        blocks.push_made(slice.len as usize).await?;
                     } else {
                         self.fetch_slice(&slice, &mut blocks).await?;
                     }
@@ -1369,24 +1394,66 @@ fn content_length(response: &reqwest::Response) -> Option<u64> {
 struct Blocks {
     requests: VecDeque<Request>,
     buf: BytesMut,
-    out: mpsc::Sender<(Request, Bytes)>,
+    // The runs of `buf` made here, as pad files' zeros, by their offsets in
+    // it: a run holds one per pad file it spans.
+    made: Vec<(usize, usize)>,
+    out: mpsc::Sender<Fetched>,
 }
 
 impl Blocks {
+    // Bytes that came over HTTP.
     async fn push(&mut self, data: &[u8]) -> anyhow::Result<()> {
         self.buf.extend_from_slice(data);
+        self.deliver().await
+    }
+
+    // `len` zeros of a pad file, made here.
+    async fn push_made(&mut self, len: usize) -> anyhow::Result<()> {
+        let start = self.buf.len();
+        self.buf.resize(start + len, 0);
+        self.made.push((start, start + len));
+        self.deliver().await
+    }
+
+    async fn deliver(&mut self) -> anyhow::Result<()> {
         while let Some(r) = self.requests.front()
             && self.buf.len() >= r.length as usize
         {
-            let block = self.buf.split_to(r.length as usize).freeze();
-            let r = self.requests.pop_front().context("bug: no request")?;
-            self.out
-                .send((r, block))
+            // Room first, so a block is never held outside `buf` while the
+            // fetch waits.
+            let permit = self
+                .out
+                .reserve()
                 .await
                 .map_err(|_| anyhow!("the connection closed"))?;
+            let len = r.length as usize;
+            let made = take_made(&mut self.made, len);
+            let data = self.buf.split_to(len).freeze();
+            let request = self.requests.pop_front().context("bug: no request")?;
+            #[allow(clippy::cast_possible_truncation)]
+            let moved = (len - made) as u32;
+            permit.send(Fetched {
+                request,
+                data,
+                moved,
+            });
         }
         Ok(())
     }
+}
+
+// How many of the first `n` bytes of a buffer whose runs `made` were made
+// here are such bytes; those are taken out of `made`, which then counts
+// from the `n`th byte.
+fn take_made(made: &mut Vec<(usize, usize)>, n: usize) -> usize {
+    let mut count = 0;
+    made.retain_mut(|(start, end)| {
+        count += (*end).min(n).saturating_sub(*start);
+        *start = start.saturating_sub(n);
+        *end = end.saturating_sub(n);
+        end > start
+    });
+    count
 }
 
 #[cfg(test)]

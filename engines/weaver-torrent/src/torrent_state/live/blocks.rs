@@ -40,12 +40,14 @@ use super::{
 
 impl PeerHandler {
     /// Checks the block the peer sent names a chunk of the torrent, counts
-    /// it, and takes it off the peer's requests: the block's chunk.
+    /// the `moved` of its bytes that came over the connection as payload
+    /// received, and takes it off the peer's requests: the block's chunk.
     pub(super) fn received_block(
         &self,
         index: u32,
         begin: u32,
         len: usize,
+        moved: u64,
     ) -> anyhow::Result<ChunkInfo> {
         self.state
             .lengths
@@ -71,7 +73,7 @@ impl PeerHandler {
         // Peer chunk/byte counters.
         self.counters
             .fetched_bytes
-            .fetch_add(len as u64, Ordering::Relaxed);
+            .fetch_add(moved, Ordering::Relaxed);
         self.counters.fetched_chunks.fetch_add(1, Ordering::Relaxed);
 
         // A block we had stopped waiting for, or never asked for, is data
@@ -108,19 +110,32 @@ impl PeerHandler {
         self.state
             .stats
             .fetched_bytes
-            .fetch_add(len as u64, Ordering::Relaxed);
+            .fetch_add(moved, Ordering::Relaxed);
         self.state
             .session_stats
             .counters
             .fetched_bytes
-            .fetch_add(len as u64, Ordering::Relaxed);
-        self.count_bytes(Direction::In, swarm::ByteKind::Payload, len as u64);
+            .fetch_add(moved, Ordering::Relaxed);
+        self.count_bytes(Direction::In, swarm::ByteKind::Payload, moved);
 
         Ok(chunk_info)
     }
 
     pub(super) async fn on_received_piece(&self, piece: Piece<ByteBuf<'_>>) -> anyhow::Result<()> {
-        let chunk_info = self.received_block(piece.index, piece.begin, piece.len())?;
+        let moved = piece.len() as u64;
+        self.on_received_piece_moved(piece, moved).await
+    }
+
+    /// A block received, `moved` of its bytes over the connection: all of
+    /// a peer's, and of a web seed's those not made here as a pad file's
+    /// zeros (libtorrent `web_peer_connection::incoming_zeroes` counts
+    /// none of them as received).
+    pub(super) async fn on_received_piece_moved(
+        &self,
+        piece: Piece<ByteBuf<'_>>,
+        moved: u64,
+    ) -> anyhow::Result<()> {
+        let chunk_info = self.received_block(piece.index, piece.begin, piece.len(), moved)?;
         if self
             .state
             .files
@@ -224,7 +239,8 @@ impl PeerHandler {
     /// `peer_connection::on_disk_write_complete`). A block the storage keeps
     /// in memory is copied there here.
     pub(super) async fn queue_block(&self, block: Block) -> anyhow::Result<()> {
-        let chunk_info = self.received_block(block.index, block.begin, block.len())?;
+        let chunk_info =
+            self.received_block(block.index, block.begin, block.len(), block.len() as u64)?;
         if self
             .state
             .files
