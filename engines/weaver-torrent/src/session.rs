@@ -227,11 +227,8 @@ impl SessionDatabase {
 
     fn release_fetch(&mut self, key: FetchKey) -> Option<Claim> {
         let claim = self.fetching.remove(&key)?;
-        self.index.remove(
-            Indexed::Fetching(key),
-            claim.info_hashes,
-            claim.encryption,
-        );
+        self.index
+            .remove(Indexed::Fetching(key), claim.info_hashes, claim.encryption);
         // The ids it named too, should its metadata not list one of them.
         self.index.remove_ids(Indexed::Fetching(key), claim.named);
         Some(claim)
@@ -300,7 +297,8 @@ impl SessionDatabase {
                 }
             }
         }
-        self.index.insert_ids(Indexed::Fetching(key), all, encryption);
+        self.index
+            .insert_ids(Indexed::Fetching(key), all, encryption);
         if let Some(claim) = self.fetching.get_mut(&key) {
             claim.info_hashes = all;
             if ended_named.is_some() {

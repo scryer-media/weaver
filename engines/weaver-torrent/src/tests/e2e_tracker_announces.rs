@@ -1350,8 +1350,7 @@ type Forwarded = tokio::sync::mpsc::UnboundedReceiver<(TcpStream, String)>;
 
 /// A tracker on loopback that hands each announce on, unanswered, in order:
 /// its URL, what it hears, and its task.
-async fn forwarding_tracker() -> anyhow::Result<(String, Forwarded, tokio::task::JoinHandle<()>)>
-{
+async fn forwarding_tracker() -> anyhow::Result<(String, Forwarded, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let url = format!("http://{}/announce", listener.local_addr()?);
     let (heard_tx, heard) = tokio::sync::mpsc::unbounded_channel();
@@ -1543,14 +1542,14 @@ async fn test_a_magnet_with_nothing_on_disk_keeps_one_presence_through_its_check
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once()
--> anyhow::Result<()> {
+async fn test_a_magnet_removed_while_its_files_are_checked_sends_stopped_once() -> anyhow::Result<()>
+{
     stopped_while_checking("test_magnet_removed_checking", WhileChecking::Remove).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_magnet_paused_while_its_files_are_checked_sends_stopped_once()
--> anyhow::Result<()> {
+async fn test_a_magnet_paused_while_its_files_are_checked_sends_stopped_once() -> anyhow::Result<()>
+{
     stopped_while_checking("test_magnet_paused_checking", WhileChecking::Pause).await
 }
 
@@ -1944,9 +1943,11 @@ async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
 
     let (v1_hook, _) = noting_hook();
-    let (by_v1, v1_table) = spawn_magnet_add(&session, link_of(v1_only), &url, b'a', v1_hook).await?;
+    let (by_v1, v1_table) =
+        spawn_magnet_add(&session, link_of(v1_only), &url, b'a', v1_hook).await?;
     let (v2_hook, v2_ended) = noting_hook();
-    let (by_v2, v2_table) = spawn_magnet_add(&session, link_of(v2_only), &url, b'b', v2_hook).await?;
+    let (by_v2, v2_table) =
+        spawn_magnet_add(&session, link_of(v2_only), &url, b'b', v2_hook).await?;
     fetch_answered(&v1_table).await?;
     fetch_answered(&v2_table).await?;
     // Each fetch has greeted the peer, which holds the metadata back.
@@ -2149,8 +2150,8 @@ async fn test_a_magnet_add_dropped_while_fetching_leaves_no_claim_and_stops_once
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_a_magnet_add_dropped_in_its_hook_leaves_no_claim_and_stops_once()
--> anyhow::Result<()> {
+async fn test_a_magnet_add_dropped_in_its_hook_leaves_no_claim_and_stops_once() -> anyhow::Result<()>
+{
     cut_add("test_add_dropped_in_hook", AddCut::DroppedInHook).await
 }
 
@@ -2943,8 +2944,10 @@ async fn serve_metadata_then_a_block(
             let mut message = frame.to_be_bytes().to_vec();
             message.resize(4 + frame as usize, 0);
             conn.read_exact(&mut message[4..]).await?;
-            if let Ok((Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))), _)) =
-                Message::deserialize(&message, &[], None)
+            if let Ok((
+                Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))),
+                _,
+            )) = Message::deserialize(&message, &[], None)
             {
                 let data = UtMetadataData::from_bytes(piece, size, ByteBuf(&info));
                 let len = Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Data(data)))

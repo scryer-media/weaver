@@ -656,8 +656,7 @@ impl Session {
                 let mut ended_add = None;
                 if let Some(key) = registration.as_ref().and_then(FetchRegistration::key) {
                     let mut db = self.db.write();
-                    if let Grown::Ended(why) =
-                        db.grow_claim(key, info_hashes, metadata.info_hashes)
+                    if let Grown::Ended(why) = db.grow_claim(key, info_hashes, metadata.info_hashes)
                     {
                         return Err(why.into());
                     }

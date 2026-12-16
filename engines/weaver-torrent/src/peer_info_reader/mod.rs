@@ -431,10 +431,28 @@ async fn read_metainfo_over(
                     return Err(e);
                 }
             }
-            hand_over(addr, request_tx, connection_runner, closing, slot, None, &home).await
+            hand_over(
+                addr,
+                request_tx,
+                connection_runner,
+                closing,
+                slot,
+                None,
+                &home,
+            )
+            .await
         })));
     }
-    hand_over(addr, request_tx, connection_runner, closing, slot, metadata, &home).await
+    hand_over(
+        addr,
+        request_tx,
+        connection_runner,
+        closing,
+        slot,
+        metadata,
+        &home,
+    )
+    .await
 }
 
 // Hands the connection over once its writer has sent what it holds and its
