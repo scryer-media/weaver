@@ -2949,7 +2949,8 @@ type MutationRoot {
 	"""
 	Delete a completed/failed/cancelled job from history.
 	Integration (control) scope may also delete completed output with `deleteFiles: true`.
-	Returns the remaining history jobs after deletion.
+	Returns the first page of the remaining history, as `historyItems`
+	answers with no arguments.
 	"""
 	deleteHistory(id: Int!, deleteFiles: Boolean! = false): [HistoryItem!]!
 	"""
@@ -2962,7 +2963,8 @@ type MutationRoot {
 	"""
 	Delete multiple completed/failed/cancelled jobs from history by ID.
 	Integration (control) scope may also delete completed output with `deleteFiles: true`.
-	Returns the remaining history jobs after deletion.
+	Returns the first page of the remaining history, as `historyItems`
+	answers with no arguments.
 	"""
 	deleteHistoryBatch(ids: [Int!]!, deleteFiles: Boolean! = false): [HistoryItem!]!
 	"""
@@ -2977,6 +2979,8 @@ type MutationRoot {
 	"""
 	Delete all completed/failed/cancelled jobs from history.
 	Integration (control) scope may also delete completed output with `deleteFiles: true`.
+	Returns the first page of what history still holds, as `historyItems`
+	answers with no arguments.
 	"""
 	deleteAllHistory(deleteFiles: Boolean! = false): [HistoryItem!]!
 	"""
