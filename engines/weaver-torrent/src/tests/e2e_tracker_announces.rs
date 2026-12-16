@@ -2632,6 +2632,66 @@ async fn test_a_fetch_whose_tracker_names_a_peer_offering_ut_metadata_stays_on_i
     Ok(())
 }
 
+// The peer the tracker named names ut_metadata and no metadata_size, and
+// rejects the request it is sent: it is fetching the metadata itself. The
+// DHT is asked nothing before the reject, and is asked once the reject is
+// read; the connection stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_fetch_whose_tracker_names_only_a_peer_that_rejects_without_a_size_goes_on_to_the_dht()
+-> anyhow::Result<()> {
+    use crate::peer_protocol::{
+        Message,
+        extended::{ExtendedMessage, PeerExtendedMessageIds, ut_metadata::UtMetadata},
+    };
+    setup_test_logging();
+    let t = TestTorrent::new("test_fetch_tracker_peer_rejects", 4096, 1024).await?;
+    let info_hash = info_hash_of(&t.torrent)?;
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let peer_addr = peer.local_addr()?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_fetch_tracker_peer_rejects_out")?;
+    let session = Session::new_with_opts(out.path().into(), discovery_session_opts(&node)?).await?;
+
+    let (fetch, mut view) =
+        start_fetch(&session, magnet_of(&t.torrent)?, vec![vec![url]], false).await?;
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond_bytes(conn, &answer_with_peer(peer_addr)?).await?;
+    let conn = accept_handshake(&peer).await?;
+    let no_size = crate::peer_protocol::extended::handshake::ExtendedHandshake::new();
+    assert!(no_size.metadata_size.is_none());
+    let mut conn = answer_with_extended(conn, info_hash, no_size).await?;
+
+    // Asked for the first piece, and still on its trackers.
+    let piece = loop {
+        let frame = conn.read_u32().await?;
+        let mut message = frame.to_be_bytes().to_vec();
+        message.resize(4 + frame as usize, 0);
+        conn.read_exact(&mut message[4..]).await?;
+        if let Ok((Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))), _)) =
+            Message::deserialize(&message, &[], None)
+        {
+            break piece;
+        }
+    };
+    assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+    assert!(!asked_for_peers_by_now(&session, &node, info_hash).await?);
+
+    let mut out = vec![0u8; 256];
+    let len = Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Reject(piece)))
+        .serialize(&mut out, &PeerExtendedMessageIds::my)?;
+    conn.write_all(&out[..len]).await?;
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await?;
+    next_get_peers(&node, info_hash).await?;
+    assert!(still_open(&conn));
+    fetch.abort();
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_fetch_without_discovery_whose_tracker_fails_waits() -> anyhow::Result<()> {
     setup_test_logging();
