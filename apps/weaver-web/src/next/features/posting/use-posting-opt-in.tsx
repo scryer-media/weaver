@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useMutation } from "urql";
 import { UPDATE_POSTING_SWITCH_MUTATION } from "@/graphql/posting";
 import { DISMISS_CONFIRMATION_MUTATION } from "@/graphql/queries";
@@ -34,8 +34,7 @@ const ID = CONFIRM_ONCE.postingOptIn;
  * for the instance, so a later turn-on is not asked again. A key that may not
  * change settings is told an admin can turn them on.
  *
- * `ask(after)` runs `after` once posting is on, as the server reports it, so
- * a page that needs posting on does not open before it is.
+ * `ask(after)` runs `after` as soon as the server has turned posting on.
  */
 export function usePostingOptIn(): {
   enabled: boolean;
@@ -54,14 +53,6 @@ export function usePostingOptIn(): {
   >(DISMISS_CONFIRMATION_MUTATION);
   const after = useRef<(() => void) | null>(null);
 
-  // What waits on the switch runs once the server reports it on.
-  useEffect(() => {
-    if (!enabled || after.current === null) return;
-    const run = after.current;
-    after.current = null;
-    run();
-  }, [enabled]);
-
   const turnOn = (onDone: () => void) => {
     setError(null);
     void update({ input: { posting: { enabled: true } } }).then((result) => {
@@ -72,6 +63,9 @@ export function usePostingOptIn(): {
         return;
       }
       onDone();
+      const run = after.current;
+      after.current = null;
+      run?.();
     });
   };
 

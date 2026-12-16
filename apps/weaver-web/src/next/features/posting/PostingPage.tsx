@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useCallback, useState, type ReactNode } from "react";
-import { Navigate, useNavigate, useParams } from "react-router";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
@@ -156,11 +156,6 @@ function EmptyAdds({
   );
 }
 
-/** The kinds of new job this key may make now. */
-function useNewKinds(): UploadKind[] {
-  return newJobKinds(useUploadAddsOffered(), usePostingAbilities());
-}
-
 function PostingScreen() {
   const t = useTranslate();
   const touch = useTouchLayout();
@@ -175,9 +170,18 @@ function PostingScreen() {
   const optIn = usePostingOptIn();
   // Usenet asks to turn posting on first, while it is off.
   const start = (kind: UploadKind) => {
-    const open = () => void navigate(newJobPath(kind));
-    if (kind === "USENET") optIn.ask(open);
-    else open();
+    if (kind !== "USENET") {
+      void navigate(newJobPath(kind));
+      return;
+    }
+    // Straight to the form once posting is on, before the server's state
+    // reaches this page.
+    optIn.ask(
+      () =>
+        void navigate(newJobPath(kind), {
+          state: { postingOn: true } satisfies NewJobState,
+        }),
+    );
   };
   const [status, setStatus] = useState<UploadJobStatus | null>(null);
   return (
@@ -245,9 +249,19 @@ function PostingSubScreen({ children }: { children: ReactNode }) {
   );
 }
 
+/** Set when the Upload screen has just turned posting on to open this form. */
+interface NewJobState {
+  postingOn?: boolean;
+}
+
 function NewUploadScreen() {
   const abilities = usePostingAbilities();
-  const kinds = useNewKinds();
+  const offered = useUploadAddsOffered();
+  const turnedOn = (useLocation().state as NewJobState | null)?.postingOn;
+  const kinds = newJobKinds(
+    { ...offered, usenet: offered.usenet || turnedOn === true },
+    abilities,
+  );
   const { kind: segment } = useParams();
   const kind = kinds.find((each) => KIND_PATH[each] === segment);
   if (kind === undefined) return <Navigate to="/upload" replace />;
