@@ -2657,6 +2657,8 @@ async fn one_block(name: &str) -> anyhow::Result<(Bytes, Vec<u8>)> {
 
 const WHOLE: (u64, u64) = (0, CHUNK_SIZE as u64 - 1);
 const HALF: u64 = CHUNK_SIZE as u64 / 2;
+// [`HALF`], as a length in memory.
+const HALF_LEN: usize = CHUNK_SIZE as usize / 2;
 
 // A body cut short 8192 bytes into the block: the seed keeps those bytes,
 // and its next connection asks for the rest alone, from byte 8192, and
@@ -2670,7 +2672,7 @@ async fn a_url_seed_block_cut_short_is_finished_from_where_it_was_cut() -> anyho
     let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| {
         let mut reply = Reply::ranged(&content, head);
         if n == 0 {
-            reply.sent = Some(HALF as usize);
+            reply.sent = Some(HALF_LEN);
         }
         reply
     })
@@ -2709,7 +2711,7 @@ async fn a_kept_block_whose_rest_is_not_answered_as_asked_is_fetched_whole() -> 
                     "Content-Range",
                     format!("bytes 0-{}/{}", HALF - 1, content.len()),
                 )
-                .body(&content[..HALF as usize])
+                .body(&content[..HALF_LEN])
         }),
     ];
     for (case, answer) in answers {
@@ -2717,7 +2719,7 @@ async fn a_kept_block_whose_rest_is_not_answered_as_asked_is_fetched_whole() -> 
         let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| match n {
             0 => {
                 let mut reply = Reply::ranged(&content, head);
-                reply.sent = Some(HALF as usize);
+                reply.sent = Some(HALF_LEN);
                 reply
             }
             1 => answer(&content),
@@ -2757,7 +2759,7 @@ async fn a_kept_block_whose_piece_another_peer_finished_is_redundant() -> anyhow
     let mut s = Seeded::start(torrent, &["/a/"], move |_, head| {
         let mut reply = Reply::ranged(&content, head);
         if head.target.starts_with("/a/") {
-            reply.sent = Some(HALF as usize);
+            reply.sent = Some(HALF_LEN);
         }
         reply
     })
@@ -2796,7 +2798,7 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
     let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| {
         let mut reply = Reply::ranged(&content, head);
         if n == 0 {
-            reply.sent = Some(HALF as usize);
+            reply.sent = Some(HALF_LEN);
         }
         reply
     })
@@ -2902,12 +2904,12 @@ async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::
 #[tokio::test(start_paused = true)]
 async fn a_url_seed_downloads_within_the_download_cap() -> anyhow::Result<()> {
     use crate::limits::{Channel, ROUND};
-    const CAP: u64 = 16384;
+    const CAP: u32 = 16384;
     let (a, b) = (content(4 * CHUNK_SIZE as usize + 1000, 5), content(1, 6));
     let wire = (a.len() + b.len()) as u64;
     let cap = crate::limits::LimitsConfig {
         upload_bps: Default::default(),
-        download_bps: std::num::NonZeroU32::new(CAP as u32).into(),
+        download_bps: std::num::NonZeroU32::new(CAP).into(),
     };
     let began = tokio::time::Instant::now();
     let mut s = Seeded::start_capped(v1_padded(&a, &b), &["/"], cap, move |_, head| {

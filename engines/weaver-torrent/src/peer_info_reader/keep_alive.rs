@@ -244,8 +244,10 @@ impl KeptWhileChecking {
         let (join, joining) = mpsc::unbounded_channel();
         let task = tokio::spawn(keep_alive(
             kept,
-            opts.keep_alive_interval(),
-            opts.read_write_timeout(),
+            Rounds {
+                interval: opts.keep_alive_interval(),
+                timeout: opts.read_write_timeout(),
+            },
             stopped,
             joining,
             Arc::clone(&self.members),
@@ -404,13 +406,20 @@ impl std::fmt::Debug for KeptWhileChecking {
     }
 }
 
+/// When keepalives are written: one each `interval`, each within `timeout`.
+#[derive(Clone, Copy)]
+struct Rounds {
+    interval: Duration,
+    timeout: Duration,
+}
+
 /// Each connection of the set read and written keepalives, neither waiting
 /// on the other, until `stop` is sent or dropped.
 ///
 /// Each connection is read and written on the thread its stream runs on.
-/// Each `interval`, one keepalive written through each connection's own
-/// writing half, under its encryption, all on one schedule, each within
-/// `timeout`. A connection from `joining` joins the set at once, and is
+/// Each `rounds.interval`, one keepalive written through each connection's
+/// own writing half, under its encryption, all on one schedule, each within
+/// `rounds.timeout`. A connection from `joining` joins the set at once, and is
 /// written at the next round.
 ///
 /// Each connection is read as its peer sends, under its encryption, with no
@@ -437,8 +446,7 @@ impl std::fmt::Debug for KeptWhileChecking {
 /// fails does, with no failure counted.
 async fn keep_alive(
     kept: Vec<KeptConnection>,
-    interval: Duration,
-    timeout: Duration,
+    rounds: Rounds,
     mut stop: oneshot::Receiver<()>,
     mut joining: mpsc::UnboundedReceiver<KeptConnection>,
     members: Arc<Mutex<Members>>,
@@ -446,6 +454,7 @@ async fn keep_alive(
     unasked: Arc<AtomicU64>,
 ) -> Vec<KeptConnection> {
     let start = Instant::now();
+    let interval = rounds.interval;
     // The first round after `now`.
     let due = |now: Instant| {
         let rounds =
@@ -462,8 +471,7 @@ async fn keep_alive(
         let holding = hold(
             kept,
             due(now),
-            interval,
-            timeout,
+            rounds,
             stopped_rx.clone(),
             Arc::clone(&listening),
             Arc::clone(&unasked),
@@ -527,17 +535,12 @@ impl Held {
 async fn hold(
     mut kept: KeptConnection,
     due: Instant,
-    interval: Duration,
-    timeout: Duration,
+    rounds: Rounds,
     stop: watch::Receiver<bool>,
     listening: Arc<Mutex<Listening>>,
     unasked: Arc<AtomicU64>,
 ) -> Held {
-    match read_and_keep_alive(
-        &mut kept, due, interval, timeout, stop, &listening, &unasked,
-    )
-    .await
-    {
+    match read_and_keep_alive(&mut kept, due, rounds, stop, &listening, &unasked).await {
         None => Held::Kept(kept),
         Some(reason) => {
             kept.closing.reason = reason;
@@ -552,14 +555,13 @@ enum Ended {
     RecordFull,
 }
 
-// Reads `kept` and writes it a keepalive at `due` and each `interval` after,
-// until `stop`; see [`keep_alive`]. None once stopped, the frames read put
-// back; or why it closed.
+// Reads `kept` and writes it a keepalive at `due` and each `rounds.interval`
+// after, until `stop`; see [`keep_alive`]. None once stopped, the frames read
+// put back; or why it closed.
 async fn read_and_keep_alive(
     kept: &mut KeptConnection,
     mut due: Instant,
-    interval: Duration,
-    timeout: Duration,
+    Rounds { interval, timeout }: Rounds,
     mut stop: watch::Receiver<bool>,
     listening: &Mutex<Listening>,
     unasked: &AtomicU64,

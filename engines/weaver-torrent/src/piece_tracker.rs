@@ -1316,8 +1316,8 @@ mod tests {
         assert_eq!(sole.participants(), BTreeSet::from([a]));
 
         let mut shared = Senders::new(4, 3);
-        for (block, sender) in [a, b, a].into_iter().enumerate() {
-            shared.set(block as u32, sender);
+        for (block, sender) in (0u32..).zip([a, b, a]) {
+            shared.set(block, sender);
         }
         assert!(!shared.sole_sender());
         assert_eq!(shared.participants(), BTreeSet::from([a, b]));

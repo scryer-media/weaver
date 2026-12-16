@@ -52,6 +52,11 @@ const PAD: u64 = PIECE - 1000;
 const B: u64 = 1;
 const TOTAL: u64 = A + PAD + B;
 
+/// `n` bytes of the torrent, as an index or a length in memory.
+fn at(n: u64) -> usize {
+    usize::try_from(n).expect("the torrent fits in memory")
+}
+
 /// The torrent, v1 with a BEP 47 pad file after "a", and its bytes as laid
 /// out in its pieces.
 fn torrent() -> (Bytes, Arc<Vec<u8>>) {
@@ -59,10 +64,10 @@ fn torrent() -> (Bytes, Arc<Vec<u8>>) {
     use crate::sha1w::{ISha1, Sha1};
 
     let mut laid: Vec<u8> = (0..A).map(|i| (i % 251) as u8 ^ 0x5a).collect();
-    laid.resize((A + PAD) as usize, 0);
+    laid.resize(at(A + PAD), 0);
     laid.push(0x77);
     let pieces: Vec<u8> = laid
-        .chunks(PIECE as usize)
+        .chunks(at(PIECE))
         .flat_map(|piece| {
             let mut h = Sha1::new();
             h.update(piece);
@@ -145,7 +150,8 @@ impl Double {
 }
 
 fn piece_frame(index: u32, begin: u32, data: &[u8]) -> Vec<u8> {
-    let mut frame = (9 + data.len() as u32).to_be_bytes().to_vec();
+    let len = u32::try_from(9 + data.len()).expect("a block fits a frame");
+    let mut frame = len.to_be_bytes().to_vec();
     frame.push(7);
     frame.extend(index.to_be_bytes());
     frame.extend(begin.to_be_bytes());
@@ -205,8 +211,8 @@ async fn serve(
                 if let [6, rest @ ..] = message.as_slice() {
                     let word = |i: usize| u32::from_be_bytes(rest[i..i + 4].try_into().unwrap());
                     let (index, begin, length) = (word(0), word(4), word(8));
-                    let at = u64::from(index) * PIECE + u64::from(begin);
-                    let mut data = laid[at as usize..(at + u64::from(length)) as usize].to_vec();
+                    let from = u64::from(index) * PIECE + u64::from(begin);
+                    let mut data = laid[at(from)..at(from + u64::from(length))].to_vec();
                     if Some(index) == bad {
                         data[0] ^= 0xff;
                     }
@@ -423,10 +429,9 @@ async fn test_a_duplicate_block_spanning_padding_is_announced_redundant_at_its_w
 -> anyhow::Result<()> {
     let mut run = Run::start("waste_duplicate_block", Some(2)).await?;
     all_but_piece_2(&run).await;
-    let at = PIECE as usize;
     run.good
         .send
-        .send(piece_frame(1, 0, &run.laid[at..at + BLOCK as usize]))?;
+        .send(piece_frame(1, 0, &run.laid[at(PIECE)..at(PIECE + BLOCK)]))?;
     while run.handle.totals().redundant_bytes == 0 {
         tokio::task::yield_now().await;
     }
@@ -497,7 +502,7 @@ async fn test_a_completed_announce_while_a_block_arrives_never_reports_more_than
 -> anyhow::Result<()> {
     let mut run = Run::start("waste_arriving_at_seed", Some(2)).await?;
     all_but_piece_2(&run).await;
-    let mut frame = piece_frame(0, 0, &run.laid[..BLOCK as usize]);
+    let mut frame = piece_frame(0, 0, &run.laid[..at(BLOCK)]);
     frame.truncate(frame.len() - (BLOCK / 2) as usize);
     run.good.send.send(Vec::new())?;
     run.good.send.send(frame)?;

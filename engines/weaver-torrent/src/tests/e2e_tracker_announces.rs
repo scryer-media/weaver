@@ -21,7 +21,7 @@ use crate::{
     AddTorrent, AddTorrentOptions, AnnounceOk, BF, CreateTorrentOptions, FilePriority,
     ListenerMode, ListenerOptions, Session, SessionOptions, TrackerAnnounce, create_torrent,
     spawn_utils::BlockingSpawner,
-    storage::{BoxStorageFactory, StorageFactory},
+    storage::StorageFactory,
     tests::{
         embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
         test_util::{create_default_random_dir_with_torrents, setup_test_logging},
@@ -1406,14 +1406,13 @@ async fn heard_nothing_after_stop(session: &Session, heard: &mut Forwarded) {
 }
 
 /// A magnet added running to `session`, its files in `output_folder` when
-/// given, else in `storage`, announcing to `url` under peer id `byte`s; the
-/// tracker's answer to the fetch's `started` names `peer`, which serves the
-/// metadata. Returns the handle, once the add is done, and the key.
+/// given, else in the session's, announcing to `url` under peer id `byte`s;
+/// the tracker's answer to the fetch's `started` names `peer`, which serves
+/// the metadata. Returns the handle, once the add is done, and the key.
 async fn magnet_answered(
     session: &std::sync::Arc<Session>,
     torrent: &[u8],
     output_folder: Option<&std::path::Path>,
-    storage: Option<BoxStorageFactory>,
     url: &str,
     byte: u8,
     heard: &mut Forwarded,
@@ -1424,7 +1423,6 @@ async fn magnet_answered(
         Some(AddTorrentOptions {
             output_folder: output_folder.map(|dir| dir.to_string_lossy().into_owned()),
             overwrite: output_folder.is_some(),
-            storage_factory: storage,
             tracker_tiers: Some(named(vec![vec![url.to_owned()]])),
             identity: Some(identity_of(byte)),
             ..Default::default()
@@ -1466,7 +1464,6 @@ async fn test_a_magnet_whose_files_are_on_disk_stops_and_starts_again_around_its
         &session,
         &t.torrent,
         Some(t.dir.path()),
-        None,
         &url,
         b'f',
         &mut heard,
@@ -1520,7 +1517,6 @@ async fn test_a_magnet_with_nothing_on_disk_keeps_one_presence_through_its_check
     let (handle, key) = magnet_answered(
         &session,
         &t.torrent,
-        None,
         None,
         &url,
         b'n',
@@ -2999,7 +2995,12 @@ async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_in_full_is_annou
 async fn block_while_checking(name: &str, files_present: bool) -> anyhow::Result<()> {
     setup_test_logging();
     const BLOCK: usize = 16384;
-    let t = TestTorrent::new(name, 4 * BLOCK, BLOCK as u32).await?;
+    let t = TestTorrent::new(
+        name,
+        4 * BLOCK,
+        u32::try_from(BLOCK).expect("a block length fits a u32"),
+    )
+    .await?;
     let (send_block, block_sent) = tokio::sync::oneshot::channel();
     let (peer, peer_addr) =
         serve_metadata_then_a_block(&t.torrent, t.content[..BLOCK].to_vec(), block_sent).await?;
@@ -6038,10 +6039,11 @@ async fn test_a_piece_of_padding_alone_is_had_from_a_checkpoint_that_lacks_it() 
     // a: pieces 0 to 3, padding: the rest of 3 and all of 4, b: 5 and 6.
     let a = Padded::files()[0].1.len() as u64;
     let t = Padded::v1_padded(Padded::pad(a) + PADDED_PIECE);
-    let pieces = t.total.div_ceil(PADDED_PIECE) as usize;
+    let pieces = usize::try_from(t.total.div_ceil(PADDED_PIECE)).expect("seven pieces");
     assert_eq!(pieces, 7);
+    let total = usize::try_from(t.total).expect("the torrent fits in memory");
     let mut content = t.files[0].1.clone();
-    content.resize((t.total as usize) - t.files[1].1.len(), 0);
+    content.resize(total - t.files[1].1.len(), 0);
     content.extend_from_slice(&t.files[1].1);
     let info_hash = info_hash_of(&t.torrent)?;
 
@@ -6053,7 +6055,8 @@ async fn test_a_piece_of_padding_alone_is_had_from_a_checkpoint_that_lacks_it() 
         let conn = accept_handshake(&peer).await?;
         let mut conn = answer_without_extensions(conn, info_hash).await?;
         conn.flush().await?;
-        seed_noting_their_bitfield(conn, content, PADDED_PIECE_LEN as u32, told).await
+        let piece_length = u32::try_from(PADDED_PIECE_LEN).expect("a piece length fits a u32");
+        seed_noting_their_bitfield(conn, content, piece_length, told).await
     });
 
     let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
