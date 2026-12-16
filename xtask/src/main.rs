@@ -26,6 +26,7 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant};
 use toml_edit::{DocumentMut, value};
 
+mod cross_lto;
 mod monitor;
 mod par2_kit;
 mod perf;
@@ -111,6 +112,9 @@ enum Commands {
     Par2(Par2Args),
     PrintRustflags(PrintRustflagsArgs),
     VerifyCryptoTarget(VerifyCryptoTargetArgs),
+    /// Print shell exports that build a target with cross-language LTO; prints
+    /// nothing for targets and profiles that build without it.
+    CrossLtoEnv(cross_lto::CrossLtoEnvArgs),
 }
 
 #[derive(Args)]
@@ -473,6 +477,7 @@ fn main() -> Result<()> {
         },
         Commands::PrintRustflags(args) => run_print_rustflags(args),
         Commands::VerifyCryptoTarget(args) => run_verify_crypto_target(args),
+        Commands::CrossLtoEnv(args) => cross_lto::run(args),
     }
 }
 
