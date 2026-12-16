@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { cn } from "@/lib/utils";
-import { usePhone } from "./use-phone";
+import { useTouchLayout } from "./use-touch-layout";
 
 /**
  * Dialogs open right now, oldest first. A dialog can open another — a folder
@@ -38,6 +38,9 @@ export function anyDialogOpen(): boolean {
  * handle, its actions at the foot above the safe area, and its foot kept above
  * the on-screen keyboard. Tab stays inside the sheet there, and focus returns
  * to what opened it once it closes.
+ *
+ * On a tablet it is a centred card, 560px at most and well rounded, laid out
+ * as the sheet is and kept above the keyboard the same way.
  */
 export function Dialog({
   open,
@@ -92,9 +95,9 @@ export function Dialog({
   useBackDismiss(open, () => dismissRef.current());
   const panel = useRef<HTMLDivElement>(null);
   useRemoteFocusScope(open, panel);
-  const phone = usePhone();
-  useSheetFocus(open && phone, panel);
-  const keyboard = useKeyboardInset(open && phone);
+  const touch = useTouchLayout();
+  useSheetFocus(open && touch, panel);
+  const keyboard = useKeyboardInset(open && touch);
 
   if (!open) {
     return null;
@@ -103,7 +106,7 @@ export function Dialog({
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0_/_0.55)] p-6 max-sm:items-end max-sm:p-0 max-sm:pt-6"
-      style={phone && keyboard > 0 ? { bottom: keyboard } : undefined}
+      style={touch && keyboard > 0 ? { bottom: keyboard } : undefined}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) {
           onDismiss();
@@ -116,20 +119,21 @@ export function Dialog({
         data-testid={testId}
         aria-modal="true"
         aria-label={title}
-        tabIndex={phone ? -1 : undefined}
+        tabIndex={touch ? -1 : undefined}
         style={{ width }}
         className={cn(
           "relative flex max-h-full max-w-full flex-col border border-wv-control bg-wv-chrome text-wv-fg shadow-wv-menu",
           SHEET,
+          CARD,
           footer === undefined &&
-            "max-sm:pb-[max(12px,env(safe-area-inset-bottom))]",
+            "max-sm:pb-[max(12px,env(safe-area-inset-bottom))] wv-touch:sm:pb-4",
         )}
       >
         <SheetHandle />
         {/* Centred in the bar as a group; the title and note share a baseline inside it. */}
-        <header className="flex h-14 flex-none items-center border-b border-wv-line-strong px-4 sm:px-6 max-sm:h-auto max-sm:min-h-9 max-sm:border-b-0 max-sm:px-7 max-sm:pt-2 max-sm:pb-4">
+        <header className="flex h-14 flex-none items-center border-b border-wv-line-strong px-4 sm:px-6 max-sm:h-auto max-sm:min-h-9 max-sm:border-b-0 max-sm:px-7 max-sm:pt-2 max-sm:pb-4 wv-touch:sm:h-auto wv-touch:sm:border-b-0 wv-touch:sm:px-7 wv-touch:sm:pt-6 wv-touch:sm:pb-4">
           <div className="flex min-w-0 items-baseline gap-[10px] max-sm:flex-wrap">
-            <h2 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:flex-initial max-sm:text-[21px] max-sm:leading-[28px]">
+            <h2 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:flex-initial max-sm:text-[21px] max-sm:leading-[28px] wv-touch:sm:flex-initial wv-touch:sm:text-[21px] wv-touch:sm:leading-[28px]">
               {title}
             </h2>
             {note === undefined ? null : (
@@ -144,7 +148,7 @@ export function Dialog({
         </div>
         {/* On a phone the buttons share the width two to a line, so a third or fourth starts a new one. */}
         {footer === undefined ? null : (
-          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4 max-sm:border-t-0 max-sm:px-3 max-sm:pt-3 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:[&>*]:min-w-0 max-sm:[&>*]:flex-[1_1_40%] max-sm:[&>*]:justify-center">
+          <div className="flex flex-none flex-wrap items-center justify-end gap-[10px] border-t border-wv-line-strong px-4 sm:px-6 py-4 max-sm:border-t-0 max-sm:px-3 max-sm:pt-3 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:[&>*]:min-w-0 max-sm:[&>*]:flex-[1_1_40%] max-sm:[&>*]:justify-center wv-touch:sm:border-t-0 wv-touch:sm:px-6 wv-touch:sm:pt-3 wv-touch:sm:pb-6 wv-touch:sm:[&>*]:min-h-[46px]">
             {footer}
           </div>
         )}
@@ -162,6 +166,10 @@ export function Dialog({
  */
 export const SHEET =
   "max-sm:!w-full max-sm:rounded-t-wv-sheet max-sm:border-x-0 max-sm:border-b-0 max-sm:border-wv-hairline max-sm:bg-wv-app max-sm:shadow-none";
+
+/** A dialog's panel on a tablet: a centred card, 560px at most. */
+export const CARD =
+  "wv-touch:sm:!w-[560px] wv-touch:sm:rounded-[28px] wv-touch:sm:border-wv-hairline wv-touch:sm:bg-wv-app wv-touch:sm:shadow-wv-float";
 
 /** The grab handle at the top of a bottom sheet; drawn only at phone width. */
 export function SheetHandle() {
