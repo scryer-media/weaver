@@ -17,8 +17,8 @@ pub mod timeline;
 
 pub use attributes::{
     CLIENT_REQUEST_ID_ATTRIBUTE_KEY, history_release_name, history_search_columns,
-    is_public_history_attribute_key, normalize_history_search_text,
-    public_history_attributes, split_history_metadata,
+    is_public_history_attribute_key, normalize_history_search_text, public_history_attributes,
+    split_history_metadata,
 };
 pub use failure_kind::HistoryFailureKind;
 pub use model::{

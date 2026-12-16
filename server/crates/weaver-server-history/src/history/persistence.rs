@@ -102,7 +102,10 @@ pub async fn write_history_attributes_tx(
     tx: &mut SqlTx<'_>,
     entries: &[(u64, i64, &[(String, String)])],
 ) -> Result<(), StateError> {
-    let ids: Vec<i64> = entries.iter().map(|(job_id, _, _)| *job_id as i64).collect();
+    let ids: Vec<i64> = entries
+        .iter()
+        .map(|(job_id, _, _)| *job_id as i64)
+        .collect();
     delete_by_job_tx(tx, "job_history_attributes", &ids).await?;
     let rows: Vec<(i64, i64, &str, &str, i64)> = entries
         .iter()

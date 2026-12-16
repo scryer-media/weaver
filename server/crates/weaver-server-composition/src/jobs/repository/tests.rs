@@ -289,7 +289,12 @@ fn archive_job_moves_to_history() {
     assert_eq!(hist.len(), 1);
     assert_eq!(hist[0].name, "test.nzb");
     assert_eq!(hist[0].output_dir, history.output_dir);
-    assert!(hist[0].metadata.iter().any(|(_, value)| value == "script-value"));
+    assert!(
+        hist[0]
+            .metadata
+            .iter()
+            .any(|(_, value)| value == "script-value")
+    );
     assert!(db.job_script_effects(1).unwrap().marked_bad);
     assert_eq!(
         db.count_job_history(&HistoryFilter {
@@ -1238,7 +1243,13 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
         db.archive_job(JobId(job_id), &history).unwrap();
     }
 
-    let metadata = |job_id| db.get_job_history(job_id).unwrap().unwrap().metadata.to_vec();
+    let metadata = |job_id| {
+        db.get_job_history(job_id)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .to_vec()
+    };
     let first = metadata(1);
     assert!(history_metadata_has_password(&first));
     assert!(first.contains(&("Origin".to_string(), "e2e".to_string())));

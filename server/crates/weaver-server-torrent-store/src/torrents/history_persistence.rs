@@ -146,14 +146,15 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             // The attributes of the history rows their jobs have, which
             // the row written for each keeps.
             let stored_ids: Vec<i64> = ids.iter().map(|id| *id as i64).collect();
-            let mut attributes = weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
-                .load(
-                    weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
-                        &datastore,
-                    ),
-                    &stored_ids,
-                )
-                .await?;
+            let mut attributes =
+                weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+                    .load(
+                        weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                            &datastore,
+                        ),
+                        &stored_ids,
+                    )
+                    .await?;
             for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
                 let among = vec!["{}"; chunk.len()].join(", ");
                 let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
