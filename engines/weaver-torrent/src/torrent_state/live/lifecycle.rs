@@ -521,6 +521,10 @@ impl TorrentStateLive {
         self.tasks.close();
         *self.shared.ending_run.lock() = Some(self.tasks.clone());
         self.cancellation_token.cancel();
+        // The blocks web seeds kept are not used, and count in this run.
+        // One a closing connection keeps after this sees the run ended,
+        // and drops itself.
+        self.shared.web_seeds.drop_all_saved();
         // A paused torrent dials no one: it wants no TCP socket, and a dial
         // still under way leaves none.
         self.tcp_wants.close();

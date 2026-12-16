@@ -236,6 +236,8 @@ impl TorrentStateLive {
     /// The piece did not pass its hash check, or the storage refused it: it
     /// is downloaded again.
     pub(super) fn requeue_piece(&self, piece: ValidPieceIndex) -> anyhow::Result<()> {
+        // A block of it a web seed kept is not used.
+        self.shared.web_seeds.drop_saved_of(piece.get());
         // What it was given back at is over: fetched again, it is given back
         // anew, if at all.
         self.take_given_back(piece.get());
@@ -262,7 +264,14 @@ impl TorrentStateLive {
     /// told to the storage once the lock is let go, so after the finish
     /// rings when the piece is the last.
     pub(super) fn on_piece_completed(&self, id: ValidPieceIndex) -> anyhow::Result<()> {
+        // A block of it a web seed kept is not used: dropped before the
+        // piece is had, so what follows from the piece, a `completed`
+        // announce among it, counts the block. One kept after the piece is
+        // had drops itself when it sees so; one kept in between is dropped
+        // here once the piece is had.
+        self.shared.web_seeds.drop_saved_of(id.get());
         let whole = self.count_piece_had(id)?;
+        self.shared.web_seeds.drop_saved_of(id.get());
         for file in whole {
             self.files.on_file_completed(file);
         }

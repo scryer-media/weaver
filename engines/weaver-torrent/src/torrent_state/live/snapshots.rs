@@ -7,7 +7,10 @@
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use crate::session_stats::swarm::{self};
+use crate::{
+    peer_protocol::PartialBlock,
+    session_stats::swarm::{self},
+};
 
 use super::{
     peer::{
@@ -62,6 +65,19 @@ impl TorrentStateLive {
         } else {
             self.add_redundant_bytes(len);
             self.stats.cut_short_bytes.fetch_add(len, Ordering::Relaxed);
+        }
+    }
+
+    /// The part of `block` that arrived is not used, when it names a block
+    /// of the torrent.
+    pub(super) fn add_cut_block(&self, block: PartialBlock) {
+        let names_a_block = self
+            .metadata
+            .pads
+            .received_chunk(&self.lengths, block.index, block.begin, block.len)
+            .is_some();
+        if names_a_block {
+            self.add_closing_redundant_bytes(block.received.into());
         }
     }
 
