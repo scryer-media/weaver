@@ -338,7 +338,7 @@ pub(super) fn run() -> Result<(), String> {
     ));
     let state = Box::into_raw(state);
     // SAFETY: The Box allocation remains alive until after the message loop exits.
-    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state.cast::<c_void>() as isize) };
+    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state.cast::<c_void>() as _) };
 
     // SAFETY: State is initialized and uniquely owned by this UI thread.
     let startup_result = unsafe { (&mut *state).initialize(window) };
@@ -760,7 +760,11 @@ impl TrayState {
         // `NOTIFYICON_VERSION_4` it restores the plain textual tooltip, and the
         // whole point of the version is that the shell suppresses that tooltip
         // and sends `NIN_POPUPOPEN` so the application can draw a richer one.
-        write_wide_buffer(&mut data.szTip, "Weaver");
+        // Filled through a copy: 32-bit Windows packs this struct, so a
+        // reference to the field could be unaligned.
+        let mut tip = data.szTip;
+        write_wide_buffer(&mut tip, "Weaver");
+        data.szTip = tip;
         // SAFETY: `data` is initialized and remains live through the system call.
         if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
             return Err(format!(
@@ -1818,7 +1822,7 @@ unsafe extern "system" fn app_window_proc(
         // `create_app_window`.
         unsafe {
             let create = &*(lparam as *const CREATESTRUCTW);
-            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as _);
         }
         // SAFETY: Default processing completes window creation.
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
@@ -2302,7 +2306,7 @@ unsafe extern "system" fn flyout_window_proc(
         // `create_flyout_window`.
         unsafe {
             let create = &*(lparam as *const CREATESTRUCTW);
-            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as _);
         }
         // SAFETY: Default processing completes window creation.
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
