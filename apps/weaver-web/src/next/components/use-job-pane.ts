@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useCallback, useEffect, useRef } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useSearchParams,
+} from "react-router";
 import { useJobPanes, useTablet } from "./use-panes";
 import { usePhone } from "./use-phone";
 
@@ -29,10 +34,14 @@ export function useJobPane(listed: readonly number[], loaded: boolean) {
   const phone = usePhone();
   const navigate = useNavigate();
   const location = useLocation();
+  const arrivedBy = useNavigationType();
   const [params, setParams] = useSearchParams();
   const raw = params.get("job");
   const named = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
-  const openId = tablet ? named : null;
+  // The job kept on screen while its entry moves over the list's.
+  // `from` is the list's entry once the job's own is on its way.
+  const [held, setHeld] = useState<{ id: number; from?: string } | null>(null);
+  const openId = tablet ? (named ?? held?.id ?? null) : null;
   const fromList = (location.state as PaneState | null)?.fromList === true;
   const lastIndex = useRef(0);
   // Jobs deleted from their own pane, so none of them opens again.
@@ -49,9 +58,16 @@ export function useJobPane(listed: readonly number[], loaded: boolean) {
           else next.set("job", String(id));
           return next;
         },
-        { replace, state: replace ? undefined : { fromList: true } },
+        {
+          replace,
+          // Another job in the entry a card pushed still closes by going back.
+          state:
+            !replace || (fromList && id !== null)
+              ? { fromList: true }
+              : undefined,
+        },
       ),
-    [setParams],
+    [setParams, fromList],
   );
 
   useEffect(() => {
@@ -60,7 +76,7 @@ export function useJobPane(listed: readonly number[], loaded: boolean) {
   }, [phone, named, navigate]);
 
   useEffect(() => {
-    if (!panes || !loaded) return;
+    if (!panes || !loaded || held !== null) return;
     const shown = listed.filter((id) => !gone.current.has(id));
     if (shown.length === 0) {
       if (named !== null) setOpen(null, true);
@@ -72,7 +88,30 @@ export function useJobPane(listed: readonly number[], loaded: boolean) {
       return;
     }
     setOpen(shown[Math.min(lastIndex.current, shown.length - 1)]!, true);
-  }, [panes, loaded, listed, named, setOpen]);
+  }, [panes, loaded, listed, named, held, setOpen]);
+
+  // A job that stood beside its list and now covers it gets an entry of its
+  // own over the list's, so the system's Back shows the list too. The list's
+  // entry settles first, and the job stays on screen meanwhile.
+  const wasBeside = useRef(false);
+  useEffect(() => {
+    const turned = wasBeside.current && !panes && tablet;
+    wasBeside.current = panes;
+    if (!turned || named === null || fromList) return;
+    setHeld({ id: named });
+    setOpen(null, true);
+  }, [panes, tablet, named, fromList, setOpen]);
+  useEffect(() => {
+    if (held === null) return;
+    if (held.from === undefined) {
+      if (named !== null) return;
+      setHeld({ id: held.id, from: location.key });
+      setOpen(held.id, false);
+    } else if (location.key !== held.from || arrivedBy === "POP") {
+      // Arrived, or already left again by Back: it is put there once.
+      setHeld(null);
+    }
+  }, [held, named, location.key, arrivedBy, setOpen]);
 
   // A job over the list takes focus at its header; the list gives it back
   // to the card it came from.

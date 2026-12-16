@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Navigate,
+  useLocation,
   useNavigate,
   useNavigationType,
   useParams,
@@ -29,12 +30,19 @@ export function MorePage() {
   const touch = useTouchLayout();
   const panes = useSettingsPanes();
   const { group } = useParams();
+  const { key } = useLocation();
+  // The entry that showed the list by itself: turned to stand beside Settings,
+  // it opens Settings, however it was reached.
+  const [shownAt, setShownAt] = useState<string | null>(null);
+  const alone = touch && panes === null;
+  if (alone && shownAt !== key) setShownAt(key);
   const known = group === undefined || group in PANEL_GROUPS;
   if (!known) return <Navigate to="/more" replace />;
   if (touch && panes !== null) {
     return (
       <PaneRedirect
         to={group !== undefined ? `/settings/${group}` : "/settings/general"}
+        shown={shownAt === key}
       />
     );
   }
@@ -58,10 +66,12 @@ export function MorePage() {
  * General, or the group's first screen. Back that lands here goes on past it
  * rather than forward again.
  */
-function PaneRedirect({ to }: { to: string }) {
+function PaneRedirect({ to, shown }: { to: string; shown: boolean }) {
   const navigate = useNavigate();
+  const landed = useNavigationType() === "POP";
   const back =
-    useNavigationType() === "POP" &&
+    landed &&
+    !shown &&
     ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
   useEffect(() => {
     if (back) void navigate(-1);

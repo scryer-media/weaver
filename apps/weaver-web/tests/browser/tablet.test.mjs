@@ -96,6 +96,9 @@ test("on a tablet the rail stands for the bottom bar and reaches every screen", 
   }
   // Add opens its dialog over a deeper screen as well, as a centred card.
   await go(page, "/system-info");
+  await page
+    .locator('[data-testid="bottom-nav-more"][aria-current="page"]')
+    .waitFor();
   await page.getByTestId("rail-add").click();
   const dialog = page.getByTestId("dialog-add");
   await dialog.waitFor();
@@ -167,6 +170,7 @@ test("two panes keep the open job and the list's place through a rotation", asyn
   // Upright there is room for one pane: the job keeps the screen, with Back.
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.getByTestId("shell-back").waitFor();
+  await waitFor(page, () => history.state?.usr?.fromList === true);
   assert.equal(await at(page), "/?jobs=24&job=2");
   assert.equal(await list.isVisible(), false);
   // On its side again both panes return with the same job and the list's place.
@@ -269,6 +273,70 @@ test("Back from Settings on a tablet goes past More rather than to General again
   await waitFor(page, () => !location.pathname.includes("/settings"));
   await page.getByTestId("queue-row-1").waitFor();
   assert.equal(await at(page), "/?job=1");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("More reached by Back and then turned on its side opens Settings", async () => {
+  const { page, context, errors } = await open({
+    viewport: { width: 892, height: 412 },
+  });
+  await page.getByTestId("queue-row-1").waitFor();
+  await go(page, "/more");
+  await page.getByTestId("more-general").click();
+  await waitFor(page, () => location.pathname.endsWith("/settings/general"));
+  await page.goBack();
+  await waitFor(page, () => location.pathname.endsWith("/more"));
+  await page.getByTestId("more-general").waitFor();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await waitFor(page, () => location.pathname.endsWith("/settings/general"));
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a job picked in two panes still closes by going back once turned upright", async () => {
+  const { page, context, errors } = await open({
+    viewport: { width: 800, height: 1280 },
+  });
+  await page.getByTestId("queue-row-1").waitFor();
+  await go(page, "/history");
+  await page.getByTestId("history-row-901").waitFor();
+  await go(page, "/");
+  const name = (id) =>
+    page.getByTestId(`queue-row-${id}`).getByTestId("queue-entry-name");
+  await name(2).tap();
+  await waitFor(page, () => location.search === "?job=2");
+  await page.getByTestId("shell-back").waitFor();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page
+    .locator('[data-testid="queue-row-2"][aria-current="true"]')
+    .waitFor();
+  await name(3).tap();
+  await page
+    .locator('[data-testid="queue-row-3"][aria-current="true"]')
+    .waitFor();
+  await page.setViewportSize({ width: 800, height: 1280 });
+  await page.getByTestId("shell-back").click();
+  await waitFor(page, () => location.search === "");
+  await page.goBack();
+  await page.getByTestId("history-row-901").waitFor();
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("Back shows the list once a job that stood beside it covers it", async () => {
+  const { page, context, errors } = await open();
+  await page.getByTestId("queue-row-1").waitFor();
+  await page
+    .locator('[data-testid="queue-row-1"][aria-current="true"]')
+    .waitFor();
+  await page.setViewportSize({ width: 800, height: 1280 });
+  await page.getByTestId("shell-back").waitFor();
+  await waitFor(page, () => history.state?.usr?.fromList === true);
+  assert.equal(await at(page), "/?job=1");
+  await page.goBack();
+  await page.getByTestId("queue-row-1").waitFor();
+  assert.equal(await at(page), "/");
   assert.deepEqual(errors, []);
   await context.close();
 });
