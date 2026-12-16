@@ -659,6 +659,13 @@ impl Signal {
         self.wake.notify_one();
     }
 
+    // Its checkpoint due at the next tick, which writes every one owed, and
+    // nothing woken for it before: a checkpoint that was not written is
+    // tried again at the tick's pace, never at once.
+    pub(super) fn checkpoint_at_tick(&self, job_id: JobId) {
+        locked(&self.unsaved).entry(job_id).or_default();
+    }
+
     fn marked(&self, job_id: JobId, pieces: u32) {
         locked(&self.dirty).insert(job_id);
         *locked(&self.unsaved).entry(job_id).or_default() += pieces;
@@ -1426,6 +1433,15 @@ impl TorrentService {
     #[cfg(any(test, feature = "test-support"))]
     pub async fn hold_tick(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.inner.tick_hold).lock_owned().await
+    }
+
+    /// Leaves `job_id`'s row owed to its checkpoints, as a failed write of
+    /// how many times its download ended leaves it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn owe_row(&self, job_id: JobId) {
+        if let Some(torrent) = self.inner.live.lock().await.get(&job_id) {
+            torrent.owe_row();
+        }
     }
 
     /// Ends the service's hearing of the mail no pipeline hears, as a stop
