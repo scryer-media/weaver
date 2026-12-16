@@ -4185,7 +4185,7 @@ impl Padded {
 /// A tracker on `listener` that answers every announce at once, the
 /// `started` ones with `started`, the rest with no peers, and hands on
 /// each announce's query as it came.
-fn answering_tracker(
+pub(crate) fn answering_tracker(
     listener: TcpListener,
     started: Vec<u8>,
 ) -> tokio::sync::mpsc::UnboundedReceiver<String> {

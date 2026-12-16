@@ -170,16 +170,66 @@ fn a_sender_looked_up_during_a_move_is_found_where_it_listens() {
     closed_before_its_move(&peers, listen, Instant::now(), false);
     let sender: PeerHandle = from(listen).into();
     let penalized = read_during_the_move(&peers, listen, |peers| {
-        let moved = peers.moved_senders([sender]);
-        let now = moved.get(&sender).copied().unwrap_or(sender);
-        peers
-            .with_peer_mut(now, "test", |p| {
-                p.piece_failed(false, peers);
-                now
-            })
-            .is_some()
+        let mut penalized = false;
+        peers.for_senders([sender], |_, now| {
+            penalized = peers
+                .with_peer_mut(now, "test", |p| p.piece_failed(false, peers))
+                .is_some();
+        });
+        penalized
     });
     assert!(penalized);
+    assert!(
+        peers
+            .with_peer(listen.into(), |p| p.trust().on_parole())
+            .unwrap()
+    );
+}
+
+// What the move did while a sender was being penalized.
+enum Race {
+    // It waited for the admission lock.
+    Waited,
+    // It took its entry out of the table.
+    Moved,
+}
+
+// A move that starts once a sender is found waits until the penalty is
+// made: the penalty reaches the peer, and the move takes it along.
+#[test]
+fn a_move_started_between_finding_a_sender_and_its_penalty_waits_for_it() {
+    let peers = make_peer_states();
+    let listen = peer_addr(1);
+    closed_before_its_move(&peers, listen, Instant::now(), false);
+    let sender: PeerHandle = from(listen).into();
+    let (race, seen) = mpsc::channel::<Race>();
+    let moved = race.clone();
+    *peers.seams.in_move.lock() = Some(Arc::new(move || {
+        let _ = moved.send(Race::Moved);
+    }));
+    *peers.seams.reader_waits.lock() = Some(Arc::new(move || {
+        let _ = race.send(Race::Waited);
+    }));
+    let mover = std::thread::scope(|s| {
+        let mut mover = None;
+        peers.for_senders([sender], |_, now| {
+            assert_eq!(now, sender);
+            mover = Some(s.spawn(|| peers.settle_where_it_listens(sender)));
+            match seen.recv().unwrap() {
+                Race::Waited => {}
+                Race::Moved => panic!("the entry moved between the lookup and the penalty"),
+            }
+            assert!(
+                peers
+                    .with_peer_mut(now, "test", |p| p.piece_failed(false, &peers))
+                    .is_some()
+            );
+        });
+        mover.unwrap().join().unwrap()
+    });
+    *peers.seams.in_move.lock() = None;
+    *peers.seams.reader_waits.lock() = None;
+    assert_eq!(mover, Some((sender, listen.into())));
     assert!(
         peers
             .with_peer(listen.into(), |p| p.trust().on_parole())

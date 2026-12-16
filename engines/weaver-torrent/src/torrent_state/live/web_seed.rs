@@ -184,6 +184,12 @@ pub(crate) struct SavedBlock {
 }
 
 impl Drop for SavedBlock {
+    // A kept block dropped unused (its piece finished elsewhere, a pause,
+    // the seed disabled) counts its HTTP bytes as redundant, so `downloaded`
+    // leaves them out. libtorrent counts them in `downloaded` when they
+    // arrive and never takes them back out. Weaver does not follow it here
+    // on purpose: it never reports a discarded byte as downloaded. Ruled to
+    // stay so by the operator, 2026-12-15.
     fn drop(&mut self) {
         if let Some(waste) = self.waste.take()
             && self.moved > 0
@@ -1191,7 +1197,7 @@ impl<'a> WebSeedConnection<'a> {
                 let Some(run) = self.take_run(&mut queue, &mut undelivered.unused) else {
                     break;
                 };
-                fetches.push(self.fetch(run, blocks_tx.clone(), &cut));
+                fetches.push(self.fetch(run, blocks_tx.clone(), &cut, &handler));
             }
             tokio::select! {
                 biased;
@@ -1263,11 +1269,12 @@ impl<'a> WebSeedConnection<'a> {
         Some(run)
     }
 
-    async fn fetch(
+    async fn fetch<H: WebSeedHandler>(
         &self,
         mut run: Run,
         out: mpsc::Sender<Fetched>,
         cut: &Mutex<Vec<Cut>>,
+        handler: &H,
     ) -> anyhow::Result<()> {
         let first = *run.requests.front().context("bug: an empty run")?;
         let saved = run.saved.take();
@@ -1277,6 +1284,7 @@ impl<'a> WebSeedConnection<'a> {
             made: Vec::new(),
             out,
             cut,
+            handler,
         };
         match self.link.seed.kind {
             WebSeedKind::Url => {
@@ -1296,10 +1304,10 @@ impl<'a> WebSeedConnection<'a> {
     }
 
     // The bytes of each slice in turn.
-    async fn fetch_slices(
+    async fn fetch_slices<H: WebSeedHandler>(
         &self,
         slices: Vec<Slice>,
-        blocks: &mut Blocks<'_>,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
         for slice in slices {
             if self.layout.files[slice.file].pad {
@@ -1321,11 +1329,11 @@ impl<'a> WebSeedConnection<'a> {
     // saved bytes dropped unused and nothing read, when the server answers
     // the first range asked with anything but a 206 of exactly it: the run
     // is then fetched whole.
-    async fn fetch_rest(
+    async fn fetch_rest<H: WebSeedHandler>(
         &self,
         saved: SavedBlock,
         (offset, len): (u64, u64),
-        blocks: &mut Blocks<'_>,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<bool> {
         let mut slices = self.layout.slices(offset, len);
         if slices.is_empty() {
@@ -1550,7 +1558,11 @@ impl<'a> WebSeedConnection<'a> {
 
     // BEP 19: the slice's bytes of its file, by range (libtorrent
     // `web_peer_connection::write_request`, `on_receive`).
-    async fn fetch_slice(&self, slice: &Slice, blocks: &mut Blocks<'_>) -> anyhow::Result<()> {
+    async fn fetch_slice<H: WebSeedHandler>(
+        &self,
+        slice: &Slice,
+        blocks: &mut Blocks<'_, H>,
+    ) -> anyhow::Result<()> {
         let response = self
             .ask_slice(slice, false)
             .await?
@@ -1625,11 +1637,11 @@ impl<'a> WebSeedConnection<'a> {
     // BEP 17: the run's bytes of its piece, by `piece` and `ranges`. A
     // moved seed is held to what a moved file is; the seed itself is what
     // is lost.
-    async fn fetch_piece(
+    async fn fetch_piece<H: WebSeedHandler>(
         &self,
         first: Request,
         len: u64,
-        blocks: &mut Blocks<'_>,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
         let piece = self
             .layout
@@ -1685,11 +1697,11 @@ impl<'a> WebSeedConnection<'a> {
     }
 
     // Reads exactly `len` bytes of body into `blocks`.
-    async fn read_body(
+    async fn read_body<H: WebSeedHandler>(
         &self,
         mut response: reqwest::Response,
         len: u64,
-        blocks: &mut Blocks<'_>,
+        blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
         let url = response.url().clone();
         let mut left = len;
@@ -1710,6 +1722,7 @@ impl<'a> WebSeedConnection<'a> {
             }
             left -= chunk.len() as u64;
             self.counts.received(chunk.len());
+            blocks.charge(chunk.len() as u64).await;
             blocks.push(&chunk).await?;
         }
         if left > 0 {
@@ -1814,7 +1827,7 @@ fn content_length(response: &reqwest::Response) -> Option<u64> {
 /// Cuts the bytes of a run into its requests' blocks as they arrive. A
 /// block part read when the fetch ends is handed back as cut short, with
 /// the bytes of it that came over HTTP.
-struct Blocks<'a> {
+struct Blocks<'a, H> {
     requests: VecDeque<Request>,
     buf: BytesMut,
     // The runs of `buf` made here, as pad files' zeros, by their offsets in
@@ -1822,9 +1835,37 @@ struct Blocks<'a> {
     made: Vec<(usize, usize)>,
     out: mpsc::Sender<Fetched>,
     cut: &'a Mutex<Vec<Cut>>,
+    // What the bytes read are charged to: the torrent's download limit and
+    // the session's.
+    handler: &'a H,
 }
 
-impl Blocks<'_> {
+impl<H: WebSeedHandler> Blocks<'_, H> {
+    // `bytes` of body read off the connection are paid for with the
+    // download limits, the torrent's and the session's, before the next
+    // read: a web seed is held to them as a peer is (libtorrent
+    // `web_peer_connection` is a `peer_connection`, whose
+    // `setup_receive` reads within the quota it asks for). Pad files'
+    // zeros, made here, cross nothing and are charged nothing. Only the
+    // body is charged: the HTTP status line and headers are not, where
+    // libtorrent charges every byte off the socket. Ruled to stay so by the
+    // operator, 2026-12-15.
+    async fn charge(&self, bytes: u64) {
+        let mut owed = bytes;
+        while owed > 0 {
+            let granted = self
+                .handler
+                .request_bandwidth(crate::limits::Channel::Download, owed)
+                .await;
+            if granted == 0 {
+                return;
+            }
+            owed = owed.saturating_sub(granted);
+        }
+    }
+}
+
+impl<H> Blocks<'_, H> {
     // The first block begins with `saved`, its part read on a connection
     // before: those bytes are the block's now, and count as moved once,
     // when it is delivered (libtorrent `write_request` hands them on with
@@ -1894,7 +1935,7 @@ fn take_made(made: &mut Vec<(usize, usize)>, n: usize) -> usize {
     count
 }
 
-impl Drop for Blocks<'_> {
+impl<H> Drop for Blocks<'_, H> {
     fn drop(&mut self) {
         let Some(r) = self.requests.front().copied() else {
             return;

@@ -157,10 +157,13 @@ impl TorrentStateLive {
     /// parole; one at the floor, or `known_bad`, the bad data known to be
     /// its, when its connection lets it go for that, is banned (libtorrent
     /// `torrent::penalize_peers`). A peer whose entry moved since it sent
-    /// is penalized where it is listed now
-    /// ([`PeerStates::moved_senders`](super::peers::PeerStates::moved_senders)),
+    /// is penalized where it is listed now, found and penalized under one
+    /// hold of the list's admission lock
+    /// ([`PeerStates::for_senders`](super::peers::PeerStates::for_senders)),
     /// as libtorrent's blocks keep their `torrent_peer` across
-    /// `peer_list::update_peer_port`.
+    /// `peer_list::update_peer_port`. A peer that sent under both handles is
+    /// penalized once, as libtorrent's set of `torrent_peer`s names it once.
+    /// The bans are made once the lock is let go.
     pub(super) fn penalize_peers(
         &self,
         peers: impl IntoIterator<Item = PeerHandle>,
@@ -168,25 +171,36 @@ impl TorrentStateLive {
         known_bad: bool,
     ) {
         let peers: Vec<PeerHandle> = peers.into_iter().collect();
-        let moved = self.peers.moved_senders(peers.iter().copied());
-        // A peer that sent under both handles is penalized once, as
-        // libtorrent's set of `torrent_peer`s names it once.
-        let mut penalized = std::collections::HashSet::new();
-        for peer in peers {
-            let peer = moved.get(&peer).copied().unwrap_or(peer);
-            if !penalized.insert(peer) {
-                continue;
+        // Whether each may be banned for the bad data, read before the lock
+        // is taken: a web seed is told here, under the seeds' own lock, and
+        // its handle never moves; any other sender may be banned wherever it
+        // is listed.
+        let bannable: std::collections::HashMap<PeerHandle, bool> = if known_bad {
+            let mut asked = std::collections::HashMap::new();
+            for &peer in &peers {
+                asked
+                    .entry(peer)
+                    .or_insert_with(|| self.received_invalid_data(peer, piece));
             }
-            let bannable = known_bad && self.received_invalid_data(peer, piece);
-            let to_ban = self
+            asked
+        } else {
+            std::collections::HashMap::new()
+        };
+        let mut to_ban = Vec::new();
+        self.peers.for_senders(peers, |sent, now| {
+            let bannable = bannable.get(&sent).copied().unwrap_or(false);
+            let ban = self
                 .peers
-                .with_peer_mut(peer, "piece_failed", |p| {
+                .with_peer_mut(now, "piece_failed", |p| {
                     p.piece_failed(bannable, &self.peers)
                 })
                 .unwrap_or(bannable);
-            if to_ban {
-                self.ban_for_bad_data(peer);
+            if ban {
+                to_ban.push(now);
             }
+        });
+        for peer in to_ban {
+            self.ban_for_bad_data(peer);
         }
     }
 
@@ -196,16 +210,10 @@ impl TorrentStateLive {
     /// since it sent is credited where it is listed now, and once, as
     /// [`Self::penalize_peers`] penalizes it.
     pub(super) fn credit_peers(&self, peers: impl IntoIterator<Item = PeerHandle>) {
-        let peers: Vec<PeerHandle> = peers.into_iter().collect();
-        let moved = self.peers.moved_senders(peers.iter().copied());
-        let mut credited = std::collections::HashSet::new();
-        for peer in peers {
-            let peer = moved.get(&peer).copied().unwrap_or(peer);
-            if credited.insert(peer) {
-                self.peers
-                    .with_peer_mut(peer, "piece_passed", |p| p.piece_passed(&self.peers));
-            }
-        }
+        self.peers.for_senders(peers, |_, now| {
+            self.peers
+                .with_peer_mut(now, "piece_passed", |p| p.piece_passed(&self.peers));
+        });
     }
 
     /// The storage is told of every piece queued again since it was last

@@ -562,6 +562,9 @@ fn land_blocks_or_hold(
                 }
             }
             Arrival::Discard | Arrival::NoRoom => {
+                // A block not used counts redundant at its whole length,
+                // padding in it included: see the ruling at the other
+                // `add_redundant_bytes` in `mark_writing`.
                 state.add_redundant_bytes(piece.len() as u64);
                 state
                     .session_stats
@@ -765,6 +768,19 @@ fn mark_writing(
             Ok(true)
         }
         Arrival::Discard | Arrival::NoRoom => {
+            // Ruled by the operator, 2026-12-15: a block not used counts
+            // redundant at its whole length, padding in it that was never
+            // asked for included, as libtorrent counts it
+            // (`src/peer_connection.cpp`, `peer_connection::incoming_piece`:
+            // `add_redundant_bytes(p.length, ...)`). This feeds what a
+            // tracker is told (`redundant`, and
+            // `TorrentTotals::announced_downloaded`), so `downloaded` can
+            // sit below the bytes that moved, never above. Private trackers
+            // credit accounts from these figures and are built against
+            // libtorrent's, so they match it on purpose. It is the one
+            // stated exception to "only bytes that moved are reported".
+            // Changing it needs the operator's ruling and a new capture of
+            // what libtorrent announces.
             state.add_redundant_bytes(len as u64);
             state
                 .session_stats
@@ -939,9 +955,18 @@ pub(super) fn settle_landed_piece(
                 ?addr,
                 "checksum for piece={} did not validate", index
             );
-            // The whole piece counts as corrupt (libtorrent
-            // `torrent::piece_failed` calls `add_failed_bytes` with
-            // the piece size).
+            // Ruled by the operator, 2026-12-15: the whole piece counts
+            // as corrupt, its padding that was never asked for included,
+            // as libtorrent counts it (`src/torrent.cpp`,
+            // `torrent::piece_failed`: `add_failed_bytes(piece_size)`).
+            // This feeds what a tracker is told (`corrupt`, and
+            // `TorrentTotals::announced_downloaded`), so `downloaded` can
+            // sit below the bytes that moved, never above. Private
+            // trackers credit accounts from these figures and are built
+            // against libtorrent's, so they match it on purpose. It is the
+            // one stated exception to "only bytes that moved are
+            // reported". Changing it needs the operator's ruling and a new
+            // capture of what libtorrent announces.
             state.stats.failed_bytes.fetch_add(
                 u64::from(state.lengths.piece_length(piece_index)),
                 Ordering::Relaxed,

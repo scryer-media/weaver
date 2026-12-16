@@ -68,9 +68,19 @@ pub struct TorrentTotals {
     /// Bytes received and sent that were not block payload.
     pub fetched_protocol_bytes: u64,
     pub uploaded_protocol_bytes: u64,
-    /// Bytes of the pieces that failed their check.
+    /// Bytes of the pieces that failed their check: each at the whole
+    /// piece length, padding that was never asked for included, as
+    /// libtorrent counts it (`src/torrent.cpp`, `torrent::piece_failed`:
+    /// `add_failed_bytes(piece_size)`). A tracker is told this as
+    /// `corrupt`, and it is taken out of `downloaded`; see
+    /// [`Self::announced_downloaded`] for the ruling that keeps it so.
     pub failed_bytes: u64,
-    /// Bytes of the blocks received and not used.
+    /// Bytes of the blocks received and not used: each at the block's whole
+    /// length, padding in it included, as libtorrent counts it
+    /// (`src/peer_connection.cpp`, `peer_connection::incoming_piece`:
+    /// `add_redundant_bytes(p.length, ...)`). A tracker is told this as
+    /// `redundant`, and it is taken out of `downloaded`; see
+    /// [`Self::announced_downloaded`] for the ruling that keeps it so.
     pub redundant_bytes: u64,
     /// The part of `redundant_bytes` that is blocks cut short as their
     /// connection closed, never counted in `fetched_bytes`.
@@ -86,6 +96,32 @@ impl TorrentTotals {
     /// its bytes as they arrive (`src/bt_peer_connection.cpp` 1097) and then
     /// as redundant when its connection closes (`src/peer_connection.cpp`
     /// 4477-4482).
+    ///
+    /// Ruled by the operator, 2026-12-15, and kept on purpose: a piece that
+    /// fails its check takes its whole piece length out of `downloaded`,
+    /// padding that was never asked for included (`src/torrent.cpp`,
+    /// `torrent::piece_failed`: `add_failed_bytes(piece_size)`), and a block
+    /// not used takes its whole length out (`src/peer_connection.cpp`,
+    /// `peer_connection::incoming_piece`: `add_redundant_bytes(p.length,
+    /// ...)`). So `downloaded` can sit below the bytes that moved, and never
+    /// above them. Private trackers credit accounts from these figures and
+    /// are built against libtorrent's, so they match libtorrent's exactly.
+    /// This is the one stated exception to "only bytes that moved are
+    /// reported". Changing any of it needs the operator's ruling and a new
+    /// capture of what libtorrent announces.
+    ///
+    /// Once the torrent is a seed, libtorrent adds the bytes of blocks still
+    /// arriving to `redundant` (`src/torrent.cpp` 3486-3496); Weaver leaves
+    /// them out until the block ends, and the two figures agree from then on.
+    /// Ruled to stay so by the operator, 2026-12-15.
+    ///
+    /// Three books are kept apart, and are not to be merged:
+    /// - what a tracker is told: this figure, with `failed_bytes` as
+    ///   `corrupt` and `redundant_bytes` as `redundant`;
+    /// - what the operator sees, and what the ratio and seeding goals read:
+    ///   the raw fields of these totals, nothing netted;
+    /// - the rate cap: the bytes read off each connection, charged in its
+    ///   read path, apart from both.
     pub fn announced_downloaded(&self) -> u64 {
         (self.fetched_bytes + self.cut_short_bytes)
             .saturating_sub(self.failed_bytes + self.redundant_bytes)

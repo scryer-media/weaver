@@ -2535,6 +2535,16 @@ impl Seeded {
         seeds: &[&str],
         respond: impl Fn(usize, &Head) -> Reply + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
+        Self::start_capped(torrent, seeds, Default::default(), respond).await
+    }
+
+    // The torrent added under the limits `ratelimits`.
+    async fn start_capped(
+        torrent: Bytes,
+        seeds: &[&str],
+        ratelimits: crate::limits::LimitsConfig,
+        respond: impl Fn(usize, &Head) -> Reply + Send + Sync + 'static,
+    ) -> anyhow::Result<Self> {
         use crate::{
             AddTorrent, AddTorrentOptions, Session, storage::StorageFactory,
             tests::e2e_tracker_announces::tracker_session_opts,
@@ -2553,6 +2563,7 @@ impl Seeded {
                     storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                     trackers: Some(vec![url]),
                     web_seeds: seeds.iter().map(|path| url_seed(&server, path)).collect(),
+                    ratelimits,
                     ..Default::default()
                 }),
             )
@@ -2819,7 +2830,6 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
 async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::Result<()> {
     const A: usize = 1000;
     const CUT: u64 = 500;
-    let root = tempfile::TempDir::with_prefix("web_seed_kept_pad")?;
     let (a, b) = (content(A, 3), content(1, 4));
     let torrent = v1_padded(&a, &b);
     let mut s = Seeded::start(torrent, &["/"], move |_, head| {
@@ -2839,7 +2849,6 @@ async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::
         reply
     })
     .await?;
-    drop(root);
     s.failed(1).await;
     assert_eq!(s.kept(), 1);
     tokio::time::advance(URLSEED_WAIT_RETRY).await;
@@ -2861,6 +2870,72 @@ async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::
             corrupt: 0,
             redundant: 0
         }
+    );
+    s.session.stop().await;
+    Ok(())
+}
+
+// A web seed is held to the download limits as a peer is (libtorrent
+// `web_peer_connection` is a `peer_connection`, and reads within the quota
+// `setup_receive` asks for): each byte of body it reads is charged to the
+// torrent's limit and the session's, and a pad file's zeros, made here,
+// are charged nothing. Under a cap of 16 KiB a second the torrent has at
+// no time been delivered more than the cap allows, a round's worth over at
+// most, and 66,537 bytes take the four seconds it allows them. The clock
+// moves a round at a time, and only while a read waits on the limit.
+#[tokio::test(start_paused = true)]
+async fn a_url_seed_downloads_within_the_download_cap() -> anyhow::Result<()> {
+    use crate::limits::{Channel, ROUND};
+    const CAP: u64 = 16384;
+    let (a, b) = (content(4 * CHUNK_SIZE as usize + 1000, 5), content(1, 6));
+    let wire = (a.len() + b.len()) as u64;
+    let cap = crate::limits::LimitsConfig {
+        upload_bps: Default::default(),
+        download_bps: std::num::NonZeroU32::new(CAP as u32).into(),
+    };
+    let began = tokio::time::Instant::now();
+    let mut s = Seeded::start_capped(v1_padded(&a, &b), &["/"], cap, move |_, head| {
+        Reply::ranged(
+            if head.target.ends_with("/t/a") {
+                &a
+            } else {
+                &b
+            },
+            head,
+        )
+    })
+    .await?;
+    let limits = &s.handle.shared.options.ratelimits;
+    let torrent = limits.watch_download_granted();
+    let session = s.session.ratelimits.watch_download_granted();
+    let completed = heard_event(&mut s.heard, "completed");
+    tokio::pin!(completed);
+    let waiting = async || {
+        while !limits.has_waiting(Channel::Download) {
+            tokio::task::yield_now().await;
+        }
+    };
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut completed => break,
+            () = waiting() => tokio::time::advance(ROUND).await,
+        }
+        let took = began.elapsed().as_secs_f64();
+        let delivered = s.handle.totals().fetched_bytes;
+        assert!(
+            delivered as f64 <= CAP as f64 * (took + ROUND.as_secs_f64()),
+            "{delivered} bytes in {took} s"
+        );
+    }
+    let took = began.elapsed();
+    assert_eq!(s.server.served(), wire);
+    assert_eq!(s.handle.totals().fetched_bytes, wire);
+    assert_eq!(*torrent.borrow(), wire);
+    assert_eq!(*session.borrow(), wire);
+    assert!(
+        took.as_secs_f64() >= wire as f64 / CAP as f64 - ROUND.as_secs_f64(),
+        "{wire} bytes in {took:?}"
     );
     s.session.stop().await;
     Ok(())
