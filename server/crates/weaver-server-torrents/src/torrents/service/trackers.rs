@@ -27,6 +27,7 @@ use weaver_torrent::{WebSeed, WebSeedKind};
 enum Edited {
     Unchanged,
     WouldNotHold,
+    TooMany,
     Gone,
     // The metainfo, the seeds of it the operator named, and the seeds its
     // session held before and holds now.
@@ -440,8 +441,9 @@ impl TorrentService {
     /// stored metainfo, outside its info dictionary, and its session fetches
     /// from them at once, as the operator's: at any address, across a
     /// restart. A magnet with no metainfo yet holds them until its
-    /// metainfo is in, which then lists them: an add that would take it
-    /// past `MAX_ADDED_WEB_SEEDS` is refused whole.
+    /// metainfo is in, which then lists them. An add that would take the
+    /// seeds the operator named past `MAX_ADDED_WEB_SEEDS`, before or after
+    /// the metainfo, is refused whole; a torrent's own seeds do not count.
     /// An add naming a URL longer than `MAX_ADDED_WEB_SEED_URL_BYTES`, or
     /// one its stored metainfo would not hold, is refused whole, before and
     /// after the metainfo.
@@ -592,6 +594,9 @@ impl TorrentService {
                 let operator = listed_of(&edited, |url| {
                     held.iter().any(|held| held == url) || !before.contains(url)
                 });
+                if operator.len() > MAX_ADDED_WEB_SEEDS {
+                    return Ok(Edited::TooMany);
+                }
                 if !db.set_torrent_metainfo_bytes(job_id, &edited, &operator)? {
                     return Ok(Edited::Gone);
                 }
@@ -606,6 +611,12 @@ impl TorrentService {
             .map_err(|error| ActionError::State(state_error(error)))?;
             let (edited, operator, (was, now)) = match edited {
                 Edited::Unchanged => return Ok(()),
+                Edited::TooMany => {
+                    return Err(ActionError::Invalid(format!(
+                        "a torrent may list at most {MAX_ADDED_WEB_SEEDS} web seeds the \
+                         operator named"
+                    )));
+                }
                 // A rewrite the metainfo would not hold changes nothing,
                 // and is told, not answered as done.
                 Edited::WouldNotHold => {

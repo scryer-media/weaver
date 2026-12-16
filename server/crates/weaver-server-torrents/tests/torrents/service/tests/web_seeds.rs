@@ -506,3 +506,93 @@ async fn a_torrent_files_own_web_seed_on_loopback_is_not_asked() {
     );
     rig.service.stop().await;
 }
+
+// After the metadata, an add or edit that would take the web seeds the
+// operator named past `MAX_ADDED_WEB_SEEDS` is refused whole, naming the
+// bound; one that keeps them at it is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operator_web_seeds_past_their_count_are_refused_after_the_metadata() {
+    use weaver_server_torrent_store::torrents::model::MAX_ADDED_WEB_SEEDS;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("counted", 1)))
+        })
+        .await
+        .unwrap();
+    let seed = |n: usize| format!("http://seed{n}.invalid/files");
+    let full: Vec<String> = (0..MAX_ADDED_WEB_SEEDS).map(seed).collect();
+    rig.service
+        .add_web_seeds(job_id, full.clone())
+        .await
+        .unwrap();
+    let refused = |result: Result<(), ActionError>| match result {
+        Err(ActionError::Invalid(message)) => {
+            assert!(
+                message.contains(&MAX_ADDED_WEB_SEEDS.to_string()),
+                "{message}"
+            );
+        }
+        other => panic!("not refused as invalid: {other:?}"),
+    };
+    refused(
+        rig.service
+            .add_web_seeds(job_id, vec![seed(MAX_ADDED_WEB_SEEDS)])
+            .await,
+    );
+    assert_eq!(listed(&rig.service, job_id).await, full);
+    rig.service
+        .edit_web_seed(job_id, seed(0), seed(MAX_ADDED_WEB_SEEDS))
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), MAX_ADDED_WEB_SEEDS as u64);
+    rig.service.stop().await;
+}
+
+// A torrent file listing more web seeds than the operator may add is
+// loaded whole, and its own seeds do not count against the operator's,
+// who may still add theirs up to `MAX_ADDED_WEB_SEEDS`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_listing_many_web_seeds_still_takes_the_operators() {
+    use weaver_server_torrent_store::torrents::metainfo::with_web_seeds;
+    use weaver_server_torrent_store::torrents::model::MAX_ADDED_WEB_SEEDS;
+    use weaver_torrent::{WebSeed, WebSeedKind};
+
+    let own: Vec<WebSeed> = (0..MAX_ADDED_WEB_SEEDS + 50)
+        .map(|n| WebSeed {
+            url: format!("http://own{n}.invalid/files"),
+            kind: WebSeedKind::Url,
+            named_by: NamedBy::Torrent,
+        })
+        .collect();
+    let bytes = with_web_seeds(bytes::Bytes::from(plain("many", 1)), &own);
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(bytes.to_vec()))
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed(&rig.service, job_id).await.len(), own.len());
+    let operator: Vec<String> = (0..MAX_ADDED_WEB_SEEDS)
+        .map(|n| format!("http://operator{n}.invalid/files"))
+        .collect();
+    rig.service.add_web_seeds(job_id, operator).await.unwrap();
+    assert!(matches!(
+        rig.service
+            .add_web_seeds(job_id, values(&["http://one-more.invalid/files"]))
+            .await,
+        Err(ActionError::Invalid(_))
+    ));
+    assert_eq!(
+        listed(&rig.service, job_id).await.len(),
+        own.len() + MAX_ADDED_WEB_SEEDS
+    );
+    rig.service.stop().await;
+}
