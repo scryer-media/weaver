@@ -212,6 +212,12 @@ impl TorrentStateInitializing {
         self.peers.lock().resume_peers()
     }
 
+    /// The peer connected from `from` said it listens at `listen`, on the
+    /// list the first run is founded on; see [`PeerList::listens_at`].
+    pub(crate) fn peer_listens_at(&self, from: std::net::SocketAddr, listen: std::net::SocketAddr) {
+        self.peers.lock().listens_at(from, listen);
+    }
+
     /// Bans `ip` on the list the first run is founded on; see
     /// [`PeerList::ban`].
     pub(crate) fn ban_peer(&self, ip: std::net::IpAddr) {

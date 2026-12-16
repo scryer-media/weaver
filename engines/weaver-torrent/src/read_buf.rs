@@ -218,10 +218,8 @@ pub(crate) trait ReadQuota {
 }
 
 /// A read bounded only by the room in the buffer.
-#[cfg(test)]
 pub(crate) struct Unlimited;
 
-#[cfg(test)]
 impl ReadQuota for Unlimited {
     async fn admit(&mut self, _need: usize, room: usize) -> usize {
         room
@@ -276,6 +274,11 @@ impl ReadBuf {
             Some(kept) => Some(kept.frames),
             None => Some(Vec::new()),
         }
+    }
+
+    /// The frames kept ran past [`FRAME_RECORD_LIMIT`]: none are kept.
+    pub fn kept_frames_full(&self) -> bool {
+        self.kept.as_deref().is_some_and(|kept| kept.full)
     }
 
     /// `frames` are read before what the buffer holds.

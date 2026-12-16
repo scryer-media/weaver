@@ -459,6 +459,14 @@ struct Closing {
     kept: bool,
 }
 
+impl Closing {
+    // What carries the connection, once its handshake said.
+    fn transport(&self) -> Option<Transport> {
+        let at = usize::from(self.transport.load(Ordering::Relaxed)).checked_sub(1)?;
+        Transport::ALL.get(at).copied()
+    }
+}
+
 impl Drop for Closing {
     fn drop(&mut self) {
         if self.kept {

@@ -2232,11 +2232,11 @@ async fn a_kept_fetch_connection_is_kept_alive_while_its_torrent_checks() {
     session.stop().await;
 }
 
-// A kept connection whose peer has gone is closed at the next keepalive,
-// and the others are kept alive as before. Its peer is still the torrent's,
+// A kept connection whose peer has gone is closed as its read ends, and
+// the others are kept alive as before. Its peer is still the torrent's,
 // with no failure counted, and is dialled again once the torrent goes live.
 #[tokio::test(start_paused = true)]
-async fn a_kept_connection_whose_peer_left_is_dropped_at_the_next_keepalive() {
+async fn a_kept_connection_whose_peer_left_is_dropped_and_dialled_again_live() {
     use crate::{
         buffers::ByteBuf,
         peer_info_reader::tests::{MockPeer, metadata},
@@ -2301,8 +2301,8 @@ async fn a_kept_connection_whose_peer_left_is_dropped_at_the_next_keepalive() {
     };
     let closed_before = closed();
     drop(other_peer);
-    // The next keepalive reaches the peer still there, and the one that
-    // left is closed by it.
+    // The one that left is closed, and the next keepalive reaches the peer
+    // still there.
     let (sent, came) = named_peer.read_until(keepalive).await;
     assert!(came, "{sent:?}");
     while closed() == closed_before {
@@ -3910,6 +3910,15 @@ async fn a_pause_during_the_check_closes_the_kept_connections() {
     assert!(handle.is_checking());
     assert_eq!(handle.shared.fetch_connections.len(), 1);
 
+    // The kept connection is being read.
+    let haves = received(&session, crate::session_stats::swarm::MessageKind::Have);
+    source_peer
+        .send(crate::peer_protocol::Message::Have(0))
+        .await;
+    while received(&session, crate::session_stats::swarm::MessageKind::Have) == haves {
+        tokio::task::yield_now().await;
+    }
+
     session.pause(&handle).await.unwrap();
     let at = tokio::time::Instant::now();
     let (sent, came) = source_peer.read_until(|_| false).await;
@@ -3917,6 +3926,8 @@ async fn a_pause_during_the_check_closes_the_kept_connections() {
     assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
     assert_eq!(tokio::time::Instant::now(), at);
     assert_eq!(handle.shared.fetch_connections.len(), 0);
+    // Nothing reads or writes it any more.
+    assert!(!handle.shared.fetch_connections.is_keeping());
 
     let mut slow_peer = MockPeer::greet(opening.unwrap(), hashes).await;
     let at = tokio::time::Instant::now();
@@ -3970,6 +3981,15 @@ async fn removing_a_torrent_during_the_check_closes_the_kept_connections() {
     assert!(handle.is_checking());
     assert_eq!(handle.shared.fetch_connections.len(), 1);
 
+    // The kept connection is being read.
+    let haves = received(&session, crate::session_stats::swarm::MessageKind::Have);
+    source_peer
+        .send(crate::peer_protocol::Message::Have(0))
+        .await;
+    while received(&session, crate::session_stats::swarm::MessageKind::Have) == haves {
+        tokio::task::yield_now().await;
+    }
+
     session.delete(handle.id().into(), false).await.unwrap();
     let at = tokio::time::Instant::now();
     let (sent, came) = source_peer.read_until(|_| false).await;
@@ -3977,6 +3997,8 @@ async fn removing_a_torrent_during_the_check_closes_the_kept_connections() {
     assert!(!sent.iter().any(|msg| msg == "KeepAlive"), "{sent:?}");
     assert_eq!(tokio::time::Instant::now(), at);
     assert_eq!(handle.shared.fetch_connections.len(), 0);
+    // Nothing reads or writes it any more.
+    assert!(!handle.shared.fetch_connections.is_keeping());
 
     let mut slow_peer = MockPeer::greet(opening.unwrap(), hashes).await;
     let at = tokio::time::Instant::now();
@@ -4229,5 +4251,255 @@ async fn a_peer_handed_to_a_fetch_that_let_go_is_refused_by_its_checking_torrent
     assert_eq!(ended(&session, IncomingEnd::NotLive), 1);
     assert_eq!(ended(&session, IncomingEnd::Accepted), 0);
     drop(handle);
+    session.stop().await;
+}
+
+// The messages of `kind` the session has read, of every connection.
+fn received(session: &Session, kind: crate::session_stats::swarm::MessageKind) -> u64 {
+    use crate::session_stats::swarm::Direction;
+    session.stats.swarm.snapshot().messages[Direction::In as usize][kind as usize]
+}
+
+// The connections that ended live for `reason`, of every connection.
+fn closed_live(session: &Session, reason: crate::session_stats::swarm::CloseReason) -> u64 {
+    use crate::session_stats::swarm::ClosePhase;
+    session.stats.swarm.snapshot().closes[ClosePhase::Live as usize][reason as usize]
+}
+
+// A magnet whose one peer, at `source`, gives it its metadata, added to
+// check its files while every check is held: its handle, the peer, and the
+// connection kept for the run.
+async fn checking_with_a_kept_peer(
+    session: &Arc<Session>,
+    dials: &mut tokio::sync::mpsc::UnboundedReceiver<(
+        std::net::SocketAddr,
+        tokio::io::DuplexStream,
+    )>,
+) -> (
+    crate::torrent_state::ManagedTorrentHandle,
+    crate::peer_info_reader::tests::MockPeer,
+) {
+    use crate::peer_info_reader::tests::{MockPeer, metadata};
+
+    let (info, hashes) = metadata(10);
+    let add = fetching(
+        session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec!["127.0.0.1:6881".parse().unwrap()]),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut peer = MockPeer::greet(stream, hashes).await;
+    peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = peer.read_until_metadata_request().await;
+    peer.send_piece(&info, piece.unwrap()).await;
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    assert_eq!(handle.shared.fetch_connections.len(), 1);
+    (handle, peer)
+}
+
+// A kept connection is read while its torrent checks its files (libtorrent
+// `peer_connection::can_read` reads whatever the torrent's state): what the
+// peer sends meanwhile, what it has and its extended handshake, is read and
+// counted as it comes, and the torrent's run takes it once the files are
+// checked, in the order it was sent, counting none of it again.
+#[tokio::test(start_paused = true)]
+async fn what_a_kept_peer_sends_during_the_check_reaches_the_run_once_in_order() {
+    use crate::{
+        buffers::ByteBuf,
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake},
+        },
+        session_stats::swarm::MessageKind,
+    };
+
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let dir = TempDir::with_prefix("kept_read_while_checking").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let held = holding_checks(&session).await;
+    let (handle, mut peer) = checking_with_a_kept_peer(&session, &mut dials).await;
+    let kinds = [
+        MessageKind::Bitfield,
+        MessageKind::Have,
+        MessageKind::ExtendedHandshake,
+    ];
+    let before = kinds.map(|kind| received(&session, kind));
+
+    // None of the pieces, then the one piece: the run has it only when it
+    // takes the two in order.
+    peer.send(Message::Bitfield(ByteBuf(&[0x00]))).await;
+    peer.send(Message::Have(0)).await;
+    let mut handshake = ExtendedHandshake::new();
+    handshake.v = Some(ByteBuf(b"Kept 1.0"));
+    peer.send(Message::Extended(ExtendedMessage::Handshake(handshake)))
+        .await;
+    let counted = || kinds.map(|kind| received(&session, kind));
+    let once = before.map(|n| n + 1);
+    while counted() != once {
+        tokio::task::yield_now().await;
+    }
+    assert!(handle.is_checking());
+    assert!(handle.live().is_none());
+
+    drop(held);
+    let info = loop {
+        let info = handle.live().and_then(|live| {
+            live.peer_infos()
+                .into_iter()
+                .find(|info| info.addr == source && info.client == "Kept 1.0")
+        });
+        if let Some(info) = info {
+            break info;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(info.pieces, 1);
+    assert_eq!(counted(), once);
+    drop(handle);
+    session.stop().await;
+}
+
+// A kept connection whose peer closes it during the check leaves the set as
+// it closes, with no keepalive due, and is counted once as the peer's close.
+#[tokio::test(start_paused = true)]
+async fn a_kept_connection_closed_during_the_check_leaves_the_set_at_once() {
+    use crate::session_stats::swarm::CloseReason;
+
+    let dir = TempDir::with_prefix("kept_closed_while_checking").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let (handle, peer) = checking_with_a_kept_peer(&session, &mut dials).await;
+    let closed_before = closed_live(&session, CloseReason::PeerClosed);
+    let at = tokio::time::Instant::now();
+
+    drop(peer);
+    while handle.shared.fetch_connections.len() != 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(tokio::time::Instant::now(), at);
+    while closed_live(&session, CloseReason::PeerClosed) == closed_before {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        closed_live(&session, CloseReason::PeerClosed),
+        closed_before + 1
+    );
+    assert!(handle.is_checking());
+    drop(handle);
+    session.stop().await;
+}
+
+// A kept connection whose peer sends more of the frames a hand-over keeps
+// than their bound during the check is closed, as a hand-over past the
+// bound is, and counted once as closed by us.
+#[tokio::test(start_paused = true)]
+async fn a_kept_peer_that_sends_past_the_frame_bound_is_closed() {
+    use crate::session_stats::swarm::CloseReason;
+
+    let dir = TempDir::with_prefix("kept_past_bound").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let (handle, mut peer) = checking_with_a_kept_peer(&session, &mut dials).await;
+    let closed_before = closed_live(&session, CloseReason::Closed);
+
+    // Haves of piece 0, 9 bytes each, each kept: the last runs past the
+    // bound, and is read only once every byte before it is.
+    const HAVE: [u8; 9] = [0, 0, 0, 5, 4, 0, 0, 0, 0];
+    let haves = HAVE.repeat(crate::read_buf::FRAME_RECORD_LIMIT / HAVE.len() + 1);
+    peer.write_raw(&haves).await;
+    while handle.shared.fetch_connections.len() != 0 {
+        tokio::task::yield_now().await;
+    }
+    while closed_live(&session, CloseReason::Closed) == closed_before {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        closed_live(&session, CloseReason::Closed),
+        closed_before + 1
+    );
+    let (sent, came) = peer.read_until(|_| false).await;
+    assert!(!came, "{sent:?}");
+    assert!(handle.is_checking());
+    drop(handle);
+    session.stop().await;
+}
+
+// A peer that connects over TCP while the metadata hook runs, from a port
+// it does not listen on, and says during the check where it listens, is on
+// the torrent's list there while the check is still held: a save names it
+// where it listens (libtorrent `bt_peer_connection::on_extended_handshake`,
+// into `peer_list::update_peer_port`).
+#[tokio::test(start_paused = true)]
+async fn a_kept_incoming_peer_says_during_the_check_where_it_listens() {
+    use crate::{
+        peer_info_reader::tests::{MockPeer, metadata},
+        peer_protocol::{
+            Message,
+            extended::{ExtendedMessage, handshake::ExtendedHandshake},
+        },
+    };
+
+    let (info, hashes) = metadata(10);
+    let v1 = hashes.v1.unwrap();
+    let source: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let from: std::net::SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: std::net::SocketAddr = "10.0.0.1:7000".parse().unwrap();
+    let dir = TempDir::with_prefix("kept_says_where_it_listens").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let _held = holding_checks(&session).await;
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let add = fetching(
+        &session,
+        hashes,
+        AddTorrentOptions {
+            initial_peers: Some(vec![source]),
+            metadata_hook: Some(hook),
+            ..in_memory()
+        },
+    )
+    .await;
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut source_peer = MockPeer::greet(stream, hashes).await;
+    source_peer
+        .send_extended_handshake(u32::try_from(info.len()).unwrap())
+        .await;
+    let (_, piece) = source_peer.read_until_metadata_request().await;
+    source_peer.send_piece(&info, piece.unwrap()).await;
+    learned.await.unwrap();
+
+    // It connects while the hook runs.
+    let Some(super::Target::Fetching(magnet)) = session.db.read().target_of(v1) else {
+        panic!("the fetch is not registered");
+    };
+    let (checked, theirs) = incoming(&from.to_string(), v1);
+    let slot = session.connection_slots.try_accept().unwrap();
+    session.hand_to_fetch(&magnet, checked, slot, None);
+    let mut peer = MockPeer::answered(theirs).await;
+    let _ = answer.send(Ok(crate::AfterMetadata {
+        output_folder: dir.path().into(),
+        ..Default::default()
+    }));
+    let handle = add.await.unwrap().unwrap().into_handle().unwrap();
+    assert!(handle.is_checking());
+    while handle.shared.fetch_connections.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!handle.resume_peers().unwrap().peers.contains(&listen));
+
+    let mut handshake = ExtendedHandshake::new();
+    handshake.p = Some(7000);
+    peer.send(Message::Extended(ExtendedMessage::Handshake(handshake)))
+        .await;
+    while !handle.resume_peers().unwrap().peers.contains(&listen) {
+        tokio::task::yield_now().await;
+    }
+    assert!(handle.is_checking());
+    assert!(handle.live().is_none());
     session.stop().await;
 }

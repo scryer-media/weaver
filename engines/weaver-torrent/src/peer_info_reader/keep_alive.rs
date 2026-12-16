@@ -3,9 +3,10 @@
 //
 
 //! The connections a metadata fetch kept, held for the torrent while it
-//! checks its files, with keepalives so their peers do not time them out.
-//! libtorrent keeps a checking torrent's connections, and each sends a
-//! keepalive once nothing has gone out for half the peer timeout
+//! checks its files, read from and written keepalives so their peers do not
+//! time them out. libtorrent keeps a checking torrent's connections, reads
+//! them whatever the torrent's state (`peer_connection::can_read`), and each
+//! sends a keepalive once nothing has gone out for half the peer timeout
 //! (`peer_connection::second_tick`, `keep_alive`); once the files are checked
 //! each is initialized and sent what the torrent has
 //! (`torrent::files_checked`, `bt_peer_connection::on_metadata`).
@@ -13,32 +14,68 @@
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use futures::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
+    time::Instant,
 };
 use tracing::debug;
 
 use super::KeptConnection;
 use crate::{
-    peer_connection::{KEEPALIVE, PeerConnectionOptions},
-    session_stats::swarm::CloseReason,
+    peer_connection::{HandedOver, KEEPALIVE, PeerConnectionOptions},
+    peer_protocol::{Message, extended::ExtendedMessage},
+    read_buf::Unlimited,
+    session_stats::swarm::{ByteKind, CloseReason, Direction, MessageKind},
 };
+
+/// Where the peer of a connection held, which opened it, said it listens:
+/// called with the address the connection came from and the one the peer
+/// listens at. See [`KeptWhileChecking::listened_by`].
+pub(crate) type ListensAt = Arc<dyn Fn(SocketAddr, SocketAddr) + Send + Sync>;
+
+#[derive(Default)]
+struct Listening {
+    to: Option<ListensAt>,
+    // What peers said before `to` was given: the latest of each
+    // connection's, one for each connection held at most.
+    waiting: HashMap<SocketAddr, SocketAddr>,
+}
+
+impl Listening {
+    fn said(this: &Mutex<Self>, from: SocketAddr, listen: SocketAddr) {
+        let to = {
+            let mut this = this.lock();
+            match &this.to {
+                Some(to) => to.clone(),
+                None => {
+                    this.waiting.insert(from, listen);
+                    return;
+                }
+            }
+        };
+        to(from, listen);
+    }
+}
 
 /// The kept connections of a torrent, from its add to the end of its first
 /// check, those its fetch finishes opening meanwhile among them: held as
-/// they are, or written keepalives by one task of the torrent's, which owns
-/// them until it is stopped.
+/// they are, or read and written keepalives by one task of the torrent's,
+/// which owns them until it is stopped.
 pub(crate) struct KeptWhileChecking {
     state: Mutex<State>,
     // The addresses of the connections held, as the task last left them.
     members: Arc<Mutex<Members>>,
+    listening: Arc<Mutex<Listening>>,
 }
 
 struct State {
@@ -132,6 +169,23 @@ impl KeptWhileChecking {
                 open: false,
             }),
             members: Arc::new(Mutex::new(members)),
+            listening: Arc::default(),
+        }
+    }
+
+    /// From now `to` is told where the peer of each connection held that
+    /// opened it says it listens, as its extended handshake's `p` says, and
+    /// told at once what such peers said before. Nothing else read from a
+    /// connection held is acted on: its frames are replayed, as they came,
+    /// to the connection's next handler.
+    pub(crate) fn listened_by(&self, to: ListensAt) {
+        let waiting = {
+            let mut listening = self.listening.lock();
+            listening.to = Some(to.clone());
+            std::mem::take(&mut listening.waiting)
+        };
+        for (from, listen) in waiting {
+            to(from, listen);
         }
     }
 
@@ -162,6 +216,7 @@ impl KeptWhileChecking {
             stopped,
             joining,
             Arc::clone(&self.members),
+            Arc::clone(&self.listening),
         ));
         Keeping::Kept { stop, join, task }
     }
@@ -242,9 +297,10 @@ impl KeptWhileChecking {
         self.members.lock().addrs.len()
     }
 
-    /// Stops the keepalives at once, so the connections have one owner
-    /// again: whoever takes them next. One whose keepalive is being written
-    /// closes ([`keep_alive`]).
+    /// Stops the reads and keepalives at once, so the connections have one
+    /// owner again: whoever takes them next, each with the frames read
+    /// meanwhile to replay. One whose keepalive is being written closes
+    /// ([`keep_alive`]).
     pub(crate) async fn stop(&self) {
         let task = {
             let mut state = self.state.lock();
@@ -314,82 +370,236 @@ impl std::fmt::Debug for KeptWhileChecking {
     }
 }
 
+/// Each connection of the set read and written keepalives, neither waiting
+/// on the other, until `stop` is sent or dropped.
+///
 /// Each `interval`, one keepalive written through each connection's own
-/// writing half, under its encryption, all at once, each within `timeout`.
-/// A connection whose write fails or times out closes and leaves the set;
-/// its peer is on the torrent's list already, to be dialled, with no
-/// failure counted. Nothing is read: what a peer sends waits in its socket
-/// for the torrent's own connection to read, bounded by the peer's send
-/// window. A connection from `joining` joins the set between two rounds,
-/// and is written at the next. `members` are the addresses of the set. Ends with the
-/// connections at once when `stop` is sent or dropped: during a round, with
-/// those whose keepalive is written, a connection whose write is under way
-/// closing as one whose write fails does, with no failure counted.
+/// writing half, under its encryption, all on one schedule, each within
+/// `timeout`. A connection from `joining` joins the set at once, and is
+/// written at the next round.
+///
+/// Each connection is read as its peer sends, under its encryption, with no
+/// read timeout: a peer silent while the torrent checks is no fault of its
+/// own. Each frame is read within its message's length rule. The frames a
+/// hand-over keeps are kept, whole and in order, within
+/// [`FRAME_RECORD_LIMIT`](crate::read_buf::FRAME_RECORD_LIMIT), for the
+/// connection's next handler to replay; the others are dropped, as a
+/// hand-over drops them. Of what is read only the `p` of an extended
+/// handshake on a connection its peer opened is acted on: `listening` is
+/// told where the peer listens. Each frame is counted once: those the
+/// handler before read already, at the front of the buffer, are not
+/// counted again.
+///
+/// A connection whose peer closes it, whose read or write fails, or whose
+/// write times out closes and leaves the set at once; one whose frames run
+/// past their bound closes as a hand-over past it does. Its peer is on the
+/// torrent's list already, to be dialled, with no failure counted.
+/// `members` are the addresses of the set. Ends with the connections at
+/// once when `stop` comes, each with the frames read put back for its next
+/// handler; a connection whose write is under way closes as one whose write
+/// fails does, with no failure counted.
 async fn keep_alive(
-    mut kept: Vec<KeptConnection>,
+    kept: Vec<KeptConnection>,
     interval: Duration,
     timeout: Duration,
     mut stop: oneshot::Receiver<()>,
     mut joining: mpsc::UnboundedReceiver<KeptConnection>,
     members: Arc<Mutex<Members>>,
+    listening: Arc<Mutex<Listening>>,
 ) -> Vec<KeptConnection> {
-    let mut next = tokio::time::Instant::now() + interval;
+    let start = Instant::now();
+    // The first round after `now`.
+    let due = |now: Instant| {
+        let rounds =
+            now.saturating_duration_since(start).as_nanos() / interval.as_nanos().max(1) + 1;
+        start + interval.saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
+    };
+    let (stopping, stopped_rx) = watch::channel(false);
+    let held = |kept, now| {
+        hold(
+            kept,
+            due(now),
+            interval,
+            timeout,
+            stopped_rx.clone(),
+            Arc::clone(&listening),
+        )
+    };
+    let mut holding: FuturesUnordered<_> = kept.into_iter().map(|kept| held(kept, start)).collect();
+    let mut kept = Vec::new();
     loop {
         tokio::select! {
             biased;
-            _ = &mut stop => return stopped(kept, &mut joining),
-            Some(late) = joining.recv() => {
-                kept.push(late);
-                continue;
-            }
-            () = tokio::time::sleep_until(next) => {}
+            _ = &mut stop => break,
+            Some(late) = joining.recv() => holding.push(held(late, Instant::now())),
+            Some(ended) = holding.next() => kept.extend(ended.kept(&members)),
         }
-        next += interval;
-        let mut writing: HashSet<SocketAddr> =
-            kept.iter().map(|kept| kept.handed.checked.addr).collect();
-        let mut writes: FuturesUnordered<_> = kept
-            .drain(..)
-            .map(|mut kept| async move {
-                let mut frame = KEEPALIVE;
-                let writer = &mut kept.handed.checked.writer;
-                let written =
-                    match tokio::time::timeout(timeout, writer.write_all(&mut frame)).await {
-                        Ok(Ok(())) => Ok(()),
-                        Ok(Err(e)) => Err(crate::Error::Write(e)),
-                        Err(_) => Err(crate::Error::Timeout("writing keepalive")),
-                    };
-                (kept, written)
-            })
-            .collect();
-        loop {
-            tokio::select! {
-                biased;
-                // The writes under way are dropped with their connections.
-                _ = &mut stop => {
-                    let mut members = members.lock();
-                    for addr in writing {
-                        members.remove(addr);
-                    }
-                    drop(members);
-                    return stopped(kept, &mut joining);
-                }
-                written = writes.next() => match written {
-                    Some((mut written, Ok(()))) => {
-                        writing.remove(&written.handed.checked.addr);
-                        written.handed.resumed.keepalives += 1;
-                        kept.push(written);
-                    }
-                    Some((mut failed, Err(e))) => {
-                        writing.remove(&failed.handed.checked.addr);
-                        members.lock().remove(failed.handed.checked.addr);
-                        debug!(addr = %failed.handed.checked.addr, "closing a kept connection: {e:#}");
-                        failed.closing.reason = CloseReason::of(Some(&e));
-                    }
-                    None => break,
-                },
+    }
+    let _ = stopping.send(true);
+    while let Some(ended) = holding.next().await {
+        kept.extend(ended.kept(&members));
+    }
+    stopped(kept, &mut joining)
+}
+
+/// How a connection held ended.
+enum Held {
+    /// Stopped, the frames read put back for its next handler.
+    Kept(KeptConnection),
+    /// Closed, why already said.
+    Closed(KeptConnection),
+}
+
+impl Held {
+    // The connection, unless it closed: then it leaves `members`.
+    fn kept(self, members: &Mutex<Members>) -> Option<KeptConnection> {
+        match self {
+            Self::Kept(kept) => Some(kept),
+            Self::Closed(closed) => {
+                members.lock().remove(closed.handed.checked.addr);
+                None
             }
         }
     }
+}
+
+async fn hold(
+    mut kept: KeptConnection,
+    due: Instant,
+    interval: Duration,
+    timeout: Duration,
+    stop: watch::Receiver<bool>,
+    listening: Arc<Mutex<Listening>>,
+) -> Held {
+    match read_and_keep_alive(&mut kept, due, interval, timeout, stop, &listening).await {
+        None => Held::Kept(kept),
+        Some(reason) => {
+            kept.closing.reason = reason;
+            Held::Closed(kept)
+        }
+    }
+}
+
+// Why reading or writing a connection held ended it.
+enum Ended {
+    Failed(crate::Error),
+    RecordFull,
+}
+
+// Reads `kept` and writes it a keepalive at `due` and each `interval` after,
+// until `stop`; see [`keep_alive`]. None once stopped, the frames read put
+// back; or why it closed.
+async fn read_and_keep_alive(
+    kept: &mut KeptConnection,
+    mut due: Instant,
+    interval: Duration,
+    timeout: Duration,
+    mut stop: watch::Receiver<bool>,
+    listening: &Mutex<Listening>,
+) -> Option<CloseReason> {
+    let KeptConnection {
+        handed: HandedOver { checked, resumed },
+        closing,
+        ..
+    } = kept;
+    let addr = checked.addr;
+    let opened_by_peer = resumed.opened_by_peer;
+    let transport = closing.transport();
+    let swarm = &closing.swarm;
+    let reader = &mut checked.reader;
+    let read_buf = &mut checked.read_buf;
+    let writer = &mut checked.writer;
+    let keepalives = &mut resumed.keepalives;
+    // The bytes at the front of the buffer the handler before read, and
+    // counted: whole frames.
+    let mut counted_before = resumed.replayed as u64;
+    read_buf.keep_frames();
+    // A keepalive is being written.
+    let writing = AtomicBool::new(false);
+    let ended = {
+        let read = async {
+            loop {
+                let before = read_buf.consumed();
+                let message = match read_buf
+                    .read_message(&mut *reader, Duration::MAX, None, &mut Unlimited)
+                    .await
+                {
+                    Ok(message) => message,
+                    Err(e) => return Ended::Failed(e),
+                };
+                let kind = MessageKind::of(&message);
+                let payload = match &message {
+                    Message::Piece(piece) => piece.len() as u64,
+                    _ => 0,
+                };
+                // libtorrent `bt_peer_connection::on_extended_handshake`, into
+                // `peer_list::update_peer_port`.
+                let listen = match &message {
+                    Message::Extended(ExtendedMessage::Handshake(h)) if opened_by_peer => {
+                        h.port().filter(|&port| port != 0)
+                    }
+                    _ => None,
+                };
+                let size = read_buf.consumed() - before;
+                if counted_before > 0 {
+                    counted_before = counted_before.saturating_sub(size);
+                } else {
+                    swarm.messages(Direction::In, kind, 1);
+                    if let Some(transport) = transport {
+                        swarm.bytes(transport, Direction::In, ByteKind::Protocol, size - payload);
+                        swarm.bytes(transport, Direction::In, ByteKind::Payload, payload);
+                    }
+                }
+                if read_buf.kept_frames_full() {
+                    return Ended::RecordFull;
+                }
+                if let Some(port) = listen {
+                    Listening::said(listening, addr, SocketAddr::new(addr.ip(), port));
+                }
+            }
+        };
+        let write = async {
+            loop {
+                tokio::time::sleep_until(due).await;
+                due += interval;
+                writing.store(true, Ordering::Relaxed);
+                let mut frame = KEEPALIVE;
+                match tokio::time::timeout(timeout, writer.write_all(&mut frame)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => return Ended::Failed(crate::Error::Write(e)),
+                    Err(_) => return Ended::Failed(crate::Error::Timeout("writing keepalive")),
+                }
+                writing.store(false, Ordering::Relaxed);
+                *keepalives += 1;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => None,
+            ended = read => Some(ended),
+            ended = write => Some(ended),
+        }
+    };
+    let frames = read_buf.take_kept_frames();
+    match ended {
+        Some(Ended::Failed(e)) => {
+            debug!(%addr, "closing a kept connection: {e:#}");
+            return Some(CloseReason::of(Some(&e)));
+        }
+        Some(Ended::RecordFull) => {
+            debug!(%addr, "the frames of a kept connection ran past their bound, closing");
+            return Some(CloseReason::Closed);
+        }
+        // Its write under way is dropped with it.
+        None if writing.load(Ordering::Relaxed) => return Some(CloseReason::Closed),
+        None => {}
+    }
+    let Some(frames) = frames else {
+        return Some(CloseReason::Closed);
+    };
+    read_buf.put_back(&frames);
+    resumed.replayed = frames.len() + usize::try_from(counted_before).unwrap_or(usize::MAX);
+    None
 }
 
 // The connections held when `stop` came, with any that joined meanwhile.

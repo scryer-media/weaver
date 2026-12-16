@@ -600,11 +600,21 @@ impl Session {
                 if metadata.info.info().private {
                     opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
                 }
+                // The peers still opening wait to be dialled as though their
+                // connection had closed now, as the torrent takes it once it
+                // opens. An SSL torrent takes no plain connection: those
+                // attempts are let go, and their peers are dialled under its
+                // identity at once.
+                let opening: &[SocketAddr] = if metadata.info.info().ssl_cert.is_some() {
+                    &[]
+                } else {
+                    &resolved_magnet.opening_at
+                };
                 let (kept, peers) = carried_over(
                     resolved_magnet.kept,
                     resolved_magnet
                         .peers
-                        .opening(&resolved_magnet.opening_at, tokio::time::Instant::now()),
+                        .opening(opening, tokio::time::Instant::now()),
                     metadata.info.info(),
                     handover
                         .as_ref()
@@ -934,6 +944,23 @@ impl Session {
                 shared: minfo,
                 metadata: ArcSwapOption::new(Some(metadata.clone())),
             });
+            // A peer of a connection held through the check that says where
+            // it listens is listed there, as the torrent's own connection
+            // lists it once live.
+            let torrent = Arc::downgrade(&handle);
+            handle
+                .shared
+                .fetch_connections
+                .listened_by(Arc::new(move |from, listen| {
+                    let Some(torrent) = torrent.upgrade() else {
+                        return;
+                    };
+                    torrent.with_state(|state| {
+                        if let ManagedTorrentState::Initializing(init) = state {
+                            init.peer_listens_at(from, listen);
+                        }
+                    });
+                }));
 
             g.add_torrent(handle.clone(), id);
             (handle, metadata)
