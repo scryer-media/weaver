@@ -2487,9 +2487,10 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Find modparter på det lokale netværk. Slået fra bruger ingen torrent det, uanset hvad dens trackerregel siger.",
   "next.torrents.offGlobally": "Slået fra globalt",
-  "next.torrents.encryptionPrefer": "Foretræk",
-  "next.torrents.encryptionRequire": "Kræv",
-  "next.torrents.encryptionDisabled": "Deaktiveret",
+  "next.torrents.encryptionOff": "Fra",
+  "next.torrents.encryptionAllowed": "Tilladt",
+  "next.torrents.encryptionPreferred": "Foretrukket",
+  "next.torrents.encryptionAlways": "Altid",
   "next.torrents.maxActiveDownloads": "Maks. aktive downloads",
   "next.torrents.maxPeers": "Modparter pr. torrent",
   "next.torrents.bittorrent": "BitTorrent",

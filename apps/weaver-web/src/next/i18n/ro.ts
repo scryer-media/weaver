@@ -2606,9 +2606,10 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Găsește parteneri în rețeaua locală. Când este dezactivat, niciun torrent nu îl folosește, indiferent de regula trackerului său.",
   "next.torrents.offGlobally": "Dezactivat global",
-  "next.torrents.encryptionPrefer": "Preferă",
-  "next.torrents.encryptionRequire": "Impune",
-  "next.torrents.encryptionDisabled": "Dezactivat",
+  "next.torrents.encryptionOff": "Oprit",
+  "next.torrents.encryptionAllowed": "Permis",
+  "next.torrents.encryptionPreferred": "Preferat",
+  "next.torrents.encryptionAlways": "Întotdeauna",
   "next.torrents.maxActiveDownloads": "Număr maxim de descărcări active",
   "next.torrents.maxPeers": "Parteneri per torrent",
   "next.torrents.bittorrent": "BitTorrent",

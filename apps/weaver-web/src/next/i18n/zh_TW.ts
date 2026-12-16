@@ -2344,9 +2344,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "在本地網路上尋找下載者。關閉時，無論 Tracker 規則如何設定，所有 Torrent 都不會使用它。",
   "next.torrents.offGlobally": "全域關閉",
-  "next.torrents.encryptionPrefer": "優先加密",
-  "next.torrents.encryptionRequire": "要求加密",
-  "next.torrents.encryptionDisabled": "停用加密",
+  "next.torrents.encryptionOff": "關閉",
+  "next.torrents.encryptionAllowed": "允許",
+  "next.torrents.encryptionPreferred": "優先",
+  "next.torrents.encryptionAlways": "一律",
   "next.torrents.maxActiveDownloads": "最大活躍下載數",
   "next.torrents.maxPeers": "每個 Torrent 的下載者數",
   "next.torrents.bittorrent": "BitTorrent",

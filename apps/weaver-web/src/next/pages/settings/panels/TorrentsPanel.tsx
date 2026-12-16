@@ -688,9 +688,10 @@ const CHANGE_LABELS: Record<string, string> = {
 const CHANGE_VALUES: Record<string, string> = {
   true: "next.common.on",
   false: "next.common.off",
-  prefer: "next.torrents.encryptionPrefer",
-  require: "next.torrents.encryptionRequire",
-  disabled: "next.torrents.encryptionDisabled",
+  allowed: "next.torrents.encryptionAllowed",
+  preferred: "next.torrents.encryptionPreferred",
+  require: "next.torrents.encryptionAlways",
+  disabled: "next.torrents.encryptionOff",
   any: "next.seeding.modeAny",
   all: "next.seeding.modeAll",
   stop: "next.seeding.actionStop",
@@ -1995,7 +1996,7 @@ function useTrackerRules(
   return { block, overlays };
 }
 
-type TorrentEncryption = "PREFER" | "REQUIRE" | "DISABLED";
+type TorrentEncryption = "ALLOWED" | "PREFERRED" | "REQUIRE" | "DISABLED";
 type PeerTransport = "TCP" | "UTP";
 
 interface TorrentConnection {
@@ -2061,7 +2062,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   basePort: 6881,
   announcePort: null,
   upnp: false,
-  encryption: "PREFER",
+  encryption: "ALLOWED",
   maxActiveDownloads: 3,
   maxPeersTotal: 100,
   unpack: false,
@@ -2135,9 +2136,10 @@ const onlyTransport = (tcp: boolean, utp: boolean): PeerTransport | null =>
 
 /** Option labels are translation keys, resolved when the panel renders. */
 const ENCRYPTIONS: { value: TorrentEncryption; label: string }[] = [
-  { value: "PREFER", label: "next.torrents.encryptionPrefer" },
-  { value: "REQUIRE", label: "next.torrents.encryptionRequire" },
-  { value: "DISABLED", label: "next.torrents.encryptionDisabled" },
+  { value: "DISABLED", label: "next.torrents.encryptionOff" },
+  { value: "ALLOWED", label: "next.torrents.encryptionAllowed" },
+  { value: "PREFERRED", label: "next.torrents.encryptionPreferred" },
+  { value: "REQUIRE", label: "next.torrents.encryptionAlways" },
 ];
 
 const validPort = (port: number | null) =>

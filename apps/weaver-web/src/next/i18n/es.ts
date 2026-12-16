@@ -2549,9 +2549,10 @@ export const nextEs: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Busca pares en la red local. Desactivado, ningún torrent lo usa, diga lo que diga su regla de tracker.",
   "next.torrents.offGlobally": "Desactivado globalmente",
-  "next.torrents.encryptionPrefer": "Preferir",
-  "next.torrents.encryptionRequire": "Exigir",
-  "next.torrents.encryptionDisabled": "Desactivado",
+  "next.torrents.encryptionOff": "Desactivado",
+  "next.torrents.encryptionAllowed": "Permitido",
+  "next.torrents.encryptionPreferred": "Preferido",
+  "next.torrents.encryptionAlways": "Siempre",
   "next.torrents.maxActiveDownloads": "Máx. descargas activas",
   "next.torrents.maxPeers": "Pares por torrent",
   "next.torrents.bittorrent": "BitTorrent",

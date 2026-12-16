@@ -2531,9 +2531,10 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Peerek keresése a helyi hálózaton. Kikapcsolva egy torrent sem használja, akármit mond a trackerszabálya.",
   "next.torrents.offGlobally": "Globálisan kikapcsolva",
-  "next.torrents.encryptionPrefer": "Előnyben részesítés",
-  "next.torrents.encryptionRequire": "Megkövetelés",
-  "next.torrents.encryptionDisabled": "Letiltva",
+  "next.torrents.encryptionOff": "Ki",
+  "next.torrents.encryptionAllowed": "Engedélyezett",
+  "next.torrents.encryptionPreferred": "Előnyben részesített",
+  "next.torrents.encryptionAlways": "Mindig",
   "next.torrents.maxActiveDownloads": "Aktív letöltések legnagyobb száma",
   "next.torrents.maxPeers": "Peerek torrentenként",
   "next.torrents.bittorrent": "BitTorrent",

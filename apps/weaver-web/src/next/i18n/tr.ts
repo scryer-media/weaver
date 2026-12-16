@@ -2498,9 +2498,10 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Yerel ağda eş bul. Kapalıyken, izleyici kuralı ne derse desin hiçbir torrent kullanmaz.",
   "next.torrents.offGlobally": "Genel olarak kapalı",
-  "next.torrents.encryptionPrefer": "Tercih et",
-  "next.torrents.encryptionRequire": "Zorunlu kıl",
-  "next.torrents.encryptionDisabled": "Devre dışı",
+  "next.torrents.encryptionOff": "Kapalı",
+  "next.torrents.encryptionAllowed": "İzin verilen",
+  "next.torrents.encryptionPreferred": "Tercih edilen",
+  "next.torrents.encryptionAlways": "Her zaman",
   "next.torrents.maxActiveDownloads": "En fazla etkin indirme",
   "next.torrents.maxPeers": "Torrent başına eş",
   "next.torrents.bittorrent": "BitTorrent",
