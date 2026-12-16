@@ -460,8 +460,9 @@ pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// (`peer_connection::second_tick`, while `m_connecting`).
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The read and write timeout when none is set.
-const DEFAULT_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The read and write timeout when none is set: libtorrent
+/// `settings_pack::peer_timeout`, 120 s.
+const DEFAULT_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A keepalive's frame: a length of zero (BEP 3).
 pub(crate) const KEEPALIVE: [u8; 4] = [0; 4];
@@ -2288,7 +2289,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for (read_write_timeout, keep_alive_interval, expected) in [
             (Some(120), None, 60),
-            (None, None, 5),
+            (None, None, 60),
             (Some(120), Some(30), 30),
         ] {
             let (mut connection, mut dialed) = connection(EncryptionPolicy::Disabled).await;
@@ -2321,6 +2322,19 @@ mod tests {
                 Duration::from_secs(expected),
                 "{read_write_timeout:?} {keep_alive_interval:?}"
             );
+            // With no timeout set, the silent peer is still connected at
+            // 119 s, and the read timeout of 120 s ends the connection.
+            if read_write_timeout.is_none() {
+                tokio::time::advance(Duration::from_secs(119) - start.elapsed()).await;
+                for _ in 0..64 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!task.is_finished(), "closed before 120 s");
+                let ended = task.await.unwrap();
+                assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+                assert_eq!(start.elapsed(), Duration::from_secs(120));
+                continue;
+            }
             task.abort();
         }
     }

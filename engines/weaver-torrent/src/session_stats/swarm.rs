@@ -749,7 +749,10 @@ mod tests {
             },
             Id20::new([1; 20]),
             &counting,
-            Some(PeerConnectionOptions::default()),
+            Some(PeerConnectionOptions {
+                read_write_timeout: Some(std::time::Duration::from_secs(10)),
+                ..PeerConnectionOptions::default()
+            }),
             BlockingSpawner::new(1),
             Arc::new(connector),
         );
@@ -1002,7 +1005,10 @@ mod tests {
             },
             Id20::new([1; 20]),
             &counting,
-            Some(PeerConnectionOptions::default()),
+            Some(PeerConnectionOptions {
+                read_write_timeout: Some(std::time::Duration::from_secs(10)),
+                ..PeerConnectionOptions::default()
+            }),
             BlockingSpawner::new(1),
             Arc::new(connector),
         );
