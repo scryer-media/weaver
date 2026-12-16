@@ -50,6 +50,12 @@ const TONE_COLOR = {
   inert: WV.idle,
 } as const;
 
+// A provider's or a disk's name with its figure at the end of the line. A
+// long name keeps at least 12rem, and the figure moves under it to the right.
+const NAME_ROW =
+  "flex min-w-0 flex-wrap items-center gap-x-[10px] gap-y-1 font-wv-mono text-[15px] leading-5 font-medium";
+const NAME = "flex min-w-0 grow basis-48 items-center gap-[10px]";
+
 export interface OverviewFigure {
   eyebrow: string;
   value: ReactNode;
@@ -91,7 +97,7 @@ export const OverviewCards = memo(function OverviewCards({
   const mounts = storageMounts(volumes);
   return (
     <div className="@container flex-none pt-1 pb-4">
-      <div className="flex flex-col @min-[54rem]:grid @min-[54rem]:grid-cols-[1.55fr_1fr] @min-[54rem]:items-start @min-[54rem]:px-3">
+      <div className="flex flex-col @min-[54rem]:grid @min-[54rem]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] @min-[54rem]:items-start @min-[54rem]:px-3">
         <div className="flex flex-col @min-[54rem]:pt-[30px]">
           <Card className="px-4 pt-4 pb-[14px] @min-[54rem]:px-[18px] @min-[54rem]:pt-[18px] @min-[54rem]:pb-4">
             <div className="flex items-baseline gap-3">
@@ -108,7 +114,7 @@ export const OverviewCards = memo(function OverviewCards({
             <div
               role="img"
               aria-label={t("next.overview.speedTrail")}
-              className="mt-[14px] flex h-[92px] items-end gap-[2px] border-b border-wv-control @min-[54rem]:mt-[18px] @min-[54rem]:h-[372px] @min-[54rem]:gap-[3px]"
+              className="mt-[14px] flex h-[92px] items-end gap-[2px] border-b border-wv-control @min-[54rem]:mt-[18px] @min-[54rem]:h-[260px] @min-[54rem]:gap-[3px]"
             >
               {Array.from({ length: TRAIL_LENGTH }, (_, index) => {
                 const value = trail[index - (TRAIL_LENGTH - trail.length)];
@@ -133,18 +139,14 @@ export const OverviewCards = memo(function OverviewCards({
             </div>
           </Card>
 
-          <Card className="mt-2 grid grid-cols-2 @min-[54rem]:grid-cols-4">
+          <Card className="mt-2 grid grid-cols-2">
             {figures.map((figure, index) => (
               <div
                 key={figure.eyebrow}
                 className={cn(
                   "min-w-0 px-4 pt-[14px] pb-[15px]",
                   index % 2 === 1 && "border-l border-wv-card-line",
-                  index >= 2 &&
-                    "border-t border-wv-card-line @min-[54rem]:border-t-0",
-                  index % 2 === 0 &&
-                    index > 0 &&
-                    "@min-[54rem]:border-l @min-[54rem]:border-wv-card-line",
+                  index >= 2 && "border-t border-wv-card-line",
                 )}
               >
                 <div className="font-wv-title text-[11px] leading-[14px] font-semibold tracking-[0.1em] text-wv-muted uppercase">
@@ -152,7 +154,7 @@ export const OverviewCards = memo(function OverviewCards({
                 </div>
                 <div
                   className={cn(
-                    "mt-[7px] font-wv-mono text-[21px] leading-[25px] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] @min-[54rem]:text-[19px] @min-[54rem]:leading-6",
+                    "mt-[7px] font-wv-mono text-[21px] leading-[25px] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]",
                     figure.valueClassName,
                   )}
                 >
@@ -198,10 +200,12 @@ export const OverviewCards = memo(function OverviewCards({
                         index > 0 && "border-t border-wv-card-line",
                       )}
                     >
-                      <div className="flex min-w-0 items-center gap-[10px] font-wv-mono text-[15px] leading-5 font-medium">
-                        <Square color={tone} size={8} />
-                        <span className="min-w-0 truncate">
-                          {provider.host}
+                      <div className={NAME_ROW}>
+                        <span className={NAME}>
+                          <Square color={tone} size={8} />
+                          <span className="min-w-0 truncate">
+                            {provider.host}
+                          </span>
                         </span>
                         <span
                           className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted"
@@ -269,9 +273,11 @@ export const OverviewCards = memo(function OverviewCards({
                       index > 0 && "border-t border-wv-card-line",
                     )}
                   >
-                    <div className="flex min-w-0 items-center gap-[10px] font-wv-mono text-[15px] leading-5 font-medium">
-                      <Square color={color} size={8} />
-                      <MiddleCut path={mount.label} />
+                    <div className={NAME_ROW}>
+                      <span className={NAME}>
+                        <Square color={color} size={8} />
+                        <MiddleCut path={mount.label} />
+                      </span>
                       <span className="ml-auto flex-none text-[13px] leading-[18px] font-normal text-wv-muted">
                         {mount.capacity
                           ? t("next.storage.usage", {

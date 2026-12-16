@@ -95,7 +95,7 @@ test("on a touch screen the overview takes two columns from 54rem of width and o
       : route.abort(),
   );
   await page.goto(
-    `${baseUrl}/tests/browser/monitoring.html?dashboard=overview`,
+    `${baseUrl}/tests/browser/monitoring.html?dashboard=overview&full`,
   );
   const trail = page.getByRole("img", {
     name: "Download speed over the last minute",
@@ -119,6 +119,23 @@ test("on a touch screen the overview takes two columns from 54rem of width and o
       return null;
     });
   assert.equal(await (await beside()).jsonValue(), "two");
+  // With a busy server's figures, the day's figures sit two by two and
+  // none of their notes runs past two lines.
+  const figures = await page.evaluate(() =>
+    [...document.querySelectorAll(".wv-tap-kids")].map((note) => ({
+      lines: Math.round(
+        note.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(note).lineHeight),
+      ),
+      left: Math.round(note.getBoundingClientRect().left),
+    })),
+  );
+  assert.equal(figures.length, 3);
+  assert.ok(
+    figures.every((figure) => figure.lines <= 2),
+    JSON.stringify(figures),
+  );
+  assert.equal(new Set(figures.map((figure) => figure.left)).size, 2);
   await storage.waitFor();
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.waitForFunction(() => {
