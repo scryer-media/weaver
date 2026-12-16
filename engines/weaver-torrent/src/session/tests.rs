@@ -1932,6 +1932,71 @@ async fn unadded(name: &str) -> (TempDir, Bytes, std::sync::Arc<Session>) {
     (dir, torrent, session)
 }
 
+// An announce's counters are read from the torrent the session's index
+// finds under either of a hybrid's ids, as a link may name one of them.
+#[tokio::test]
+async fn an_announce_finds_a_hybrid_by_either_of_its_ids() {
+    let dir = crate::tests::test_util::create_default_random_dir_with_torrents(
+        1,
+        16384,
+        Some("hybrid_stats"),
+    );
+    let torrent = crate::create_torrent(
+        crate::SourceReads::AtOnce,
+        dir.path(),
+        crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::Hybrid,
+            piece_length: Some(16384),
+            ..Default::default()
+        },
+        &crate::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .torrent_bytes();
+    let (_other_dir, other, session) = unadded("hybrid_stats_other").await;
+    let mut added = Vec::new();
+    for bytes in [other, torrent] {
+        added.push(
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        output_folder: Some(dir.path().to_str().unwrap().to_owned()),
+                        overwrite: true,
+                        paused: true,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap(),
+        );
+    }
+    let hybrid = &added[1];
+    let both = hybrid.info_hashes();
+    let (v1, v2) = (both.v1.unwrap(), both.v2.unwrap());
+    let unknown = super::InfoHashes {
+        v1: Some(super::Id20::new([9; 20])),
+        v2: None,
+    };
+    for (hashes, found) in [
+        (both, Some(hybrid.id())),
+        (super::InfoHashes { v1: Some(v1), v2: None }, Some(hybrid.id())),
+        (super::InfoHashes { v1: None, v2: Some(v2) }, Some(hybrid.id())),
+        (unknown, None),
+    ] {
+        let info = super::PeerRxTorrentInfo {
+            info_hashes: hashes,
+            session: std::sync::Arc::downgrade(&session),
+            torrent: Default::default(),
+        };
+        assert_eq!(info.torrent().map(|t| t.id()), found, "{hashes:?}");
+    }
+    session.stop().await;
+}
+
 // libtorrent waits for a magnet's metadata on `metadata_received_alert`:
 // the announce's wait for completion finds the torrent as it enters the
 // session, not on a later look.

@@ -434,16 +434,20 @@ impl Session {
 }
 
 impl PeerRxTorrentInfo {
-    fn torrent(&self) -> Option<&ManagedTorrentHandle> {
+    pub(super) fn torrent(&self) -> Option<&ManagedTorrentHandle> {
         if let Some(t) = self.torrent.get() {
             return Some(t);
         }
-        let found = self.session.upgrade()?.with_torrents(|torrents| {
-            torrents
-                .map(|(_, t)| t)
-                .find(|t| t.info_hashes().overlaps(&self.info_hashes))
-                .cloned()
-        })?;
+        // The session's index holds each of a torrent's ids: a torrent
+        // answers to the link when it answers to either.
+        let found = {
+            let session = self.session.upgrade()?;
+            let db = session.db.read();
+            self.info_hashes
+                .ids20()
+                .find_map(|hash| db.by_hash(hash))
+                .map(|(_, t)| t.clone())
+        }?;
         Some(self.torrent.get_or_init(|| found))
     }
 }
