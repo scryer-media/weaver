@@ -1921,7 +1921,7 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         peer.send(Message::Unchoke).await;
         if addr == named {
@@ -2264,7 +2264,7 @@ async fn a_kept_connection_whose_peer_left_is_dropped_and_dialled_again_live() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         if addr == named {
             peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
@@ -2727,7 +2727,7 @@ async fn a_private_magnet_goes_on_with_only_named_and_incoming_connections() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         peer.send(Message::Unchoke).await;
         if addr == named {
@@ -3760,7 +3760,7 @@ async fn a_check_that_ends_mid_keepalive_goes_live_without_waiting_for_the_write
         let mut greeted = std::collections::HashMap::new();
         for _ in 0..2 {
             let (addr, stream) = dials.recv().await.unwrap();
-            let mut peer = MockPeer::greet(stream, hashes).await;
+            let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
             peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
                 .await;
             greeted.insert(addr, peer);
