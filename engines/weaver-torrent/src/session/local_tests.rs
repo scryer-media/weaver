@@ -815,7 +815,10 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     for b in &others {
         let private = b.info().info().private;
         assert_eq!(state(b, "127.0.0.7:6881"), Some("queued"), "{private}");
-        assert!(!b.peer_states().is_banned("127.0.0.7".parse().unwrap()));
+        assert!(
+            !b.peer_states()
+                .is_address_banned("127.0.0.7".parse().unwrap())
+        );
         let (added, _theirs) = connects(b, "127.0.0.7:50000");
         assert!(
             matches!(added, crate::torrent_state::AddIncomingPeerResult::Added),

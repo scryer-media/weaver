@@ -117,7 +117,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     );
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,
-        [a.ip()]
+        [crate::Ban::Address(a.ip())]
     );
 
     // Connecting to us from the banned address, it is turned away: the
@@ -301,14 +301,14 @@ async fn test_ban_while_initializing_holds_in_the_run() -> anyhow::Result<()> {
     assert!(handle.with_state(|s| matches!(s, ManagedTorrentState::Initializing(_))));
     let banned: IpAddr = Ipv4Addr::new(203, 0, 113, 1).into();
     let saved = handle.ban_peers(&[banned]).context("no peer list")?;
-    assert_eq!(saved.banned, [banned]);
+    assert_eq!(saved.banned, [crate::Ban::Address(banned)]);
 
     storage.gate.open();
     handle.wait_until_initialized().await?;
     assert!(handle.live().is_some());
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,
-        [banned]
+        [crate::Ban::Address(banned)]
     );
     Ok(())
 }

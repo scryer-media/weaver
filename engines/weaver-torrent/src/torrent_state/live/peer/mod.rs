@@ -591,7 +591,7 @@ impl Peer {
     fn idle_state(&self, peers: &PeerStates) -> PeerState {
         if self.listens_where_listed()
             && (self.failcount < MAX_FAILCOUNT || self.holepunch)
-            && !self.addr.ip().is_some_and(|ip| peers.is_banned(ip))
+            && !peers.is_entry_banned(self.addr, self.outgoing_address)
         {
             if self.holepunch || self.needed(peers.is_finished()) {
                 PeerState::Queued

@@ -1030,7 +1030,7 @@ fn a_later_list_joins_by_address_within_bans_and_the_bound() {
     let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
     let banned: SocketAddr = "10.0.0.3:6881".parse().unwrap();
     let new: SocketAddr = "10.0.0.4:6881".parse().unwrap();
-    let mut list = PeerList::resumed([named, found], &[found], [banned.ip()]);
+    let mut list = PeerList::resumed([named, found], &[found], [crate::Ban::Address(banned.ip())]);
     list.join(PeerList::resumed(
         [named, found, banned, new],
         &[named, found],
@@ -1039,7 +1039,7 @@ fn a_later_list_joins_by_address_within_bans_and_the_bound() {
     assert_eq!(list.addrs(), vec![named, found, new]);
     let saved = list.resume_peers();
     assert_eq!(saved.found, vec![found]);
-    assert_eq!(saved.banned, vec![banned.ip()]);
+    assert_eq!(saved.banned, vec![crate::Ban::Address(banned.ip())]);
 
     let full = |i: usize| {
         SocketAddr::from((
@@ -1066,11 +1066,15 @@ fn a_later_lists_bans_join_and_take_their_peers_off() {
     let kept: SocketAddr = "10.0.0.1:6881".parse().unwrap();
     let banned: SocketAddr = "10.0.0.2:6881".parse().unwrap();
     let mut list = PeerList::resumed([kept, banned], &[], []);
-    list.join(PeerList::resumed([kept, banned], &[], [banned.ip()]));
+    list.join(PeerList::resumed(
+        [kept, banned],
+        &[],
+        [crate::Ban::Address(banned.ip())],
+    ));
     assert_eq!(list.addrs(), vec![kept]);
     let saved = list.resume_peers();
     assert_eq!(saved.peers, vec![kept]);
-    assert_eq!(saved.banned, vec![banned.ip()]);
+    assert_eq!(saved.banned, vec![crate::Ban::Address(banned.ip())]);
 }
 
 // A list that owes its untracked peers owes none once it takes its trackers

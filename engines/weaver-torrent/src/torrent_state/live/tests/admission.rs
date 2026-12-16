@@ -23,7 +23,7 @@ async fn a_pause_keeps_the_bans_and_the_trust_of_the_peer_list() {
     session.unpause(&handle).await.unwrap();
     let resumed = handle.live().unwrap();
     assert!(!Arc::ptr_eq(&resumed, &h.live));
-    assert!(resumed.peers.is_banned(banned.ip()));
+    assert!(resumed.peers.is_address_banned(banned.ip()));
     assert_eq!(
         resumed.peers.with_peer(peer.addr, |p| p.trust()),
         Some(trust)
@@ -952,7 +952,7 @@ async fn a_connection_to_ourselves_is_closed_and_its_address_never_dialed_again(
         .add_peer(sock("127.0.0.2:6881"), PeerSourceFlag::Tracker);
     let (next, _other) = dialed.recv().await.unwrap();
     assert_eq!(next, sock("127.0.0.2:6881"));
-    assert!(h.peers.is_banned(addr.ip()));
+    assert!(h.peers.is_address_banned(addr.ip()));
     assert_eq!(
         h.peers.next_candidate(tokio::time::Instant::now()),
         peers::NextCandidate::None
