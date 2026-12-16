@@ -190,6 +190,24 @@ impl TorrentStateLive {
         }
     }
 
+    /// `peers` sent the blocks of a piece that passed its hash check: each
+    /// earns a point and leaves parole (libtorrent `torrent::piece_passed`
+    /// over the piece's set of `downloaders`). A peer whose entry moved
+    /// since it sent is credited where it is listed now, and once, as
+    /// [`Self::penalize_peers`] penalizes it.
+    pub(super) fn credit_peers(&self, peers: impl IntoIterator<Item = PeerHandle>) {
+        let peers: Vec<PeerHandle> = peers.into_iter().collect();
+        let moved = self.peers.moved_senders(peers.iter().copied());
+        let mut credited = std::collections::HashSet::new();
+        for peer in peers {
+            let peer = moved.get(&peer).copied().unwrap_or(peer);
+            if credited.insert(peer) {
+                self.peers
+                    .with_peer_mut(peer, "piece_passed", |p| p.piece_passed(&self.peers));
+            }
+        }
+    }
+
     /// The storage is told of every piece queued again since it was last
     /// told: a piece that took room gives it back, and its blocks are
     /// written block by block from then on. Each is noted with the upload

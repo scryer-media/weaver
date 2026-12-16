@@ -915,11 +915,7 @@ pub(super) fn piece_stored(
     state.on_piece_completed(piece_index)?;
     // Every peer that sent a block of it earns a point and leaves parole
     // (libtorrent `torrent::piece_passed`).
-    for peer in senders.participants() {
-        state
-            .peers
-            .with_peer_mut(peer, "piece_passed", |p| p.piece_passed(&state.peers));
-    }
+    state.credit_peers(senders.participants());
 
     let piece_len = state.lengths.piece_length(chunk_info.piece_index) as u64;
     if let Some(time) = full_piece_download_time {

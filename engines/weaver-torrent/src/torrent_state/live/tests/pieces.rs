@@ -87,6 +87,39 @@ async fn a_sender_that_moved_before_its_piece_failed_is_struck_and_banned_where_
     assert!(!h.banned(&good) && !h.banned(&third));
 }
 
+// A peer that sent blocks of a piece and whose entry then moved to where it
+// listens earns the piece's pass point on the entry that holds it now
+// (libtorrent credits the piece's `downloaders`, whose `torrent_peer` had
+// its port changed in place, `peer_list::update_peer_port`).
+#[tokio::test]
+async fn a_sender_that_moved_before_its_piece_passed_earns_the_point_where_it_is_listed() {
+    let h = Harness::new("pass_point_moved_sender").await;
+    tokio::time::pause();
+    let (moved, _moved_rx) = h.peer("127.0.0.1:50000");
+    let listen: SocketAddr = "127.0.0.1:6881".parse().unwrap();
+    let (other, _other_rx) = h.peer("127.0.0.2:6881");
+
+    h.take(&moved, 0);
+    h.send(&moved, (0, 0), false).await.unwrap();
+    h.send(&moved, (0, 1), false).await.unwrap();
+    moved.on_i_am_choked().unwrap();
+    assert_eq!(h.peers.listens_at(moved.addr, listen), None);
+    h.peers
+        .close(moved.addr, tokio::time::Instant::now(), false);
+    assert!(!h.knows("127.0.0.1:50000") && h.knows("127.0.0.1:6881"));
+
+    h.take(&other, 0);
+    h.send(&other, (0, 2), false).await.unwrap();
+    h.send(&other, (0, 3), false).await.unwrap();
+    assert!(h.missing_chunks(0).is_empty());
+    let trust = |p: &peer::Peer| {
+        let trust = p.trust();
+        (trust.points(), trust.hashfails(), trust.on_parole())
+    };
+    assert_eq!(h.peers.with_peer(listen.into(), trust), Some((1, 0, false)));
+    assert_eq!(h.trust(&other), (1, 0, false));
+}
+
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_piece_is_banned_at_once() {
     let h = Harness::new("sole_sender_banned").await;
