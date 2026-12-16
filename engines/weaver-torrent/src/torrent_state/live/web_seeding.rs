@@ -25,11 +25,7 @@ use super::{Held, PeerFlowControl, PeerHandler, PeerLifetime, TorrentStateLive};
 use crate::{buffers::ByteBuf, peer_protocol::Piece};
 
 impl WebSeedHandler for &'_ PeerHandler {
-    async fn on_web_seed_block(
-        &self,
-        piece: Piece<ByteBuf<'_>>,
-        moved: u32,
-    ) -> anyhow::Result<()> {
+    async fn on_web_seed_block(&self, piece: Piece<ByteBuf<'_>>, moved: u32) -> anyhow::Result<()> {
         use anyhow::Context;
         self.on_received_piece_moved(piece, moved.into())
             .await
