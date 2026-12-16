@@ -275,33 +275,57 @@ impl TorrentService {
         outcome
     }
 
-    // One write of `intent` for `job_ids`, off the runtime. The caller
-    // keeps the list held, so no other change of these torrents lands
-    // between it and theirs.
+    // The torrents of `job_ids` that are here, each claimed for a step that
+    // writes with the list unlocked: an edit of one of them waits for the
+    // step, in the order the edits came, and every other torrent goes on.
+    // `job_ids` are answered as `present_among` answers them.
+    async fn claim_for_intents(
+        &self,
+        job_ids: &[JobId],
+        outcome: &mut Outcome,
+    ) -> (Vec<JobId>, Vec<super::live::UnlockedStep>) {
+        let mut live = self.live_for_edit(job_ids).await;
+        let present = present_among(&live, job_ids, outcome);
+        let steps = present
+            .iter()
+            .filter_map(|job_id| live.get_mut(job_id).map(|torrent| torrent.unlocked.begin()))
+            .collect();
+        (present, steps)
+    }
+
+    // One write of `intent` for `job_ids`, off the runtime, with the list
+    // unlocked. The caller holds the torrents' claims, so no other change
+    // of these torrents lands between it and theirs.
     async fn write_intents(&self, intent: KeptIntent, job_ids: &[JobId]) -> Result<(), StateError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.intents.wait().await;
         let job_ids = job_ids.to_vec();
         self.db(move |db| db.update_torrent_intents(&[(intent, job_ids.as_slice())]))
             .await
     }
 
     // `pause` for each torrent: one write of their intents, then one pass
-    // of the queue and one publish.
+    // of the queue and one publish. The torrents are claimed while the
+    // write runs, the list unlocked, and all set paused at once after it.
     pub(super) async fn pause_many(&self, job_ids: &[JobId]) -> Outcome {
         self.ensure(job_ids).await;
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
         let mut stopped = Vec::new();
         let mut landings = Vec::new();
+        let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
+        if present.is_empty() {
+            return outcome;
+        }
+        let written = self
+            .write_intents(KeptIntent::Intent(TorrentIntent::Paused), &present)
+            .await;
         {
-            let mut live = self.live_for_edit(job_ids).await;
-            let present = present_among(&live, job_ids, &mut outcome);
-            if present.is_empty() {
-                return outcome;
-            }
-            if let Err(error) = self
-                .write_intents(KeptIntent::Intent(TorrentIntent::Paused), &present)
-                .await
-            {
+            let mut live = self.inner.live.lock().await;
+            // The claims end under the lock: the edits that waited go on
+            // once these torrents are set, and `intend` takes their ledgers.
+            drop(steps);
+            if let Err(error) = written {
                 return failed(outcome, &present, &error);
             }
             for &job_id in &present {
@@ -358,12 +382,20 @@ impl TorrentService {
         };
         let mut landings = Vec::new();
         let mut refetch = Vec::new();
+        let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
+        if present.is_empty() {
+            return outcome;
+        }
+        let written = self
+            .write_intents(KeptIntent::Intent(TorrentIntent::Resumed), &present)
+            .await;
         {
-            let mut live = self.live_for_edit(job_ids).await;
-            let present = present_among(&live, job_ids, &mut outcome);
-            if present.is_empty() {
-                return outcome;
-            }
+            let mut live = self.inner.live.lock().await;
+            // The claims end under the lock: the edits that waited go on
+            // once these torrents are set, and `intend` takes their ledgers.
+            drop(steps);
+            // Its crash mark taken, a torrent is let go to restore whether
+            // or not the write lands.
             for job_id in present.iter().filter(|job_id| marked.contains(job_id)) {
                 if let Some(torrent) = live.get_mut(job_id) {
                     torrent.restore_held = None;
@@ -371,10 +403,7 @@ impl TorrentService {
                     self.inner.restore_wanted.store(true, Ordering::Release);
                 }
             }
-            if let Err(error) = self
-                .write_intents(KeptIntent::Intent(TorrentIntent::Resumed), &present)
-                .await
-            {
+            if let Err(error) = written {
                 return failed(outcome, &present, &error);
             }
             for &job_id in &present {
