@@ -8,8 +8,9 @@ use weaver_server_db::persistence::{
 use weaver_server_settings::settings::model::tracker_host;
 
 use super::model::{
-    FilePriority, KeptIntent, TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord,
-    TrackerEntry, UnpackEnd, file_priorities_str, named_by_str,
+    FilePriority, KeptIntent, MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS,
+    PendingWebSeed, TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEntry,
+    UnpackEnd, file_priorities_str, named_by_str,
 };
 use super::pieces::Kept;
 use super::queries::{
@@ -619,6 +620,60 @@ async fn insert_held_tx(tx: &mut SqlTx<'_>, id: i64, held: &[String]) -> Result<
     Ok(())
 }
 
+// The web seeds magnet `id` holds before its metainfo, written in `tx` at
+// their places in `pending`'s order, each URL sealed as a tracker URL is:
+// one statement, since the list is bounded far below a statement's binds.
+// A list past the bounds is refused, and nothing of it is written.
+async fn insert_pending_web_seeds_tx(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    pending: &[PendingWebSeed],
+    key: Option<&weaver_server_db::persistence::encryption::EncryptionKey>,
+) -> Result<(), StateError> {
+    check_pending_web_seeds(pending)?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let values = vec!["({}, {}, {}, {})"; pending.len()].join(", ");
+    let mut args = Vec::with_capacity(pending.len() * 4);
+    for (position, seed) in pending.iter().enumerate() {
+        args.extend([
+            SqlArg::I64(id),
+            SqlArg::I64(position as i64),
+            SqlArg::Text(super::sealed::seal_url(key, &seed.url)?),
+            SqlArg::Text(named_by_str(seed.named_by).to_owned()),
+        ]);
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO torrent_pending_web_seeds (job_id, position, url, named_by) \
+             VALUES {values}"
+        ),
+        &args,
+    )
+    .await?;
+    Ok(())
+}
+
+// A magnet's pending web seeds within their bounds: so many at most, and
+// no URL longer than the bound.
+fn check_pending_web_seeds(pending: &[PendingWebSeed]) -> Result<(), StateError> {
+    if pending.len() > MAX_PENDING_WEB_SEEDS {
+        return Err(StateError::Database(format!(
+            "a magnet holds at most {MAX_PENDING_WEB_SEEDS} web seeds before its metainfo"
+        )));
+    }
+    if pending
+        .iter()
+        .any(|seed| seed.url.len() > MAX_PENDING_WEB_SEED_URL_BYTES)
+    {
+        return Err(StateError::Database(format!(
+            "a web seed URL is at most {MAX_PENDING_WEB_SEED_URL_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
 // A page of the files a torrent keeps as placed, in their order: its job,
 // then the page's size and how many it skips. Served by the table's key.
 pub const TORRENT_OUTPUTS_PAGE: &str = "SELECT name FROM torrent_outputs WHERE job_id = {} \
@@ -1053,6 +1108,11 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         trackers: &[TrackerEntry],
     ) -> Result<bool, StateError>;
     fn set_torrent_unpack_in_force(&self, job_id: JobId, unpack: bool) -> Result<bool, StateError>;
+    fn set_torrent_pending_web_seeds(
+        &self,
+        job_id: JobId,
+        pending: &[PendingWebSeed],
+    ) -> Result<bool, StateError>;
     #[allow(clippy::too_many_arguments)]
     fn set_torrent_metainfo(
         &self,
@@ -1122,6 +1182,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             &super::model::Adopted::default(),
             None,
             None,
+            &[],
         )
     }
 
@@ -1343,6 +1404,50 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
+    // The web seeds a magnet holds before its metainfo, as edited, in their
+    // order, in one transaction. Nothing is written for a torrent that has
+    // its metainfo, whose `url-list` holds its web seeds. Returns whether
+    // the list was written: false for no such torrent, or one with its
+    // metainfo.
+    fn set_torrent_pending_web_seeds(
+        &self,
+        job_id: JobId,
+        pending: &[PendingWebSeed],
+    ) -> Result<bool, StateError> {
+        let id = stored(job_id.0)?;
+        check_pending_web_seeds(pending)?;
+        let pending = pending.to_vec();
+        let key = self.borrow().encryption_key().cloned();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_pending_web_seeds", |tx| {
+                let pending = pending.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let pending_magnet = tx
+                        .fetch_optional(
+                            "SELECT t.job_id FROM torrents t \
+                              WHERE t.job_id = {} AND NOT EXISTS \
+                                    (SELECT 1 FROM torrent_metainfo m WHERE m.job_id = t.job_id)",
+                            &[SqlArg::I64(id)],
+                        )
+                        .await?;
+                    if pending_magnet.is_none() {
+                        return Ok(false);
+                    }
+                    tx.execute(
+                        "DELETE FROM torrent_pending_web_seeds WHERE job_id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
+                    insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
+                    Ok(true)
+                })
+            })
+            .await
+        })
+    }
+
     // Whether the torrent's archives are extracted, fixed when its job is
     // built. Returns whether the torrent exists.
     fn set_torrent_unpack_in_force(&self, job_id: JobId, unpack: bool) -> Result<bool, StateError> {
@@ -1367,7 +1472,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // bans its first start begins with, all in one transaction: a crash
     // leaves the torrent holding its whole folder as a magnet does, or what
     // its files are, never a row with the files known and the paths not,
-    // nor a metainfo whose fetch's peers are lost.
+    // nor a metainfo whose fetch's peers are lost. The web seeds it held
+    // before (`torrent_pending_web_seeds`) are deleted in it: the metainfo's
+    // `url-list` holds them from here.
     // Returns whether the torrent exists.
     fn set_torrent_metainfo(
         &self,
@@ -1441,6 +1548,12 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     insert_held_tx(tx, id, &held).await?;
+                    // The web seeds it held before are in the metainfo now.
+                    tx.execute(
+                        "DELETE FROM torrent_pending_web_seeds WHERE job_id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
                     if let Some((sql, args)) = &resume {
                         tx.execute(sql, args).await?;
                     }
@@ -1708,6 +1821,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
         peers: Option<&ResumePeers>,
+        pending: &[PendingWebSeed],
     ) -> Result<TorrentInsert, StateError>;
     fn write_torrent_seed_modes(&self, writes: TorrentSeedWrites) -> Result<(), StateError>;
     fn update_torrent_intents(&self, groups: &[(KeptIntent, &[JobId])]) -> Result<(), StateError>;
@@ -1801,7 +1915,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         held: Option<&[String]>,
         // The peers and bans it begins with, written with it.
         peers: Option<&ResumePeers>,
+        // A magnet's web seeds before its metainfo, written with it.
+        pending: &[PendingWebSeed],
     ) -> Result<TorrentInsert, StateError> {
+        check_pending_web_seeds(pending)?;
+        let pending = pending.to_vec();
         let adopted = adopted_text(adopted)?;
         // What it holds, or, not known, its whole folder as spelled, until
         // its rows are written.
@@ -1847,6 +1965,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let key = key.clone();
                 let metainfo = metainfo.clone();
                 let peers = peers.clone();
+                let pending = pending.clone();
                 Box::pin(async move {
                     if let Some(existing) = torrent_by_infohash_tx(tx, &infohashes).await? {
                         return Ok(TorrentInsert::Duplicate(existing));
@@ -1867,6 +1986,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         .await?;
                     }
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
+                    insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
                     insert_held_tx(tx, id, &held).await?;
                     if held_set {
                         tx.execute(

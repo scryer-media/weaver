@@ -95,8 +95,15 @@ fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
         files: vec!["kept/a.bin".to_owned()],
         dirs: vec![String::new(), "kept".to_owned()],
     };
-    db.insert_placed_torrent(&torrent(5, Some([5; 20]), None), &[], &found, None, None)
-        .unwrap();
+    db.insert_placed_torrent(
+        &torrent(5, Some([5; 20]), None),
+        &[],
+        &found,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
     assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
 
     db.insert_torrent(&torrent(6, Some([6; 20]), None), &[])
@@ -505,6 +512,115 @@ fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
         row.i64("n")
     })
     .unwrap()
+}
+
+// A magnet's web seeds before its metainfo are written with it, sealed,
+// read back in their order at a boot, edited as one list within their
+// bounds, and gone once its metainfo is stored or it is deleted.
+#[test]
+fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
+    use crate::torrents::model::{
+        Adopted, MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+    };
+    let db = Database::open_in_memory().unwrap();
+    let seed = |url: &str, named_by| PendingWebSeed {
+        url: url.to_owned(),
+        named_by,
+    };
+    let seeds = vec![
+        seed("https://seed.invalid/a/", NamedBy::Torrent),
+        seed("https://seed.invalid/b?token=s3cr3t", NamedBy::Operator),
+    ];
+    db.insert_placed_torrent(
+        &torrent(5, Some([5; 20]), None),
+        &[],
+        &Adopted::default(),
+        None,
+        None,
+        &seeds,
+    )
+    .unwrap();
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), seeds);
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 2);
+    // Sealed at rest: no stored URL is the URL.
+    {
+        use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+        let datastore = db.datastore();
+        let stored = db
+            .run_sql_blocking_read(async move {
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT url FROM torrent_pending_web_seeds WHERE job_id = {}",
+                    &[SqlArg::I64(5)],
+                )
+                .await?;
+                rows.iter()
+                    .map(|row| row.text("url"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        assert!(stored.iter().all(|url| !url.contains("seed.invalid")));
+    }
+    let restored = db.restored_torrents(&[JobId(5)]).unwrap();
+    assert_eq!(restored[0].pending_web_seeds.as_ref().unwrap(), &seeds);
+
+    let edited = vec![
+        seeds[1].clone(),
+        seed("https://seed.invalid/c", NamedBy::Operator),
+    ];
+    assert!(db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), edited);
+    // Past either bound nothing is written.
+    let many = (0..=MAX_PENDING_WEB_SEEDS)
+        .map(|n| seed(&format!("https://seed.invalid/{n}"), NamedBy::Operator))
+        .collect::<Vec<_>>();
+    assert!(db.set_torrent_pending_web_seeds(JobId(5), &many).is_err());
+    let long = format!(
+        "https://seed.invalid/{}",
+        "a".repeat(MAX_PENDING_WEB_SEED_URL_BYTES)
+    );
+    assert!(
+        db.set_torrent_pending_web_seeds(JobId(5), &[seed(&long, NamedBy::Operator)])
+            .is_err()
+    );
+    assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), edited);
+    assert!(!db.set_torrent_pending_web_seeds(JobId(9), &edited).unwrap());
+
+    // The metainfo's transaction deletes them, and none is written after.
+    assert!(
+        db.set_torrent_metainfo(
+            JobId(5),
+            Some([5; 20]),
+            None,
+            "torrent 5",
+            b"d4:infodee",
+            false,
+            "/data/t5",
+            None,
+            &[],
+            &[],
+            &Adopted::default(),
+            None,
+        )
+        .unwrap()
+    );
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
+    assert!(!db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
+
+    // A deleted magnet's go with its row.
+    db.insert_placed_torrent(
+        &torrent(6, Some([6; 20]), None),
+        &[],
+        &Adopted::default(),
+        None,
+        None,
+        &seeds,
+    )
+    .unwrap();
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 2);
+    assert!(db.delete_torrent(JobId(6)).unwrap());
+    assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 0);
 }
 
 // Each option is its own write: one leaves the others as they are.

@@ -23,6 +23,7 @@ use crate::torrents::{
 };
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_torrent_store::torrents::model::PendingWebSeed;
 use weaver_torrent::{ResumePeers, TorrentTotals, TrackerAnnounce};
 
 /// The tracker rules in force, in their order, with each one's place by
@@ -146,6 +147,12 @@ pub struct Live {
     pub fetching: Option<weaver_torrent::MetadataFetch>,
     // A magnet's metadata fetch, until it ends.
     pub resolving: Option<Resolving>,
+    // The web seeds a magnet holds until its metainfo is in, in the order
+    // they were named, as `torrent_pending_web_seeds` holds them: each
+    // change is written there first, then here, under the lock that holds
+    // this torrent. The metainfo's `url-list` takes them, and from then
+    // this is empty.
+    pub(super) pending_web_seeds: Vec<PendingWebSeed>,
     // Its wait for its route's session to open, off the add or action that
     // asked for it, until the wait ends.
     pub(super) attaching: Option<tokio::task::AbortHandle>,
@@ -314,6 +321,7 @@ impl Live {
             attached: None,
             fetching: None,
             resolving: None,
+            pending_web_seeds: Vec::new(),
             attaching: None,
             route: RouteSlot::default(),
             held: None,

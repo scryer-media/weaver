@@ -45,13 +45,17 @@ use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
+use weaver_server_torrent_store::torrents::metainfo::same_web_seed_url;
 use weaver_server_torrent_store::torrents::metainfo::{self, tracker};
 pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_web_seeds};
+use weaver_server_torrent_store::torrents::model::{
+    MAX_PENDING_WEB_SEED_URL_BYTES, MAX_PENDING_WEB_SEEDS, PendingWebSeed,
+};
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
 use weaver_torrent::{
     AddTorrent, AddTorrentOptions, AfterMetadata, FetchedMetadata, FilePriority, Identity, Magnet,
-    ResumePeers, Session,
+    NamedBy, ResumePeers, Session, WebSeed, WebSeedKind,
 };
 
 // The client a torrent under `rule` claims to be on every surface that
@@ -318,10 +322,59 @@ enum AddEnd {
 
 // Whether a magnet's metainfo was admitted (`TorrentService::prepare`):
 // ready to join its session, or gone, removed or failed meanwhile.
-#[derive(PartialEq, Eq)]
+// Ready with the web seeds it held until its metainfo, now in it.
 enum Prepared {
-    Ready,
+    Ready(Vec<WebSeed>),
     Gone,
+}
+
+// The web seeds a magnet's link names (`ws=`), as it holds them until its
+// metainfo is in: each that reads as a web seed URL (`web_seed_url`) and is
+// within `MAX_PENDING_WEB_SEED_URL_BYTES`, as written, once, the first
+// `MAX_PENDING_WEB_SEEDS` of them. The add is never refused for them: those
+// left out are told in one line, with how many and why and no URL.
+fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
+    let (mut long, mut invalid, mut past) = (0_usize, 0_usize, 0_usize);
+    let mut kept: Vec<PendingWebSeed> = Vec::new();
+    for url in urls {
+        if url.len() > MAX_PENDING_WEB_SEED_URL_BYTES {
+            long += 1;
+        } else if super::trackers::web_seed_url(url).is_err() {
+            invalid += 1;
+        } else if kept.iter().any(|seed| same_web_seed_url(&seed.url, url)) {
+        } else if kept.len() == MAX_PENDING_WEB_SEEDS {
+            past += 1;
+        } else {
+            kept.push(PendingWebSeed {
+                url: url.clone(),
+                named_by: NamedBy::Torrent,
+            });
+        }
+    }
+    if long + invalid + past > 0 {
+        tracing::warn!(
+            left_out = long + invalid + past,
+            too_long = long,
+            not_a_web_seed_url = invalid,
+            past_the_limit = past,
+            max_url_bytes = MAX_PENDING_WEB_SEED_URL_BYTES,
+            max_web_seeds = MAX_PENDING_WEB_SEEDS,
+            "a magnet's web seeds were left out"
+        );
+    }
+    kept
+}
+
+// A magnet's web seeds until its metainfo, as its session takes them.
+pub(super) fn session_seeds(pending: &[PendingWebSeed]) -> Vec<WebSeed> {
+    pending
+        .iter()
+        .map(|seed| WebSeed {
+            url: seed.url.clone(),
+            kind: WebSeedKind::Url,
+            named_by: seed.named_by,
+        })
+        .collect()
 }
 
 // What a magnet's add began with, for its metadata hook.
@@ -529,6 +582,7 @@ impl TorrentService {
                         &adopted,
                         Some(held),
                         ResumePeers::default(),
+                        Vec::new(),
                     )
                     .await
                 {
@@ -614,8 +668,12 @@ impl TorrentService {
                     peers: magnet.peers.clone(),
                     ..ResumePeers::default()
                 };
+                // Its `ws=` seeds are kept with it until its metainfo is in,
+                // whichever fetch brings it (libtorrent keeps a magnet's
+                // `url_seeds` with the torrent from its add).
+                let pending = link_web_seeds(&magnet.web_seeds);
                 let mut torrent = self
-                    .insert(record, &trackers, &Adopted::default(), None, peers)
+                    .insert(record, &trackers, &Adopted::default(), None, peers, pending)
                     .await?;
                 self.tag_added(job_id, &request.tags).await;
                 let identity = identity_of(torrent.rule(&rules), &torrent.identity);
@@ -940,6 +998,8 @@ impl TorrentService {
         // add (libtorrent `parse_magnet_uri` makes them the add's peers,
         // and `torrent::write_resume_data` saves them).
         peers: ResumePeers,
+        // A magnet's web seeds until its metainfo is in, written with it.
+        pending: Vec<PendingWebSeed>,
     ) -> Result<Live, AddError> {
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
@@ -953,19 +1013,27 @@ impl TorrentService {
         let inserted = self
             .db(move |db| {
                 let peers = Some(&saved).filter(|peers| **peers != ResumePeers::default());
-                db.insert_placed_torrent(&record, &trackers, &adopted, held.as_deref(), peers)
-                    .map(|inserted| (inserted, record, trackers))
+                db.insert_placed_torrent(
+                    &record,
+                    &trackers,
+                    &adopted,
+                    held.as_deref(),
+                    peers,
+                    &pending,
+                )
+                .map(|inserted| (inserted, record, trackers, pending))
             })
             .await;
         match inserted {
-            Ok((TorrentInsert::Inserted, record, trackers)) => {
+            Ok((TorrentInsert::Inserted, record, trackers, pending)) => {
                 let now = self.inner.clock.unix_ms();
                 let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
+                torrent.pending_web_seeds = pending;
                 Ok(torrent)
             }
-            Ok((TorrentInsert::Duplicate(existing), _, _)) => Err(self.already(existing).await),
+            Ok((TorrentInsert::Duplicate(existing), ..)) => Err(self.already(existing).await),
             Err(error) => Err(AddError::State(state_error(error))),
         }
     }
@@ -1157,14 +1225,20 @@ impl TorrentService {
             };
             torrent.resolving = Some(Resolving::Adding);
         }
-        // The link's web seeds are stored in the metainfo, and the levels
-        // its `so=` gave its files go with it.
-        let bytes = with_web_seeds(fetched.torrent_bytes, &fetched.web_seeds);
-        match self
-            .prepare(job_id, bytes, &fetched.file_priorities, fetched.peers)
+        // The levels its `so=` gave its files go with its metainfo, and the
+        // web seeds it held until now, its link's and the operator's, are
+        // written into it (`prepare`). Those are the seeds its run is built
+        // with: they stand for the link's `ws=`, whichever fetch this is.
+        let web_seeds = match self
+            .prepare(
+                job_id,
+                fetched.torrent_bytes,
+                &fetched.file_priorities,
+                fetched.peers,
+            )
             .await
         {
-            Ok(Prepared::Ready) => {}
+            Ok(Prepared::Ready(web_seeds)) => web_seeds,
             Ok(Prepared::Gone) => {
                 ended(AddEnd::Done);
                 anyhow::bail!("the magnet was removed");
@@ -1173,7 +1247,7 @@ impl TorrentService {
                 ended(AddEnd::Failed(error.to_string()));
                 anyhow::bail!("the magnet's metainfo was refused");
             }
-        }
+        };
         // Its start is judged with its disk known, so a look still out does
         // not build it paused and send its trackers `stopped` and `started`
         // again.
@@ -1232,7 +1306,7 @@ impl TorrentService {
             ssl_identity: options.ssl_identity,
             totals: options.totals,
             tracker_tiers: options.tracker_tiers,
-            web_seeds: fetched.web_seeds,
+            web_seeds,
             overwrite: options.overwrite,
             owner_wakes_full_disk: options.owner_wakes_full_disk,
             super_seeding: options.super_seeding,
@@ -1291,7 +1365,10 @@ impl TorrentService {
         selected: &[FilePriority],
         peers: ResumePeers,
     ) -> Result<(), AddError> {
-        if self.prepare(job_id, bytes, selected, peers).await? == Prepared::Ready {
+        if matches!(
+            self.prepare(job_id, bytes, selected, peers).await?,
+            Prepared::Ready(_)
+        ) {
             self.attach(job_id).await;
         }
         Ok(())
@@ -1355,8 +1432,17 @@ impl TorrentService {
             )
             .await
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let hold = locked(&super::PREPARE_HOLD).take();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
+        // One being removed is gone already: its row is retiring, and
+        // nothing of the metainfo is written onto it.
         let mut live = self.inner.live.lock().await;
-        let Some(torrent) = live.get_mut(&job_id) else {
+        let Some(torrent) = live.get_mut(&job_id).filter(|torrent| !torrent.removing) else {
             drop(live);
             give_back(&dir, job_id).await;
             return Ok(Prepared::Gone);
@@ -1366,6 +1452,19 @@ impl TorrentService {
         torrent.record.name = parsed.manifest.name.clone();
         torrent.record.storage_dir = Some(dir.clone());
         torrent.record.files_dir = files_dir.clone();
+        // The web seeds it held until now go into the metainfo's
+        // `url-list`, in their order, each once, and their rows go in the
+        // metainfo's transaction. Read under the lock their edits take, so
+        // none lands between; the rewrite runs off the runtime.
+        let web_seeds = session_seeds(&torrent.pending_web_seeds);
+        let bytes = if web_seeds.is_empty() {
+            bytes
+        } else {
+            let added = web_seeds.clone();
+            tokio::task::spawn_blocking(move || with_web_seeds(bytes, &added))
+                .await
+                .map_err(|error| AddError::State(error.to_string()))?
+        };
         torrent.record.metainfo = Some(bytes.clone());
         torrent.record.private = parsed.private;
         // The trackers the magnet listed stay, edits included, each as
@@ -1411,6 +1510,7 @@ impl TorrentService {
         if let Some(peers) = peers {
             torrent.peers_written(peers);
         }
+        torrent.pending_web_seeds = Vec::new();
         // The table holds the merged list now, whatever the next write does.
         torrent.rule_id = self.rule_id(&trackers);
         torrent.trackers = in_table_order(trackers);
@@ -1443,7 +1543,7 @@ impl TorrentService {
                 return Ok(Prepared::Gone);
             }
         }
-        Ok(Prepared::Ready)
+        Ok(Prepared::Ready(web_seeds))
     }
 
     // Until the look for the disk of `job_id`'s folder, which handing it its

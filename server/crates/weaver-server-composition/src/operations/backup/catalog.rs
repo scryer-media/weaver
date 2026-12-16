@@ -153,6 +153,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
+    table!("torrent_pending_web_seeds", ResetOnRestore, RequireEmpty),
     // An upload job's rows describe its staging and its NZB or .torrent
     // file, which a database restore does not bring back. Posting profiles
     // are configuration.

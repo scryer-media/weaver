@@ -32,6 +32,8 @@ pub struct MagnetParts {
     pub trackers: Arc<[TrackerEntry]>,
     /// Its metainfo, where its BEP 19 web seeds are kept.
     pub metainfo: Option<Bytes>,
+    /// The web seeds a magnet holds until its metainfo is in, in order.
+    pub pending_web_seeds: Vec<String>,
 }
 
 impl MagnetParts {
@@ -44,13 +46,19 @@ impl MagnetParts {
             private: known.then_some(torrent.record.private),
             trackers: Arc::clone(&torrent.trackers),
             metainfo: torrent.record.metainfo.clone(),
+            pending_web_seeds: torrent
+                .pending_web_seeds
+                .iter()
+                .map(|seed| seed.url.clone())
+                .collect(),
         }
     }
 }
 
 /// The torrent's magnet link as a caller of `scope` may read it: its
 /// hashes, its name, its size once its metadata is known, each tracker in
-/// tier order and each BEP 19 web seed. A tracker URL is written only for
+/// tier order and each BEP 19 web seed, a magnet's until its metainfo is in
+/// among them. A tracker URL is written only for
 /// a caller that may read one whole (`can_control`), a web seed only for
 /// one that may read a web seed whole (`is_admin`); one the caller may not
 /// read whole is left out, never written redacted. A private torrent's
@@ -69,14 +77,15 @@ pub fn magnet_link(parts: &MagnetParts, scope: CallerScope) -> String {
     };
     let mut magnet = Magnet::of(parts.hashes, Some(parts.name.clone()), trackers);
     magnet.exact_length = parts.total;
-    if scope.is_admin()
-        && let Some(metainfo) = &parts.metainfo
-    {
-        magnet.web_seeds = super::trackers::session_web_seeds(metainfo)
-            .into_iter()
-            .filter(|seed| seed.kind == WebSeedKind::Url)
-            .map(|seed| seed.url)
-            .collect();
+    if scope.is_admin() {
+        magnet.web_seeds = match &parts.metainfo {
+            Some(metainfo) => super::trackers::session_web_seeds(metainfo)
+                .into_iter()
+                .filter(|seed| seed.kind == WebSeedKind::Url)
+                .map(|seed| seed.url)
+                .collect(),
+            None => parts.pending_web_seeds.clone(),
+        };
     }
     magnet.to_string()
 }
