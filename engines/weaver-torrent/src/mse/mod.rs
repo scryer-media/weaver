@@ -37,8 +37,9 @@
 //!
 //! Weaver as initiator offers every method its policy allows and takes the
 //! one the responder picks, masked with those it offered: a pick of both
-//! methods is RC4 under [`EncryptionPolicy::Prefer`] and plaintext under
-//! [`EncryptionPolicy::Allow`].
+//! methods is RC4 under [`EncryptionPolicy::Prefer`], by the operator's
+//! ruling, where libtorrent's initiator runs plaintext, and plaintext under
+//! [`EncryptionPolicy::Allow`], as libtorrent's (see `accept_select`).
 
 mod dh;
 mod rc4;
@@ -501,10 +502,17 @@ pub(crate) async fn initiate(
 /// plaintext when plaintext alone is left, and when both are left, RC4 if
 /// `rc4_first` and else plaintext; `None` when nothing offered is left. So
 /// a select of both methods is plaintext under Allow and RC4 under Prefer
-/// and Require, and a plaintext select under Require is refused (libtorrent
-/// 2.0.15 `bt_peer_connection::on_receive_impl`,
-/// src/bt_peer_connection.cpp:3175-3188, `m_rc4_encrypted` false unless the
-/// masked select is `pe_rc4`, :158).
+/// and Require, and a plaintext select under Require is refused.
+///
+/// libtorrent's initiator runs plaintext on a select of both, whatever
+/// `prefer_rc4` says: `bt_peer_connection::on_receive_impl`
+/// (src/bt_peer_connection.cpp:3168-3181 in 2.0.9) sets `m_rc4_encrypted`
+/// only for a masked select of exactly `pe_rc4` or `pe_plaintext`, and it
+/// starts false (:158). Allow matches it; Require offers RC4 alone, so the
+/// masked select is RC4, as libtorrent's under `pe_forced`. Prefer runs RC4
+/// by the operator's ruling of 2026-12-15 (RC4 under Preferred), restated
+/// the same day once this difference was put to them. Changing it needs the
+/// operator's ruling.
 fn accept_select(selected: u32, offer: u32, rc4_first: bool) -> Option<u32> {
     match selected & offer & (CRYPTO_PLAINTEXT | CRYPTO_RC4) {
         0 => None,

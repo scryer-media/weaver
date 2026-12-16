@@ -364,6 +364,11 @@ impl ReadBuf {
         self.advertised = advertised;
     }
 
+    /// What [`Self::set_advertised`] set last.
+    pub fn advertised(&self) -> PeerExtendedMessageIds {
+        self.advertised
+    }
+
     /// Bytes received and not yet read as a message.
     pub fn buffered(&self) -> usize {
         self.len

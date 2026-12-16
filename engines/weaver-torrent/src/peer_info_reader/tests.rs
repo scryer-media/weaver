@@ -353,6 +353,8 @@ pub(crate) struct MockPeer {
     buf: ReadBuf,
     // Bytes written to us so far.
     pub(crate) sent: usize,
+    /// The peer id our BitTorrent handshake named.
+    pub(crate) our_peer_id: Id20,
 }
 
 impl MockPeer {
@@ -392,12 +394,13 @@ impl MockPeer {
     pub(crate) async fn answered(stream: DuplexStream) -> Self {
         let (mut read, write) = halves(stream);
         let mut buf = ReadBuf::new();
-        buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
+        let ours = buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
         Self {
             read,
             write,
             buf,
             sent: 68,
+            our_peer_id: ours.peer_id,
         }
     }
 
@@ -486,7 +489,7 @@ impl MockPeer {
         peer_id: Id20,
     ) -> Self {
         let mut buf = ReadBuf::new();
-        buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
+        let ours = buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
         let mut out = [0u8; 68];
         let len = Handshake::new(hashes.v1.unwrap(), peer_id).serialize_unchecked_len(&mut out);
         write.write_all(&out[..len]).await.unwrap();
@@ -495,6 +498,7 @@ impl MockPeer {
             write,
             buf,
             sent: len,
+            our_peer_id: ours.peer_id,
         }
     }
 

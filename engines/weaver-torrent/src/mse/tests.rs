@@ -600,8 +600,14 @@ fn test_accept_select_masks_the_select_with_the_offer() {
 /// libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`
 /// (src/bt_peer_connection.cpp:3157-3171): with `prefer_rc4` the responder
 /// keeps the most significant method both sides allow, so RC4 whenever the
-/// peer offered it; plaintext only when it offered plaintext alone. As
-/// initiator under Prefer a select of both methods runs RC4.
+/// peer offered it; plaintext only when it offered plaintext alone.
+///
+/// As initiator under Prefer a select of both methods runs RC4, by the
+/// operator's ruling of 2026-12-15 (RC4 under Preferred), restated the same
+/// day once the difference was put to them: libtorrent's initiator runs
+/// plaintext there, `m_rc4_encrypted` set only for a masked select of
+/// exactly one method (src/bt_peer_connection.cpp:3168-3181 in 2.0.9) and
+/// false from the start (:158). Changing it needs the operator's ruling.
 #[test]
 fn test_prefer_keeps_rc4_over_plaintext() {
     let both = CRYPTO_RC4 | CRYPTO_PLAINTEXT;

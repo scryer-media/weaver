@@ -1759,6 +1759,18 @@ fn is_extended_handshake(msg: &str) -> bool {
     msg.starts_with("Extended(Handshake(")
 }
 
+// The debug text of field `name` in `msg`, an extended handshake's debug
+// text: up to the next comma or closing brace.
+fn extended_field<'a>(msg: &'a str, name: &str) -> &'a str {
+    let key = format!(" {name}: ");
+    let at = msg
+        .find(&key)
+        .unwrap_or_else(|| panic!("no {name} in {msg}"))
+        + key.len();
+    let rest = &msg[at..];
+    rest[..rest.find([',', '}']).unwrap_or(rest.len())].trim()
+}
+
 // Before the metadata a fetch tells a peer nothing of what it has or wants:
 // no unchoke, interested, bitfield, have, PEX or PORT, only its extended
 // handshake and its requests. At the metadata the connection carries on
@@ -1823,6 +1835,24 @@ async fn a_fetch_connection_carries_on_under_the_torrent_with_what_the_peer_said
         "{fetching:?}"
     );
     assert!(live[0].contains("metadata_size: Some("), "{live:?}");
+    // A public torrent's handshake keeps ut_metadata at the fetch's id and
+    // adds ut_pex, which the fetch did not offer; it names the client as the
+    // fetch's did.
+    let fetch = fetching
+        .iter()
+        .find(|msg| is_extended_handshake(msg))
+        .unwrap();
+    let ut_metadata = format!("Some({})", crate::peer_protocol::MY_EXTENDED_UT_METADATA);
+    let ut_pex = format!("Some({})", crate::peer_protocol::MY_EXTENDED_UT_PEX);
+    assert_eq!(extended_field(fetch, "ut_metadata"), ut_metadata, "{fetch}");
+    assert_eq!(extended_field(fetch, "ut_pex"), "None", "{fetch}");
+    assert_eq!(
+        extended_field(&live[0], "ut_metadata"),
+        ut_metadata,
+        "{live:?}"
+    );
+    assert_eq!(extended_field(&live[0], "ut_pex"), ut_pex, "{live:?}");
+    assert_eq!(extended_field(&live[0], "v"), extended_field(fetch, "v"));
     assert!(
         live[1] == "HaveNone" || live[1].starts_with("Bitfield"),
         "{live:?}"
@@ -1879,7 +1909,7 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
         buffers::ByteBuf,
         peer_info_reader::tests::MockPeer,
         peer_protocol::{
-            Message,
+            MY_EXTENDED_UT_METADATA, Message,
             extended::{ExtendedMessage, handshake::ExtendedHandshake, ut_metadata::UtMetadata},
         },
     };
@@ -2020,16 +2050,49 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
         assert!(!msg.starts_with("Extended(UtMetadata("), "{msg}");
     }
 
-    // The private torrent's extended handshake names no metadata size, no
-    // ut_metadata and no ut_pex (libtorrent `create_ut_metadata_plugin`
-    // and `create_ut_pex_plugin` add neither to a private torrent).
-    for sent in [&after, &opened_after, &answered[2]] {
+    // The private torrent's extended handshake names no metadata size and
+    // no ut_pex (libtorrent `create_ut_metadata_plugin` and
+    // `create_ut_pex_plugin` add neither to a private torrent). On a
+    // connection the fetch handed over, whose handshake offered ut_metadata,
+    // it withdraws it with id 0, as BEP 10 takes a later handshake to add
+    // to the one before; a new connection names none.
+    let fetch_handshakes = [
+        before
+            .iter()
+            .find(|msg| is_extended_handshake(msg))
+            .unwrap(),
+        opened_after
+            .iter()
+            .find(|msg| is_extended_handshake(msg))
+            .unwrap(),
+    ];
+    for fetch in fetch_handshakes {
+        assert_eq!(
+            extended_field(fetch, "ut_metadata"),
+            format!("Some({MY_EXTENDED_UT_METADATA})"),
+            "{fetch}"
+        );
+    }
+    for (sent, ut_metadata) in [
+        (&after, "Some(0)"),
+        (&opened_after, "Some(0)"),
+        (&answered[2], "None"),
+    ] {
         let live = sent.iter().rev().find(|msg| is_extended_handshake(msg));
         let live = live.unwrap();
-        for absent in ["metadata_size: None", "ut_metadata: None", "ut_pex: None"] {
-            assert!(live.contains(absent), "{absent}: {live}");
+        assert_eq!(extended_field(live, "ut_metadata"), ut_metadata, "{live}");
+        for absent in ["metadata_size", "ut_pex"] {
+            assert_eq!(extended_field(live, absent), "None", "{absent}: {live}");
+        }
+        // Every handshake names the client as the fetch's did.
+        for fetch in fetch_handshakes {
+            assert_eq!(extended_field(live, "v"), extended_field(fetch, "v"));
         }
     }
+    // The torrent greets a new peer with the peer id the fetch greeted its
+    // peers with.
+    assert_eq!(later.our_peer_id, named_peer.our_peer_id);
+    assert_eq!(later.our_peer_id, found_peer.our_peer_id);
     drop(handle);
     session.stop().await;
 }
@@ -2772,11 +2835,14 @@ async fn a_private_magnet_goes_on_with_only_named_and_incoming_connections() {
             "metadata served: {msg}"
         );
     }
+    // Each connection the fetch handed over withdraws the ut_metadata its
+    // fetch offered, with id 0, and names no metadata size or ut_pex.
     for sent in &after {
         let live = sent.iter().rev().find(|msg| is_extended_handshake(msg));
         let live = live.unwrap();
-        for absent in ["metadata_size: None", "ut_metadata: None", "ut_pex: None"] {
-            assert!(live.contains(absent), "{absent}: {live}");
+        assert_eq!(extended_field(live, "ut_metadata"), "Some(0)", "{live}");
+        for absent in ["metadata_size", "ut_pex"] {
+            assert_eq!(extended_field(live, absent), "None", "{absent}: {live}");
         }
     }
     drop(handle);

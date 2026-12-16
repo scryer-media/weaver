@@ -98,6 +98,24 @@ impl PeerExtendedMessageIds {
         }
     }
 
+    /// These, sent in a later extended handshake on a connection whose
+    /// earlier one offered `earlier`: an extension offered there and not
+    /// here is withdrawn with id 0, as BEP 10 takes a later `m` to add to
+    /// the one before.
+    pub fn withdrawing(self, earlier: &Self) -> Self {
+        let withdrawn = |now: Option<u8>, before: Option<u8>| match (now, before) {
+            (None, Some(id)) if id != 0 => Some(0),
+            _ => now,
+        };
+        Self {
+            ut_metadata: withdrawn(self.ut_metadata, earlier.ut_metadata),
+            ut_pex: withdrawn(self.ut_pex, earlier.ut_pex),
+            ut_holepunch: withdrawn(self.ut_holepunch, earlier.ut_holepunch),
+            upload_only: withdrawn(self.upload_only, earlier.upload_only),
+            lt_donthave: withdrawn(self.lt_donthave, earlier.lt_donthave),
+        }
+    }
+
     /// Whether one of these extensions goes by `id`.
     pub fn names(&self, id: u8) -> bool {
         [
