@@ -1114,9 +1114,7 @@ fn confined_for(wanted: &str, windows: bool) -> String {
         if !first {
             name.push('/');
         }
-        if windows && windows_device_name(part) {
-            name.push('_');
-        }
+        let start = name.len();
         let ordinary = if windows {
             part.trim_end_matches(['.', ' '])
         } else {
@@ -1124,6 +1122,11 @@ fn confined_for(wanted: &str, windows: bool) -> String {
         };
         name.extend(ordinary.chars().map(|c| confined_char(c, windows)));
         name.extend(std::iter::repeat_n('_', part.len() - ordinary.len()));
+        // A trailing dot already became an underscore. Check the device
+        // stem of the name that will actually reach the filesystem.
+        if windows && windows_device_name(&name[start..]) {
+            name.insert(start, '_');
+        }
         if first
             && let Some(reserved) = RESERVED
                 .into_iter()
@@ -1162,7 +1165,7 @@ fn windows_device_name(part: &str) -> bool {
     (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
         && matches!(
             number,
-            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
         )
 }
 
@@ -1282,22 +1285,15 @@ mod tests {
             "ConIn$",
             "conout$.txt",
             "com1",
+            "COM0",
+            "lPt0.txt",
             "LPT9.dat",
             "Com²",
             "lpt³",
         ] {
             assert!(windows_device_name(name), "{name}");
         }
-        for name in [
-            "console",
-            "x.aux",
-            "COM10",
-            "COM0",
-            "lpt",
-            "éé",
-            "日本語",
-            "file.",
-        ] {
+        for name in ["console", "x.aux", "COM10", "lpt", "éé", "日本語", "file."] {
             assert!(!windows_device_name(name), "{name}");
         }
     }
@@ -1305,6 +1301,10 @@ mod tests {
     #[test]
     fn windows_corrections_precede_name_assignment() {
         let name = "dir/aux/part. /file:1";
+        assert_eq!(
+            confined_for("dir/aux./COM0/Lpt0.txt/aux.txt.", true),
+            "dir/aux_/_COM0/_Lpt0.txt/_aux.txt_"
+        );
         let safe = "dir/_aux/part__/file_1";
         assert_eq!(confined_for(name, true), safe);
         assert_eq!(confined_for(safe, true), safe);

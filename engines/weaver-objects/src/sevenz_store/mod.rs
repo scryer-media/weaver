@@ -544,6 +544,7 @@ impl SevenZipStore {
             match header::parse(&self.kept, total, None, false, &limits(&self.budget)) {
                 header::Parsed::Missing(range) => return self.want_header(range),
                 header::Parsed::Unverified => return,
+                header::Parsed::Refused(why) => return self.give_up(Emit::Refuse(why), out),
                 header::Parsed::Broken => {
                     return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
                 }
