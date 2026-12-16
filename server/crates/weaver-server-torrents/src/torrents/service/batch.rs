@@ -23,8 +23,6 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
 use weaver_server_settings::categories::model::resolve_category_config;
 
 pub(super) type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
@@ -362,24 +360,6 @@ impl TorrentService {
         self.ensure(job_ids).await;
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
-        // A resume is the go-ahead to restore a torrent that crashed the
-        // daemon. Its marker goes first, so a panic in the restore leaves a
-        // fresh one.
-        let marked: BTreeSet<JobId> = {
-            let mut marks = self
-                .inner
-                .crash_marks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            job_ids
-                .iter()
-                .filter_map(|&job_id| marks.take(job_id).map(|mark| (job_id, mark)))
-                .map(|(job_id, mark)| {
-                    mark.consume();
-                    job_id
-                })
-                .collect()
-        };
         let mut landings = Vec::new();
         let mut refetch = Vec::new();
         let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
@@ -394,13 +374,11 @@ impl TorrentService {
             // The claims end under the lock: the edits that waited go on
             // once these torrents are set, and `intend` takes their ledgers.
             drop(steps);
-            // Its crash mark taken, a torrent is let go to restore whether
+            // A torrent that crashed the daemon is let go to restore whether
             // or not the write lands.
-            for job_id in present.iter().filter(|job_id| marked.contains(job_id)) {
+            for job_id in &present {
                 if let Some(torrent) = live.get_mut(job_id) {
-                    torrent.restore_held = None;
-                    // Its job is restored at the next tick.
-                    self.inner.restore_wanted.store(true, Ordering::Release);
+                    self.let_crashed_go(*job_id, torrent);
                 }
             }
             if let Err(error) = written {

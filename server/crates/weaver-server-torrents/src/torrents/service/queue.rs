@@ -18,7 +18,6 @@ use crate::torrents::admission::Refusal;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError, Weak};
 
 // A snapshot of the download queue's end from the last pass, extended by
@@ -130,25 +129,11 @@ impl TorrentService {
 
     /// Resume a paused torrent, or one its seeding goal stopped.
     pub async fn resume(&self, job_id: JobId) -> Result<(), ActionError> {
-        // A resume is the go-ahead to restore a torrent that crashed the
-        // daemon. Its marker goes first, so a panic in the restore leaves a
-        // fresh one.
-        let mark = self
-            .inner
-            .crash_marks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(job_id);
-        if let Some(mark) = mark {
-            mark.consume();
-            self.with_torrent(job_id, |torrent| {
-                torrent.restore_held = None;
-                Ok(())
-            })
-            .await?;
-            // Its job is restored at the next tick.
-            self.inner.restore_wanted.store(true, Ordering::Release);
-        }
+        self.with_torrent(job_id, |torrent| {
+            self.let_crashed_go(job_id, torrent);
+            Ok(())
+        })
+        .await?;
         self.set_intent(job_id, TorrentIntent::Resumed).await?;
         self.with_torrent(job_id, |torrent| {
             torrent.copy_error = None;

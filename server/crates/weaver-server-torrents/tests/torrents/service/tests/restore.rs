@@ -570,6 +570,75 @@ async fn a_resume_racing_the_restore_pass_is_never_undone() {
     third.stop().await;
 }
 
+// A batch resume of a torrent that crashed the daemon, dropped while its
+// write is held, lets nothing go: the torrent keeps its hold and its
+// marker, and the next resume lets it go to restore at the next tick.
+#[tokio::test(start_paused = true)]
+async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
+    use crate::jobs::handle::QueueAction;
+    use weaver_server_base::runtime::panic_trap::{Trap, boot_marks, read_marks};
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.stop().await;
+    let marks = rig.dir.path().join("marks");
+    Trap::new(&marks, "test")
+        .write(Some(job_id), "in its unpacking", None)
+        .unwrap();
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.park_crashed(boot_marks(&marks, |job| job == job_id));
+    reopen(&again).await;
+    let crashed = Some("crashed the daemon: in its unpacking");
+    assert_eq!(
+        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        crashed
+    );
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    again.inner.holds.intents.set(reached, released);
+    let service = again.clone();
+    let running =
+        tokio::spawn(async move { service.act_many(vec![(job_id, QueueAction::Resume)]).await });
+    at.await.unwrap();
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop(go_on);
+    assert!(
+        again.inner.live.lock().await[&job_id]
+            .restore_held
+            .is_some()
+    );
+    assert_eq!(read_marks(&marks).len(), 1);
+    assert_eq!(
+        rig.db.get_torrent(job_id).unwrap().unwrap().intent(),
+        TorrentIntent::Paused
+    );
+    assert_eq!(
+        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        crashed
+    );
+
+    let outcome = again.act_many(vec![(job_id, QueueAction::Resume)]).await;
+    assert!(matches!(outcome.get(&job_id), Some(Ok(()))), "{outcome:?}");
+    assert!(read_marks(&marks).is_empty());
+    assert!(
+        again.inner.live.lock().await[&job_id]
+            .restore_held
+            .is_none()
+    );
+    again.tick().await;
+    again.restored().await;
+    assert!(again.inner.live.lock().await[&job_id].attached.is_some());
+    assert_eq!(again.torrent(job_id).await.unwrap().detail, None);
+    again.stop().await;
+}
+
 // A torrent stopped when it crashed the daemon stays stopped, and says
 // why until a resume.
 #[tokio::test(start_paused = true)]

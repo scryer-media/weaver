@@ -1247,6 +1247,25 @@ impl TorrentService {
             .map(|mark| mark.reason())
     }
 
+    // A resume is the go-ahead to restore a torrent that crashed the daemon:
+    // its marker is taken and removed, and its hold ends, with the torrents
+    // held and nothing awaited between, so no cancel parts the two. The
+    // marker goes first, so a panic in the restore leaves a fresh one.
+    fn let_crashed_go(&self, job_id: JobId, torrent: &mut Live) {
+        let mark = self
+            .inner
+            .crash_marks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(job_id);
+        if let Some(mark) = mark {
+            mark.consume();
+            torrent.restore_held = None;
+            // Its job is restored at the next tick.
+            self.inner.restore_wanted.store(true, Ordering::Release);
+        }
+    }
+
     pub fn settings(&self) -> TorrentSettings {
         self.inner
             .settings
