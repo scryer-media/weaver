@@ -476,3 +476,96 @@ fn the_connection_that_loses_joins_the_one_kept_whichever_it_is() {
         assert_eq!(saved(&peers, listen), 1, "{incoming_kept}");
     }
 }
+
+// libtorrent `torrent::attach_peer` takes a private torrent's incoming
+// peers, and its `torrent::add_peer` refuses one the DHT, local discovery or
+// peer exchange names. A private torrent saved while it owes its untracked
+// peers saves an incoming peer that said where it listens there, unmarked,
+// and the DHT-, LSD- and PEX-only peers beside it marked. After a restart
+// the list owes the marked ones again; once a tracker answers, the incoming
+// peer is dialled where it listens and none of the others is.
+#[test]
+fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_peers_are_not() {
+    let peers = PeerStates::founded_on(
+        PeerList::default().taking_trackers_alone(false),
+        Default::default(),
+        u32::try_from(TOTAL_PIECES).unwrap(),
+    );
+    let t0 = Instant::now();
+    let listen = peer_addr(1);
+    let (dht, lsd, pex) = (peer_addr(2), peer_addr(3), peer_addr(4));
+    let _rx = incoming(&peers, from(listen));
+    peers.listens_at(from(listen).into(), listen);
+    peers.add_peer(dht, PeerSourceFlag::Dht);
+    peers.add_peer(lsd, PeerSourceFlag::Lsd);
+    peers.add_pex_peer(pex, 0, false);
+    assert!(peers.owes_untracked());
+
+    let saved = peers.resume_peers();
+    let sorted = |mut v: Vec<SocketAddr>| {
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(sorted(saved.peers.clone()), [listen, dht, lsd, pex]);
+    assert_eq!(sorted(saved.found.clone()), [dht, lsd, pex]);
+
+    let list = PeerList::resumed(saved.peers, &saved.found, saved.banned).owing_found();
+    assert!(list.owes_untracked());
+    let peers = PeerStates::founded_on(
+        list,
+        Default::default(),
+        u32::try_from(TOTAL_PIECES).unwrap(),
+    );
+    // A tracker answers.
+    peers.drop_untracked();
+    let mut dialled = Vec::new();
+    while let Some((addr, ..)) = peers.connect_next(t0) {
+        dialled.push(addr);
+    }
+    assert_eq!(dialled, [listen]);
+    for found in [dht, lsd, pex] {
+        assert_eq!(state_of(&peers, found), None, "{found}");
+    }
+    assert!(peers.resume_peers().found.is_empty());
+}
+
+// A private magnet's fetch: the DHT names a peer, which then connects to us
+// from its address and says it listens where the DHT named it, so the two
+// are one entry with both sources; the DHT alone names another. At the
+// metadata the torrent's list keeps the merged entry, as libtorrent's
+// `torrent::attach_peer` takes a private torrent's incoming peer, and drops
+// the DHT-only one once a tracker has answered, at once or at the first
+// answer.
+#[test]
+fn a_private_magnets_found_peer_that_connected_in_is_kept_at_the_metadata() {
+    for answered in [true, false] {
+        let fetch = make_peer_states();
+        let listen = peer_addr(1);
+        let found_only = peer_addr(2);
+        fetch.add_peer(listen, PeerSourceFlag::Dht);
+        fetch.add_peer(found_only, PeerSourceFlag::Dht);
+        let _rx = incoming(&fetch, from(listen));
+        fetch.listens_at(from(listen).into(), listen);
+        assert_eq!(entries_at(&fetch, listen), [from(listen)]);
+        let merged = sources(&fetch, from(listen));
+        assert!(merged.contains(PeerSourceFlag::Dht));
+        assert!(merged.contains(PeerSourceFlag::Incoming));
+
+        let list = fetch.idle_list().taking_trackers_alone(answered);
+        let peers = PeerStates::founded_on(
+            list,
+            Default::default(),
+            u32::try_from(TOTAL_PIECES).unwrap(),
+        );
+        if !answered {
+            assert!(peers.owes_untracked());
+            peers.drop_untracked();
+        }
+        assert_eq!(state_of(&peers, found_only), None, "answered {answered}");
+        assert!(
+            state_of(&peers, from(listen)).is_some(),
+            "answered {answered}"
+        );
+        assert_eq!(peers.resume_peers().peers, [listen], "answered {answered}");
+    }
+}
