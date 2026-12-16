@@ -244,12 +244,13 @@ impl Session {
         announce: bool,
     ) -> Option<PeerSource> {
         let ssl = t.shared().ssl.as_ref();
-        // The task an SSL magnet's fetch started, held for this first
-        // source, goes on as the SSL torrent's own: over its HTTP clients,
-        // telling its port, under its hashes and tiers.
+        // The task the torrent held through its check goes on as this
+        // first source's. An SSL magnet's, its fetch's, goes on as the SSL
+        // torrent's own: over its HTTP clients, telling its port, under its
+        // hashes and tiers. A plain torrent's was taken over as it was added.
         let held = t.shared().held_trackers.lock().take();
-        let running = held.and_then(|task| {
-            if let Some(ssl) = ssl {
+        let running = match ssl {
+            Some(ssl) => held.and_then(|task| {
                 task.switch_to(
                     Arc::new(SslHttpClients {
                         inner: t.shared().naming.http_clients.clone(),
@@ -257,12 +258,13 @@ impl Session {
                     }),
                     self.told_port(Some(ssl)).subscribe(),
                 );
-            }
-            task.take_over(
-                t.info_hashes(),
-                self.announce_tiers(t.shared().tracker_tiers(), t.is_private()),
-            )
-        });
+                task.take_over(
+                    t.info_hashes(),
+                    self.announce_tiers(t.shared().tracker_tiers(), t.is_private()),
+                )
+            }),
+            None => held,
+        };
         self.make_peer_rx(
             PeerAsk {
                 info_hashes: t.info_hashes(),

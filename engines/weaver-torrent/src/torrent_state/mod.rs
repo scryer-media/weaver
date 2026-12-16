@@ -65,7 +65,6 @@ use crate::stream_connect::StreamConnector;
 use crate::torrent_state::stats::LiveStats;
 use crate::type_aliases::BF;
 use crate::type_aliases::FileInfos;
-use crate::type_aliases::PeerSource;
 use crate::type_aliases::PeerStream;
 
 use initializing::TorrentStateInitializing;
@@ -441,11 +440,13 @@ pub struct ManagedTorrentShared {
     /// live run; closed when the torrent does not go live once checked.
     pub(crate) fetch_connections: crate::peer_info_reader::KeptWhileChecking,
 
-    /// An SSL magnet's tracker task, from its metadata fetch, held until
-    /// the torrent first goes live and takes it over (see
-    /// `Session::peer_source_managed_torrent`); dropped, which sends
-    /// `stopped`, when the torrent does not go live once checked. A plain
-    /// torrent's is in the peer source it was started with.
+    /// The tracker task of a torrent added to run (a magnet's, from its
+    /// metadata fetch), held while its files are checked until it first
+    /// goes live and takes it over (see
+    /// `Session::peer_source_managed_torrent`). Dropped, which sends
+    /// `stopped` at once, when the torrent is removed or paused while it
+    /// checks, or does not go live once checked (libtorrent `torrent::abort`
+    /// calls `stop_announcing`, src/torrent.cpp:5412, RC_2_1).
     pub(crate) held_trackers: parking_lot::Mutex<Option<crate::tracker::TrackerTask>>,
 }
 
@@ -469,8 +470,7 @@ pub(crate) struct RunCounters {
 
 impl ManagedTorrentShared {
     /// The torrent does not go live from its check: the connections its
-    /// fetch kept close, and the tracker task it holds stops, as a plain
-    /// torrent's goes with the peer source it was started with.
+    /// fetch kept close, and the tracker task it holds stops.
     pub(crate) fn not_going_live(&self) {
         self.fetch_connections.clear();
         self.take_unasked();
@@ -1032,16 +1032,12 @@ impl ManagedTorrent {
         g.state = ManagedTorrentState::Error(error)
     }
 
-    /// peer_rx: the peer stream. If start_paused=false, must be set.
-    /// start_paused: if set, the torrent will initialize (check file integrity), but will not start
-    pub(crate) fn start(
-        self: &Arc<Self>,
-        peer_rx: Option<PeerSource>,
-        start_paused: bool,
-    ) -> anyhow::Result<()> {
+    /// start_paused: if set, the torrent will initialize (check file integrity), but will not start.
+    /// It finds its peers as it goes live, from the session, which takes
+    /// over the tracker task it holds (see `held_trackers`).
+    pub(crate) fn start(self: &Arc<Self>, start_paused: bool) -> anyhow::Result<()> {
         fn _start<'a>(
             t: &'a Arc<ManagedTorrent>,
-            peer_rx: Option<PeerSource>,
             start_paused: bool,
             session: Arc<Session>,
             g: Option<parking_lot::RwLockWriteGuard<'a, ManagedTorrentLocked>>,
@@ -1134,7 +1130,7 @@ impl ManagedTorrent {
                                     // for the one that asked, and says
                                     // nothing to a tracker or a peer.
                                     let start_paused = g.paused || init.is_pause_requested();
-                                    _start(&t, peer_rx, start_paused, session, Some(g), token)
+                                    _start(&t, start_paused, session, Some(g), token)
                                 }
                                 Err(err) => {
                                     if init.is_pause_requested() {
@@ -1207,9 +1203,10 @@ impl ManagedTorrent {
                         t.shared.not_going_live();
                         return Ok(());
                     }
-                    // A run handed no peer source takes the one the session
-                    // makes for it now, as it starts.
-                    let peer_rx = peer_rx.or_else(|| session.peer_source_managed_torrent(t, true));
+                    // The run takes the peer source the session makes for
+                    // it now, as it starts, over the tracker task the
+                    // torrent held, if it held one.
+                    let peer_rx = session.peer_source_managed_torrent(t, true);
                     let paused = g.state.take().assert_paused();
                     // The run's announces count from here, unless it is the
                     // first after a route move handed them over: those go on.
@@ -1268,7 +1265,7 @@ impl ManagedTorrent {
                     t.state_change_notify.notify_waiters();
 
                     // Recurse.
-                    _start(t, peer_rx, start_paused, session, Some(g), token)
+                    _start(t, start_paused, session, Some(g), token)
                 }
                 ManagedTorrentState::None => bail!("bug: torrent is in empty state"),
             }
@@ -1283,14 +1280,7 @@ impl ManagedTorrent {
         g.paused = start_paused;
         let cancellation_token = session.cancellation_token().child_token();
 
-        _start(
-            self,
-            peer_rx,
-            start_paused,
-            session,
-            Some(g),
-            cancellation_token,
-        )
+        _start(self, start_paused, session, Some(g), cancellation_token)
     }
 
     pub fn is_paused(&self) -> bool {

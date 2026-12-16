@@ -126,8 +126,7 @@ impl Session {
     }
 
     pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
-        let peer_rx = self.peer_source_managed_torrent(handle, true);
-        handle.start(peer_rx, false)?;
+        handle.start(false)?;
         self.try_update_persistence_metadata(handle).await;
         Ok(())
     }
@@ -168,13 +167,7 @@ impl Session {
     /// ([`Self::forget_for_recheck`]) is left to make, begun: a running
     /// torrent runs again once checked, a paused one stays paused.
     pub fn start_check(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
-        let paused = handle.is_paused();
-        let peer_rx = if paused {
-            None
-        } else {
-            self.peer_source_managed_torrent(handle, true)
-        };
-        handle.start(peer_rx, paused)
+        handle.start(handle.is_paused())
     }
 
     /// [`ManagedTorrent::set_file_priorities`], and the session's saved
