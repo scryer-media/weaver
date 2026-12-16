@@ -398,3 +398,104 @@ async fn an_on_demand_outgoing_utp_socket_is_bound_by_the_first_utp_dial() -> an
     session.stop().await;
     Ok(())
 }
+
+/// A magnet of a seeded torrent fetched over `mode` from that one seed and
+/// downloaded in full; returns the downloading session.
+async fn magnet_downloaded_over(name: &str, mode: ListenerMode) -> anyhow::Result<Arc<Session>> {
+    use anyhow::Context as _;
+    let t = crate::tests::embedder_util::TestTorrent::new(name, 64 * 1024, 16 * 1024).await?;
+    let listen = |mode| ListenerOptions {
+        mode,
+        listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+        ..Default::default()
+    };
+    let seeder = Session::new_with_opts(
+        t.dir.path().into(),
+        SessionOptions {
+            listen: Some(listen(mode)),
+            ..crate::tests::embedder_util::isolated_session_opts(false)
+        },
+    )
+    .await?;
+    seeder
+        .add_torrent(
+            crate::AddTorrent::from_bytes(t.torrent.clone()),
+            Some(crate::AddTorrentOptions {
+                output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?
+        .wait_until_completed()
+        .await?;
+    let seed = seeder.listen_addr().context("seeder is not listening")?;
+
+    let utp = matches!(mode, ListenerMode::UtpOnly);
+    let out = TempDir::new()?;
+    let client = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            listen: utp.then(|| listen(ListenerMode::UtpOnly)),
+            connect: Some(ConnectionOptions {
+                enable_tcp: !utp,
+                ..Default::default()
+            }),
+            ..crate::tests::embedder_util::isolated_session_opts(false)
+        },
+    )
+    .await?;
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?;
+    let magnet = crate::core::magnet::Magnet::from_id20(
+        parsed.info_hashes.v1.context("a v1 torrent")?,
+        Vec::new(),
+        None,
+    )
+    .to_string();
+    client
+        .add_torrent(
+            crate::AddTorrent::Url((&magnet).into()),
+            Some(crate::AddTorrentOptions {
+                initial_peers: Some(vec![seed]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?
+        .wait_until_completed()
+        .await?;
+    seeder.stop().await;
+    drop(out);
+    Ok(client)
+}
+
+// A magnet's connection to its one seed over uTP is made by the metadata
+// fetch, runs on a uTP thread from its handshake on, and is taken up by the
+// torrent there once the metadata is in: counted once where it first ran,
+// and once more as carried over onto a uTP thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_magnets_kept_utp_connection_runs_on_a_utp_thread_through_its_fetch_and_after()
+-> anyhow::Result<()> {
+    let client = magnet_downloaded_over("kept_utp_on_its_thread", ListenerMode::UtpOnly).await?;
+    let [_, outgoing, _] = client.on_utp_threads();
+    assert!(outgoing > 0, "the fetch's connection ran off the uTP threads");
+    assert!(
+        client.resumed_on_utp_threads() > 0,
+        "the torrent took the fetch's connection up off the uTP threads"
+    );
+    client.stop().await;
+    Ok(())
+}
+
+// Over TCP nothing of the fetch's connection runs on a uTP thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_magnets_kept_tcp_connection_runs_off_the_utp_threads() -> anyhow::Result<()> {
+    let client = magnet_downloaded_over("kept_tcp_off_utp", ListenerMode::TcpOnly).await?;
+    assert_eq!(client.on_utp_threads(), [0; 3]);
+    assert_eq!(client.resumed_on_utp_threads(), 0);
+    client.stop().await;
+    Ok(())
+}

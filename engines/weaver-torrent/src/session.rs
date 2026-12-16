@@ -1111,6 +1111,15 @@ impl Session {
             .map_or([0; 3], crate::peer_connection::on_utp_threads)
     }
 
+    /// The connections carried over from a metadata fetch that a torrent of
+    /// the session took up on one of its uTP threads.
+    #[cfg(test)]
+    pub(crate) fn resumed_on_utp_threads(&self) -> usize {
+        self.utp_threads
+            .as_deref()
+            .map_or(0, crate::peer_connection::resumed_on_utp_threads)
+    }
+
     /// Whether the session listens on uTP as well, on the listen address.
     pub fn listens_utp(&self) -> bool {
         self.utp

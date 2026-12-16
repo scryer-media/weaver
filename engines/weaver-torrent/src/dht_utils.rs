@@ -271,16 +271,10 @@ async fn on_home(
     home: Option<tokio::runtime::Handle>,
     read: impl Future<Output = anyhow::Result<Fetched>> + Send + 'static,
 ) -> anyhow::Result<Fetched> {
-    let ret = match home.clone().filter(|home| runs_elsewhere(Some(home))) {
-        // A uTP stream runs on its own thread.
-        Some(home) => {
-            let mut task = AbortOnDrop(home.spawn(read));
-            match (&mut task.0).await {
-                Ok(ret) => ret,
-                Err(e) => Err(anyhow::anyhow!("incoming metadata connection: {e}")),
-            }
-        }
-        None => read.await,
+    // A uTP stream runs on its own thread.
+    let ret = match crate::spawn_utils::on_home_thread(home.as_ref(), read).await {
+        Ok(ret) => ret,
+        Err(e) => Err(anyhow::anyhow!("incoming metadata connection: {e}")),
     }
     .with_context(|| format!("error reading metainfo from incoming {addr}"));
     ret.map(|fetched| {
@@ -405,24 +399,6 @@ pub(crate) async fn keep_late_incoming(
 /// The most connections a metadata fetch holds at once, those we open and
 /// those peers open to us together.
 const MAX_METADATA_CONNECTIONS: usize = 128;
-
-/// Whether a stream whose thread is `home` runs on another thread than
-/// this one.
-fn runs_elsewhere(home: Option<&tokio::runtime::Handle>) -> bool {
-    home.is_some_and(|home| {
-        !tokio::runtime::Handle::try_current().is_ok_and(|here| here.id() == home.id())
-    })
-}
-
-/// A task that ends when its handle is dropped: a fetch that lets go of a
-/// connection ends it wherever it runs.
-struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 
 /// The first answer `ask` gets from a peer on `list` or named by
 /// `addrs_stream`, with the stream, every address it named, and the list as

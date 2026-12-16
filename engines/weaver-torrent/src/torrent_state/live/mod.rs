@@ -896,14 +896,7 @@ enum Ran {
     Moving(Box<crate::peer_connection::Connected>),
 }
 
-/// Whether a connection's stream runs on a runtime other than the one the
-/// connect ran on, so the connection moves there. A session has more than
-/// one uTP thread: being on one of them is not being on the stream's.
-fn runs_elsewhere(home: Option<&tokio::runtime::Handle>) -> bool {
-    home.is_some_and(|home| {
-        !tokio::runtime::Handle::try_current().is_ok_and(|here| here.id() == home.id())
-    })
-}
+use crate::spawn_utils::runs_elsewhere;
 
 /// Tells the torrent a connection ended, and how.
 fn peer_ended(handler: PeerLifetime, res: crate::Result<()>) -> crate::Result<()> {

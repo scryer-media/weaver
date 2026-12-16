@@ -326,6 +326,12 @@ async fn read_metainfo_over(
         connector,
     );
 
+    // The thread the connection's stream runs on, once a connection we
+    // opened is made: the connection runs there from its handshake on, as
+    // the torrent's own dials do, and is kept there. One a peer opened is
+    // run on its stream's thread by the fetch that took it.
+    let home = Arc::new(std::sync::OnceLock::<tokio::runtime::Handle>::new());
+    let opened_home = home.clone();
     let connection_runner = async move {
         match incoming {
             Some(incoming) => {
@@ -333,7 +339,17 @@ async fn read_metainfo_over(
                     .manage_peer_resumed(writer_rx, incoming, None)
                     .await
             }
-            None => connection.run_outgoing(writer_rx).await,
+            None => {
+                let connected = connection.connect_outgoing().await?;
+                let stream_home = connected.link.home.clone();
+                if let Some(stream_home) = &stream_home {
+                    let _ = opened_home.set(stream_home.clone());
+                }
+                let run = async move { connection.run_connected(connected, writer_rx).await };
+                crate::spawn_utils::on_home_thread(stream_home.as_ref(), run)
+                    .await
+                    .map_err(|_| crate::Error::PeerTaskDead)?
+            }
         }
     };
     let mut connection_runner = Box::pin(connection_runner);
@@ -396,15 +412,16 @@ async fn read_metainfo_over(
                     return Err(e);
                 }
             }
-            hand_over(addr, request_tx, connection_runner, closing, slot, None).await
+            hand_over(addr, request_tx, connection_runner, closing, slot, None, &home).await
         })));
     }
-    hand_over(addr, request_tx, connection_runner, closing, slot, metadata).await
+    hand_over(addr, request_tx, connection_runner, closing, slot, metadata, &home).await
 }
 
 // Hands the connection over once its writer has sent what it holds and its
 // reader stands between frames: kept for the torrent, with its place under
-// the session's cap, or let go when it cannot be.
+// the session's cap, or let go when it cannot be. A connection we opened
+// keeps `home`, the thread its stream runs on.
 async fn hand_over(
     addr: SocketAddr,
     request_tx: UnboundedSender<WriterRequest>,
@@ -412,6 +429,7 @@ async fn hand_over(
     mut closing: Closing,
     slot: ConnectionSlot,
     metadata: Option<TorrentAndInfoBytes>,
+    home: &std::sync::OnceLock<tokio::runtime::Handle>,
 ) -> anyhow::Result<Fetched> {
     let _ = request_tx.send(WriterRequest::HandOver);
     let handed = match connection_runner.await {
@@ -430,7 +448,7 @@ async fn hand_over(
     let kept = handed.map(|handed| KeptConnection {
         handed,
         slot,
-        home: None,
+        home: home.get().cloned(),
         closing: Closing {
             swarm: closing.swarm.clone(),
             transport: closing.transport.clone(),
