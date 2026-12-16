@@ -52,6 +52,7 @@ import {
 } from "../components/phone-chips";
 import { useHoldToPick } from "../components/use-hold-to-pick";
 import { useJobPane } from "../components/use-job-pane";
+import { useJobPanes } from "../components/use-panes";
 import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
 import { JobDetail } from "./JobDetailPage";
@@ -137,6 +138,7 @@ const COLUMNS = {
   lg: "26px minmax(0, 2.4fr) minmax(112px, 1.1fr) 64px 84px 58px 14px",
 };
 const PAGE_SIZES = [25, 50, 100] as const;
+const NO_IDS: readonly number[] = [];
 /** Deep enough to cover a busy day, cheap enough to ask for on every visit. */
 const SAMPLE_SIZE = 200;
 // A tag change answers with JobTag rows; refetch the page when one lands.
@@ -370,11 +372,12 @@ export function HistoryPage() {
     ],
   );
 
-  const [{ data, fetching }, reexecute] = useQuery<HistoryPageResponse>({
-    query: NEXT_HISTORY_PAGE_QUERY,
-    variables: { input },
-    context: TAG_CONTEXT,
-  });
+  const [{ data, fetching, error: pageError }, reexecute] =
+    useQuery<HistoryPageResponse>({
+      query: NEXT_HISTORY_PAGE_QUERY,
+      variables: { input },
+      context: TAG_CONTEXT,
+    });
   // The strip's own numbers — today's jobs and what they averaged — need rows
   // the current page may not hold, so they come from a shallow newest-first
   // window rather than from whatever happens to be on screen.
@@ -742,12 +745,18 @@ export function HistoryPage() {
   const pagerAtEnd = touch || shortPhone;
   // Cards draw the pager only when the list can have pages.
   const pagerShown = !(touch && totalCount <= Math.min(...PAGE_SIZES));
-  // The rows in the order they are drawn, for the job a tablet opens.
+  // The rows in the order they are drawn, for the job beside them on a tablet.
+  const jobPanes = useJobPanes();
   const listedIds = useMemo(
-    () => days.flatMap((day) => day.rows.map((row) => row.id)),
-    [days],
+    () =>
+      jobPanes ? days.flatMap((day) => day.rows.map((row) => row.id)) : NO_IDS,
+    [jobPanes, days],
   );
-  const pane = useJobPane(listedIds, !fetching || data !== undefined);
+  // Rows that came, not a failed answer, say which jobs are listed.
+  const pane = useJobPane(
+    listedIds,
+    !fetching && data !== undefined && pageError === undefined,
+  );
   const tabs = [
     { id: "all" as const, label: t("history.filterAll"), count: counts.all },
     {
@@ -789,6 +798,7 @@ export function HistoryPage() {
             Frame={PanelFrame}
             beside={pane.panes}
             onBack={pane.close}
+            onGone={pane.onGone}
           />
         )
       }

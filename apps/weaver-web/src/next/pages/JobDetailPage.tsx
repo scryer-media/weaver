@@ -487,6 +487,7 @@ export function JobDetail({
   Frame = NextShell,
   beside = false,
   onBack,
+  onGone,
 }: {
   jobId: number;
   Frame?: ComponentType<NextShellProps>;
@@ -494,6 +495,8 @@ export function JobDetail({
   beside?: boolean;
   /** What Back does in place of leaving the screen. */
   onBack?: () => void;
+  /** Called once the job is deleted or removed, in place of leaving for its list. */
+  onGone?: () => void;
 }) {
   const t = useTranslate();
   // The phone's own bars: the top bar's menu and the foot strip.
@@ -2275,7 +2278,8 @@ export function JobDetail({
                   input: { mode: "IDS", ids: [job.id], deleteFiles },
                 });
                 if (!result.error && active.current) {
-                  navigate("/history");
+                  if (onGone) onGone();
+                  else navigate("/history");
                 }
                 return result;
               });
@@ -2575,7 +2579,8 @@ export function JobDetail({
         goalLeft={torrent?.seedingGoalLeft ?? null}
         onRemoved={() => {
           setRemovingTorrent(false);
-          navigate("/");
+          if (onGone) onGone();
+          else navigate("/");
         }}
         onFailed={(message) => {
           setRemovingTorrent(false);

@@ -64,6 +64,8 @@ export interface PhoneShellProps {
   contentClassName?: string;
   aside?: ReactNode;
   asideOnly?: boolean;
+  /** What the rail's Add does, for a screen with an Add dialog of its own. */
+  onAdd?: () => void;
   children: ReactNode;
 }
 
@@ -144,6 +146,7 @@ export function PhoneShell({
   contentClassName,
   aside,
   asideOnly = false,
+  onAdd,
   children,
 }: PhoneShellProps) {
   const t = useTranslate();
@@ -168,65 +171,74 @@ export function PhoneShell({
     beside: moreList,
   };
   const besideAside = aside !== undefined && !asideOnly;
+  const covered = aside !== undefined && asideOnly;
 
   return (
     <PhoneShellContext value={state}>
       <div className="flex h-dvh overflow-hidden bg-wv-app text-wv-fg">
-        {tablet ? <Rail onAdd={startAdding} /> : null}
+        {tablet ? <Rail onAdd={onAdd ?? startAdding} /> : null}
         {moreList ? (
-          <nav
-            aria-label={t("next.nav.more")}
+          <MorePane wide={settingsPanes === "wide"} pathname={pathname} />
+        ) : null}
+        {/* A job over the list hides the list without unmounting or
+            collapsing it, so its scroll, search and selection hold. */}
+        <div className="relative flex min-w-0 flex-1">
+          <div
+            aria-hidden={covered || undefined}
+            inert={covered}
             className={cn(
-              "flex flex-none flex-col overflow-y-auto border-r border-wv-hairline pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]",
-              settingsPanes === "wide" ? "w-[300px]" : "w-[232px]",
+              "flex min-w-0 flex-col",
+              covered
+                ? "invisible flex-1"
+                : besideAside
+                  ? "w-[448px] flex-none border-r border-wv-hairline"
+                  : "flex-1",
+              tablet &&
+                aside === undefined &&
+                "pr-[env(safe-area-inset-right)]",
             )}
           >
-            <MoreList pane />
-          </nav>
-        ) : null}
-        <div
-          className={cn(
-            "flex min-w-0 flex-col",
-            aside !== undefined && asideOnly
-              ? "hidden"
-              : besideAside
-                ? "w-[448px] flex-none border-r border-wv-hairline"
-                : "flex-1",
-          )}
-        >
-          {phoneBar ?? header ?? (
-            <PhoneTopBar
-              title={title}
-              titleTag={titleTag}
-              back={!topLevel}
-              large={topLevel}
-            />
-          )}
-          {controls === undefined || controlsFlyout !== undefined ? null : (
-            <div className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3">
-              {controls}
+            {phoneBar ?? header ?? (
+              <PhoneTopBar
+                title={title}
+                titleTag={titleTag}
+                back={!topLevel}
+                large={topLevel}
+              />
+            )}
+            {controls === undefined || controlsFlyout !== undefined ? null : (
+              <div className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3">
+                {controls}
+              </div>
+            )}
+            <ConnectionBar />
+            {beforeContent}
+            <main
+              className={cn("relative flex min-h-0 flex-1", contentClassName)}
+            >
+              {children}
+              <Snackbar note={statusNote} noteId={statusNoteId} />
+            </main>
+            {afterContent}
+            {tablet ? (
+              <BottomInset />
+            ) : topLevel ? (
+              <BottomNav />
+            ) : (
+              <BottomInset />
+            )}
+          </div>
+          {aside === undefined ? null : (
+            <div
+              className={cn(
+                "flex min-w-0 flex-col bg-wv-app pr-[env(safe-area-inset-right)]",
+                covered ? "absolute inset-0" : "flex-1",
+              )}
+            >
+              {aside}
             </div>
           )}
-          <ConnectionBar />
-          {beforeContent}
-          <main
-            className={cn("relative flex min-h-0 flex-1", contentClassName)}
-          >
-            {children}
-            <Snackbar note={statusNote} noteId={statusNoteId} />
-          </main>
-          {afterContent}
-          {tablet ? (
-            <BottomInset />
-          ) : topLevel ? (
-            <BottomNav />
-          ) : (
-            <BottomInset />
-          )}
         </div>
-        {aside === undefined ? null : (
-          <div className="flex min-w-0 flex-1 flex-col">{aside}</div>
-        )}
         {hasOverflow ? (
           <Dialog
             open={overflowOpen}
@@ -245,9 +257,46 @@ export function PhoneShell({
             </div>
           </Dialog>
         ) : null}
-        {tablet ? <AddNzbDialog open={adding} onClose={stopAdding} /> : null}
+        {tablet && adding ? <AddNzbDialog open onClose={stopAdding} /> : null}
       </div>
     </PhoneShellContext>
+  );
+}
+
+/**
+ * More's list beside the screen it opened, under its title and the search
+ * the phone's More has.
+ */
+function MorePane({ wide, pathname }: { wide: boolean; pathname: string }) {
+  const t = useTranslate();
+  const navigate = useNavigate();
+  const onSettings = pathname.startsWith("/settings/");
+  return (
+    <nav
+      aria-label={t("next.nav.more")}
+      className={cn(
+        "flex flex-none flex-col overflow-y-auto border-r border-wv-hairline pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]",
+        wide ? "w-[300px]" : "w-[232px]",
+      )}
+    >
+      <div className="flex min-h-[76px] flex-none items-center gap-2 pr-2 pl-6">
+        <h2 className="min-w-0 flex-1 truncate font-wv-title text-[22px] leading-7 font-semibold tracking-[-0.01em]">
+          {t("next.nav.more")}
+        </h2>
+        <PhoneIconButton
+          icon="search"
+          label={t("next.settings.search")}
+          onClick={() =>
+            void navigate(onSettings ? pathname : "/settings/general", {
+              replace: onSettings,
+              state: { search: true },
+            })
+          }
+          testId={testIds.moreLink("search")}
+        />
+      </div>
+      <MoreList pane />
+    </nav>
   );
 }
 
@@ -264,11 +313,18 @@ export function PanelFrame({
 }: PhoneShellProps) {
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {phoneBar}
+      <div
+        data-pane-head=""
+        tabIndex={-1}
+        className="flex flex-none flex-col outline-none"
+      >
+        {phoneBar}
+      </div>
       <main className={cn("relative flex min-h-0 flex-1", contentClassName)}>
         {children}
         <Snackbar note={statusNote} noteId={statusNoteId} />
       </main>
+      <BottomInset />
     </section>
   );
 }

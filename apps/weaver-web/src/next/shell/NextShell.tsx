@@ -164,6 +164,8 @@ export interface NextShellProps {
    */
   aside?: ReactNode;
   asideOnly?: boolean;
+  /** What a tablet rail's Add does, for a screen with its own Add dialog. */
+  onAdd?: () => void;
   children: ReactNode;
 }
 

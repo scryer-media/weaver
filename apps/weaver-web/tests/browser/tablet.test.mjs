@@ -31,6 +31,7 @@ const WEBVIEW =
 async function open({
   viewport = { width: 1280, height: 800 },
   touch = true,
+  query = "",
 } = {}) {
   const context = await browser.newContext({
     viewport,
@@ -50,7 +51,7 @@ async function open({
       ? route.continue()
       : route.abort();
   });
-  await page.goto(`${baseUrl}/tests/browser/android.html`);
+  await page.goto(`${baseUrl}/tests/browser/android.html${query}`);
   return { page, context, errors };
 }
 
@@ -128,50 +129,156 @@ test("below 30rem of height the rail keeps its icons and drops its labels", asyn
   await context.close();
 });
 
-test("two panes keep the open job through a rotation", async () => {
-  const { page, context, errors } = await open();
+// The list's own scroller, measured from its first card.
+const listScroll = (page) =>
+  page.evaluate(
+    () =>
+      document
+        .querySelector('[data-testid="queue-row-1"]')
+        .closest(".overflow-y-auto").scrollTop,
+  );
+const scrollList = (page, top) =>
+  page.evaluate((top) => {
+    const scroller = document
+      .querySelector('[data-testid="queue-row-1"]')
+      .closest(".overflow-y-auto");
+    scroller.scrollTop = top;
+    return scroller.scrollTop;
+  }, top);
+
+test("two panes keep the open job and the list's place through a rotation", async () => {
+  const { page, context, errors } = await open({ query: "?jobs=24" });
   // The first job opens on arrival, beside the list.
-  await waitFor(page, () => location.search === "?job=1");
+  await waitFor(page, () => location.search.endsWith("job=1"));
   const first = page.getByTestId("queue-row-1");
   await page
     .locator('[data-testid="queue-row-1"][aria-current="true"]')
     .waitFor();
   await page.getByTestId("queue-row-2").getByTestId("queue-entry-name").tap();
-  await waitFor(page, () => location.search === "?job=2");
+  await waitFor(page, () => location.search.endsWith("job=2"));
   await page
     .locator('[data-testid="queue-row-2"][aria-current="true"]')
     .waitFor();
   assert.equal(await first.getAttribute("aria-current"), null);
   const list = page.getByTestId("queue-row-2");
   assert.equal(Math.round((await list.boundingBox()).width), 448 - 1 - 24);
+  const top = await scrollList(page, 300);
+  assert.ok(top > 0, "the list scrolls");
   // Upright there is room for one pane: the job keeps the screen, with Back.
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.getByTestId("shell-back").waitFor();
-  assert.equal(await at(page), "/?job=2");
+  assert.equal(await at(page), "/?jobs=24&job=2");
   assert.equal(await list.isVisible(), false);
-  // On its side again both panes return with the same job open.
+  // On its side again both panes return with the same job and the list's place.
   await page.setViewportSize({ width: 1280, height: 800 });
   await page
     .locator('[data-testid="queue-row-2"][aria-current="true"]')
     .waitFor();
-  assert.equal(await at(page), "/?job=2");
+  assert.equal(await at(page), "/?jobs=24&job=2");
+  assert.equal(await listScroll(page), top);
   // Back in one pane goes to the list, which kept its place.
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.getByTestId("shell-back").click();
-  await list.waitFor();
-  assert.equal(await at(page), "/");
+  await page.getByTestId("queue-row-1").waitFor();
+  assert.equal(await at(page), "/?jobs=24");
   assert.deepEqual(errors, []);
   await context.close();
 });
 
-test("in one pane a card opens its job over the list", async () => {
-  const { page, context } = await open({
+test("in one pane a card covers the list with its job, and Back takes it away", async () => {
+  const { page, context, errors } = await open({
+    viewport: { width: 892, height: 412 },
+    query: "?jobs=24",
+  });
+  await page.getByTestId("queue-row-1").waitFor();
+  // An entry before the list, for the last Back to go to.
+  await go(page, "/history");
+  await page.getByTestId("history-row-901").waitFor();
+  await go(page, "/?jobs=24");
+  await page.getByTestId("queue-row-1").waitFor();
+  const top = await scrollList(page, 240);
+  assert.ok(top > 0, "the list scrolls");
+  for (const id of [3, 4]) {
+    const name = page
+      .getByTestId(`queue-row-${id}`)
+      .getByTestId("queue-entry-name");
+    await name.tap();
+    await waitFor(page, () => /job=\d/.test(location.search));
+    await page.getByTestId("shell-back").waitFor();
+    assert.equal(await page.getByTestId(`queue-row-${id}`).isVisible(), false);
+    // The job's header has focus while it covers the list.
+    await waitFor(page, () =>
+      document.activeElement?.hasAttribute("data-pane-head"),
+    );
+    await page.getByTestId("shell-back").click();
+    await page.getByTestId(`queue-row-${id}`).waitFor();
+    assert.equal(await at(page), "/?jobs=24");
+    assert.equal(await listScroll(page), top);
+    // Focus is back on the card the job came from.
+    assert.equal(
+      await page.evaluate(
+        () =>
+          document.activeElement?.closest("[data-testid^=queue-row-]")?.dataset
+            .testid,
+      ),
+      `queue-row-${id}`,
+    );
+  }
+  // No entries piled up: one Back leaves the list.
+  await page.goBack();
+  await page.getByTestId("history-row-901").waitFor();
+  assert.equal(await at(page), "/history");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a job open in one pane becomes the job's own screen at a phone's width, in one step", async () => {
+  const { page, context, errors } = await open({
     viewport: { width: 892, height: 412 },
   });
+  await page.getByTestId("queue-row-1").waitFor();
+  await go(page, "/history");
+  await page.getByTestId("history-row-901").waitFor();
+  await go(page, "/");
   await page.getByTestId("queue-row-3").getByTestId("queue-entry-name").tap();
   await waitFor(page, () => location.search === "?job=3");
-  await page.getByTestId("shell-back").waitFor();
-  assert.equal(await page.getByTestId("queue-row-3").isVisible(), false);
+  await page.setViewportSize({ width: 412, height: 892 });
+  await waitFor(page, () => location.pathname.endsWith("/jobs/3"));
+  // Back goes to the list once, and the list does not send it on again.
+  await page.goBack();
+  await page.getByTestId("queue-row-3").waitFor();
+  assert.equal(await at(page), "/");
+  await page.goBack();
+  await page.getByTestId("history-row-901").waitFor();
+  assert.equal(await at(page), "/history");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("Back from Settings on a tablet goes past More rather than to General again", async () => {
+  const { page, context, errors } = await open({
+    viewport: { width: 412, height: 892 },
+  });
+  await page.getByTestId("queue-row-1").waitFor();
+  await go(page, "/more");
+  await page.getByTestId("more-general").click();
+  await waitFor(page, () => location.pathname.endsWith("/settings/general"));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId("rail-nav").waitFor();
+  await page.goBack();
+  await waitFor(page, () => !location.pathname.includes("/settings"));
+  await page.getByTestId("queue-row-1").waitFor();
+  assert.equal(await at(page), "/?job=1");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the rail's Add on Downloads opens the page's own dialog, and only one", async () => {
+  const { page, context } = await open();
+  await page.getByTestId("queue-row-1").waitFor();
+  await page.getByTestId("rail-add").click();
+  await page.getByTestId("dialog-add").waitFor();
+  assert.equal(await page.getByTestId("dialog-add").count(), 1);
   await context.close();
 });
 

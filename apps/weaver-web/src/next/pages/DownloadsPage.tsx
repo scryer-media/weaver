@@ -13,7 +13,6 @@ import {
   useSyncExternalStore,
   type DragEvent,
 } from "react";
-import { useNavigate } from "react-router";
 import {
   androidOpenPending,
   subscribeAndroidOpen,
@@ -149,6 +148,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
 import { JobDetail } from "./JobDetailPage";
 import { useJobPane } from "../components/use-job-pane";
+import { useJobPanes } from "../components/use-panes";
 import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
 import {
@@ -207,6 +207,7 @@ type BulkReport = "paused" | "resumed" | "priority" | "category" | "cancelled";
 /** The statuses a global pause or a download block holds back. */
 const HELD_BACK_STATUSES = new Set(["DOWNLOADING", "QUEUED", "PROPAGATING"]);
 const NO_ETAS: ReadonlyMap<number, string> = new Map();
+const NO_IDS: readonly number[] = [];
 
 /** What a batch mutation answers. */
 interface BatchResult {
@@ -490,7 +491,6 @@ export function DownloadsPage() {
   // The torrent whose Resume found its files missing.
   const [filesMissingId, setFilesMissingId] = useState<number | null>(null);
   const [, recheckTorrent] = useMutation(RECHECK_TORRENT_MUTATION);
-  const navigate = useNavigate();
   // A selection batch the daemon refused because the queue moved since the
   // operator confirmed it: the count it matches now, and the batch to run again.
   const [reconfirm, setReconfirm] = useState<{
@@ -673,19 +673,24 @@ export function DownloadsPage() {
   const visibleGroups = DOWNLOAD_GROUP_ORDER.filter(
     (group) => grouped.get(group)!.length > 0,
   );
-  // The cards in the order they are drawn, for the job a tablet opens.
+  // The cards in the order they are drawn, for the job beside them on a
+  // tablet; nothing is sorted for it anywhere else.
+  const jobPanes = useJobPanes();
+  const etaSort = sort === "eta" ? etaById : null;
   const listedIds = useMemo(
     () =>
-      DOWNLOAD_GROUP_ORDER.flatMap((group) =>
-        sortJobs(
-          grouped.get(group)!,
-          sort,
-          sort === "eta" ? etaById : null,
-        ).map((job) => job.id),
-      ),
-    [grouped, sort, etaById],
+      jobPanes
+        ? DOWNLOAD_GROUP_ORDER.flatMap((group) =>
+            sortJobs(grouped.get(group)!, sort, etaSort).map((job) => job.id),
+          )
+        : NO_IDS,
+    [jobPanes, grouped, sort, etaSort],
   );
-  const pane = useJobPane(listedIds, !page.isLoading);
+  // Rows that came, not a failed or outdated answer, say which jobs are listed.
+  const pane = useJobPane(
+    listedIds,
+    !page.isLoading && page.error === null && !page.stale,
+  );
 
   const selected = jobs.find((job) => job.id === selectedId) ?? null;
   // A second click on the row that is open closes its inspector.
@@ -1167,10 +1172,12 @@ export function DownloadsPage() {
             Frame={PanelFrame}
             beside={pane.panes}
             onBack={pane.close}
+            onGone={pane.onGone}
           />
         )
       }
       asideOnly={!pane.panes}
+      onAdd={() => setUploadOpen(true)}
       phoneBar={
         pickedCount > 0 ? (
           <PhoneTopBar
@@ -1826,8 +1833,10 @@ export function DownloadsPage() {
         other={{
           label: t("next.inspector.openDetail"),
           onConfirm: () => {
-            if (filesMissingId !== null)
-              void navigate(`/jobs/${filesMissingId}`);
+            const id = filesMissingId;
+            if (id === null) return;
+            setFilesMissingId(null);
+            pane.open(id);
           },
         }}
       />
