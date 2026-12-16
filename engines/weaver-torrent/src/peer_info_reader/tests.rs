@@ -358,8 +358,15 @@ pub(crate) struct MockPeer {
 impl MockPeer {
     /// Reads our handshake and answers it, speaking the extension protocol.
     pub(crate) async fn greet(stream: DuplexStream, hashes: InfoHashes) -> Self {
+        Self::greet_as(stream, hashes, Id20::new([9; 20])).await
+    }
+
+    /// [`Self::greet`], its handshake naming `peer_id`: two peers of one
+    /// torrent that name the same one are one peer to it, and one of them
+    /// is closed.
+    pub(crate) async fn greet_as(stream: DuplexStream, hashes: InfoHashes, peer_id: Id20) -> Self {
         let (read, write) = halves(stream);
-        Self::greet_over(read, write, hashes).await
+        Self::greet_over(read, write, hashes, peer_id).await
     }
 
     /// A peer that speaks only the encrypted handshake: refuses a plain one,
@@ -377,7 +384,7 @@ impl MockPeer {
         .await?;
         assert_eq!(established.encryption, crate::mse::Encryption::HeaderOnly);
         let write = established.writer.into_plain().unwrap();
-        Ok(Self::greet_over(established.reader, write, hashes).await)
+        Ok(Self::greet_over(established.reader, write, hashes, Id20::new([9; 20])).await)
     }
 
     /// The far end of a connection that dialled us and sent its handshake
@@ -476,12 +483,12 @@ impl MockPeer {
         mut read: BoxAsyncReadVectored,
         mut write: BoxAsyncWrite,
         hashes: InfoHashes,
+        peer_id: Id20,
     ) -> Self {
         let mut buf = ReadBuf::new();
         buf.read_handshake(&mut read, NO_TIMEOUT).await.unwrap();
         let mut out = [0u8; 68];
-        let len = Handshake::new(hashes.v1.unwrap(), Id20::new([9; 20]))
-            .serialize_unchecked_len(&mut out);
+        let len = Handshake::new(hashes.v1.unwrap(), peer_id).serialize_unchecked_len(&mut out);
         write.write_all(&out[..len]).await.unwrap();
         Self {
             read,

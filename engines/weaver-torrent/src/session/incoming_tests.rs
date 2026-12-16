@@ -2657,7 +2657,14 @@ async fn a_connection_still_opening_at_the_metadata_becomes_the_torrents() {
     );
     assert_eq!(session.connection_slots.in_use(), 2);
 
-    let mut slow_peer = MockPeer::greet(held.unwrap(), hashes).await;
+    // A peer id of its own: one the source names too would make the two
+    // one peer, and one of them closed as the peer ids compare.
+    let mut slow_peer = MockPeer::greet_as(
+        held.unwrap(),
+        hashes,
+        crate::core::hash_id::Id20::new([8; 20]),
+    )
+    .await;
     slow_peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
     slow_peer.send(Message::Unchoke).await;
     let (sent, came) = slow_peer
@@ -3062,14 +3069,16 @@ async fn a_peer_that_dialled_the_fetch_is_one_entry_of_the_run() -> anyhow::Resu
     handle.wait_until_completed().await?;
     let live = handle.live().context("the run is live")?;
     assert!(storage.log.file_contents(0) == t.content, "content differs");
-    // An entry of its own where the seeder listens would be dialled: once
-    // there is none, or the one there has been dialled, the seeder has seen
-    // every connection the downloader makes to it.
+    // The downloader, complete, lets the seeder go, and the seeder's entry
+    // moves to where it listens. An entry there still queued or connecting
+    // would be a dial: once the one there is neither, the seeder has seen
+    // every connection the downloader makes to it. The move takes the entry
+    // out and puts it back, so the count is read only once it is there.
     let peers = live.peer_states();
     let considered = || {
         peers
             .with_peer(seeder_listens.into(), |peer| peer.get_state().name())
-            .is_none_or(|state| !matches!(state, "queued" | "connecting"))
+            .is_some_and(|state| !matches!(state, "queued" | "connecting"))
     };
     // An entry's state has nothing to wake on: yield between reads.
     while !considered() {
