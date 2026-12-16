@@ -116,6 +116,7 @@ impl JobsMutation {
         let (source, filename, source_url) = match (input.text, input.upload) {
             (Some(text), None) => {
                 let mut bytes = text.trim().as_bytes().to_vec();
+                magnet_within_bound(&bytes)?;
                 let mut kind = classify(&bytes);
                 let mut source_url = None;
                 let mut filename = None;
@@ -126,6 +127,7 @@ impl JobsMutation {
                             fetched.header_passwords.iter().map(String::as_str),
                         );
                     bytes = fetched.bytes;
+                    magnet_within_bound(&bytes)?;
                     kind = classify(&bytes);
                     filename = fetched.filename;
                     source_url = Some(url.to_string());
@@ -1387,6 +1389,18 @@ fn caller_identity(ctx: &Context<'_>) -> Result<CallerIdentity> {
     ctx.data::<CallerIdentity>()
         .cloned()
         .map_err(|_| graphql_error("INTERNAL", "missing caller identity"))
+}
+
+// Refuse a magnet link past the text bound as invalid input, as every
+// intake does, before `classify` would take it for a document.
+fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
+    if weaver_server_core::ingest::classify::oversized_magnet(bytes) {
+        return Err(graphql_error(
+            "INVALID_INPUT",
+            weaver_server_core::ingest::classify::magnet_too_long(),
+        ));
+    }
+    Ok(())
 }
 
 fn rejected_stage_upload_result(filename: Option<String>, error: String) -> StagedNzbUploadResult {

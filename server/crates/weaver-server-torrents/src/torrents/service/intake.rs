@@ -328,9 +328,11 @@ enum Prepared {
     Gone,
 }
 
-/// The longest magnet link an add takes, in bytes. The links indexers and
-/// trackers write run to a few kilobytes.
-pub const MAX_MAGNET_LINK_BYTES: usize = 1024 * 1024;
+/// The longest magnet link an add takes, in bytes: the bound on any text a
+/// submission gives, so every intake takes the same links. The links
+/// indexers and trackers write run to a few kilobytes.
+pub const MAX_MAGNET_LINK_BYTES: usize =
+    weaver_server_composition::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
 
 /// The most trackers (`tr=`) an added magnet keeps, the first in its link's
 /// order. Indexers write a few tens.
@@ -640,9 +642,9 @@ impl TorrentService {
                 // Measured before it is read: a link past the bound costs
                 // no parse.
                 if uri.len() > MAX_MAGNET_LINK_BYTES {
-                    return Err(AddError::Invalid(format!(
-                        "a magnet link may be at most {MAX_MAGNET_LINK_BYTES} bytes"
-                    )));
+                    return Err(AddError::Invalid(
+                        weaver_server_composition::ingest::classify::magnet_too_long(),
+                    ));
                 }
                 let magnet = Magnet::parse(&uri)
                     .map_err(|error| AddError::Invalid(format!("not a magnet: {error}")))?;

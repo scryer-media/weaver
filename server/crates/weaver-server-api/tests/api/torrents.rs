@@ -818,6 +818,75 @@ async fn a_magnet_is_added_without_a_network() {
     );
 }
 
+// A magnet link past the submission text bound is refused as invalid input
+// naming the bound, as a magnet source and as an uploaded file; one at the
+// bound is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_past_the_text_bound_is_refused() {
+    use async_graphql::{UploadValue, Variables};
+    use weaver_server_core::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
+
+    let link = |hash: &str, bytes: usize| {
+        let head = format!("magnet:?xt=urn:btih:{hash}&x.pad=");
+        format!("{head}{}", "a".repeat(bytes - head.len()))
+    };
+    let bound = SUBMISSION_TEXT_LIMIT_BYTES.to_string();
+    let rig = rig().await;
+    let submit = |source: Value, upload: Option<Vec<u8>>| {
+        let mut request = Request::new(
+            "mutation Submit($input: SubmitTorrentInput!) { submitTorrent(input: $input) { torrent { id } } }",
+        )
+        .data(CallerScope::Local)
+        .data(CallerIdentity::Local([7; 32]))
+        .data(rig.torrents.clone())
+        .variables(Variables::from_json(
+            serde_json::json!({ "input": { "source": source } }),
+        ));
+        if let Some(content) = upload {
+            request.set_upload(
+                "variables.input.source.metainfoUpload",
+                UploadValue {
+                    filename: "link.magnet".to_owned(),
+                    content_type: None,
+                    content: content.into(),
+                },
+            );
+        }
+        rig.harness.schema.execute(request)
+    };
+
+    let over = link(&"bc".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES + 1);
+    let refused = submit(serde_json::json!({ "magnet": over }), None).await;
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert!(
+        refused.errors[0].message.contains(&bound),
+        "{:?}",
+        refused.errors
+    );
+    let refused = submit(
+        serde_json::json!({ "metainfoUpload": null }),
+        Some(over.into_bytes()),
+    )
+    .await;
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert!(
+        refused.errors[0].message.contains(&bound),
+        "{:?}",
+        refused.errors
+    );
+
+    let at = link(&"ab".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES);
+    let taken = submit(serde_json::json!({ "magnet": at }), None).await;
+    assert!(taken.errors.is_empty(), "{:?}", taken.errors);
+    let listed = rig.execute("{ torrents { items { id } } }").await;
+    assert_eq!(
+        listed.data.into_json().unwrap()["torrents"]["items"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
 // A torrent whose every file has an unwanted extension is added with
 // nothing wanted, as qBittorrent adds it, not refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
