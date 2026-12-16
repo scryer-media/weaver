@@ -1737,17 +1737,25 @@ impl From<TorrentClientGql> for weaver_server_core::settings::Client {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
 #[graphql(name = "TorrentEncryption")]
 pub enum TorrentEncryptionGql {
+    /// Each peer is tried with the handshake it last completed, plain first.
     #[default]
-    Prefer,
+    Allowed,
+    /// Each peer is tried with the handshake it last completed, encrypted
+    /// first, and the payload is encrypted wherever the peer allows it.
+    Preferred,
     Require,
     Disabled,
+    /// Read as `ALLOWED`; never returned.
+    #[graphql(deprecation = "Use ALLOWED.")]
+    Prefer,
 }
 
 impl From<weaver_server_core::settings::TorrentEncryption> for TorrentEncryptionGql {
     fn from(value: weaver_server_core::settings::TorrentEncryption) -> Self {
         use weaver_server_core::settings::TorrentEncryption;
         match value {
-            TorrentEncryption::Prefer => Self::Prefer,
+            TorrentEncryption::Allowed => Self::Allowed,
+            TorrentEncryption::Preferred => Self::Preferred,
             TorrentEncryption::Require => Self::Require,
             TorrentEncryption::Disabled => Self::Disabled,
         }
@@ -1757,7 +1765,8 @@ impl From<weaver_server_core::settings::TorrentEncryption> for TorrentEncryption
 impl From<TorrentEncryptionGql> for weaver_server_core::settings::TorrentEncryption {
     fn from(value: TorrentEncryptionGql) -> Self {
         match value {
-            TorrentEncryptionGql::Prefer => Self::Prefer,
+            TorrentEncryptionGql::Allowed | TorrentEncryptionGql::Prefer => Self::Allowed,
+            TorrentEncryptionGql::Preferred => Self::Preferred,
             TorrentEncryptionGql::Require => Self::Require,
             TorrentEncryptionGql::Disabled => Self::Disabled,
         }

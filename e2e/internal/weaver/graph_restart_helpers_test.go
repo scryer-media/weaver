@@ -615,6 +615,8 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		`CREATE TABLE graph_members (job_id INTEGER, member_id INTEGER)`,
 		`CREATE TABLE graph_envelopes (job_id INTEGER, node_id INTEGER)`,
 		`CREATE TABLE graph_holds (job_id INTEGER)`,
+		// Migration 67's graph_recovery, which migration 147 drops.
+		`CREATE TABLE graph_recovery (job_id INTEGER)`,
 		// Migration 52's queue of script events, which migration 133 gives
 		// an occurrence, and migration 49's browser sessions, which
 		// migration 135 ends.

@@ -70,6 +70,7 @@ mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;
 pub mod peer_protocol;
+mod piece_pads;
 mod piece_priority;
 mod piece_tracker;
 mod port_mapper;

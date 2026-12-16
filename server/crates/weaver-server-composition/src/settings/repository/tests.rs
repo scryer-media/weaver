@@ -647,7 +647,7 @@ fn tracker_rules_crud() {
                 dht: Some(false),
                 pex: None,
                 lsd: Some(true),
-                encryption: Some(TorrentEncryption::Prefer),
+                encryption: Some(TorrentEncryption::Preferred),
                 upload_cap: Leaf::Off,
                 forced: true,
                 ssl: None,

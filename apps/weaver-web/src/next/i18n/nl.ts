@@ -2547,9 +2547,10 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Peers zoeken op het lokale netwerk. Uit betekent dat geen enkele torrent het gebruikt, wat de trackerregel ook zegt.",
   "next.torrents.offGlobally": "Overal uit",
-  "next.torrents.encryptionPrefer": "Voorkeur",
-  "next.torrents.encryptionRequire": "Vereisen",
-  "next.torrents.encryptionDisabled": "Uitgeschakeld",
+  "next.torrents.encryptionOff": "Uit",
+  "next.torrents.encryptionAllowed": "Toegestaan",
+  "next.torrents.encryptionPreferred": "Voorkeur",
+  "next.torrents.encryptionAlways": "Altijd",
   "next.torrents.maxActiveDownloads": "Max. actieve downloads",
   "next.torrents.maxPeers": "Peers per torrent",
   "next.torrents.bittorrent": "BitTorrent",

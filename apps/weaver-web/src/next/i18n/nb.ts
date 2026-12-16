@@ -2493,9 +2493,10 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Finn likemenn på det lokale nettverket. Når det er av, bruker ingen torrent det, uansett hva sporerregelen sier.",
   "next.torrents.offGlobally": "Av globalt",
-  "next.torrents.encryptionPrefer": "Foretrekk",
-  "next.torrents.encryptionRequire": "Krev",
-  "next.torrents.encryptionDisabled": "Deaktivert",
+  "next.torrents.encryptionOff": "Av",
+  "next.torrents.encryptionAllowed": "Tillatt",
+  "next.torrents.encryptionPreferred": "Foretrukket",
+  "next.torrents.encryptionAlways": "Alltid",
   "next.torrents.maxActiveDownloads": "Maks aktive nedlastinger",
   "next.torrents.maxPeers": "Likemenn per torrent",
   "next.torrents.bittorrent": "BitTorrent",

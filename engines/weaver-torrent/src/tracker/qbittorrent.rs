@@ -112,15 +112,20 @@ mod tests {
     use crate::tracker::tracker_comms_http::TrackerRequest;
     use std::net::IpAddr;
 
-    // The announce is the one qBittorrent sends, byte for byte. Requiring
-    // encryption says only that it is supported, turning it off says
+    // The announce is the one qBittorrent sends, byte for byte, whether
+    // encryption is allowed, preferred or required: requiring it says only
+    // that it is supported, turning it off says
     // nothing, and a tracker id follows the redundant bytes, escaped as
     // libtorrent escapes.
     #[test]
     fn an_announce_is_the_captured_one() {
         let info_hash = Id20::new(CAPTURED_HASH);
         let peer_id = Id20::new(*b"-qB5300-CDwwoycKIZ6y");
-        for encryption in [EncryptionPolicy::Prefer, EncryptionPolicy::Require] {
+        for encryption in [
+            EncryptionPolicy::Allow,
+            EncryptionPolicy::Prefer,
+            EncryptionPolicy::Require,
+        ] {
             assert_eq!(
                 SHAPE.query(&captured_request(&info_hash, &peer_id, encryption)),
                 CAPTURED_ANNOUNCE

@@ -140,19 +140,21 @@ async fn a_web_seed_that_fails_a_piece_loses_its_file_and_serves_the_rest() {
     let (seed, mut rx, _link) = h.web_seed();
     assert_eq!(h.has(&seed), [true, true, true]);
 
-    h.take(&seed, 1);
+    // Piece 0 lies in "a" alone, every block of it from the seed: the seed
+    // is its sole sender, and known bad when it fails.
+    h.take(&seed, 0);
     for chunk in 0..CHUNKS_PER_PIECE {
-        h.send(&seed, (1, chunk), chunk == 0).await.unwrap();
+        h.send(&seed, (0, chunk), chunk == 0).await.unwrap();
     }
 
-    assert_eq!(h.missing_chunks(1), vec![0, 1, 2, 3]);
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
     assert_eq!(h.trust(&seed), (-2, 1, true));
     assert!(!h.banned(&seed) && !told_to_disconnect(&mut rx));
     assert_eq!(h.has(&seed), [false, false, true]);
     assert_eq!(h.shared.web_seeds.list().len(), 1);
 
     // It goes on serving "b", and is asked for nothing of "a": what is
-    // left to take of it is piece 2, unless taking piece 1 took it first.
+    // left to take of it is piece 2, unless taking piece 0 took it first.
     let left: Vec<u32> = std::iter::from_fn(|| seed.acquire_next_piece().unwrap().piece())
         .map(|p| p.get())
         .collect();

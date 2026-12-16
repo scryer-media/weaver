@@ -2496,9 +2496,10 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Hitta jämlikar på det lokala nätverket. Av: ingen torrent använder det, oavsett vad dess spårarregel säger.",
   "next.torrents.offGlobally": "Av globalt",
-  "next.torrents.encryptionPrefer": "Föredra",
-  "next.torrents.encryptionRequire": "Kräv",
-  "next.torrents.encryptionDisabled": "Inaktiverad",
+  "next.torrents.encryptionOff": "Av",
+  "next.torrents.encryptionAllowed": "Tillåten",
+  "next.torrents.encryptionPreferred": "Föredragen",
+  "next.torrents.encryptionAlways": "Alltid",
   "next.torrents.maxActiveDownloads": "Högst antal aktiva nedladdningar",
   "next.torrents.maxPeers": "Jämlikar per torrent",
   "next.torrents.bittorrent": "BitTorrent",

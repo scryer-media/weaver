@@ -1,0 +1,322 @@
+# Private-tracker rig.
+#
+# Layered onto docker-compose.yml by the release gate's tracker flows, which
+# run it in the flow's compose project beside the Weaver under test; run by
+# hand through `go run ./cmd/ptr-rig` and the `ptr:*` task targets, which put
+# it in a project of its own (default `ptr`). The driver exports PTR_RUN_DIR
+# (per-run state, logs, torrents) and PTR_VENDOR_DIR (the vendored UNIT3D,
+# UNIT3D-Announce, Gazelle and Ocelot clones).
+#
+# Profiles, one tracker each, sharing the same two-client swarm:
+#   private-tracker-unit3d   UNIT3D v9.2.0 site + UNIT3D-Announce v0.3.1 (images built beforehand)
+#   private-tracker-ocelot   Gazelle + Ocelot from the vendored clones at pinned commits
+#                            (images built beforehand; amd64 engine only)
+#
+# No container name, network name or host port is fixed, so flows run side by
+# side: containers are found by their compose project and service labels, and
+# every published port is assigned by the engine and read back. Images built
+# here are tagged ptr-*:local so the shared scryer-e2e-*:local tags other
+# suites use are never overwritten.
+#
+# Addresses:
+#   containers -> tracker   unit3d-proxy:6969 | ocelot-proxy:34000
+#   host -> tracker         the proxy's published port on 127.0.0.1
+# Peers, the Weaver under test included, reach each other on the project's
+# network only; nothing publishes a BitTorrent port. Every published port is
+# on 127.0.0.1 only: the control API, UNIT3D-Announce's site API and the
+# qBittorrent WebUIs carry fixed local credentials.
+
+x-swarm-profiles: &swarm-profiles
+  - private-tracker-unit3d
+  - private-tracker-ocelot
+
+services:
+  # ---- UNIT3D ----------------------------------------------------------------
+  # UNIT3D v9.2.0 (the site's schema, seeders and upload path) and
+  # UNIT3D-Announce v0.3.1 (its production announce service), both built by
+  # ptr-rig from the clones in PTR_VENDOR_DIR (services/ptr-unit3d/Dockerfile.*)
+  # and tagged ptr-unit3d-*:local; compose never builds or pulls them.
+  # Start order: the database is healthy, unit3d-web migrates and seeds it and
+  # exits 0, then unit3d-announce loads users, passkeys and torrents from it.
+  # Announces go through unit3d-proxy (client IP header, request log); the
+  # announce service's own port is published for its site API.
+  unit3d-db:
+    profiles: [private-tracker-unit3d]
+    image: docker.io/library/mysql:8.4@sha256:76f0358884cb92d9a086d24e5671c38048d3fef40f2588703d73eb55392d6b69
+    pull_policy: never
+    environment:
+      MYSQL_DATABASE: unit3d
+      MYSQL_USER: ptr_unit3d
+      MYSQL_PASSWORD: ptr-unit3d-pass
+      MYSQL_ROOT_PASSWORD: ptr-unit3d-root
+    # Native-password accounts: the site image loads UNIT3D's schema dump with
+    # the MariaDB client, which artisan migrate invokes.
+    command: ["mysqld", "--mysql-native-password=ON", "--authentication-policy=mysql_native_password"]
+    healthcheck:
+      # TCP, so the entrypoint's socket-only bootstrap server does not count.
+      test: ["CMD", "mysqladmin", "ping", "--protocol=tcp", "-h", "127.0.0.1", "-uroot", "-pptr-unit3d-root"]
+      interval: 2s
+      timeout: 10s
+      retries: 5
+      start_period: 600s
+
+  unit3d-web:
+    profiles: [private-tracker-unit3d]
+    image: ptr-unit3d-web:local
+    pull_policy: never
+    depends_on:
+      unit3d-db:
+        condition: service_healthy
+    env_file: ./services/ptr-unit3d/web.env.rig
+    volumes:
+      - ./services/ptr-unit3d/entrypoint.sh:/ptr/entrypoint.sh:ro
+      - ./services/ptr-unit3d/commands:/app/app/Console/Commands/Ptr:ro
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/torrent:/ptr/torrent
+
+  unit3d-announce:
+    profiles: [private-tracker-unit3d]
+    image: ptr-unit3d-announce:local
+    pull_policy: never
+    depends_on:
+      unit3d-web:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1::6970"
+    volumes:
+      # The seed-goal stage mounts .env.seedgoals (300 s announce interval).
+      - ${PTR_UNIT3D_ANNOUNCE_ENV:-./services/ptr-unit3d/.env.rig}:/app/.env:ro
+
+  unit3d-proxy:
+    profiles: [private-tracker-unit3d]
+    image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
+    pull_policy: never
+    depends_on: [unit3d-announce]
+    ports:
+      - "127.0.0.1::6969"
+    environment:
+      PTR_PROXY_LISTEN: "6969"
+      PTR_PROXY_UPSTREAM: "unit3d-announce:6970"
+    volumes:
+      - ./services/ptr-tracker-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+
+  # ---- Gazelle + Ocelot ------------------------------------------------------
+  # ptr-ocelot:local, ptr-gazelle-web:local and ptr-gazelle-pg:local are built
+  # by ptr-rig (PTR_REBUILD=vendored) from the vendored clones (PTR_VENDOR_DIR)
+  # at pinned commits, with the Dockerfiles under services/ptr-ocelot and
+  # services/ptr-gazelle, which name their bases and fetch hosts. Run this
+  # profile on an amd64 host: Ocelot does not build for arm64, and under
+  # emulation it does not run.
+  # Ocelot reads Gazelle's MySQL and Gazelle calls Ocelot at
+  # TRACKER_HOST=ocelot:34000.
+  ocelot:
+    profiles: [private-tracker-ocelot]
+    image: ptr-ocelot:local
+    pull_policy: never
+    depends_on: [gazelle-mysql, gazelle-web]
+    # Start once Gazelle serves, which it does only after its migrations, so
+    # Ocelot's initial user and torrent loads find their tables.
+    command: ["bash", "-c", "while ! nc -z gazelle-web 80; do echo 'Waiting for web...'; sleep 2; done; exec /srv/ocelot -c /srv/ocelot.conf"]
+    volumes:
+      # The seed-goal stage mounts ocelot-seedgoals.conf (300 s interval).
+      - ${PTR_OCELOT_CONF:-./services/ptr-ocelot/ocelot.conf}:/srv/ocelot.conf:ro
+
+  ocelot-proxy:
+    profiles: [private-tracker-ocelot]
+    image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
+    pull_policy: never
+    depends_on: [ocelot]
+    ports:
+      - "127.0.0.1::34000"
+    environment:
+      PTR_PROXY_LISTEN: "34000"
+      PTR_PROXY_UPSTREAM: "ocelot:34000"
+    volumes:
+      - ./services/ptr-tracker-proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+
+  gazelle-web:
+    profiles: [private-tracker-ocelot]
+    image: ptr-gazelle-web:local
+    pull_policy: never
+    depends_on: [gazelle-memcached, gazelle-mysql, gazelle-pg]
+    ports:
+      - "127.0.0.1::80"
+    # The rig's entrypoint: the image's own minus the front-end toolchain.
+    entrypoint: ["/bin/bash", "/ptr/entrypoint.sh"]
+    # No mount over /var/www: the image carries the source and its Composer
+    # dependencies (installed at build time), so start-up fetches nothing.
+    volumes:
+      - ./services/ptr-gazelle/entrypoint.sh:/ptr/entrypoint.sh:ro
+    environment:
+      ENV: dev
+      # Gazelle's SITE_URL. The rig never follows its redirects, so the
+      # published port, assigned at run time, need not match it.
+      PTR_GAZELLE_URL: "http://127.0.0.1:${PTR_GAZELLE_PORT:-19701}"
+      MYSQL_USER: gazelle
+      MYSQL_PASSWORD: password
+
+  gazelle-memcached:
+    profiles: [private-tracker-ocelot]
+    image: docker.io/library/memcached:1.6.41-alpine@sha256:65c80b311a9601ef5ca8af3814e5cd06a9c4277ea139d80bd53da6b4d39eb46e
+    pull_policy: never
+    networks:
+      default:
+        aliases: [memcached]
+
+  gazelle-pg:
+    profiles: [private-tracker-ocelot]
+    image: ptr-gazelle-pg:local
+    pull_policy: never
+    # Gazelle's init scripts are in the image (services/ptr-gazelle/Dockerfile.pg).
+    networks:
+      default:
+        aliases: [pg]
+    environment:
+      POSTGRES_USER: nyala
+      POSTGRES_PASSWORD: nyalapw
+      POSTGRES_DATABASE: gz
+      POSTGRES_DB_USER: gazelle
+      POSTGRES_USER_PASSWORD: gazellepw
+      PG_RO_USER: nyro
+      PG_RO_PASS: nyropw
+
+  gazelle-mysql:
+    profiles: [private-tracker-ocelot]
+    image: docker.io/percona/percona-server:8.4.8@sha256:eaa4cf955f8a01a43faa6ef656bf8fb69a17c17c278a3b0514212291ca0448b1
+    pull_policy: never
+    networks:
+      default:
+        aliases: [mysql]
+    volumes:
+      - ${PTR_VENDOR_DIR:-./tmp/ptr-vendor}/Gazelle/misc/docker/mysql/cnf/client.cnf:/opt/mysql/client.cnf:ro
+      - ${PTR_VENDOR_DIR:-./tmp/ptr-vendor}/Gazelle/misc/docker/mysql/init:/docker-entrypoint-initdb.d:ro
+    environment:
+      MYSQL_DATABASE: gazelle
+      MYSQL_USER: gazelle
+      MYSQL_PASSWORD: password
+      # Gazelle's upstream dev value (its docker-compose.yml), not a secret.
+      MYSQL_ROOT_PASSWORD: sc5tlc9JSCC6
+      PERCONA_TELEMETRY_DISABLE: "1"
+    command:
+      - mysqld
+      - --group-concat-max-len=1048576
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --log-bin-trust-function-creators=ON
+      - --userstat=on
+      - --sql-mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+      - --mysql_native_password=ON
+
+  # ---- swarm -----------------------------------------------------------------
+  qbittorrent-seeder:
+    profiles: *swarm-profiles
+    image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
+    pull_policy: never
+    build: &ptr-qbittorrent-build
+      context: ./services/ptr-qbittorrent
+      args:
+        # The newest qBittorrent release on 2026-10-28 (5.3.0-2, also
+        # `latest`), pinned by its multi-arch digest.
+        QBITTORRENT_BASE_IMAGE: qbittorrentofficial/qbittorrent-nox:5.3.0-2@sha256:43b2d352cf76330a7ca34c7320b9b74227d6f31e662e0e123d0457206b09a7ea
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      QBITTORRENT_LISTEN_PORT: "${PTR_SEEDER_BT_PORT:-19681}"
+      QBITTORRENT_ENCRYPTION: "${PTR_SEEDER_ENCRYPTION:-allow}"
+      # DHT stays off: bootstrapping it would reach hosts outside the rig.
+      QBITTORRENT_DHT: "false"
+      # PEX on: the private flag, not configuration, must keep ut_pex off.
+      QBITTORRENT_PEX: "true"
+      # LSD on as well: the private flag must keep the torrent off it.
+      QBITTORRENT_LSD: "true"
+      QBITTORRENT_BT_PROTOCOL: "tcp"
+      QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+      QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+    volumes:
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/seeder/config:/config
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/seeder/downloads:/qbittorrent-downloads
+
+  qbittorrent-leecher:
+    profiles: *swarm-profiles
+    image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
+    pull_policy: never
+    build: *ptr-qbittorrent-build
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      QBITTORRENT_LISTEN_PORT: "${PTR_LEECHER_BT_PORT:-19682}"
+      QBITTORRENT_ENCRYPTION: "${PTR_LEECHER_ENCRYPTION:-allow}"
+      # DHT stays off: bootstrapping it would reach hosts outside the rig.
+      QBITTORRENT_DHT: "false"
+      # PEX on: the private flag, not configuration, must keep ut_pex off.
+      QBITTORRENT_PEX: "true"
+      # LSD on as well: the private flag must keep the torrent off it.
+      QBITTORRENT_LSD: "true"
+      QBITTORRENT_BT_PROTOCOL: "tcp"
+      QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+      QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+    volumes:
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/leecher/config:/config
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/leecher/downloads:/qbittorrent-downloads
+
+  # The seed-goal stage (`ptr-rig seedgoals`, profile seedgoals beside a
+  # tracker's): qbittorrent-client is the qBittorrent under test, which
+  # downloads, seeds and stops at its share limit; qbittorrent-leecher2 is the
+  # second, fresh downloader with its own account. Same image and settings as the leecher.
+  qbittorrent-client:
+    profiles: [seedgoals]
+    image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
+    pull_policy: never
+    build: *ptr-qbittorrent-build
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      QBITTORRENT_LISTEN_PORT: "${PTR_CLIENT_BT_PORT:-19685}"
+      QBITTORRENT_ENCRYPTION: "${PTR_CLIENT_ENCRYPTION:-allow}"
+      QBITTORRENT_DHT: "false"
+      QBITTORRENT_PEX: "true"
+      QBITTORRENT_LSD: "true"
+      QBITTORRENT_BT_PROTOCOL: "tcp"
+      QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+      QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+    volumes:
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/client/config:/config
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/client/downloads:/qbittorrent-downloads
+
+  qbittorrent-leecher2:
+    profiles: [seedgoals]
+    image: ${PTR_QBITTORRENT_IMAGE:-ptr-qbittorrent:local}
+    pull_policy: never
+    build: *ptr-qbittorrent-build
+    ports:
+      - "127.0.0.1::8080"
+    environment:
+      QBITTORRENT_LISTEN_PORT: "${PTR_LEECHER2_BT_PORT:-19686}"
+      QBITTORRENT_ENCRYPTION: "${PTR_LEECHER2_ENCRYPTION:-allow}"
+      QBITTORRENT_DHT: "false"
+      QBITTORRENT_PEX: "true"
+      QBITTORRENT_LSD: "true"
+      QBITTORRENT_BT_PROTOCOL: "tcp"
+      QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+      QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+    volumes:
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/leecher2/config:/config
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/leecher2/downloads:/qbittorrent-downloads
+
+  # Peer-wire sniffer in the leecher's network namespace: sees both directions
+  # of every leecher connection, writes JSON lines (handshake reserved bits,
+  # BEP 10 `m` dict, ut_pex messages, plaintext vs opaque).
+  ptr-capture:
+    profiles: *swarm-profiles
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:qbittorrent-leecher"
+    depends_on: [qbittorrent-leecher]
+    # NET_ADMIN lets the sniffer raise its receive buffer past rmem_max
+    # (SO_RCVBUFFORCE); without it the capture drops frames at veth speed.
+    cap_add: [NET_RAW, NET_ADMIN]
+    # Tracker HTTP on the proxies' ports is decoded too (the answers
+    # UNIT3D-Announce and Ocelot send). UDP is read for LSD and DHT datagrams.
+    command: ["sniff", "-out", "/ptr/capture/sniff.jsonl", "-http-ports", "6969,34000"]
+    volumes:
+      - ${PTR_RUN_DIR:?run through cmd/ptr-rig}/capture:/ptr/capture

@@ -1168,7 +1168,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 150);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 151);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2375,6 +2375,76 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
         pool.close().await;
+    }
+
+    // Migration 151 renames the stored peer encryption `prefer` to
+    // `allowed`, in the global setting and in every tracker rule that set
+    // it; every other value and every other row stay as they were.
+    #[tokio::test]
+    async fn sqlite_migration_151_names_prefer_encryption_allowed() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(150), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO settings (key, value)
+             VALUES ('torrent.encryption', 'prefer'), ('torrent.upnp', 'prefer')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tracker_rules (id, name, created_at_ms, updated_at_ms, encryption)
+             VALUES (1, 'a', 1, 1, 'prefer'), (2, 'b', 1, 1, 'require'),
+                    (3, 'c', 1, 1, 'disabled'), (4, 'd', 1, 1, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            151,
+            151,
+        )
+        .await
+        .unwrap();
+
+        let settings: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key LIKE 'torrent.%' ORDER BY key",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            settings,
+            vec![
+                ("torrent.encryption".to_owned(), "allowed".to_owned()),
+                ("torrent.upnp".to_owned(), "prefer".to_owned()),
+            ]
+        );
+        let rules: Vec<(i64, Option<String>)> =
+            sqlx::query_as("SELECT id, encryption FROM tracker_rules ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rules,
+            vec![
+                (1, Some("allowed".to_owned())),
+                (2, Some("require".to_owned())),
+                (3, Some("disabled".to_owned())),
+                (4, None),
+            ]
+        );
     }
 
     // Migration 111 records who named each tracker; every row before it is

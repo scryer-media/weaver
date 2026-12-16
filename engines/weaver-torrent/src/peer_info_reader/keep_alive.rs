@@ -28,11 +28,11 @@ use tracing::debug;
 use super::KeptConnection;
 use crate::{
     peer_connection::{KEEPALIVE, PeerConnectionOptions},
-    session_stats::{incoming::IncomingEnd, swarm::CloseReason},
+    session_stats::swarm::CloseReason,
 };
 
 /// The kept connections of a torrent, from its add to the end of its first
-/// check, and the connections peers open to it while it checks: held as
+/// check, those its fetch finishes opening meanwhile among them: held as
 /// they are, or written keepalives by one task of the torrent's, which owns
 /// them until it is stopped.
 pub(crate) struct KeptWhileChecking {
@@ -43,7 +43,7 @@ pub(crate) struct KeptWhileChecking {
 
 struct State {
     keeping: Keeping,
-    // A check runs: a peer that connects to the torrent is kept
+    // A check runs: a fetch connection that finishes opening is kept
     // ([`KeptWhileChecking::keep`]).
     open: bool,
 }
@@ -182,17 +182,17 @@ impl KeptWhileChecking {
         }
     }
 
-    /// From now until the connections are taken a check runs, and a peer
-    /// that connects to the torrent is kept ([`Self::keep`]).
+    /// From now until the connections are taken a check runs, and a fetch
+    /// connection that finishes opening is kept ([`Self::keep`]).
     pub(crate) fn open(&self) {
         self.state.lock().open = true;
     }
 
-    /// A connection a peer opened to the torrent while it checks joins
-    /// those held, kept alive under `opts` as they are, unless no check
-    /// runs, `limit` are held, or one to its peer's address is (its port
-    /// too when `many_per_ip`). libtorrent keeps a checking torrent's
-    /// connections, under its connection limit
+    /// A connection of the torrent's metadata fetch that finished opening
+    /// while the torrent checks joins those held, kept alive under `opts` as
+    /// they are, unless no check runs, `limit` are held, or one to its peer's
+    /// address is (its port too when `many_per_ip`). libtorrent keeps a
+    /// checking torrent's connections, under its connection limit
     /// (`peer_connection::keep_alive`, `torrent::files_checked`).
     pub(crate) fn keep(
         &self,
@@ -235,24 +235,6 @@ impl KeptWhileChecking {
             Keeping::Stopping(held) | Keeping::Stopped(held) => held.push(kept),
         }
         Ok(())
-    }
-
-    /// Why [`Self::keep`] would not keep a connection from `addr` now, if
-    /// it would not.
-    pub(crate) fn would_not_keep(
-        &self,
-        addr: SocketAddr,
-        limit: usize,
-        many_per_ip: bool,
-    ) -> Option<IncomingEnd> {
-        let members = self.members.lock();
-        if members.holds(addr, many_per_ip) {
-            Some(IncomingEnd::AlreadyConnected)
-        } else if members.addrs.len() >= limit {
-            Some(IncomingEnd::TorrentLimit)
-        } else {
-            None
-        }
     }
 
     /// How many connections are held, as last counted.

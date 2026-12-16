@@ -262,7 +262,7 @@ fn index_run(seed: u64) {
                             // complete: the retry is due at once.
                             2 => {
                                 peer.outgoing_method_worked(true);
-                                assert!(peer.encrypt_outgoing());
+                                assert!(peer.encrypt_outgoing(false));
                                 peers.connection_closed(peer, at, failed, false);
                             }
                             // A seed we no longer need, as we are done.
@@ -1018,4 +1018,101 @@ async fn weeding_forgets_the_peers_a_full_sort_would() {
         }
     }
     assert!(checked > 0, "no run forgot a peer");
+}
+
+// A later list of the same torrent's peers joins by address: a peer on both
+// is one entry, which a save marks found elsewhere only when both said so;
+// a peer at an address banned here stays off; a new peer joins while the
+// list holds fewer than its bound, and not once it is full.
+#[test]
+fn a_later_list_joins_by_address_within_bans_and_the_bound() {
+    let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let banned: SocketAddr = "10.0.0.3:6881".parse().unwrap();
+    let new: SocketAddr = "10.0.0.4:6881".parse().unwrap();
+    let mut list = PeerList::resumed([named, found], &[found], [banned.ip()]);
+    list.join(PeerList::resumed(
+        [named, found, banned, new],
+        &[named, found],
+        [],
+    ));
+    assert_eq!(list.addrs(), vec![named, found, new]);
+    let saved = list.resume_peers();
+    assert_eq!(saved.found, vec![found]);
+    assert_eq!(saved.banned, vec![banned.ip()]);
+
+    let full = |i: usize| {
+        SocketAddr::from((
+            [
+                10,
+                1,
+                u8::try_from(i / 256).unwrap(),
+                u8::try_from(i % 256).unwrap(),
+            ],
+            6881,
+        ))
+    };
+    let mut list = PeerList::resumed((0..MAX_PAUSED_PEERLIST_SIZE).map(full), &[], []);
+    list.join(PeerList::resumed([full(0), new], &[], []));
+    let addrs = list.addrs();
+    assert_eq!(addrs.len(), MAX_PAUSED_PEERLIST_SIZE);
+    assert!(!addrs.contains(&new));
+}
+
+// The bans of a later list join the list: a peer listed at an address banned
+// there leaves it, and the ban is saved.
+#[test]
+fn a_later_lists_bans_join_and_take_their_peers_off() {
+    let kept: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let banned: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let mut list = PeerList::resumed([kept, banned], &[], []);
+    list.join(PeerList::resumed([kept, banned], &[], [banned.ip()]));
+    assert_eq!(list.addrs(), vec![kept]);
+    let saved = list.resume_peers();
+    assert_eq!(saved.peers, vec![kept]);
+    assert_eq!(saved.banned, vec![banned.ip()]);
+}
+
+// A list that owes its untracked peers owes none once it takes its trackers
+// alone: they have left.
+#[test]
+fn taking_trackers_alone_clears_what_is_owed() {
+    let named: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let found: SocketAddr = "10.0.0.2:6881".parse().unwrap();
+    let owing = PeerList::resumed([named, found], &[found], []).taking_trackers_alone(false);
+    assert!(owing.owes_untracked());
+    let taken = owing.taking_trackers_alone(true);
+    assert_eq!(taken.addrs(), vec![named]);
+    assert!(!taken.owes_untracked());
+}
+
+// A peer that connected to us is listed where it connected from. When a
+// later list has the same entry with where it listens, the list holds it
+// once, and a save names it once, where it listens.
+#[test]
+fn a_later_entry_gives_a_listed_peer_where_it_listens() {
+    let from: SocketAddr = "10.0.0.1:50000".parse().unwrap();
+    let listen: SocketAddr = "10.0.0.1:6881".parse().unwrap();
+    let incoming = || {
+        Peer::new_live_for_incoming_connection(
+            from,
+            crate::core::hash_id::Id20::new([1; 20]),
+            tokio::sync::mpsc::unbounded_channel().0,
+            crate::stream_connect::ConnectionKind::Tcp,
+        )
+        .idle()
+    };
+    let mut list = PeerList {
+        peers: vec![incoming()],
+        ..Default::default()
+    };
+    assert!(list.resume_peers().peers.is_empty());
+    let mut later = incoming();
+    later.outgoing_address = Some(listen);
+    list.join(PeerList {
+        peers: vec![later],
+        ..Default::default()
+    });
+    assert_eq!(list.addrs(), vec![from]);
+    assert_eq!(list.resume_peers().peers, vec![listen]);
 }

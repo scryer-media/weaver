@@ -253,11 +253,14 @@ values = ["first", " inner space ", "first", "   ", ""]
 }
 
 // Each of the encryption and transport fields takes every value the API
-// does, by the same names, in either section.
+// does, by the same names, in either section; `prefer`, written before
+// `preferred` existed, reads as allowed.
 #[test]
 fn a_tracker_file_takes_every_encryption_and_transport_value() {
     for (name, encryption) in [
-        ("prefer", TorrentEncryption::Prefer),
+        ("allowed", TorrentEncryption::Allowed),
+        ("preferred", TorrentEncryption::Preferred),
+        ("prefer", TorrentEncryption::Allowed),
         ("require", TorrentEncryption::Require),
         ("disabled", TorrentEncryption::Disabled),
     ] {
@@ -328,7 +331,7 @@ fn a_tracker_file_refuses_what_it_may_not_set() {
         ),
         (
             "[required]\nencryption = \"strict\"",
-            "required.encryption must be \"prefer\", \"require\" or \"disabled\", not \"strict\".",
+            "required.encryption must be \"allowed\", \"preferred\", \"require\" or \"disabled\", not \"strict\".",
         ),
         (
             "[recommended]\nencryption = true",

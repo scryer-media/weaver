@@ -2460,9 +2460,10 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Find peers on the local network. Off, no torrent uses it, whatever its tracker rule says.",
   "next.torrents.offGlobally": "Off globally",
-  "next.torrents.encryptionPrefer": "Prefer",
-  "next.torrents.encryptionRequire": "Require",
-  "next.torrents.encryptionDisabled": "Disabled",
+  "next.torrents.encryptionOff": "Off",
+  "next.torrents.encryptionAllowed": "Allowed",
+  "next.torrents.encryptionPreferred": "Preferred",
+  "next.torrents.encryptionAlways": "Always",
   "next.torrents.maxActiveDownloads": "Max active downloads",
   "next.torrents.maxPeers": "Peers per torrent",
   "next.torrents.bittorrent": "BitTorrent",

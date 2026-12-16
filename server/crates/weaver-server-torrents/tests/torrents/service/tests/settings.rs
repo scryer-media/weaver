@@ -1361,7 +1361,7 @@ async fn a_new_encryption_setting_reaches_the_open_session_and_its_next_announce
     started.write_all(&answer).await.unwrap();
     trackers_once(&rig.service, job_id, answered(None)).await;
     let session = session_of(&rig.service, job_id).await;
-    assert_eq!(session.encryption(), EncryptionPolicy::Prefer);
+    assert_eq!(session.encryption(), EncryptionPolicy::Allow);
 
     for (setting, policy, said) in [
         (
@@ -1370,8 +1370,13 @@ async fn a_new_encryption_setting_reaches_the_open_session_and_its_next_announce
             (true, true),
         ),
         (
-            TorrentEncryption::Prefer,
+            TorrentEncryption::Preferred,
             EncryptionPolicy::Prefer,
+            (true, false),
+        ),
+        (
+            TorrentEncryption::Allowed,
+            EncryptionPolicy::Allow,
             (true, false),
         ),
     ] {

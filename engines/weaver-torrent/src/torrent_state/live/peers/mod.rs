@@ -302,6 +302,63 @@ impl PeerList {
         ResumePeers::of(self.peers.iter().filter_map(resume_entry), &self.banned)
     }
 
+    /// The peers of `late`, a later list of the same torrent's peers, join
+    /// this one by address: a peer listed here takes in its later entry
+    /// ([`Peer::absorb`]) and, with no address to connect to yet, the one
+    /// the later entry learned; a peer new to the list joins it while it
+    /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. The bans of `late`
+    /// join this list's, and a peer listed here at an address banned there
+    /// leaves; a peer at an address banned on either stays off. A private
+    /// torrent's list owes its untracked peers while either list does.
+    pub(crate) fn join(&mut self, late: PeerList) {
+        let PeerList {
+            peers: late_peers,
+            banned: late_banned,
+            untracked_owed,
+            ..
+        } = late;
+        self.untracked_owed |= untracked_owed;
+        let newly_banned: HashSet<IpAddr> = late_banned
+            .into_iter()
+            .filter(|ip| self.banned.insert(*ip))
+            .collect();
+        if !newly_banned.is_empty() {
+            let smart_ban = &mut self.smart_ban;
+            self.peers.retain(|peer| {
+                let kept = !peer.addr.ip().is_some_and(|ip| newly_banned.contains(&ip));
+                if !kept {
+                    smart_ban.forget(peer.addr);
+                }
+                kept
+            });
+        }
+        let mut at: HashMap<PeerHandle, usize> = self
+            .peers
+            .iter()
+            .enumerate()
+            .map(|(i, peer)| (peer.addr, i))
+            .collect();
+        for peer in late_peers {
+            if peer.addr.ip().is_some_and(|ip| self.banned.contains(&ip)) {
+                continue;
+            }
+            match at.get(&peer.addr) {
+                Some(&i) => {
+                    let listed = &mut self.peers[i];
+                    listed.absorb(&peer);
+                    if listed.outgoing_address.is_none() {
+                        listed.outgoing_address = peer.outgoing_address;
+                    }
+                }
+                None if self.peers.len() < MAX_PAUSED_PEERLIST_SIZE => {
+                    at.insert(peer.addr, self.peers.len());
+                    self.peers.push(peer);
+                }
+                None => {}
+            }
+        }
+    }
+
     /// Bans `ip` on a list no run holds: a peer at it rejoins the next run
     /// as no connect candidate, and is saved as its ban (libtorrent
     /// `peer_list::ban_peer`).
@@ -372,11 +429,13 @@ impl PeerList {
     /// stay, so a torrent whose trackers never answer still downloads from
     /// them. A peer that connected to us stays, as libtorrent's
     /// `torrent::attach_peer` takes a private torrent's incoming peers.
+    /// Once they have left, the list owes none.
     pub fn taking_trackers_alone(mut self, answered: bool) -> Self {
         if !answered {
             self.untracked_owed = true;
             return self;
         }
+        self.untracked_owed = false;
         let smart_ban = &mut self.smart_ban;
         let dropped = &mut self.untracked_dropped;
         self.peers.retain(|peer| {
@@ -1187,9 +1246,11 @@ impl PeerStates {
     /// Whether the connection being made to the peer at `addr` tries the
     /// encrypted handshake; see [`Peer::encrypt_outgoing`]. Every connection
     /// to the peer asks here, whether it fetches metadata or pieces.
-    pub fn encrypt_outgoing(&self, addr: PeerHandle) -> bool {
-        self.with_peer_mut(addr, "encrypt_outgoing", |peer| peer.encrypt_outgoing())
-            .unwrap_or(false)
+    pub fn encrypt_outgoing(&self, addr: PeerHandle, untried: bool) -> bool {
+        self.with_peer_mut(addr, "encrypt_outgoing", |peer| {
+            peer.encrypt_outgoing(untried)
+        })
+        .unwrap_or(untried)
     }
 
     /// A dial to the peer at `addr` tried uTP; see [`Peer::utp_dialed`].
@@ -1664,21 +1725,70 @@ impl PeerStates {
     }
 
     /// Piece `piece` failed its hash check and `blocks` are its blocks as
-    /// read back: those of senders on the list are remembered. Returns the
-    /// senders that had sent a block of it before with other bytes; see
-    /// [`SmartBan::piece_failed`]. A sender no longer on the list blames
-    /// nobody (libtorrent `smart_ban_plugin::on_read_failed_block`: "there
-    /// is no peer with this address anymore").
+    /// read back: those of senders on the list are remembered, a sender
+    /// that moved under the entry that holds it now
+    /// ([`Self::moved_senders`]). Returns the senders that had sent a block
+    /// of it before with other bytes; see [`SmartBan::piece_failed`]. A
+    /// sender no longer on the list blames nobody (libtorrent
+    /// `smart_ban_plugin::on_read_failed_block`: "there is no peer with
+    /// this address anymore").
     pub fn piece_failed(
         &self,
         piece: ValidPieceIndex,
         blocks: Vec<SentBlock>,
     ) -> BTreeSet<PeerHandle> {
         let mut smart_ban = self.smart_ban.lock();
-        let known = blocks
-            .into_iter()
-            .filter(|b| self.states.contains_key(&b.sender()));
+        let moved = self.moved_senders(blocks.iter().map(SentBlock::sender));
+        let known = blocks.into_iter().filter_map(|b| {
+            if let Some(&now) = moved.get(&b.sender()) {
+                return Some(b.sent_by(now));
+            }
+            self.states.contains_key(&b.sender()).then_some(b)
+        });
         smart_ban.piece_failed(piece, known)
+    }
+
+    /// Where the peers among `senders` that are no longer listed under
+    /// their handle are listed now: while peers at one address share one
+    /// entry, a peer whose entry moved to another port of its address is
+    /// the one entry at that address, when exactly one is there (libtorrent
+    /// changes the port of the one `torrent_peer` in place,
+    /// `peer_list::update_peer_port`, and the smart ban finds a sender by
+    /// its address, `smart_ban_plugin::on_read_failed_block`). A sender
+    /// still listed, or one with several entries or none at its address,
+    /// is left out. Walks the list once, and only when a sender left it.
+    pub(crate) fn moved_senders(
+        &self,
+        senders: impl IntoIterator<Item = PeerHandle>,
+    ) -> HashMap<PeerHandle, PeerHandle> {
+        let gone: HashSet<PeerHandle> = senders
+            .into_iter()
+            .filter(|s| s.ip().is_some() && !self.states.contains_key(s))
+            .collect();
+        if gone.is_empty()
+            || self
+                .allow_multiple_connections_per_ip
+                .load(Ordering::Relaxed)
+        {
+            return HashMap::new();
+        }
+        let ips: HashSet<IpAddr> = gone.iter().filter_map(|s| s.ip()).collect();
+        // The one entry at each address, or none when there are several.
+        let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
+        for e in self.states.iter() {
+            let handle = *e.key();
+            if let Some(ip) = handle
+                .ip()
+                .filter(|ip| handle.is_listed() && ips.contains(ip))
+            {
+                at.entry(ip)
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(handle));
+            }
+        }
+        gone.into_iter()
+            .filter_map(|s| Some((s, (*at.get(&s.ip()?)?)?)))
+            .collect()
     }
 
     /// Piece `piece` passed its hash check: the records of its failures,

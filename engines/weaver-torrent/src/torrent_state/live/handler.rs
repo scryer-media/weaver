@@ -44,8 +44,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .fetch_add(connection_time.as_millis() as u64, Ordering::Relaxed);
     }
 
-    fn encrypt_outgoing(&self) -> bool {
-        self.state.peers.encrypt_outgoing(self.addr)
+    fn encrypt_outgoing(&self, untried: bool) -> bool {
+        self.state.peers.encrypt_outgoing(self.addr, untried)
     }
 
     fn seeding(&self) -> bool {
@@ -76,6 +76,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             let encryption = swarm::Encryption::of(encryption);
             self.swarm().handshake(transport, direction, encryption);
         }
+        self.state.peers.handshake_encryption(self.addr, encryption);
+    }
+
+    fn on_resumed_encryption(&self, encryption: crate::mse::Encryption) {
         self.state.peers.handshake_encryption(self.addr, encryption);
     }
 
@@ -326,10 +330,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     /// The part of a block of the torrent that arrived is not used.
     fn on_partial_block(&self, block: PartialBlock) {
-        let lengths = &self.state.lengths;
-        let names_a_block = lengths
-            .validate_piece_index(block.index)
-            .and_then(|index| lengths.chunk_info_from_received_data(index, block.begin, block.len))
+        let names_a_block = self
+            .state
+            .metadata
+            .pads
+            .received_chunk(&self.state.lengths, block.index, block.begin, block.len)
             .is_some();
         if names_a_block {
             self.state

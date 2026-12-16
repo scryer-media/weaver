@@ -2534,9 +2534,10 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "Проналажење учесника на локалној мрежи. Када је искључено, ниједан торент га не користи, без обзира на правило трекера.",
   "next.torrents.offGlobally": "Глобално искључено",
-  "next.torrents.encryptionPrefer": "Пожељно",
-  "next.torrents.encryptionRequire": "Обавезно",
-  "next.torrents.encryptionDisabled": "Искључено",
+  "next.torrents.encryptionOff": "Искључено",
+  "next.torrents.encryptionAllowed": "Дозвољено",
+  "next.torrents.encryptionPreferred": "Пожељно",
+  "next.torrents.encryptionAlways": "Увек",
   "next.torrents.maxActiveDownloads": "Највише активних преузимања",
   "next.torrents.maxPeers": "Учесника по торенту",
   "next.torrents.bittorrent": "BitTorrent",

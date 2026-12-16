@@ -78,31 +78,63 @@ pub enum Arrival {
 }
 
 /// The sender of every block of one piece, by block index; None for a
-/// block whose sender is not known.
+/// block whose sender is not known. The first `payload` blocks hold a
+/// byte that is not padding; those after it are padding alone, never
+/// asked for, and so never sent.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Senders(Vec<Option<PeerHandle>>);
+pub(crate) struct Senders {
+    blocks: Vec<Option<PeerHandle>>,
+    payload: usize,
+}
 
 impl Senders {
+    /// No sender yet for any of `blocks` blocks, the first `payload` of
+    /// them payload.
+    fn new(blocks: usize, payload: usize) -> Self {
+        Self {
+            blocks: vec![None; blocks],
+            payload: payload.min(blocks),
+        }
+    }
+
+    /// `sender` sent block `block`.
+    fn set(&mut self, block: u32, sender: PeerHandle) {
+        if let Some(at) = self.blocks.get_mut(block as usize) {
+            *at = Some(sender);
+        }
+    }
+
     /// The sender of each block, by block index.
     pub fn blocks(&self) -> &[Option<PeerHandle>] {
-        &self.0
+        &self.blocks
     }
 
     /// The peers that sent a block of the piece, each once.
     pub fn participants(&self) -> BTreeSet<PeerHandle> {
-        self.0.iter().flatten().copied().collect()
+        self.blocks.iter().flatten().copied().collect()
     }
 
-    /// Whether one peer sent the whole piece. A block of unknown sender
-    /// counts as sent by another (libtorrent `torrent::piece_failed`).
+    /// Whether one peer sent every block of payload. A block of unknown
+    /// sender counts as sent by another; a block of padding alone is not
+    /// counted (libtorrent `torrent::piece_failed` looks at the first
+    /// `piece_picker::payload_blocks_in_piece` blocks).
     pub fn sole_sender(&self) -> bool {
-        self.0.iter().all(Option::is_some) && self.participants().len() == 1
+        let payload = &self.blocks[..self.payload];
+        payload.iter().all(Option::is_some) && {
+            let mut sent = payload.iter().flatten();
+            sent.next().is_some_and(|first| sent.all(|s| s == first))
+        }
     }
 }
 
 impl FromIterator<Option<PeerHandle>> for Senders {
+    /// A record of every block payload.
     fn from_iter<T: IntoIterator<Item = Option<PeerHandle>>>(iter: T) -> Self {
-        Self(iter.into_iter().collect())
+        let blocks: Vec<_> = iter.into_iter().collect();
+        Self {
+            payload: blocks.len(),
+            blocks,
+        }
     }
 }
 
@@ -239,6 +271,7 @@ impl PieceTracker {
         let slots = Arc::new(PieceSlots::new(
             *chunks.get_lengths(),
             chunks.received().clone(),
+            chunks.pads().clone(),
         ));
         Self {
             chunks,
@@ -668,7 +701,7 @@ impl PieceTracker {
     /// changes in place). The cost is that of the pieces in progress.
     pub fn peer_moved(&mut self, from: PeerHandle, to: PeerHandle) {
         let rename = |senders: &mut Senders| {
-            for sender in senders.0.iter_mut().flatten() {
+            for sender in senders.blocks.iter_mut().flatten() {
                 if *sender == from {
                     *sender = to;
                 }
@@ -835,6 +868,15 @@ impl PieceTracker {
         admit: impl FnOnce(ValidPieceIndex, bool) -> bool,
     ) -> Arrival {
         let piece = chunk.piece_index;
+        // A block of padding alone is held finished, never asked for: a
+        // copy a peer sends is redundant.
+        if self
+            .chunks
+            .pads()
+            .is_pad_only(self.chunks.get_lengths(), chunk)
+        {
+            return Arrival::Discard;
+        }
         // A piece in flight rules under its own lock, as its slot does
         // without the torrent's.
         if let Some(held) = self.slots.lock_also(piece).as_deref_mut() {
@@ -950,12 +992,13 @@ impl PieceTracker {
         sender: PeerHandle,
     ) -> Option<ChunkMarkingResult> {
         let lengths = self.chunks.get_lengths();
-        let index = lengths.validate_piece_index(piece.index)?;
-        let chunk = lengths.chunk_info_from_received_data(
-            index,
+        let chunk = self.chunks.pads().received_chunk(
+            lengths,
+            piece.index,
             piece.begin,
             piece.len().try_into().ok()?,
         )?;
+        let index = chunk.piece_index;
         // A piece in flight has its bits and senders written under its lock.
         let mut slot = self.slots.lock_also(index);
         match slot.as_deref_mut() {
@@ -968,17 +1011,19 @@ impl PieceTracker {
         if !matches!(result, ChunkMarkingResult::PreviouslyCompleted) {
             let lengths = self.chunks.get_lengths();
             let blocks = lengths.chunks_per_piece(index) as usize;
+            let payload = self.chunks.pads().payload_chunks(lengths, index) as usize;
             match slot.as_deref_mut() {
-                Some(held) => slots::record(&mut held.senders, blocks, chunk.chunk_index, sender),
-                None => {
-                    let record = self
-                        .senders
-                        .entry(index)
-                        .or_insert_with(|| Senders(vec![None; blocks]));
-                    if let Some(at) = record.0.get_mut(chunk.chunk_index as usize) {
-                        *at = Some(sender);
-                    }
-                }
+                Some(held) => slots::record(
+                    &mut held.senders,
+                    (blocks, payload),
+                    chunk.chunk_index,
+                    sender,
+                ),
+                None => self
+                    .senders
+                    .entry(index)
+                    .or_insert_with(|| Senders::new(blocks, payload))
+                    .set(chunk.chunk_index, sender),
             }
         }
         Some(result)
@@ -1071,7 +1116,14 @@ mod tests {
         }];
         let selected =
             crate::chunk_tracker::compute_selected_bytes(&lengths, |_| true, &file_infos);
-        ChunkTracker::new(have.into_dyn(), selected, lengths, &file_infos).unwrap()
+        ChunkTracker::new(
+            have.into_dyn(),
+            selected,
+            lengths,
+            &file_infos,
+            Default::default(),
+        )
+        .unwrap()
     }
 
     /// A tracker of `num_pieces` pieces, none had, whose random picks follow
@@ -1225,6 +1277,34 @@ mod tests {
         let partly_unknown: Senders = [None, Some(a), Some(a), Some(a)].into_iter().collect();
         assert!(!partly_unknown.sole_sender());
         assert_eq!(partly_unknown.participants(), BTreeSet::from([a]));
+    }
+
+    // libtorrent torrent::piece_failed counts the senders of the first
+    // payload_blocks_in_piece blocks: a block of padding alone, never
+    // sent, does not stand for another peer.
+    #[test]
+    fn a_block_of_padding_alone_does_not_count_against_a_sole_sender() {
+        let (a, b) = (peer(1), peer(2));
+        let mut sole = Senders::new(4, 3);
+        for block in 0..3 {
+            sole.set(block, a);
+        }
+        assert!(sole.sole_sender());
+        assert_eq!(sole.participants(), BTreeSet::from([a]));
+
+        let mut shared = Senders::new(4, 3);
+        for (block, sender) in [a, b, a].into_iter().enumerate() {
+            shared.set(block as u32, sender);
+        }
+        assert!(!shared.sole_sender());
+        assert_eq!(shared.participants(), BTreeSet::from([a, b]));
+
+        // A block of payload of unknown sender still may have come from
+        // another peer.
+        let mut partly_unknown = Senders::new(4, 3);
+        partly_unknown.set(0, a);
+        partly_unknown.set(1, a);
+        assert!(!partly_unknown.sole_sender());
     }
 
     #[test]

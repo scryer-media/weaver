@@ -2456,9 +2456,10 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.lsdHelp":
     "로컬 네트워크에서 피어를 찾습니다. 끄면 트래커 규칙과 관계없이 어떤 토렌트도 사용하지 않습니다.",
   "next.torrents.offGlobally": "전역으로 꺼짐",
-  "next.torrents.encryptionPrefer": "암호화 허용",
-  "next.torrents.encryptionRequire": "암호화 필요",
-  "next.torrents.encryptionDisabled": "암호화 비활성화",
+  "next.torrents.encryptionOff": "끔",
+  "next.torrents.encryptionAllowed": "허용",
+  "next.torrents.encryptionPreferred": "우선",
+  "next.torrents.encryptionAlways": "항상",
   "next.torrents.maxActiveDownloads": "최대 활성 다운로드",
   "next.torrents.maxPeers": "토렌트당 피어",
   "next.torrents.bittorrent": "BitTorrent",

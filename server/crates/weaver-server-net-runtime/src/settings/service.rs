@@ -765,6 +765,41 @@ mod tests {
         assert_eq!(torrent_port_pin(Some("65535")), Ok(Some(65_535)));
     }
 
+    // A stored `torrent.encryption` row reads by its text; `prefer`, stored
+    // before `preferred` existed, reads as allowed, and an unknown text as
+    // the default.
+    #[test]
+    fn a_stored_encryption_reads_by_its_text() {
+        use super::TorrentEncryption;
+        for (stored, read) in [
+            ("prefer", TorrentEncryption::Allowed),
+            ("allowed", TorrentEncryption::Allowed),
+            ("preferred", TorrentEncryption::Preferred),
+            ("require", TorrentEncryption::Require),
+            ("disabled", TorrentEncryption::Disabled),
+            ("strict", TorrentEncryption::Allowed),
+        ] {
+            let settings = std::collections::HashMap::from([(
+                "torrent.encryption".to_owned(),
+                stored.to_owned(),
+            )]);
+            assert_eq!(
+                super::torrent_config_from_settings(&settings).encryption,
+                read,
+                "{stored}"
+            );
+        }
+        for written in [
+            TorrentEncryption::Allowed,
+            TorrentEncryption::Preferred,
+            TorrentEncryption::Require,
+            TorrentEncryption::Disabled,
+        ] {
+            assert_ne!(written.as_str(), "prefer");
+            assert_eq!(TorrentEncryption::parse(written.as_str()), Some(written));
+        }
+    }
+
     #[test]
     fn a_torrent_port_that_is_not_a_port_is_refused() {
         for value in ["65536", "-1", "port", "6881a", "1.5"] {

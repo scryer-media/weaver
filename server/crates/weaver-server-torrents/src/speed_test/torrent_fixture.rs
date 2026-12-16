@@ -133,7 +133,7 @@ impl TorrentFixture {
 
         let seeder = session(
             &dir.path().join("seeder"),
-            weaver_torrent::EncryptionPolicy::Prefer,
+            weaver_torrent::EncryptionPolicy::Allow,
         )
         .await;
         let seeding = seeder

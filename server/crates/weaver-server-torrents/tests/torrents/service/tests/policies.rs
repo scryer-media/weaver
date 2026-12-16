@@ -180,7 +180,7 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
                 dht: Some(false),
                 pex: Some(false),
                 lsd: Some(false),
-                encryption: Some(TorrentEncryption::Prefer),
+                encryption: Some(TorrentEncryption::Preferred),
                 upload_cap: Leaf::Off,
                 forced: true,
                 ssl: None,
