@@ -295,6 +295,8 @@ async fn pause_resume_and_force_are_kept() {
         .add_opened(request(AddSource::Metainfo(plain("set", 1))))
         .await
         .unwrap();
+    // A torrent still checking what was saved of it says so, paused or not.
+    super::listing::settled(&rig.service, 1).await;
     rig.service.pause(job_id).await.unwrap();
     assert_eq!(
         rig.service.torrent(job_id).await.unwrap().state,
