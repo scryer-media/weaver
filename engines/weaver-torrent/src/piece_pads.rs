@@ -88,8 +88,16 @@ impl PadTails {
     }
 
     /// How many blocks of `piece` hold a byte that is not padding: those a
-    /// peer is asked for, from the first (libtorrent
-    /// `piece_picker::payload_blocks_in_piece`).
+    /// peer is asked for, from the first. libtorrent
+    /// `piece_picker::payload_blocks_in_piece` takes the piece's blocks
+    /// less its whole blocks of padding (pad bytes divided by the block
+    /// size, rounded down), and gives the same count for every piece but
+    /// one layout: the torrent's last piece, its size not a whole number of
+    /// blocks, ending in a pad file whose bytes past a whole number of
+    /// blocks are at least the bytes the piece has past one. There
+    /// libtorrent counts one block more, a block that holds padding alone;
+    /// this count leaves it out, and stays as it is by the operator's
+    /// ruling.
     pub(crate) fn payload_chunks(&self, lengths: &Lengths, piece: ValidPieceIndex) -> u32 {
         self.payload_len(lengths, piece).div_ceil(CHUNK_SIZE)
     }
