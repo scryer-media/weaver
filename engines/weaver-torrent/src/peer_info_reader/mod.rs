@@ -662,6 +662,13 @@ impl MetadataFetch {
         self.unable.send_if_modified(|unable| unable.insert(addr))
     }
 
+    /// `addr`, found unable to serve the metadata, has since shown it may:
+    /// it is unable no more, and the phase is judged again while the fetch
+    /// still asks its trackers alone ([`FetchPhase::of`]).
+    pub(crate) fn found_able(&self, addr: SocketAddr) -> bool {
+        self.unable.send_if_modified(|unable| unable.remove(&addr))
+    }
+
     /// How many open connections show `shown`.
     #[cfg(test)]
     fn shown(&self, shown: Shown) -> usize {
@@ -1357,6 +1364,9 @@ impl PeerConnectionHandler for Handler {
             }
             return Ok(());
         }
+        // One that named none in an earlier handshake may serve it now: the
+        // fetch finds it unable no more.
+        self.fetch.found_able(self.addr);
         self.peer_ut_metadata.store(true, Ordering::Relaxed);
         // A peer with no metadata_size, or one of zero, stays connected and
         // is asked as any other, for the first piece while the size is

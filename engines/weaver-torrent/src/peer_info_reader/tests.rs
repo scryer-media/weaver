@@ -1599,6 +1599,34 @@ async fn a_peer_without_ut_metadata_is_found_unable_at_its_handshake() {
     assert_eq!(*unable.borrow(), [addr(1), addr(2)].into());
 }
 
+// A peer found unable for naming no ut_metadata that names it in a later
+// extended handshake (BEP 10) is unable no more, and is asked as any
+// other; one that names it again changes nothing more.
+#[tokio::test]
+async fn a_peer_that_names_ut_metadata_later_is_unable_no_more() {
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let mut unable = fetch.unable.subscribe();
+    let (mut peer, _writes) = handler(&fetch);
+    peer.addr = addr(1);
+    let (mut other, _other_writes) = handler(&fetch);
+    other.addr = addr(2);
+    for peer in [&peer, &other] {
+        let mut named = naming(40_000);
+        named.m.ut_metadata = None;
+        peer.on_extended_handshake(&named).unwrap();
+    }
+    assert_eq!(*unable.borrow_and_update(), [addr(1), addr(2)].into());
+
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert!(unable.has_changed().unwrap());
+    assert_eq!(*unable.borrow_and_update(), [addr(2)].into());
+    assert!(peer.requests.set().is_some());
+    assert_eq!(*peer.standing.shown.lock(), Shown::Source);
+
+    peer.on_extended_handshake(&naming(40_000)).unwrap();
+    assert!(!unable.has_changed().unwrap());
+}
+
 // At its connection cap the fetch closes, for a peer waiting to join, first
 // one that speaks no ut_metadata, then one that rejected a request, the one
 // longest since its reject first, then one that named no metadata_size and
