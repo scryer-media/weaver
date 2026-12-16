@@ -547,10 +547,14 @@ pub struct UploadPresence {
     /// A run is under way for a torrent upload job: hashing, or adding its
     /// seeding.
     pub torrent_running: bool,
+    /// Moves each time an upload job of either kind is made, changes state
+    /// or goes, and not with a run's progress: a list read at another
+    /// revision is out of date. It starts again when Weaver does.
+    pub revision: u64,
 }
 
 impl UploadPresence {
-    // Two atomic loads; false while no posting service keeps the counts.
+    // A few atomic loads; false while no posting service keeps the counts.
     pub(crate) fn of(
         enabled: bool,
         activity: Option<&weaver_server_core::posting::UploadActivity>,
@@ -562,6 +566,7 @@ impl UploadPresence {
             running: counts.running,
             torrent_jobs: counts.torrent_jobs,
             torrent_running: counts.torrent_running,
+            revision: activity.map_or_default(|activity| activity.revision()),
         }
     }
 }

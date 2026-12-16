@@ -1063,6 +1063,7 @@ const UPLOAD_PRESENCE_FIELDS = `
     running
     torrentJobs
     torrentRunning
+    revision
   }
 `;
 

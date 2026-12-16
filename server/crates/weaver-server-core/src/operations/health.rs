@@ -310,12 +310,11 @@ mod tests {
             listing,
             directory_listing_for_path(tempdir.path(), false).expect("listing")
         );
-        let root = browse_from_places(Path::new("/"), false, &[]).expect("root");
-        assert_eq!(root.current_path, "/");
-        assert_eq!(
-            root,
-            directory_listing_for_path(Path::new("/"), false).unwrap()
-        );
+        // `/`, or a drive's root on Windows.
+        let top = tempdir.path().ancestors().last().expect("a root");
+        let root = browse_from_places(top, false, &[]).expect("root");
+        assert_eq!(root.current_path, top.to_string_lossy());
+        assert_eq!(root, directory_listing_for_path(top, false).unwrap());
     }
 
     #[test]

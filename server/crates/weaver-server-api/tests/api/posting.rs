@@ -710,9 +710,10 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
 
 // A torrent job written straight to the store, with a tracker that holds a
 // passkey and a web seed that holds a user, a password and a query.
-async fn seed_torrent_job(harness: &TestHarness) -> u64 {
+async fn seed_torrent_job(harness: &TestHarness, source: &str) -> u64 {
     use weaver_server_core::posting::store::{TorrentJobFormat, TorrentOptions};
     let service = service(harness);
+    let source_path = source.to_owned();
     tokio::task::spawn_blocking(move || {
         service
             .store()
@@ -732,7 +733,7 @@ async fn seed_torrent_job(harness: &TestHarness) -> u64 {
                     servers: Vec::new(),
                 },
                 TorrentOptions {
-                    source_path: "/in/show".to_owned(),
+                    source_path,
                     format: TorrentJobFormat::Hybrid,
                     piece_length: 16_384,
                     requested_piece_length: 0,
@@ -762,7 +763,7 @@ async fn seed_torrent_job(harness: &TestHarness) -> u64 {
 async fn a_torrent_job_left_while_torrents_are_off_is_listed_and_can_be_stopped() {
     let harness = TestHarness::new_with_posting(true).await;
     set_servers(&harness, vec![posting_server(1, "news.one.invalid", 0)]).await;
-    let id = seed_torrent_job(&harness).await;
+    let id = seed_torrent_job(&harness, "/in/show").await;
     let query = "{ uploadJobs { items { id kind status progress { hashedPieces } \
                  torrent { sourcePath format pieceLength totalPieces private startSeeding \
                  comment trackers webSeeds infoHashV1 torrentLength } } } }";
@@ -912,6 +913,80 @@ async fn a_torrent_source_outside_the_allowed_folders_is_refused() {
         let response = harness.execute_as(&request, scope).await;
         assert_eq!(code(&response).as_deref(), Some(expected), "{source:?}");
     }
+}
+
+// A tracker's copy seeds where its job's source lies, so a control caller
+// may add one only for a source inside a folder it may place downloads in,
+// there or not; an admin may for any. One let through is refused for what
+// comes next: torrents are off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trackers_copy_follows_the_callers_folders() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let complete = complete_with_a_file(&harness).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a.bin"), b"data").unwrap();
+    for (source, scope, expected) in [
+        (
+            outside.path().to_path_buf(),
+            CallerScope::Control,
+            "FORBIDDEN",
+        ),
+        (
+            outside.path().join("gone"),
+            CallerScope::Control,
+            "FORBIDDEN",
+        ),
+        (complete.clone(), CallerScope::Control, "FORBIDDEN"),
+        (
+            complete.join("show"),
+            CallerScope::Control,
+            "TORRENTS_DISABLED",
+        ),
+        (
+            complete.join("gone"),
+            CallerScope::Control,
+            "TORRENTS_DISABLED",
+        ),
+        (
+            outside.path().to_path_buf(),
+            CallerScope::Admin,
+            "TORRENTS_DISABLED",
+        ),
+        (
+            outside.path().to_path_buf(),
+            CallerScope::Local,
+            "TORRENTS_DISABLED",
+        ),
+    ] {
+        let id = seed_torrent_job(&harness, source.to_str().unwrap()).await;
+        let response = add_tracker_copy(&harness, id, scope).await;
+        assert_eq!(
+            code(&response).as_deref(),
+            Some(expected),
+            "{source:?} {scope:?}"
+        );
+    }
+}
+
+async fn add_tracker_copy(harness: &TestHarness, id: u64, scope: CallerScope) -> Response {
+    let mut request = async_graphql::Request::new(
+        "mutation Add($id: Int!, $torrent: Upload!) {
+            addTrackerTorrent(id: $id, torrent: $torrent) { outcome }
+        }",
+    )
+    .data(scope)
+    .variables(async_graphql::Variables::from_json(
+        serde_json::json!({ "id": id, "torrent": null }),
+    ));
+    request.set_upload(
+        "variables.torrent",
+        async_graphql::UploadValue {
+            filename: "copy.torrent".to_owned(),
+            content_type: None,
+            content: b"de".to_vec().into(),
+        },
+    );
+    harness.schema.execute(request).await
 }
 
 // A news server for the posting server lists: active and allowed to post
@@ -1387,7 +1462,9 @@ async fn an_unknown_or_repeated_server_is_refused_by_code_and_reason() {
 // Names PAR3 does not take are cleaned in the PAR3 set and posted as they
 // are: the plan lists the first 20 with their reasons and counts all of
 // them, and so does the job made, read on its own; a page of jobs reads no
-// plan and answers null.
+// plan and answers null. The names are ones Windows does not take either,
+// so no file there has one.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renamed_files_are_listed_and_counted() {
     let harness = TestHarness::new_with_posting(true).await;

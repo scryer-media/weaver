@@ -2815,7 +2815,8 @@ fn dials_after_faults(faults: u32) -> Vec<Duration> {
 
 // A server that refuses the article part way through its body and hangs up:
 // the sends are lost as any cut off are, and as many, and the job ends with
-// what the server said.
+// what the server said. Windows may discard that with the connection.
+#[cfg(not(windows))]
 #[test]
 fn an_article_refused_while_it_is_sent_fails_with_the_servers_words() {
     let files = make_files(&[MAX_ARTICLE_BYTES as usize]);

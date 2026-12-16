@@ -14,6 +14,7 @@ use weaver_nntp::pool_fixtures::{
     FixtureServer, pool_client, pool_client_of, port_route, same_route,
 };
 use weaver_nntp::route_dialer::RouteDialer;
+#[cfg(not(windows))]
 use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
@@ -873,7 +874,9 @@ fn nzb_text(nzb: &[u8]) -> String {
 // With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
 // set, and listed; it posts under its name as read. With PAR2 beside PAR3
 // the PAR2 set records the same cleaned name. With no recovery set, or PAR2
-// alone, nothing is cleaned: PAR2 takes the name.
+// alone, nothing is cleaned: PAR2 takes the name. The names PAR3 does not
+// take are those Windows does not either, so no file there has one.
+#[cfg(not(windows))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
     let root = temp();
@@ -1154,6 +1157,27 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
     assert!(row(&service, job.id).await.is_none());
     assert!(service.store().load_state(job.id).unwrap().is_none());
     assert!(job_tags(&instance.db, job.id).await.is_empty());
+    service.shutdown().await;
+}
+
+// One of two held jobs removed leaves the presence as it was and moves the
+// revision, so a reader of the list knows to read it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_one_of_two_jobs_moves_the_revision() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let first = service.create(request(root.path(), &files)).await.unwrap();
+    let second = service.create(request(root.path(), &files)).await.unwrap();
+    for id in [first.id, second.id] {
+        wait_status(&service, id, UploadStatus::Held).await;
+    }
+    let activity = service.activity();
+    let (presence, revision) = (activity.presence(), activity.revision());
+    service.remove(first.id).await.unwrap();
+    assert_eq!(activity.presence(), presence);
+    assert!(activity.revision() > revision);
     service.shutdown().await;
 }
 

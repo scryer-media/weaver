@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use weaver_posting::MAX_RESUME_BYTES;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, encrypt_value};
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, max_rows_for_engine, max_rows_for_tx,
 };
@@ -323,16 +324,52 @@ fn torrent_from_row(row: &SqlRow) -> Result<UploadTorrentRow, StateError> {
     })
 }
 
-fn texts_from_row(row: &SqlRow) -> Result<(u64, TorrentTexts), StateError> {
-    let trackers = row.text("trackers")?;
-    let web_seeds = row.text("web_seeds")?;
+// A torrent's trackers or web seeds as stored: their JSON, sealed with the
+// instance key, for a URL carries a tracker's passkey or a login. An empty
+// list has nothing to seal. A key held in memory only is gone at the next
+// start, so no URL is stored under one.
+fn seal_urls<T: serde::Serialize>(
+    key: Option<&EncryptionKey>,
+    urls: &[T],
+) -> Result<String, StoreError> {
+    let json = serde_json::to_string(urls)
+        .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+    if urls.is_empty() {
+        return Ok(json);
+    }
+    let key = key.filter(|key| !key.is_ephemeral()).ok_or_else(|| {
+        StateError::Database(
+            "tracker and web seed URLs are not stored without a saved encryption key: \
+             configure a key store or set WEAVER_ENCRYPTION_KEY"
+                .to_string(),
+        )
+    })?;
+    Ok(encrypt_value(key, &json).map_err(StateError::Database)?)
+}
+
+// What `seal_urls` stored, opened. A list written before it was sealed
+// reads as it is.
+fn open_urls<T: serde::de::DeserializeOwned>(
+    key: Option<&EncryptionKey>,
+    what: &str,
+    stored: String,
+) -> Result<Vec<T>, StateError> {
+    let json = match key {
+        Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error))?,
+        None => stored,
+    };
+    serde_json::from_str(&json).map_err(|error| corrupt(what, error))
+}
+
+fn texts_from_row(
+    key: Option<&EncryptionKey>,
+    row: &SqlRow,
+) -> Result<(u64, TorrentTexts), StateError> {
     Ok((
         count(row, "job_id")?,
         TorrentTexts {
-            trackers: serde_json::from_str(&trackers)
-                .map_err(|error| corrupt("trackers", error))?,
-            web_seeds: serde_json::from_str(&web_seeds)
-                .map_err(|error| corrupt("web seeds", error))?,
+            trackers: open_urls(key, "trackers", row.text("trackers")?)?,
+            web_seeds: open_urls(key, "web seeds", row.text("web_seeds")?)?,
             comment: row.opt_text("comment")?,
             source: row.opt_text("source")?,
         },
@@ -443,10 +480,9 @@ where
         texts: TorrentTexts,
     ) -> Result<u64, StoreError> {
         check_torrent_texts(&texts)?;
-        let trackers = serde_json::to_string(&texts.trackers)
-            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
-        let web_seeds = serde_json::to_string(&texts.web_seeds)
-            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+        let key = self.db.encryption_key();
+        let trackers = seal_urls(key, &texts.trackers)?;
+        let web_seeds = seal_urls(key, &texts.web_seeds)?;
         self.create_with(job, Some((options, texts, trackers, web_seeds)), None)
     }
 
@@ -462,10 +498,9 @@ where
         error: (String, String),
     ) -> Result<u64, StoreError> {
         check_torrent_texts(&texts)?;
-        let trackers = serde_json::to_string(&texts.trackers)
-            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
-        let web_seeds = serde_json::to_string(&texts.web_seeds)
-            .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+        let key = self.db.encryption_key();
+        let trackers = seal_urls(key, &texts.trackers)?;
+        let web_seeds = seal_urls(key, &texts.web_seeds)?;
         self.create_with(
             job,
             Some((options, texts, trackers, web_seeds)),
@@ -1331,6 +1366,7 @@ where
             return Ok(std::collections::HashMap::new());
         }
         let datastore = self.db.datastore();
+        let key = self.db.encryption_key().cloned();
         let ids = ids.to_vec();
         self.read_sql(async move {
             let mut texts = std::collections::HashMap::with_capacity(ids.len());
@@ -1346,7 +1382,7 @@ where
                 )
                 .await?
                 {
-                    let (id, text) = texts_from_row(&row)?;
+                    let (id, text) = texts_from_row(key.as_ref(), &row)?;
                     texts.insert(id, text);
                 }
             }
@@ -1357,6 +1393,7 @@ where
     // The text torrent job `id` writes into its .torrent, by its key.
     pub fn torrent_texts_of(&self, id: u64) -> Result<Option<TorrentTexts>, StateError> {
         let datastore = self.db.datastore();
+        let key = self.db.encryption_key().cloned();
         self.read_sql(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
@@ -1367,7 +1404,7 @@ where
             )
             .await?
             .as_ref()
-            .map(|row| texts_from_row(row).map(|(_, texts)| texts))
+            .map(|row| texts_from_row(key.as_ref(), row).map(|(_, texts)| texts))
             .transpose()
         })
     }

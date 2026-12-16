@@ -44,6 +44,33 @@ jobs:
             echo "::endgroup::"
           done
 
+      # A release pull request names an image that is published only once the
+      # release is. Until then the chart is installed with the last published
+      # one. Only a tag the registry says it does not have falls back.
+      - name: Choose image
+        id: image
+        run: |
+          set -euo pipefail
+          tag="$(helm show chart charts/weaver | sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p')"
+          test -n "$tag"
+          token="$(curl -fsS --retry 5 "https://ghcr.io/token?scope=repository:scryer-media/weaver:pull" | jq -er .token)"
+          status="$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json" \
+            "https://ghcr.io/v2/scryer-media/weaver/manifests/$tag")"
+          case "$status" in
+            200) ;;
+            404)
+              echo "::notice::Image $tag is not published yet; installing the chart with the latest published image."
+              tag=latest
+              ;;
+            *)
+              echo "::error::ghcr.io answered $status for image $tag."
+              exit 1
+              ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Create kind cluster
         run: |
           set -euo pipefail
@@ -55,9 +82,12 @@ jobs:
             pod-security.kubernetes.io/enforce-version=latest
 
       - name: Install
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
           set -euo pipefail
-          helm install weaver charts/weaver --namespace weaver --wait --timeout 5m
+          helm install weaver charts/weaver --namespace weaver \
+            --set-string image.tag="$IMAGE_TAG" --wait --timeout 5m
 
       - name: Test
         run: |

@@ -68,6 +68,8 @@ pub struct TorrentCreateEnv {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunPoint {
+    // Picked, before it is registered as running: no stop finds it yet.
+    Picked,
     // Registered as running, before the source is listed and hashed.
     Hashing,
     // The .torrent written, before its seeding is added.
@@ -317,6 +319,7 @@ impl Inner {
     }
 
     fn changed(&self) {
+        self.env.activity.job_changed();
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -432,7 +435,7 @@ impl TorrentCreateService {
         if let Some(torrents) = &service.inner.torrents {
             tasks.push(tokio::spawn(watch_switch(
                 Arc::clone(&service.inner),
-                torrents.snapshot().subscribe(),
+                torrents.taking(),
             )));
         }
         *service
@@ -623,6 +626,7 @@ impl TorrentCreateService {
                 now,
                 error,
             )?;
+            inner.count_jobs();
             drop(control);
             inner
                 .store
@@ -758,6 +762,16 @@ impl TorrentCreateService {
         Ok(())
     }
 
+    // The source of torrent job `id`, as it was given when it was made.
+    pub async fn source_path(&self, id: u64) -> Result<String, TorrentCreateError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || {
+            inner.torrent_job(id)?;
+            Ok(inner.torrent_row(id)?.options.source_path)
+        })
+        .await
+    }
+
     // The .torrent job `id` made: its name for a download, and its bytes,
     // checked against the length and hash the job recorded.
     pub async fn torrent_file(&self, id: u64) -> Result<(String, Bytes), TorrentCreateError> {
@@ -777,7 +791,9 @@ impl TorrentCreateService {
     // Add the tracker's copy of the torrent job `id` made, as a private
     // tracker hands one back: the same data seeds under it in place of the
     // made one. A copy of other data is refused, and nothing is added or
-    // changed. Refused while torrents are off.
+    // changed. Refused while torrents are off. It seeds where the job's
+    // source lies, whoever asks: an entry point checks its caller against
+    // `source_path` first.
     pub async fn add_tracker_copy(
         &self,
         id: u64,
@@ -1064,18 +1080,14 @@ fn settle(
     }
 }
 
-// Each change of the torrent client: when torrents go off the run under
-// way stops and its job goes back to the queue; when they come on the
-// runner is rung. Only a change of the switch acts.
-async fn watch_switch(inner: Arc<Inner>, mut changes: watch::Receiver<u64>) {
-    let mut was = inner.on();
-    while changes.changed().await.is_ok() {
-        let on = inner.on();
-        if on == was {
-            continue;
-        }
-        was = on;
-        if !on && let Some(live) = &inner.control().running {
+// Each turn of the torrent switch: when torrents go off the run under way
+// stops and its job goes back to the queue; when they come on the runner is
+// rung.
+async fn watch_switch(inner: Arc<Inner>, mut taking: watch::Receiver<bool>) {
+    while taking.changed().await.is_ok() {
+        if !*taking.borrow_and_update()
+            && let Some(live) = &inner.control().running
+        {
             live.stop(StopReason::Off);
         }
         inner.wake.notify_one();
@@ -1130,7 +1142,8 @@ enum Begun {
     // Its saved listing could not be read back: it failed, and the next job
     // is picked.
     Unreadable,
-    // Nothing to start: gone, or no longer queued.
+    // Nothing to start: gone, no longer queued, or the runner is stopping
+    // or torrents went off since it was picked.
     Not,
 }
 
@@ -1138,7 +1151,16 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
     let begun = {
         let inner = Arc::clone(inner);
         blocking(move || {
+            #[cfg(test)]
+            if let Some(hold) = &inner.env.hold {
+                hold(RunPoint::Picked);
+            }
             let mut control = inner.control();
+            // A shutdown or switch-off that came since the pick found no run
+            // to stop; one that comes later finds this one registered.
+            if !inner.on() || inner.stopping.load(Ordering::Acquire) {
+                return Ok(Begun::Not);
+            }
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };

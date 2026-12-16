@@ -7,7 +7,7 @@
 // presence read is four atomic loads, never a walk of the jobs or a table
 // read.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Counts of the upload jobs, shared between the services that move them
@@ -23,6 +23,7 @@ struct Counts {
     running: AtomicUsize,
     torrent_jobs: AtomicBool,
     torrent_running: AtomicBool,
+    revision: AtomicU64,
     // Held across a read of whether torrent jobs are left and the store of
     // its answer, so an older answer never lands after a newer one.
     torrent_read: Mutex<()>,
@@ -61,6 +62,17 @@ impl UploadActivity {
     /// The torrent creation service started or ended a run.
     pub fn set_torrent_running(&self, running: bool) {
         self.inner.torrent_running.store(running, Ordering::Relaxed);
+    }
+
+    /// An upload job of either kind was made, changed state or went. Called
+    /// once what changed is written; a run's progress is not a change.
+    pub fn job_changed(&self) {
+        self.inner.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// Moves with each `job_changed`.
+    pub fn revision(&self) -> u64 {
+        self.inner.revision.load(Ordering::Acquire)
     }
 
     pub fn presence(&self) -> UploadCounts {

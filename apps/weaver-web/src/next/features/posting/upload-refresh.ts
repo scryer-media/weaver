@@ -9,10 +9,10 @@ import {
 } from "../../data/timers.ts";
 import type { UploadPresence } from "../../data/posting-shown.ts";
 
-/** What the Upload section hears from the server: whether any job of each kind is left, and whether a run of each kind is under way. */
+/** What the Upload section hears from the server: whether any job of each kind is left, whether a run of each kind is under way, and the revision that moves with each job made, changed or gone. */
 export type ListPresence = Pick<
   UploadPresence,
-  "jobs" | "running" | "torrentJobs" | "torrentRunning"
+  "jobs" | "running" | "torrentJobs" | "torrentRunning" | "revision"
 >;
 
 /** Whether two presences differ in anything the Upload section follows. */
@@ -24,7 +24,8 @@ export function presenceChanged(
     last.jobs !== next.jobs ||
     last.running !== next.running ||
     last.torrentJobs !== next.torrentJobs ||
-    last.torrentRunning !== next.torrentRunning
+    last.torrentRunning !== next.torrentRunning ||
+    last.revision !== next.revision
   );
 }
 
@@ -47,8 +48,9 @@ export interface UploadRefresh {
  * - While polling: every `periodMs` while the tab is visible, once when it
  *   shows again, never while it is hidden.
  * - While not: no reading on a beat. Once when the tab shows again, and once
- *   when the presence changes (a job made, removed or resumed elsewhere, a
- *   run started or ended), so the view still follows what happened.
+ *   when the presence changes (a job made, paused, resumed, cancelled or
+ *   removed elsewhere, a run started or ended), so the view still follows
+ *   what happened.
  *
  * A presence change heard while the tab is hidden reads nothing then; the
  * read on return covers it.
@@ -89,6 +91,7 @@ export function createUploadRefresh(
           running: next.running,
           torrentJobs: next.torrentJobs,
           torrentRunning: next.torrentRunning,
+          revision: next.revision,
         };
       const beatCovers = polling && nextPolling;
       polling = nextPolling;

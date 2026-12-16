@@ -15,6 +15,8 @@ export interface UploadPresence {
   torrentJobs: boolean;
   /** A torrent upload job is hashing or adding its seeding. */
   torrentRunning: boolean;
+  /** Moves each time an upload job of either kind is made, changes state or goes. */
+  revision: number;
 }
 
 /**

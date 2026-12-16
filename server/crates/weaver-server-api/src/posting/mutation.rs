@@ -12,8 +12,8 @@ use super::types::{
     TorrentJobInputGql, TrackerTorrentResultGql, UploadJobGql,
 };
 use super::{
-    existing, existing_creator, is_torrent_job, posting_error, request_of, required, torrent_error,
-    torrent_request_of,
+    existing, existing_creator, is_torrent_job, may_seed_source, posting_error, request_of,
+    required, torrent_error, torrent_request_of,
 };
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
 
@@ -130,7 +130,9 @@ impl PostingMutation {
     /// trackers to the torrent that seeds it (`ALREADY_SEEDING`). A copy that
     /// does not describe the same data is refused with
     /// `TORRENT_COPY_DIFFERENT`, and nothing is added or changed. Refused
-    /// with `TORRENTS_DISABLED` while torrents are off.
+    /// with `TORRENTS_DISABLED` while torrents are off, and with `FORBIDDEN`
+    /// when the job's source is outside the folders the key may place
+    /// downloads in.
     #[graphql(guard = "ControlGuard")]
     async fn add_tracker_torrent(
         &self,
@@ -139,6 +141,8 @@ impl PostingMutation {
         torrent: Upload,
     ) -> Result<TrackerTorrentResultGql> {
         let creator = existing_creator(ctx)?;
+        let source = creator.source_path(id).await.map_err(torrent_error)?;
+        may_seed_source(ctx, source).await?;
         let upload = torrent.value(ctx)?;
         let bytes = tokio::task::spawn_blocking(move || {
             use std::io::Read;

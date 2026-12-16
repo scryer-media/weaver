@@ -2798,7 +2798,8 @@ impl BlockingNntpConnection {
     // it has arrived: a server that hangs up behind one breaks the send
     // before the reply is read. What has not arrived is not waited for.
     // Anything but a refusal says nothing of an article cut short. The
-    // connection is lost either way.
+    // connection is lost either way. Windows discards what had arrived when
+    // the peer resets the connection, so a refusal may be gone there.
     fn refusal_waiting(&mut self) -> Option<(u16, String)> {
         self.transport.set_read_timeout(ARRIVED).ok()?;
         for _ in 0..REFUSAL_READS {

@@ -1316,7 +1316,9 @@ fn tls_pipeline_failure_drains_permits_before_any_reuse(backend: NntpTlsBackend)
 }
 
 // A TLS server answers 441 part way through an article and hangs up: the
-// send fails, and the refusal behind it is still read.
+// send fails, and the refusal behind it is still read. Windows may discard
+// it with the connection.
+#[cfg(not(windows))]
 fn tls_lane_keeps_a_refusal_behind_a_broken_send(backend: NntpTlsBackend) {
     let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
@@ -1726,12 +1728,13 @@ fn blocking_rustls_rate_wait_is_excluded_from_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn blocking_rustls_keeps_a_refusal_behind_a_broken_send() {
     tls_lane_keeps_a_refusal_behind_a_broken_send(NntpTlsBackend::ManualRustls);
 }
 
-#[cfg(not(rustls_tls))]
+#[cfg(not(any(rustls_tls, windows)))]
 #[test]
 fn blocking_s2n_keeps_a_refusal_behind_a_broken_send() {
     let _guard = s2n_test_guard();

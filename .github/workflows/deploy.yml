@@ -99,6 +99,8 @@ jobs:
           git config gpg.format ssh
           git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.github/release-signing-allowed-signers"
           git verify-tag "$RELEASE_TAG"
+          # Bind the verified tag to the exact commit used by the build jobs.
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
           git fetch --no-tags origin "refs/heads/${release_branch}:refs/remotes/origin/${release_branch}"
           git merge-base --is-ancestor "${RELEASE_TAG}^{commit}" "origin/${release_branch}"
       # The GitHub Release body is this file, so a tag without its notes stops
@@ -1881,12 +1883,6 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add x86_64-pc-windows-msvc
-      - name: Install WiX v4
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          dotnet tool install --tool-path .wix wix --version 4.0.5
-          (Resolve-Path .wix) | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Restore sccache directory
         id: windows-x86_64-sccache-restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -2174,44 +2170,47 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "weaver-tray --webview-smoke failed with exit code $LASTEXITCODE"
           }
-      - name: Package unsigned ZIP and MSI
+      - name: Collect release executables
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $stage = "weaver-windows-x86_64-stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe, target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe, LICENSE -Destination $stage -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath weaver-windows-x86_64.zip
-          if (-not (Test-Path weaver-windows-x86_64.zip)) { throw "missing weaver-windows-x86_64.zip" }
-          Copy-Item server\app\weaver\resources\windows\weaver.ico -Destination $stage -Force
-          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object { $_.name -eq "weaver" } | Select-Object -First 1).version
-          .\packaging\windows\build-msi.ps1 `
-            -Architecture x64 `
-            -StageDir $stage `
-            -Version $version `
-            -OutputPath weaver-windows-x86_64.msi
-      # The ZIP is what a person downloads; the upgrade reads a tarball, because
-      # one extractor (and one member-list format) serves every platform. Both
-      # carry the same three files from the same stage directory, named
-      # explicitly so nothing the MSI step adds later can drift into it.
-      - name: Package portable tarball
-        shell: bash
-        run: |
-          set -euo pipefail
-          tar -czf weaver-windows-x86_64-portable.tar.gz \
-            -C weaver-windows-x86_64-stage weaver.exe weaver-tray.exe LICENSE
-          test -s weaver-windows-x86_64-portable.tar.gz
-      - name: Validate packaged Windows artifact
+          $bin = "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE"
+          New-Item -ItemType Directory -Path windows-input | Out-Null
+          Copy-Item -LiteralPath "$bin\weaver.exe", "$bin\weaver-tray.exe" -Destination windows-input
+      - name: Pass unsigned executables to signing
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-input-x86_64-${{ github.run_id }}
+          path: |
+            windows-input/weaver.exe
+            windows-input/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Install WiX v4
+        if: github.event_name != 'push'
         shell: pwsh
         run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package and validate unsigned CI build
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq "weaver" | Select-Object -First 1).version
+          ./.github/scripts/package-windows.ps1 -Architecture x86_64 `
+            -BinaryDir "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE" -Version $version
           .\.github\scripts\validate-windows-package.ps1 `
             -Architecture x86_64 `
-            -ZipPath weaver-windows-x86_64.zip `
-            -MsiPath weaver-windows-x86_64.msi `
-            -MsiMetadataPath weaver-windows-x86_64.msi.json `
-            -BuiltExePath target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe `
-            -BuiltTrayPath target\x86_64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe
+            -ZipPath "weaver-windows-x86_64.zip" `
+            -TarballPath "weaver-windows-x86_64-portable.tar.gz" `
+            -MsiPath "weaver-windows-x86_64.msi" `
+            -MsiMetadataPath "weaver-windows-x86_64.msi.json" `
+            -BuiltExePath "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver.exe" `
+            -BuiltTrayPath "target\x86_64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver-tray.exe"
       - name: Show sccache stats
         if: always()
         shell: pwsh
@@ -2222,8 +2221,8 @@ jobs:
           } else {
             "sccache not installed; skipping stats" | Tee-Object -FilePath weaver-windows-x86_64-sccache-stats.txt
           }
-      - name: Upload release package
-        if: always()
+      - name: Upload unsigned CI package
+        if: github.event_name != 'push' && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: weaver-windows-x86_64-${{ github.run_id }}
@@ -2232,6 +2231,14 @@ jobs:
             weaver-windows-x86_64-portable.tar.gz
             weaver-windows-x86_64.msi
             weaver-windows-x86_64.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-diagnostics-weaver-windows-x86_64-${{ github.run_id }}
+          path: |
             weaver-windows-x86_64-build.log
             weaver-windows-x86_64-dependencies.txt
             weaver-windows-x86_64-startup.log
@@ -2284,12 +2291,6 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Install target
         run: rustup target add aarch64-pc-windows-msvc
-      - name: Install WiX v4
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          dotnet tool install --tool-path .wix wix --version 4.0.5
-          (Resolve-Path .wix) | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Restore sccache directory
         id: windows-arm64-sccache-restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -2538,44 +2539,47 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "weaver-tray --webview-smoke failed with exit code $LASTEXITCODE"
           }
-      - name: Package unsigned ZIP and MSI
+      - name: Collect release executables
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $stage = "weaver-windows-arm64-stage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe, target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe, LICENSE -Destination $stage -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath weaver-windows-arm64.zip
-          if (-not (Test-Path weaver-windows-arm64.zip)) { throw "missing weaver-windows-arm64.zip" }
-          Copy-Item server\app\weaver\resources\windows\weaver.ico -Destination $stage -Force
-          $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object { $_.name -eq "weaver" } | Select-Object -First 1).version
-          .\packaging\windows\build-msi.ps1 `
-            -Architecture arm64 `
-            -StageDir $stage `
-            -Version $version `
-            -OutputPath weaver-windows-arm64.msi
-      # The ZIP is what a person downloads; the upgrade reads a tarball, because
-      # one extractor (and one member-list format) serves every platform. Both
-      # carry the same three files from the same stage directory, named
-      # explicitly so nothing the MSI step adds later can drift into it.
-      - name: Package portable tarball
-        shell: bash
-        run: |
-          set -euo pipefail
-          tar -czf weaver-windows-arm64-portable.tar.gz \
-            -C weaver-windows-arm64-stage weaver.exe weaver-tray.exe LICENSE
-          test -s weaver-windows-arm64-portable.tar.gz
-      - name: Validate packaged Windows artifact
+          $bin = "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE"
+          New-Item -ItemType Directory -Path windows-input | Out-Null
+          Copy-Item -LiteralPath "$bin\weaver.exe", "$bin\weaver-tray.exe" -Destination windows-input
+      - name: Pass unsigned executables to signing
+        if: github.event_name == 'push' && needs.verify-release-tag.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-input-arm64-${{ github.run_id }}
+          path: |
+            windows-input/weaver.exe
+            windows-input/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Install WiX v4
+        if: github.event_name != 'push'
         shell: pwsh
         run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package and validate unsigned CI build
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq "weaver" | Select-Object -First 1).version
+          ./.github/scripts/package-windows.ps1 -Architecture arm64 `
+            -BinaryDir "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE" -Version $version
           .\.github\scripts\validate-windows-package.ps1 `
             -Architecture arm64 `
-            -ZipPath weaver-windows-arm64.zip `
-            -MsiPath weaver-windows-arm64.msi `
-            -MsiMetadataPath weaver-windows-arm64.msi.json `
-            -BuiltExePath target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver.exe `
-            -BuiltTrayPath target\aarch64-pc-windows-msvc\${{ env.WEAVER_CARGO_PROFILE }}\weaver-tray.exe
+            -ZipPath "weaver-windows-arm64.zip" `
+            -TarballPath "weaver-windows-arm64-portable.tar.gz" `
+            -MsiPath "weaver-windows-arm64.msi" `
+            -MsiMetadataPath "weaver-windows-arm64.msi.json" `
+            -BuiltExePath "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver.exe" `
+            -BuiltTrayPath "target\aarch64-pc-windows-msvc\$env:WEAVER_CARGO_PROFILE\weaver-tray.exe"
       - name: Show sccache stats
         if: always()
         shell: pwsh
@@ -2586,8 +2590,8 @@ jobs:
           } else {
             "sccache not installed; skipping stats" | Tee-Object -FilePath weaver-windows-arm64-sccache-stats.txt
           }
-      - name: Upload release package
-        if: always()
+      - name: Upload unsigned CI package
+        if: github.event_name != 'push' && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: weaver-windows-arm64-${{ github.run_id }}
@@ -2596,6 +2600,14 @@ jobs:
             weaver-windows-arm64-portable.tar.gz
             weaver-windows-arm64.msi
             weaver-windows-arm64.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-diagnostics-weaver-windows-arm64-${{ github.run_id }}
+          path: |
             weaver-windows-arm64-build.log
             weaver-windows-arm64-dependencies.txt
             weaver-windows-arm64-startup.log
@@ -2614,6 +2626,246 @@ jobs:
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ steps.windows-arm64-sccache-restore.outputs.cache-primary-key }}
+
+  # Only these two isolated x64 jobs can sign. Neither checks out source,
+  # builds software or runs downloaded binaries. Intermediate artifact names
+  # stay outside the release and WinGet download patterns.
+  windows-sign-exes:
+    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write # Exchange this trusted tag job's identity for Azure CLI access.
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-input-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign release executables
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver.exe
+            ${{ github.workspace }}\payload\weaver-tray.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed executables to packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver.exe
+            payload/weaver-tray.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-package:
+    needs: [verify-release-tag, windows-sign-exes]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Install WiX v4
+        shell: pwsh
+        run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP "wix"
+          dotnet tool install --tool-path $toolPath wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw "WiX installation failed" }
+          $toolPath | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Package verified executables
+        shell: pwsh
+        run: |
+          foreach ($file in @("payload/weaver.exe", "payload/weaver-tray.exe")) {
+            & ./.github/scripts/verify-windows-signature.ps1 -Path $file -RequireSignature
+          }
+          ./.github/scripts/package-windows.ps1 -Architecture ${{ matrix.arch }} -BinaryDir payload `
+            -Version ($env:GITHUB_REF_NAME -replace "^weaver-v", "")
+      - name: Pass packages to installer signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-sign-msis:
+    needs: [verify-release-tag, windows-package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write # Exchange this trusted tag job's identity for Azure CLI access.
+    env:
+      AZURE_CORE_OUTPUT: none
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packages-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - name: Check signing configuration
+        if: >-
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net' &&
+          vars.SIGNING_ENDPOINT != 'https://eus.codesigning.azure.net/' ||
+          vars.SIGNING_ACCOUNT != 'scryermediasigning' ||
+          !vars.SIGNING_PROFILE || !vars.AZURE_CLIENT_ID ||
+          !vars.AZURE_TENANT_ID || !vars.AZURE_SUBSCRIPTION_ID
+        shell: pwsh
+        run: throw 'Missing or unexpected signing configuration'
+
+      - name: Log in through GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          audience: api://AzureADTokenExchange
+
+      - name: Sign release installers
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |-
+            ${{ github.workspace }}\payload\weaver-windows-${{ matrix.arch }}.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-azure-cli-credential: false
+          trace: false
+
+      - name: Pass signed packages to native validation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            payload/weaver-windows-${{ matrix.arch }}.zip
+            payload/weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            payload/weaver-windows-${{ matrix.arch }}.msi
+            payload/weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-release-validation:
+    needs: [verify-release-tag, windows-sign-msis]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2025-vs2026
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exes-${{ matrix.arch }}-${{ github.run_id }}
+          path: payload
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-signed-${{ matrix.arch }}-${{ github.run_id }}
+          path: .
+      - name: Validate signed Windows packages on the target architecture
+        shell: pwsh
+        run: |
+          .\.github\scripts\validate-windows-package.ps1 `
+            -Architecture ${{ matrix.arch }} `
+            -ZipPath "weaver-windows-${{ matrix.arch }}.zip" `
+            -TarballPath "weaver-windows-${{ matrix.arch }}-portable.tar.gz" `
+            -MsiPath "weaver-windows-${{ matrix.arch }}.msi" `
+            -MsiMetadataPath "weaver-windows-${{ matrix.arch }}.msi.json" `
+            -BuiltExePath "payload\weaver.exe" `
+            -BuiltTrayPath "payload\weaver-tray.exe" `
+            -RequireSignature
+      - name: Upload validated Windows release package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: weaver-windows-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}.zip
+            weaver-windows-${{ matrix.arch }}-portable.tar.gz
+            weaver-windows-${{ matrix.arch }}.msi
+            weaver-windows-${{ matrix.arch }}.msi.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload native validation diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-validation-logs-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            weaver-windows-${{ matrix.arch }}-*.log
+          if-no-files-found: warn
+          retention-days: 14
 
   docker-prepare-pr-rc:
     name: docker-prepare-pr-rc
@@ -2834,6 +3086,7 @@ jobs:
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - windows-release-validation
       - rust-package-android
       - prepare-release-provenance
       - generate-release-provenance
@@ -3371,7 +3624,7 @@ jobs:
     name: winget-prep
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64]
+    needs: [verify-release-tag, rust-package-windows-x86_64, rust-package-windows-arm64, windows-release-validation]
     permissions:
       contents: read
     if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'weaver-v') }}
@@ -3435,6 +3688,7 @@ jobs:
       - rust-package-darwin-arm64-portable
       - rust-package-windows-x86_64
       - rust-package-windows-arm64
+      - windows-release-validation
       - rust-package-android
       - winget-prep
     permissions:
