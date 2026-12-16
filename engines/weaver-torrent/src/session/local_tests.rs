@@ -695,45 +695,57 @@ async fn each_listener_socket_counts_its_incoming_connections_under_its_kind() {
     session.stop().await;
 }
 
-// An address one torrent banned for bad data is banned on every torrent
-// of the session, by address whatever its port, as libtorrent bans one
-// peer per address (peer_list.cpp:446-459 `ban_peer`, found by address
-// in `add_peer` with `allow_multiple_connections_per_ip` off,
-// peer_list.cpp:654-664, and refused in `new_connection`,
-// peer_list.cpp:700-703). libtorrent bans it on the one torrent
-// (torrent.cpp:11531-11542); here the session refuses it everywhere
-// while it runs.
+// A ban for bad data covers the torrent the data was sent to, as
+// libtorrent's does: `torrent::ban_peer` (torrent.cpp:11961-11972) marks the
+// one `torrent_peer` of that torrent's `peer_list` (`peer_list::ban_peer`,
+// peer_list.cpp:422-434), and the session keeps no list a hash failure
+// feeds. On the banning torrent the address is no connect candidate
+// (`is_connect_candidate`, peer_list.cpp:483), a tracker naming it again,
+// at any port, finds the banned entry by address (`add_peer`,
+// peer_list.cpp:1225-1237), and its next connection is refused
+// (`new_connection`, peer_list.cpp:682-686). Another torrent of the session,
+// private or public, dials it and takes its connection.
 #[tokio::test]
-async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torrent() {
+async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     let (dir, session, a) = seeding_with(10, 0, crate::limits::LimitKind::Unlimited).await;
-    let b = crate::create_torrent(
-        crate::SourceReads::AtOnce,
-        dir.path(),
-        crate::CreateTorrentOptions {
-            format: crate::TorrentFormat::V1,
-            piece_length: Some(32768),
-            ..Default::default()
-        },
-        &crate::spawn_utils::BlockingSpawner::new(1),
-    )
-    .await
-    .unwrap()
-    .torrent_bytes();
-    let b = session
-        .add_torrent(
-            AddTorrent::from_bytes(b),
-            Some(AddTorrentOptions {
-                output_folder: Some(dir.path().to_str().unwrap().to_owned()),
-                overwrite: true,
+    let mut others = Vec::new();
+    for private in [false, true] {
+        let b = crate::create_torrent(
+            crate::SourceReads::AtOnce,
+            dir.path(),
+            crate::CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                piece_length: Some(32768),
+                meta: crate::create::TorrentMeta {
+                    private,
+                    ..Default::default()
+                },
                 ..Default::default()
-            }),
+            },
+            &crate::spawn_utils::BlockingSpawner::new(1),
         )
         .await
         .unwrap()
-        .into_handle()
-        .unwrap();
-    b.wait_until_completed().await.unwrap();
-    let (a, b) = (a.live().unwrap(), b.live().unwrap());
+        .torrent_bytes();
+        let b = session
+            .add_torrent(
+                AddTorrent::from_bytes(b),
+                Some(AddTorrentOptions {
+                    output_folder: Some(dir.path().to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        b.wait_until_completed().await.unwrap();
+        let b = b.live().unwrap();
+        assert_eq!(b.info().info().private, private);
+        others.push(b);
+    }
+    let a = a.live().unwrap();
     let state = |torrent: &crate::torrent_state::TorrentStateLive, addr: &str| {
         torrent
             .per_peer_stats_snapshot(
@@ -745,14 +757,37 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
             .get(addr)
             .map(|peer| peer.state)
     };
+    // A connection from `addr` the listener took and checked for `torrent`;
+    // what the torrent's list makes of it.
+    let connects = |torrent: &std::sync::Arc<crate::torrent_state::TorrentStateLive>,
+                    addr: &str| {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+        let addr: std::net::SocketAddr = addr.parse().unwrap();
+        let checked = super::CheckedIncomingConnection {
+            kind: crate::stream_connect::ConnectionKind::Tcp,
+            addr,
+            reader,
+            writer: writer.into(),
+            read_buf: crate::read_buf::ReadBuf::new(),
+            handshake: crate::peer_protocol::Handshake::new(
+                torrent.info_hash(),
+                super::Id20::new([7; 20]),
+            ),
+            encryption: crate::mse::Encryption::None,
+            meter: Default::default(),
+        };
+        let slot = session.connection_slots.try_accept().unwrap();
+        let added = torrent.add_incoming_peer(checked, slot, None).unwrap();
+        (added, theirs)
+    };
+    let tracker = crate::type_aliases::PeerSourceFlag::Tracker;
 
-    // B knows the liar at one port before A bans it.
-    b.add_peer(
-        "127.0.0.7:6881".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
-    );
-    assert_eq!(state(&b, "127.0.0.7:6881"), Some("queued"));
-
+    // A and each other torrent know the liar at one port before A bans it.
+    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    for b in &others {
+        b.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    }
     a.ban_for_bad_data(
         "127.0.0.7:6881"
             .parse::<std::net::SocketAddr>()
@@ -760,25 +795,33 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
             .into(),
     );
 
-    // Nothing below awaits, so no connection is attempted meanwhile.
-    // On B the peer it knew is no connect candidate, and the address at
-    // another port joins B's list no more, so it is never dialled.
-    assert_eq!(state(&b, "127.0.0.7:6881"), Some("dead"));
-    b.add_peer(
-        "127.0.0.7:7000".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
+    // Nothing below awaits, so no connection is attempted meanwhile. On A
+    // the peer is no connect candidate, a tracker naming it again at its
+    // port or another adds no candidate, and its connection is refused.
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    a.add_peer("127.0.0.7:7000".parse().unwrap(), tracker);
+    assert_eq!(state(&a, "127.0.0.7:7000"), None);
+    let (added, _theirs) = connects(&a, "127.0.0.7:50000");
+    assert!(
+        matches!(added, crate::torrent_state::AddIncomingPeerResult::Banned),
+        "refused"
     );
-    assert_eq!(state(&b, "127.0.0.7:7000"), None);
-    // An incoming connection from it, at any port, is refused unread.
-    let refusal = check_once(&session, "127.0.0.7:7000").expect("refused unread");
-    assert!(refusal.contains("is banned"), "{refusal}");
-    // Another address is untouched.
-    b.add_peer(
-        "127.0.0.8:6881".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
-    );
-    assert_eq!(state(&b, "127.0.0.8:6881"), Some("queued"));
-    assert_eq!(check_once(&session, "127.0.0.8:6881"), None);
+    // The session does not refuse it unread: the torrent it greets judges.
+    assert_eq!(check_once(&session, "127.0.0.7:50001"), None);
+
+    // Each other torrent still dials it, and takes its connection.
+    for b in &others {
+        let private = b.info().info().private;
+        assert_eq!(state(b, "127.0.0.7:6881"), Some("queued"), "{private}");
+        assert!(!b.peer_states().is_banned("127.0.0.7".parse().unwrap()));
+        let (added, _theirs) = connects(b, "127.0.0.7:50000");
+        assert!(
+            matches!(added, crate::torrent_state::AddIncomingPeerResult::Added),
+            "{private}"
+        );
+    }
     session.stop().await;
 }
 
@@ -934,23 +977,6 @@ async fn a_completed_torrent_with_no_one_to_dial_holds_no_tcp_want() {
     released.await.unwrap();
     assert!(!torrent.live().unwrap().tcp_wants.holds());
     session.stop().await;
-}
-
-// At its bound the session forgets its oldest ban for bad data.
-#[test]
-fn the_session_forgets_its_oldest_ban_for_bad_data_at_its_bound() {
-    use crate::torrent_state::live::peers::{MAX_SESSION_BANS, SessionBans};
-    let bans = SessionBans::default();
-    let ip = |n: usize| std::net::IpAddr::from(u32::try_from(n).unwrap().to_be_bytes());
-    for n in 0..MAX_SESSION_BANS {
-        assert!(bans.insert(ip(n)));
-    }
-    assert!(!bans.insert(ip(0)));
-    assert!(bans.contains(ip(0)));
-    assert!(bans.insert(ip(MAX_SESSION_BANS)));
-    assert!(!bans.contains(ip(0)));
-    assert!(bans.contains(ip(1)));
-    assert!(bans.contains(ip(MAX_SESSION_BANS)));
 }
 
 // libtorrent `session_impl::set_ip_filter` and `update_privileged_ports`

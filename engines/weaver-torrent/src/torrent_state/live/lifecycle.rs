@@ -76,7 +76,6 @@ impl TorrentStateLive {
             .allowing_multiple_connections_per_ip(Arc::clone(
                 &session.allow_multiple_connections_per_ip,
             ))
-            .sharing_session_bans(Arc::clone(&session.bad_data_bans))
             .ordering_connects_by(session.connect_order()),
             _locked: RwLock::new(TorrentStateLocked {
                 finished,

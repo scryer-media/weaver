@@ -655,10 +655,6 @@ pub struct Session {
     pub(crate) allow_multiple_connections_per_ip: Arc<AtomicBool>,
     // `SessionOptions::allow_idna`.
     pub(crate) allow_idna: bool,
-    // The addresses banned for bad data sent to any torrent, refused by
-    // every torrent's peer list and at every incoming connection while the
-    // session runs.
-    pub(crate) bad_data_bans: Arc<crate::torrent_state::live::peers::SessionBans>,
     pub ratelimits: Limits,
 
     // Read wherever an address is judged; changed by `set_ip_filter`.
