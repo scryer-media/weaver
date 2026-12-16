@@ -62,7 +62,7 @@ impl TorrentService {
     // The torrent cannot go on: it leaves as a failed job and its data stays.
     pub async fn fail(&self, job_id: JobId, error: String) {
         let torrent = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             // One whose removal has begun is the removal's to retire: a
             // failure written beside its mark would leave the mark for a
             // later start to act on after its row went to history.
@@ -557,7 +557,7 @@ impl TorrentService {
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.begin_removal(torrent, &settings, now, confirm_unmet_goal)?;
         }

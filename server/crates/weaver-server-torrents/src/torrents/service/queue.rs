@@ -195,7 +195,7 @@ impl TorrentService {
     pub async fn set_forced(&self, job_id: JobId, forced: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_forced(job_id, forced))
                 .await

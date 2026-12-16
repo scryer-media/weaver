@@ -352,7 +352,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         self.ensure(job_ids).await;
         let landings: Vec<_> = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(job_ids).await;
             // Every torrent is checked before any is banned. Each operator
             // ban the service makes holds the torrents, as this does, so
             // none lands between the check and the bans, and a ban that
@@ -568,7 +568,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         self.ensure(&[job_id]).await;
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let Some(metainfo) = torrent.record.metainfo.clone() else {
                 // One held because its stored secrets do not decrypt has a
@@ -730,7 +730,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         self.ensure(&[job_id]).await;
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let trackers = edited(torrent, edit)?;
             // The write runs off the runtime; the list stays held, so no
@@ -801,7 +801,7 @@ impl TorrentService {
         self.ensure(job_ids).await;
         let mut outcome = super::batch::Outcome::new();
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(job_ids).await;
             let mut seen = HashSet::with_capacity(job_ids.len());
             let mut edits = Vec::with_capacity(job_ids.len());
             for &job_id in job_ids {

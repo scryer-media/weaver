@@ -2461,7 +2461,7 @@ async fn a_name_another_writer_took_is_not_the_torrents_after_a_failed_row_write
 // A graph checkpoint of `job_id` that the database refuses, queued and
 // waited on until it is held, from a blocking thread: the control that lets
 // it go, and its end. Only its own node is refused.
-fn hold_graph_checkpoint(
+pub(super) fn hold_graph_checkpoint(
     db: &Database,
     job_id: JobId,
 ) -> (

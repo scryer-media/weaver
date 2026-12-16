@@ -1602,9 +1602,54 @@ impl TorrentService {
         change: impl FnOnce(&mut Live) -> Result<T, ActionError>,
     ) -> Result<T, ActionError> {
         self.ensure(&[job_id]).await;
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
         change(torrent)
+    }
+
+    // The torrents, held for an edit of `job_ids`: once none of them is
+    // taking its metadata, and each edit of them that came during that has
+    // had its turn, in the order they came. The wait holds no lock a pass
+    // takes: each torrent's step is waited on alone, so an edit of another
+    // torrent never waits for it. A turn taken is kept until the torrents
+    // are held, so no later edit of that torrent goes first; turns are
+    // taken in the order of the torrents' ids, and all given back to start
+    // again when a lower one must be waited for, so two edits never each
+    // hold a turn the other waits for.
+    pub(super) async fn live_for_edit(
+        &self,
+        job_ids: &[JobId],
+    ) -> tokio::sync::MutexGuard<'_, BTreeMap<JobId, Live>> {
+        let ids: BTreeSet<JobId> = job_ids.iter().copied().collect();
+        let mut turns: Vec<(JobId, tokio::sync::OwnedMutexGuard<()>)> = Vec::new();
+        loop {
+            let live = self.inner.live.lock().await;
+            let before = ids.iter().find_map(|job_id| {
+                let claim = &live.get(job_id)?.metadata;
+                // Its turn had, only a step begun since holds it back.
+                let before = if turns.iter().any(|(had, _)| had == job_id) {
+                    claim.held().then(|| claim.before_an_edit()).flatten()
+                } else {
+                    claim.before_an_edit()
+                };
+                Some((*job_id, before?))
+            });
+            let Some((job_id, waits)) = before else {
+                // The turns end here, with the torrents held.
+                return live;
+            };
+            drop(live);
+            if turns.last().is_some_and(|(last, _)| *last >= job_id) {
+                turns.clear();
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let seams = &self.inner.holds.seams;
+                seams.edit_waits.fetch_add(1, Ordering::SeqCst);
+                seams.edit_waited.notify_waiters();
+            }
+            turns.push((job_id, waits.lock_owned().await));
+        }
     }
 
     // Run `op` against the database off the runtime.
@@ -1629,7 +1674,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let landing = {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.update_torrent_intent(job_id, intent))
                 .await
@@ -1780,12 +1825,16 @@ fn ignored_of(levels: &[FilePriority]) -> Vec<bool> {
 // The directory the torrent's files are in: where they were placed, or else
 // the directory claimed for it.
 pub fn files_dir(torrent: &Live) -> PathBuf {
+    files_dir_of(&torrent.record)
+}
+
+// `files_dir` of a torrent with `record`.
+pub(crate) fn files_dir_of(record: &TorrentRecord) -> PathBuf {
     PathBuf::from(
-        torrent
-            .record
+        record
             .files_dir
             .clone()
-            .or_else(|| torrent.record.storage_dir.clone())
+            .or_else(|| record.storage_dir.clone())
             .unwrap_or_default(),
     )
 }
@@ -1874,6 +1923,8 @@ pub struct Holds {
     pub move_forgot: Hold,
     // A magnet's metainfo, its folder placed, before it is kept.
     pub prepare: Hold,
+    // A magnet's metadata step, its claim held, before its writes.
+    pub claimed: Hold,
     // A move of placed files that will check the torrent again, once the
     // move is over and before any piece is forgotten.
     pub move_check: Hold,
@@ -1897,6 +1948,10 @@ pub struct Seams {
     pub place_panics: std::sync::atomic::AtomicBool,
     // The next write of a torrent's unpacked names to its row is refused.
     pub keep_fails: std::sync::atomic::AtomicBool,
+    // How many edits began to wait for a torrent's metadata step, rung as
+    // each begins.
+    pub edit_waits: std::sync::atomic::AtomicUsize,
+    pub edit_waited: tokio::sync::Notify,
     // The next write of a torrent's completion is refused.
     pub completion_fails: std::sync::atomic::AtomicBool,
     // The next write of the mark that a torrent's unpacking ended short is

@@ -452,7 +452,7 @@ impl TorrentService {
         }
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_rate_limits(job_id, upload, download))
                 .await
@@ -481,7 +481,7 @@ impl TorrentService {
         let policy = SeedingPolicy::kept(policy);
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_policy_override(job_id, policy))
                 .await
@@ -513,7 +513,7 @@ impl TorrentService {
         let rules = self.rules();
         self.ensure(&[job_id]).await;
         let moved = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             let rule = torrent.rule(&rules);
             let before = settings.scope(torrent.record.category_id, rule);
@@ -785,7 +785,7 @@ impl TorrentService {
         priorities: &[(u32, FilePriority)],
     ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>)>, ActionError> {
         self.ensure(&[job_id]).await;
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
         // A change asked while a copy is out builds on the one
         // already waiting for it, or on the one under way.
@@ -1197,7 +1197,7 @@ impl TorrentService {
     pub async fn set_sequential(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_sequential(job_id, on))
                 .await
@@ -1217,7 +1217,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_first_last_piece_first(job_id, on))
                 .await
@@ -1235,7 +1235,7 @@ impl TorrentService {
     pub async fn set_super_seeding(&self, job_id: JobId, on: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_super_seeding(job_id, on))
                 .await

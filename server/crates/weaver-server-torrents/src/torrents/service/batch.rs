@@ -184,7 +184,7 @@ impl TorrentService {
         self.ensure(&ids).await;
         let (mut queue, mut limits, mut picking) = (false, false, false);
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&ids).await;
             checked.retain(|(job_id, _)| {
                 let here = live.contains_key(job_id);
                 if !here {
@@ -293,7 +293,7 @@ impl TorrentService {
         let mut stopped = Vec::new();
         let mut landings = Vec::new();
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(job_ids).await;
             let present = present_among(&live, job_ids, &mut outcome);
             if present.is_empty() {
                 return outcome;
@@ -359,7 +359,7 @@ impl TorrentService {
         let mut landings = Vec::new();
         let mut refetch = Vec::new();
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(job_ids).await;
             let present = present_among(&live, job_ids, &mut outcome);
             if present.is_empty() {
                 return outcome;
@@ -496,7 +496,8 @@ impl TorrentService {
         let mut moved = Vec::new();
         let any_forced;
         {
-            let mut live = self.inner.live.lock().await;
+            let ids: Vec<JobId> = asked.iter().map(|(job_id, _, _)| *job_id).collect();
+            let mut live = self.live_for_edit(&ids).await;
             asked.retain(|(job_id, _, _)| {
                 let here = live.contains_key(job_id);
                 if !here {
@@ -644,7 +645,8 @@ impl TorrentService {
         let mut outcome = Outcome::new();
         let mut begun = Vec::new();
         {
-            let mut live = self.inner.live.lock().await;
+            let ids: Vec<JobId> = gated.iter().map(|(job_id, _, _)| *job_id).collect();
+            let mut live = self.live_for_edit(&ids).await;
             for (job_id, delete_files, _) in &gated {
                 let Some(torrent) = live.get_mut(job_id) else {
                     outcome.insert(*job_id, Err(ActionError::NotFound(*job_id)));
