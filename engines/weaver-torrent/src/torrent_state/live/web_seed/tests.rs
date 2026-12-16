@@ -261,11 +261,7 @@ impl PeerConnectionHandler for &Fake {
 }
 
 impl WebSeedHandler for &Fake {
-    async fn on_web_seed_block(
-        &self,
-        piece: Piece<ByteBuf<'_>>,
-        moved: u32,
-    ) -> anyhow::Result<()> {
+    async fn on_web_seed_block(&self, piece: Piece<ByteBuf<'_>>, moved: u32) -> anyhow::Result<()> {
         self.moved.lock().push(moved);
         self.on_received_message(Message::Piece(piece)).await
     }

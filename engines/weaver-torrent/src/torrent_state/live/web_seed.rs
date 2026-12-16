@@ -31,7 +31,6 @@ use tracing::debug;
 
 use crate::{
     buffers::ByteBuf,
-    peer_protocol::PartialBlock,
     core::{
         hash_id::Id20,
         lengths::{Lengths, ValidPieceIndex},
@@ -42,6 +41,7 @@ use crate::{
         torrent_metainfo::{WebSeed, WebSeedKind, escape_path},
     },
     peer_connection::{PeerConnectionHandler, WriterRequest},
+    peer_protocol::PartialBlock,
     peer_protocol::{Handshake, Message, Piece, Request},
     session_stats::web_seed::{WebSeedResult, WebSeedStats},
     stream_connect::ConnectionKind,
@@ -745,11 +745,7 @@ pub(crate) trait WebSeedHandler: PeerConnectionHandler {
     /// A block the seed sent, `moved` of its bytes over HTTP, the rest the
     /// zeros of a pad file made here, which count as nothing received
     /// (libtorrent `web_peer_connection::incoming_zeroes`).
-    async fn on_web_seed_block(
-        &self,
-        piece: Piece<ByteBuf<'_>>,
-        moved: u32,
-    ) -> anyhow::Result<()> {
+    async fn on_web_seed_block(&self, piece: Piece<ByteBuf<'_>>, moved: u32) -> anyhow::Result<()> {
         let _ = moved;
         self.on_received_message(Message::Piece(piece)).await
     }
