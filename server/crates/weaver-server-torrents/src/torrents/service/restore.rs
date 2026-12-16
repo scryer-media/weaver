@@ -1590,7 +1590,7 @@ impl TorrentService {
         match live.get_mut(&job_id) {
             Some(torrent) => {
                 // A ban made while the session took the torrent holds in
-                // it too. The operator bans addresses; an endpoint ban is
+                // it too. Only the operator's are taken over; the rest are
                 // the session's own.
                 let had: std::collections::HashSet<&weaver_torrent::Ban> =
                     saved.banned.iter().collect();
@@ -1600,8 +1600,8 @@ impl TorrentService {
                     .iter()
                     .filter(|ban| !had.contains(ban))
                     .filter_map(|ban| match ban {
-                        weaver_torrent::Ban::Address(ip) => Some(*ip),
-                        weaver_torrent::Ban::Endpoint(_) => None,
+                        weaver_torrent::Ban::Operator(ip) => Some(*ip),
+                        weaver_torrent::Ban::Address(_) | weaver_torrent::Ban::Endpoint(_) => None,
                     })
                     .collect();
                 if !since.is_empty() {

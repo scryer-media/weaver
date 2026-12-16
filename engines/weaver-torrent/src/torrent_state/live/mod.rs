@@ -494,7 +494,7 @@ impl TorrentStateLive {
 
     /// Bans `ip`; see [`PeerStates::ban`].
     pub(crate) fn ban_peer(&self, ip: std::net::IpAddr) {
-        self.peers.ban(ip);
+        self.peers.ban(peers::Ban::Operator(ip));
     }
 
     /// The torrent's files moved: the reads of the run take the turns of
