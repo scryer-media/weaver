@@ -3644,9 +3644,7 @@ impl crate::storage::TorrentStorage for HeldCheckFiles {
 async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
     use crate::{
         peer_protocol::{Message, Piece},
-        session_stats::incoming::IncomingEnd,
         storage::StorageFactory,
-        stream_connect::ConnectionKind,
         tests::embedder_util::TestTorrent,
     };
     let t = TestTorrent::new("moved_while_checked", 32768, 32768)
@@ -3766,20 +3764,15 @@ async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
     assert!(live.peer_states().is_banned(from.ip()));
     assert!(!live.peer_states().is_banned("10.0.0.2".parse().unwrap()));
 
-    let (ours, _theirs) = tokio::io::duplex(1 << 16);
-    let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
-    let refused = session
-        .clone()
-        .check_incoming_connection(
-            "10.0.0.1:50001".parse().unwrap(),
-            ConnectionKind::Tcp,
-            false,
-            reader,
-            writer,
-        )
-        .await;
-    assert!(refused.is_err());
-    assert_eq!(ended(&session, IncomingEnd::Banned), 1);
+    // Its next connection, from another port, is refused by the torrent
+    // that banned it (libtorrent `peer_list::new_connection`).
+    let (checked, _theirs) = incoming("10.0.0.1:50001", live.info_hash());
+    let slot = session.connection_slots.try_accept().unwrap();
+    let added = live.add_incoming_peer(checked, slot, None).unwrap();
+    assert!(matches!(
+        added,
+        crate::torrent_state::AddIncomingPeerResult::Banned
+    ));
     serving.abort();
     session.stop().await;
 }
