@@ -1107,6 +1107,240 @@ jobs:
         if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
         run: sccache --show-stats || true
 
+  # 32-bit Linux binaries for the container's linux/arm/v7 and linux/386
+  # layers. Same static musl shape as the 64-bit portable jobs, cross-built,
+  # since no hosted runner is 32-bit. They are container inputs, not release
+  # assets: the artifact names stay outside the release's weaver-* pattern.
+  rust-package-linux-armv7-portable:
+    name: rust-package-linux-armv7-portable
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_SMALL: "0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'rc' || 'release' }}
+      CFLAGS_armv7_unknown_linux_musleabihf: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      CXXFLAGS_armv7_unknown_linux_musleabihf: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      AR_armv7_unknown_linux_musleabihf: arm-linux-gnueabihf-ar
+      CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER: arm-linux-musleabihf-link
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add armv7-unknown-linux-musleabihf
+      - name: Install musl toolchain
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y mold gcc-arm-linux-gnueabihf musl-dev:armhf linux-libc-dev:armhf
+          # musl-gcc for armhf: the cross gcc with the armhf musl specs.
+          printf '#!/bin/sh\nexec arm-linux-gnueabihf-gcc "$@" -specs /usr/lib/arm-linux-musleabihf/musl-gcc.specs\n' |
+            sudo tee /usr/local/bin/arm-linux-musleabihf-gcc > /dev/null
+          sudo chmod 0755 /usr/local/bin/arm-linux-musleabihf-gcc
+          # The linker: jemalloc's ffsll is a libgcc call (__ffsdi2) on 32-bit
+          # targets, and the self-contained musl link does not take libgcc.
+          # Only that one libgcc object: the rest of libgcc clashes with
+          # Rust's compiler builtins (__aeabi_uidiv and others).
+          sudo mkdir -p /usr/local/lib/arm-linux-musleabihf
+          (cd /usr/local/lib/arm-linux-musleabihf && sudo ar x "$(arm-linux-gnueabihf-gcc -print-libgcc-file-name)" _ffsdi2.o)
+          printf '#!/bin/sh\nexec arm-linux-gnueabihf-gcc "$@" /usr/local/lib/arm-linux-musleabihf/_ffsdi2.o\n' |
+            sudo tee /usr/local/bin/arm-linux-musleabihf-link > /dev/null
+          sudo chmod 0755 /usr/local/bin/arm-linux-musleabihf-link
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          key: package-linux-armv7-portable
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/armv7-unknown-linux-musleabihf/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      # No target CPU flags step: the portable lane adds none for 32-bit targets.
+      # The machine outliner off, as on arm64: with it the fat-LTO final
+      # compile peaks above 22 GB; without it near 10.5 GB.
+      - name: Build release binary
+        run: |
+          export RUSTFLAGS="-C llvm-args=-enable-machine-outliner=never"
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_armv7_unknown_linux_musleabihf="sccache arm-linux-musleabihf-gcc"
+          else
+            export CC_armv7_unknown_linux_musleabihf="arm-linux-musleabihf-gcc"
+          fi
+          # 32-bit ARM runs on 4 KiB pages: 32-bit kernels have no other size,
+          # and arm64 kernels run 32-bit programs only with 4 KiB pages.
+          export JEMALLOC_SYS_WITH_LG_PAGE=12
+          entropy_headers="$(MUSL_CC=arm-linux-musleabihf-gcc bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
+          export AWS_LC_SYS_CFLAGS="${CFLAGS_armv7_unknown_linux_musleabihf} -idirafter ${entropy_headers}"
+          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target armv7-unknown-linux-musleabihf
+      - name: Verify native libraries are statically bundled
+        run: |
+          BINARY="target/armv7-unknown-linux-musleabihf/${WEAVER_CARGO_PROFILE}/weaver"
+          readelf -d "$BINARY" | tee weaver-linux-armv7-portable-native-linkage.txt
+          if grep -q '(NEEDED)' weaver-linux-armv7-portable-native-linkage.txt; then
+            echo "release binary has dynamic native dependencies" >&2
+            exit 1
+          fi
+      - name: Package tarball
+        run: |
+          mkdir -p dist/package
+          cp "target/armv7-unknown-linux-musleabihf/${WEAVER_CARGO_PROFILE}/weaver" dist/package/weaver
+          # Name the binary rather than packing `.`: installed builds refuse the
+          # `./` root entry that `.` adds, and the upgrade manifest step fails on it.
+          tar -czf weaver-linux-armv7-portable.tar.gz -C dist/package weaver
+          test -f weaver-linux-armv7-portable.tar.gz
+      - name: Upload container package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: container-linux-armv7-portable-${{ github.run_id }}
+          path: weaver-linux-armv7-portable.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show trusted tag sccache stats
+        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        run: sccache --show-stats || true
+
+  rust-package-linux-i686-portable:
+    name: rust-package-linux-i686-portable
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    needs: [changes, verify-release-tag, web-build]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    env:
+      AWS_LC_SYS_USE_SYSTEM: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_SMALL: "0"
+      AWS_LC_SYS_CMAKE_BUILDER: "0"
+      WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'rc' || 'release' }}
+      CFLAGS_i686_unknown_linux_musl: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      CXXFLAGS_i686_unknown_linux_musl: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
+      AR_i686_unknown_linux_musl: i686-linux-gnu-ar
+      CARGO_TARGET_I686_UNKNOWN_LINUX_MUSL_LINKER: i686-linux-musl-link
+      RUSTC_WRAPPER: sccache
+      SCCACHE_BASEDIRS: ${{ github.workspace }}
+      SCCACHE_CACHE_SIZE: 10G
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install target
+        run: rustup target add i686-unknown-linux-musl
+      - name: Install musl toolchain
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get install -y mold dpkg-dev gcc-i686-linux-gnu linux-libc-dev:i386
+          # The distribution ships no i386 musl, so build it from the
+          # distribution's own musl source package.
+          mkdir -p "$RUNNER_TEMP/musl-src"
+          cd "$RUNNER_TEMP/musl-src"
+          apt-get source musl
+          cd musl-*/
+          ./configure --target=i386-linux-musl CROSS_COMPILE=i686-linux-gnu- --prefix=/opt/musl-i386 --disable-shared
+          make -j"$(nproc)"
+          sudo make install
+          printf '#!/bin/sh\nREALGCC=i686-linux-gnu-gcc exec /opt/musl-i386/bin/musl-gcc "$@"\n' |
+            sudo tee /usr/local/bin/i686-linux-musl-gcc > /dev/null
+          sudo chmod 0755 /usr/local/bin/i686-linux-musl-gcc
+          # The linker: jemalloc's ffsll is a libgcc call (__ffsdi2) on 32-bit
+          # targets, and the self-contained musl link does not take libgcc.
+          # Only that one libgcc object: the rest of libgcc clashes with
+          # Rust's compiler builtins.
+          sudo mkdir -p /usr/local/lib/i686-linux-musl
+          (cd /usr/local/lib/i686-linux-musl && sudo ar x "$(i686-linux-gnu-gcc -print-libgcc-file-name)" _ffsdi2.o)
+          printf '#!/bin/sh\nexec i686-linux-gnu-gcc "$@" /usr/local/lib/i686-linux-musl/_ffsdi2.o\n' |
+            sudo tee /usr/local/bin/i686-linux-musl-link > /dev/null
+          sudo chmod 0755 /usr/local/bin/i686-linux-musl-link
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          cache-on-failure: false
+          key: package-linux-i686-portable
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
+      - name: Configure trusted tag sccache
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        uses: ./.github/actions/configure-sccache-r2
+        with:
+          endpoint: ${{ secrets.SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_ID }}
+          secret-access-key: ${{ secrets.SCCACHE_S3_SECRET }}
+          key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/i686-unknown-linux-musl/
+      - name: Download embedded web artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.WEB_ARTIFACT_NAME }}
+          path: apps/weaver-web/dist
+      # No target CPU flags step: the portable lane adds none for 32-bit targets.
+      - name: Build release binary
+        run: |
+          if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
+            export CC_i686_unknown_linux_musl="sccache i686-linux-musl-gcc"
+          else
+            export CC_i686_unknown_linux_musl="i686-linux-musl-gcc"
+          fi
+          export JEMALLOC_SYS_WITH_LG_PAGE=12
+          entropy_headers="$(MUSL_CC=i686-linux-musl-gcc bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
+          export AWS_LC_SYS_CFLAGS="${CFLAGS_i686_unknown_linux_musl} -idirafter ${entropy_headers}"
+          mold -run cargo build -p weaver --profile "${WEAVER_CARGO_PROFILE}" --locked --target i686-unknown-linux-musl
+      - name: Verify native libraries are statically bundled
+        run: |
+          BINARY="target/i686-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver"
+          readelf -d "$BINARY" | tee weaver-linux-i686-portable-native-linkage.txt
+          if grep -q '(NEEDED)' weaver-linux-i686-portable-native-linkage.txt; then
+            echo "release binary has dynamic native dependencies" >&2
+            exit 1
+          fi
+      - name: Package tarball
+        run: |
+          mkdir -p dist/package
+          cp "target/i686-unknown-linux-musl/${WEAVER_CARGO_PROFILE}/weaver" dist/package/weaver
+          # Name the binary rather than packing `.`: installed builds refuse the
+          # `./` root entry that `.` adds, and the upgrade manifest step fails on it.
+          tar -czf weaver-linux-i686-portable.tar.gz -C dist/package weaver
+          test -f weaver-linux-i686-portable.tar.gz
+      - name: Upload container package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: container-linux-i686-portable-${{ github.run_id }}
+          path: weaver-linux-i686-portable.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show trusted tag sccache stats
+        if: ${{ always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+        run: sccache --show-stats || true
+
   rust-package-linux-arm64-portable:
     name: rust-package-linux-arm64-portable
     # The standard hosted arm64 runner, for pull requests (the lighter rc
@@ -3068,6 +3302,8 @@ jobs:
       - rust-yenc-simd-targets
       - rust-package-linux-x86_64-portable
       - rust-package-linux-arm64-portable
+      - rust-package-linux-armv7-portable
+      - rust-package-linux-i686-portable
     permissions:
       contents: read
       packages: write
@@ -3088,8 +3324,18 @@ jobs:
         with:
           name: weaver-linux-arm64-portable-${{ github.run_id }}
           path: artifacts
+      - name: Download linux armv7 portable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: container-linux-armv7-portable-${{ github.run_id }}
+          path: artifacts
+      - name: Download linux i686 portable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: container-linux-i686-portable-${{ github.run_id }}
+          path: artifacts
       - name: Prepare build context
-        run: sh docker/prepare-build-context.sh artifacts docker-ctx
+        run: sh docker/prepare-build-context.sh artifacts docker-ctx arm 386
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
@@ -3126,7 +3372,7 @@ jobs:
         with:
           context: docker-ctx
           file: docker/weaver.Dockerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
           push: true
           tags: ${{ steps.tags.outputs.base }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -3197,13 +3443,13 @@ jobs:
           test -s /tmp/cosign-signature.json
           test -s /tmp/slsa-provenance.json
           index="$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST")"
-          for platform in linux/amd64 linux/arm64; do
-            os="${platform%/*}"
-            architecture="${platform#*/}"
+          for platform in linux/amd64 linux/arm64 linux/arm/v7 linux/386; do
+            IFS=/ read -r os architecture variant <<< "$platform"
             subject_digest="$(jq -r \
               --arg os "$os" \
               --arg architecture "$architecture" \
-              '.manifests[] | select(.platform.os == $os and .platform.architecture == $architecture) | .digest' \
+              --arg variant "${variant:-}" \
+              '.manifests[] | select(.platform.os == $os and .platform.architecture == $architecture and ($variant == "" or .platform.variant == $variant)) | .digest' \
               <<< "$index")"
             test -n "$subject_digest" && test "$subject_digest" != null
             attestation_digest="$(jq -r \

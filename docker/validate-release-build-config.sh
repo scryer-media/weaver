@@ -60,8 +60,8 @@ sbom=$(workflow_value sbom)
     printf 'docker-publish file must be docker/weaver.Dockerfile; found %s\n' "$dockerfile" >&2
     exit 1
 }
-[ "$platforms" = "linux/amd64,linux/arm64" ] || {
-    printf 'docker-publish platforms must cover linux/amd64 and linux/arm64; found %s\n' "$platforms" >&2
+[ "$platforms" = "linux/amd64,linux/arm64,linux/arm/v7,linux/386" ] || {
+    printf 'docker-publish platforms must cover linux/amd64, linux/arm64, linux/arm/v7 and linux/386; found %s\n' "$platforms" >&2
     exit 1
 }
 [ "$push" = "true" ] || {
@@ -83,8 +83,10 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-mkdir -p "$check_dir/amd64" "$check_dir/arm64"
-touch "$check_dir/amd64/weaver" "$check_dir/arm64/weaver"
+for arch in amd64 arm64 arm 386; do
+    mkdir -p "$check_dir/$arch"
+    touch "$check_dir/$arch/weaver"
+done
 cp "$dockerfile" "$check_dir/Dockerfile"
 cp docker/entrypoint.sh "$check_dir/"
 
