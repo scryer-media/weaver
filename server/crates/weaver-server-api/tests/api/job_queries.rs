@@ -2501,11 +2501,20 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
     assert!(!text.contains("hunter2"), "{text}");
 }
 
-// The delete mutations answer with the remaining history. A row's delete
-// state is read only when the caller selects `deleteOperation`, and the rows
-// are the same either way: the ones `historyItems` lists.
+fn answer_ids(response: &async_graphql::Response, field: &str) -> Vec<u64> {
+    assert_no_errors(response);
+    response_data(response)[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_u64().unwrap())
+        .collect()
+}
+
+// The delete mutations answer with the rows `historyItems` lists, with or
+// without `deleteOperation` selected.
 #[tokio::test]
-async fn delete_mutations_read_delete_states_only_when_selected() {
+async fn delete_mutations_answer_the_rows_history_items_lists() {
     let h = TestHarness::new().await;
     for (id, name) in [
         (1, "one"),
@@ -2516,49 +2525,249 @@ async fn delete_mutations_read_delete_states_only_when_selected() {
     ] {
         h.insert_history_row(&sample_history_row(id, name, "complete", 100 + id as i64));
     }
-    let ids = |response: &async_graphql::Response, field: &str| -> Vec<u64> {
+    let listed = || async {
+        let response = h.execute("{ historyItems { id } }").await;
+        answer_ids(&response, "historyItems")
+    };
+
+    let response = h
+        .execute("mutation { deleteHistory(id: 1) { id name state } }")
+        .await;
+    assert_eq!(answer_ids(&response, "deleteHistory"), vec![5, 4, 3, 2]);
+    let response = h
+        .execute("mutation { deleteHistoryBatch(ids: [2]) { id } }")
+        .await;
+    assert_eq!(answer_ids(&response, "deleteHistoryBatch"), vec![5, 4, 3]);
+    let response = h
+        .execute("mutation { deleteHistory(id: 3) { id deleteOperation { state } } }")
+        .await;
+    assert_eq!(answer_ids(&response, "deleteHistory"), vec![5, 4]);
+
+    let response = h
+        .execute("mutation { deleteHistoryBatch(ids: [4]) { id deleteOperation { state } } }")
+        .await;
+    assert_eq!(answer_ids(&response, "deleteHistoryBatch"), listed().await);
+    assert_eq!(listed().await, vec![5]);
+    let response = h
+        .execute("mutation { deleteAllHistory { id deleteOperation { state } } }")
+        .await;
+    assert!(answer_ids(&response, "deleteAllHistory").is_empty());
+}
+
+// A row's delete state and duplicate summary are read only when the query
+// selects them, for `historyItems` and the delete mutations' answer alike:
+// with a column each of those reads names renamed in this test's database, a
+// query that selects the field fails and one that does not answers.
+#[tokio::test]
+async fn history_answers_read_delete_states_and_duplicates_only_when_selected() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let h = TestHarness::new().await;
+    for id in 1..=4 {
+        h.insert_history_row(&sample_history_row(
+            id,
+            &format!("job-{id}"),
+            "complete",
+            100 + id as i64,
+        ));
+    }
+    let datastore = h.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.break_selected_reads", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "ALTER TABLE async_operation_targets
+                 RENAME COLUMN error_message TO error_message_moved",
+                &[],
+            )
+            .await?;
+            tx.execute(
+                "ALTER TABLE semantic_duplicate_groups
+                 RENAME COLUMN normalized_key TO normalized_key_moved",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    // The read the selection makes fails, naming the column it lost.
+    let fails_on = |response: async_graphql::Response, column: &str| {
+        assert_has_errors(&response);
+        let messages = response
+            .errors
+            .iter()
+            .map(|error| error.message.clone())
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(messages.contains(column), "{messages}");
+    };
+
+    let response = h.execute("{ historyItems { id } }").await;
+    assert_eq!(answer_ids(&response, "historyItems"), vec![4, 3, 2, 1]);
+    fails_on(
+        h.execute("{ historyItems { id deleteOperation { state } } }")
+            .await,
+        "error_message",
+    );
+    fails_on(
+        h.execute("{ historyItems { id duplicateSummary { lifecycle } } }")
+            .await,
+        "normalized_key",
+    );
+
+    let response = h.execute("mutation { deleteHistory(id: 1) { id } }").await;
+    assert_eq!(answer_ids(&response, "deleteHistory"), vec![4, 3, 2]);
+    fails_on(
+        h.execute("mutation { deleteHistory(id: 2) { id deleteOperation { state } } }")
+            .await,
+        "error_message",
+    );
+    fails_on(
+        h.execute(
+            "mutation { deleteHistoryBatch(ids: [3]) { id duplicateSummary { lifecycle } } }",
+        )
+        .await,
+        "normalized_key",
+    );
+    let response = h.execute("mutation { deleteAllHistory { id } }").await;
+    assert!(answer_ids(&response, "deleteAllHistory").is_empty());
+}
+
+// Over a history larger than one page, each delete mutation answers exactly
+// the first page `historyItems` returns with no arguments: 1000 rows, newest
+// first, in the query's order. Delete-all leaves nothing, and answers the
+// same empty page the query does.
+#[tokio::test]
+async fn delete_mutations_answer_one_page_of_a_large_history() {
+    const PAGE: usize = 1000;
+    let h = TestHarness::new().await;
+    for id in 1..=(PAGE as u64 + 5) {
+        h.insert_history_row(&sample_history_row(
+            id,
+            &format!("job-{id}"),
+            "complete",
+            100 + id as i64,
+        ));
+    }
+    let first_page = || async {
+        let response = h.execute("{ historyItems { id name state } }").await;
+        assert_no_errors(&response);
+        response_data(&response)["historyItems"].clone()
+    };
+    let expect_page = |answer: &serde_json::Value, remaining: &[u64]| {
+        let ids: Vec<u64> = answer
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_u64().unwrap())
+            .collect();
+        let mut newest_first = remaining.to_vec();
+        newest_first.sort_unstable_by(|a, b| b.cmp(a));
+        newest_first.truncate(PAGE);
+        assert_eq!(ids, newest_first);
+    };
+    let mut remaining: Vec<u64> = (1..=(PAGE as u64 + 5)).collect();
+
+    let response = h
+        .execute("mutation { deleteHistory(id: 7) { id name state } }")
+        .await;
+    assert_no_errors(&response);
+    remaining.retain(|id| *id != 7);
+    let answer = response_data(&response)["deleteHistory"].clone();
+    expect_page(&answer, &remaining);
+    assert_eq!(answer, first_page().await);
+
+    let response = h
+        .execute("mutation { deleteHistoryBatch(ids: [1005, 3]) { id name state } }")
+        .await;
+    assert_no_errors(&response);
+    remaining.retain(|id| *id != 1005 && *id != 3);
+    let answer = response_data(&response)["deleteHistoryBatch"].clone();
+    expect_page(&answer, &remaining);
+    assert_eq!(answer, first_page().await);
+
+    let response = h
+        .execute("mutation { deleteAllHistory { id name state } }")
+        .await;
+    assert_no_errors(&response);
+    let answer = response_data(&response)["deleteAllHistory"].clone();
+    assert_eq!(answer, first_page().await);
+    assert!(answer.as_array().unwrap().is_empty());
+}
+
+// Where the history fits in one page, the answer is the one the unbounded
+// listing gave: every remaining row, in the stored history order, with the
+// same fields.
+#[tokio::test]
+async fn delete_mutations_answer_as_before_when_history_fits_a_page() {
+    let h = TestHarness::new().await;
+    for (id, status) in [
+        (1, "complete"),
+        (2, "failed"),
+        (3, "complete"),
+        (4, "cancelled"),
+        (5, "complete"),
+        (6, "failed"),
+    ] {
+        h.insert_history_row(&sample_history_row(
+            id,
+            &format!("job-{id}"),
+            status,
+            100 + id as i64,
+        ));
+    }
+    // The rows the delete mutations listed before they were bounded: the
+    // whole history, as stored, in its default order.
+    let unbounded = |h: &TestHarness| -> Vec<(u64, String)> {
+        h.db.list_job_history(&weaver_server_core::HistoryFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.job_id, row.name))
+            .collect()
+    };
+    let answered = |response: &async_graphql::Response, field: &str| -> Vec<(u64, String)> {
         assert_no_errors(response);
         response_data(response)[field]
             .as_array()
             .unwrap()
             .iter()
-            .map(|item| item["id"].as_u64().unwrap())
+            .map(|item| {
+                (
+                    item["id"].as_u64().unwrap(),
+                    item["name"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect()
     };
-    let listed = || async {
-        let response = h.execute("{ historyItems { id } }").await;
-        ids(&response, "historyItems")
-    };
-
-    {
-        // A delete state read now fails, so the mutations pass only if they
-        // make none.
-        let _no_delete_states =
-            crate::common::FailingDbOperation::new("jobs.mutation.history_items.delete_states");
-        let response = h
-            .execute("mutation { deleteHistory(id: 1) { id name state } }")
-            .await;
-        assert_eq!(ids(&response, "deleteHistory"), vec![5, 4, 3, 2]);
-        let response = h
-            .execute("mutation { deleteHistoryBatch(ids: [2]) { id } }")
-            .await;
-        assert_eq!(ids(&response, "deleteHistoryBatch"), vec![5, 4, 3]);
-        // Selected, the read is made, and here it fails.
-        let response = h
-            .execute("mutation { deleteHistory(id: 3) { id deleteOperation { state } } }")
-            .await;
-        assert_has_errors(&response);
-    }
+    let fields = "id name state error totalBytes category outputDir createdAt completedAt";
 
     let response = h
-        .execute("mutation { deleteHistoryBatch(ids: [4]) { id deleteOperation { state } } }")
+        .execute(&format!(
+            "mutation {{ deleteHistory(id: 2) {{ {fields} }} }}"
+        ))
         .await;
-    assert_eq!(ids(&response, "deleteHistoryBatch"), listed().await);
-    assert_eq!(listed().await, vec![5]);
+    assert_eq!(answered(&response, "deleteHistory"), unbounded(&h));
+    let listed = h
+        .execute(&format!("{{ historyItems {{ {fields} }} }}"))
+        .await;
+    assert_no_errors(&listed);
+    assert_eq!(
+        response_data(&response)["deleteHistory"],
+        response_data(&listed)["historyItems"]
+    );
+
     let response = h
-        .execute("mutation { deleteAllHistory { id deleteOperation { state } } }")
+        .execute(&format!(
+            "mutation {{ deleteHistoryBatch(ids: [4, 5]) {{ {fields} }} }}"
+        ))
         .await;
-    assert!(ids(&response, "deleteAllHistory").is_empty());
+    assert_eq!(answered(&response, "deleteHistoryBatch"), unbounded(&h));
+    assert_eq!(
+        answered(&response, "deleteHistoryBatch")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![6, 3, 1]
+    );
 }
 
 // ---------------------------------------------------------------------------

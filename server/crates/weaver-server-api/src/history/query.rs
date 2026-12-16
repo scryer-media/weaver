@@ -59,63 +59,7 @@ impl HistoryQuery {
             .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
         let db = ctx.data::<Database>()?.clone();
         let live_jobs = live_job_ids(ctx.data::<SchedulerHandle>()?);
-        let first = first
-            .unwrap_or(HISTORY_ITEMS_DEFAULT_FIRST)
-            .min(HISTORY_ITEMS_MAX_FIRST);
-        let plan = history_query_plan(filter.as_ref(), Some(first), Some(offset));
-        let HistoryQueryPlan::Query(mut history_filter) = plan else {
-            return Ok(Vec::new());
-        };
-        let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
-        let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
-        history_filter.attributes =
-            crate::history::types::history_items_read_attributes(&ctx.look_ahead());
-        let items = spawn_blocking_with(
-            move || {
-                // Live rows are left out in SQL, before the page is cut, so a page
-                // comes back full and the cursor's offset counts only rows that are
-                // history.
-                let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
-                if !live_in_history.is_empty() {
-                    let mut ids: Vec<u64> = live_in_history.into_iter().collect();
-                    ids.sort_unstable();
-                    history_filter.item_ids_not_in = Some(ids);
-                }
-                let rows = db.list_job_history(&history_filter)?;
-                let delete_states = if want_delete_states {
-                    load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
-                } else {
-                    HashMap::new()
-                };
-                let duplicate_summaries = if want_duplicates {
-                    load_duplicate_summaries_chunked(
-                        &db,
-                        rows.iter()
-                            .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
-                    )?
-                } else {
-                    Default::default()
-                };
-                Ok::<_, weaver_server_core::StateError>(
-                    rows.into_iter()
-                        .map(|row| {
-                            let delete_state = delete_states
-                                .get(&row.job_id)
-                                .cloned()
-                                .map(history_delete_row_state_from_core);
-                            let mut item = history_item_from_row(&row, delete_state);
-                            item.duplicate_summary = duplicate_summaries
-                                .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
-                                .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
-                            item
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            },
-            state_error,
-        )
-        .await?;
-        Ok(items)
+        load_history_items(ctx, db, live_jobs, filter.as_ref(), first, offset).await
     }
     /// Server-backed history table page with search, counts, sorting, and pagination.
     #[graphql(guard = "ReadGuard")]
@@ -319,6 +263,76 @@ impl HistoryQuery {
             .filter_map(crate::history::types::job_event_from_record)
             .collect())
     }
+}
+
+// One page of `historyItems`: `first` rows (the default page when none is
+// named, never more than the largest) from `offset`, in the history order,
+// with the scheduler's live jobs left out in SQL before the page is cut. The
+// history delete mutations answer with this page at its defaults.
+pub(crate) async fn load_history_items(
+    ctx: &Context<'_>,
+    db: Database,
+    live_jobs: HashSet<u64>,
+    filter: Option<&QueueFilterInput>,
+    first: Option<u32>,
+    offset: usize,
+) -> Result<Vec<HistoryItem>> {
+    let first = first
+        .unwrap_or(HISTORY_ITEMS_DEFAULT_FIRST)
+        .min(HISTORY_ITEMS_MAX_FIRST);
+    let plan = history_query_plan(filter, Some(first), Some(offset));
+    let HistoryQueryPlan::Query(mut history_filter) = plan else {
+        return Ok(Vec::new());
+    };
+    let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
+    let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
+    history_filter.attributes =
+        crate::history::types::history_items_read_attributes(&ctx.look_ahead());
+    spawn_blocking_with(
+        move || {
+            // Live rows are left out in SQL, before the page is cut, so a page
+            // comes back full and the cursor's offset counts only rows that are
+            // history.
+            let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
+            if !live_in_history.is_empty() {
+                let mut ids: Vec<u64> = live_in_history.into_iter().collect();
+                ids.sort_unstable();
+                history_filter.item_ids_not_in = Some(ids);
+            }
+            let rows = db.list_job_history(&history_filter)?;
+            let delete_states = if want_delete_states {
+                load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
+            } else {
+                HashMap::new()
+            };
+            let duplicate_summaries = if want_duplicates {
+                load_duplicate_summaries_chunked(
+                    &db,
+                    rows.iter()
+                        .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
+                )?
+            } else {
+                Default::default()
+            };
+            Ok::<_, weaver_server_core::StateError>(
+                rows.into_iter()
+                    .map(|row| {
+                        let delete_state = delete_states
+                            .get(&row.job_id)
+                            .cloned()
+                            .map(history_delete_row_state_from_core);
+                        let mut item = history_item_from_row(&row, delete_state);
+                        item.duplicate_summary = duplicate_summaries
+                            .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
+                            .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
+                        item
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        },
+        state_error,
+    )
+    .await
 }
 
 // Host label per configured server id, for naming a job's contributing servers
@@ -874,6 +888,7 @@ pub(crate) fn live_job_ids(handle: &SchedulerHandle) -> HashSet<u64> {
 }
 
 // Drop the history rows whose job is still live (see [`live_job_ids`]).
+#[cfg(test)]
 pub(crate) fn exclude_live_rows(
     rows: Vec<JobHistoryRow>,
     live_jobs: &HashSet<u64>,

@@ -4,7 +4,6 @@
 use crate::observability::{spawn_blocking_with, state_error};
 
 use std::collections::{HashMap, HashSet};
-use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
@@ -15,8 +14,7 @@ use base64::Engine;
 use crate::auth::{CallerIdentity, ControlGuard, ReadGuard, graphql_error};
 use crate::history::types::{
     AcceptHistoryDeleteInput, ArchiveHistoryAcceptance, HistoryCommandResult,
-    HistoryDeleteAcceptance, HistoryItem, history_delete_row_state_from_core,
-    history_item_from_row,
+    HistoryDeleteAcceptance, HistoryItem,
 };
 use crate::jobs::batch::{QueueBatchOp, batch_result};
 use crate::jobs::staging::{
@@ -633,7 +631,8 @@ impl JobsMutation {
     }
     /// Delete a completed/failed/cancelled job from history.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
-    /// Returns the remaining history jobs after deletion.
+    /// Returns the first page of the remaining history, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_history(
         &self,
@@ -647,7 +646,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, [id], delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Explicitly forget durable duplicate identity for a job without deleting history or files.
     #[graphql(guard = "ControlGuard")]
@@ -757,7 +756,8 @@ impl JobsMutation {
     }
     /// Delete multiple completed/failed/cancelled jobs from history by ID.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
-    /// Returns the remaining history jobs after deletion.
+    /// Returns the first page of the remaining history, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_history_batch(
         &self,
@@ -771,7 +771,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, ids, delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Archive up to 100 history entries: remove their files and keep the
     /// entries and their stored NZBs. Only folders Weaver manages are
@@ -799,6 +799,8 @@ impl JobsMutation {
     }
     /// Delete all completed/failed/cancelled jobs from history.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
+    /// Returns the first page of what history still holds, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_all_history(
         &self,
@@ -841,7 +843,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, ids, delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Update category and/or priority for one or more jobs.
     #[graphql(guard = "ControlGuard")]
@@ -1969,51 +1971,16 @@ async fn submit_uploaded_nzb(
     .await
 }
 
-// The full remaining history listing returned by the delete mutations.
-//
-// This is the same read surface as the `historyItems` query, so it applies the
-// same exclusion: a job the scheduler still owns is not history, however it
-// came to have a row. Each row's delete state is read only when the caller
-// selects `deleteOperation`.
-async fn history_items_from_db(
+// The answer of the history delete mutations: the first page `historyItems`
+// returns with no arguments, read through the same path, so it costs one
+// page however large the history is.
+async fn first_history_page(
     ctx: &Context<'_>,
     db: Database,
-    live_jobs: HashSet<u64>,
+    handle: &SchedulerHandle,
 ) -> Result<Vec<HistoryItem>> {
-    let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
-    let attributes = crate::history::types::history_items_read_attributes(&ctx.look_ahead());
-    let internal = |error: async_graphql::Error| graphql_error("INTERNAL", error.message);
-    let rows = crate::observability::spawn_blocking_db("jobs.mutation.history_items.list", {
-        let db = db.clone();
-        move || {
-            db.list_job_history(&weaver_server_core::HistoryFilter {
-                attributes,
-                ..Default::default()
-            })
-            .map(|rows| crate::history::query::exclude_live_rows(rows, &live_jobs))
-        }
-    })
-    .await
-    .map_err(internal)?;
-    let mut delete_states = HashMap::new();
-    if want_delete_states && !rows.is_empty() {
-        let ids = rows.iter().map(|row| row.job_id).collect::<Vec<_>>();
-        delete_states = crate::observability::spawn_blocking_db(
-            "jobs.mutation.history_items.delete_states",
-            move || db.list_history_delete_row_states(&ids),
-        )
-        .await
-        .map_err(internal)?;
-    }
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let delete_state = delete_states
-                .remove(&row.job_id)
-                .map(history_delete_row_state_from_core);
-            history_item_from_row(&row, delete_state)
-        })
-        .collect())
+    let live_jobs = crate::history::query::live_job_ids(handle);
+    crate::history::query::load_history_items(ctx, db, live_jobs, None, None, 0).await
 }
 
 // The operator's speed limit is the saved global limit from now on: the queue
