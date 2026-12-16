@@ -3521,7 +3521,6 @@ export const nextFr: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Téléversements",
-  "next.settings.panel.posting": "Publication Usenet",
   "next.posting.saveFailed":
     "Le paramètre de publication n'a pas pu être enregistré.",
   "next.posting.note": "fichiers vers Usenet ou nouveau torrent",

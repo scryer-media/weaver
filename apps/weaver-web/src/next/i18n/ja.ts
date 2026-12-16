@@ -3458,7 +3458,6 @@ export const nextJa: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "アップロード",
-  "next.settings.panel.posting": "Usenet 投稿",
   "next.posting.saveFailed": "投稿の設定を保存できませんでした。",
   "next.posting.note": "ファイルを Usenet へ、または新しい Torrent",
   "next.posting.tab.settings": "既定値とプロファイル",

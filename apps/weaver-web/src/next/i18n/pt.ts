@@ -3484,7 +3484,6 @@ export const nextPt: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Uploads",
-  "next.settings.panel.posting": "Publicação na Usenet",
   "next.posting.saveFailed":
     "Não foi possível guardar a definição de publicação.",
   "next.posting.note": "arquivos para a Usenet ou um torrent novo",

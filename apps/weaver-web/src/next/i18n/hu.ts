@@ -3477,7 +3477,6 @@ export const nextHu: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Feltöltések",
-  "next.settings.panel.posting": "Usenet-posztolás",
   "next.posting.saveFailed": "A posztolási beállítást nem sikerült menteni.",
   "next.posting.note": "Fájlok a Usenetre vagy új torrent",
   "next.posting.tab.settings": "Alapértelmezések és profilok",

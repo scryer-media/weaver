@@ -3464,7 +3464,6 @@ export const nextCs: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Odesílání",
-  "next.settings.panel.posting": "Publikování na Usenet",
   "next.posting.saveFailed": "Nastavení publikování se nepodařilo uložit.",
   "next.posting.note": "Soubory na Usenet, nebo nový torrent",
   "next.posting.tab.settings": "Výchozí hodnoty a profily",

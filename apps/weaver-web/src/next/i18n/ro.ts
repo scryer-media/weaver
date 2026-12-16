@@ -3558,7 +3558,6 @@ export const nextRo: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Încărcări",
-  "next.settings.panel.posting": "Postare Usenet",
   "next.posting.saveFailed": "Setarea de postare nu a putut fi salvată.",
   "next.posting.note": "Fișiere pe Usenet sau un torrent nou",
   "next.posting.tab.settings": "Valori implicite și profiluri",

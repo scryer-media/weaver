@@ -3470,7 +3470,6 @@ export const nextSr: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Отпремање",
-  "next.settings.panel.posting": "Usenet објављивање",
   "next.posting.saveFailed": "Подешавање објављивања није могло да се сачува.",
   "next.posting.note": "Датотеке на Usenet или нови торент",
   "next.posting.tab.settings": "Подразумевано и профили",

@@ -19,7 +19,6 @@ export const postingIds = {
   back: "upload-back",
   // Turning Usenet uploads on (the rights notice, and the note to a key that
   // may not) and off (its button and confirmation).
-  optInOpen: "upload-opt-in-open",
   optInDialog: "dialog-upload-opt-in",
   optInAdminDialog: "dialog-upload-opt-in-admin",
   optOut: "upload-opt-out",

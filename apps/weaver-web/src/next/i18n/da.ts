@@ -3419,7 +3419,6 @@ export const nextDa: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Uploads",
-  "next.settings.panel.posting": "Usenet-postning",
   "next.posting.saveFailed": "Indstillingen for postning kunne ikke gemmes.",
   "next.posting.note": "Filer til Usenet eller en ny torrent",
   "next.posting.tab.settings": "Standarder og profiler",

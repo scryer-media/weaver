@@ -3208,7 +3208,6 @@ export const nextZhHk: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "上載",
-  "next.settings.panel.posting": "Usenet 發佈",
   "next.posting.saveFailed": "無法儲存發佈設定。",
   "next.posting.note": "將檔案發佈到 Usenet，或建立新 Torrent",
   "next.posting.tab.settings": "預設值及設定檔",

@@ -3426,7 +3426,6 @@ export const nextNb: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Opplastinger",
-  "next.settings.panel.posting": "Usenet-posting",
   "next.posting.saveFailed": "Postingsinnstillingen kunne ikke lagres.",
   "next.posting.note": "Filer til Usenet, eller en ny torrent",
   "next.posting.tab.settings": "Standardverdier og profiler",

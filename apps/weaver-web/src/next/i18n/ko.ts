@@ -3380,7 +3380,6 @@ export const nextKo: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "업로드",
-  "next.settings.panel.posting": "Usenet 게시",
   "next.posting.saveFailed": "게시 설정을 저장하지 못했습니다.",
   "next.posting.note": "파일을 Usenet으로, 또는 새 토렌트",
   "next.posting.tab.settings": "기본값과 프로필",

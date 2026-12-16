@@ -3187,7 +3187,6 @@ export const nextZh: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "上传",
-  "next.settings.panel.posting": "Usenet 发帖",
   "next.posting.saveFailed": "无法保存发帖设置。",
   "next.posting.note": "将文件发到 Usenet，或制作新 Torrent",
   "next.posting.tab.settings": "默认值和配置文件",

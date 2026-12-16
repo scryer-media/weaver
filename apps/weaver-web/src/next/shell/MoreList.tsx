@@ -15,8 +15,7 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
 import { useTorrentsState } from "../data/use-torrents-shown";
-import { uploadsAvailable } from "../data/posting-shown";
-import { useUploadPresence, useUploadShown } from "../data/use-posting-shown";
+import { useUploadShown } from "../data/use-posting-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
@@ -35,15 +34,10 @@ export function useMoreSettings() {
   const t = useTranslate();
   const torrents = useTorrentsState();
   const serverCount = useNextDataSelector((data) => data.providers.length);
-  const uploads = useUploadPresence();
   return useMemo(
     () =>
-      settingsRail(
-        t,
-        serverCount,
-        settingsPanels(torrentsAvailable(torrents), uploadsAvailable(uploads)),
-      ),
-    [t, serverCount, torrents, uploads],
+      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
+    [t, serverCount, torrents],
   );
 }
 

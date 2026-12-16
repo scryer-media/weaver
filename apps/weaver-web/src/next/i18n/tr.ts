@@ -3430,7 +3430,6 @@ export const nextTr: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Yüklemeler",
-  "next.settings.panel.posting": "Usenet yükleme",
   "next.posting.saveFailed": "Yükleme ayarı kaydedilemedi.",
   "next.posting.note": "Usenet'e dosyalar ya da yeni bir torrent",
   "next.posting.tab.settings": "Varsayılanlar ve profiller",

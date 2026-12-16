@@ -3576,7 +3576,6 @@ export const nextUk: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Відвантаження",
-  "next.settings.panel.posting": "Публікація в Usenet",
   "next.posting.saveFailed": "Не вдалося зберегти налаштування публікації.",
   "next.posting.note": "Файли в Usenet або новий торрент",
   "next.posting.tab.settings": "Типові значення й профілі",

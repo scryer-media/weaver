@@ -3532,7 +3532,6 @@ export const nextRu: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Публикация",
-  "next.settings.panel.posting": "Публикация в Usenet",
   "next.posting.saveFailed": "Не удалось сохранить настройку публикации.",
   "next.posting.note": "Файлы в Usenet или новый торрент",
   "next.posting.tab.settings": "Значения по умолчанию и профили",

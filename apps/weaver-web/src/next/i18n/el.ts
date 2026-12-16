@@ -3547,7 +3547,6 @@ export const nextEl: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Αποστολές",
-  "next.settings.panel.posting": "Δημοσίευση Usenet",
   "next.posting.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης δημοσίευσης.",
   "next.posting.note": "Αρχεία στο Usenet ή νέο torrent",

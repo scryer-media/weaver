@@ -3478,7 +3478,6 @@ export const nextFi: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Lähetykset",
-  "next.settings.panel.posting": "Usenet-postaus",
   "next.posting.saveFailed": "Postausasetusta ei voitu tallentaa.",
   "next.posting.note": "Tiedostoja Usenetiin tai uusi torrentti",
   "next.posting.tab.settings": "Oletukset ja profiilit",

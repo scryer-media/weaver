@@ -34,8 +34,7 @@ import {
   useTorrentsState,
 } from "../data/use-torrents-shown";
 import { torrentsAvailable } from "../data/torrents-shown";
-import { uploadsAvailable } from "../data/posting-shown";
-import { useUploadPresence, useUploadShown } from "../data/use-posting-shown";
+import { useUploadShown } from "../data/use-posting-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
 import { Icon, type IconName } from "../components/icons";
@@ -668,16 +667,11 @@ const RailHead = memo(function RailHead({
 function SettingsPeek() {
   const t = useTranslate();
   const torrents = useTorrentsState();
-  const uploads = useUploadPresence();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   const items = useMemo(
     () =>
-      settingsRail(
-        t,
-        serverCount,
-        settingsPanels(torrentsAvailable(torrents), uploadsAvailable(uploads)),
-      ),
-    [t, serverCount, torrents, uploads],
+      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
+    [t, serverCount, torrents],
   );
   return (
     <PanelListBlock

@@ -14,7 +14,6 @@ import {
 } from "./PostProcessingPanel";
 import { ProvidersPanel } from "./ProvidersPanel";
 import { NetworkingPanel } from "./NetworkingPanel";
-import { PostingPanel } from "./PostingPanel";
 import { RssPanel } from "./RssPanel";
 import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
@@ -55,8 +54,6 @@ export interface PanelDefinition {
   icon: IconName;
   /** The torrents' own panel: there only while the server has torrents. */
   torrentOnly?: true;
-  /** Posting's own panel: there only while the server has uploads. */
-  uploadOnly?: true;
   Component: ComponentType;
 }
 
@@ -100,13 +97,6 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = [
     icon: "downloads",
     torrentOnly: true,
     Component: TorrentsPanel,
-  },
-  {
-    slug: "posting",
-    label: "next.settings.panel.posting",
-    icon: "post",
-    uploadOnly: true,
-    Component: PostingPanel,
   },
   {
     slug: "networking/overview",
@@ -203,33 +193,22 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = [
 ];
 
 /**
- * The panels there are: every one while the server has torrents and uploads,
- * and all but the torrents' or posting's own while it lacks them or has not
- * said. The rail, the search and a direct visit all go by this list, so a
+ * The panels there are: every one while the server has torrents, and all
+ * but the torrents' own while it lacks them or has not said. The rail, the search and a direct visit all go by this list, so a
  * panel left out of it is, to each of them, a panel that does not exist.
  */
-export function settingsPanels(
-  torrentsAvailable: boolean,
-  uploadsAvailable: boolean,
-): PanelDefinition[] {
+export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
   return withoutTorrentOnly(
     SETTINGS_PANELS,
     torrentsAvailable,
     (panel) => panel.torrentOnly === true,
-  ).filter((panel) => uploadsAvailable || panel.uploadOnly !== true);
+  );
 }
 
 /** Whether `slug` is a panel there only while the server has torrents. */
 export function isTorrentOnlyPanel(slug: string | undefined): boolean {
   return SETTINGS_PANELS.some(
     (panel) => panel.slug === slug && panel.torrentOnly === true,
-  );
-}
-
-/** Whether `slug` is a panel there only while the server has uploads. */
-export function isUploadOnlyPanel(slug: string | undefined): boolean {
-  return SETTINGS_PANELS.some(
-    (panel) => panel.slug === slug && panel.uploadOnly === true,
   );
 }
 

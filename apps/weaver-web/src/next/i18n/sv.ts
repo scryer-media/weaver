@@ -3430,7 +3430,6 @@ export const nextSv: LocaleDictionary = {
 
   // Posting
   "next.nav.upload": "Uppladdningar",
-  "next.settings.panel.posting": "Usenet-postning",
   "next.posting.saveFailed": "Postningsinställningen kunde inte sparas.",
   "next.posting.note": "Filer till Usenet, eller en ny torrent",
   "next.posting.tab.settings": "Standardvärden och profiler",
