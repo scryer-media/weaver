@@ -1089,6 +1089,16 @@ impl TorrentService {
         identity: Identity,
         terms: PeerTerms,
     ) {
+        #[cfg(any(test, feature = "test-support"))]
+        super::locked(&super::RESOLVE_TIERS).push((
+            job_id,
+            tracker_tiers.as_ref().map(|tiers| {
+                tiers
+                    .iter()
+                    .map(|tier| tier.iter().map(|tracker| tracker.url.to_string()).collect())
+                    .collect()
+            }),
+        ));
         let service = self.clone();
         let mut live = self.inner.live.lock().await;
         let Some(torrent) = live.get_mut(&job_id) else {

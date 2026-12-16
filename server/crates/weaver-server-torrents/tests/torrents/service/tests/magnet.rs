@@ -245,5 +245,13 @@ async fn a_magnet_keeps_the_first_trackers_up_to_its_bound() {
             .collect::<Vec<_>>(),
         kept
     );
+    // Its fetch is handed those it kept, one to a tier, not the link's own.
+    let handed: Vec<_> = crate::torrents::service::locked(&crate::torrents::service::RESOLVE_TIERS)
+        .iter()
+        .filter(|(job, _)| *job == job_id)
+        .map(|(_, tiers)| tiers.clone())
+        .collect();
+    let tiers: Vec<Vec<String>> = kept.iter().map(|url| vec![url.clone()]).collect();
+    assert_eq!(handed, [Some(tiers)]);
     rig.service.stop().await;
 }
