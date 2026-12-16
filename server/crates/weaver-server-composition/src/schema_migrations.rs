@@ -22,7 +22,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::path::{Path, PathBuf};
 use weaver_server_migrations::schema_migrations as runner;
 
+pub(crate) use weaver_server_migrations::schema_migrations::candidate_attributes_v160;
 pub(crate) mod egress_quotas_v53;
+pub(crate) use weaver_server_migrations::schema_migrations::history_attributes_v159;
 pub(crate) mod history_release_name_v87;
 pub(crate) mod history_retention_v89;
 pub(crate) mod history_search_key_v88;
@@ -34,6 +36,8 @@ pub(crate) mod proxy_resolver_v64;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 pub(crate) mod server_limit_v92;
+pub(crate) use weaver_server_migrations::schema_migrations::job_attributes_v157;
+pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_saved_peers_v156;
 pub mod torrent_private_v126;
@@ -163,10 +167,22 @@ async fn run_committed_prework(
     migration: &CompiledMigration,
 ) -> Result<(), StateError> {
     for step in &migration.steps {
-        if let CompiledMigrationStep::Rust { hook_id, .. } = step
-            && hook_id.as_str() == nzb_tables_v85::HOOK_ID
-        {
-            nzb_tables_v85::move_nzbs_in_committed_batches(pool).await?;
+        if let CompiledMigrationStep::Rust { hook_id, .. } = step {
+            if hook_id.as_str() == nzb_tables_v85::HOOK_ID {
+                nzb_tables_v85::move_nzbs_in_committed_batches(pool).await?;
+            } else if hook_id.as_str() == history_attributes_v159::HOOK_ID {
+                nzb_tables_v85::run_committed_batches(
+                    pool,
+                    nzb_tables_v85::CommittedBatches::HistoryAttributes,
+                )
+                .await?;
+            } else if hook_id.as_str() == candidate_attributes_v160::HOOK_ID {
+                nzb_tables_v85::run_committed_batches(
+                    pool,
+                    nzb_tables_v85::CommittedBatches::CandidateAttributes,
+                )
+                .await?;
+            }
         }
     }
     Ok(())
@@ -238,6 +254,15 @@ async fn run_rust_hook(
         torrent_saved_peers_v156::HOOK_ID => {
             torrent_saved_peers_v156::move_torrent_saved_peers(&mut SqlConn::Sqlite(tx)).await
         }
+        job_attributes_v157::HOOK_ID => {
+            job_attributes_v157::move_job_attributes(&mut SqlConn::Sqlite(tx)).await
+        }
+        rss_attributes_v158::HOOK_ID => {
+            rss_attributes_v158::move_rss_attributes(&mut SqlConn::Sqlite(tx)).await
+        }
+        // The committed prework moved every row before this transaction
+        // began, and the transaction begins only once it has finished.
+        history_attributes_v159::HOOK_ID | candidate_attributes_v160::HOOK_ID => Ok(()),
         other => Err(StateError::Database(format!(
             "unknown migration hook id '{other}'"
         ))),
@@ -1581,7 +1606,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 156);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 160);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2549,6 +2574,966 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(kept, 150);
+        pool.close().await;
+    }
+
+    // Migration 157 moves every queued job's and torrent's attributes to rows
+    // of their own, over more than a page of jobs: each list reads back as
+    // it was, duplicates, order and a record of full file names kept, one
+    // past the attribute bounds whole, one with elements that are not pairs
+    // as its pairs, and one that is null or not a list as none. Both columns
+    // and the queue's password index go.
+    #[tokio::test]
+    async fn sqlite_migration_157_moves_attributes_to_their_rows() {
+        use weaver_server_base::ingest::metadata::FULL_FILE_NAMES_METADATA_KEY;
+        use weaver_server_jobs::jobs::attribute_store::StoredAttributes;
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-job-attributes.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(156), true)
+            .await
+            .unwrap();
+        let pair = |key: &str, value: String| (key.to_owned(), value);
+        let record = r#"[{"name":"a.mkv","full_name":"A long name.mkv"},{"name":"b.nfo","full_name":"B.nfo"}]"#;
+        // By job id: duplicates in order, none, a record of full file names
+        // between two pairs, a list that does not read, a list past every
+        // bound, and a record written otherwise, an ordinary pair.
+        let stored = |job_id: i64| -> Option<String> {
+            let list = match job_id % 6 {
+                0 => vec![
+                    pair("drone", format!("{job_id}")),
+                    pair("Drone", "b".into()),
+                    pair("drone", format!("{job_id}")),
+                ],
+                1 => return None,
+                2 => vec![
+                    pair("x", "1".into()),
+                    pair(FULL_FILE_NAMES_METADATA_KEY, record.into()),
+                    pair("__weaver_validated_archive_password", "sealed".into()),
+                ],
+                3 if job_id % 12 == 3 => return Some("not a list".to_owned()),
+                3 => return Some(r#"[["a","1"],["broken"],7,["b","2"]]"#.to_owned()),
+                4 => (0..300)
+                    .map(|index| pair(&"k".repeat(300), format!("{index}")))
+                    .collect(),
+                _ => vec![pair(FULL_FILE_NAMES_METADATA_KEY, format!(" {record}"))],
+            };
+            Some(serde_json::to_string(&list).unwrap())
+        };
+        // A list's key and value pairs, any other element passed over.
+        let expected = |job_id: i64| -> Vec<(String, String)> {
+            match job_id % 12 {
+                3 => Vec::new(),
+                9 => vec![pair("a", "1".into()), pair("b", "2".into())],
+                _ => stored(job_id)
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
+            }
+        };
+        const QUEUED: i64 = 300;
+        for job_id in 1..=QUEUED {
+            sqlx::query(
+                "INSERT INTO active_jobs (job_id, nzb_hash, nzb_path, output_dir, status,
+                     download_state, post_state, run_state, created_at, metadata)
+                 VALUES (?, zeroblob(32), 'job.nzb', 'out', 'queued', 'queued', 'idle',
+                         'active', 1, ?)",
+            )
+            .bind(job_id)
+            .bind(stored(job_id))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for job_id in QUEUED + 1..=QUEUED + 12 {
+            sqlx::query(
+                "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state,
+                                       metadata)
+                 VALUES (?, ?, 'moved', 'metainfo', ?, 'queued', ?)",
+            )
+            .bind(job_id)
+            .bind(job_id.to_be_bytes().repeat(3)[..20].to_vec())
+            .bind(job_id)
+            .bind(stored(job_id))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(
+            "SELECT job_id, position, key, value FROM job_attributes ORDER BY job_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let names: Vec<(i64, i64, String, String)> = sqlx::query_as(
+            "SELECT job_id, position, name, full_name FROM job_full_file_names \
+             ORDER BY job_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for job_id in 1..=QUEUED + 12 {
+            let held = StoredAttributes {
+                rows: rows
+                    .iter()
+                    .filter(|row| row.0 == job_id)
+                    .map(|(_, position, key, value)| (*position, key.clone(), value.clone()))
+                    .collect(),
+                names: names
+                    .iter()
+                    .filter(|row| row.0 == job_id)
+                    .map(|(_, position, name, full_name)| {
+                        (
+                            *position,
+                            weaver_server_base::ingest::metadata::FullFileName {
+                                name: name.clone(),
+                                full_name: full_name.clone(),
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+            if job_id % 6 == 2 {
+                assert_eq!(held.names.len(), 2, "{job_id}");
+                assert_eq!(held.rows.len(), 2, "{job_id}");
+            }
+            assert_eq!(held.list(), expected(job_id), "{job_id}");
+        }
+        for table in ["active_jobs", "torrents"] {
+            assert_eq!(pragma_column_count(&pool, table, &["metadata"]).await, 0);
+        }
+        let index: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE name = 'idx_active_jobs_validated_archive_password'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(index, 0);
+        pool.close().await;
+    }
+
+    // Migration 158 moves each feed's and rule's attribute list to rows of
+    // its own, over more than a page of feeds: each list reads back as it
+    // was, duplicates and order kept, one past the attribute bounds whole,
+    // one with elements that are not pairs as its pairs, and one that is null
+    // or not a list as none. Both columns go, and a
+    // feed's removal takes its rows and its rules' rows with it.
+    #[tokio::test]
+    async fn sqlite_migration_158_moves_rss_attributes_to_their_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-rss-attributes.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(157), true)
+            .await
+            .unwrap();
+        let pair = |key: &str, value: String| (key.to_owned(), value);
+        let stored = |id: i64| -> Option<String> {
+            let list = match id % 5 {
+                0 => vec![
+                    pair("drone", format!("{id}")),
+                    pair("Drone", "b".into()),
+                    pair("drone", format!("{id}")),
+                ],
+                1 => return None,
+                2 => return Some(r#"[["a","1"],["broken"],{"k":"v"},["b","2"]]"#.to_owned()),
+                3 => (0..300)
+                    .map(|index| pair(&"k".repeat(300), format!("{index}")))
+                    .collect(),
+                _ => return Some("not a list".to_owned()),
+            };
+            Some(serde_json::to_string(&list).unwrap())
+        };
+        // A list's key and value pairs, any other element passed over.
+        let expected = |id: i64| -> Vec<(String, String)> {
+            if id % 5 == 2 {
+                return vec![pair("a", "1".into()), pair("b", "2".into())];
+            }
+            stored(id)
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        };
+        const FEEDS: i64 = 300;
+        for id in 1..=FEEDS {
+            sqlx::query(
+                "INSERT INTO rss_feeds (id, name, url, default_metadata) VALUES (?, 'f', 'u', ?)",
+            )
+            .bind(id)
+            .bind(stored(id))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO rss_rules (id, feed_id, sort_order, action, metadata)
+                 VALUES (?, ?, 0, 'accept', ?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(stored(id + 2))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        for (table, owner, shift) in [
+            ("rss_feed_attributes", "feed_id", 0),
+            ("rss_rule_attributes", "rule_id", 2),
+        ] {
+            let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT {owner}, position, key, value FROM {table} ORDER BY {owner}, position"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            for id in 1..=FEEDS {
+                let held: Vec<(i64, String, String)> = rows
+                    .iter()
+                    .filter(|row| row.0 == id)
+                    .map(|(_, position, key, value)| (*position, key.clone(), value.clone()))
+                    .collect();
+                assert!(
+                    held.iter()
+                        .enumerate()
+                        .all(|(index, row)| row.0 == index as i64),
+                    "{table} {id}"
+                );
+                let list: Vec<(String, String)> = held
+                    .into_iter()
+                    .map(|(_, key, value)| (key, value))
+                    .collect();
+                assert_eq!(list, expected(id + shift), "{table} {id}");
+            }
+        }
+        assert_eq!(
+            pragma_column_count(&pool, "rss_feeds", &["default_metadata"]).await,
+            0
+        );
+        assert_eq!(
+            pragma_column_count(&pool, "rss_rules", &["metadata"]).await,
+            0
+        );
+
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Feed 3 holds 300 rows and its rule 3 holds three.
+        sqlx::query("DELETE FROM rss_feeds WHERE id = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (table, owner) in [
+            ("rss_feed_attributes", "feed_id"),
+            ("rss_rule_attributes", "rule_id"),
+        ] {
+            let left: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE {owner} = 3"
+            )))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(left, 0, "{table}");
+        }
+        pool.close().await;
+    }
+
+    // Migration 158's pages stop at 16 MiB of lists: two lists that fill the
+    // bound exactly share a page, one past it starts the next, a list larger
+    // than the bound is a page alone, and the feeds after each cut still
+    // move. Every list reads back whole.
+    #[tokio::test]
+    async fn sqlite_migration_158_moves_lists_across_its_byte_bound() {
+        const MIB: usize = 1024 * 1024;
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("rss-page-bound.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(157), true)
+            .await
+            .unwrap();
+        // `[["k","…"]]` is ten bytes beside its value.
+        let list = |bytes: usize| -> String {
+            let text = serde_json::to_string(&vec![("k", "v".repeat(bytes - 10))]).unwrap();
+            assert_eq!(text.len(), bytes);
+            text
+        };
+        let sizes = [
+            8 * MIB,
+            8 * MIB,
+            8 * MIB + 1,
+            16 * MIB + 1,
+            16,
+            16 * MIB,
+            16,
+        ];
+        for (index, size) in sizes.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO rss_feeds (id, name, url, default_metadata) VALUES (?, 'f', 'u', ?)",
+            )
+            .bind(index as i64 + 1)
+            .bind(list(*size))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT feed_id, position, key, CAST(length(value) AS INTEGER) \
+               FROM rss_feed_attributes ORDER BY feed_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let expected: Vec<(i64, i64, String, i64)> = sizes
+            .iter()
+            .enumerate()
+            .map(|(index, size)| (index as i64 + 1, 0, "k".to_owned(), *size as i64 - 10))
+            .collect();
+        assert_eq!(rows, expected);
+        pool.close().await;
+    }
+
+    // Migration 159 moves each finished job's attribute list to rows of its
+    // own, over more than a page of jobs and after a run cut short one page
+    // in: every pair at its index, duplicates and order kept, each marked
+    // public as the History filters judge it, and a list that is null or does
+    // not read as none. The column and the old table go, the filters find
+    // exactly the jobs the old table found, through their indexes, and a
+    // job's removal takes its rows.
+    #[tokio::test]
+    async fn sqlite_migration_159_moves_history_attributes_to_their_rows() {
+        use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine};
+        use weaver_server_history::history::model::{
+            HistoryFilter, HistoryMetadataEquals, HistoryOrder, HistoryOrderKey,
+        };
+        use weaver_server_history::history::queries::{
+            append_history_from_clause, append_history_pagination,
+            append_history_row_filter_predicates, history_list_order_sql, history_order_sql,
+        };
+        use weaver_server_jobs::jobs::attributes::is_public_history_attribute_key;
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-history-attributes.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(158), true)
+            .await
+            .unwrap();
+        let pair = |key: &str, value: String| (key.to_owned(), value);
+        let stored = |id: i64| -> Option<String> {
+            let list = match id % 6 {
+                0 => vec![
+                    pair("drone", format!("{}", id % 4)),
+                    pair("Drone", "b".into()),
+                    pair("drone", format!("{}", id % 4)),
+                    pair("__weaver_diagnostic_source_job_id", "1".into()),
+                    pair("weaver.full_file_names", "[]".into()),
+                    pair("*scryer_title_id", format!("t{}", id % 3)),
+                ],
+                1 => return None,
+                2 => return Some(r#"[["a","1"],["broken"],["b","2"],["a","1"]]"#.to_owned()),
+                3 => (0..300)
+                    .map(|index| pair(&"k".repeat(300), format!("{}", index % 7)))
+                    .collect(),
+                4 => return Some("not a list".to_owned()),
+                _ => vec![
+                    pair("rss.item_url", format!("https://feed.invalid/{id}")),
+                    pair("*scryer_title_id", format!("t{}", id % 3)),
+                    pair("drone", "x".into()),
+                ],
+            };
+            Some(serde_json::to_string(&list).unwrap())
+        };
+        // A list's key and value pairs, any other element passed over.
+        let expected = |id: i64| -> Vec<(String, String)> {
+            if id % 6 == 2 {
+                return vec![
+                    pair("a", "1".into()),
+                    pair("b", "2".into()),
+                    pair("a", "1".into()),
+                ];
+            }
+            stored(id)
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        };
+        const JOBS: i64 = 300;
+        for id in 1..=JOBS {
+            let completed_at = 1_000 + (id * 7) % 50;
+            sqlx::query(
+                "INSERT INTO job_history
+                    (job_id, name, status, total_bytes, downloaded_bytes,
+                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
+                     failed_bytes, health, created_at, completed_at, metadata,
+                     category)
+                 VALUES (?, 'history', 'complete', 1, 1, 0, 0, 0, 1000, 10, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(completed_at)
+            .bind(stored(id))
+            .bind(if id % 4 < 2 { "tv" } else { "movies" })
+            .execute(&pool)
+            .await
+            .unwrap();
+            // The old table, as its writer kept it: public pairs once each.
+            let public: std::collections::BTreeSet<(String, String)> = expected(id)
+                .into_iter()
+                .filter(|(key, _)| is_public_history_attribute_key(key))
+                .collect();
+            for (key, value) in public {
+                sqlx::query(
+                    "INSERT INTO job_history_attributes (job_id, key, value, completed_at)
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(id)
+                .bind(key)
+                .bind(value)
+                .bind(completed_at)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+
+        let order = history_order_sql(HistoryFilter::default().order, SqlEngine::Sqlite);
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        // Each filter: a pair, a key, and a category beside them. Jobs of
+        // kind 0 and 2 hold a public pair twice, and many jobs share a
+        // finish time.
+        type Filter<'a> = (Option<(&'a str, &'a str)>, Option<&'a str>, Option<&'a str>);
+        let filters: Vec<Filter> = vec![
+            (Some(("drone", "0")), None, None),
+            (Some(("drone", "x")), None, None),
+            (Some(("Drone", "b")), None, None),
+            (Some(("a", "1")), None, None),
+            (Some(("*scryer_title_id", "t2")), Some("drone"), None),
+            (Some(("*scryer_title_id", "t0")), Some("Drone"), None),
+            (Some(("*scryer_title_id", "t2")), Some("Drone"), None),
+            (Some(("rss.item_url", "https://feed.invalid/5")), None, None),
+            (None, Some("drone"), None),
+            (None, Some("b"), None),
+            (None, Some("*scryer_title_id"), None),
+            (None, Some("__weaver_diagnostic_source_job_id"), None),
+            (None, Some("weaver.full_file_names"), None),
+            (None, Some("k"), None),
+            (Some(("drone", "x")), None, Some("tv")),
+            (Some(("a", "1")), None, Some("movies")),
+            (Some(("*scryer_title_id", "t2")), Some("drone"), Some("tv")),
+            (None, Some("drone"), Some("movies")),
+            (None, Some("a"), Some("tv")),
+        ];
+        // The filters' SQL before this migration, over the old table.
+        let old_sql = |(equals, has, category): Filter| -> String {
+            let category = category
+                .map(|category| format!(" AND h.category = {}", quoted(category)))
+                .unwrap_or_default();
+            match (equals, has) {
+                (Some((key, value)), has) => {
+                    let mut sql = format!(
+                        "SELECT h.job_id FROM job_history_attributes a
+                           JOIN job_history h ON h.job_id = a.job_id
+                          WHERE a.key = {} AND a.value = {}",
+                        quoted(key),
+                        quoted(value)
+                    );
+                    if let Some(has) = has.filter(|has| *has != key) {
+                        sql.push_str(&format!(
+                            " AND EXISTS (SELECT 1 FROM job_history_attributes ak
+                                           WHERE ak.job_id = h.job_id AND ak.key = {})",
+                            quoted(has)
+                        ));
+                    }
+                    format!("{sql}{category}{order}")
+                }
+                (None, Some(key)) => format!(
+                    "SELECT h.job_id FROM (SELECT DISTINCT job_id FROM job_history_attributes
+                                            WHERE key = {}) a
+                       JOIN job_history h ON h.job_id = a.job_id WHERE 1=1{category}{order}",
+                    quoted(key)
+                ),
+                (None, None) => unreachable!(),
+            }
+        };
+        let ids = |rows: Vec<(i64,)>| rows.into_iter().map(|(id,)| id).collect::<Vec<_>>();
+        let mut before = Vec::new();
+        for filter in &filters {
+            let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(old_sql(*filter)))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            before.push(ids(rows));
+        }
+        assert_eq!(
+            before.iter().map(Vec::len).collect::<Vec<_>>(),
+            [
+                25, 50, 50, 50, 50, 50, 0, 0, 100, 50, 100, 0, 0, 0, 25, 25, 25, 50, 25
+            ],
+            "found by each filter"
+        );
+
+        // A run cut short after its first page, committed.
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            let mut sql = SqlConn::Sqlite(&mut conn);
+            let after = history_attributes_v159::prepare(&mut sql).await.unwrap();
+            assert_eq!(after, i64::MIN);
+            let last = history_attributes_v159::move_page(&mut sql, after)
+                .await
+                .unwrap();
+            assert_eq!(last, Some(history_attributes_v159::PAGE_ROWS));
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: Vec<(i64, i64, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT job_id, position, key, value, public, completed_at \
+               FROM job_history_attributes ORDER BY job_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for id in 1..=JOBS {
+            let held: Vec<&(i64, i64, String, String, i64, i64)> =
+                rows.iter().filter(|row| row.0 == id).collect();
+            assert!(
+                held.iter()
+                    .enumerate()
+                    .all(|(index, row)| row.1 == index as i64
+                        && row.5 == 1_000 + (id * 7) % 50
+                        && row.4 == i64::from(is_public_history_attribute_key(&row.2))),
+                "{id}"
+            );
+            let list: Vec<(String, String)> = held
+                .iter()
+                .map(|row| (row.2.clone(), row.3.clone()))
+                .collect();
+            assert_eq!(list, expected(id), "{id}");
+        }
+        let private: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT DISTINCT key, public FROM job_history_attributes \
+              WHERE key IN ('__weaver_diagnostic_source_job_id', 'weaver.full_file_names', \
+                            'rss.item_url') ORDER BY key",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            private,
+            vec![
+                ("__weaver_diagnostic_source_job_id".to_owned(), 0),
+                ("rss.item_url".to_owned(), 0),
+                ("weaver.full_file_names".to_owned(), 0),
+            ]
+        );
+        assert_eq!(
+            pragma_column_count(&pool, "job_history", &["metadata"]).await,
+            0
+        );
+        let names: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM sqlite_master \
+              WHERE name LIKE '%job_history_attributes%' OR name LIKE '%validated_archive%' \
+              ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let names: Vec<String> = names.into_iter().map(|(name,)| name).collect();
+        assert_eq!(
+            names,
+            [
+                "idx_job_history_attributes_key_completed_job",
+                "idx_job_history_attributes_key_value_completed_job",
+                "idx_job_history_attributes_validated_archive_password",
+                "job_history_attributes",
+                "sqlite_autoindex_job_history_attributes_1",
+            ]
+        );
+
+        // The filters as the History list now runs them.
+        let new_filter = |(equals, has, category): Filter,
+                          limit: Option<u32>,
+                          offset: Option<u32>,
+                          order: HistoryOrder| HistoryFilter {
+            metadata_equals: equals.map(|(key, value)| HistoryMetadataEquals {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            }),
+            metadata_has_key: has.map(str::to_owned),
+            category: category.map(str::to_owned),
+            statuses: Some(vec!["complete".to_owned()]),
+            limit,
+            offset,
+            order,
+            ..HistoryFilter::default()
+        };
+        let new_sql = |filter: HistoryFilter| {
+            let mut sql = String::from("SELECT h.job_id FROM ");
+            let mut args = Vec::new();
+            append_history_from_clause(&mut sql, &mut args, &filter);
+            append_history_row_filter_predicates(&mut sql, &mut args, &filter, SqlEngine::Sqlite);
+            sql.push_str(&history_list_order_sql(&filter, SqlEngine::Sqlite));
+            append_history_pagination(&mut sql, &mut args, &filter);
+            for arg in args {
+                let literal = match arg {
+                    SqlArg::Text(text) => quoted(&text),
+                    SqlArg::I64(value) => value.to_string(),
+                    other => panic!("{other:?}"),
+                };
+                sql = sql.replacen("{}", &literal, 1);
+            }
+            sql
+        };
+        let newest = HistoryOrder::default();
+        let oldest = HistoryOrder {
+            descending: false,
+            ..newest
+        };
+        let by_name = HistoryOrder {
+            key: HistoryOrderKey::Name,
+            ..newest
+        };
+        let fetch = |sql: String| {
+            let pool = pool.clone();
+            async move {
+                let rows: Vec<(i64,)> = sqlx::query_as(AssertSqlSafe(sql))
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                ids(rows)
+            }
+        };
+        for (filter, found) in filters.iter().zip(&before) {
+            // The whole list, then pages of 7 that cut through jobs sharing
+            // a finish time: each the old list's slice.
+            assert_eq!(
+                &fetch(new_sql(new_filter(*filter, None, None, newest))).await,
+                found,
+                "{filter:?}"
+            );
+            for offset in (0..found.len() + 7).step_by(7) {
+                let page = fetch(new_sql(new_filter(
+                    *filter,
+                    Some(7),
+                    Some(offset as u32),
+                    newest,
+                )))
+                .await;
+                let end = (offset + 7).min(found.len());
+                assert_eq!(page, found[offset.min(end)..end], "{filter:?} at {offset}");
+            }
+            // Oldest first is the old list's reverse: the order is total.
+            let mut reversed = found.clone();
+            reversed.reverse();
+            assert_eq!(
+                fetch(new_sql(new_filter(*filter, None, None, oldest))).await,
+                reversed,
+                "{filter:?}"
+            );
+            // Another order holds the same jobs.
+            let mut named = fetch(new_sql(new_filter(*filter, None, None, by_name))).await;
+            named.sort_unstable();
+            let mut sorted = found.clone();
+            sorted.sort_unstable();
+            assert_eq!(named, sorted, "{filter:?}");
+        }
+
+        // A page of either filter comes off its partial index in the
+        // index's own order, a job's later copies of the pair passed over by
+        // the job's key and the job read by its own: no sort, no table scan,
+        // with or without the other filters.
+        for (filter, index) in [
+            (
+                (Some(("drone", "0")), None, None),
+                "idx_job_history_attributes_key_value_completed_job",
+            ),
+            (
+                (Some(("drone", "x")), Some("*scryer_title_id"), Some("tv")),
+                "idx_job_history_attributes_key_value_completed_job",
+            ),
+            (
+                (None, Some("drone"), None),
+                "idx_job_history_attributes_key_completed_job",
+            ),
+            (
+                (None, Some("drone"), Some("movies")),
+                "idx_job_history_attributes_key_completed_job",
+            ),
+        ] {
+            for order in [newest, oldest] {
+                let statement = new_sql(new_filter(filter, Some(50), Some(7), order));
+                let plan = explain(&pool, &statement).await;
+                eprintln!("plan {filter:?} {order:?}: {plan:?}");
+                assert!(
+                    plan.first().is_some_and(
+                        |step| step.starts_with(&format!("SEARCH a USING INDEX {index} ("))
+                    ),
+                    "{statement}: {plan:?}"
+                );
+                assert!(
+                    plan.iter().any(|step| step
+                        == "SEARCH d USING INDEX sqlite_autoindex_job_history_attributes_1 \
+                            (job_id=? AND position<?)"),
+                    "{statement}: {plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .any(|step| step == "SEARCH h USING INTEGER PRIMARY KEY (rowid=?)"),
+                    "{statement}: {plan:?}"
+                );
+                assert!(
+                    !plan
+                        .iter()
+                        .any(|step| step.starts_with("SCAN") || step.contains("TEMP B-TREE")),
+                    "{statement}: {plan:?}"
+                );
+            }
+        }
+        let page: Vec<i64> = (1..=50).collect();
+        for (statement, _) in weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+            .reads(SqlEngine::Sqlite, &page)
+        {
+            let mut statement = statement;
+            for id in &page {
+                statement = statement.replacen("{}", &id.to_string(), 1);
+            }
+            let plan = explain(&pool, &statement).await;
+            eprintln!("plan page read: {plan:?}");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|step| step.starts_with("SCAN") || step.contains("TEMP B-TREE")),
+                "{statement}: {plan:?}"
+            );
+        }
+
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Job 3 holds 300 rows.
+        sqlx::query("DELETE FROM job_history WHERE job_id = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_history_attributes WHERE job_id = 3")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+        pool.close().await;
+    }
+
+    // Migration 160 moves each duplicate candidate's attribute list to rows
+    // of its own, over more than a page of candidates and after a run cut
+    // short one page in: every pair at its index, duplicates and order kept,
+    // and a list that is null or does not read as none. The column goes, and
+    // a candidate's removal takes its rows.
+    #[tokio::test]
+    async fn sqlite_migration_160_moves_candidate_attributes_to_their_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-candidate-attributes.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(159), true)
+            .await
+            .unwrap();
+        let pair = |key: &str, value: String| (key.to_owned(), value);
+        let stored = |id: i64| -> Option<String> {
+            let list = match id % 5 {
+                0 => vec![
+                    pair("drone", format!("{}", id % 4)),
+                    pair("Drone", "b".into()),
+                    pair("drone", format!("{}", id % 4)),
+                    pair("*scryer_title_id", format!("t{}", id % 3)),
+                ],
+                1 => return None,
+                2 => return Some(r#"[["a","1"],["broken"],["b","2"],["a","1"]]"#.to_owned()),
+                3 => (0..300)
+                    .map(|index| pair(&"k".repeat(300), format!("{}", index % 7)))
+                    .collect(),
+                _ => return Some("not a list".to_owned()),
+            };
+            Some(serde_json::to_string(&list).unwrap())
+        };
+        let expected = |id: i64| -> Vec<(String, String)> {
+            if id % 5 == 2 {
+                return vec![
+                    pair("a", "1".into()),
+                    pair("b", "2".into()),
+                    pair("a", "1".into()),
+                ];
+            }
+            stored(id)
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        };
+        const JOBS: i64 = 300;
+        sqlx::query(
+            "INSERT INTO semantic_duplicate_groups (group_id, normalized_key, created_at, updated_at)
+             VALUES (1, 'release', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for id in 1..=JOBS {
+            sqlx::query(
+                "INSERT INTO duplicate_job_snapshots
+                    (job_id, lifecycle, normalized_name, admission_action, origin,
+                     created_at, updated_at)
+                 VALUES (?, 'succeeded', ?, 'accept', 'api', 1, 1)",
+            )
+            .bind(id)
+            .bind(format!("release-{id}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO semantic_duplicate_candidates
+                    (job_id, group_id, score, candidate_state, source_metadata_json,
+                     created_at, updated_at)
+                 VALUES (?, 1, ?, 'parked', ?, 1, 1)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(stored(id))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // A run cut short after its first page, committed.
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            let mut sql = SqlConn::Sqlite(&mut conn);
+            let after = candidate_attributes_v160::prepare(&mut sql).await.unwrap();
+            assert_eq!(after, i64::MIN);
+            let last = candidate_attributes_v160::move_page(&mut sql, after)
+                .await
+                .unwrap();
+            assert_eq!(last, Some(candidate_attributes_v160::PAGE_ROWS));
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: Vec<(i64, i64, String, String)> = sqlx::query_as(
+            "SELECT job_id, position, key, value \
+               FROM semantic_duplicate_candidate_attributes ORDER BY job_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for id in 1..=JOBS {
+            let held: Vec<&(i64, i64, String, String)> =
+                rows.iter().filter(|row| row.0 == id).collect();
+            assert!(
+                held.iter()
+                    .enumerate()
+                    .all(|(index, row)| row.1 == index as i64),
+                "{id}"
+            );
+            let list: Vec<(String, String)> = held
+                .iter()
+                .map(|row| (row.2.clone(), row.3.clone()))
+                .collect();
+            assert_eq!(list, expected(id), "{id}");
+        }
+        assert_eq!(
+            pragma_column_count(
+                &pool,
+                "semantic_duplicate_candidates",
+                &["source_metadata_json"]
+            )
+            .await,
+            0
+        );
+
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Candidate 3 holds 300 rows; its snapshot's removal takes it.
+        sqlx::query("DELETE FROM duplicate_job_snapshots WHERE job_id = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM semantic_duplicate_candidate_attributes WHERE job_id = 3",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+        pool.close().await;
+    }
+
+    // A job's attributes and full file names are read, replaced and deleted
+    // by their key, and the password lookup and RSS pages by the key's
+    // index: no table scan and no sort of their own.
+    #[tokio::test]
+    async fn job_attributes_are_read_by_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("attributes.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for query in [
+            "SELECT job_id AS owner, position, key, value FROM job_attributes \
+             WHERE job_id = 7 ORDER BY position",
+            "SELECT job_id AS owner, position, key, value FROM job_attributes \
+             WHERE job_id IN (7, 8, 9) ORDER BY job_id, position",
+            "SELECT job_id, position, name, full_name FROM job_full_file_names \
+             WHERE job_id IN (7, 8, 9) ORDER BY job_id, position",
+            "DELETE FROM job_attributes WHERE job_id = 7 AND position >= 3",
+            "DELETE FROM job_attributes WHERE job_id IN (7, 8)",
+            "DELETE FROM job_full_file_names WHERE job_id = 7 AND position IN (1, 2)",
+            weaver_server_jobs::jobs::archive_password::VALIDATED_ARCHIVE_PASSWORD_ACTIVE_SQL,
+            "SELECT DISTINCT a.job_id FROM job_attributes a \
+              WHERE a.key IN ('rss.item_url', 'rss.item_id') AND a.job_id > 7 \
+                AND EXISTS (SELECT 1 FROM active_jobs o WHERE o.job_id = a.job_id) \
+              ORDER BY a.job_id LIMIT 64",
+            "SELECT feed_id AS owner, position, key, value FROM rss_feed_attributes \
+             WHERE feed_id IN (7, 8, 9) ORDER BY feed_id, position",
+            "SELECT rule_id AS owner, position, key, value FROM rss_rule_attributes \
+             WHERE rule_id = 7 ORDER BY position",
+            "DELETE FROM rss_rule_attributes WHERE rule_id = 7 AND position >= 3",
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{query}: {plan:?}"
+            );
+            if !query.contains("DISTINCT") {
+                assert!(
+                    !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
         pool.close().await;
     }
 

@@ -154,7 +154,7 @@ impl NzbOutline {
                 files,
                 total_bytes,
                 category,
-                metadata,
+                metadata: metadata.into(),
             },
             FileSummaries(summaries),
         )
@@ -212,8 +212,6 @@ fn stream_stored_nzb(
     bytes: &[u8],
     mut keep: impl FnMut(NzbFile),
 ) -> Result<NzbMeta, PersistedNzbError> {
-    #[cfg(any(test, feature = "test-support"))]
-    super::NZB_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let on_file = |file| {
         keep(file);
         Ok(())

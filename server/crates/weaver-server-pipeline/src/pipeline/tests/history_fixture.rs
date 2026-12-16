@@ -457,9 +457,8 @@ pub fn fill_finished_history(pipeline: &Pipeline, base_job_id: u64) {
     pipeline.shared_state.queue.write(|inner| {
         let history = (0..crate::jobs::FINISHED_JOBS_RUNTIME_CAP)
             .map(|offset| finished_job_info(JobId(base_job_id + offset as u64)))
-            .collect::<Vec<_>>()
-            .into();
-        pipeline.shared_state.queue.replace_history(inner, history);
+            .collect::<Vec<_>>();
+        pipeline.shared_state.queue.set_history(inner, history);
         crate::pipeline::queue::Change::changed(())
     });
 }

@@ -231,7 +231,7 @@ mod tests {
             nzb_path: None,
             created_at: completed_at - 10,
             completed_at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,

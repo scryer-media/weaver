@@ -17,6 +17,7 @@ use crate::settings::queries::SettingsQueries;
 use std::collections::BTreeMap;
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
 
@@ -68,7 +69,7 @@ impl JobNameRecord {
             category: job.category.clone(),
             output_dir: job.output_dir.clone(),
             hash: job.job_hash.map(|hash| hex(&hash)),
-            metadata: job.metadata.clone(),
+            metadata: job.metadata.to_vec(),
             ..Self::default()
         }
     }
@@ -105,18 +106,6 @@ pub struct DiagnosticNzbSize {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-// A metadata column as stored: a JSON list of key and value pairs. A column
-// that is not one fails the read, so no value is silently left out.
-fn metadata_pairs(raw: Option<String>) -> Result<Vec<(String, String)>, StateError> {
-    match raw {
-        None => Ok(Vec::new()),
-        Some(raw) if raw.trim().is_empty() => Ok(Vec::new()),
-        Some(raw) => serde_json::from_str(&raw).map_err(|error| {
-            StateError::Database(format!("a job's metadata could not be read: {error}"))
-        }),
-    }
 }
 
 // A predicate on a `job_id` column, with its arguments: a range of ids, or a
@@ -267,7 +256,7 @@ impl JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries for SqlDatabase {
             let filter: Box<dyn Fn(&str) -> JobFilter + Send> = match jobs {
                 Owned::ActiveAfter(after) => {
                     let sql = format!(
-                        "SELECT job_id, nzb_hash, nzb_path, output_dir, category, metadata
+                        "SELECT job_id, nzb_hash, nzb_path, output_dir, category
                            FROM active_jobs WHERE job_id > {{}} ORDER BY job_id LIMIT {page}"
                     );
                     let rows =
@@ -282,11 +271,34 @@ impl JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries for SqlDatabase {
                         job.nzb_path = Some(row.text("nzb_path")?);
                         job.output_dir = Some(row.text("output_dir")?);
                         job.category = row.opt_text("category")?;
-                        job.metadata = metadata_pairs(row.opt_text("metadata")?)?;
                     }
                     let Some(&last) = out.active_ids.last() else {
                         return Ok(out);
                     };
+                    // The page's attributes: its rows and its file names,
+                    // a statement each by their key.
+                    let ids: Vec<i64> = out.active_ids.iter().map(|id| *id as i64).collect();
+                    for (id, list) in weaver_server_jobs::jobs::attribute_store::load_lists(
+                        AttributeReader::Store(&datastore),
+                        &ids,
+                    )
+                    .await?
+                    {
+                        out.jobs.entry(id as u64).or_default().metadata = list;
+                    }
+                    let engine = datastore.engine();
+                    out.statements.extend(
+                        weaver_server_db::persistence::attribute_rows::JOB_ATTRIBUTES
+                            .reads(engine, &ids)
+                            .into_iter()
+                            .map(|(sql, _)| sql),
+                    );
+                    out.statements
+                        .extend(ids.chunks(max_rows_for_engine(engine, 1)).map(|chunk| {
+                            weaver_server_jobs::jobs::attribute_store::full_file_names_read(
+                                chunk.len(),
+                            )
+                        }));
                     out.last_active = Some(last);
                     Box::new(move |column| JobFilter::range(column, after, last))
                 }
@@ -296,7 +308,7 @@ impl JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries for SqlDatabase {
                     }
                     let history = JobFilter::list("job_id", &ids);
                     let sql = format!(
-                        "SELECT job_id, job_hash, name, category, output_dir, nzb_path, metadata
+                        "SELECT job_id, job_hash, name, category, output_dir, nzb_path
                            FROM job_history WHERE {} ORDER BY job_id",
                         history.sql
                     );
@@ -310,11 +322,10 @@ impl JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries for SqlDatabase {
                         job.category = row.opt_text("category")?;
                         job.output_dir = row.opt_text("output_dir")?;
                         job.nzb_path = row.opt_text("nzb_path")?;
-                        job.metadata = metadata_pairs(row.opt_text("metadata")?)?;
                     }
                     let sql = format!(
                         "SELECT job_id, key, value FROM job_history_attributes
-                          WHERE {} ORDER BY job_id, key, value",
+                          WHERE {} ORDER BY job_id, position",
                         history.sql
                     );
                     let rows = SqlRuntime::fetch_all(exec(), &sql, &history.args).await?;
@@ -483,12 +494,13 @@ pub mod reference {
         format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {active})
              INSERT INTO active_jobs (job_id, nzb_hash, nzb_path, output_dir, status,
-                 download_state, post_state, run_state, created_at, category, metadata)
+                 download_state, post_state, run_state, created_at, category)
              SELECT i * 2, zeroblob(32), '/srv/seed-nzbs/Seed.Job.' || (i * 2) || '.nzb',
                     '/srv/seed-complete/Seed.Job.' || (i * 2), 'queued', 'queued', 'idle',
-                    'active', 1, 'seedcat',
-                    '[[\"request\",\"Seed Request ' || (i * 2) || '\"]]'
+                    'active', 1, 'seedcat'
                FROM n;
+             INSERT INTO job_attributes (job_id, position, key, value)
+             SELECT job_id, 0, 'request', 'Seed Request ' || job_id FROM active_jobs;
              WITH RECURSIVE f(k) AS (SELECT 0 UNION ALL SELECT k + 1 FROM f WHERE k + 1 < {files})
              INSERT INTO active_files (job_id, file_index, filename, md5)
              SELECT a.job_id, f.k, 'Seed.Job.' || a.job_id || '.part' || f.k || '.rar', zeroblob(16)
@@ -518,8 +530,9 @@ pub mod reference {
              SELECT i * 2 - 1, 'Seed.History.' || (i * 2 - 1), 'completed',
                     '/srv/seed-nzbs/Seed.History.' || (i * 2 - 1) || '.nzb', 1, i
                FROM n;
-             INSERT INTO job_history_attributes (job_id, key, value, completed_at)
-             SELECT job_id, 'request', 'Seed Attribute ' || job_id, completed_at FROM job_history;
+             INSERT INTO job_history_attributes (job_id, position, key, value, public, completed_at)
+             SELECT job_id, 0, 'request', 'Seed Attribute ' || job_id, 1, completed_at
+               FROM job_history;
              INSERT INTO duplicate_job_snapshots (job_id, lifecycle, normalized_name,
                  admission_action, origin, created_at, updated_at)
              SELECT job_id, 'active', 'seed normalized ' || job_id, 'admit', 'test', 1, 1
@@ -576,10 +589,11 @@ pub mod reference {
                     }
                 };
                 let mut jobs: BTreeMap<u64, JobNameRecord> = BTreeMap::new();
+                let mut active = Vec::new();
                 for row in tx
                     .fetch_all(
                         &format!(
-                            "SELECT job_id, job_hash, name, category, output_dir, nzb_path, metadata
+                            "SELECT job_id, job_hash, name, category, output_dir, nzb_path
                            FROM job_history WHERE {recent}"
                         ),
                         &[],
@@ -592,13 +606,12 @@ pub mod reference {
                     job.category = row.opt_text("category")?;
                     job.output_dir = row.opt_text("output_dir")?;
                     job.nzb_path = row.opt_text("nzb_path")?;
-                    job.metadata = metadata_pairs(row.opt_text("metadata")?)?;
                 }
                 for row in tx
                     .fetch_all(
                         &format!(
                             "SELECT job_id, key, value FROM job_history_attributes
-                          WHERE {recent} ORDER BY job_id, key, value"
+                          WHERE {recent} ORDER BY job_id, position"
                         ),
                         &[],
                     )
@@ -611,7 +624,7 @@ pub mod reference {
                 }
                 for row in tx
                     .fetch_all(
-                        "SELECT job_id, nzb_hash, nzb_path, output_dir, category, metadata
+                        "SELECT job_id, nzb_hash, nzb_path, output_dir, category
                        FROM active_jobs",
                         &[],
                     )
@@ -622,7 +635,16 @@ pub mod reference {
                     job.nzb_path = Some(row.text("nzb_path")?);
                     job.output_dir = Some(row.text("output_dir")?);
                     job.category = row.opt_text("category")?;
-                    job.metadata = metadata_pairs(row.opt_text("metadata")?)?;
+                    job.metadata = Vec::new();
+                    active.push(row.i64("job_id")?);
+                }
+                for (id, list) in weaver_server_jobs::jobs::attribute_store::load_lists(
+                    weaver_server_db::persistence::attribute_rows::AttributeReader::Tx(&mut tx),
+                    &active,
+                )
+                .await?
+                {
+                    jobs.entry(id as u64).or_default().metadata = list;
                 }
                 for row in tx
                     .fetch_all(

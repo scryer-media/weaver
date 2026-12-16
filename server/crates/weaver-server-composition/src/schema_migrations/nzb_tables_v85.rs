@@ -197,12 +197,21 @@ mod tests {
         Option<String>,
     );
 
+    // The narrow columns, the attributes as the list they were stored as
+    // before they had rows of their own.
     async fn narrow(pool: &SqlitePool) -> Vec<Narrow> {
-        sqlx::query_as(
+        let metadata = if has_column(pool, "active_jobs", "metadata").await {
+            "metadata"
+        } else {
+            "(SELECT json_group_array(json_array(key, value)) FROM (
+                 SELECT key, value FROM job_attributes AS a
+                  WHERE a.job_id = active_jobs.job_id ORDER BY position))"
+        };
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT job_id, nzb_hash, nzb_path, queue_position, nzb_title, nzb_password,
-                    nzb_files, metadata
-             FROM active_jobs ORDER BY job_id",
-        )
+                    nzb_files, {metadata}
+             FROM active_jobs ORDER BY job_id"
+        )))
         .fetch_all(pool)
         .await
         .unwrap()
@@ -245,9 +254,9 @@ mod tests {
             // `release_name`, `search_key`, the archive columns, the download
             // summary, the swept stamp, the protocol, the incomplete files'
             // mark and the completed files' root are added after 85 and filled
-            // by their own steps.
+            // by their own steps; `metadata` moves to its own rows at 159.
             "SELECT name FROM pragma_table_info('job_history')
-              WHERE name NOT IN ('nzb_zstd', 'release_name', 'search_key', 'archived_at',
+              WHERE name NOT IN ('nzb_zstd', 'metadata', 'release_name', 'search_key', 'archived_at',
                                  'archived_file_count', 'archived_file_bytes',
                                  'download_summary', 'files_swept_at', 'protocol',
                                  'incomplete_files_recorded', 'completed_files_root')

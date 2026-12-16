@@ -169,8 +169,14 @@ impl Session {
             // It has no SSL certificate before its metadata, so it is
             // never named over TLS.
             Target::Fetching(magnet) => {
+                // The encryption handshake must have named this magnet's
+                // add by a hash its claim holds now: the ones the link
+                // named, and those its metadata added once it held them.
                 if let Some(skey) = skey_named
-                    && !magnet.info_hashes.answers_to(skey)
+                    && !matches!(
+                        self.db.read().target_of(skey),
+                        Some(Target::Fetching(named)) if Arc::ptr_eq(&named, &magnet)
+                    )
                 {
                     refused(IncomingEnd::Encryption);
                     self.stats

@@ -615,13 +615,12 @@ impl Pipeline {
             .queue
             .resources
             .set(pipeline.admission_resources());
-        let initial_history: Arc<[JobInfo]> = initial_history.into();
         pipeline.shared_state.queue.write(|inner| {
             inner.retain_jobs(|row| !is_terminal_status(&row.report.job.status));
             pipeline
                 .shared_state
                 .queue
-                .replace_history(inner, initial_history);
+                .set_history(inner, initial_history);
             inner.globals.bandwidth = pipeline.configured_bandwidth;
             inner.globals.scheduled_bandwidth = pipeline.scheduled_bandwidth;
             inner.globals.scheduled_split = pipeline.scheduled_split;

@@ -54,7 +54,7 @@ fn spec(files: Vec<Vec<(&str, u32)>>) -> JobSpec {
             .collect(),
         total_bytes: 0,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
     }
 }
 
@@ -117,7 +117,7 @@ fn history(job_id: u64, status: &str) -> JobHistoryRow {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }

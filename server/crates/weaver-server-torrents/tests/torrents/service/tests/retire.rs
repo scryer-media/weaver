@@ -190,18 +190,16 @@ async fn a_torrent_keeps_the_attributes_it_was_added_with_into_history() {
         .await
         .unwrap();
     assert_eq!(
-        rig.db.get_torrent(job_id).unwrap().unwrap().metadata,
-        metadata
+        *rig.db.get_torrent(job_id).unwrap().unwrap().metadata,
+        *metadata
     );
     let infos = rig.service.job_infos().await;
     assert_eq!(infos.len(), 1);
-    assert_eq!(infos[0].metadata, metadata);
+    assert_eq!(*infos[0].metadata, *metadata);
 
     rig.service.remove(job_id, false).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    let kept: Vec<(String, String)> =
-        serde_json::from_str(history.metadata.as_deref().unwrap()).unwrap();
-    assert_eq!(kept, metadata);
+    assert_eq!(history.metadata.to_vec(), metadata);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

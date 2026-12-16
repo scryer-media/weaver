@@ -994,10 +994,12 @@ impl Pipeline {
             return;
         };
         let key = crate::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY;
-        state.spec.metadata.retain(|(name, _)| name != key);
-        state.spec.metadata.push((key.to_string(), sealed));
+        let mut metadata = state.spec.metadata.to_vec();
+        metadata.retain(|(name, _)| name != key);
+        metadata.push((key.to_string(), sealed));
+        state.spec.metadata = metadata.as_slice().into();
         let update = crate::jobs::JobUpdate {
-            metadata: crate::jobs::FieldUpdate::Set(state.spec.metadata.clone()),
+            metadata: crate::jobs::FieldUpdate::Set(metadata),
             ..Default::default()
         };
         if let Err(error) = self.db.update_active_job(job_id, &update) {
@@ -1107,10 +1109,9 @@ impl Pipeline {
             return;
         };
         if too_large && held && !failed_for_memory(&state.spec.metadata) {
-            state
-                .spec
-                .metadata
-                .push((FAILED_FOR_MEMORY_ATTRIBUTE_KEY.to_string(), "1".to_string()));
+            weaver_server_base::ingest::metadata::edit_shared(&mut state.spec.metadata, |list| {
+                list.push((FAILED_FOR_MEMORY_ATTRIBUTE_KEY.to_string(), "1".to_string()))
+            });
         }
     }
 

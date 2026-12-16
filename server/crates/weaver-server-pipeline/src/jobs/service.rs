@@ -473,7 +473,7 @@ impl Pipeline {
             output_dir: working_dir.clone(),
             created_at,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: initial_status.persisted_status(),
             download_state: initial_download_state.as_str(),
             post_state: initial_post_state.as_str(),
@@ -508,6 +508,7 @@ impl Pipeline {
                 // NZB to learn them and a restart reads no NZB to rebuild it. A
                 // parse failure leaves the harvest to read the row itself, and
                 // the outline to the job's first read of its NZB, as before.
+                db.nzb_parsed();
                 let read = crate::ingest::outline::read_stored_outline(
                     &active_job.nzb_zstd,
                     &active_job.nzb_path,
@@ -826,13 +827,7 @@ impl Pipeline {
             }
             let mut changes = self.shared_state.queue.subscribe();
             self.record_job_history(job_id, None);
-            while !self
-                .shared_state
-                .queue
-                .history()
-                .iter()
-                .any(|job| job.job_id == job_id)
-            {
+            while !self.shared_state.queue.history().contains(job_id) {
                 changes
                     .changed()
                     .await
@@ -1955,7 +1950,7 @@ async fn read_restored(
             Read(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>),
         }
         let category = spec.category.clone();
-        let metadata = spec.metadata.clone();
+        let metadata = spec.metadata.to_vec();
         let summaries = restart
             .map(|read| read.summaries.clone())
             .filter(|summaries| fresh && summaries.0.len() == spec.files.len());
@@ -2059,6 +2054,7 @@ async fn read_restored(
         off_thread(db, move |db| {
             match db.load_active_job_password_sources(job_id) {
                 Ok(Some(((nzb_path, Some(nzb_zstd)), supplied))) => {
+                    db.nzb_parsed();
                     crate::pipeline::persisted_nzb_password_candidates(&nzb_path, &nzb_zstd)
                         .ok()
                         .map(|nzb| crate::pipeline::job_carried_password_candidates(&supplied, nzb))

@@ -485,7 +485,7 @@ async fn redownload_job_rebuilds_failed_history_as_queued_download() {
         .await
         .unwrap();
     row.category = Some("tv".to_string());
-    row.metadata = Some(serde_json::to_string(&vec![("source", "history")]).unwrap());
+    row.metadata = [("source".to_string(), "history".to_string())].into();
     pipeline.insert_history_with_nzb(&row, &sample_nzb_zstd());
 
     pipeline.redownload_job(job_id).await.unwrap();
@@ -538,7 +538,7 @@ async fn redownload_job_rebuilds_complete_history_as_queued_download() {
     );
     mark_weaver_owned_output_dir(&working_dir, job_id).unwrap();
     row.category = Some("tv".to_string());
-    row.metadata = Some(serde_json::to_string(&vec![("source", "history")]).unwrap());
+    row.metadata = [("source".to_string(), "history".to_string())].into();
     pipeline.insert_history_with_nzb(&row, &sample_nzb_zstd());
 
     pipeline.redownload_job(job_id).await.unwrap();
@@ -577,7 +577,7 @@ async fn redownload_job_uses_history_blob_when_history_path_is_stale() {
         .unwrap();
     row.category = Some("tv".to_string());
     row.nzb_path = Some(stale_nzb_path.display().to_string());
-    row.metadata = Some(serde_json::to_string(&vec![("source", "history")]).unwrap());
+    row.metadata = [("source".to_string(), "history".to_string())].into();
     pipeline.insert_history_with_nzb(&row, &sample_nzb_zstd());
 
     pipeline.redownload_job(job_id).await.unwrap();
@@ -1084,7 +1084,7 @@ async fn deferral_survives_pause_resume_and_leaves_nothing_behind_on_delete() {
 }
 
 fn with_priority(mut spec: JobSpec, priority: &str) -> JobSpec {
-    spec.metadata = vec![("priority".to_string(), priority.to_string())];
+    spec.metadata = vec![("priority".to_string(), priority.to_string())].into();
     spec
 }
 
@@ -1415,7 +1415,7 @@ async fn dispatch_downloads_reorders_after_priority_metadata_change() {
     pipeline.finish_test_lanes();
     pipeline.clear_active_passes();
     pipeline.job_mut(promoted_job_id).spec.metadata =
-        vec![("priority".to_string(), "NORMAL".to_string())];
+        vec![("priority".to_string(), "NORMAL".to_string())].into();
 
     pipeline.dispatch();
 

@@ -283,9 +283,9 @@ async fn a_job_read_ahead_activates_on_the_lists_held() {
     assert_ring(&pipeline, &[4, 5, 6]);
 
     let expected = stored_spec(&pipeline, job_id);
-    let parses = nzb_parses();
+    let parses = nzb_parses(&pipeline);
     activate_job(&mut pipeline, job_id).await;
-    assert_eq!(nzb_parses(), parses);
+    assert_eq!(nzb_parses(&pipeline), parses);
     assert!(!next_up_ids(&pipeline).contains(&job_id));
     assert!(articles_active(&pipeline, job_id));
     assert_eq!(

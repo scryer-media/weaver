@@ -12,8 +12,7 @@ use weaver_server_core::jobs::JobsDownloadSummaryPersistenceQueries;
 use weaver_server_core::{
     AsyncOperationState, AsyncOperationTargetState,
     HistoryDeleteOperationSummary as CoreHistoryDeleteOperationSummary,
-    HistoryDeleteRowState as CoreHistoryDeleteRowState, JobHistoryRow, parse_history_metadata,
-    split_history_metadata,
+    HistoryDeleteRowState as CoreHistoryDeleteRowState, JobHistoryRow, split_history_metadata,
 };
 
 use crate::jobs::release_display::release_display_info;
@@ -726,17 +725,35 @@ pub struct JobTimeline {
     pub extraction_groups: Vec<ExtractionTimelineGroup>,
 }
 
+// The fields of a history item answered from the job's attributes. A list
+// read loads a page's attributes only when its items select one of them.
+const HISTORY_ITEM_ATTRIBUTE_FIELDS: [&str; 7] = [
+    "displayTitle",
+    "originalTitle",
+    "hasPassword",
+    "attributes",
+    "clientRequestId",
+    "fullFileNames",
+    "failedForMemory",
+];
+
+pub(crate) fn history_items_read_attributes(items: &async_graphql::Lookahead<'_>) -> bool {
+    HISTORY_ITEM_ATTRIBUTE_FIELDS
+        .iter()
+        .any(|field| items.field(field).exists())
+}
+
 pub fn history_item_from_row(
     row: &JobHistoryRow,
     delete_operation: Option<HistoryDeleteRowState>,
 ) -> HistoryItem {
-    let metadata_pairs = parse_history_metadata(row.metadata.as_deref());
-    let (client_request_id, attributes) = split_attributes(&metadata_pairs);
+    let metadata_pairs = &row.metadata[..];
+    let (client_request_id, attributes) = split_attributes(metadata_pairs);
     let state = history_state_from_row(row);
-    let display = release_display_info(&row.name, &metadata_pairs);
+    let display = release_display_info(&row.name, metadata_pairs);
     history_item_from_display(
         row,
-        &metadata_pairs,
+        metadata_pairs,
         delete_operation,
         client_request_id,
         attributes,

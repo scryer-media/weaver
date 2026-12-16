@@ -67,9 +67,70 @@ pub(super) struct NzbgetFacadeContext {
     // NZBGet entry (which folds in per-poll stage-timing fields derived from
     // `job_events`, a separate mutable source) is rebuilt fresh each call, so
     // a reprocess that appends new stage events is reflected immediately.
-    history_cache: Arc<
-        tokio::sync::Mutex<std::collections::HashMap<u64, (i64, weaver_server_api::HistoryItem)>>,
-    >,
+    history_cache: Arc<tokio::sync::Mutex<HistoryParseCache>>,
+}
+
+// The parsed history rows by job id, each with the `completed_at` it was
+// parsed at, and a count of the edits that forgot one. A poll stores a
+// parse only when no edit landed since it read its rows, so a poll that
+// read a row before an edit cannot put the old parse back after the edit
+// forgot it.
+#[derive(Default)]
+pub(super) struct HistoryParseCache {
+    entries: std::collections::HashMap<u64, (i64, weaver_server_api::HistoryItem)>,
+    edits: u64,
+}
+
+// Past this many entries the cache is emptied: a long-running server
+// gathers one per job id ever polled.
+const HISTORY_PARSE_CACHE_MAX: usize = 4000;
+
+impl HistoryParseCache {
+    // The edit count, read before a poll reads its rows.
+    pub(super) fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    // The parse of `job_id` made at `completed_at`, if one is kept.
+    pub(super) fn get(
+        &self,
+        job_id: u64,
+        completed_at: i64,
+    ) -> Option<weaver_server_api::HistoryItem> {
+        self.entries
+            .get(&job_id)
+            .filter(|(at, _)| *at == completed_at)
+            .map(|(_, item)| item.clone())
+    }
+
+    // Keeps a parse made from rows read when the edit count was
+    // `read_at`; dropped when an edit has landed since.
+    pub(super) fn store(
+        &mut self,
+        read_at: u64,
+        job_id: u64,
+        completed_at: i64,
+        item: &weaver_server_api::HistoryItem,
+    ) {
+        if self.edits != read_at {
+            return;
+        }
+        self.entries.insert(job_id, (completed_at, item.clone()));
+    }
+
+    // Empties the cache once it has grown past its ceiling.
+    fn bound(&mut self) {
+        if self.entries.len() > HISTORY_PARSE_CACHE_MAX {
+            self.entries.clear();
+        }
+    }
+
+    // An edit of `job_id`'s row landed: its parse goes, and no poll that
+    // read rows before now stores one.
+    pub(super) fn forget(&mut self, job_id: u64) {
+        self.entries.remove(&job_id);
+        self.edits = self.edits.wrapping_add(1);
+    }
 }
 
 impl NzbgetFacadeContext {
@@ -102,7 +163,7 @@ impl NzbgetFacadeContext {
             rss,
             watch_folder,
             complete_capacity,
-            history_cache: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            history_cache: Arc::new(tokio::sync::Mutex::new(HistoryParseCache::default())),
         }
     }
 
@@ -1096,8 +1157,12 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
         });
     }
 
-    let mut metadata = submit_metadata(Some(attributes), client_request_id)
-        .map_err(|error| append_refused(&requested_name, RpcError::invalid_parameter(error)))?;
+    let mut metadata = submit_metadata(Some(attributes), client_request_id).map_err(|error| {
+        append_refused(
+            &requested_name,
+            RpcError::invalid_parameter(error.to_string()),
+        )
+    })?;
     metadata.push((
         weaver_server_core::post_processing::scan::ADD_TO_TOP_KEY.into(),
         i32::from(request.add_to_top).to_string(),
@@ -1110,6 +1175,18 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
             metadata.push((name.clone(), value.clone()));
         }
     }
+    // The parameters are held to the same bounds as the attributes they join.
+    weaver_server_core::history::attributes::check_attribute_bounds(
+        metadata
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+    .map_err(|limit| {
+        append_refused(
+            &requested_name,
+            RpcError::invalid_parameter(limit.to_string()),
+        )
+    })?;
     // An unresolvable category is refused by the submission itself; only a
     // category that resolves carries a label.
     let canonical_category = weaver_server_core::ingest::resolve_submission_category(
@@ -2145,6 +2222,25 @@ fn attribute_value(attributes: &[Attribute], key: &str) -> Option<String> {
         .map(|attribute| attribute.value.clone())
 }
 
+// The queue's rows that read as completed or failed, in queue order, as a
+// listing copies them. Only the rows the queue keeps as possibly ended are
+// visited, each classified as any row is.
+pub(crate) fn ended_queue_jobs(
+    inner: &weaver_server_core::pipeline::queue::QueueInner,
+) -> Vec<weaver_server_core::JobInfo> {
+    inner
+        .ended_rows()
+        .filter_map(|row| {
+            let view = row.view(&inner.globals);
+            matches!(
+                queue_item_state(QueueStateFacts::of_view(&view)),
+                QueueItemState::Completed | QueueItemState::Failed
+            )
+            .then(|| view.list_info())
+        })
+        .collect()
+}
+
 async fn history(
     ctx: &NzbgetFacadeContext,
     params: Option<Value>,
@@ -2156,21 +2252,9 @@ async fn history(
     // The queue's finished rows, copied, and the in-memory history, shared,
     // under one queue lock: history is replaced under that lock, so a job
     // moving from the queue into history is listed exactly once.
-    let (finished_rows, history_rows) = ctx.queue.read_queue(|inner| {
-        let finished = inner
-            .jobs
-            .iter()
-            .filter_map(|row| {
-                let view = row.view(&inner.globals);
-                matches!(
-                    queue_item_state(QueueStateFacts::of_view(&view)),
-                    QueueItemState::Completed | QueueItemState::Failed
-                )
-                .then(|| view.list_info())
-            })
-            .collect::<Vec<_>>();
-        (finished, ctx.queue.history_rows())
-    });
+    let (finished_rows, history_rows) = ctx
+        .queue
+        .read_queue(|inner| (ended_queue_jobs(inner), ctx.queue.history_rows()));
     let terminal_items = finished_rows
         .iter()
         .chain(history_rows.iter())
@@ -2192,6 +2276,9 @@ async fn history(
         .iter()
         .map(|(item, _, _)| item.id)
         .collect::<Vec<_>>();
+    // Read before the rows: a parse of them is kept only if no edit lands
+    // in between.
+    let read_at = ctx.history_cache.lock().await.edits();
     let db = ctx.db.clone();
     let (rows, facade_states) = tokio::task::spawn_blocking(move || {
         // A row a HistoryDelete hid leaves this listing only; Weaver's own
@@ -2199,6 +2286,7 @@ async fn history(
         let rows = db.list_job_history(&HistoryFilter {
             limit: Some(1000),
             nzbget_shown_only: !include_hidden,
+            attributes: true,
             ..HistoryFilter::default()
         })?;
         let ids = rows
@@ -2277,27 +2365,19 @@ async fn history(
         // Simple bound: a long-running server accumulates one entry per
         // historical job id ever polled, so drop everything once it grows
         // past a generous ceiling rather than tracking per-entry recency.
-        if cache.len() > 4000 {
-            cache.clear();
-        }
+        cache.bound();
         for row in &rows {
-            let cached = cache
-                .get(&row.job_id)
-                .filter(|(completed_at, _)| *completed_at == row.completed_at)
-                .map(|(_, item)| item.clone());
+            let cached = cache.get(row.job_id, row.completed_at);
             let mut item = cached.unwrap_or_else(|| {
                 let item = history_item_from_row(row, None);
-                cache.insert(row.job_id, (row.completed_at, item.clone()));
+                cache.store(read_at, row.job_id, row.completed_at, &item);
                 item
             });
             // The cache keeps the link sealed; this caller's view is added
             // to this answer alone.
             item.attributes
                 .extend(rss_link_parameters(ctx, scope, &item.rss_link));
-            let category = reported_category(
-                row.category.as_deref(),
-                &weaver_server_core::history::parse_history_metadata(row.metadata.as_deref()),
-            );
+            let category = reported_category(row.category.as_deref(), &row.metadata);
             let mut entry = nzbget_history_item(
                 &item,
                 &category,
@@ -3286,8 +3366,9 @@ async fn update_history(
 ) -> Result<(), SchedulerError> {
     let result = ctx.handle.update_history(job_id, update).await;
     // The parsed row is memoized by completion time, which an edit leaves
-    // alone.
-    ctx.history_cache.lock().await.remove(&job_id.0);
+    // alone; forgetting it after the write also stops a poll that read the
+    // row before the write from storing it again.
+    ctx.history_cache.lock().await.forget(job_id.0);
     result
 }
 
@@ -3349,7 +3430,7 @@ async fn delete_as_duplicate(
     job_id: JobId,
 ) -> Result<(), SchedulerError> {
     ctx.handle.cancel_duplicate_job(job_id).await?;
-    ctx.history_cache.lock().await.remove(&job_id.0);
+    ctx.history_cache.lock().await.forget(job_id.0);
     Ok(())
 }
 
@@ -3598,13 +3679,7 @@ async fn listfiles(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<V
     let targets: Vec<_> = ctx
         .queue
         .read_queue(|inner| inner.row(job_id).map(|row| row.info(&inner.globals)))
-        .or_else(|| {
-            ctx.queue
-                .history_rows()
-                .iter()
-                .find(|job| job.job_id == job_id)
-                .cloned()
-        })
+        .or_else(|| ctx.queue.history_rows().get(job_id).cloned())
         .into_iter()
         .collect();
     if targets.is_empty() {

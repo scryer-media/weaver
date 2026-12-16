@@ -7,6 +7,7 @@ use crate::jobs::record::{ActiveFileIdentity, ActiveJob};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SQLITE_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx,
     max_rows_for_tx,
@@ -51,8 +52,6 @@ pub use crate::jobs::active_lock::{lock_active_job_for_delete_tx, lock_active_jo
 pub fn db_err(error: impl std::fmt::Display) -> StateError {
     StateError::Database(error.to_string())
 }
-
-pub use crate::jobs::metadata_json::metadata_json;
 
 #[expect(
     clippy::disallowed_methods,
@@ -390,7 +389,6 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             SqlArg::Text(job.run_state.to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(metadata_json(&job.metadata)?),
             SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
@@ -403,18 +401,21 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                 &job.supplied_password_candidates,
             )?),
         ];
+        let metadata = job.metadata.clone();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "create_active_job", |tx| {
                 let args = args.clone();
                 let nzb_zstd = nzb_zstd.clone();
+                let metadata = metadata.clone();
                 Box::pin(async move {
                     tx.execute(
                         "INSERT INTO active_jobs
-                         (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, metadata, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                         (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &args,
                     )
                     .await?;
+                    crate::jobs::attribute_store::insert(tx, job_id.0 as i64, &metadata).await?;
                     crate::jobs::nzb_persistence::write_active_job_nzb_tx(tx, job_id, &nzb_zstd).await?;
                     Ok(())
                 })
@@ -462,18 +463,20 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     if (!matches!(update.metadata, FieldUpdate::Unchanged)
                         || !update.metadata_edits.is_empty()
                         || update.name.is_some())
-                        && let Some(active) = tx
+                        && tx
                             .fetch_optional(
-                                "SELECT metadata FROM active_jobs WHERE job_id = {}",
+                                "SELECT 1 AS found FROM active_jobs WHERE job_id = {}",
                                 &[SqlArg::I64(job_id.0 as i64)],
                             )
                             .await?
+                            .is_some()
                     {
-                        let mut metadata: Vec<(String, String)> = active
-                            .opt_text("metadata")?
-                            .map(|text| serde_json::from_str(&text).map_err(db_err))
-                            .transpose()?
-                            .unwrap_or_default();
+                        let stored = crate::jobs::attribute_store::load_one(
+                            AttributeReader::Tx(&mut *tx),
+                            job_id.0 as i64,
+                        )
+                        .await?;
+                        let mut metadata = stored.clone().list();
                         update.apply_to_metadata(&mut metadata);
                         if let Some(name) = &update.name {
                             weaver_server_base::ingest::metadata::set_renamed_title(&mut metadata, name);
@@ -525,12 +528,11 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             .await?;
                             rewritten_effects = Some(effects);
                         }
-                        tx.execute(
-                            "UPDATE active_jobs SET metadata = {} WHERE job_id = {}",
-                            &[
-                                SqlArg::OptText(metadata_json(&metadata)?),
-                                SqlArg::I64(job_id.0 as i64),
-                            ],
+                        crate::jobs::attribute_store::write(
+                            tx,
+                            job_id.0 as i64,
+                            &stored,
+                            &metadata,
                         )
                         .await?;
                     }

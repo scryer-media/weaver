@@ -129,7 +129,7 @@ fn postgres_sample_history(job_id: weaver_server_base::jobs::ids::JobId) -> JobH
         nzb_path: Some(format!("/tmp/postgres-{}.nzb", job_id.0)),
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some("[[\"engine\",\"postgres\"]]".to_string()),
+        metadata: [("engine".to_string(), "postgres".to_string())].into(),
         server_attribution: None,
         archived_at: None,
     }
@@ -2932,7 +2932,7 @@ async fn postgres_runtime_smoke_when_configured() {
             nzb_path: Some("/tmp/postgres-smoke.nzb".to_string()),
             created_at: 1_700_000_000,
             completed_at: 1_700_000_100,
-            metadata: Some("[[\"engine\",\"postgres\"]]".to_string()),
+            metadata: [("engine".to_string(), "postgres".to_string())].into(),
             server_attribution: None,
             archived_at: None,
         },
@@ -3175,7 +3175,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })

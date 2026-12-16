@@ -145,7 +145,7 @@ fn history_job(job_id: u64, status: JobStatus) -> JobInfo {
         wanted_bytes: 0,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         error: None,
         download_wait_reason: None,

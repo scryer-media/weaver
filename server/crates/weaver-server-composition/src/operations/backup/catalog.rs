@@ -78,6 +78,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),
+    table!("rss_feed_attributes", Export, RequireEmpty),
+    table!("rss_rule_attributes", Export, RequireEmpty),
     table!("rss_seen_items", Export, RequireEmpty),
     table!("job_history", Export, RequireEmpty),
     table!("job_history_attributes", Export, RequireEmpty),
@@ -122,8 +124,17 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("forgotten_duplicate_identities", Export, RequireEmpty),
     table!("semantic_duplicate_groups", Export, RequireEmpty),
     table!("semantic_duplicate_candidates", Export, RequireEmpty),
+    // A candidate's attributes go with its row.
+    table!(
+        "semantic_duplicate_candidate_attributes",
+        Export,
+        RequireEmpty
+    ),
     table!("duplicate_backfill_state", Rebuild, Replace),
     table!("active_jobs", ResetOnRestore, RequireEmpty),
+    // A queued job's or a torrent's attributes go with its row.
+    table!("job_attributes", ResetOnRestore, RequireEmpty),
+    table!("job_full_file_names", ResetOnRestore, RequireEmpty),
     table!("active_file_progress", ResetOnRestore, RequireEmpty),
     table!("active_files", ResetOnRestore, RequireEmpty),
     table!("active_extracted", ResetOnRestore, RequireEmpty),
@@ -213,6 +224,16 @@ pub(crate) fn export_query(table: &str, columns: &[String]) -> String {
             "job_id IN (
                 SELECT job_id FROM duplicate_job_snapshots
                  WHERE lifecycle IN ('succeeded', 'failed', 'cancelled')
+             )"
+        }
+        "semantic_duplicate_candidate_attributes" => {
+            "job_id IN (
+                SELECT job_id FROM semantic_duplicate_candidates
+                 WHERE candidate_state IN ('active', 'nonblocking', 'suppressed')
+                   AND job_id IN (
+                    SELECT job_id FROM duplicate_job_snapshots
+                     WHERE lifecycle IN ('succeeded', 'failed', 'cancelled')
+                 )
              )"
         }
         "semantic_duplicate_candidates" => {

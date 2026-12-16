@@ -140,19 +140,18 @@ fn minimal_nzb(name: &str) -> String {
     )
 }
 
-fn drone_metadata(drone_id: &str) -> String {
-    serde_json::to_string(&vec![(
+fn drone_metadata(drone_id: &str) -> Vec<(String, String)> {
+    vec![(
         weaver_server_api::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
         drone_id.to_string(),
-    )])
-    .unwrap()
+    )]
 }
 
 fn nzbget_history_row(
     job_id: u64,
     status: &str,
     completed_at: i64,
-    metadata: Option<String>,
+    metadata: Option<Vec<(String, String)>>,
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         protocol: weaver_server_core::Protocol::Nzb,
@@ -172,7 +171,7 @@ fn nzbget_history_row(
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at,
-        metadata,
+        metadata: metadata.unwrap_or_default().into(),
         server_attribution: None,
         archived_at: None,
     }
@@ -449,7 +448,7 @@ fn nzbget_test_job(
         wanted_bytes: total_bytes,
         password: None,
         category: Some("tv".into()),
-        metadata,
+        metadata: metadata.into(),
         output_dir: Some("/downloads/tv/Silver.Horizon".into()),
         error: None,
         download_wait_reason: None,
@@ -915,7 +914,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         wanted_bytes: 100,
         password: Some("secret".into()),
         category: Some("tv".into()),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         error: None,
         download_wait_reason: None,
@@ -2111,6 +2110,8 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 
 mod graphql_handler_tests;
 mod graphql_socket_tests;
+mod nzbget_history_ended_rows;
+mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;

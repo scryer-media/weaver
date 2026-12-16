@@ -303,7 +303,7 @@ mod tests {
             nzb_path: None,
             created_at: 100,
             completed_at: 200,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,

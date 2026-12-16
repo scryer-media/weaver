@@ -103,7 +103,7 @@ impl Pipeline {
                 output_dir: request.working_dir.clone(),
                 created_at: 0,
                 category: request.spec.category.clone(),
-                metadata: request.spec.metadata.clone(),
+                metadata: request.spec.metadata.to_vec(),
                 status: "queued",
                 download_state: "queued",
                 post_state: "idle",
@@ -358,7 +358,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
             files: vec![],
             total_bytes: 0,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
         },
         status: JobStatus::Downloading,
         download_state: crate::jobs::model::DownloadState::Downloading,
@@ -434,7 +434,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
         wanted_bytes: 0,
         password: None,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -467,7 +467,7 @@ pub fn history_row_with_output_dir(
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -1528,7 +1528,7 @@ pub fn rar_job_spec(name: &str, files: &[(String, Vec<u8>)]) -> JobSpec {
         password: None,
         total_bytes: files.iter().map(|(_, bytes)| bytes.len() as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: files
             .iter()
             .enumerate()
@@ -1562,7 +1562,7 @@ pub fn standalone_job_spec(name: &str, files: &[(String, u32)]) -> JobSpec {
         password: None,
         total_bytes: files.iter().map(|(_, bytes)| *bytes as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: files
             .iter()
             .enumerate()
@@ -1597,7 +1597,7 @@ pub fn standalone_with_par2_job_spec(
         password: None,
         total_bytes: (payload_bytes + recovery_bytes + 16) as u64,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![
             FileSpec {
                 filename: "payload.bin".to_string(),
@@ -1757,7 +1757,7 @@ pub fn segmented_job_spec(name: &str, filename: &str, segment_sizes: &[u32]) -> 
         password: None,
         total_bytes: segment_sizes.iter().map(|size| *size as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: filename.to_string(),
             role: FileRole::Standalone,
@@ -1881,7 +1881,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
             output_dir: working_dir.clone(),
             created_at: 0,
             category: spec.category.clone(),
-            metadata: spec.metadata.clone(),
+            metadata: spec.metadata.to_vec(),
             status: "downloading",
             download_state: "downloading",
             post_state: "idle",

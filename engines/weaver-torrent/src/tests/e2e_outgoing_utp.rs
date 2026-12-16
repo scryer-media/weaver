@@ -490,6 +490,117 @@ async fn a_magnets_kept_utp_connection_runs_on_a_utp_thread_through_its_fetch_an
     Ok(())
 }
 
+/// The keepalives a magnet's session writes, over `mode`, to the one seed
+/// whose connection its fetch kept while the torrent's check is held, off
+/// the uTP threads and on one, once one has been written.
+async fn kept_keepalives_over(name: &str, mode: ListenerMode) -> anyhow::Result<[usize; 2]> {
+    use anyhow::Context as _;
+    let t = crate::tests::embedder_util::TestTorrent::new(name, 64 * 1024, 16 * 1024).await?;
+    let listen = |mode| ListenerOptions {
+        mode,
+        listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+        ..Default::default()
+    };
+    let seeder = Session::new_with_opts(
+        t.dir.path().into(),
+        SessionOptions {
+            listen: Some(listen(mode)),
+            ..crate::tests::embedder_util::isolated_session_opts(false)
+        },
+    )
+    .await?;
+    seeder
+        .add_torrent(
+            crate::AddTorrent::from_bytes(t.torrent.clone()),
+            Some(crate::AddTorrentOptions {
+                output_folder: Some(t.dir.path().to_str().unwrap().to_owned()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?
+        .wait_until_completed()
+        .await?;
+    let seed = seeder.listen_addr().context("seeder is not listening")?;
+
+    let utp = matches!(mode, ListenerMode::UtpOnly);
+    let out = TempDir::new()?;
+    let client = Session::new_with_opts(
+        out.path().into(),
+        SessionOptions {
+            listen: utp.then(|| listen(ListenerMode::UtpOnly)),
+            connect: Some(ConnectionOptions {
+                enable_tcp: !utp,
+                // A keepalive is written soon after the connection is kept.
+                peer_opts: Some(crate::peer_connection::PeerConnectionOptions {
+                    keep_alive_interval: Some(std::time::Duration::from_millis(10)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..crate::tests::embedder_util::isolated_session_opts(false)
+        },
+    )
+    .await?;
+    // Every turn of the client's checks held, so the torrent's check waits
+    // and the fetch's connection stays kept.
+    let checks = client.concurrent_initialize_semaphore.clone();
+    let all = u32::try_from(checks.available_permits())?;
+    let held = checks.acquire_many_owned(all).await?;
+    let parsed = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?;
+    let magnet = crate::core::magnet::Magnet::from_id20(
+        parsed.info_hashes.v1.context("a v1 torrent")?,
+        Vec::new(),
+        None,
+    )
+    .to_string();
+    let handle = client
+        .add_torrent(
+            crate::AddTorrent::Url((&magnet).into()),
+            Some(crate::AddTorrentOptions {
+                initial_peers: Some(vec![seed]),
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .context("expected a handle")?;
+    anyhow::ensure!(handle.shared.fetch_connections.is_keeping());
+    let written = loop {
+        let written = crate::peer_info_reader::keepalives_by_thread(seed);
+        if written.iter().sum::<usize>() > 0 {
+            break written;
+        }
+        tokio::task::yield_now().await;
+    };
+    drop(held);
+    drop(handle);
+    client.stop().await;
+    seeder.stop().await;
+    Ok(written)
+}
+
+// A uTP connection the fetch kept is written its keepalives on its uTP
+// thread while the torrent checks, and a TCP one's off the uTP threads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_connections_keepalives_are_written_on_its_streams_thread() -> anyhow::Result<()> {
+    let [off, on] = kept_keepalives_over("kept_keepalive_utp", ListenerMode::UtpOnly).await?;
+    assert_eq!(
+        off, 0,
+        "a uTP connection's keepalive was written off its uTP thread"
+    );
+    assert!(on > 0);
+    let [off, on] = kept_keepalives_over("kept_keepalive_tcp", ListenerMode::TcpOnly).await?;
+    assert!(off > 0);
+    assert_eq!(
+        on, 0,
+        "a TCP connection's keepalive was written on a uTP thread"
+    );
+    Ok(())
+}
+
 // Over TCP nothing of the fetch's connection runs on a uTP thread.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_magnets_kept_tcp_connection_runs_off_the_utp_threads() -> anyhow::Result<()> {

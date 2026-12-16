@@ -449,8 +449,9 @@ pub struct TorrentRecord {
     // end, kept so a restart numbers that end on and its script runs once
     // for it.
     pub download_ends: u64,
-    // The attributes its job was added with.
-    pub metadata: Vec<(String, String)>,
+    // The attributes its job was added with, set once at load and shared
+    // with every view and queue item read from it.
+    pub metadata: std::sync::Arc<[(String, String)]>,
     // Its own upload and download limits in bytes per second: None is
     // unlimited and zero holds that direction closed.
     pub upload_limit: Option<u64>,

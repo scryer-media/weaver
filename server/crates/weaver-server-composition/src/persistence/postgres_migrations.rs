@@ -9,9 +9,10 @@ use crate::migration_assets::MigrationInstallKind;
 use crate::migration_assets::{CompiledMigrationStep, EngineScope};
 use crate::persistence::sql_runtime::SqlConn;
 use crate::schema_migrations::{
-    MigrationMode, egress_quotas_v53, history_release_name_v87, history_retention_v89,
-    history_search_key_v88, networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125,
-    proxy_resolver_v64, script_concurrency_v58, script_instances_v55, server_limit_v92,
+    MigrationMode, candidate_attributes_v160, egress_quotas_v53, history_attributes_v159,
+    history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
+    networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
+    rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
     torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
     tracker_hosts_v105, unwanted_extensions_v56,
 };
@@ -115,6 +116,18 @@ async fn run_postgres_rust_hook(
         torrent_saved_peers_v156::HOOK_ID => {
             torrent_saved_peers_v156::move_torrent_saved_peers(&mut SqlConn::Postgres(tx)).await
         }
+        job_attributes_v157::HOOK_ID => {
+            job_attributes_v157::move_job_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        rss_attributes_v158::HOOK_ID => {
+            rss_attributes_v158::move_rss_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        history_attributes_v159::HOOK_ID => {
+            history_attributes_v159::move_history_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        candidate_attributes_v160::HOOK_ID => {
+            candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -141,6 +154,10 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         torrent_private_v126::HOOK_ID,
         torrent_metainfo_outputs_v140::HOOK_ID,
         torrent_saved_peers_v156::HOOK_ID,
+        job_attributes_v157::HOOK_ID,
+        rss_attributes_v158::HOOK_ID,
+        history_attributes_v159::HOOK_ID,
+        candidate_attributes_v160::HOOK_ID,
     ]
 }
 

@@ -2167,7 +2167,7 @@ async fn updating_history_edits_the_row_and_the_finished_job() {
         .unwrap();
     assert_eq!(row.name, "Renamed Finished");
     assert_eq!(row.category.as_deref(), Some("tv"));
-    let metadata = weaver_server_pipeline::history::parse_history_metadata(row.metadata.as_deref());
+    let metadata = row.metadata.to_vec();
     assert_eq!(
         weaver_server_composition::ingest::renamed_title(&metadata),
         Some("Renamed Finished")

@@ -760,7 +760,7 @@ impl Post {
                 .map(|file| u64::from(yenc_declared_bytes(file.bytes.len() as u32)))
                 .sum(),
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
             files: self
                 .files
                 .iter()

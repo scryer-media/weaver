@@ -13,6 +13,10 @@ use weaver_server_history::history::queries::{
     history_order_sql, history_status_ids_sql,
 };
 
+fn pair(key: &str, value: &str) -> (String, String) {
+    (key.to_string(), value.to_string())
+}
+
 // The retention read is a range of a completed-at index, with and
 // without its cursor, and sorts nothing.
 #[test]
@@ -131,7 +135,7 @@ fn the_status_id_read_matches_the_full_row_read() {
             nzb_path: None,
             created_at: 1,
             completed_at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,
@@ -262,12 +266,13 @@ fn sort_history_rows_matches_the_database_order() {
             // The name sort is by the full release name, which the
             // original or renamed title in the metadata can replace.
             metadata: match job_id % 5 {
-                1 => Some(r#"[["weaver.original_title","A.Full.Release.1080p"]]"#.into()),
-                2 => Some(
-                    r#"[["weaver.original_title","Y.Full"],["weaver.renamed_title","m.Renamed"]]"#
-                        .into(),
-                ),
-                _ => None,
+                1 => [pair("weaver.original_title", "A.Full.Release.1080p")].into(),
+                2 => [
+                    pair("weaver.original_title", "Y.Full"),
+                    pair("weaver.renamed_title", "m.Renamed"),
+                ]
+                .into(),
+                _ => Default::default(),
             },
             server_attribution: None,
             archived_at: None,
@@ -275,6 +280,21 @@ fn sort_history_rows_matches_the_database_order() {
         })
         .unwrap();
     }
+    // Each row's stored full release name, which the merge sorts by.
+    let datastore = db.datastore();
+    let release_names = db
+        .run_sql_blocking_read(async move {
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT job_id, release_name FROM job_history",
+                &[],
+            )
+            .await?;
+            rows.iter()
+                .map(|row| Ok((row.i64("job_id")? as u64, row.text("release_name")?)))
+                .collect::<Result<std::collections::HashMap<_, _>, _>>()
+        })
+        .unwrap();
     let keys = [
         HistoryOrderKey::CompletedAt,
         HistoryOrderKey::TotalBytes,
@@ -291,11 +311,16 @@ fn sort_history_rows_matches_the_database_order() {
                 ..Default::default()
             };
             let read = db.list_job_history(&filter).unwrap();
-            let mut sorted = read.clone();
+            let mut sorted = read
+                .iter()
+                .map(|row| (row.clone(), release_names[&row.job_id].clone()))
+                .collect::<Vec<_>>();
             sort_history_rows(order, &mut sorted);
-            let ids =
-                |rows: &[JobHistoryRow]| rows.iter().map(|row| row.job_id).collect::<Vec<_>>();
-            assert_eq!(ids(&read), ids(&sorted), "{order:?}");
+            assert_eq!(
+                read.iter().map(|row| row.job_id).collect::<Vec<_>>(),
+                sorted.iter().map(|(row, _)| row.job_id).collect::<Vec<_>>(),
+                "{order:?}"
+            );
         }
     }
 }

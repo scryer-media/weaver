@@ -1072,7 +1072,9 @@ impl Scenario {
                 self.article,
             )
         };
-        spec.metadata.extend(self.metadata.iter().cloned());
+        weaver_server_base::ingest::metadata::edit_shared(&mut spec.metadata, |list| {
+            list.extend(self.metadata.iter().cloned())
+        });
         // An NZB that lacks an article numbers the ones it lists densely,
         // each keeping its own article number, as the NZB intake does.
         for (index, file) in spec.files.iter_mut().enumerate() {
@@ -1109,7 +1111,7 @@ pub fn spec(name: &str, posts: &[Post], article: usize) -> JobSpec {
         password: None,
         total_bytes: posts.iter().map(|post| post.bytes.len() as u64).sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: posts
             .iter()
             .enumerate()
@@ -1424,8 +1426,8 @@ pub struct Outcome {
     pub metrics: weaver_server_base::operations::metrics::MetricsSnapshot,
     // The password the job's history says an archive opened with.
     pub validated_password: Option<String>,
-    // The metadata the job's history row keeps, as stored.
-    pub history_metadata: Option<String>,
+    // The attributes the job's history row keeps, as stored.
+    pub history_metadata: Option<std::sync::Arc<[(String, String)]>>,
     // The download summary the job's history row keeps, as stored.
     pub download_summary: Option<String>,
     // The job's history row, as stored.
@@ -1697,7 +1699,7 @@ async fn try_run_then(
     let metrics = pipeline.metrics.raw_snapshot();
     let validated_password = pipeline.db.validated_archive_password(JOB.0).unwrap();
     let history = pipeline.db.get_job_history(JOB.0).unwrap();
-    let history_metadata = history.as_ref().and_then(|row| row.metadata.clone());
+    let history_metadata = history.as_ref().map(|row| row.metadata.clone());
     let download_summary = pipeline.db.history_download_summary_text(JOB).unwrap();
     let stages_timed = pipeline
         .metrics

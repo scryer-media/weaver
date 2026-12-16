@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::history::attributes::{parse_history_metadata, public_history_attributes};
+use crate::history::attributes::is_public_history_attribute_key;
 use crate::history::bundles::delete_job_history_bundles_tx;
 use crate::history::cache::HistoryCacheQueries;
 use crate::history::database::HistoryDatabase;
@@ -85,74 +85,60 @@ async fn bulk_insert_integration_events_tx(
     Ok(())
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "writer gate: a batch on the transaction run_in_transaction opened under the gate; Postgres has no writer gate"
-)]
+// The attribute rows of one finished job, replacing what it held.
 pub async fn replace_job_history_attributes_tx(
     tx: &mut SqlTx<'_>,
     entry: &JobHistoryRow,
 ) -> Result<(), StateError> {
-    tx.execute(
-        "DELETE FROM job_history_attributes WHERE job_id = {}",
-        &[SqlArg::I64(entry.job_id as i64)],
-    )
-    .await?;
+    write_history_attributes_tx(tx, &[(entry.job_id, entry.completed_at, &entry.metadata)]).await
+}
 
-    let metadata = parse_history_metadata(entry.metadata.as_deref());
-    // One row per pair: a statement may not update the same row twice.
-    let attributes: Vec<(String, String)> = public_history_attributes(&metadata)
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
+// The attribute rows of each of `entries`, as `(job, finish time, list)`,
+// replacing what each held: every pair at its index, duplicates kept, each
+// marked public as the History filters judge it. One delete and one insert
+// per bind-safe chunk.
+pub async fn write_history_attributes_tx(
+    tx: &mut SqlTx<'_>,
+    entries: &[(u64, i64, &[(String, String)])],
+) -> Result<(), StateError> {
+    let ids: Vec<i64> = entries.iter().map(|(job_id, _, _)| *job_id as i64).collect();
+    delete_by_job_tx(tx, "job_history_attributes", &ids).await?;
+    let rows: Vec<(i64, i64, &str, &str, i64)> = entries
+        .iter()
+        .flat_map(|(job_id, completed_at, list)| {
+            list.iter()
+                .enumerate()
+                .map(move |(position, (key, value))| {
+                    (
+                        *job_id as i64,
+                        position as i64,
+                        key.as_str(),
+                        value.as_str(),
+                        *completed_at,
+                    )
+                })
+        })
         .collect();
-    if attributes.is_empty() {
-        return Ok(());
-    }
-
-    const INSERT: &str = "INSERT INTO job_history_attributes (job_id, key, value, completed_at) ";
-    const ON_CONFLICT: &str = " ON CONFLICT(job_id, key, value) DO UPDATE SET
-                completed_at = excluded.completed_at";
-    let job_id = entry.job_id as i64;
-    let completed_at = entry.completed_at;
-    let chunk_size = max_rows_for_tx(tx, 4);
-    match tx {
-        SqlTx::Sqlite(tx) => {
-            for chunk in attributes.chunks(chunk_size) {
-                let mut builder = QueryBuilder::<Sqlite>::new(INSERT);
-                builder.push_values(chunk, |mut row, (key, value)| {
-                    row.push_bind(job_id)
-                        .push_bind(key)
-                        .push_bind(value)
-                        .push_bind(completed_at);
-                });
-                builder.push(ON_CONFLICT);
-                builder
-                    .build()
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
-            }
+    for chunk in rows.chunks(max_rows_for_tx(tx, 6)) {
+        let values = vec!["({}, {}, {}, {}, {}, {})"; chunk.len()].join(", ");
+        let mut args = Vec::with_capacity(chunk.len() * 6);
+        for (job_id, position, key, value, completed_at) in chunk {
+            args.push(SqlArg::I64(*job_id));
+            args.push(SqlArg::I64(*position));
+            args.push(SqlArg::Text((*key).to_string()));
+            args.push(SqlArg::Text((*value).to_string()));
+            args.push(SqlArg::I64(i64::from(is_public_history_attribute_key(key))));
+            args.push(SqlArg::I64(*completed_at));
         }
-        SqlTx::Postgres(tx) => {
-            for chunk in attributes.chunks(chunk_size) {
-                let mut builder = QueryBuilder::<Postgres>::new(INSERT);
-                builder.push_values(chunk, |mut row, (key, value)| {
-                    row.push_bind(job_id)
-                        .push_bind(key)
-                        .push_bind(value)
-                        .push_bind(completed_at);
-                });
-                builder.push(ON_CONFLICT);
-                builder
-                    .build()
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(|error| StateError::Database(error.to_string()))?;
-            }
-        }
+        tx.execute(
+            &format!(
+                "INSERT INTO job_history_attributes
+                     (job_id, position, key, value, public, completed_at) VALUES {values}"
+            ),
+            &args,
+        )
+        .await?;
     }
-
     Ok(())
 }
 
@@ -161,12 +147,12 @@ const HISTORY_INSERT: &str = "INSERT INTO job_history
     (job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
      optional_recovery_bytes, optional_recovery_downloaded_bytes,
      failed_bytes, health, category, output_dir, nzb_path,
-     created_at, completed_at, metadata, server_attribution, protocol,
+     created_at, completed_at, server_attribution, protocol,
      release_name, search_key, archived_at)
  VALUES ";
 const HISTORY_ROW: &str =
-    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
-const HISTORY_ARGS: usize = 22;
+    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
+const HISTORY_ARGS: usize = 21;
 const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     job_hash = excluded.job_hash,
     name = excluded.name,
@@ -183,7 +169,6 @@ const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     nzb_path = excluded.nzb_path,
     created_at = excluded.created_at,
     completed_at = excluded.completed_at,
-    metadata = excluded.metadata,
     release_name = excluded.release_name,
     search_key = excluded.search_key,
     archived_at = excluded.archived_at,
@@ -284,38 +269,11 @@ async fn insert_unique_job_histories_tx(
         .map(|entry| entry.job_id as i64)
         .collect();
     delete_by_job_tx(tx, "job_history_archived_files", &cleared).await?;
-    let ids: Vec<i64> = entries.iter().map(|entry| entry.job_id as i64).collect();
-    delete_by_job_tx(tx, "job_history_attributes", &ids).await?;
-    let mut attributes = Vec::new();
-    for entry in entries {
-        let metadata = parse_history_metadata(entry.metadata.as_deref());
-        // One row per pair: a statement may not update the same row twice.
-        let pairs: std::collections::BTreeSet<(String, String)> =
-            public_history_attributes(&metadata).into_iter().collect();
-        attributes.extend(
-            pairs
-                .into_iter()
-                .map(|(key, value)| (entry.job_id as i64, key, value, entry.completed_at)),
-        );
-    }
-    for chunk in attributes.chunks(max_rows_for_tx(tx, 4)) {
-        let rows = vec!["({}, {}, {}, {})"; chunk.len()].join(", ");
-        let mut args = Vec::with_capacity(chunk.len() * 4);
-        for (job_id, key, value, completed_at) in chunk {
-            args.push(SqlArg::I64(*job_id));
-            args.push(SqlArg::Text(key.clone()));
-            args.push(SqlArg::Text(value.clone()));
-            args.push(SqlArg::I64(*completed_at));
-        }
-        tx.execute(
-            &format!(
-                "INSERT INTO job_history_attributes (job_id, key, value, completed_at) VALUES {rows}
-                 ON CONFLICT(job_id, key, value) DO UPDATE SET completed_at = excluded.completed_at"
-            ),
-            &args,
-        )
-        .await?;
-    }
+    let lists: Vec<(u64, i64, &[(String, String)])> = entries
+        .iter()
+        .map(|entry| (entry.job_id, entry.completed_at, &*entry.metadata))
+        .collect();
+    write_history_attributes_tx(tx, &lists).await?;
     let moves: Vec<_> = entries
         .iter()
         .map(
@@ -826,7 +784,7 @@ pub async fn replace_job_history_incomplete_files_tx(
 
 fn job_history_args(entry: &JobHistoryRow) -> Vec<SqlArg> {
     let (release_name, search_key) =
-        crate::history::attributes::history_search_columns(&entry.name, entry.metadata.as_deref());
+        crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
     vec![
         SqlArg::I64(entry.job_id as i64),
         SqlArg::OptBytes(entry.job_hash.clone()),
@@ -844,7 +802,6 @@ fn job_history_args(entry: &JobHistoryRow) -> Vec<SqlArg> {
         SqlArg::OptText(entry.nzb_path.clone()),
         SqlArg::I64(entry.created_at),
         SqlArg::I64(entry.completed_at),
-        SqlArg::OptText(entry.metadata.clone()),
         SqlArg::OptText(entry.server_attribution.clone()),
         SqlArg::Text(entry.protocol.as_str().to_string()),
         SqlArg::Text(release_name),

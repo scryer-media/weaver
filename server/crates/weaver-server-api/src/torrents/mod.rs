@@ -36,6 +36,7 @@ fn shown_of(field: &Lookahead<'_>) -> Shown {
         files: false,
         trackers: field.field("trackers").exists(),
         tags: field.field("tags").exists(),
+        attributes: false,
     }
 }
 

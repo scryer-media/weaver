@@ -1237,7 +1237,7 @@ async fn delayed_retry_carries_exclusions_across_a_pool_rebuild() {
         password: None,
         total_bytes: 128,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "payload.bin".to_string(),
             role: FileRole::from_filename("payload.bin"),
@@ -1310,7 +1310,7 @@ async fn restored_post_processing_is_interrupted_without_rerunning_scripts() {
         files: vec![],
         total_bytes: 0,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
     };
     insert_active_job(&mut pipeline, job_id, spec).await;
     set_installed_status(&mut pipeline, job_id, JobStatus::PostProcessing);
@@ -1437,7 +1437,7 @@ async fn sparse_article_numbers_commit_cleanly_with_dense_ordinals() {
         password: None,
         total_bytes: total_size,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: filename.to_string(),
             role: FileRole::Standalone,

@@ -165,6 +165,241 @@ fn first_matching_rule_wins() {
     assert_eq!(decision.row.action, RssRuleAction::Reject);
 }
 
+// The feed's and the rule's templates together are held to the client
+// bounds; the pairs the add appends for the item are held apart, to the
+// bytes bound.
+#[test]
+fn an_items_attributes_are_held_to_the_bounds() {
+    use weaver_server_composition::history::attributes::{
+        AttributeLimit, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTES,
+    };
+    let item = FeedItem {
+        item_id: "guid-1".to_string(),
+        title: "t".repeat(64),
+        published_at: None,
+        size_bytes: None,
+        categories: vec![],
+        download_url: Some("https://example.com/download.nzb".to_string()),
+        display_url: None,
+        declared: None,
+    };
+    let feed = |template: Vec<(String, String)>| RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "Feed".to_string(),
+        url: "https://example.com/feed".to_string(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: template,
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        consecutive_failures: 0,
+    };
+    let rule = |template: Vec<(String, String)>| RssRuleRow {
+        id: 1,
+        feed_id: 1,
+        sort_order: 0,
+        enabled: true,
+        action: RssRuleAction::Accept,
+        title_regex: None,
+        item_categories: vec![],
+        min_size_bytes: None,
+        max_size_bytes: None,
+        category_override: None,
+        metadata: template,
+    };
+    let half = |key: &str| vec![(key.to_string(), "v".repeat(MAX_ATTRIBUTE_BYTES / 2))];
+    let taken = build_submission_metadata(&feed(vec![]), &rule(half("a")), &item).unwrap();
+    assert_eq!(
+        taken
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "a",
+            "rss.feed_id",
+            "rss.feed_name",
+            "rss.item_id",
+            "rss.item_title",
+            "rss.item_url"
+        ]
+    );
+    // Two templates each inside the bound, past it together, are refused.
+    assert_eq!(
+        build_submission_metadata(&feed(half("a")), &rule(half("b")), &item).unwrap_err(),
+        AttributeLimit::TotalBytes
+    );
+    // The rule's value for a key replaces the feed's, and is counted once.
+    assert!(build_submission_metadata(&feed(half("a")), &rule(half("a")), &item).is_ok());
+    // A template at every bound at once still adds: the item's pairs do not
+    // count toward the templates' bounds.
+    let full = (0..MAX_ATTRIBUTES)
+        .map(|at| {
+            let key = format!("k{at:03}");
+            let value = "v".repeat(MAX_ATTRIBUTE_BYTES / MAX_ATTRIBUTES - key.len());
+            (key, value)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        full.iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum::<usize>(),
+        MAX_ATTRIBUTE_BYTES
+    );
+    let taken = build_submission_metadata(&feed(full), &rule(vec![]), &item).unwrap();
+    assert_eq!(taken.len(), MAX_ATTRIBUTES + 5);
+    // The item's pairs alone are held to the bytes bound: at it they add.
+    let added_overhead = [
+        "rss.feed_id",
+        "rss.feed_name",
+        "rss.item_id",
+        "rss.item_title",
+    ]
+    .iter()
+    .map(|key| key.len())
+    .sum::<usize>()
+        + "1".len()
+        + "Feed".len()
+        + item.item_id.len()
+        + "rss.item_url".len()
+        + item.download_url.as_ref().unwrap().len();
+    let at_bound = FeedItem {
+        title: "t".repeat(MAX_ATTRIBUTE_BYTES - added_overhead),
+        ..item.clone()
+    };
+    assert!(build_submission_metadata(&feed(vec![]), &rule(vec![]), &at_bound).is_ok());
+    // An item whose own title carries its pairs past the bound is refused,
+    // not cut short; so is one whose id or link does.
+    let long = "t".repeat(MAX_ATTRIBUTE_BYTES);
+    for item in [
+        FeedItem {
+            title: long.clone(),
+            ..item.clone()
+        },
+        FeedItem {
+            item_id: long.clone(),
+            ..item.clone()
+        },
+        FeedItem {
+            download_url: Some(format!("https://example.com/{long}")),
+            ..item.clone()
+        },
+    ] {
+        assert_eq!(
+            build_submission_metadata(&feed(vec![]), &rule(vec![]), &item).unwrap_err(),
+            AttributeLimit::TotalBytes
+        );
+    }
+    // So is a feed whose own name does.
+    let named = RssFeedRow {
+        name: long,
+        ..feed(vec![])
+    };
+    assert_eq!(
+        build_submission_metadata(&named, &rule(vec![]), &item).unwrap_err(),
+        AttributeLimit::TotalBytes
+    );
+}
+
+// An item whose own fields carry its attributes past a bound fails as that
+// item, before its link is fetched; the feed's other items are added.
+#[tokio::test]
+async fn an_item_past_the_attribute_bounds_fails_alone() {
+    use weaver_server_composition::history::attributes::MAX_ATTRIBUTE_BYTES;
+    let temp = TempDir::new().unwrap();
+    let mut db = Database::open(&temp.path().join("rss-bounds.sqlite")).unwrap();
+    db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+    let long_title = format!("Silver Horizon {}", "x".repeat(MAX_ATTRIBUTE_BYTES));
+    let long = sample_rss_feed("guid-long", &long_title, "/download.nzb");
+    let short = sample_rss_feed("guid-short", "Silver Horizon 02", "/download.nzb");
+    // Both items in one channel: the short item's <item> spliced into the
+    // long item's feed.
+    let item_of = |feed: &str| {
+        let start = feed.find("<item>").unwrap();
+        let end = feed.rfind("</item>").unwrap() + "</item>".len();
+        feed[start..end].to_string()
+    };
+    let short_item = item_of(&short);
+    let feed_body = long.replacen("</item>", &format!("</item>{short_item}"), 1);
+    let state = TestHttpState {
+        feed_body,
+        nzb_body: sample_nzb_bytes(),
+        etag: None,
+        require_auth: false,
+        feed_hold: None,
+        feed_requests: Arc::new(AtomicUsize::new(0)),
+        nzb_requests: Arc::new(AtomicUsize::new(0)),
+        auth_failures: Arc::new(AtomicUsize::new(0)),
+        conditional_hits: Arc::new(AtomicUsize::new(0)),
+    };
+    let (base_url, server_task) = start_test_server(state.clone()).await;
+    db.insert_rss_feed(&RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "Bounds Feed".to_string(),
+        url: format!("{base_url}/feed"),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: vec![],
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        consecutive_failures: 0,
+    })
+    .unwrap();
+    db.insert_rss_rule(&RssRuleRow {
+        id: 1,
+        feed_id: 1,
+        sort_order: 0,
+        enabled: true,
+        action: RssRuleAction::Accept,
+        title_regex: Some("Silver Horizon".to_string()),
+        item_categories: vec![],
+        min_size_bytes: None,
+        max_size_bytes: None,
+        category_override: None,
+        metadata: vec![],
+    })
+    .unwrap();
+
+    let service = build_service(temp.path(), db);
+    let report = service.run_all_sync().await.unwrap();
+    assert_eq!(report.items_new, 2);
+    assert_eq!(report.items_accepted, 2);
+    assert_eq!(report.items_submitted, 1);
+    assert_eq!(report.errors.len(), 1);
+    assert!(
+        report.errors[0].starts_with("the item's attributes are refused"),
+        "{:?}",
+        report.errors
+    );
+    // Only the short item's link was fetched.
+    assert_eq!(state.nzb_requests.load(Ordering::SeqCst), 1);
+    let jobs = service.inner.handle.list_jobs();
+    assert_eq!(jobs.len(), 1);
+    assert!(
+        jobs[0]
+            .metadata
+            .iter()
+            .any(|(k, v)| k == "rss.item_title" && v == "Silver Horizon 02"),
+        "{:?}",
+        jobs[0].metadata
+    );
+
+    server_task.abort();
+}
+
 #[tokio::test]
 async fn run_sync_submits_matching_items_and_dedupes_across_restart() {
     let temp = TempDir::new().unwrap();

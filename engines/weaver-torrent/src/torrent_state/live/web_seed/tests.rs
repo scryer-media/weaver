@@ -4,7 +4,7 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use tokio::sync::mpsc::unbounded_channel;
@@ -74,8 +74,9 @@ impl Reply {
 struct Server {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Head>>>,
-    // The body bytes it wrote.
-    served: Arc<AtomicU64>,
+    // The body bytes it wrote, by path. A write is counted once the socket
+    // takes it, whether or not the client reads it.
+    served: Arc<Mutex<std::collections::BTreeMap<String, u64>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -86,7 +87,7 @@ impl Server {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let served = Arc::new(AtomicU64::new(0));
+        let served: Arc<Mutex<std::collections::BTreeMap<String, u64>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let respond: Arc<Respond> = Arc::new(respond);
         {
@@ -119,7 +120,12 @@ impl Server {
     }
 
     fn served(&self) -> u64 {
-        self.served.load(Ordering::SeqCst)
+        self.served.lock().values().sum()
+    }
+
+    // The body bytes it wrote of `path`.
+    fn served_of(&self, path: &str) -> u64 {
+        self.served.lock().get(path).copied().unwrap_or_default()
     }
 }
 
@@ -130,7 +136,12 @@ impl Drop for Server {
     }
 }
 
-fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>, served: &AtomicU64) {
+fn serve(
+    mut conn: TcpStream,
+    respond: &Respond,
+    seen: &Mutex<Vec<Head>>,
+    served: &Mutex<std::collections::BTreeMap<String, u64>>,
+) {
     let mut buf = Vec::new();
     let mut read = [0u8; 4096];
     while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
@@ -162,6 +173,7 @@ fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>, served
         user_agent,
     };
     let reply = respond(&head);
+    let path = head.target.clone();
     seen.lock().push(head);
     let mut out = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", reply.status);
     if reply.content_length {
@@ -174,7 +186,7 @@ fn serve(mut conn: TcpStream, respond: &Respond, seen: &Mutex<Vec<Head>>, served
     let sent = reply.sent.unwrap_or(reply.body.len());
     let _ = conn.write_all(out.as_bytes());
     if conn.write_all(&reply.body[..sent]).is_ok() {
-        served.fetch_add(sent as u64, Ordering::SeqCst);
+        *served.lock().entry(path).or_default() += sent as u64;
     }
 }
 
@@ -2861,11 +2873,15 @@ async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::
         .map(|h| h.range)
         .collect();
     assert_eq!(of_a, [Some((0, A as u64 - 1)), Some((CUT, A as u64 - 1))]);
-    assert_eq!(s.server.served(), A as u64 + 1);
+    assert_eq!(s.server.served_of("/t/a"), A as u64);
+    // "b" may be asked twice: the cut ends a connection whose ask for it may be unread.
+    // What moved, as Weaver read it and as the tracker is told: "a" once and
+    // the byte of "b".
+    assert_eq!(s.session.stats.web_seeds.snapshot().bytes, A as u64 + 1);
     assert_eq!(
         announced,
         Announced {
-            downloaded: s.server.served(),
+            downloaded: A as u64 + 1,
             left: 0,
             corrupt: 0,
             redundant: 0

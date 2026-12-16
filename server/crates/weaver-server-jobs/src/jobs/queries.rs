@@ -291,11 +291,6 @@ fn nzb_hash_from_bytes(bytes: Vec<u8>) -> [u8; 32] {
     hash
 }
 
-fn metadata_from_json(raw: Option<String>) -> Vec<(String, String)> {
-    raw.and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_default()
-}
-
 fn detected_from_row(
     kind: String,
     set_name: String,
@@ -584,7 +579,7 @@ impl JobsLocalQueries for SqlDatabase {
                         created_at, queued_repair_at_epoch_ms,
                         queued_extract_at_epoch_ms, paused_resume_status,
                         paused_resume_download_state, paused_resume_post_state,
-                        category, metadata, queue_position, password
+                        category, queue_position, password
                  FROM active_jobs{filter}"
                 ),
                 args,
@@ -612,7 +607,7 @@ impl JobsLocalQueries for SqlDatabase {
                     paused_resume_download_state: row.opt_text("paused_resume_download_state")?,
                     paused_resume_post_state: row.opt_text("paused_resume_post_state")?,
                     category: row.opt_text("category")?,
-                    metadata: metadata_from_json(row.opt_text("metadata")?),
+                    metadata: Vec::new(),
                     queue_position: row.opt_i64("queue_position")?,
                     password_override: super::stored_passwords::decrypt_archive_password(
                         key,
@@ -620,6 +615,17 @@ impl JobsLocalQueries for SqlDatabase {
                     )?,
                 };
                 jobs.insert(job_id, job);
+            }
+            let ids: Vec<i64> = jobs.keys().map(|job_id| job_id.0 as i64).collect();
+            for (job_id, metadata) in super::attribute_store::load_lists(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(datastore),
+                &ids,
+            )
+            .await?
+            {
+                if let Some(job) = jobs.get_mut(&JobId(job_id as u64)) {
+                    job.metadata = metadata;
+                }
             }
             if !with_files {
                 out.extend(jobs);

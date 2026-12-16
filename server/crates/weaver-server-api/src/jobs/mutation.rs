@@ -27,9 +27,9 @@ use crate::jobs::types::{
     PersistedQueueEvent, ProtocolGql, QueueBatchResult, QueueBatchTarget, QueueCommandResult,
     QueueEventKind, QueueMoveKind, QueuePriority, SemanticDuplicateAdmissionInfo,
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
-    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitNzbInput,
-    SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state, normalize_priority_value,
-    queue_item_from_job, queue_item_from_submission, submit_metadata,
+    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
+    SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
+    normalize_priority_value, queue_item_from_job, queue_item_from_submission, submit_metadata,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
@@ -312,7 +312,7 @@ impl JobsMutation {
         let caller_identity = caller_identity(ctx)?;
         let client_request_id = input.client_request_id.clone();
         let mut metadata = submit_metadata(input.attributes, client_request_id.clone())
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+            .map_err(SubmitMetadataError::into_graphql)?;
         if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
         {
             metadata.push((
@@ -403,16 +403,15 @@ impl JobsMutation {
                     normalize_archive_password_candidate(password.as_deref())
                         .or(preparation.spec.password.take());
                 preparation.spec.category = category.clone();
-                preparation.spec.metadata = metadata.clone();
-                if !preparation
-                    .spec
-                    .metadata
+                let mut list = metadata.clone();
+                if !list
                     .iter()
                     .any(|(key, _)| key == ORIGINAL_TITLE_METADATA_KEY)
                     && let Some(original_title) = original_title
                 {
-                    preparation.spec.metadata.push(original_title);
+                    list.push(original_title);
                 }
+                preparation.spec.metadata = list.into();
             }
             let nzb_zstd = std::mem::take(&mut entry.nzb_zstd);
             let restore_nzb_zstd = nzb_zstd.clone();
@@ -1246,6 +1245,9 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
         SchedulerError::Assembly(error) => {
             graphql_error("INTERNAL", format!("assembly error: {error}"))
         }
+        SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
+            crate::observability::reasoned_refusal_error(refusal)
+        }
         SchedulerError::State(error) => graphql_error(
             crate::observability::state_code(&error),
             format!("state error: {error}"),
@@ -1663,7 +1665,7 @@ async fn submit_from_facade_input(
     options.supplied_password_candidates = supplied_password_candidates;
     options.tags = input.tags;
     let mut metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-        .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+        .map_err(SubmitMetadataError::into_graphql)?;
     if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await? {
         metadata.push((
             weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
@@ -1979,12 +1981,16 @@ async fn history_items_from_db(
     live_jobs: HashSet<u64>,
 ) -> Result<Vec<HistoryItem>> {
     let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
+    let attributes = crate::history::types::history_items_read_attributes(&ctx.look_ahead());
     let internal = |error: async_graphql::Error| graphql_error("INTERNAL", error.message);
     let rows = crate::observability::spawn_blocking_db("jobs.mutation.history_items.list", {
         let db = db.clone();
         move || {
-            db.list_job_history(&weaver_server_core::HistoryFilter::default())
-                .map(|rows| crate::history::query::exclude_live_rows(rows, &live_jobs))
+            db.list_job_history(&weaver_server_core::HistoryFilter {
+                attributes,
+                ..Default::default()
+            })
+            .map(|rows| crate::history::query::exclude_live_rows(rows, &live_jobs))
         }
     })
     .await
@@ -2056,7 +2062,7 @@ mod tests {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         }
@@ -2156,7 +2162,7 @@ mod tests {
                     name: "Active fixture".into(),
                     password: None,
                     category: None,
-                    metadata: vec![],
+                    metadata: Default::default(),
                     files: vec![],
                     total_bytes: 0,
                 },

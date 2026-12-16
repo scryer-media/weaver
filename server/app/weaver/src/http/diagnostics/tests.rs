@@ -232,7 +232,7 @@ fn seeded_job(
 }
 
 // Moves an active job to history.
-fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<String>) {
+fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(String, String)>>) {
     db.archive_job(
         weaver_server_core::jobs::JobId(id),
         &weaver_server_core::JobHistoryRow {
@@ -253,7 +253,7 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<String>) 
             nzb_path: Some(format!("/srv/olaf-nzbs/{name}.nzb")),
             created_at: 1,
             completed_at: 2,
-            metadata,
+            metadata: metadata.unwrap_or_default().into(),
             server_attribution: None,
             archived_at: None,
         },
@@ -339,7 +339,7 @@ async fn a_package_takes_its_names_from_one_read() {
         &db,
         23,
         HISTORY,
-        Some(serde_json::to_string(&[("request", HISTORY_ATTRIBUTE)]).expect("metadata")),
+        Some(vec![("request".to_string(), HISTORY_ATTRIBUTE.to_string())]),
     );
     db.insert_category(&CategoryConfig {
         id: 5,
@@ -745,6 +745,22 @@ async fn a_database_that_never_answers_still_ships_every_file_and_no_name() {
     reading.await.expect("the read ends once released");
 }
 
+// A job in memory gives the table its attributes as it holds them, in order.
+#[test]
+fn a_job_in_memory_gives_the_table_its_attributes_in_order() {
+    use weaver_server_core::JobStatus;
+    use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
+
+    let pairs = vec![
+        ("request".to_string(), "Olaf Request".to_string()),
+        ("tier".to_string(), "1".to_string()),
+        ("request".to_string(), "Olaf Second".to_string()),
+    ];
+    let mut job = queued_info(43, JobStatus::Downloading);
+    job.metadata = pairs.clone().into();
+    assert_eq!(JobNameRecord::of_info(&job).metadata, pairs);
+}
+
 // The names a job's file identities and graph members hold reach the table.
 #[tokio::test]
 async fn file_identity_and_graph_member_names_go_through_the_filter() {
@@ -856,7 +872,7 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         wanted_bytes: 10,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         disk_need_bytes: None,
         disk_free_bytes: None,

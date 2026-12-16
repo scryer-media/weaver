@@ -1505,13 +1505,15 @@ async fn test_a_magnet_whose_files_are_on_disk_stops_and_starts_again_around_its
 // A magnet none of whose files is on disk is not checked in full: libtorrent
 // goes on to `files_checked` (src/torrent.cpp:2487-2490, RC_2_1), where
 // `start_announcing` returns while it announces (:10784). Its trackers
-// hear one presence: `started`, then `stopped` once it is paused.
+// hear one presence: `started`, then `stopped` once it is paused. Its peer
+// serves the metadata and holds every piece back, so the download cannot
+// complete before the pause.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_magnet_with_nothing_on_disk_keeps_one_presence_through_its_check()
 -> anyhow::Result<()> {
     setup_test_logging();
     let t = TestTorrent::new("test_magnet_nothing_on_disk", 4096, 1024).await?;
-    let (_seeder, seeder_addr) = t.seed().await?;
+    let (serving, seeder_addr, _delivered) = serve_metadata_then_hold(&t.torrent, 4).await?;
     let (url, mut heard, tracker) = forwarding_tracker().await?;
     let out = TempDir::with_prefix("test_magnet_nothing_on_disk_out")?;
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
@@ -1535,6 +1537,7 @@ async fn test_a_magnet_with_nothing_on_disk_keeps_one_presence_through_its_check
     assert_eq!(param(&query, "key"), Some(key.as_str()));
     respond(conn, "d8:intervali1800e5:peers0:e").await?;
     heard_nothing_after_stop(&session, &mut heard).await;
+    serving.abort();
     tracker.abort();
     Ok(())
 }
@@ -2090,12 +2093,9 @@ async fn cut_add(name: &str, cut: AddCut) -> anyhow::Result<()> {
     assert!(session.db.read().is_claimed(v1));
     match cut {
         AddCut::EndedFetching | AddCut::EndedInHook => {
-            assert!(
-                session
-                    .db
-                    .write()
-                    .end_add(v1, crate::AddEnded::Duplicate)
-            );
+            // The hashes its magnet named.
+            let named = crate::core::torrent_metainfo::torrent_from_bytes(&t.torrent)?.info_hashes;
+            assert!(session.end_add(named, crate::AddEnded::Duplicate));
             let ended = add.await?;
             assert!(is_duplicate(&ended), "{:?}", ended.err());
         }

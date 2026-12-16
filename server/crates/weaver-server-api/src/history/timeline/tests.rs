@@ -25,7 +25,7 @@ fn history(created_at: i64, completed_at: i64) -> JobHistoryRow {
         nzb_path: None,
         created_at,
         completed_at,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -171,7 +171,7 @@ fn job(status: JobStatus) -> JobInfo {
         wanted_bytes: 0,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         error,
         download_wait_reason: None,

@@ -16,8 +16,11 @@
 // the search calls: the trigram match when the extension is there, and
 // false when it is not, so the search falls back to its LIKE alone.
 
+use std::collections::HashMap;
+
+use super::history_release_name_v87::stored_attributes;
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlEngine, max_rows_for_engine};
 use weaver_server_history::history::attributes::history_search_columns;
 
 pub const HOOK_ID: &str = "fill_history_search_keys_v88";
@@ -39,9 +42,20 @@ const NO_FUZZY: &str =
     RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$ SELECT false $$";
 
+// Where a history row's attributes are read from when its search columns
+// are filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryAttributesAt {
+    // The JSON list in the row's `metadata` column, which the schema keeps
+    // until migration 159 moves it to rows.
+    MetadataColumn,
+    // The row's attribute rows, in position order: the schema from 159 on.
+    AttributeRows,
+}
+
 // The migration step: the stored columns, then on Postgres the fuzzy match.
 pub async fn fill_history_search_keys_and_fuzzy(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
-    fill_history_search_columns(conn).await?;
+    fill_history_search_columns(conn, HistoryAttributesAt::MetadataColumn).await?;
     if matches!(conn, SqlConn::Postgres(_)) {
         install_postgres_fuzzy(conn).await?;
     }
@@ -76,18 +90,29 @@ async fn install_postgres_fuzzy(conn: &mut SqlConn<'_>) -> Result<(), StateError
 }
 
 // Sets `release_name` and `search_key` on every history row from its name
-// and metadata, a page at a time by job id. Rows already right are not
-// written. Run on a connection already inside its transaction.
-pub async fn fill_history_search_columns(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
+// and attributes, a page at a time by job id. Rows already right are not
+// written. Run on a connection already inside its transaction. A page is
+// one read of the rows, with the attribute rows one read per bind-safe
+// chunk of the page's ids, and at most one update.
+pub async fn fill_history_search_columns(
+    conn: &mut SqlConn<'_>,
+    at: HistoryAttributesAt,
+) -> Result<(), StateError> {
+    let column = match at {
+        HistoryAttributesAt::MetadataColumn => "metadata",
+        HistoryAttributesAt::AttributeRows => "NULL AS metadata",
+    };
     let mut after = i64::MIN;
     loop {
         let rows = conn
             .fetch_all(
-                "SELECT job_id, name, metadata, release_name, search_key
-                   FROM job_history
-                  WHERE job_id > {}
-                  ORDER BY job_id
-                  LIMIT {}",
+                &format!(
+                    "SELECT job_id, name, {column}, release_name, search_key
+                       FROM job_history
+                      WHERE job_id > {{}}
+                      ORDER BY job_id
+                      LIMIT {{}}"
+                ),
                 &[SqlArg::I64(after), SqlArg::I64(PAGE_ROWS)],
             )
             .await?;
@@ -96,13 +121,30 @@ pub async fn fill_history_search_columns(conn: &mut SqlConn<'_>) -> Result<(), S
         };
         after = last.i64("job_id")?;
         let page_len = rows.len();
+        let mut lists = match at {
+            HistoryAttributesAt::MetadataColumn => Default::default(),
+            HistoryAttributesAt::AttributeRows => {
+                let ids = rows
+                    .iter()
+                    .map(|row| row.i64("job_id"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                attribute_rows(conn, &ids).await?
+            }
+        };
 
         let mut changed = Vec::new();
         for row in rows {
+            let job_id = row.i64("job_id")?;
+            let attributes = match at {
+                HistoryAttributesAt::MetadataColumn => {
+                    stored_attributes(row.opt_text("metadata")?.as_deref())
+                }
+                HistoryAttributesAt::AttributeRows => lists.remove(&job_id).unwrap_or_default(),
+            };
             let (release_name, search_key) =
-                history_search_columns(&row.text("name")?, row.opt_text("metadata")?.as_deref());
+                history_search_columns(&row.text("name")?, &attributes);
             if row.text("release_name")? != release_name || row.text("search_key")? != search_key {
-                changed.push((row.i64("job_id")?, release_name, search_key));
+                changed.push((job_id, release_name, search_key));
             }
         }
         if !changed.is_empty() {
@@ -130,4 +172,36 @@ pub async fn fill_history_search_columns(conn: &mut SqlConn<'_>) -> Result<(), S
             return Ok(());
         }
     }
+}
+
+// The attribute lists of `ids` from their history rows, in position order.
+async fn attribute_rows(
+    conn: &mut SqlConn<'_>,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<(String, String)>>, StateError> {
+    let engine = match conn {
+        SqlConn::Sqlite(_) => SqlEngine::Sqlite,
+        SqlConn::Postgres(_) => SqlEngine::Postgres,
+    };
+    let mut lists: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    for chunk in ids.chunks(max_rows_for_engine(engine, 1)) {
+        let binds = vec!["{}"; chunk.len()].join(", ");
+        let args: Vec<SqlArg> = chunk.iter().copied().map(SqlArg::I64).collect();
+        for row in conn
+            .fetch_all(
+                &format!(
+                    "SELECT job_id, key, value FROM job_history_attributes
+                      WHERE job_id IN ({binds}) ORDER BY job_id, position"
+                ),
+                &args,
+            )
+            .await?
+        {
+            lists
+                .entry(row.i64("job_id")?)
+                .or_default()
+                .push((row.text("key")?, row.text("value")?));
+        }
+    }
+    Ok(lists)
 }

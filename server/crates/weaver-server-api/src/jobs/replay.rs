@@ -651,7 +651,7 @@ mod tests {
             wanted_bytes: 0,
             password: None,
             category: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             output_dir: None,
             disk_need_bytes: None,
             disk_free_bytes: None,

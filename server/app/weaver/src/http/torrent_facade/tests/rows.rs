@@ -533,7 +533,7 @@ fn stored_torrents(db: &Database, count: u64) {
             unpack_over: false,
             unpack_end: None,
             download_ends: 0,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: job_id.is_multiple_of(7).then_some(4096),
             download_limit: None,
             sequential: false,

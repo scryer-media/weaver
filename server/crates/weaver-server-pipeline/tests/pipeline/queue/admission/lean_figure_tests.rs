@@ -36,7 +36,7 @@ fn spec() -> JobSpec {
         ],
         total_bytes: 430,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
     }
 }
 

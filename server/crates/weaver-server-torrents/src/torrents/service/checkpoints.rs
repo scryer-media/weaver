@@ -842,7 +842,7 @@ mod tests {
             storage_dir: None,
             policy_override: None,
             unpack: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: None,
             download_limit: None,
             sequential: false,

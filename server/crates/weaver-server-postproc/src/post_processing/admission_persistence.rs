@@ -85,7 +85,6 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::Text(job.run_state.to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(metadata_json(&job.metadata)?),
             SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
@@ -98,6 +97,7 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                 &job.supplied_password_candidates,
             )?),
         ];
+        let metadata = job.metadata.clone();
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
@@ -106,14 +106,17 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                     let args = args.clone();
                     let identities = identities.clone();
                     let nzb_zstd = nzb_zstd.clone();
+                    let metadata = metadata.clone();
                     Box::pin(async move {
                         tx.execute(
                             "INSERT INTO active_jobs
-                             (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, metadata, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
-                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                             (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
+                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                             &args,
                         )
                         .await?;
+                        weaver_server_jobs::jobs::attribute_store::insert(tx, job_id.0 as i64, &metadata)
+                            .await?;
                         weaver_server_jobs::jobs::nzb_persistence::write_active_job_nzb_tx(tx, job_id, &nzb_zstd)
                             .await?;
                         bulk_upsert_file_identities_tx(tx, job_id, &identities).await?;
@@ -237,7 +240,6 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
             SqlArg::Text(job.run_state.to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(metadata_json(&job.metadata)?),
             SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
             SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
@@ -250,11 +252,13 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                 &job.supplied_password_candidates,
             )?),
         ];
+        let metadata = job.metadata.clone();
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
                 "materialize_active_job_with_file_identities",
                 |tx| {
+                    let metadata = metadata.clone();
                     let args = args.clone();
                     let identities = identities.clone();
                     let nzb_zstd = nzb_zstd.clone();
@@ -373,11 +377,13 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
                         .await?;
                         tx.execute(
                             "INSERT INTO active_jobs
-                             (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, metadata, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
-                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                             (job_id, nzb_hash, nzb_path, output_dir, status, download_state, post_state, run_state, created_at, category, paused_resume_status, paused_resume_download_state, paused_resume_post_state, password, password_candidates)
+                             VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                             &args,
                         )
                         .await?;
+                        weaver_server_jobs::jobs::attribute_store::insert(tx, job_id.0 as i64, &metadata)
+                            .await?;
                         weaver_server_jobs::jobs::nzb_persistence::write_active_job_nzb_tx(tx, job_id, &nzb_zstd)
                             .await?;
                         bulk_upsert_file_identities_tx(tx, job_id, &identities).await?;
@@ -404,20 +410,25 @@ impl<D: PostprocDatabase> JobsPersistenceInternalQueries for D {
         facts: &mut crate::post_processing::runner::CompatibilityFacts,
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
-        let row = self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
+        let found = self.run_sql_blocking_read(async move {
+            let Some(row) = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT metadata, password FROM active_jobs WHERE job_id = {}",
+                "SELECT password FROM active_jobs WHERE job_id = {}",
                 &[SqlArg::I64(job_id as i64)],
             )
-            .await
+            .await?
+            else {
+                return Ok(None);
+            };
+            let stored = weaver_server_jobs::jobs::attribute_store::load_one(
+                weaver_server_db::persistence::attribute_rows::AttributeReader::Store(&datastore),
+                job_id as i64,
+            )
+            .await?;
+            Ok::<_, StateError>(Some((row, stored.list())))
         })?;
-        if let Some(row) = row {
-            facts.parameters = row
-                .opt_text("metadata")?
-                .map(|text| serde_json::from_str(&text).map_err(db_err))
-                .transpose()?
-                .unwrap_or_default();
+        if let Some((row, parameters)) = found {
+            facts.parameters = parameters;
             facts.password =
                 decrypt_archive_password(self.encryption_key(), row.opt_text("password")?)?;
         }

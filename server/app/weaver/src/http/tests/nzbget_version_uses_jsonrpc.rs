@@ -676,6 +676,58 @@ async fn nzbget_append_accepts_arr_v16_base64_payload_and_preserves_drone() {
 }
 
 #[tokio::test]
+async fn nzbget_append_refuses_parameters_past_the_attribute_bounds_whole() {
+    use base64::Engine as _;
+    use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+
+    let handle = scheduler_handle_with_jobs(vec![]).await;
+    let app = nzbget_test_router(
+        Database::open_in_memory().unwrap(),
+        handle.clone(),
+        test_config(),
+        api_key_cache("control-key", "control"),
+    );
+    let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Bounded.Release"));
+    // The facade adds priority and the dupe mode; with these the list is
+    // one past the bound.
+    let parameters = (0..MAX_ATTRIBUTES - 1)
+        .flat_map(|at| [format!("param{at}"), "x".to_string()])
+        .collect::<Vec<_>>();
+    let (status, payload) = post_nzbget(
+        app,
+        serde_json::json!({
+            "method": "append",
+            "params": [
+                "Bounded.Release.nzb",
+                nzb_b64,
+                "tv",
+                0,
+                false,
+                false,
+                "",
+                0,
+                "all",
+                parameters
+            ],
+            "id": "append"
+        }),
+        "Bearer control-key",
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(payload["error"]["code"], 2, "{payload}");
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("at most 256 attributes"),
+        "{payload}"
+    );
+    assert!(handle.list_jobs().is_empty());
+}
+
+#[tokio::test]
 async fn nzbget_append_takes_a_script_switch_as_a_plain_parameter_and_still_runs_instances() {
     use base64::Engine as _;
     use weaver_server_core::post_processing::instances::{InstanceTrigger, ScriptInstanceDraft};
@@ -1409,7 +1461,7 @@ async fn nzbget_status_clamps_download_rate_to_arr_int() {
 #[tokio::test]
 async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     let db = Database::open_in_memory().unwrap();
-    let metadata = serde_json::to_string(&vec![
+    let metadata = std::sync::Arc::<[(String, String)]>::from(vec![
         (
             weaver_server_api::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
             "drone-history".to_string(),
@@ -1421,8 +1473,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
             weaver_server_core::ingest::ORIGINAL_TITLE_METADATA_KEY.to_string(),
             "Complete.Release.S01E01.1080p.WEB-DL".to_string(),
         ),
-    ])
-    .unwrap();
+    ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
@@ -1441,7 +1492,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(metadata),
+        metadata,
         server_attribution: None,
         archived_at: None,
     })
@@ -1464,7 +1515,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_200,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -1521,7 +1572,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
     let key = EncryptionKey::generate();
     let mut db = Database::open_in_memory().unwrap();
     db.set_encryption_key(key.clone());
-    let metadata = serde_json::to_string(&[
+    let metadata = std::sync::Arc::<[(String, String)]>::from([
         (
             weaver_server_api::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
             "drone-rss".to_string(),
@@ -1535,8 +1586,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
             encrypt_value(&key, LINK).unwrap(),
         ),
         ("rss.feed_name".to_string(), "feed".to_string()),
-    ])
-    .unwrap();
+    ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
@@ -1555,7 +1605,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(metadata),
+        metadata,
         server_attribution: None,
         archived_at: None,
     })
@@ -1644,7 +1694,7 @@ async fn nzbget_history_reports_the_folder_named_after_the_original_title() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(serde_json::to_string(&metadata).unwrap()),
+        metadata: metadata.as_slice().into(),
         server_attribution: None,
         archived_at: None,
     })
@@ -4728,13 +4778,11 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
             nzb_path: Some("Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR.nzb".to_string()),
             created_at: 1_700_000_000,
             completed_at: 1_700_000_100,
-            metadata: Some(
-                serde_json::to_string(&vec![(
-                    weaver_server_core::ingest::ORIGINAL_TITLE_METADATA_KEY.to_string(),
-                    "Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR".to_string(),
-                )])
-                .unwrap(),
-            ),
+            metadata: [(
+                weaver_server_core::ingest::ORIGINAL_TITLE_METADATA_KEY.to_string(),
+                "Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR".to_string(),
+            )]
+            .into(),
             server_attribution: None,
             archived_at: None,
         },
@@ -4810,7 +4858,7 @@ async fn job_output_file_download_handler_streams_history_file() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -6179,7 +6227,7 @@ fn sort_test_job(job_id: u64, name: &str, total: u64, priority: &str, created_ms
     job.total_bytes = total;
     job.wanted_bytes = total;
     job.remaining_bytes = total;
-    job.metadata = vec![("priority".to_string(), priority.to_string())];
+    job.metadata = vec![("priority".to_string(), priority.to_string())].into();
     job.created_at_epoch_ms = created_ms;
     job
 }
@@ -6574,7 +6622,7 @@ async fn nzbget_priority_reports_the_value_the_client_set() {
     }
 
     // A label changed outside the facade wins over the stored number.
-    let mut metadata = handle.get_job(JobId(id)).unwrap().metadata;
+    let mut metadata = handle.get_job(JobId(id)).unwrap().metadata.to_vec();
     metadata.retain(|(key, _)| key != "priority");
     metadata.push(("priority".to_string(), "HIGH".to_string()));
     handle
@@ -6691,7 +6739,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
     );
     job.password = Some("hunter2-job".into());
     let db = Database::open_in_memory().unwrap();
-    let metadata = serde_json::to_string(&vec![
+    let metadata = std::sync::Arc::<[(String, String)]>::from(vec![
         (
             weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY
                 .to_string(),
@@ -6701,8 +6749,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
             "*Unpack:Password".to_string(),
             "hunter2-history".to_string(),
         ),
-    ])
-    .unwrap();
+    ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         job_id: 44,
         job_hash: None,
@@ -6720,7 +6767,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
         nzb_path: None,
         created_at: 1_700_000_000,
         completed_at: 1_700_000_100,
-        metadata: Some(metadata),
+        metadata,
         server_attribution: None,
         archived_at: None,
         protocol: weaver_server_core::Protocol::Nzb,

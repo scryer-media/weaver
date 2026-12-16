@@ -9,7 +9,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::{Globals, Intents, JobRow, QueueInner, Report};
 use crate::jobs::JobId;
@@ -25,7 +24,7 @@ impl SharedPipelineState {
     }
 
     /// The history rows the queue publishes, shared rather than copied.
-    pub fn history_rows(&self) -> Arc<[JobInfo]> {
+    pub fn history_rows(&self) -> super::HistoryList {
         self.queue.history()
     }
 
@@ -147,7 +146,7 @@ pub fn state_only(job: &JobInfo) -> JobInfo {
         remaining_par_files: job.remaining_par_files,
         password: None,
         category: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         output_dir: None,
         server_attribution: Vec::new(),
         error: None,

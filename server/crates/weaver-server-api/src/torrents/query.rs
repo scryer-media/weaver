@@ -95,6 +95,7 @@ async fn read_page(
         files: false,
         trackers: field.field("trackers").exists(),
         tags: field.field("tags").exists(),
+        attributes: false,
     };
     let pick = Pick {
         category: category.as_deref().map(CategoryPick::Named),

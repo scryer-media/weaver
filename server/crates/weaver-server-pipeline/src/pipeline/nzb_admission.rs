@@ -648,7 +648,10 @@ impl Pipeline {
         let login_refusals = self.login_refusal_view();
         self.shared_state.queue.write(|inner| {
             let mut changed = false;
-            for row in &mut inner.jobs {
+            // Each row through the queue's write step, which keeps its
+            // counts and ended rows in step with the reported fields.
+            for position in 0..inner.jobs.len() {
+                let mut row = inner.row_mut_at(position);
                 if propagating.contains(&row.id) {
                     row.report.job.download_state = crate::DownloadState::Queued;
                     row.report.propagation_until_epoch_ms = self
@@ -657,7 +660,7 @@ impl Pipeline {
                         .map(|(_, epoch)| *epoch as f64);
                     changed = true;
                 }
-                changed |= self.restate_slot(row, login_refusals);
+                changed |= self.restate_slot(&mut row, login_refusals);
             }
             if changed {
                 Change::changed(())

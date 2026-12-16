@@ -990,8 +990,9 @@ pub struct Inner {
     history_turns: Mutex<HashMap<JobId, u64>>,
     next_history_turn: AtomicU64,
     // The torrents taken out of the live ones whose job has not yet gone
-    // to the finished jobs: in from `unlive`, under the live lock, out in
-    // `finished`, just before `retired` rings. One not live and not here
+    // to the finished jobs: in from `unlive`, under the live lock, out when
+    // the `Leaving` it gave goes, or in `finished` for one with none, just
+    // before `retired` rings. One not live and not here
     // whose row is still stored lost its history write: nothing more comes
     // of it in this run.
     leaving: Mutex<BTreeSet<JobId>>,
@@ -1524,18 +1525,23 @@ impl TorrentService {
             .map_or(NotReady::Loading, NotReady::Faulted))
     }
 
-    // `job_id` taken out of the live torrents. Under a load, and while a
-    // read begun under it is in flight, a page read before it went does
-    // not bring it back.
-    fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<Live> {
+    // `job_id` taken out of the live torrents, and on its way to the
+    // finished jobs until the `Leaving` given with it goes. Under a load,
+    // and while a read begun under it is in flight, a page read before it
+    // went does not bring it back.
+    fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<(Live, Leaving)> {
         let torrent = live.remove(&job_id)?;
         locked(&self.inner.leaving).insert(job_id);
+        let leaving = Leaving {
+            inner: Some(self.inner.clone()),
+            job_id,
+        };
         self.inner.left_running.notify_waiters();
         let mut marks = locked(&self.inner.load_marks);
         if self.loading() || marks.readers > 0 {
             marks.gone.insert(job_id);
         }
-        Some(torrent)
+        Some((torrent, leaving))
     }
 
     /// Hold the load of the stored torrents before its next page, or let
@@ -1783,6 +1789,37 @@ pub fn files_dir(torrent: &Live) -> PathBuf {
 
 pub use weaver_server_pipeline::torrents::service::unpacking_dir;
 
+/// A torrent taken out of the live ones whose job has not yet gone to the
+/// finished jobs. Its going takes the job out of those on their way and
+/// rings `retired`, however the work that held it ends: done, failed, or
+/// dropped part way by a caller that was cancelled.
+pub(super) struct Leaving {
+    inner: Option<Arc<Inner>>,
+    job_id: JobId,
+}
+
+impl Leaving {
+    /// A newer history row of the job took the place of the one this went
+    /// with: that row's waiter finishes the job, and this goes with nothing.
+    pub(super) fn handed_on(mut self) {
+        self.inner = None;
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            left(&inner, self.job_id);
+        }
+    }
+}
+
+/// `job_id` is no longer on its way to the finished jobs: `retired` rings.
+pub(super) fn left(inner: &Inner, job_id: JobId) {
+    locked(&inner.leaving).remove(&job_id);
+    inner.retired.send_modify(|retired| *retired += 1);
+}
+
 // Test seam: a point where a step of one service waits, once, until the
 // test lets it go, saying first that it has reached that point. Each
 // service holds its own, so a test holds only the service it made.
@@ -1825,6 +1862,8 @@ impl Hold {
 pub struct Holds {
     // A removal's mark, before it is written.
     pub mark: Hold,
+    // A failure, just after its torrent left the live ones.
+    pub fail: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,
     // A move of placed files that forgot the torrent's pieces, before any

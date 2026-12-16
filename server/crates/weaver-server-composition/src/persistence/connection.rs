@@ -1596,6 +1596,9 @@ pub struct Database {
     // How many transactions wrote torrents' jobs' history rows.
     #[cfg(any(test, feature = "test-support"))]
     torrent_history_writes: Arc<AtomicUsize>,
+    // How many stored NZBs were parsed with this database in hand.
+    #[cfg(any(test, feature = "test-support"))]
+    nzb_parses: Arc<AtomicUsize>,
     pub rss_schedule_cache: Arc<crate::rss::ScheduleCache>,
     pub(crate) script_runtime: Arc<crate::post_processing::events::ScriptRuntime>,
     writer_tx: mpsc::Sender<QueuedWrite>,
@@ -1735,6 +1738,8 @@ impl Database {
             proxy_route_reads: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             torrent_history_writes: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            nzb_parses: Arc::default(),
             script_runtime: Arc::new(crate::post_processing::events::ScriptRuntime::default()),
             writer_tx,
             checkpoint_shutdown: watch::channel(false).0,
@@ -1759,6 +1764,20 @@ impl Database {
     pub fn torrent_history_writes(&self) -> usize {
         self.torrent_history_writes
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    // Counts a parse of a stored NZB made with this database in hand, for
+    // tests that pin how many a path parses. Nothing outside tests.
+    pub fn nzb_parsed(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.nzb_parses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many stored NZBs were parsed with this database in hand.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn nzb_parses(&self) -> usize {
+        self.nzb_parses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     // Check if the database has no settings (i.e. fresh / needs migration).
@@ -1810,6 +1829,8 @@ impl Database {
             proxy_route_reads: self.proxy_route_reads.clone(),
             #[cfg(any(test, feature = "test-support"))]
             torrent_history_writes: self.torrent_history_writes.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            nzb_parses: self.nzb_parses.clone(),
             writer_tx: detached_tx,
             checkpoint_shutdown: self.checkpoint_shutdown.clone(),
             checkpoint_failures: self.checkpoint_failures.clone(),

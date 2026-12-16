@@ -654,7 +654,7 @@ fn assert_finished_counts(db: &Database) {
             nzb_path: None,
             created_at: at - 10,
             completed_at: at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })
@@ -1035,7 +1035,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
             nzb_path: None,
             created_at: at - 10,
             completed_at: at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })

@@ -2994,7 +2994,7 @@ impl Pipeline {
                     .and_then(|path| path.parent().map(std::path::PathBuf::from)),
                 previous_script_status: Default::default(),
                 tags: Vec::new(),
-                parameters: state.spec.metadata.clone(),
+                parameters: state.spec.metadata.to_vec(),
                 marked_bad: false,
                 final_directory_override: None,
             },
@@ -3347,7 +3347,12 @@ impl Pipeline {
         match self.db.job_script_effects(done.job_id.0) {
             Ok(effects) => {
                 if let Some(state) = self.jobs.get_mut(&done.job_id) {
-                    effects.merge_parameters(&mut state.spec.metadata);
+                    if !effects.parameters.is_empty() {
+                        weaver_server_base::ingest::metadata::edit_shared(
+                            &mut state.spec.metadata,
+                            |list| effects.merge_parameters(list),
+                        );
+                    }
                     if let Some(directory) = effects.directory {
                         state.working_dir = directory;
                     }

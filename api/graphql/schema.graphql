@@ -4981,12 +4981,19 @@ type QueueAttention {
 """
 One job a batch did not change, and why: `NOT_FOUND` for an id the queue
 does not hold, `CONFLICT` for a job that refuses the change now,
-`INTERNAL` otherwise.
+`INVALID_INPUT` for a change past a job's attribute bounds, `INTERNAL`
+otherwise.
 """
 type QueueBatchRefusal {
 	id: Int!
 	code: String!
 	message: String!
+	"""
+	The bound an `INVALID_INPUT` refusal names, as the error extension
+	`reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
+	`ATTRIBUTE_BYTES`. Null for any other refusal.
+	"""
+	reason: String
 }
 
 """

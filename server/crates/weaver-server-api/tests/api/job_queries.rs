@@ -36,7 +36,7 @@ fn sample_history_row(job_id: u64, name: &str, status: &str, completed_at: i64) 
         nzb_path: Some(format!("/nzb/{name}.nzb")),
         created_at: completed_at - 60,
         completed_at,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -991,13 +991,11 @@ async fn history_items_title_attribute_filter_matches_count() {
             "complete",
             1_700_000_000 + job_id as i64,
         );
-        row.metadata = Some(
-            serde_json::to_string(&vec![
-                ("*scryer_title_id".to_string(), title_id.to_string()),
-                ("source".to_string(), "scryer".to_string()),
-            ])
-            .unwrap(),
-        );
+        row.metadata = [
+            ("*scryer_title_id".to_string(), title_id.to_string()),
+            ("source".to_string(), "scryer".to_string()),
+        ]
+        .into();
         h.insert_history_row(&row);
     }
 
@@ -1030,16 +1028,14 @@ async fn history_items_title_attribute_filter_matches_count() {
 async fn history_items_hidden_metadata_keys_are_not_attributes() {
     let h = TestHarness::new().await;
     let mut row = sample_history_row(1, "hidden-history", "complete", 1_700_000_001);
-    row.metadata = Some(
-        serde_json::to_string(&vec![
-            (
-                CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
-                "req-1".to_string(),
-            ),
-            ("public".to_string(), "yes".to_string()),
-        ])
-        .unwrap(),
-    );
+    row.metadata = [
+        (
+            CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
+            "req-1".to_string(),
+        ),
+        ("public".to_string(), "yes".to_string()),
+    ]
+    .into();
     h.insert_history_row(&row);
 
     let resp = h
@@ -2327,17 +2323,16 @@ async fn output_files_on_disk_skip_symbolic_links() {
 async fn no_read_returns_a_job_password() {
     let h = TestHarness::new().await;
     let mut row = sample_history_row(7_201, "Locked", "complete", 1_700_000_000);
-    row.metadata = Some(
-        serde_json::to_string(&vec![
-            (
-                weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
-                "sealed-secret",
-            ),
-            ("*Unpack:Password", "hunter2"),
-            ("source", "api"),
-        ])
-        .unwrap(),
-    );
+    row.metadata = [
+        (
+            weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
+            "sealed-secret",
+        ),
+        ("*Unpack:Password", "hunter2"),
+        ("source", "api"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .into();
     h.insert_history_row(&row);
 
     // The old reveal is gone from the schema.
@@ -2360,16 +2355,15 @@ async fn no_read_returns_a_job_password() {
 async fn download_summary_is_null_for_a_legacy_entry_and_a_queued_job() {
     let h = TestHarness::new().await;
     let mut row = sample_history_row(7_202, "Legacy", "complete", 1_700_000_000);
-    row.metadata = Some(
-        serde_json::to_string(&vec![
-            (
-                weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
-                "sealed-secret",
-            ),
-            ("*Unpack:Password", "hunter2"),
-        ])
-        .unwrap(),
-    );
+    row.metadata = [
+        (
+            weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
+            "sealed-secret",
+        ),
+        ("*Unpack:Password", "hunter2"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .into();
     h.insert_history_row(&row);
     let resp = h
         .execute(
@@ -2416,13 +2410,12 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
 
     let h = TestHarness::new().await;
     let mut row = sample_history_row(7_203, "Locked", "complete", 1_700_000_000);
-    row.metadata = Some(
-        serde_json::to_string(&vec![(
-            weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
-            "hunter2",
-        )])
-        .unwrap(),
-    );
+    row.metadata = [(
+        weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY
+            .to_string(),
+        "hunter2".to_string(),
+    )]
+    .into();
     h.insert_history_row(&row);
     let node = |id: u32, parent: Option<u32>, depth: u32, source: Option<&str>| SummaryNode {
         id,

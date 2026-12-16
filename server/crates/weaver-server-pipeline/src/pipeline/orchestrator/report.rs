@@ -215,7 +215,7 @@ impl Pipeline {
         loop {
             let history = self.shared_state.queue.read(|inner| {
                 (!inner.jobs.iter().any(|row| row.report.retiring))
-                    .then(|| self.shared_state.queue.history().to_vec())
+                    .then(|| self.shared_state.queue.history().iter().cloned().collect())
             });
             if let Some(history) = history {
                 return history;

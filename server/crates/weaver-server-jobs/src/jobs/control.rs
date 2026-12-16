@@ -690,8 +690,10 @@ pub struct JobInfo {
     pub password: Option<String>,
     // Optional category (e.g. "tv", "movies").
     pub category: Option<String>,
-    // Arbitrary key-value metadata from the submitting client.
-    pub metadata: Vec<(String, String)>,
+    // Arbitrary key-value metadata from the submitting client, shared with
+    // the job it describes: a copy of the job copies a pointer, and an edit
+    // builds a new list.
+    pub metadata: std::sync::Arc<[(String, String)]>,
     // Output directory where extracted files land.
     pub output_dir: Option<String>,
     // Which servers served this job's articles, and how much each carried.
