@@ -1921,7 +1921,7 @@ async fn a_private_torrent_keeps_only_named_and_incoming_fetch_connections() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         peer.send(Message::Unchoke).await;
         if addr == named {
@@ -2264,7 +2264,7 @@ async fn a_kept_connection_whose_peer_left_is_dropped_and_dialled_again_live() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         if addr == named {
             peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
@@ -2727,7 +2727,7 @@ async fn a_private_magnet_goes_on_with_only_named_and_incoming_connections() {
     let mut peers = std::collections::HashMap::new();
     for _ in 0..2 {
         let (addr, stream) = dials.recv().await.unwrap();
-        let mut peer = MockPeer::greet(stream, hashes).await;
+        let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
         peer.send(Message::Bitfield(ByteBuf(&[0x80]))).await;
         peer.send(Message::Unchoke).await;
         if addr == named {
@@ -3627,15 +3627,31 @@ async fn a_peer_that_moved_while_its_piece_was_checked_is_banned_and_refused() {
     )))
     .await;
     let rest = liar.next_block_request().await.unwrap();
+    // The bad block is the piece's before the rest goes back: a block read
+    // is written on the disk threads, and the piece given back before that
+    // write is marked asks the next peer for it again.
+    let received = || {
+        let g = live.lock_read("test");
+        let chunks = g.get_chunks().unwrap();
+        let piece = chunks
+            .get_lengths()
+            .try_validate_piece_index(asked.index)
+            .unwrap();
+        !chunks
+            .iter_missing_chunks(piece)
+            .any(|chunk| chunk.offset == asked.begin)
+    };
+    while !received() {
+        tokio::task::yield_now().await;
+    }
     // Choked first, so the rest given back is not asked of it again.
     liar.send(Message::Choke).await;
     liar.send(Message::Reject(rest)).await;
-    // The torrent read the bad block, and the rest went back.
-    while live.stats_snapshot().fetched_bytes < u64::from(asked.length)
-        || live
-            .peer_states()
-            .with_live(from.into(), |l| l.inflight_requests().count())
-            != Some(0)
+    // The rest went back.
+    while live
+        .peer_states()
+        .with_live(from.into(), |l| l.inflight_requests().count())
+        != Some(0)
     {
         tokio::task::yield_now().await;
     }
@@ -3744,7 +3760,7 @@ async fn a_check_that_ends_mid_keepalive_goes_live_without_waiting_for_the_write
         let mut greeted = std::collections::HashMap::new();
         for _ in 0..2 {
             let (addr, stream) = dials.recv().await.unwrap();
-            let mut peer = MockPeer::greet(stream, hashes).await;
+            let mut peer = MockPeer::greet_as(stream, hashes, peer_id_of(addr)).await;
             peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
                 .await;
             greeted.insert(addr, peer);
