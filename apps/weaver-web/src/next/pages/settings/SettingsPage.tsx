@@ -199,6 +199,13 @@ export function SettingsScreen({
   const [searchShown, setSearchShown] = useState(
     () => (location.state as { search?: boolean } | null)?.search === true,
   );
+  // More's list beside the panel asks for the field on the panel in view.
+  const [searchAsked, setSearchAsked] = useState(location.key);
+  if (searchAsked !== location.key) {
+    setSearchAsked(location.key);
+    if ((location.state as { search?: boolean } | null)?.search === true)
+      setSearchShown(true);
+  }
   const [search, setSearch] = useState("");
   const [registry] = useState(() => new SearchRegistry());
   const [flags, setFlagsState] = useState<PanelFlags>(CLEAN);

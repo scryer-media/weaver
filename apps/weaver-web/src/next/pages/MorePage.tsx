@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { Navigate, useNavigate, useParams } from "react-router";
+import { useEffect } from "react";
+import {
+  Navigate,
+  useNavigate,
+  useNavigationType,
+  useParams,
+} from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { testIds } from "@/next/testids";
 import { Card } from "../components/cards";
@@ -25,17 +31,17 @@ export function MorePage() {
   const { group } = useParams();
   const known = group === undefined || group in PANEL_GROUPS;
   if (!known) return <Navigate to="/more" replace />;
-  // Settings beside the list opens on General.
-  if (!touch || panes !== null) {
+  if (touch && panes !== null) {
+    return (
+      <PaneRedirect
+        to={group !== undefined ? `/settings/${group}` : "/settings/general"}
+      />
+    );
+  }
+  if (!touch) {
     return (
       <Navigate
-        to={
-          group !== undefined
-            ? `/settings/${group}`
-            : touch
-              ? "/settings/general"
-              : "/settings"
-        }
+        to={group !== undefined ? `/settings/${group}` : "/settings"}
         replace
       />
     );
@@ -45,6 +51,22 @@ export function MorePage() {
   ) : (
     <PhoneGroup group={group as PanelGroup} />
   );
+}
+
+/**
+ * On a tablet More is the list beside Settings, so its own address opens
+ * General, or the group's first screen. Back that lands here goes on past it
+ * rather than forward again.
+ */
+function PaneRedirect({ to }: { to: string }) {
+  const navigate = useNavigate();
+  const back =
+    useNavigationType() === "POP" &&
+    ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
+  useEffect(() => {
+    if (back) void navigate(-1);
+  }, [back, navigate]);
+  return back ? null : <Navigate to={to} replace />;
 }
 
 /** A group of settings panels, such as Networking, as a list of its own. */
