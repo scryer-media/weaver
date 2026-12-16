@@ -330,16 +330,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     /// The part of a block of the torrent that arrived is not used.
     fn on_partial_block(&self, block: PartialBlock) {
-        let names_a_block = self
-            .state
-            .metadata
-            .pads
-            .received_chunk(&self.state.lengths, block.index, block.begin, block.len)
-            .is_some();
-        if names_a_block {
-            self.state
-                .add_closing_redundant_bytes(block.received.into());
-        }
+        self.state.add_cut_block(block);
     }
 
     fn download_wanted(&self) -> u64 {

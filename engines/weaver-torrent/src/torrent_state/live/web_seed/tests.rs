@@ -1410,7 +1410,7 @@ fn following_requests_are_fetched_together() {
         let link = seeds.link(0).unwrap();
         let conn = WebSeedConnection::new(direct(), names(&[]), ALL, &layout, &link, UA);
         let mut queue = VecDeque::from(requests);
-        std::iter::from_fn(|| conn.take_run(&mut queue))
+        std::iter::from_fn(|| conn.take_run(&mut queue, &mut None))
             .map(|r| (r.offset, r.len))
             .collect::<Vec<_>>()
     };
@@ -2520,85 +2520,348 @@ async fn a_v2_torrent_reports_its_files_bytes_from_a_url_seed_and_a_peer() -> an
     Ok(())
 }
 
-// A body cut short half way through a block: libtorrent counts the bytes
-// as they arrive (`web_peer_connection::incoming_payload`) and, when they
-// are not used, as redundant, so `downloaded` nets them out
-// (`torrent::add_redundant_bytes`). Weaver does not keep a part read block
-// for the next connection, so the half block is not used: the next
-// connection fetches the block whole, and the `completed` announce reports
-// the half in `redundant` and the whole block in `downloaded`.
-#[tokio::test(start_paused = true)]
-async fn a_url_seed_body_cut_short_is_reported_redundant() -> anyhow::Result<()> {
-    use crate::{
-        AddTorrent, AddTorrentOptions, Session,
-        storage::StorageFactory,
-        tests::{
-            e2e_tracker_announces::tracker_session_opts,
-            embedder_util::{MemoryStorageFactory, TestTorrent},
-        },
-    };
+// A torrent fetched from URL seeds at paths of one server, which answers
+// each request as `respond` says, given how many it was asked before.
+struct Seeded {
+    session: Arc<crate::Session>,
+    handle: crate::torrent_state::ManagedTorrentHandle,
+    server: Server,
+    heard: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
 
-    let t = TestTorrent::new("web_seed_cut_short", CHUNK_SIZE as usize, CHUNK_SIZE).await?;
-    let content = t.content.clone();
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let server = {
-        let asked = asked.clone();
-        Server::start(move |head| {
-            if !head.target.ends_with("/0.data") {
-                return Reply::status(404);
-            }
-            let mut reply = Reply::ranged(&content, head);
-            if asked.fetch_add(1, Ordering::SeqCst) == 0 {
-                reply.sent = Some(content.len() / 2);
-            }
-            reply
-        })
-    };
-    let (url, mut heard) = tracker(None).await;
-    let out = tempfile::TempDir::with_prefix("web_seed_cut_short_out")?;
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
-    let handle = session
-        .add_torrent(
-            AddTorrent::from_bytes(t.torrent.clone()),
-            Some(AddTorrentOptions {
-                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
-                trackers: Some(vec![url]),
-                web_seeds: vec![WebSeed {
-                    url: server.url("/seed/"),
-                    kind: WebSeedKind::Url,
-                    named_by: NamedBy::Operator,
-                }],
-                ..Default::default()
-            }),
-        )
-        .await?
-        .into_handle()
-        .context("expected a handle")?;
-    // The `started` announce answered, so none is in flight as time moves.
-    handle.wait_until_initialized().await?;
-    handle
-        .tracker_status()
-        .context("a live run has a table")?
-        .subscribe()
-        .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
-        .await?;
-    // The cut short connection ended and the seed waits to retry.
-    while session.stats.web_seeds.snapshot().failed == 0 {
-        tokio::task::yield_now().await;
+impl Seeded {
+    async fn start(
+        torrent: Bytes,
+        seeds: &[&str],
+        respond: impl Fn(usize, &Head) -> Reply + Send + Sync + 'static,
+    ) -> anyhow::Result<Self> {
+        use crate::{
+            AddTorrent, AddTorrentOptions, Session, storage::StorageFactory,
+            tests::e2e_tracker_announces::tracker_session_opts,
+            tests::embedder_util::MemoryStorageFactory,
+        };
+
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let server = Server::start(move |head| respond(asked.fetch_add(1, Ordering::SeqCst), head));
+        let (url, heard) = tracker(None).await;
+        let out = tempfile::TempDir::with_prefix("web_seed_kept_out")?;
+        let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                    trackers: Some(vec![url]),
+                    web_seeds: seeds.iter().map(|path| url_seed(&server, path)).collect(),
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a handle")?;
+        let seeded = Self {
+            session,
+            handle,
+            server,
+            heard,
+        };
+        seeded.announced().await?;
+        Ok(seeded)
     }
+
+    // Once the run's `started` announce is answered, so none is in flight
+    // as time moves.
+    async fn announced(&self) -> anyhow::Result<()> {
+        self.handle.wait_until_initialized().await?;
+        loop {
+            if let Some(status) = self.handle.tracker_status() {
+                status
+                    .subscribe()
+                    .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
+                    .await?;
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    // Once `n` connections to a seed failed: each kept what it part read
+    // before it was counted.
+    async fn failed(&self, n: u64) {
+        while self.session.stats.web_seeds.snapshot().failed < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn kept(&self) -> usize {
+        self.handle.shared.web_seeds.saved_count()
+    }
+
+    // The ranges the server was asked, in order.
+    fn ranges(&self) -> Vec<Option<(u64, u64)>> {
+        self.server.seen().into_iter().map(|h| h.range).collect()
+    }
+}
+
+fn url_seed(server: &Server, path: &str) -> WebSeed {
+    WebSeed {
+        url: server.url(path),
+        kind: WebSeedKind::Url,
+        named_by: NamedBy::Operator,
+    }
+}
+
+// The announce of `event` the tracker heard.
+async fn heard_event(
+    heard: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    event: &str,
+) -> Announced {
+    use crate::tests::e2e_tracker_announces::param;
+    loop {
+        let query = heard.recv().await.expect("the tracker stopped");
+        if param(&query, "event") == Some(event) {
+            return Announced::of(&query);
+        }
+    }
+}
+
+// A torrent of one block, and its bytes.
+async fn one_block(name: &str) -> anyhow::Result<(Bytes, Vec<u8>)> {
+    let t = crate::tests::embedder_util::TestTorrent::new(name, CHUNK_SIZE as usize, CHUNK_SIZE)
+        .await?;
+    Ok((t.torrent, t.content))
+}
+
+const WHOLE: (u64, u64) = (0, CHUNK_SIZE as u64 - 1);
+const HALF: u64 = CHUNK_SIZE as u64 / 2;
+
+// A body cut short 8192 bytes into the block: the seed keeps those bytes,
+// and its next connection asks for the rest alone, from byte 8192, and
+// puts the two together (libtorrent `web_peer_connection::disconnect`
+// keeps them, `write_request` asks for the rest). Each byte was served
+// once and is counted once: `downloaded` is what was served, and nothing
+// is redundant.
+#[tokio::test(start_paused = true)]
+async fn a_url_seed_block_cut_short_is_finished_from_where_it_was_cut() -> anyhow::Result<()> {
+    let (torrent, content) = one_block("web_seed_kept").await?;
+    let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| {
+        let mut reply = Reply::ranged(&content, head);
+        if n == 0 {
+            reply.sent = Some(HALF as usize);
+        }
+        reply
+    })
+    .await?;
+    s.failed(1).await;
+    assert_eq!(s.kept(), 1);
     tokio::time::advance(URLSEED_WAIT_RETRY).await;
-    let announced = completed(&mut heard).await;
-    let half = u64::from(CHUNK_SIZE / 2);
-    assert_eq!(server.served(), half + u64::from(CHUNK_SIZE));
+    let announced = heard_event(&mut s.heard, "completed").await;
+    assert_eq!(s.ranges(), [Some(WHOLE), Some((HALF, WHOLE.1))]);
+    assert_eq!(s.server.served(), u64::from(CHUNK_SIZE));
     assert_eq!(
         announced,
         Announced {
-            downloaded: server.served() - half,
+            downloaded: s.server.served(),
             left: 0,
             corrupt: 0,
-            redundant: half
+            redundant: 0
         }
     );
-    session.stop().await;
+    assert_eq!(s.kept(), 0);
+    s.session.stop().await;
+    Ok(())
+}
+
+// The rest of a kept block answered with anything but a 206 of the range
+// asked: the kept bytes are not used, and count as redundant, and the
+// block is asked for whole.
+#[tokio::test(start_paused = true)]
+async fn a_kept_block_whose_rest_is_not_answered_as_asked_is_fetched_whole() -> anyhow::Result<()> {
+    type Answer = fn(&[u8]) -> Reply;
+    let answers: [(&str, Answer); 2] = [
+        ("all of it", |content| Reply::status(200).body(content)),
+        ("another range", |content| {
+            Reply::status(206)
+                .header(
+                    "Content-Range",
+                    format!("bytes 0-{}/{}", HALF - 1, content.len()),
+                )
+                .body(&content[..HALF as usize])
+        }),
+    ];
+    for (case, answer) in answers {
+        let (torrent, content) = one_block("web_seed_kept_refused").await?;
+        let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| match n {
+            0 => {
+                let mut reply = Reply::ranged(&content, head);
+                reply.sent = Some(HALF as usize);
+                reply
+            }
+            1 => answer(&content),
+            _ => Reply::ranged(&content, head),
+        })
+        .await?;
+        s.failed(1).await;
+        assert_eq!(s.kept(), 1, "{case}");
+        tokio::time::advance(URLSEED_WAIT_RETRY).await;
+        let announced = heard_event(&mut s.heard, "completed").await;
+        assert_eq!(
+            s.ranges(),
+            [Some(WHOLE), Some((HALF, WHOLE.1)), Some(WHOLE)],
+            "{case}"
+        );
+        assert_eq!(
+            announced,
+            Announced {
+                downloaded: u64::from(CHUNK_SIZE),
+                left: 0,
+                corrupt: 0,
+                redundant: HALF
+            },
+            "{case}"
+        );
+        s.session.stop().await;
+    }
+    Ok(())
+}
+
+// The piece of a kept block finished by another peer of the torrent, here
+// a second seed, while the first waits to connect again: the kept bytes
+// are not used, and count as redundant, before the `completed` announce.
+#[tokio::test(start_paused = true)]
+async fn a_kept_block_whose_piece_another_peer_finished_is_redundant() -> anyhow::Result<()> {
+    let (torrent, content) = one_block("web_seed_kept_finished").await?;
+    let mut s = Seeded::start(torrent, &["/a/"], move |_, head| {
+        let mut reply = Reply::ranged(&content, head);
+        if head.target.starts_with("/a/") {
+            reply.sent = Some(HALF as usize);
+        }
+        reply
+    })
+    .await?;
+    s.failed(1).await;
+    assert_eq!(s.kept(), 1);
+    assert!(s.handle.add_web_seed(url_seed(&s.server, "/b/")));
+    let announced = heard_event(&mut s.heard, "completed").await;
+    let asked: Vec<_> = s
+        .server
+        .seen()
+        .into_iter()
+        .map(|h| (h.target.starts_with("/a/"), h.range))
+        .collect();
+    assert_eq!(asked, [(true, Some(WHOLE)), (false, Some(WHOLE))]);
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: u64::from(CHUNK_SIZE),
+            left: 0,
+            corrupt: 0,
+            redundant: HALF
+        }
+    );
+    assert_eq!(s.kept(), 0);
+    s.session.stop().await;
+    Ok(())
+}
+
+// A pause drops the kept block: its bytes count as redundant in the run
+// that read them, as the `stopped` announce reports, and the next run asks
+// for the block whole.
+#[tokio::test(start_paused = true)]
+async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
+    let (torrent, content) = one_block("web_seed_kept_paused").await?;
+    let mut s = Seeded::start(torrent, &["/seed/"], move |n, head| {
+        let mut reply = Reply::ranged(&content, head);
+        if n == 0 {
+            reply.sent = Some(HALF as usize);
+        }
+        reply
+    })
+    .await?;
+    s.failed(1).await;
+    assert_eq!(s.kept(), 1);
+    s.session.pause(&s.handle).await?;
+    assert_eq!(s.kept(), 0);
+    let stopped = heard_event(&mut s.heard, "stopped").await;
+    assert_eq!(
+        stopped,
+        Announced {
+            downloaded: 0,
+            left: u64::from(CHUNK_SIZE),
+            corrupt: 0,
+            redundant: HALF
+        }
+    );
+    s.session.unpause(&s.handle).await?;
+    s.announced().await?;
+    tokio::time::advance(URLSEED_WAIT_RETRY).await;
+    let announced = heard_event(&mut s.heard, "completed").await;
+    assert_eq!(s.ranges(), [Some(WHOLE), Some(WHOLE)]);
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: u64::from(CHUNK_SIZE),
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    s.session.stop().await;
+    Ok(())
+}
+
+// A block of 1000 bytes of "a" and a pad file's zeros, cut 500 bytes in:
+// the seed keeps the 500 bytes it served, and its next connection asks for
+// the other 500 alone and makes the zeros again. Only bytes served count:
+// `downloaded` is what was served, "a" and the byte of "b", and nothing is
+// redundant.
+#[tokio::test(start_paused = true)]
+async fn a_kept_block_beside_a_pad_file_counts_only_its_file_bytes() -> anyhow::Result<()> {
+    const A: usize = 1000;
+    const CUT: u64 = 500;
+    let root = tempfile::TempDir::with_prefix("web_seed_kept_pad")?;
+    let (a, b) = (content(A, 3), content(1, 4));
+    let torrent = v1_padded(&a, &b);
+    let mut s = Seeded::start(torrent, &["/"], move |_, head| {
+        let file = if head.target.ends_with("/t/a") {
+            &a
+        } else {
+            &b
+        };
+        let mut reply = Reply::ranged(file, head);
+        if head.target.ends_with("/t/a")
+            && let Some((first, last)) = head.range
+            && (first..=last).contains(&CUT)
+            && first < CUT
+        {
+            reply.sent = Some(usize::try_from(CUT - first).unwrap());
+        }
+        reply
+    })
+    .await?;
+    drop(root);
+    s.failed(1).await;
+    assert_eq!(s.kept(), 1);
+    tokio::time::advance(URLSEED_WAIT_RETRY).await;
+    let announced = heard_event(&mut s.heard, "completed").await;
+    let of_a: Vec<_> = s
+        .server
+        .seen()
+        .into_iter()
+        .filter(|h| h.target.ends_with("/t/a"))
+        .map(|h| h.range)
+        .collect();
+    assert_eq!(of_a, [Some((0, A as u64 - 1)), Some((CUT, A as u64 - 1))]);
+    assert_eq!(s.server.served(), A as u64 + 1);
+    assert_eq!(
+        announced,
+        Announced {
+            downloaded: s.server.served(),
+            left: 0,
+            corrupt: 0,
+            redundant: 0
+        }
+    );
+    s.session.stop().await;
     Ok(())
 }

@@ -18,7 +18,7 @@ use crate::{Error, peer_connection::AnswerBacklog};
 
 use super::{
     peer::{PeerRx, PeerTx},
-    web_seed::{SeedLink, WEB_SEED_TICK, WebSeedConnection, WebSeedHandler},
+    web_seed::{SeedLink, WEB_SEED_TICK, Waste, WebSeedConnection, WebSeedHandler},
 };
 
 use super::{Held, PeerFlowControl, PeerHandler, PeerLifetime, TorrentStateLive};
@@ -30,6 +30,30 @@ impl WebSeedHandler for &'_ PeerHandler {
         self.on_received_piece_moved(piece, moved.into())
             .await
             .context("on_received_piece")
+    }
+
+    fn keeps_cut(&self) -> Option<Waste> {
+        if self.state.ended() {
+            return None;
+        }
+        let state = Arc::downgrade(&self.state);
+        Some(Box::new(move |block| {
+            if let Some(state) = state.upgrade() {
+                state.add_cut_block(block);
+            }
+        }))
+    }
+
+    fn still_kept(&self, piece: u32) -> bool {
+        let Some(piece) = self.state.lengths.validate_piece_index(piece) else {
+            return false;
+        };
+        !self.state.ended()
+            && self
+                .state
+                .lock_read("still_kept")
+                .get_chunks()
+                .is_ok_and(|chunks| !chunks.is_piece_have(piece))
     }
 }
 

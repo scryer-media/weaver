@@ -937,12 +937,20 @@ pub(crate) struct WriteJob {
     // returns: a block of a piece written block by block where pieces are
     // held in memory holds its own (`TorrentStorage::hold_block`).
     room: Option<crate::storage::HeldRoom>,
+    // The block, marked as being written as the job was queued, until the
+    // job lands.
+    marked: Marked,
     written: Written,
     // Dropped once the block is written and, when it was its piece's last,
     // the piece checked, for a connection that waits for that.
     ended: Option<tokio::sync::oneshot::Sender<()>>,
     _run: tokio_util::task::task_tracker::TaskTrackerToken,
 }
+
+/// A block marked as being written as its write was queued. Dropped while
+/// it still holds the block, its write never landed: the block is no longer
+/// being written, and a later copy is taken.
+struct Marked(Option<(Arc<TorrentStateLive>, ChunkInfo)>);
 
 /// Tells the peer its write is done, however the write ends: landed, or
 /// dropped unrun, as a job of a torrent paused or of a disk thread that

@@ -35,7 +35,7 @@ use super::peer::{
 };
 
 use super::{
-    Admitted, HashJob, Landed, PeerHandler, PieceCheck, TorrentStateLive, WriteJob, Written,
+    Admitted, HashJob, Landed, Marked, PeerHandler, PieceCheck, TorrentStateLive, WriteJob, Written,
 };
 
 impl PeerHandler {
@@ -257,7 +257,11 @@ impl PeerHandler {
     // stream of its shard shares. A block of a storage that holds pieces in
     // memory holds its own room for its write first: its piece holds none.
     // With `wait`, the connection waits until the block is written and,
-    // when it was its piece's last, the piece checked.
+    // when it was its piece's last, the piece checked. The block is being
+    // written from here, before its write is queued: a piece given back
+    // meanwhile keeps it, and no other copy of it is taken (libtorrent
+    // `peer_connection::incoming_piece` calls `piece_picker::mark_as_writing`
+    // before `disk_interface::async_write`).
     async fn write_aside(
         &self,
         mut block: Block,
@@ -265,6 +269,10 @@ impl PeerHandler {
         wait: bool,
     ) -> anyhow::Result<()> {
         let state = &self.state;
+        if !mark_writing(state, self.addr, block.len(), &chunk_info)? {
+            return Ok(());
+        }
+        let marked = Marked(Some((state.clone(), chunk_info)));
         let bytes = block.len() as u64;
         let room = self
             .with_room(bytes, || {
@@ -298,6 +306,7 @@ impl PeerHandler {
             chunk: chunk_info,
             block,
             room,
+            marked,
             written: Written(Some(self.disk.clone())),
             ended,
             _run: state.tasks.token(),
@@ -452,12 +461,45 @@ fn land_block_or_hold(
 // (libtorrent runs the completions of a disk thread's batch together on the
 // network thread, `disk_io_thread::call_job_handlers`). `landed` gets one
 // entry per block, in order.
+#[cfg(test)]
 pub(super) fn land_blocks(
     state: &Arc<TorrentStateLive>,
     blocks: &[(PeerHandle, &Piece<ByteBuf<'_>>, ChunkInfo)],
     landed: &mut Vec<Landed>,
 ) {
     land_blocks_or_hold(state, blocks, landed, None, None);
+}
+
+// [`land_blocks`] for blocks a connection queued for the disk threads, each
+// marked as being written as its write was queued ([`mark_writing`]): they
+// are written and marked, not admitted again (libtorrent
+// `peer_connection::on_disk_write_complete` marks the block finished, or,
+// its write failed, calls `piece_picker::write_failed`).
+pub(super) fn land_queued(
+    state: &Arc<TorrentStateLive>,
+    blocks: &[(PeerHandle, &Piece<ByteBuf<'_>>, ChunkInfo)],
+    landed: &mut Vec<Landed>,
+) {
+    let first = landed.len();
+    landed.extend(blocks.iter().map(|_| Ok(None)));
+    let landed = &mut landed[first..];
+    // A run that has ended writes nothing more, and its tracker, with what
+    // it marked, is gone: its blocks are fetched again in a later run.
+    let Some(_turn) = state.storage_turn() else {
+        return;
+    };
+    let admitted = Admitted {
+        state,
+        chunks: blocks.iter().map(|(_, _, chunk)| *chunk).collect(),
+    };
+    write_and_mark(
+        state,
+        blocks,
+        (0..blocks.len()).collect(),
+        landed,
+        admitted,
+        None,
+    );
 }
 
 // [`land_blocks`]. A block whose piece the storage has no room for sets
@@ -471,7 +513,7 @@ fn land_blocks_or_hold(
     blocks: &[(PeerHandle, &Piece<ByteBuf<'_>>, ChunkInfo)],
     landed: &mut Vec<Landed>,
     mut no_room: Option<&mut bool>,
-    mut moved: Option<&mut bool>,
+    moved: Option<&mut bool>,
 ) {
     let first = landed.len();
     landed.extend(blocks.iter().map(|_| Ok(None)));
@@ -559,7 +601,7 @@ fn land_blocks_or_hold(
     cancels.sort_unstable_by_key(|(i, _)| *i);
     // The block was asked of other peers too: they need not send it
     // (libtorrent `torrent::cancel_block`).
-    let mut written = Vec::with_capacity(cancels.len());
+    let mut to_write = Vec::with_capacity(cancels.len());
     for (i, cancel) in cancels {
         let chunk_info = &blocks[i].2;
         for other in cancel {
@@ -569,6 +611,26 @@ fn land_blocks_or_hold(
                     live.cancel_inflight_request(chunk_info)
                 });
         }
+        to_write.push(i);
+    }
+    write_and_mark(state, blocks, to_write, landed, admitted, moved);
+}
+
+// Writes the blocks of the batch `blocks` at `to_write`, each marked as
+// being written and in `admitted`, and marks those written received. A
+// block whose write failed, or, landed on the runtime, one moved to the
+// disk threads, is no longer being written.
+fn write_and_mark(
+    state: &Arc<TorrentStateLive>,
+    blocks: &[(PeerHandle, &Piece<ByteBuf<'_>>, ChunkInfo)],
+    to_write: Vec<usize>,
+    landed: &mut [Landed],
+    mut admitted: Admitted<'_>,
+    mut moved: Option<&mut bool>,
+) {
+    let slots = &*state.slots;
+    let mut written = Vec::with_capacity(to_write.len());
+    for i in to_write {
         let (addr, piece, chunk_info) = &blocks[i];
         // A block whose write failed is no longer being written, and is
         // fetched again (libtorrent `peer_connection::on_disk_write_complete`
@@ -664,6 +726,70 @@ fn land_blocks_or_hold(
     drop(g);
 }
 
+// `addr`'s copy of `chunk`, `len` bytes, arrived to be queued for the disk:
+// true when it is the copy written, marked as being written, the other
+// peers it was asked of told they need not send it. A later copy, a block
+// of padding alone or of a piece had, or one the storage has no room for,
+// is not written and counts as redundant, as on a disk thread: the block
+// holds the room of its own write, so its piece is admitted as one written
+// block by block. False too once the run has ended: the block is fetched
+// again in a later run.
+fn mark_writing(
+    state: &TorrentStateLive,
+    addr: PeerHandle,
+    len: usize,
+    chunk: &ChunkInfo,
+) -> anyhow::Result<bool> {
+    let Some(_turn) = state.storage_turn() else {
+        return Ok(false);
+    };
+    let admit = |p, _owned| state.files.reserve_unowned_piece(p, &state.room_notify);
+    let arrival = match state.slots.arrive(chunk, addr, admit) {
+        Some(arrival) => arrival,
+        None => state
+            .lock_write("check_steal")
+            .get_pieces_mut()?
+            .admitted_block_arrived(chunk, addr, admit),
+    };
+    match arrival {
+        Arrival::Write { cancel } => {
+            // The block was asked of other peers too: they need not send
+            // it (libtorrent `torrent::cancel_block`).
+            for other in cancel {
+                state
+                    .peers
+                    .with_live_mut(other, "cancel_duplicate", |live| {
+                        live.cancel_inflight_request(chunk)
+                    });
+            }
+            Ok(true)
+        }
+        Arrival::Discard | Arrival::NoRoom => {
+            state.add_redundant_bytes(len as u64);
+            state
+                .session_stats
+                .swarm
+                .wasted(swarm::Waste::Redundant, len as u64);
+            debug!("{chunk:?} is had, arrived from another first, or has no room, ignoring");
+            Ok(false)
+        }
+    }
+}
+
+impl Drop for super::Marked {
+    // Dropped before its write landed, as a job a disk thread never ran
+    // is: the block is no longer being written, and a later copy is taken.
+    // A run that has ended has no tracker to tell.
+    fn drop(&mut self) {
+        if let Some((state, chunk)) = self.0.take()
+            && let Some(_turn) = state.storage_turn()
+            && let Err(e) = unwrite(&state, &chunk, "write_dropped")
+        {
+            debug!(?chunk, "a dropped write: {e:#}");
+        }
+    }
+}
+
 // `chunk` is no longer being written, and a later copy of it is taken: under
 // its piece's lock when the piece is in flight, the torrent's otherwise.
 fn unwrite(state: &TorrentStateLive, chunk: &ChunkInfo, reason: &'static str) -> Landed {
@@ -699,7 +825,11 @@ impl Drop for Admitted<'_> {
 }
 
 // A block whose write, made at `epoch`, failed: fetched again, and the
-// disk error handled.
+// disk error handled. Its piece is fetched again as if no block of it had
+// arrived, its storage letting go of what it held of it first (libtorrent
+// `peer_connection::on_disk_write_complete` calls `piece_picker::write_failed`
+// and `async_clear_piece`, whose completion, `torrent::on_piece_fail_sync`,
+// calls `piece_picker::restore_piece` naming no block).
 fn write_failed(
     state: &TorrentStateLive,
     chunk_info: &ChunkInfo,
@@ -707,6 +837,19 @@ fn write_failed(
     epoch: u64,
 ) -> Landed {
     unwrite(state, chunk_info, "write_failed")?;
+    let piece = chunk_info.piece_index;
+    state.take_given_back(piece.get());
+    if let Err(e) = state.files.on_piece_hash_failed(piece) {
+        debug!(
+            ?piece,
+            "file storage errored in on_piece_hash_failed(): {e:#}"
+        );
+    }
+    state
+        .lock_write("restore_piece")
+        .get_pieces_mut()?
+        .restore_piece(piece);
+    state.new_pieces_notify.notify_waiters();
     if state.handle_disk_error(&e, epoch) {
         return Ok(None);
     }
