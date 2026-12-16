@@ -95,13 +95,15 @@ pub async fn replace_job_history_attributes_tx(
     write_history_attributes_tx(tx, &[(entry.job_id, entry.completed_at, &entry.metadata)]).await
 }
 
-// The attribute rows of each of `entries`, as `(job, finish time, list)`,
-// replacing what each held: every pair at its index, duplicates kept, each
-// marked public as the History filters judge it. One delete and one insert
-// per bind-safe chunk.
+// One finished job's attributes, as `(job, finish time, list)`.
+pub type HistoryAttributes<'a> = (u64, i64, &'a [(String, String)]);
+
+// The attribute rows of each of `entries`, replacing what each held: every
+// pair at its index, duplicates kept, each marked public as the History
+// filters judge it. One delete and one insert per bind-safe chunk.
 pub async fn write_history_attributes_tx(
     tx: &mut SqlTx<'_>,
-    entries: &[(u64, i64, &[(String, String)])],
+    entries: &[HistoryAttributes<'_>],
 ) -> Result<(), StateError> {
     let ids: Vec<i64> = entries
         .iter()
@@ -287,7 +289,7 @@ async fn insert_unique_job_histories_tx(
         .map(|entry| entry.job_id as i64)
         .collect();
     delete_by_job_tx(tx, "job_history_archived_files", &cleared).await?;
-    let lists: Vec<(u64, i64, &[(String, String)])> = entries
+    let lists: Vec<HistoryAttributes<'_>> = entries
         .iter()
         .map(|entry| (entry.job_id, entry.completed_at, &*entry.metadata))
         .collect();

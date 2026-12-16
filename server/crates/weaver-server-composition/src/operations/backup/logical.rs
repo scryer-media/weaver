@@ -1723,7 +1723,7 @@ async fn import_postgres_table(
                 &object,
                 crate::persistence::sql_runtime::SqlEngine::Postgres,
             )? {
-                SqlConn::Postgres(&mut **tx).execute(&sql, &args).await?;
+                SqlConn::Postgres(tx).execute(&sql, &args).await?;
             }
         }
         if let Some(nzb) = history_nzbs.then(|| history_nzb(&object)).flatten() {
