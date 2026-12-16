@@ -21,6 +21,7 @@ use crate::Database;
 use crate::history::HistoryFilter;
 use crate::ingest;
 use crate::jobs::FINISHED_JOBS_RUNTIME_CAP;
+use crate::jobs::model::HistoryStatus;
 use crate::runtime::load_holds_from_db;
 use crate::{
     DownloadState, JobInfo, JobStatus, PostState, RestoreJobRequest, RunState,
@@ -286,15 +287,18 @@ pub async fn recover_server_state_with(
     let mut initial_history = Vec::new();
     let mut to_restore = Vec::new();
 
-    let (finished, in_progress): (Vec<_>, Vec<_>) =
-        active_jobs.into_iter().partition(|(_, recovered)| {
-            matches!(
-                recovered.status.as_str(),
-                "complete" | "partial" | "failed" | "cancelled"
-            )
-        });
+    // A row whose status parses as a history status is finished, and is
+    // archived with that status.
+    let mut finished = Vec::new();
+    let mut in_progress = Vec::new();
+    for (job_id, recovered) in active_jobs {
+        match HistoryStatus::parse(&recovered.status) {
+            Some(history_status) => finished.push((job_id, recovered, history_status)),
+            None => in_progress.push((job_id, recovered)),
+        }
+    }
 
-    for (job_id, recovered) in finished {
+    for (job_id, recovered, history_status) in finished {
         let name = recovered
             .nzb_path
             .file_stem()
@@ -303,7 +307,7 @@ pub async fn recover_server_state_with(
             .to_string();
         let status = job_status_from_persisted_str(&recovered.status, recovered.error.as_deref());
         let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
-        archive_unfinished_terminal_job(db, job_id, &recovered, &name, &status);
+        archive_unfinished_terminal_job(db, job_id, &recovered, &name, history_status, &status);
         initial_history.push(JobInfo {
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
@@ -639,9 +643,12 @@ fn archive_unfinished_terminal_job(
     job_id: weaver_server_base::jobs::ids::JobId,
     recovered: &crate::jobs::record::RecoveredJob,
     name: &str,
+    history_status: HistoryStatus,
     status: &JobStatus,
 ) {
-    if let Err(error) = try_archive_unfinished_terminal_job(db, job_id, recovered, name, status) {
+    if let Err(error) =
+        try_archive_unfinished_terminal_job(db, job_id, recovered, name, history_status, status)
+    {
         warn!(
             job_id = job_id.0,
             error = %error,
@@ -655,6 +662,7 @@ fn try_archive_unfinished_terminal_job(
     job_id: weaver_server_base::jobs::ids::JobId,
     recovered: &crate::jobs::record::RecoveredJob,
     name: &str,
+    history_status: HistoryStatus,
     status: &JobStatus,
 ) -> Result<(), crate::StateError> {
     // An archive is an upsert, so never run one over a row that already exists:
@@ -663,11 +671,8 @@ fn try_archive_unfinished_terminal_job(
         return db.delete_active_job(job_id);
     }
 
-    // Anything else reaching this branch is a status the active row calls
-    // finished but the runtime does not model as terminal; leave it alone.
-    let Some(history_status) = status.history_status() else {
-        return Ok(());
-    };
+    // The row is archived with the status its active row stores; `status`,
+    // the runtime's reading of it, gives only the error.
     let status_str = history_status.as_str();
     let error_message = match status {
         JobStatus::Failed { error } => Some(error.clone()),
@@ -1299,6 +1304,67 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    // A job whose active row a start finds finished is archived with the
+    // status that row stores, and its duplicate identity moves to that
+    // status's lifecycle: a cancelled one stays cancelled.
+    #[tokio::test]
+    async fn recovery_archives_each_finished_status_as_stored() {
+        let temp = TempDir::new().unwrap();
+        let data_dir = temp.path().join("data");
+        let intermediate_dir = temp.path().join("intermediate");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&intermediate_dir).unwrap();
+        let db = Database::open_in_memory().unwrap();
+
+        let cases = [
+            (21, "complete", None, "succeeded"),
+            (22, "partial", None, "failed"),
+            (23, "failed", Some("broken"), "failed"),
+            (24, "cancelled", Some("cancelled by operator"), "cancelled"),
+        ];
+        for (id, status, error, _) in cases {
+            let output_dir = intermediate_dir.join(format!("job-{id}"));
+            std::fs::create_dir_all(&output_dir).unwrap();
+            let nzb_path = data_dir.join(format!("job-{id}.nzb"));
+            std::fs::write(&nzb_path, sample_nzb_bytes()).unwrap();
+            db.create_active_job(&sample_active_job(id, nzb_path, output_dir))
+                .unwrap();
+            execute_sql(
+                &db,
+                "INSERT INTO duplicate_job_snapshots \
+                 (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at) \
+                 VALUES ({}, 'active', 'name', 'admit', 'test', 0, 0)",
+                vec![SqlArg::I64(id as i64)],
+            );
+            db.set_active_job_status(JobId(id), status, error).unwrap();
+        }
+
+        recover_server_state(&db, &data_dir, &intermediate_dir)
+            .await
+            .unwrap();
+
+        for (id, status, error, lifecycle) in cases {
+            let archived = db.get_job_history(id).unwrap().expect("archived");
+            assert_eq!(archived.status, status, "job {id}");
+            assert_eq!(archived.error_message.as_deref(), error, "job {id}");
+            assert_eq!(count_rows(&db, "active_jobs", id), 0, "job {id}");
+            let datastore = db.datastore();
+            let stored = db
+                .run_sql_blocking_read(async move {
+                    SqlRuntime::fetch_optional(
+                        datastore.read_exec(),
+                        "SELECT lifecycle FROM duplicate_job_snapshots WHERE job_id = {}",
+                        &[SqlArg::I64(id as i64)],
+                    )
+                    .await?
+                    .expect("the snapshot")
+                    .text("lifecycle")
+                })
+                .unwrap();
+            assert_eq!(stored, lifecycle, "job {id}");
+        }
     }
 
     // The archive is an upsert, so a job that already has a history row must
