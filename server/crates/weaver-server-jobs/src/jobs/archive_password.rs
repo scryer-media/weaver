@@ -84,7 +84,7 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
                     .find(|(_, key, _)| key == VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY)
                     .map(|(_, _, value)| value));
             }
-            Ok(SqlRuntime::fetch_optional(
+            SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT value FROM job_history_attributes
                   WHERE job_id = {} AND key = {} ORDER BY position LIMIT 1",
@@ -95,7 +95,7 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
             )
             .await?
             .map(|row| row.text("value"))
-            .transpose()?)
+            .transpose()
         })?;
         sealed
             .map(|sealed| {
