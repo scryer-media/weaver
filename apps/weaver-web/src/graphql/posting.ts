@@ -312,17 +312,6 @@ export const DELETE_POSTING_PROFILE_MUTATION = gql`
   }
 `;
 
-/** The posting switch, as the settings hold it. */
-export const POSTING_SWITCH_QUERY = gql`
-  query PostingSwitch {
-    settings {
-      posting {
-        enabled
-      }
-    }
-  }
-`;
-
 export const UPDATE_POSTING_SWITCH_MUTATION = gql`
   mutation UpdatePostingSwitch($input: GeneralSettingsInput!) {
     updateSettings(input: $input) {

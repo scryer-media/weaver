@@ -3559,9 +3559,6 @@ export const nextRo: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Încărcări",
   "next.settings.panel.posting": "Postare Usenet",
-  "next.posting.enabled": "Activat",
-  "next.posting.enabledHelp":
-    "Postează fișiere pe serverele care permit asta. Cât timp este dezactivat, nimic din postare nu apare și nu rulează; sarcinile deja create rămân listate.",
   "next.posting.saveFailed": "Setarea de postare nu a putut fi salvată.",
   "next.posting.note": "Fișiere pe Usenet sau un torrent nou",
   "next.posting.tab.settings": "Valori implicite și profiluri",
@@ -3595,6 +3592,17 @@ export const nextRo: LocaleDictionary = {
   "next.posting.upload": "Încarcă",
   "next.posting.addUsenet": "Încarcă pe Usenet",
   "next.posting.addTorrent": "Creează torrent",
+  "next.posting.optIn.title": "Încărcări pe Usenet",
+  "next.posting.optIn.body":
+    "Încărcați doar fișiere care vă aparțin sau pe care aveți dreptul să le distribuiți. Articolele publicate nu mai pot fi retrase.",
+  "next.posting.optIn.confirm": "Activează încărcările pe Usenet",
+  "next.posting.optIn.adminBody":
+    "Încărcările pe Usenet sunt dezactivate. Un administrator le poate activa.",
+  "next.posting.optIn.close": "Închide",
+  "next.posting.optOut.button": "Dezactivează încărcările pe Usenet",
+  "next.posting.optOut.body":
+    "Sarcinile Usenet în coadă și în curs sunt reținute până când încărcările pe Usenet sunt activate din nou.",
+  "next.posting.optOut.confirm": "Dezactivează",
   "next.posting.chooseFile": "Alege fișierul",
   "next.posting.chooseFolder": "Alege folderul",
   "next.posting.pieceSizeAuto": "Automat",

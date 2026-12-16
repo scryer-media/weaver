@@ -3381,9 +3381,6 @@ export const nextKo: LocaleDictionary = {
   // Posting
   "next.nav.upload": "업로드",
   "next.settings.panel.posting": "Usenet 게시",
-  "next.posting.enabled": "사용",
-  "next.posting.enabledHelp":
-    "허용한 서버에 파일을 게시합니다. 꺼져 있으면 게시와 관련된 것은 표시되거나 실행되지 않으며, 이미 만든 작업은 목록에 남습니다.",
   "next.posting.saveFailed": "게시 설정을 저장하지 못했습니다.",
   "next.posting.note": "파일을 Usenet으로, 또는 새 토렌트",
   "next.posting.tab.settings": "기본값과 프로필",
@@ -3417,6 +3414,17 @@ export const nextKo: LocaleDictionary = {
   "next.posting.upload": "업로드",
   "next.posting.addUsenet": "Usenet에 업로드",
   "next.posting.addTorrent": "토렌트 만들기",
+  "next.posting.optIn.title": "Usenet 업로드",
+  "next.posting.optIn.body":
+    "소유하고 있거나 배포할 권리가 있는 파일만 업로드하세요. 게시된 글은 회수할 수 없습니다.",
+  "next.posting.optIn.confirm": "Usenet 업로드 켜기",
+  "next.posting.optIn.adminBody":
+    "Usenet 업로드가 꺼져 있습니다. 관리자가 켤 수 있습니다.",
+  "next.posting.optIn.close": "닫기",
+  "next.posting.optOut.button": "Usenet 업로드 끄기",
+  "next.posting.optOut.body":
+    "대기 중이거나 실행 중인 Usenet 작업은 Usenet 업로드를 다시 켤 때까지 보류됩니다.",
+  "next.posting.optOut.confirm": "끄기",
   "next.posting.chooseFile": "파일 선택",
   "next.posting.chooseFolder": "폴더 선택",
   "next.posting.pieceSizeAuto": "자동",

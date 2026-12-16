@@ -3188,9 +3188,6 @@ export const nextZh: LocaleDictionary = {
   // Posting
   "next.nav.upload": "上传",
   "next.settings.panel.posting": "Usenet 发帖",
-  "next.posting.enabled": "启用",
-  "next.posting.enabledHelp":
-    "向允许发帖的服务器发布文件。关闭时，发帖相关的内容既不显示也不运行；已创建的任务仍留在列表中。",
   "next.posting.saveFailed": "无法保存发帖设置。",
   "next.posting.note": "将文件发到 Usenet，或制作新 Torrent",
   "next.posting.tab.settings": "默认值和配置文件",
@@ -3224,6 +3221,16 @@ export const nextZh: LocaleDictionary = {
   "next.posting.upload": "上传",
   "next.posting.addUsenet": "上传到 Usenet",
   "next.posting.addTorrent": "创建 Torrent",
+  "next.posting.optIn.title": "Usenet 上传",
+  "next.posting.optIn.body":
+    "只上传您拥有或有权分发的文件。文章发布后无法撤回。",
+  "next.posting.optIn.confirm": "开启 Usenet 上传",
+  "next.posting.optIn.adminBody": "Usenet 上传已关闭。管理员可以开启。",
+  "next.posting.optIn.close": "关闭",
+  "next.posting.optOut.button": "关闭 Usenet 上传",
+  "next.posting.optOut.body":
+    "排队中和进行中的 Usenet 任务会被暂扣，直到再次开启 Usenet 上传。",
+  "next.posting.optOut.confirm": "关闭",
   "next.posting.chooseFile": "选择文件",
   "next.posting.chooseFolder": "选择文件夹",
   "next.posting.pieceSizeAuto": "自动",

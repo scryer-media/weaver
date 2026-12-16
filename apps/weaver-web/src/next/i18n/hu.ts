@@ -3478,9 +3478,6 @@ export const nextHu: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Feltöltések",
   "next.settings.panel.posting": "Usenet-posztolás",
-  "next.posting.enabled": "Engedélyezve",
-  "next.posting.enabledHelp":
-    "Fájlok posztolása az ezt engedő szerverekre. Kikapcsolva a posztolásból semmi sem jelenik meg és nem fut; a már létrehozott feladatok listázva maradnak.",
   "next.posting.saveFailed": "A posztolási beállítást nem sikerült menteni.",
   "next.posting.note": "Fájlok a Usenetre vagy új torrent",
   "next.posting.tab.settings": "Alapértelmezések és profilok",
@@ -3514,6 +3511,17 @@ export const nextHu: LocaleDictionary = {
   "next.posting.upload": "Feltöltés",
   "next.posting.addUsenet": "Feltöltés Usenetre",
   "next.posting.addTorrent": "Torrent létrehozása",
+  "next.posting.optIn.title": "Usenet-feltöltések",
+  "next.posting.optIn.body":
+    "Csak olyan fájlt tölts fel, amely a tiéd, vagy amelynek terjesztésére jogod van. A közzétett cikkek nem vonhatók vissza.",
+  "next.posting.optIn.confirm": "Usenet-feltöltések bekapcsolása",
+  "next.posting.optIn.adminBody":
+    "Az Usenet-feltöltések ki vannak kapcsolva. Egy rendszergazda bekapcsolhatja őket.",
+  "next.posting.optIn.close": "Bezárás",
+  "next.posting.optOut.button": "Usenet-feltöltések kikapcsolása",
+  "next.posting.optOut.body":
+    "A sorban álló és futó Usenet-feladatok visszatartásra kerülnek, amíg az Usenet-feltöltéseket újra be nem kapcsolják.",
+  "next.posting.optOut.confirm": "Kikapcsolás",
   "next.posting.chooseFile": "Fájl kiválasztása",
   "next.posting.chooseFolder": "Mappa kiválasztása",
   "next.posting.pieceSizeAuto": "Automatikus",

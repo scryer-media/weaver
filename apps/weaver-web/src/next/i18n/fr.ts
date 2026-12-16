@@ -3522,9 +3522,6 @@ export const nextFr: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Téléversements",
   "next.settings.panel.posting": "Publication Usenet",
-  "next.posting.enabled": "Activé",
-  "next.posting.enabledHelp":
-    "Publier des fichiers sur les serveurs qui l'autorisent. Désactivée, rien de la publication ne s'affiche ni ne s'exécute ; les tâches déjà créées restent listées.",
   "next.posting.saveFailed":
     "Le paramètre de publication n'a pas pu être enregistré.",
   "next.posting.note": "fichiers vers Usenet ou nouveau torrent",
@@ -3560,6 +3557,17 @@ export const nextFr: LocaleDictionary = {
   "next.posting.upload": "Téléverser",
   "next.posting.addUsenet": "Téléverser sur Usenet",
   "next.posting.addTorrent": "Créer un torrent",
+  "next.posting.optIn.title": "Téléversements Usenet",
+  "next.posting.optIn.body":
+    "Ne téléversez que des fichiers qui vous appartiennent ou que vous avez le droit de diffuser. Une fois publiés, les articles ne peuvent pas être retirés.",
+  "next.posting.optIn.confirm": "Activer les téléversements Usenet",
+  "next.posting.optIn.adminBody":
+    "Les téléversements Usenet sont désactivés. Un administrateur peut les activer.",
+  "next.posting.optIn.close": "Fermer",
+  "next.posting.optOut.button": "Désactiver les téléversements Usenet",
+  "next.posting.optOut.body":
+    "Les tâches Usenet en attente et en cours sont retenues jusqu'à ce que les téléversements Usenet soient réactivés.",
+  "next.posting.optOut.confirm": "Désactiver",
   "next.posting.chooseFile": "Choisir un fichier",
   "next.posting.chooseFolder": "Choisir un dossier",
   "next.posting.pieceSizeAuto": "Automatique",

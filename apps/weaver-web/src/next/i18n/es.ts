@@ -3494,9 +3494,6 @@ export const nextEs: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Subidas",
   "next.settings.panel.posting": "Publicación en Usenet",
-  "next.posting.enabled": "Activado",
-  "next.posting.enabledHelp":
-    "Publica archivos en los servidores que lo permiten. Desactivada, nada de la publicación se muestra ni se ejecuta; los trabajos ya creados siguen en la lista.",
   "next.posting.saveFailed": "No se pudo guardar el ajuste de publicación.",
   "next.posting.note": "archivos a Usenet o un torrent nuevo",
   "next.posting.tab.settings": "Predeterminados y perfiles",
@@ -3530,6 +3527,17 @@ export const nextEs: LocaleDictionary = {
   "next.posting.upload": "Subir",
   "next.posting.addUsenet": "Subir a Usenet",
   "next.posting.addTorrent": "Crear torrent",
+  "next.posting.optIn.title": "Subidas a Usenet",
+  "next.posting.optIn.body":
+    "Sube solo archivos que te pertenezcan o que tengas derecho a distribuir. Los artículos publicados no se pueden retirar.",
+  "next.posting.optIn.confirm": "Activar las subidas a Usenet",
+  "next.posting.optIn.adminBody":
+    "Las subidas a Usenet están desactivadas. Un administrador puede activarlas.",
+  "next.posting.optIn.close": "Cerrar",
+  "next.posting.optOut.button": "Desactivar las subidas a Usenet",
+  "next.posting.optOut.body":
+    "Los trabajos de Usenet en cola y en curso quedan retenidos hasta que se vuelvan a activar las subidas a Usenet.",
+  "next.posting.optOut.confirm": "Desactivar",
   "next.posting.chooseFile": "Elegir archivo",
   "next.posting.chooseFolder": "Elegir carpeta",
   "next.posting.pieceSizeAuto": "Automático",

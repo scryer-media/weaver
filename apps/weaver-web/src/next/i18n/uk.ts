@@ -3577,9 +3577,6 @@ export const nextUk: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Відвантаження",
   "next.settings.panel.posting": "Публікація в Usenet",
-  "next.posting.enabled": "Увімкнено",
-  "next.posting.enabledHelp":
-    "Публікувати файли на серверах, які це дозволяють. Коли вимкнено, нічого з публікації не показується й не виконується; уже створені завдання залишаються в списку.",
   "next.posting.saveFailed": "Не вдалося зберегти налаштування публікації.",
   "next.posting.note": "Файли в Usenet або новий торрент",
   "next.posting.tab.settings": "Типові значення й профілі",
@@ -3613,6 +3610,17 @@ export const nextUk: LocaleDictionary = {
   "next.posting.upload": "Відвантажити",
   "next.posting.addUsenet": "Відвантажити в Usenet",
   "next.posting.addTorrent": "Створити торент",
+  "next.posting.optIn.title": "Відвантаження в Usenet",
+  "next.posting.optIn.body":
+    "Відвантажуйте лише файли, які належать вам або які ви маєте право поширювати. Опубліковані статті не можна відкликати.",
+  "next.posting.optIn.confirm": "Увімкнути відвантаження в Usenet",
+  "next.posting.optIn.adminBody":
+    "Відвантаження в Usenet вимкнено. Увімкнути його може адміністратор.",
+  "next.posting.optIn.close": "Закрити",
+  "next.posting.optOut.button": "Вимкнути відвантаження в Usenet",
+  "next.posting.optOut.body":
+    "Завдання Usenet у черзі та в роботі утримуються, доки відвантаження в Usenet не буде знову ввімкнено.",
+  "next.posting.optOut.confirm": "Вимкнути",
   "next.posting.chooseFile": "Вибрати файл",
   "next.posting.chooseFolder": "Вибрати папку",
   "next.posting.pieceSizeAuto": "Автоматично",

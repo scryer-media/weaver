@@ -3471,9 +3471,6 @@ export const nextSr: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Отпремање",
   "next.settings.panel.posting": "Usenet објављивање",
-  "next.posting.enabled": "Укључено",
-  "next.posting.enabledHelp":
-    "Објављивање датотека на серверима који то дозвољавају. Док је искључено, ништа од објављивања се не приказује нити ради; већ направљени послови остају на листи.",
   "next.posting.saveFailed": "Подешавање објављивања није могло да се сачува.",
   "next.posting.note": "Датотеке на Usenet или нови торент",
   "next.posting.tab.settings": "Подразумевано и профили",
@@ -3507,6 +3504,17 @@ export const nextSr: LocaleDictionary = {
   "next.posting.upload": "Отпреми",
   "next.posting.addUsenet": "Отпреми на Usenet",
   "next.posting.addTorrent": "Направи торент",
+  "next.posting.optIn.title": "Отпремање на Usenet",
+  "next.posting.optIn.body":
+    "Отпремајте само датотеке које поседујете или које имате право да делите. Објављени чланци не могу да се повуку.",
+  "next.posting.optIn.confirm": "Укључи отпремање на Usenet",
+  "next.posting.optIn.adminBody":
+    "Отпремање на Usenet је искључено. Администратор може да га укључи.",
+  "next.posting.optIn.close": "Затвори",
+  "next.posting.optOut.button": "Искључи отпремање на Usenet",
+  "next.posting.optOut.body":
+    "Usenet послови на чекању и у току се задржавају док се отпремање на Usenet поново не укључи.",
+  "next.posting.optOut.confirm": "Искључи",
   "next.posting.chooseFile": "Изабери датотеку",
   "next.posting.chooseFolder": "Изабери фасциклу",
   "next.posting.pieceSizeAuto": "Аутоматски",

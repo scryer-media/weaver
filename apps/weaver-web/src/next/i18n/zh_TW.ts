@@ -3229,9 +3229,6 @@ export const nextZhTw: LocaleDictionary = {
   // Posting
   "next.nav.upload": "上傳",
   "next.settings.panel.posting": "Usenet 發文",
-  "next.posting.enabled": "已啟用",
-  "next.posting.enabledHelp":
-    "將檔案發布到允許發文的伺服器。關閉時，所有發文相關內容都不會顯示或執行；已建立的工作仍會留在清單中。",
   "next.posting.saveFailed": "無法儲存發文設定。",
   "next.posting.note": "將檔案發布到 Usenet，或製作新的 Torrent",
   "next.posting.tab.settings": "預設值與設定檔",
@@ -3265,6 +3262,16 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.upload": "上傳",
   "next.posting.addUsenet": "上傳到 Usenet",
   "next.posting.addTorrent": "建立 Torrent",
+  "next.posting.optIn.title": "Usenet 上傳",
+  "next.posting.optIn.body":
+    "只上傳您擁有或有權散布的檔案。文章發布後無法撤回。",
+  "next.posting.optIn.confirm": "開啟 Usenet 上傳",
+  "next.posting.optIn.adminBody": "Usenet 上傳已關閉。管理員可以開啟。",
+  "next.posting.optIn.close": "關閉",
+  "next.posting.optOut.button": "關閉 Usenet 上傳",
+  "next.posting.optOut.body":
+    "排隊中和進行中的 Usenet 工作會被暫留，直到再次開啟 Usenet 上傳。",
+  "next.posting.optOut.confirm": "關閉",
   "next.posting.chooseFile": "選擇檔案",
   "next.posting.chooseFolder": "選擇資料夾",
   "next.posting.pieceSizeAuto": "自動",

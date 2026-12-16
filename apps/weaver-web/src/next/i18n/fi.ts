@@ -3479,9 +3479,6 @@ export const nextFi: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Lähetykset",
   "next.settings.panel.posting": "Usenet-postaus",
-  "next.posting.enabled": "Käytössä",
-  "next.posting.enabledHelp":
-    "Postaa tiedostoja palvelimille, jotka sallivat sen. Kun tämä on pois päältä, mitään postaukseen liittyvää ei näytetä eikä ajeta; jo luodut työt pysyvät luettelossa.",
   "next.posting.saveFailed": "Postausasetusta ei voitu tallentaa.",
   "next.posting.note": "Tiedostoja Usenetiin tai uusi torrentti",
   "next.posting.tab.settings": "Oletukset ja profiilit",
@@ -3515,6 +3512,17 @@ export const nextFi: LocaleDictionary = {
   "next.posting.upload": "Lähetä",
   "next.posting.addUsenet": "Lähetä Usenetiin",
   "next.posting.addTorrent": "Luo torrentti",
+  "next.posting.optIn.title": "Usenet-lähetykset",
+  "next.posting.optIn.body":
+    "Lähetä vain tiedostoja, jotka omistat tai joiden levittämiseen sinulla on oikeus. Lähetettyjä artikkeleita ei voi perua.",
+  "next.posting.optIn.confirm": "Ota Usenet-lähetykset käyttöön",
+  "next.posting.optIn.adminBody":
+    "Usenet-lähetykset ovat pois käytöstä. Ylläpitäjä voi ottaa ne käyttöön.",
+  "next.posting.optIn.close": "Sulje",
+  "next.posting.optOut.button": "Poista Usenet-lähetykset käytöstä",
+  "next.posting.optOut.body":
+    "Jonossa olevat ja käynnissä olevat Usenet-työt pidätetään, kunnes Usenet-lähetykset otetaan taas käyttöön.",
+  "next.posting.optOut.confirm": "Poista käytöstä",
   "next.posting.chooseFile": "Valitse tiedosto",
   "next.posting.chooseFolder": "Valitse kansio",
   "next.posting.pieceSizeAuto": "Automaattinen",

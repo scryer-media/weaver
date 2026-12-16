@@ -3592,9 +3592,6 @@ export const nextPl: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Wysyłanie",
   "next.settings.panel.posting": "Publikowanie w Usenecie",
-  "next.posting.enabled": "Włączone",
-  "next.posting.enabledHelp":
-    "Publikuj pliki na serwerach, które na to pozwalają. Gdy jest wyłączone, nic związanego z publikowaniem nie jest wyświetlane ani uruchamiane; utworzone już zadania pozostają na liście.",
   "next.posting.saveFailed": "Nie udało się zapisać ustawienia publikowania.",
   "next.posting.note": "Pliki do Usenetu lub nowy torrent",
   "next.posting.tab.settings": "Ustawienia domyślne i profile",
@@ -3629,6 +3626,17 @@ export const nextPl: LocaleDictionary = {
   "next.posting.upload": "Wyślij",
   "next.posting.addUsenet": "Wyślij do Usenetu",
   "next.posting.addTorrent": "Utwórz torrent",
+  "next.posting.optIn.title": "Wysyłanie do Usenetu",
+  "next.posting.optIn.body":
+    "Wysyłaj tylko pliki, które są twoje lub które masz prawo rozpowszechniać. Opublikowanych artykułów nie można wycofać.",
+  "next.posting.optIn.confirm": "Włącz wysyłanie do Usenetu",
+  "next.posting.optIn.adminBody":
+    "Wysyłanie do Usenetu jest wyłączone. Może je włączyć administrator.",
+  "next.posting.optIn.close": "Zamknij",
+  "next.posting.optOut.button": "Wyłącz wysyłanie do Usenetu",
+  "next.posting.optOut.body":
+    "Zadania Usenetu w kolejce i w toku są wstrzymane do ponownego włączenia wysyłania do Usenetu.",
+  "next.posting.optOut.confirm": "Wyłącz",
   "next.posting.chooseFile": "Wybierz plik",
   "next.posting.chooseFolder": "Wybierz folder",
   "next.posting.pieceSizeAuto": "Automatycznie",

@@ -3431,9 +3431,6 @@ export const nextTr: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Yüklemeler",
   "next.settings.panel.posting": "Usenet yükleme",
-  "next.posting.enabled": "Etkin",
-  "next.posting.enabledHelp":
-    "Dosyaları izin veren sunuculara yükleyin. Kapalıyken yüklemeyle ilgili hiçbir şey görünmez veya çalışmaz; daha önce oluşturulan işler listede kalır.",
   "next.posting.saveFailed": "Yükleme ayarı kaydedilemedi.",
   "next.posting.note": "Usenet'e dosyalar ya da yeni bir torrent",
   "next.posting.tab.settings": "Varsayılanlar ve profiller",
@@ -3467,6 +3464,17 @@ export const nextTr: LocaleDictionary = {
   "next.posting.upload": "Yükle",
   "next.posting.addUsenet": "Usenet'e yükle",
   "next.posting.addTorrent": "Torrent oluştur",
+  "next.posting.optIn.title": "Usenet yüklemeleri",
+  "next.posting.optIn.body":
+    "Yalnızca size ait olan ya da dağıtma hakkınız bulunan dosyaları yükleyin. Gönderilen makaleler geri alınamaz.",
+  "next.posting.optIn.confirm": "Usenet yüklemelerini aç",
+  "next.posting.optIn.adminBody":
+    "Usenet yüklemeleri kapalı. Bir yönetici açabilir.",
+  "next.posting.optIn.close": "Kapat",
+  "next.posting.optOut.button": "Usenet yüklemelerini kapat",
+  "next.posting.optOut.body":
+    "Kuyruktaki ve süren Usenet işleri, Usenet yüklemeleri yeniden açılana kadar bekletilir.",
+  "next.posting.optOut.confirm": "Kapat",
   "next.posting.chooseFile": "Dosya seç",
   "next.posting.chooseFolder": "Klasör seç",
   "next.posting.pieceSizeAuto": "Otomatik",

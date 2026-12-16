@@ -1,64 +1,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
-import { useMutation, useQuery } from "urql";
-import {
-  POSTING_SWITCH_QUERY,
-  UPDATE_POSTING_SWITCH_MUTATION,
-} from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
+import { postingIds } from "@/next/testids";
+import { PrimaryButton, SecondaryButton } from "../../../components/controls";
+import {
+  usePostingOptIn,
+  usePostingOptOut,
+} from "../../../features/posting/use-posting-opt-in";
+import { useUploadPresence } from "../../../data/use-posting-shown";
 import { SettingsBlocks, type SettingsBlock } from "../framework";
 
 /**
- * Usenet posting: the one switch that turns it on. Off by default; while
- * off nothing of posting shows or runs, and jobs left over stay listed.
- *
- * The switch saves as it moves, as the torrents switch does: there is no
- * draft to keep.
+ * Usenet uploads: off by default, and turned on by accepting the rights
+ * notice, which is kept dismissed for the instance once accepted. While off
+ * nothing of posting shows or runs, and jobs left over stay listed.
  */
 export function PostingPanel() {
   const t = useTranslate();
-  const [{ data, fetching }, reexecute] = useQuery<{
-    settings: { posting: { enabled: boolean } | null };
-  }>({ query: POSTING_SWITCH_QUERY });
-  const [updateState, updateSettings] = useMutation(
-    UPDATE_POSTING_SWITCH_MUTATION,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const enabled = data?.settings?.posting?.enabled ?? false;
+  const presence = useUploadPresence();
+  const optIn = usePostingOptIn();
+  const optOut = usePostingOptOut();
+  const enabled = optIn.enabled;
 
-  const save = (next: boolean) => {
-    setError(null);
-    void updateSettings({ input: { posting: { enabled: next } } }).then(
-      (result) => {
-        if (result.error || !result.data?.updateSettings) {
-          setError(result.error?.message ?? t("next.posting.saveFailed"));
-          return;
-        }
-        void reexecute({ requestPolicy: "network-only" });
-      },
-    );
-  };
-
-  const blocks: SettingsBlock[] = data
+  const blocks: SettingsBlock[] = presence
     ? [
         {
           kind: "section",
           id: "enabled",
           title: t("next.settings.panel.posting"),
-          note: error ?? undefined,
           fields: [
             {
               id: "enabled",
-              label: t("next.posting.enabled"),
-              help: t("next.posting.enabledHelp"),
+              label: t("next.posting.optIn.title"),
               keywords: "posting upload post usenet",
               control: {
-                kind: "toggle",
-                value: enabled,
-                disabled: updateState.fetching,
-                onChange: save,
+                kind: "custom",
+                summary: enabled
+                  ? t("next.posting.optOut.button")
+                  : t("next.posting.optIn.confirm"),
+                control: enabled ? (
+                  <SecondaryButton
+                    onClick={optOut.ask}
+                    testId={postingIds.optOut}
+                  >
+                    {t("next.posting.optOut.button")}
+                  </SecondaryButton>
+                ) : (
+                  <PrimaryButton
+                    onClick={() => optIn.ask()}
+                    testId={postingIds.optInOpen}
+                  >
+                    {t("next.posting.optIn.confirm")}
+                  </PrimaryButton>
+                ),
               },
             },
           ],
@@ -66,5 +61,11 @@ export function PostingPanel() {
       ]
     : [];
 
-  return <SettingsBlocks blocks={blocks} loading={fetching && !data} />;
+  return (
+    <>
+      <SettingsBlocks blocks={blocks} loading={!presence} />
+      {optIn.dialog}
+      {optOut.dialog}
+    </>
+  );
 }

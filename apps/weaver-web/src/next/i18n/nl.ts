@@ -3488,9 +3488,6 @@ export const nextNl: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-posten",
-  "next.posting.enabled": "Ingeschakeld",
-  "next.posting.enabledHelp":
-    "Bestanden posten naar de servers die dat toestaan. Zolang dit uit staat, wordt niets van posten getoond of uitgevoerd; taken die al zijn gemaakt, blijven in de lijst.",
   "next.posting.saveFailed":
     "De instelling voor posten kon niet worden opgeslagen.",
   "next.posting.note": "Bestanden naar Usenet, of een nieuwe torrent",
@@ -3525,6 +3522,17 @@ export const nextNl: LocaleDictionary = {
   "next.posting.upload": "Uploaden",
   "next.posting.addUsenet": "Uploaden naar Usenet",
   "next.posting.addTorrent": "Torrent maken",
+  "next.posting.optIn.title": "Uploads naar Usenet",
+  "next.posting.optIn.body":
+    "Upload alleen bestanden die van jou zijn of die je mag verspreiden. Geplaatste artikelen kunnen niet worden teruggehaald.",
+  "next.posting.optIn.confirm": "Uploads naar Usenet inschakelen",
+  "next.posting.optIn.adminBody":
+    "Uploads naar Usenet staan uit. Een beheerder kan ze inschakelen.",
+  "next.posting.optIn.close": "Sluiten",
+  "next.posting.optOut.button": "Uploads naar Usenet uitschakelen",
+  "next.posting.optOut.body":
+    "Usenet-taken in de wachtrij en in uitvoering worden vastgehouden tot uploads naar Usenet weer zijn ingeschakeld.",
+  "next.posting.optOut.confirm": "Uitschakelen",
   "next.posting.chooseFile": "Bestand kiezen",
   "next.posting.chooseFolder": "Map kiezen",
   "next.posting.pieceSizeAuto": "Automatisch",

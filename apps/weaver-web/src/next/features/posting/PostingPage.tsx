@@ -8,17 +8,28 @@ import { useTouchLayout } from "../../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { Menu, MenuItem } from "../../components/Menu";
-import { UploadOnly, useUploadAddsOffered } from "../../data/use-posting-shown";
+import { uploadsAvailable } from "../../data/posting-shown";
+import {
+  UploadOnly,
+  useUploadAddsOffered,
+  useUploadPresence,
+} from "../../data/use-posting-shown";
 import { NextShell } from "../../shell/NextShell";
 import { postingIds } from "@/next/testids";
 import { NextRouteFallback } from "../../shell/route-states";
-import { newJobKinds, type UploadJobStatus, type UploadKind } from "./data";
+import {
+  listedJobKinds,
+  newJobKinds,
+  type UploadJobStatus,
+  type UploadKind,
+} from "./data";
 import { NewPostingJob } from "./NewPostingJob";
 import { NewTorrentJob } from "./NewTorrentJob";
 import { PostingJobDetail } from "./PostingJobDetail";
 import { PostingJobsList, PostingStatusFilter } from "./PostingJobsList";
 import { PostingLayers } from "./PostingLayers";
 import { usePostingAbilities } from "./use-posting-abilities";
+import { usePostingOptIn, usePostingOptOut } from "./use-posting-opt-in";
 
 // Until the server has said whether posting and torrents are on, the screen waits.
 const pending = <NextRouteFallback />;
@@ -37,9 +48,14 @@ const KIND_ADD_LABEL: Record<UploadKind, string> = {
 const newJobPath = (kind: UploadKind) => `/upload/new/${KIND_PATH[kind]}`;
 
 /** The title bar's Upload: a menu of the kinds of new job this key may make. */
-function UploadMenu({ kinds }: { kinds: UploadKind[] }) {
+function UploadMenu({
+  kinds,
+  onStart,
+}: {
+  kinds: UploadKind[];
+  onStart: (kind: UploadKind) => void;
+}) {
   const t = useTranslate();
-  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
@@ -74,7 +90,7 @@ function UploadMenu({ kinds }: { kinds: UploadKind[] }) {
             action
             onSelect={() => {
               setOpen(false);
-              void navigate(newJobPath(kind));
+              onStart(kind);
             }}
             testId={postingIds.addKind(KIND_PATH[kind])}
           >
@@ -90,9 +106,11 @@ function UploadMenu({ kinds }: { kinds: UploadKind[] }) {
 function PostingActions({
   kinds,
   defaults,
+  onStart,
 }: {
   kinds: UploadKind[];
   defaults: boolean;
+  onStart: (kind: UploadKind) => void;
 }) {
   const t = useTranslate();
   const navigate = useNavigate();
@@ -107,15 +125,20 @@ function PostingActions({
           {t("next.posting.tab.settings")}
         </SecondaryButton>
       ) : null}
-      {kinds.length > 0 ? <UploadMenu kinds={kinds} /> : null}
+      {kinds.length > 0 ? <UploadMenu kinds={kinds} onStart={onStart} /> : null}
     </>
   );
 }
 
 /** The empty list's way to start: one button for each kind of new job. */
-function EmptyAdds({ kinds }: { kinds: UploadKind[] }) {
+function EmptyAdds({
+  kinds,
+  onStart,
+}: {
+  kinds: UploadKind[];
+  onStart: (kind: UploadKind) => void;
+}) {
   const t = useTranslate();
-  const navigate = useNavigate();
   if (kinds.length === 0) return null;
   return (
     <div className="flex flex-wrap justify-center gap-3">
@@ -123,7 +146,7 @@ function EmptyAdds({ kinds }: { kinds: UploadKind[] }) {
         <PrimaryButton
           key={kind}
           icon="add"
-          onClick={() => void navigate(newJobPath(kind))}
+          onClick={() => onStart(kind)}
           testId={postingIds.emptyAdd(KIND_PATH[kind])}
         >
           {t(KIND_ADD_LABEL[kind])}
@@ -141,8 +164,21 @@ function useNewKinds(): UploadKind[] {
 function PostingScreen() {
   const t = useTranslate();
   const touch = useTouchLayout();
-  const kinds = useNewKinds();
-  const defaults = usePostingAbilities().admin;
+  const navigate = useNavigate();
+  const abilities = usePostingAbilities();
+  const kinds = listedJobKinds(
+    useUploadAddsOffered(),
+    abilities,
+    uploadsAvailable(useUploadPresence()),
+  );
+  const defaults = abilities.admin;
+  const optIn = usePostingOptIn();
+  // Usenet asks to turn posting on first, while it is off.
+  const start = (kind: UploadKind) => {
+    const open = () => void navigate(newJobPath(kind));
+    if (kind === "USENET") optIn.ask(open);
+    else open();
+  };
   const [status, setStatus] = useState<UploadJobStatus | null>(null);
   return (
     <NextShell
@@ -152,7 +188,7 @@ function PostingScreen() {
         touch ? undefined : (
           <>
             <PostingStatusFilter value={status} onChange={setStatus} />
-            <PostingActions kinds={kinds} defaults={defaults} />
+            <PostingActions kinds={kinds} defaults={defaults} onStart={start} />
           </>
         )
       }
@@ -161,14 +197,15 @@ function PostingScreen() {
         {touch ? (
           <div className="flex flex-wrap gap-2 px-3 pt-3 [&>*:first-child]:flex-1">
             <PostingStatusFilter value={status} onChange={setStatus} />
-            <PostingActions kinds={kinds} defaults={defaults} />
+            <PostingActions kinds={kinds} defaults={defaults} onStart={start} />
           </div>
         ) : null}
         <PostingJobsList
           status={status}
-          emptyAction={<EmptyAdds kinds={kinds} />}
+          emptyAction={<EmptyAdds kinds={kinds} onStart={start} />}
         />
       </div>
+      {optIn.dialog}
     </NextShell>
   );
 }
@@ -234,10 +271,27 @@ export function NewUploadRoute() {
   );
 }
 
+/** While Usenet uploads are on, the way to turn them off. */
+function PostingOptOutBar() {
+  const t = useTranslate();
+  const enabled = useUploadPresence()?.enabled === true;
+  const optOut = usePostingOptOut();
+  if (!enabled) return null;
+  return (
+    <div className="flex justify-end border-b border-wv-hairline px-4 py-3 sm:px-[22px]">
+      <SecondaryButton onClick={optOut.ask} testId={postingIds.optOut}>
+        {t("next.posting.optOut.button")}
+      </SecondaryButton>
+      {optOut.dialog}
+    </div>
+  );
+}
+
 function PostingDefaultsScreen() {
   if (!usePostingAbilities().admin) return <Navigate to="/upload" replace />;
   return (
     <PostingSubScreen>
+      <PostingOptOutBar />
       <PostingLayers />
     </PostingSubScreen>
   );

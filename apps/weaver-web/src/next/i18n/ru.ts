@@ -3533,9 +3533,6 @@ export const nextRu: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Публикация",
   "next.settings.panel.posting": "Публикация в Usenet",
-  "next.posting.enabled": "Включено",
-  "next.posting.enabledHelp":
-    "Публиковать файлы на серверах, которые это разрешают. Когда выключено, ничего из публикации не показывается и не работает; уже созданные задания остаются в списке.",
   "next.posting.saveFailed": "Не удалось сохранить настройку публикации.",
   "next.posting.note": "Файлы в Usenet или новый торрент",
   "next.posting.tab.settings": "Значения по умолчанию и профили",
@@ -3569,6 +3566,17 @@ export const nextRu: LocaleDictionary = {
   "next.posting.upload": "Опубликовать",
   "next.posting.addUsenet": "Опубликовать в Usenet",
   "next.posting.addTorrent": "Создать торрент",
+  "next.posting.optIn.title": "Публикация в Usenet",
+  "next.posting.optIn.body":
+    "Публикуйте только файлы, которые принадлежат вам или которые вы вправе распространять. Опубликованные статьи нельзя отозвать.",
+  "next.posting.optIn.confirm": "Включить публикацию в Usenet",
+  "next.posting.optIn.adminBody":
+    "Публикация в Usenet выключена. Включить её может администратор.",
+  "next.posting.optIn.close": "Закрыть",
+  "next.posting.optOut.button": "Выключить публикацию в Usenet",
+  "next.posting.optOut.body":
+    "Задания Usenet в очереди и в работе удерживаются, пока публикация в Usenet не будет снова включена.",
+  "next.posting.optOut.confirm": "Выключить",
   "next.posting.chooseFile": "Выбрать файл",
   "next.posting.chooseFolder": "Выбрать папку",
   "next.posting.pieceSizeAuto": "Автоматически",

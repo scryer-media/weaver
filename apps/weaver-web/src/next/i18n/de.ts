@@ -3531,9 +3531,6 @@ export const nextDe: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-Posting",
-  "next.posting.enabled": "Aktiviert",
-  "next.posting.enabledHelp":
-    "Dateien auf die Server posten, die es erlauben. Aus zeigt und startet nichts vom Posten; bestehende Aufträge bleiben gelistet.",
   "next.posting.saveFailed":
     "Die Posting-Einstellung konnte nicht gespeichert werden.",
   "next.posting.note": "Dateien ins Usenet oder ein neuer Torrent",
@@ -3569,6 +3566,17 @@ export const nextDe: LocaleDictionary = {
   "next.posting.upload": "Hochladen",
   "next.posting.addUsenet": "Ins Usenet hochladen",
   "next.posting.addTorrent": "Torrent erstellen",
+  "next.posting.optIn.title": "Usenet-Uploads",
+  "next.posting.optIn.body":
+    "Lade nur Dateien hoch, die dir gehören oder die du verbreiten darfst. Gepostete Artikel lassen sich nicht zurückholen.",
+  "next.posting.optIn.confirm": "Usenet-Uploads einschalten",
+  "next.posting.optIn.adminBody":
+    "Usenet-Uploads sind ausgeschaltet. Ein Admin kann sie einschalten.",
+  "next.posting.optIn.close": "Schließen",
+  "next.posting.optOut.button": "Usenet-Uploads ausschalten",
+  "next.posting.optOut.body":
+    "Wartende und laufende Usenet-Aufträge werden angehalten, bis Usenet-Uploads wieder eingeschaltet sind.",
+  "next.posting.optOut.confirm": "Ausschalten",
   "next.posting.chooseFile": "Datei wählen",
   "next.posting.chooseFolder": "Ordner wählen",
   "next.posting.pieceSizeAuto": "Automatisch",

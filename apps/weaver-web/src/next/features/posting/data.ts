@@ -351,6 +351,23 @@ export function newJobKinds(
   return abilities.control ? offeredKinds(offered) : [];
 }
 
+/**
+ * The kinds of new job the Upload menu and the empty list offer: Usenet
+ * whenever the server has uploads, since choosing it while posting is off
+ * asks to turn it on, and a torrent while torrents are on. None to a key
+ * that may not make a job.
+ */
+export function listedJobKinds(
+  offered: UploadAddsOffered,
+  abilities: PostingAbilities,
+  uploadsAvailable: boolean,
+): UploadKind[] {
+  return newJobKinds(
+    { usenet: offered.usenet || uploadsAvailable, torrent: offered.torrent },
+    abilities,
+  );
+}
+
 /** The numeric fields the form offers. */
 export type PostingNumberField =
   "articleBytes" | "lineLength" | "checkDelayMs" | "laneCount";

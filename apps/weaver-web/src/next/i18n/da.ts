@@ -3420,9 +3420,6 @@ export const nextDa: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet-postning",
-  "next.posting.enabled": "Aktiveret",
-  "next.posting.enabledHelp":
-    "Post filer til de servere, der tillader det. Når det er slået fra, vises eller kører intet af postningen; jobs, der allerede er oprettet, forbliver på listen.",
   "next.posting.saveFailed": "Indstillingen for postning kunne ikke gemmes.",
   "next.posting.note": "Filer til Usenet eller en ny torrent",
   "next.posting.tab.settings": "Standarder og profiler",
@@ -3456,6 +3453,17 @@ export const nextDa: LocaleDictionary = {
   "next.posting.upload": "Upload",
   "next.posting.addUsenet": "Upload til Usenet",
   "next.posting.addTorrent": "Opret torrent",
+  "next.posting.optIn.title": "Upload til Usenet",
+  "next.posting.optIn.body":
+    "Upload kun filer, du ejer eller har ret til at distribuere. Når artikler er postet, kan de ikke trækkes tilbage.",
+  "next.posting.optIn.confirm": "Slå upload til Usenet til",
+  "next.posting.optIn.adminBody":
+    "Upload til Usenet er slået fra. En administrator kan slå det til.",
+  "next.posting.optIn.close": "Luk",
+  "next.posting.optOut.button": "Slå upload til Usenet fra",
+  "next.posting.optOut.body":
+    "Usenet-jobs i kø og i gang holdes tilbage, indtil upload til Usenet slås til igen.",
+  "next.posting.optOut.confirm": "Slå fra",
   "next.posting.chooseFile": "Vælg fil",
   "next.posting.chooseFolder": "Vælg mappe",
   "next.posting.pieceSizeAuto": "Automatisk",

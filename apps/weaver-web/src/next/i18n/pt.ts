@@ -3485,9 +3485,6 @@ export const nextPt: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Publicação na Usenet",
-  "next.posting.enabled": "Ativado",
-  "next.posting.enabledHelp":
-    "Publicar ficheiros nos servidores que o permitem. Desligada, nada da publicação aparece ou corre; as tarefas já criadas continuam listadas.",
   "next.posting.saveFailed":
     "Não foi possível guardar a definição de publicação.",
   "next.posting.note": "arquivos para a Usenet ou um torrent novo",
@@ -3522,6 +3519,17 @@ export const nextPt: LocaleDictionary = {
   "next.posting.upload": "Enviar",
   "next.posting.addUsenet": "Enviar para a Usenet",
   "next.posting.addTorrent": "Criar torrent",
+  "next.posting.optIn.title": "Envios para a Usenet",
+  "next.posting.optIn.body":
+    "Envie apenas ficheiros que lhe pertencem ou que tem o direito de distribuir. Depois de publicados, os artigos não podem ser retirados.",
+  "next.posting.optIn.confirm": "Ativar envios para a Usenet",
+  "next.posting.optIn.adminBody":
+    "Os envios para a Usenet estão desativados. Um administrador pode ativá-los.",
+  "next.posting.optIn.close": "Fechar",
+  "next.posting.optOut.button": "Desativar envios para a Usenet",
+  "next.posting.optOut.body":
+    "As tarefas Usenet em fila e em curso ficam retidas até os envios para a Usenet serem reativados.",
+  "next.posting.optOut.confirm": "Desativar",
   "next.posting.chooseFile": "Escolher ficheiro",
   "next.posting.chooseFolder": "Escolher pasta",
   "next.posting.pieceSizeAuto": "Automático",

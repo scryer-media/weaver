@@ -29,6 +29,13 @@ export const postingIds = {
   addKind: (kind: "usenet" | "torrent") => `upload-add-${kind}`,
   defaultsOpen: "upload-defaults-open",
   back: "upload-back",
+  // Turning Usenet uploads on (the rights notice, and the note to a key that
+  // may not) and off (its button and confirmation).
+  optInOpen: "upload-opt-in-open",
+  optInDialog: "dialog-upload-opt-in",
+  optInAdminDialog: "dialog-upload-opt-in-admin",
+  optOut: "upload-opt-out",
+  optOutDialog: "dialog-upload-opt-out",
   // The empty list's button for each kind of new job.
   emptyAdd: (kind: "usenet" | "torrent") => `upload-empty-add-${kind}`,
 

@@ -3498,9 +3498,6 @@ export const nextIt: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Upload",
   "next.settings.panel.posting": "Pubblicazione su Usenet",
-  "next.posting.enabled": "Attivo",
-  "next.posting.enabledHelp":
-    "Pubblica file sui server che lo consentono. Disattivata, nulla della pubblicazione si mostra o viene eseguito; i lavori già creati restano in elenco.",
   "next.posting.saveFailed":
     "Non è stato possibile salvare l'impostazione di pubblicazione.",
   "next.posting.note": "file su Usenet o un nuovo torrent",
@@ -3536,6 +3533,17 @@ export const nextIt: LocaleDictionary = {
   "next.posting.upload": "Carica",
   "next.posting.addUsenet": "Carica su Usenet",
   "next.posting.addTorrent": "Crea torrent",
+  "next.posting.optIn.title": "Caricamenti su Usenet",
+  "next.posting.optIn.body":
+    "Carica solo file di tua proprietà o che hai il diritto di distribuire. Gli articoli pubblicati non si possono ritirare.",
+  "next.posting.optIn.confirm": "Attiva i caricamenti su Usenet",
+  "next.posting.optIn.adminBody":
+    "I caricamenti su Usenet sono disattivati. Un amministratore può attivarli.",
+  "next.posting.optIn.close": "Chiudi",
+  "next.posting.optOut.button": "Disattiva i caricamenti su Usenet",
+  "next.posting.optOut.body":
+    "I lavori Usenet in coda e in corso restano sospesi finché i caricamenti su Usenet non vengono riattivati.",
+  "next.posting.optOut.confirm": "Disattiva",
   "next.posting.chooseFile": "Scegli file",
   "next.posting.chooseFolder": "Scegli cartella",
   "next.posting.pieceSizeAuto": "Automatica",

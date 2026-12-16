@@ -8,6 +8,8 @@
  */
 export const CONFIRM_ONCE = {
   superSeeding: "torrent.super-seeding",
+  /** The rights notice accepted when Usenet uploads were first turned on. */
+  postingOptIn: "posting.opt-in",
 } as const;
 
 export type ConfirmOnceId = (typeof CONFIRM_ONCE)[keyof typeof CONFIRM_ONCE];

@@ -3386,9 +3386,6 @@ export const nextEn: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.settings.panel.posting": "Usenet posting",
-  "next.posting.enabled": "Enabled",
-  "next.posting.enabledHelp":
-    "Post files to the servers that allow it. While off, nothing of posting shows or runs; jobs already made stay listed.",
   "next.posting.saveFailed": "The posting setting could not be saved.",
   "next.posting.note": "Files to Usenet, or a new torrent",
   "next.posting.tab.settings": "Defaults and profiles",
@@ -3422,6 +3419,17 @@ export const nextEn: LocaleDictionary = {
   "next.posting.upload": "Upload",
   "next.posting.addUsenet": "Upload to Usenet",
   "next.posting.addTorrent": "Create torrent",
+  "next.posting.optIn.title": "Usenet uploads",
+  "next.posting.optIn.body":
+    "Only upload files you own or have the right to distribute. Once posted, articles can't be recalled.",
+  "next.posting.optIn.confirm": "Turn on Usenet uploads",
+  "next.posting.optIn.adminBody":
+    "Usenet uploads are off. An admin can turn them on.",
+  "next.posting.optIn.close": "Close",
+  "next.posting.optOut.button": "Turn off Usenet uploads",
+  "next.posting.optOut.body":
+    "Queued and running Usenet jobs are held until Usenet uploads are turned back on.",
+  "next.posting.optOut.confirm": "Turn off",
   "next.posting.chooseFile": "Choose file",
   "next.posting.chooseFolder": "Choose folder",
   "next.posting.pieceSizeAuto": "Automatic",

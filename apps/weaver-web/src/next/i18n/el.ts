@@ -3548,9 +3548,6 @@ export const nextEl: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Αποστολές",
   "next.settings.panel.posting": "Δημοσίευση Usenet",
-  "next.posting.enabled": "Ενεργή",
-  "next.posting.enabledHelp":
-    "Δημοσίευση αρχείων στους διακομιστές που το επιτρέπουν. Όσο είναι απενεργοποιημένη, τίποτα από τη δημοσίευση δεν εμφανίζεται ή εκτελείται· οι εργασίες που έχουν ήδη δημιουργηθεί παραμένουν στη λίστα.",
   "next.posting.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης δημοσίευσης.",
   "next.posting.note": "Αρχεία στο Usenet ή νέο torrent",
@@ -3586,6 +3583,17 @@ export const nextEl: LocaleDictionary = {
   "next.posting.upload": "Αποστολή",
   "next.posting.addUsenet": "Αποστολή στο Usenet",
   "next.posting.addTorrent": "Δημιουργία torrent",
+  "next.posting.optIn.title": "Αποστολές στο Usenet",
+  "next.posting.optIn.body":
+    "Ανεβάζετε μόνο αρχεία που σας ανήκουν ή έχετε δικαίωμα να διανείμετε. Τα άρθρα που δημοσιεύτηκαν δεν ανακαλούνται.",
+  "next.posting.optIn.confirm": "Ενεργοποίηση αποστολών στο Usenet",
+  "next.posting.optIn.adminBody":
+    "Οι αποστολές στο Usenet είναι απενεργοποιημένες. Ένας διαχειριστής μπορεί να τις ενεργοποιήσει.",
+  "next.posting.optIn.close": "Κλείσιμο",
+  "next.posting.optOut.button": "Απενεργοποίηση αποστολών στο Usenet",
+  "next.posting.optOut.body":
+    "Οι εργασίες Usenet στην ουρά και σε εξέλιξη κρατούνται μέχρι να ενεργοποιηθούν ξανά οι αποστολές στο Usenet.",
+  "next.posting.optOut.confirm": "Απενεργοποίηση",
   "next.posting.chooseFile": "Επιλογή αρχείου",
   "next.posting.chooseFolder": "Επιλογή φακέλου",
   "next.posting.pieceSizeAuto": "Αυτόματο",

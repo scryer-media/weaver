@@ -3459,9 +3459,6 @@ export const nextJa: LocaleDictionary = {
   // Posting
   "next.nav.upload": "アップロード",
   "next.settings.panel.posting": "Usenet 投稿",
-  "next.posting.enabled": "有効",
-  "next.posting.enabledHelp":
-    "許可したサーバーにファイルを投稿します。オフの間は投稿に関するものは何も表示も実行もされず、作成済みのジョブは一覧に残ります。",
   "next.posting.saveFailed": "投稿の設定を保存できませんでした。",
   "next.posting.note": "ファイルを Usenet へ、または新しい Torrent",
   "next.posting.tab.settings": "既定値とプロファイル",
@@ -3495,6 +3492,17 @@ export const nextJa: LocaleDictionary = {
   "next.posting.upload": "アップロード",
   "next.posting.addUsenet": "Usenet にアップロード",
   "next.posting.addTorrent": "Torrent を作成",
+  "next.posting.optIn.title": "Usenet へのアップロード",
+  "next.posting.optIn.body":
+    "所有している、または配布する権利があるファイルだけをアップロードしてください。投稿した記事は取り消せません。",
+  "next.posting.optIn.confirm": "Usenet へのアップロードを有効にする",
+  "next.posting.optIn.adminBody":
+    "Usenet へのアップロードは無効です。管理者が有効にできます。",
+  "next.posting.optIn.close": "閉じる",
+  "next.posting.optOut.button": "Usenet へのアップロードを無効にする",
+  "next.posting.optOut.body":
+    "待機中と実行中の Usenet ジョブは、Usenet へのアップロードが再び有効になるまで保留されます。",
+  "next.posting.optOut.confirm": "無効にする",
   "next.posting.chooseFile": "ファイルを選択",
   "next.posting.chooseFolder": "フォルダーを選択",
   "next.posting.pieceSizeAuto": "自動",

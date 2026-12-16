@@ -3465,9 +3465,6 @@ export const nextCs: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Odesílání",
   "next.settings.panel.posting": "Publikování na Usenet",
-  "next.posting.enabled": "Zapnuto",
-  "next.posting.enabledHelp":
-    "Publikovat soubory na servery, které to dovolují. Když je vypnuto, nic z publikování se nezobrazuje ani neběží; již vytvořené úlohy zůstávají v seznamu.",
   "next.posting.saveFailed": "Nastavení publikování se nepodařilo uložit.",
   "next.posting.note": "Soubory na Usenet, nebo nový torrent",
   "next.posting.tab.settings": "Výchozí hodnoty a profily",
@@ -3501,6 +3498,17 @@ export const nextCs: LocaleDictionary = {
   "next.posting.upload": "Nahrát",
   "next.posting.addUsenet": "Nahrát na Usenet",
   "next.posting.addTorrent": "Vytvořit torrent",
+  "next.posting.optIn.title": "Nahrávání na Usenet",
+  "next.posting.optIn.body":
+    "Nahrávejte jen soubory, které vlastníte nebo máte právo šířit. Odeslané články už nelze stáhnout zpět.",
+  "next.posting.optIn.confirm": "Zapnout nahrávání na Usenet",
+  "next.posting.optIn.adminBody":
+    "Nahrávání na Usenet je vypnuté. Zapnout ho může správce.",
+  "next.posting.optIn.close": "Zavřít",
+  "next.posting.optOut.button": "Vypnout nahrávání na Usenet",
+  "next.posting.optOut.body":
+    "Úlohy pro Usenet ve frontě a probíhající se pozdrží, dokud se nahrávání na Usenet znovu nezapne.",
+  "next.posting.optOut.confirm": "Vypnout",
   "next.posting.chooseFile": "Vybrat soubor",
   "next.posting.chooseFolder": "Vybrat složku",
   "next.posting.pieceSizeAuto": "Automaticky",
