@@ -49,6 +49,9 @@ struct Listening {
     // What peers said before `to` was given: the latest of each
     // connection's, one for each connection held at most.
     waiting: HashMap<SocketAddr, SocketAddr>,
+    // The torrent's run speaks PEX: a PEX message held for it is one it
+    // reads as such. See [`KeptWhileChecking::speaks_pex`].
+    pex: bool,
 }
 
 impl Listening {
@@ -187,6 +190,14 @@ impl KeptWhileChecking {
         for (from, listen) in waiting {
             to(from, listen);
         }
+    }
+
+    /// Whether the torrent's run speaks PEX. The fetch offered none, so a
+    /// PEX message read meanwhile is under an id it did not offer; the run
+    /// offers it again and reads the message replayed as PEX when `pex`, so
+    /// it is counted as one then.
+    pub(crate) fn speaks_pex(&self, pex: bool) {
+        self.listening.lock().pex = pex;
     }
 
     /// Holds `kept`, keeping them alive on the schedule a live connection
@@ -529,7 +540,12 @@ async fn read_and_keep_alive(
                     Ok(message) => message,
                     Err(e) => return Ended::Failed(e),
                 };
-                let kind = MessageKind::of(&message);
+                let kind = match &message {
+                    Message::Extended(ExtendedMessage::NotAdvertised(
+                        crate::peer_protocol::MY_EXTENDED_UT_PEX,
+                    )) if listening.lock().pex => MessageKind::Pex,
+                    message => MessageKind::of(message),
+                };
                 let payload = match &message {
                     Message::Piece(piece) => piece.len() as u64,
                     _ => 0,

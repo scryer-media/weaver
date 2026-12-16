@@ -947,6 +947,10 @@ impl Session {
             // A peer of a connection held through the check that says where
             // it listens is listed there, as the torrent's own connection
             // lists it once live.
+            handle
+                .shared
+                .fetch_connections
+                .speaks_pex(handle.speaks_pex());
             let torrent = Arc::downgrade(&handle);
             handle
                 .shared

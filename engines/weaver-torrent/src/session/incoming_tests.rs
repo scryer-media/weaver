@@ -4482,12 +4482,22 @@ async fn requests_and_pex_during_the_check(private: bool) {
     };
     let (handle, mut peer) = checking_with_a_kept_peer_of(&session, &mut dials, info, hashes).await;
     let named = || session.stats.swarm.snapshot().peers_named[PeerSource::Pex as usize];
-    let pex_read =
-        || received(&session, MessageKind::Pex) + received(&session, MessageKind::OtherExtended);
-    let (requests_before, pex_before, named_before) = (
+    // A PEX message is counted as the run reads it: as PEX where it speaks
+    // PEX, else as an extended message it did not offer.
+    let pex_read = || {
+        (
+            received(&session, MessageKind::Pex),
+            received(&session, MessageKind::OtherExtended),
+        )
+    };
+    let (requests_before, (pex_before, other_before), named_before) = (
         received(&session, MessageKind::Request),
         pex_read(),
         named(),
+    );
+    let pex_after = (
+        pex_before + u64::from(!private),
+        other_before + u64::from(private),
     );
 
     let block = Request {
@@ -4507,7 +4517,7 @@ async fn requests_and_pex_during_the_check(private: bool) {
     peer.send(Message::Extended(ExtendedMessage::UtPex(pex.as_borrowed())))
         .await;
     let counted = || (received(&session, MessageKind::Request), pex_read());
-    while counted() != (requests_before + 2, pex_before + 1) {
+    while counted() != (requests_before + 2, pex_after) {
         tokio::task::yield_now().await;
     }
     assert!(handle.is_checking());
@@ -4532,7 +4542,7 @@ async fn requests_and_pex_during_the_check(private: bool) {
     peer.send(Message::Request(block)).await;
     let (sent, came) = peer.read_until(rejected).await;
     assert!(came, "{sent:?}");
-    assert_eq!(counted(), (requests_before + 3, pex_before + 1));
+    assert_eq!(counted(), (requests_before + 3, pex_after));
     assert_eq!(named(), named_before + u64::from(!private));
     drop(handle);
     session.stop().await;
