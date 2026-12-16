@@ -798,14 +798,14 @@ pub(super) fn settle_landed_piece(
             for liar in state.peers.piece_failed(piece_index, blocks) {
                 state.ban_for_bad_data(liar);
             }
-            // Checked by v2, a piece of more than one sender has its
-            // block hashes fetched, which name the senders of its bad
-            // blocks; until then no one is blamed (libtorrent
-            // `torrent::piece_failed` calls `verify_block_hashes`).
-            // Otherwise, or when one peer sent it all, every sender
-            // is blamed, and the sole sender known to be bad
-            // (libtorrent `torrent::piece_failed`,
-            // `torrent::penalize_peers`).
+            // Checked by v2, the piece has its block hashes fetched when
+            // they can be asked for, however many peers sent it; once
+            // they come they name the senders of its bad blocks
+            // (libtorrent `torrent::piece_failed` calls
+            // `verify_block_hashes`). In every torrent each sender of
+            // the piece's payload is blamed now, and one that sent all
+            // of it is known to be bad (libtorrent
+            // `torrent::piece_failed`, `torrent::penalize_peers`).
             let v2_request = state.metadata.v2.as_ref().and_then(|v2| {
                 let request = hash_fetch::block_request(
                     v2,
@@ -814,23 +814,19 @@ pub(super) fn settle_landed_piece(
                 )?;
                 Some((request, v2.share(piece_index.get())?))
             });
-            match v2_request {
-                Some((request, share)) if !senders.sole_sender() => {
-                    let failed = hash_fetch::failed_blocks(
-                        &state.lengths,
-                        piece_index,
-                        share,
-                        &senders,
-                        read_block,
-                    );
-                    state
-                        .layer_fetch
-                        .verify_blocks(request, piece_index, failed);
-                }
-                _ => {
-                    state.penalize_peers(senders.participants(), piece_index, senders.sole_sender())
-                }
+            if let Some((request, share)) = v2_request {
+                let failed = hash_fetch::failed_blocks(
+                    &state.lengths,
+                    piece_index,
+                    share,
+                    &senders,
+                    read_block,
+                );
+                state
+                    .layer_fetch
+                    .verify_blocks(request, piece_index, failed);
             }
+            state.penalize_peers(senders.participants(), piece_index, senders.sole_sender());
             state.requeue_piece(piece_index)?;
         }
         // No hash to check the piece against: nobody is to blame
