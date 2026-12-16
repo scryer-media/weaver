@@ -231,6 +231,57 @@ impl ServersMutation {
         Ok(Server::from_config(&updated, snapshot.as_ref())
             .with_tls_diagnostics(tls_diagnostics.as_ref()))
     }
+    /// Allows or refuses posting to one server, and changes nothing else of
+    /// it: no connection test, and its routes, login and limits stay as they
+    /// are. Posting still needs the posting switch on. Unknown id:
+    /// `NOT_FOUND`.
+    #[graphql(guard = "AdminGuard")]
+    async fn set_server_posting_allowed(
+        &self,
+        ctx: &Context<'_>,
+        id: u32,
+        allowed: bool,
+    ) -> Result<Server> {
+        let config = ctx.data::<SharedConfig>()?;
+        let handle = ctx.data::<SchedulerHandle>()?;
+        let db = ctx.data::<Database>()?;
+        let policy = ctx.data::<std::sync::Arc<
+            weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
+        >>()?;
+        let _mutation_guard = SERVER_MUTATION_GUARD.lock().await;
+        let found = {
+            let db = db.clone();
+            spawn_blocking_db(
+                "servers.mutation.set_server_posting_allowed.persist",
+                move || db.update_server_posting_allowed(id, allowed),
+            )
+            .await?
+        };
+        if !found {
+            return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+        }
+        let updated = with_timed_config_write(
+            config,
+            "servers.mutation.set_server_posting_allowed.apply",
+            move |cfg| {
+                cfg.servers
+                    .iter_mut()
+                    .find(|candidate| candidate.id == id)
+                    .map(|current| {
+                        current.posting_allowed = allowed;
+                        current.clone()
+                    })
+            },
+        )
+        .await
+        .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))?;
+        info!(id, allowed, "server posting allow changed");
+        activate_nntp_runtime("set_server_posting_allowed", id, config, handle).await?;
+        let tls_diagnostics = persist_tls_diagnostics(db, id, None).await?;
+        let snapshot = policy.snapshot(updated.id);
+        Ok(Server::from_config(&updated, snapshot.as_ref())
+            .with_tls_diagnostics(tls_diagnostics.as_ref()))
+    }
     /// Remove an NNTP server by ID.
     #[graphql(guard = "AdminGuard")]
     async fn remove_server(&self, ctx: &Context<'_>, id: u32) -> Result<Vec<Server>> {

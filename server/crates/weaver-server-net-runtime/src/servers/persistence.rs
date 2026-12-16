@@ -40,6 +40,7 @@ pub trait ServersPersistenceQueries {
         posting: &PostingRouteChange,
     ) -> Result<(), StateError>;
     fn update_server_pipelining_depth(&self, id: u32, depth: Option<u8>) -> Result<(), StateError>;
+    fn update_server_posting_allowed(&self, id: u32, allowed: bool) -> Result<bool, StateError>;
     fn delete_server(&self, id: u32) -> Result<bool, StateError>;
     fn delete_server_at(&self, id: u32, now: DateTime<Local>) -> Result<ServerRemoval, StateError>;
 }
@@ -130,6 +131,22 @@ impl ServersPersistenceQueries for SqlDatabase {
             )
             .await?;
             Ok(())
+        })
+    }
+
+    // Write one server's posting allow and nothing else of its row; answers
+    // whether the server exists.
+    fn update_server_posting_allowed(&self, id: u32, allowed: bool) -> Result<bool, StateError> {
+        let datastore = self.datastore();
+        let args = vec![SqlArg::Bool(allowed), SqlArg::I64(i64::from(id))];
+        self.run_sql_blocking(async move {
+            let changed = SqlRuntime::execute(
+                datastore.write_exec(),
+                "UPDATE servers SET posting_allowed = {} WHERE id = {}",
+                &args,
+            )
+            .await?;
+            Ok(changed > 0)
         })
     }
 

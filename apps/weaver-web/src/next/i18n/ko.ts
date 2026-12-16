@@ -3566,7 +3566,9 @@ export const nextKo: LocaleDictionary = {
   "next.posting.useProfileServers": "프로필의 서버 사용",
   "next.posting.addServer": "서버 추가",
   "next.posting.removeServer": "서버 빼기",
-  "next.posting.serverMayNotPost": "지금은 게시할 수 없음",
+  "next.posting.serverPostingDisabled": "게시 꺼짐",
+  "next.posting.serverOff": "서버 꺼짐",
+  "next.posting.enablePosting": "게시 허용",
   "next.posting.serverGone": "서버 {{id}}, 삭제됨",
   "next.posting.help.servers":
     "작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",

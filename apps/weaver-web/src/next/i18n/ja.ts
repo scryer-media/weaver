@@ -3651,7 +3651,9 @@ export const nextJa: LocaleDictionary = {
   "next.posting.useProfileServers": "プロファイルのサーバーを使う",
   "next.posting.addServer": "サーバーを追加",
   "next.posting.removeServer": "サーバーを外す",
-  "next.posting.serverMayNotPost": "現在は投稿できません",
+  "next.posting.serverPostingDisabled": "投稿は無効",
+  "next.posting.serverOff": "サーバーは無効",
+  "next.posting.enablePosting": "投稿を許可",
   "next.posting.serverGone": "サーバー {{id}}（削除済み）",
   "next.posting.help.servers":
     "ジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",

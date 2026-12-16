@@ -1266,3 +1266,52 @@ async fn add_server_active_false() {
     let data = response_data(&resp);
     assert!(!data["addServer"]["active"].as_bool().unwrap());
 }
+
+// Allowing posting on one server changes only its allow, needs an admin key,
+// and refuses an unknown id.
+#[tokio::test]
+async fn set_server_posting_allowed_changes_only_the_allow() {
+    let h = TestHarness::new().await;
+    let resp = h
+        .execute(
+            r#"mutation {
+                addServer(input: {
+                    host: "news.example.com", port: 119, tls: false,
+                    connections: 5, active: false, maxDownloadSpeed: 2500000
+                }) { id postingAllowed }
+            }"#,
+        )
+        .await;
+    assert_no_errors(&resp);
+    let added = &response_data(&resp)["addServer"];
+    assert_eq!(added["postingAllowed"].as_bool(), Some(false));
+    let id = added["id"].as_i64().unwrap();
+
+    let allow = format!(
+        "mutation {{ setServerPostingAllowed(id: {id}, allowed: true) {{ id postingAllowed connections maxDownloadSpeed active }} }}"
+    );
+    let forbidden = h.execute_as(&allow, CallerScope::Control).await;
+    assert_has_errors(&forbidden);
+    assert!(format!("{:?}", forbidden.errors).contains("FORBIDDEN"));
+
+    let resp = h.execute(&allow).await;
+    assert_no_errors(&resp);
+    let set = &response_data(&resp)["setServerPostingAllowed"];
+    assert_eq!(set["postingAllowed"].as_bool(), Some(true));
+    assert_eq!(set["connections"].as_u64(), Some(5));
+    assert_eq!(set["maxDownloadSpeed"].as_u64(), Some(2_500_000));
+    assert_eq!(set["active"].as_bool(), Some(false));
+
+    let resp = h.execute("{ servers { id postingAllowed } }").await;
+    assert_no_errors(&resp);
+    assert_eq!(
+        response_data(&resp)["servers"][0]["postingAllowed"].as_bool(),
+        Some(true)
+    );
+
+    let missing = h
+        .execute("mutation { setServerPostingAllowed(id: 9999, allowed: true) { id } }")
+        .await;
+    assert_has_errors(&missing);
+    assert!(format!("{:?}", missing.errors).contains("NOT_FOUND"));
+}

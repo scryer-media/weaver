@@ -3826,7 +3826,9 @@ export const nextRu: LocaleDictionary = {
   "next.posting.useProfileServers": "Использовать серверы профиля",
   "next.posting.addServer": "Добавить сервер",
   "next.posting.removeServer": "Убрать сервер",
-  "next.posting.serverMayNotPost": "Сейчас публиковать нельзя",
+  "next.posting.serverPostingDisabled": "Публикация отключена",
+  "next.posting.serverOff": "Сервер отключён",
+  "next.posting.enablePosting": "Разрешить публикацию",
   "next.posting.serverGone": "Сервер {{id}}, удалён",
   "next.posting.help.servers":
     "Серверы, на которые публикует задание, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",

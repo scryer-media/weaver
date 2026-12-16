@@ -3784,7 +3784,9 @@ export const nextNl: LocaleDictionary = {
   "next.posting.useProfileServers": "De servers van het profiel gebruiken",
   "next.posting.addServer": "Server toevoegen",
   "next.posting.removeServer": "Server verwijderen",
-  "next.posting.serverMayNotPost": "Kan nu niet posten",
+  "next.posting.serverPostingDisabled": "Posten uitgeschakeld",
+  "next.posting.serverOff": "Server uitgeschakeld",
+  "next.posting.enablePosting": "Posten toestaan",
   "next.posting.serverGone": "Server {{id}}, verwijderd",
   "next.posting.help.servers":
     "De servers waarnaar de taak post, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",

@@ -3366,7 +3366,9 @@ export const nextZh: LocaleDictionary = {
   "next.posting.useProfileServers": "使用配置文件的服务器",
   "next.posting.addServer": "添加服务器",
   "next.posting.removeServer": "移除服务器",
-  "next.posting.serverMayNotPost": "当前无法发帖",
+  "next.posting.serverPostingDisabled": "发帖已停用",
+  "next.posting.serverOff": "服务器已停用",
+  "next.posting.enablePosting": "允许发帖",
   "next.posting.serverGone": "服务器 {{id}}（已删除）",
   "next.posting.help.servers":
     "任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",

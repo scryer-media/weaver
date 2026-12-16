@@ -3767,7 +3767,9 @@ export const nextSr: LocaleDictionary = {
   "next.posting.useProfileServers": "Користи сервере профила",
   "next.posting.addServer": "Додај сервер",
   "next.posting.removeServer": "Уклони сервер",
-  "next.posting.serverMayNotPost": "Тренутно не може да се објављује",
+  "next.posting.serverPostingDisabled": "Објављивање искључено",
+  "next.posting.serverOff": "Сервер искључен",
+  "next.posting.enablePosting": "Дозволи објављивање",
   "next.posting.serverGone": "Сервер {{id}}, избрисан",
   "next.posting.help.servers":
     "Сервери на које посао објављује, овим редом. Ако ниједан није изабран, користе се сви сервери који дозвољавају објављивање, по приоритету.",

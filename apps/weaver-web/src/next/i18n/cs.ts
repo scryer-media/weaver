@@ -3762,7 +3762,9 @@ export const nextCs: LocaleDictionary = {
   "next.posting.useProfileServers": "Použít servery profilu",
   "next.posting.addServer": "Přidat server",
   "next.posting.removeServer": "Odebrat server",
-  "next.posting.serverMayNotPost": "Teď nelze publikovat",
+  "next.posting.serverPostingDisabled": "Publikování vypnuto",
+  "next.posting.serverOff": "Server vypnut",
+  "next.posting.enablePosting": "Povolit publikování",
   "next.posting.serverGone": "Server {{id}}, smazán",
   "next.posting.help.servers":
     "Servery, na které úloha publikuje, v tomto pořadí. Pokud není vybrán žádný, použijí se podle priority všechny servery, které povolují publikování.",

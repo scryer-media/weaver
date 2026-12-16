@@ -3504,7 +3504,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.useProfileServers": "使用設定檔的伺服器",
   "next.posting.addServer": "新增伺服器",
   "next.posting.removeServer": "移除伺服器",
-  "next.posting.serverMayNotPost": "目前無法發文",
+  "next.posting.serverPostingDisabled": "發文已停用",
+  "next.posting.serverOff": "伺服器已停用",
+  "next.posting.enablePosting": "允許發文",
   "next.posting.serverGone": "伺服器 {{id}}，已刪除",
   "next.posting.help.servers":
     "工作會依此順序發文到這些伺服器。若未選擇，則依優先順序使用所有允許發文的伺服器。",

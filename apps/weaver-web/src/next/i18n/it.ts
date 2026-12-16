@@ -3696,7 +3696,9 @@ export const nextIt: LocaleDictionary = {
   "next.posting.useProfileServers": "Usa i server del profilo",
   "next.posting.addServer": "Aggiungi server",
   "next.posting.removeServer": "Rimuovi server",
-  "next.posting.serverMayNotPost": "Non può pubblicare ora",
+  "next.posting.serverPostingDisabled": "Pubblicazione disattivata",
+  "next.posting.serverOff": "Server disattivato",
+  "next.posting.enablePosting": "Consenti la pubblicazione",
   "next.posting.serverGone": "Server {{id}}, eliminato",
   "next.posting.help.servers":
     "I server su cui pubblica il lavoro, in quest’ordine. Senza scelta, tutti i server che consentono la pubblicazione, per priorità.",

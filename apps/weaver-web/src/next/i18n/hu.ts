@@ -3774,7 +3774,9 @@ export const nextHu: LocaleDictionary = {
   "next.posting.useProfileServers": "A profil szervereinek használata",
   "next.posting.addServer": "Szerver hozzáadása",
   "next.posting.removeServer": "Szerver eltávolítása",
-  "next.posting.serverMayNotPost": "Most nem lehet rá posztolni",
+  "next.posting.serverPostingDisabled": "Posztolás letiltva",
+  "next.posting.serverOff": "Szerver letiltva",
+  "next.posting.enablePosting": "Posztolás engedélyezése",
   "next.posting.serverGone": "{{id}}. szerver, törölve",
   "next.posting.help.servers":
     "A szerverek, amelyekre a feladat posztol, ebben a sorrendben. Ha egy sincs kiválasztva, minden posztolást engedélyező szerver, prioritás szerint.",

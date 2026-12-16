@@ -3853,7 +3853,9 @@ export const nextEl: LocaleDictionary = {
   "next.posting.useProfileServers": "Χρήση των διακομιστών του προφίλ",
   "next.posting.addServer": "Προσθήκη διακομιστή",
   "next.posting.removeServer": "Αφαίρεση διακομιστή",
-  "next.posting.serverMayNotPost": "Δεν μπορεί να δημοσιεύσει τώρα",
+  "next.posting.serverPostingDisabled": "Η δημοσίευση είναι απενεργοποιημένη",
+  "next.posting.serverOff": "Ο διακομιστής είναι απενεργοποιημένος",
+  "next.posting.enablePosting": "Να επιτρέπεται η δημοσίευση",
   "next.posting.serverGone": "Διακομιστής {{id}}, διαγραμμένος",
   "next.posting.help.servers":
     "Οι διακομιστές στους οποίους δημοσιεύει η εργασία, με αυτή τη σειρά. Αν δεν επιλεγεί κανένας, χρησιμοποιούνται όλοι όσοι επιτρέπουν δημοσίευση, κατά προτεραιότητα.",

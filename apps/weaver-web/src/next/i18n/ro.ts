@@ -3858,7 +3858,9 @@ export const nextRo: LocaleDictionary = {
   "next.posting.useProfileServers": "Folosește serverele profilului",
   "next.posting.addServer": "Adaugă un server",
   "next.posting.removeServer": "Elimină serverul",
-  "next.posting.serverMayNotPost": "Nu se poate posta acum",
+  "next.posting.serverPostingDisabled": "Postare dezactivată",
+  "next.posting.serverOff": "Server dezactivat",
+  "next.posting.enablePosting": "Permite postarea",
   "next.posting.serverGone": "Serverul {{id}}, șters",
   "next.posting.help.servers":
     "Serverele pe care postează sarcina, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",

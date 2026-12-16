@@ -36,6 +36,8 @@ export const postingIds = {
   addFolder: "upload-add-folder",
   server: (serverId: string | number) => `upload-server-${serverId}`,
   serverRemove: "upload-server-remove",
+  serverEnable: (serverId: string | number) =>
+    `upload-server-enable-${serverId}`,
   serverAdd: "upload-server-add",
   firstRunSave: "upload-first-run-save",
   saveDefaults: "upload-save-defaults",

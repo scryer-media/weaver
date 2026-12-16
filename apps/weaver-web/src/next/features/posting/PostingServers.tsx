@@ -5,7 +5,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { DetailBlock, KeyValueRow } from "../../components/chrome";
 import { postingRouteText, type PostingServerRoute } from "./data";
 
-/** The servers a job posts to, each with the route its posts take, by the name the networking pages give that route; a server the job chose that cannot post now says so. */
+/** The servers a job posts to, each with the route its posts take, by the name the networking pages give that route; a server the job chose whose posting is disabled says so. */
 export function PostingServers({ servers }: { servers: PostingServerRoute[] }) {
   const t = useTranslate();
   return (
@@ -18,7 +18,7 @@ export function PostingServers({ servers }: { servers: PostingServerRoute[] }) {
             value={
               server.mayPost
                 ? postingRouteText(t, server)
-                : t("next.posting.serverMayNotPost")
+                : t("next.posting.serverPostingDisabled")
             }
           />
         ))

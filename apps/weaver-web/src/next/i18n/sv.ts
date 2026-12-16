@@ -3724,7 +3724,9 @@ export const nextSv: LocaleDictionary = {
   "next.posting.useProfileServers": "Använd profilens servrar",
   "next.posting.addServer": "Lägg till server",
   "next.posting.removeServer": "Ta bort server",
-  "next.posting.serverMayNotPost": "Kan inte posta nu",
+  "next.posting.serverPostingDisabled": "Postning avstängd",
+  "next.posting.serverOff": "Server avstängd",
+  "next.posting.enablePosting": "Tillåt postning",
   "next.posting.serverGone": "Server {{id}}, borttagen",
   "next.posting.help.servers":
     "Servrarna som jobbet postar till, i denna ordning. Om ingen är vald används alla servrar som tillåter postning, efter prioritet.",

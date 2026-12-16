@@ -3721,7 +3721,9 @@ export const nextTr: LocaleDictionary = {
   "next.posting.useProfileServers": "Profilin sunucularını kullan",
   "next.posting.addServer": "Sunucu ekle",
   "next.posting.removeServer": "Sunucuyu kaldır",
-  "next.posting.serverMayNotPost": "Şu anda yükleme yapılamaz",
+  "next.posting.serverPostingDisabled": "Yükleme kapalı",
+  "next.posting.serverOff": "Sunucu kapalı",
+  "next.posting.enablePosting": "Yüklemeye izin ver",
   "next.posting.serverGone": "Sunucu {{id}}, silindi",
   "next.posting.help.servers":
     "İşin yükleme yaptığı sunucular, bu sırayla. Hiçbiri seçilmezse yüklemeye izin veren tüm sunucular önceliğe göre kullanılır.",

@@ -3770,7 +3770,9 @@ export const nextFi: LocaleDictionary = {
   "next.posting.useProfileServers": "Käytä profiilin palvelimia",
   "next.posting.addServer": "Lisää palvelin",
   "next.posting.removeServer": "Poista palvelin",
-  "next.posting.serverMayNotPost": "Ei voi postata nyt",
+  "next.posting.serverPostingDisabled": "Postaus pois käytöstä",
+  "next.posting.serverOff": "Palvelin pois käytöstä",
+  "next.posting.enablePosting": "Salli postaus",
   "next.posting.serverGone": "Palvelin {{id}}, poistettu",
   "next.posting.help.servers":
     "Palvelimet, joille työ postaa, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",

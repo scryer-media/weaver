@@ -3711,7 +3711,9 @@ export const nextDa: LocaleDictionary = {
   "next.posting.useProfileServers": "Brug profilens servere",
   "next.posting.addServer": "Tilføj server",
   "next.posting.removeServer": "Fjern server",
-  "next.posting.serverMayNotPost": "Kan ikke poste nu",
+  "next.posting.serverPostingDisabled": "Postning slået fra",
+  "next.posting.serverOff": "Server slået fra",
+  "next.posting.enablePosting": "Tillad postning",
   "next.posting.serverGone": "Server {{id}}, slettet",
   "next.posting.help.servers":
     "De servere, jobbet poster til, i denne rækkefølge. Når ingen er valgt, bruges alle servere, der tillader postning, efter prioritet.",

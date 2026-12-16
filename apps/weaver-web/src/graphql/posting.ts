@@ -352,6 +352,16 @@ export const POSTING_SERVER_CHOICES_QUERY = gql`
   }
 `;
 
+/** Allows posting to one server, leaving the rest of it as it is. */
+export const SET_SERVER_POSTING_ALLOWED_MUTATION = gql`
+  mutation SetServerPostingAllowed($id: Int!, $allowed: Boolean!) {
+    setServerPostingAllowed(id: $id, allowed: $allowed) {
+      id
+      postingAllowed
+    }
+  }
+`;
+
 /** Which servers may post, for the networking pages: read only while posting things show. */
 export const NETWORK_POSTING_SERVERS_QUERY = gql`
   query NetworkPostingServers {

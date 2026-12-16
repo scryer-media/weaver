@@ -3689,7 +3689,9 @@ export const nextEs: LocaleDictionary = {
   "next.posting.useProfileServers": "Usar los servidores del perfil",
   "next.posting.addServer": "Añadir servidor",
   "next.posting.removeServer": "Quitar servidor",
-  "next.posting.serverMayNotPost": "No puede publicar ahora",
+  "next.posting.serverPostingDisabled": "Publicación desactivada",
+  "next.posting.serverOff": "Servidor desactivado",
+  "next.posting.enablePosting": "Permitir publicar",
   "next.posting.serverGone": "Servidor {{id}}, eliminado",
   "next.posting.help.servers":
     "Los servidores en los que publica el trabajo, en este orden. Sin elegir ninguno, todos los servidores que permiten publicar, por prioridad.",

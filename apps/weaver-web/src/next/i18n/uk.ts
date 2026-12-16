@@ -3873,7 +3873,9 @@ export const nextUk: LocaleDictionary = {
   "next.posting.useProfileServers": "Використати сервери профілю",
   "next.posting.addServer": "Додати сервер",
   "next.posting.removeServer": "Прибрати сервер",
-  "next.posting.serverMayNotPost": "Зараз публікувати не можна",
+  "next.posting.serverPostingDisabled": "Публікацію вимкнено",
+  "next.posting.serverOff": "Сервер вимкнено",
+  "next.posting.enablePosting": "Дозволити публікацію",
   "next.posting.serverGone": "Сервер {{id}}, видалено",
   "next.posting.help.servers":
     "Сервери, на які публікує завдання, у цьому порядку. Якщо не вибрано жодного, використовуються всі сервери, що дозволяють публікацію, за пріоритетом.",

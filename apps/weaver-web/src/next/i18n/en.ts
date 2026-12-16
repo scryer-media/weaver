@@ -3577,7 +3577,9 @@ export const nextEn: LocaleDictionary = {
   "next.posting.useProfileServers": "Use the profile's servers",
   "next.posting.addServer": "Add server",
   "next.posting.removeServer": "Remove server",
-  "next.posting.serverMayNotPost": "Cannot post now",
+  "next.posting.serverPostingDisabled": "Posting disabled",
+  "next.posting.serverOff": "Server disabled",
+  "next.posting.enablePosting": "Enable posting",
   "next.posting.serverGone": "Server {{id}}, deleted",
   "next.posting.help.servers":
     "The servers the job posts to, in this order. With none chosen, every server that allows posting, by priority.",
