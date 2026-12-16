@@ -43,11 +43,20 @@ pub(crate) const FRAME_RECORD_LIMIT: usize =
 struct KeptFrames {
     frames: Vec<u8>,
     full: bool,
+    // Every frame the run acts on is kept
+    // ([`crate::peer_protocol::kept_while_checking`]), not only those a
+    // hand-over keeps.
+    all: bool,
 }
 
 impl KeptFrames {
     fn keep(&mut self, first: &[u8], second: &[u8], size: usize) {
-        if self.full || !crate::peer_protocol::kept_for_hand_over(first, second) {
+        let kept = if self.all {
+            crate::peer_protocol::kept_while_checking(first, second)
+        } else {
+            crate::peer_protocol::kept_for_hand_over(first, second)
+        };
+        if self.full || !kept {
             return;
         }
         if self.frames.len() + size > FRAME_RECORD_LIMIT {
@@ -264,6 +273,15 @@ impl ReadBuf {
     /// handshake, as it came, up to [`FRAME_RECORD_LIMIT`] bytes of them.
     pub fn keep_frames(&mut self) {
         self.kept = Some(Box::default());
+    }
+
+    /// As [`Self::keep_frames`], each frame the next handler acts on kept:
+    /// all but keepalives and Piece messages.
+    pub fn keep_frames_but_pieces(&mut self) {
+        self.kept = Some(Box::new(KeptFrames {
+            all: true,
+            ..Default::default()
+        }));
     }
 
     /// The frames kept, the keeping ended; none when they ran past
@@ -1832,6 +1850,58 @@ mod tests {
         .map(|msg| format!("{msg:?}"))
         .collect();
         assert_eq!(read, expected);
+    }
+
+    // A record of every frame but pieces keeps, in order, all a run acts on
+    // (a request, a cancel, a PORT, an extended message), and drops only
+    // keepalives and blocks.
+    #[tokio::test(start_paused = true)]
+    async fn a_record_of_all_but_pieces_keeps_every_frame_a_run_acts_on() {
+        let request = crate::peer_protocol::Request {
+            index: 0,
+            begin: 0,
+            length: 1,
+        };
+        let block = crate::peer_protocol::Piece::from_data(0, 0, &[7u8][..]);
+        let kept_msgs = || {
+            [
+                Message::Request(request),
+                Message::Cancel(request),
+                Message::Port(6881),
+                Message::Have(1),
+            ]
+        };
+        let mut wire = vec![0u8; 256];
+        let mut len = 0;
+        for msg in [Message::KeepAlive, Message::Piece(block)]
+            .into_iter()
+            .chain(kept_msgs())
+            .chain([Message::KeepAlive])
+        {
+            len += msg.serialize(&mut wire[len..], &Default::default).unwrap();
+        }
+        let mut reader = reader_of(&wire[..len]).await;
+        let mut rb = ReadBuf::new();
+        rb.keep_frames_but_pieces();
+        for _ in 0..7 {
+            rb.read_message(
+                &mut reader,
+                Duration::from_secs(10),
+                Some(8),
+                &mut Unlimited,
+            )
+            .await
+            .unwrap();
+        }
+        let kept = rb.take_kept_frames().unwrap();
+        let mut expected = vec![0u8; 256];
+        let mut expected_len = 0;
+        for msg in kept_msgs() {
+            expected_len += msg
+                .serialize(&mut expected[expected_len..], &Default::default)
+                .unwrap();
+        }
+        assert_eq!(kept, expected[..expected_len]);
     }
 
     // Past FRAME_RECORD_LIMIT bytes of kept frames the record is full and

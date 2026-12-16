@@ -380,11 +380,13 @@ impl std::fmt::Debug for KeptWhileChecking {
 ///
 /// Each connection is read as its peer sends, under its encryption, with no
 /// read timeout: a peer silent while the torrent checks is no fault of its
-/// own. Each frame is read within its message's length rule. The frames a
-/// hand-over keeps are kept, whole and in order, within
+/// own. Each frame is read within its message's length rule. Every frame
+/// the run acts on is kept, whole and in order, within
 /// [`FRAME_RECORD_LIMIT`](crate::read_buf::FRAME_RECORD_LIMIT), for the
-/// connection's next handler to replay; the others are dropped, as a
-/// hand-over drops them. Of what is read only the `p` of an extended
+/// connection's next handler to replay, as the socket would have held it:
+/// all but keepalives and Piece messages, as nothing was asked of the peer.
+/// A request is answered at go-live, not during the check. Of what is read
+/// only the `p` of an extended
 /// handshake on a connection its peer opened is acted on: `listening` is
 /// told where the peer listens. Each frame is counted once: those the
 /// handler before read already, at the front of the buffer, are not
@@ -513,7 +515,7 @@ async fn read_and_keep_alive(
     // The bytes at the front of the buffer the handler before read, and
     // counted: whole frames.
     let mut counted_before = resumed.replayed as u64;
-    read_buf.keep_frames();
+    read_buf.keep_frames_but_pieces();
     // A keepalive is being written.
     let writing = AtomicBool::new(false);
     let ended = {

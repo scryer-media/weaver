@@ -117,6 +117,16 @@ const MSGID_HASHES: MsgId = 22;
 const MSGID_HASH_REJECT: MsgId = 23;
 
 /// Whether the frame at the front of `first` then `second` is one a
+/// connection held through its torrent's files check keeps for the run:
+/// every message the run acts on, all but a keepalive and a Piece, as
+/// nothing was asked of the peer.
+pub(crate) fn kept_while_checking(first: &[u8], second: &[u8]) -> bool {
+    let mut header = first.iter().chain(second).copied();
+    let len: [u8; INTEGER_LEN] = std::array::from_fn(|_| header.next().unwrap_or(0));
+    u32::from_be_bytes(len) != 0 && header.next().is_some_and(|id| id != MSGID_PIECE)
+}
+
+/// Whether the frame at the front of `first` then `second` is one a
 /// connection keeps for the handler it is handed over to: one that tells
 /// what the peer has and wants of us, or an extended handshake.
 pub(crate) fn kept_for_hand_over(first: &[u8], second: &[u8]) -> bool {
