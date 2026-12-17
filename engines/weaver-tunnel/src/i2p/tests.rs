@@ -218,7 +218,7 @@ async fn session_create_sends_exactly_libtorrents_line() {
         bridge.state(|state| state.session_destination(id))
     );
     assert_eq!(leg.local_hash(), Some(destination(1).hash()));
-    assert_eq!(leg.kind(), None);
+    assert_eq!(leg.kind(), Some(crate::metrics::TunnelKind::I2p));
     assert_eq!(leg.describe(), "I2P SAM bridge 127.0.0.1:7656");
     // A second prepare keeps the session up.
     leg.prepare().await.unwrap();

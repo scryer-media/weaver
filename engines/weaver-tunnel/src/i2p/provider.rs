@@ -758,6 +758,9 @@ impl TunnelProvider for I2pTunnelProvider {
         let target = connect_target(host, port)?;
         self.shared.connect(&target, port).await
     }
+    fn kind(&self) -> Option<crate::metrics::TunnelKind> {
+        Some(crate::metrics::TunnelKind::I2p)
+    }
     fn describe(&self) -> String {
         self.shared.describe()
     }
