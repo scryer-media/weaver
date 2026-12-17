@@ -63,6 +63,16 @@ impl Network {
         }
     }
 
+    fn packet(sender: &mut Connection, to: Allowed, now: Instant) -> Option<Vec<u8>> {
+        let mut packet = Vec::new();
+        let address = sender
+            .check(&mut packet, now)
+            .or_else(|| sender.transmit(&mut packet, now))?;
+        assert_eq!(address, to);
+        assert!(!packet.windows(PAYLOAD.len()).any(|s| s == PAYLOAD));
+        Some(packet)
+    }
+
     fn send(
         sender: &mut Connection,
         receiver: &mut Connection,
@@ -70,30 +80,28 @@ impl Network {
         to: Allowed,
         now: Instant,
     ) -> bool {
-        let mut packet = Vec::new();
-        let Some(address) = sender
-            .check(&mut packet, now)
-            .or_else(|| sender.transmit(&mut packet, now))
-        else {
+        let Some(mut packet) = Self::packet(sender, to, now) else {
             return false;
         };
-        assert_eq!(address, to);
-        assert!(!packet.windows(PAYLOAD.len()).any(|s| s == PAYLOAD));
         receiver.receive(&mut packet, from, now);
         true
     }
 
     // Only simulated protocol deadlines advance this clock.
+    fn advance(&mut self) {
+        self.now = [self.a.deadline(), self.b.deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap();
+        self.a.timeout(self.now);
+        self.b.timeout(self.now);
+    }
+
     fn step(&mut self) {
         let sent = Self::send(&mut self.a, &mut self.b, self.from_a, self.from_b, self.now);
         if !Self::send(&mut self.b, &mut self.a, self.from_b, self.from_a, self.now) && !sent {
-            self.now = [self.a.deadline(), self.b.deadline()]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap();
-            self.a.timeout(self.now);
-            self.b.timeout(self.now);
+            self.advance();
         }
     }
 
@@ -115,6 +123,84 @@ impl Network {
         assert_eq!(self.b.remote(), Some(self.from_a.addr()));
         self.a.admitted();
         self.b.admitted();
+    }
+}
+
+#[test]
+fn connection_recovers_from_loss_reordering_and_duplication() {
+    let mut net = Network::new(true);
+    // Discard one connectivity check and the first ClientHello on the same
+    // link. Keep pumping the reverse path, including any triggered checks.
+    let mut lost_check = false;
+    let mut lost_hello = false;
+    while !lost_hello {
+        assert!(!matches!(net.a.state(), State::Closed(_)));
+        assert!(!matches!(net.b.state(), State::Closed(_)));
+        let packet = Network::packet(&mut net.a, net.from_b, net.now);
+        let sent = packet.is_some();
+        if let Some(mut packet) = packet {
+            match packet[0] {
+                0 if !lost_check => lost_check = true,
+                22 if packet[13] == 1 => lost_hello = true,
+                _ => net.b.receive(&mut packet, net.from_a, net.now),
+            }
+        }
+        if !Network::send(&mut net.b, &mut net.a, net.from_b, net.from_a, net.now) && !sent {
+            net.advance();
+        }
+    }
+    assert!(lost_check);
+    net.open();
+    let initial = net.a.counters();
+    assert!(initial.retransmissions > 0);
+    let drops = net.b.counters().dropped_packets;
+    let payload = Bytes::from(
+        (0..16_384_u16)
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>(),
+    );
+    assert!(net.a.write(payload.clone()).is_none());
+
+    // Select full-size encrypted packets without inspecting any plaintext.
+    // Lose the first, hold the second and deliver the third twice before it.
+    let mut next = || loop {
+        let mut packet = Network::packet(&mut net.a, net.from_b, net.now).unwrap();
+        if packet[0] == 23 && packet.len() >= sctp::MTU {
+            break packet;
+        }
+        net.b.receive(&mut packet, net.from_a, net.now);
+    };
+    let _lost = next();
+    let mut second = next();
+    let mut third = next();
+    let mut duplicate = third.clone();
+    for packet in [&mut third, &mut duplicate, &mut second] {
+        net.b.receive(packet, net.from_a, net.now);
+        assert!(net.b.read().is_none());
+    }
+    assert_eq!(net.b.counters().dropped_packets, drops + 1);
+
+    let mut received = vec![];
+    while received.len() < payload.len() {
+        net.step();
+        assert_eq!(net.a.state(), State::Open);
+        assert_eq!(net.b.state(), State::Open);
+        while let Some(bytes) = net.b.read() {
+            received.extend_from_slice(&bytes);
+        }
+    }
+    assert_eq!(received, payload);
+    assert!(net.a.counters().retransmissions > initial.retransmissions);
+    net.a.close(net.now);
+    while !matches!(net.a.state(), State::Closed(_)) || !matches!(net.b.state(), State::Closed(_)) {
+        net.step();
+    }
+    for peer in [&mut net.a, &mut net.b] {
+        assert!(matches!(
+            peer.state(),
+            State::Closed(Reason::Shutdown | Reason::PeerClosed)
+        ));
+        assert!(peer.read().is_none());
     }
 }
 
