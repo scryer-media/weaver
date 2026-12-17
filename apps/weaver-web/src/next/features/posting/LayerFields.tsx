@@ -139,13 +139,16 @@ export function LayerFields({
       shown(t, field, inheritedValue(field, profile, defaults)) ??
       shown(t, field, resolved?.[field]) ??
       shown(t, field, builtIn?.[field]) ??
-      (field === "laneCount" && builtIn
-        ? t("next.posting.everyConnection")
-        : t("next.posting.notSet"));
+      (!builtIn
+        ? null
+        : field === "laneCount"
+          ? t("next.posting.everyConnection")
+          : t("next.posting.notSet"));
     const layerName = t(`next.posting.layer.${layer}`);
     // Under the field: where its value comes from, and the value when it is
     // not the one typed or chosen here.
-    const source = layer === "JOB" ? layerName : `${layerName} · ${below}`;
+    const source =
+      layer === "JOB" || below === null ? layerName : `${layerName} · ${below}`;
     const label = t(`next.posting.field.${field}`);
     let inner: FieldSpec;
     let chosen: string | undefined;
@@ -153,7 +156,13 @@ export function LayerFields({
     if (choices) {
       const current = value[field];
       const options = [
-        { value: "", label: t("next.posting.inherit", { value: below }) },
+        {
+          value: "",
+          label:
+            below === null
+              ? layerName
+              : t("next.posting.inherit", { value: below }),
+        },
         ...choices.map((choice) => ({
           value: choice,
           label: SWITCH_FIELDS.has(field)
@@ -190,7 +199,7 @@ export function LayerFields({
         control: {
           kind: "text",
           value: groupsShown,
-          placeholder: below,
+          placeholder: below ?? undefined,
           onChange: (next) => {
             setGroupsText(next);
             const groups = parseGroups(next);
@@ -205,7 +214,7 @@ export function LayerFields({
         control: {
           kind: "text",
           value: shownText(field),
-          placeholder: below,
+          placeholder: below ?? undefined,
           onChange: (next) => {
             setTyped({ ...typed, [field]: next });
             const parsed = parsePostingNumber(field, next);
@@ -222,7 +231,7 @@ export function LayerFields({
         control: {
           kind: "text",
           value: typeof current === "string" ? current : "",
-          placeholder: below,
+          placeholder: below ?? undefined,
           onChange: (next) => patch(field, next.trim() === "" ? null : next),
         },
       };
