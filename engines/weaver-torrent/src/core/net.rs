@@ -493,6 +493,9 @@ pub enum ClientUse {
     /// built for it alone does; `title_case` writes each word of a header
     /// name capitalised, as libtorrent writes them.
     Tracker { title_case: bool },
+    /// A WebSocket upgrade has no HTTP entity to decompress. Give it a
+    /// separate client cache entry so ordinary announces keep compression.
+    TrackerUpgrade { title_case: bool },
     /// A port mapper's requests to the gateway on the local network: never
     /// through a proxy.
     Gateway,
@@ -553,8 +556,16 @@ impl ClientShape {
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> anyhow::Result<reqwest::ClientBuilder> {
         let builder = match self.used_for {
             ClientUse::Fetch | ClientUse::Gateway => builder,
-            ClientUse::Tracker { title_case } => {
-                let builder = builder.pool_max_idle_per_host(0);
+            ClientUse::Tracker { title_case } | ClientUse::TrackerUpgrade { title_case } => {
+                let mut builder = builder.pool_max_idle_per_host(0);
+                if matches!(self.used_for, ClientUse::TrackerUpgrade { .. }) {
+                    builder = builder
+                        .http1_only()
+                        .no_gzip()
+                        .no_brotli()
+                        .no_deflate()
+                        .no_zstd();
+                }
                 if title_case {
                     builder.http1_title_case_headers()
                 } else {

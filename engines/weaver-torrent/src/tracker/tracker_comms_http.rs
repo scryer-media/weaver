@@ -487,7 +487,7 @@ pub(crate) async fn addresses(
 /// handed, after the filter. A name the session's network resolves where it
 /// exits has no address here: only the name is checked (see
 /// [`NamedBy::may_ask_by_name`]), and the client hands it on. Its header
-/// names are written in `shape`'s case.
+/// names and content encodings come from the tracker request kind.
 pub(super) async fn reach(
     clients: &dyn HttpClients,
     url: &url::Url,
@@ -495,7 +495,7 @@ pub(super) async fn reach(
     family: Option<Family>,
     resolver: &dyn Resolver,
     reachable: &Reachable,
-    shape: &AnnounceShape,
+    kind: TrackerFetch<'_>,
 ) -> anyhow::Result<(reqwest::Client, Vec<IpAddr>)> {
     let (host, mut found) = addresses(url, resolver).await?;
     // No address: the name is resolved at the network's exit.
@@ -517,13 +517,21 @@ pub(super) async fn reach(
         port: url.port_or_known_default().unwrap_or(0),
         addrs: &addrs,
     };
-    let client = clients.client(
-        Some(target),
-        &ClientShape::of(ClientUse::Tracker {
+    let purpose = match kind {
+        TrackerFetch::Announce(shape) => ClientUse::Tracker {
             title_case: shape.title_case,
-        }),
-    )?;
+        },
+        TrackerFetch::Upgrade(shape) => ClientUse::TrackerUpgrade {
+            title_case: shape.title_case,
+        },
+    };
+    let client = clients.client(Some(target), &ClientShape::of(purpose))?;
     Ok((client, addrs))
+}
+
+pub(super) enum TrackerFetch<'a> {
+    Announce(&'a AnnounceShape),
+    Upgrade(&'a AnnounceShape),
 }
 
 /// The most redirects one GET follows.
@@ -586,8 +594,16 @@ pub(crate) async fn get(
         if !allow_idna && url.host_str().is_some_and(is_idna) {
             anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
         }
-        let (client, addrs) =
-            reach(clients, &url, named_by, family, resolver, reachable, shape).await?;
+        let (client, addrs) = reach(
+            clients,
+            &url,
+            named_by,
+            family,
+            resolver,
+            reachable,
+            TrackerFetch::Announce(shape),
+        )
+        .await?;
         let request = client
             .get(url.clone())
             .headers(shape.headers(&url, user_agent)?);
@@ -752,7 +768,7 @@ mod tests {
                 None,
                 &resolver,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -794,7 +810,7 @@ mod tests {
                     None,
                     &at(ip),
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await
                 .err()
@@ -818,7 +834,7 @@ mod tests {
             None,
             &at("127.0.0.1"),
             &reachable,
-            &AnnounceShape::WEAVER,
+            TrackerFetch::Announce(&AnnounceShape::WEAVER),
         )
         .await
         .unwrap();
@@ -837,7 +853,7 @@ mod tests {
                 None,
                 &at_exit,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -872,7 +888,7 @@ mod tests {
                     None,
                     &at_exit,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = clients.0.lock().unwrap().clone();
@@ -923,7 +939,7 @@ mod tests {
                     None,
                     &at,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = !clients.0.lock().unwrap().is_empty();

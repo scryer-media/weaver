@@ -95,7 +95,17 @@ impl Credentials {
                 if !socket.members.lock().contains(&key.0) {
                     return None;
                 }
-                Some((key, socket.leave(owner.clone(), stats)))
+                let mut reported = stats;
+                if owner.identity.shape.keyed_websocket {
+                    let base = owner
+                        .started_at
+                        .lock()
+                        .get(&(key.1.clone(), Leg::Unbound))
+                        .copied();
+                    reported.corrupt_bytes =
+                        base.map_or(0, |(at, _)| stats.corrupt_bytes.saturating_sub(at));
+                }
+                Some((key, socket.leave(owner.clone(), reported)))
             })
             .collect::<Vec<_>>();
         first.identity.announcing.closing_sockets(exits.into_iter());
@@ -195,11 +205,20 @@ impl WsProtocol {
         } else {
             None
         };
+        let mut stats = *ask.stats;
+        if ask.identity.shape.keyed_websocket {
+            stats.corrupt_bytes = ask.since_started(Leg::Unbound, event).0;
+        }
         let request = Request {
             hash: ask.info_hash,
+            tracker_key: ask
+                .identity
+                .shape
+                .keyed_websocket
+                .then_some(ask.identity.tracker_key),
             peer: ask.identity.peer_id,
             event,
-            stats: *ask.stats,
+            stats,
             cert,
             wanted,
             owner: Arc::downgrade(ask.owner),
@@ -318,6 +337,7 @@ struct Request {
     cert: Option<Certificate>,
     hash: Id20,
     peer: Id20,
+    tracker_key: Option<u32>,
     event: Option<TrackerRequestEvent>,
     stats: TrackerCommsStats,
     wanted: usize,
@@ -530,6 +550,11 @@ impl Socket {
         let (reply, written) = oneshot::channel();
         let request = Request {
             hash: owner.info_hash,
+            tracker_key: owner
+                .identity
+                .shape
+                .keyed_websocket
+                .then_some(owner.identity.tracker_key),
             peer: owner.identity.peer_id,
             event: Some(TrackerRequestEvent::Stopped),
             stats,

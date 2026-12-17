@@ -49,7 +49,7 @@ impl Route {
                 None,
                 self.resolver.resolver(),
                 &self.reachable,
-                self.shape,
+                http::TrackerFetch::Upgrade(self.shape),
             )
             .await?;
             let nonce = STANDARD.encode(random::<16>()?);
@@ -57,11 +57,7 @@ impl Route {
                 &SHA1_FOR_LEGACY_USE_ONLY,
                 format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
             ));
-            let mut headers = self.shape.headers(&url, &key.agent)?;
-            headers.insert("connection", "Upgrade".parse()?);
-            headers.insert("upgrade", "websocket".parse()?);
-            headers.insert("sec-websocket-version", "13".parse()?);
-            headers.insert("sec-websocket-key", nonce.parse()?);
+            let headers = self.shape.upgrade_headers(&url, &key.agent, &nonce)?;
             let response = client
                 .get(url.clone())
                 .version(reqwest::Version::HTTP_11)

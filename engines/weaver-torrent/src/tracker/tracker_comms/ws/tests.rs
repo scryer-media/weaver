@@ -36,6 +36,12 @@ impl RtcEndpoint for TestEndpoint {
 pub(super) async fn handshake(
     listener: &tokio::net::TcpListener,
 ) -> WebSocketStream<tokio::net::TcpStream> {
+    handshake_request(listener).await.0
+}
+
+async fn handshake_request(
+    listener: &tokio::net::TcpListener,
+) -> (WebSocketStream<tokio::net::TcpStream>, String) {
     let (mut conn, request) = read_request(listener).await;
     assert!(request.starts_with("GET /announce HTTP/1.1"));
     let nonce = request
@@ -50,7 +56,80 @@ pub(super) async fn handshake(
         format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     ));
     conn.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes()).await.unwrap();
-    WebSocketStream::from_raw_socket(conn, Role::Server, None).await
+    (
+        WebSocketStream::from_raw_socket(conn, Role::Server, None).await,
+        request,
+    )
+}
+
+#[tokio::test]
+async fn websocket_matches_captured_announce_and_pins_routed_upgrade() {
+    use crate::tracker::qbittorrent as profile;
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client: UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        ),
+        http_announces: Default::default(),
+        allow_idna: false,
+        contributions: AnnounceContributions::default()
+            .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+    });
+    let stats = Arc::new(ManualStats {
+        stats: Mutex::new(TrackerCommsStats {
+            corrupt_bytes: 128,
+            ..live(0, 32768, false)
+        }),
+        completed: tokio::sync::watch::channel(false).0,
+    });
+    let (id, hash) = profile::captured_ws_identity(identity());
+    let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
+        info_hashes: InfoHashes {
+            v1: Some(hash),
+            v2: None,
+        },
+        identity: id,
+        tiers: op(vec![vec![url]]),
+        stats: Box::new(stats.clone()),
+        force_interval: None,
+        listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+        vote: no_vote(),
+        protocols,
+        stopped: Default::default(),
+        counts: Default::default(),
+    });
+    let (mut stream, request) = tokio::select! {
+        _=peers.next()=>panic!("unexpected peer"),
+        s=handshake_request(&listener)=>s,
+    };
+    let start = stream.next().await.unwrap().unwrap();
+    let text = start.to_text().unwrap();
+    profile::check_ws_capture(listener.local_addr().unwrap(), &request, text);
+    let start: serde_json::Value = serde_json::from_str(text).unwrap();
+    stream
+        .send(Message::Text(
+            serde_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":120})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    stats.stats.lock().corrupt_bytes += 256;
+    status.end_rtc_for_ssl();
+    let stop = message(&mut stream).await;
+    assert_eq!(stop["event"], "stopped");
+    assert_eq!(stop["key"], start["key"]);
+    assert_eq!(stop["corrupt"], 256);
+    assert_eq!(stop["numwant"], 0);
+    assert_eq!(stop["offers"], serde_json::json!([]));
+    token.cancel();
 }
 pub(super) async fn message(
     stream: &mut WebSocketStream<tokio::net::TcpStream>,
@@ -77,6 +156,11 @@ async fn stop_overtakes_unanswered_completion() {
 #[tokio::test]
 async fn move_stops_only_the_moving_hash_and_ssl_stops_the_last_member() {
     move_tracker(Move::Shared).await;
+}
+
+#[tokio::test]
+async fn move_preserves_tracker_key_and_corrupt_bytes_since_started() {
+    move_tracker(Move::Keyed).await;
 }
 
 #[tokio::test]
@@ -144,6 +228,7 @@ async fn offers_leave_room_for_socket_and_message() {
     let req = Request {
         hash: Id20::new([1; 20]),
         peer: Id20::new([2; 20]),
+        tracker_key: None,
         event: None,
         stats: live(0, 42, false),
         wanted: 10,
@@ -174,6 +259,7 @@ async fn offers_leave_room_for_socket_and_message() {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Move {
+    Keyed,
     Timeout,
     Encode,
     Reason,
@@ -191,7 +277,11 @@ async fn move_tracker(case: Move) {
     let token = CancellationToken::new();
     let socket = crate::test_support::loopback_udp().await;
     let udp = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
-    let id = identity();
+    let id = if case == Move::Keyed {
+        crate::tracker::qbittorrent::captured_ws_identity(identity()).0
+    } else {
+        identity()
+    };
     let stopped = StoppedAnnounces::default();
     let route = || {
         TrackerProtocols::new(TrackerNet {
@@ -242,6 +332,9 @@ async fn move_tracker(case: Move) {
     };
     let old_route = route();
     let old_stats = manual(live(8, 34, false));
+    if case == Move::Keyed {
+        old_stats.stats.lock().corrupt_bytes = 512;
+    }
     let mut old = start(
         old_route.clone(),
         1,
@@ -352,6 +445,7 @@ async fn move_tracker(case: Move) {
                 .send(Request {
                     hash: owner.info_hash,
                     peer: id.peer_id,
+                    tracker_key: None,
                     event: None,
                     stats: owner.stats.get(),
                     wanted: 1,
@@ -390,13 +484,16 @@ async fn move_tracker(case: Move) {
             assert_eq!(complete["event"], "completed");
         }
     }
+    if case == Move::Keyed {
+        assert_eq!(sent["corrupt"], 0);
+        old_stats.stats.lock().corrupt_bytes += 64;
+    }
     let handed = old.status.hand_over().unwrap();
     id.announcing.hand_over(Default::default(), handed);
     drop(old);
-    let next_stats = if matches!(case, Move::Owed | Move::Completing) {
-        live(42, 0, false)
-    } else {
-        live(8, 34, false)
+    let next_stats = TrackerCommsStats {
+        completed_during_run: false,
+        ..old_stats.get()
     };
     let mut new = start(
         route(),
@@ -437,6 +534,10 @@ async fn move_tracker(case: Move) {
         assert_eq!(stop["event"], "stopped");
         assert_eq!(stop["info_hash"], sent["info_hash"]);
         assert_eq!(stop["downloaded"], next_stats.downloaded_bytes);
+        if case == Move::Keyed {
+            assert_eq!(stop["key"], sent["key"]);
+            assert_eq!(stop["corrupt"], 64);
+        }
         assert_eq!(stop["numwant"], 0);
     }
     let mut second = tokio::select! {
@@ -456,6 +557,12 @@ async fn move_tracker(case: Move) {
         assert!(resumed.get("event").is_none());
     }
     assert_eq!(resumed["peer_id"], sent["peer_id"]);
+    if case == Move::Keyed {
+        assert_eq!(resumed["key"], sent["key"]);
+        assert_eq!(resumed["corrupt"], 64);
+    } else {
+        assert!(resumed.get("key").is_none() && resumed.get("corrupt").is_none());
+    }
     assert_eq!(resumed["downloaded"], next_stats.downloaded_bytes);
     second.send(ack(&resumed)).await.unwrap();
     table_once(&new.status, &mut new.peers, |r| r[0].last.is_some()).await;
@@ -724,6 +831,7 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
     let request = |i, event, reply| Request {
         hash: Id20::new([i; 20]),
         peer: Id20::new([i; 20]),
+        tracker_key: None,
         event: Some(event),
         stats: live(0, 42, false),
         wanted: 0,

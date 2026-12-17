@@ -19,14 +19,14 @@ fn id(s: &str) -> Option<Id20> {
 }
 #[derive(Serialize)]
 struct Offer {
-    offer: Signal,
     offer_id: String,
+    offer: Signal,
 }
 #[derive(Serialize, Deserialize)]
 struct Signal {
-    sdp: String,
     #[serde(rename = "type")]
     kind: String,
+    sdp: String,
 }
 #[derive(Serialize)]
 struct Answer {
@@ -57,18 +57,22 @@ pub(super) fn answer(hash: Id20, ours: Id20, reply: &OutgoingAnswer, left: u64) 
 }
 
 #[derive(Serialize)]
-struct Announce {
+struct Announce<'a> {
     action: &'static str,
+    info_hash: String,
+    uploaded: u64,
     downloaded: u64,
+    left: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    corrupt: Option<u64>,
+    numwant: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     event: Option<&'static str>,
-    info_hash: String,
-    left: u64,
-    numwant: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    offers: Vec<Offer>,
     peer_id: String,
-    uploaded: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offers: Option<&'a [Offer]>,
 }
 pub(super) fn encode(
     ask: &Request,
@@ -80,19 +84,9 @@ pub(super) fn encode(
         Some(TrackerRequestEvent::Stopped) => Some("stopped"),
         Some(TrackerRequestEvent::Paused) | None => None,
     };
-    let mut data = Announce {
-        action: "announce",
-        downloaded: ask.stats.downloaded_bytes,
-        event,
-        info_hash: binary(&ask.hash.0),
-        left: ask.stats.announced_left(),
-        numwant: 0,
-        offers: vec![],
-        peer_id: binary(&ask.peer.0),
-        uploaded: ask.stats.uploaded_bytes,
-    };
+    let mut encoded = Vec::with_capacity(offers.len());
     for offer in offers {
-        data.offers.push(Offer {
+        encoded.push(Offer {
             offer: Signal {
                 sdp: offer.description.encode().to_string(),
                 kind: "offer".into(),
@@ -100,14 +94,26 @@ pub(super) fn encode(
             offer_id: binary(&offer.id.0),
         });
     }
-    loop {
-        data.numwant = data.offers.len();
+    for count in (0..=encoded.len()).rev() {
+        let data = Announce {
+            action: "announce",
+            info_hash: binary(&ask.hash.0),
+            uploaded: ask.stats.uploaded_bytes,
+            downloaded: ask.stats.downloaded_bytes,
+            left: ask.stats.announced_left(),
+            corrupt: ask.tracker_key.map(|_| ask.stats.corrupt_bytes),
+            numwant: count,
+            key: ask.tracker_key.map(|k| format!("{k:08X}")),
+            event,
+            peer_id: binary(&ask.peer.0),
+            offers: (ask.tracker_key.is_some() || count != 0).then_some(&encoded[..count]),
+        };
         let text = serde_json::to_string(&data)?;
         if text.len() <= OUTGOING {
-            return Ok((text, data.numwant));
+            return Ok((text, count));
         }
-        anyhow::ensure!(data.offers.pop().is_some(), "announce too large");
     }
+    anyhow::bail!("announce too large")
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
