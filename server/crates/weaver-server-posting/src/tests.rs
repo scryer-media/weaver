@@ -1435,6 +1435,90 @@ async fn a_resumed_job_short_of_room_on_its_disk_does_not_hold_back_a_new_one() 
     service.shutdown().await;
 }
 
+// With jobs kept for room on two disks, room on the second wakes the queue:
+// the job kept there starts though the first disk is still full.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_on_any_disk_a_job_waits_on_wakes_the_queue() {
+    const RESERVE: u64 = 1 << 20;
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(1);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let older = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    service.pause(older.id).await.unwrap();
+    server.open();
+    wait_status(&service, older.id, UploadStatus::Paused).await;
+    service.shutdown().await;
+
+    // The folder the older job recorded lies on the complete root's disk,
+    // which stays full; the intermediate root moves to a disk that is full
+    // until the test gives it room.
+    let moved = temp();
+    let intermediate = moved.path().join("intermediate");
+    std::fs::create_dir_all(&intermediate).unwrap();
+    let recorded = instance.intermediate();
+    let full = recorded.clone();
+    let filling = intermediate.clone();
+    let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let given = Arc::clone(&room);
+    let capacity = Arc::new(StorageCapacity::with_probe(
+        [instance.data(), intermediate.clone(), recorded],
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(move |path: &Path| {
+            let room = if path.starts_with(&full) {
+                0
+            } else if path.starts_with(&filling) {
+                given.load(std::sync::atomic::Ordering::Acquire)
+            } else {
+                1 << 40
+            };
+            Ok(DiskSpace {
+                total_bytes: 1 << 41,
+                available_bytes: RESERVE + room,
+            })
+        }),
+    ));
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let mut env = instance.env();
+    env.capacity = Some(Arc::clone(&capacity));
+    env.reserve = RESERVE;
+    let data = instance.data();
+    env.folders = Arc::new(move || PostingFolders {
+        intermediate: intermediate.clone(),
+        data: data.clone(),
+    });
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let mut looks = service.inner.looks.subscribe();
+    let newer = service.create(request(root.path(), &files)).await.unwrap();
+    service.resume(older.id).await.unwrap();
+    // A walk kept the older job for the complete root's disk and the newer
+    // one for the intermediate root's.
+    let waiting = Arc::clone(&capacity);
+    looks
+        .wait_for(|_| {
+            waiting.ledger(StorageRoot::Complete).waited_on()
+                && waiting.ledger(StorageRoot::Intermediate).waited_on()
+        })
+        .await
+        .unwrap();
+
+    room.store(1 << 40, std::sync::atomic::Ordering::Release);
+    let rereading = Arc::clone(&capacity);
+    blocking(move || rereading.reread_roots()).await;
+    let posted = wait_status(&service, newer.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&posted), reference);
+    let waiting = service.job(older.id).await.unwrap().unwrap();
+    assert_eq!(waiting.status, UploadStatus::Queued);
+    service.shutdown().await;
+}
+
 // The folders are read at each job start: a job made after they change
 // writes its NZB under the new data folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

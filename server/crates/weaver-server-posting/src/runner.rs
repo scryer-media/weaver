@@ -91,17 +91,30 @@ pub(crate) struct RunFolders {
     pub(crate) data: PathBuf,
 }
 
-// The runner's wait for room on the disk of the oldest job a walk kept: a
-// root's, or that of a staging folder that lies on none of theirs.
+// The runner's wait for room on every disk a walk kept a job for: each
+// root's, and each staging folder that lies on none of theirs. Any of them
+// gaining room for what a job kept there needs makes a walk due.
 struct DiskWait {
     capacity: Option<Arc<StorageCapacity>>,
     reserve: u64,
-    // The rule of the root the queue waits on.
-    rule: StartRule,
+    roots: Vec<RootWait>,
+    paths: Vec<PathWait>,
+}
+
+// The wait on one root's disk, and whether the walk under way kept a job
+// for it.
+struct RootWait {
+    root: StorageRoot,
     wait: StartWait,
-    // The folder off the roots' disks the queue waits on instead, with the
-    // least a job kept there needs on it.
-    path: Option<(PathBuf, u64)>,
+    kept: bool,
+}
+
+// The wait on a folder off the roots' disks, with the least a job kept
+// there needs on it, and whether the walk under way kept a job for it.
+struct PathWait {
+    path: PathBuf,
+    need: u64,
+    kept: bool,
 }
 
 impl DiskWait {
@@ -117,48 +130,100 @@ impl DiskWait {
     fn held(&self) -> Option<&Arc<StorageCapacity>> {
         self.capacity
             .as_ref()
-            .filter(|_| self.wait.held() || self.path.is_some())
+            .filter(|_| !self.paths.is_empty() || self.roots.iter().any(|root| root.wait.held()))
     }
 
     fn release(&mut self) {
-        if let Some(capacity) = &self.capacity {
-            self.wait.wait(capacity, self.rule, false);
-            if let Some((path, _)) = self.path.take() {
-                capacity.release_path(&path);
+        self.release_where(|_| true, |_| true);
+    }
+
+    // Stop waiting on the roots and folders `root` and `path` pick.
+    fn release_where(
+        &mut self,
+        root: impl Fn(&RootWait) -> bool,
+        path: impl Fn(&PathWait) -> bool,
+    ) {
+        let Some(capacity) = self.capacity.clone() else {
+            return;
+        };
+        let reserve = self.reserve;
+        self.roots.retain_mut(|waiting| {
+            if !root(waiting) {
+                return true;
             }
+            let rule = StartRule {
+                working: waiting.root,
+                output: waiting.root,
+                reserve,
+            };
+            waiting.wait.wait(&capacity, rule, false);
+            false
+        });
+        self.paths.retain(|waiting| {
+            if !path(waiting) {
+                return true;
+            }
+            capacity.release_path(&waiting.path);
+            false
+        });
+    }
+
+    // A walk begins: no disk has a job kept for it yet.
+    fn begin(&mut self) {
+        for root in &mut self.roots {
+            root.kept = false;
+        }
+        for path in &mut self.paths {
+            path.kept = false;
         }
     }
 
-    // A job was refused on `disk`. The queue waits on the disk of the first
-    // job a walk keeps; a later one kept on that disk lowers what wakes it.
-    fn kept(
-        &mut self,
-        capacity: &StorageCapacity,
-        disk: &Disk,
-        refused: StartRefused,
-        first: bool,
-    ) {
+    // A walk ended with jobs kept: the disks it kept none for are no
+    // longer waited on. A walk that kept none leaves the waits as they are.
+    fn settle(&mut self) {
+        let kept =
+            self.roots.iter().any(|root| root.kept) || self.paths.iter().any(|path| path.kept);
+        if kept {
+            self.release_where(|root| !root.kept, |path| !path.kept);
+        }
+    }
+
+    // A job was refused on `disk`: the queue waits on that disk, and each
+    // later job kept there lowers what wakes it.
+    fn kept(&mut self, capacity: &StorageCapacity, disk: &Disk, refused: StartRefused) {
         match disk {
             Disk::Root(root) => {
-                let on = self.path.is_none() && self.wait.held() && self.rule.working == *root;
-                if first && !on {
-                    self.release();
-                    self.rule = self.rule_on(*root);
-                } else if !on && !first {
-                    return;
-                }
-                self.wait.kept(capacity, self.rule, refused);
+                let rule = self.rule_on(*root);
+                let index = match self.roots.iter().position(|waiting| waiting.root == *root) {
+                    Some(index) => index,
+                    None => {
+                        self.roots.push(RootWait {
+                            root: *root,
+                            wait: StartWait::default(),
+                            kept: false,
+                        });
+                        self.roots.len() - 1
+                    }
+                };
+                let waiting = &mut self.roots[index];
+                waiting.kept = true;
+                waiting.wait.kept(capacity, rule, refused);
             }
             Disk::Path(path) => {
                 let need = refused.figures().0.unwrap_or(0);
-                match &mut self.path {
-                    Some((held, least)) if held == path => *least = (*least).min(need),
-                    _ if first => {
-                        self.release();
-                        capacity.hold_path(path);
-                        self.path = Some((path.clone(), need));
+                match self.paths.iter_mut().find(|waiting| waiting.path == *path) {
+                    Some(waiting) => {
+                        waiting.need = waiting.need.min(need);
+                        waiting.kept = true;
                     }
-                    _ => {}
+                    None => {
+                        capacity.hold_path(path);
+                        self.paths.push(PathWait {
+                            path: path.clone(),
+                            need,
+                            kept: true,
+                        });
+                    }
                 }
             }
         }
@@ -166,15 +231,25 @@ impl DiskWait {
 
     // A disk rang while the queue waits: whether a walk is due.
     fn ring(&mut self, capacity: &StorageCapacity) -> bool {
-        match &self.path {
-            Some((path, need)) => capacity.path_look(path).is_some_and(|look| {
+        let reserve = self.reserve;
+        let path_room = self.paths.iter().any(|waiting| {
+            capacity.path_look(&waiting.path).is_some_and(|look| {
                 look.good
                     && look
                         .shown
-                        .is_some_and(|free| free.saturating_sub(self.reserve) >= *need)
-            }),
-            None => self.wait.ring(capacity, self.rule),
+                        .is_some_and(|free| free.saturating_sub(reserve) >= waiting.need)
+            })
+        });
+        let mut root_room = false;
+        for waiting in &mut self.roots {
+            let rule = StartRule {
+                working: waiting.root,
+                output: waiting.root,
+                reserve,
+            };
+            root_room |= waiting.wait.ring(capacity, rule);
         }
+        path_room || root_room
     }
 }
 
@@ -214,7 +289,7 @@ async fn book(
                 _ => None,
             };
             match room {
-                Some(room) if room >= need => Ok((disk.rule, (0, 0))),
+                Some(room) if room >= need => Ok((disk.rule_on(StorageRoot::Intermediate), (0, 0))),
                 room => Err(Some(StartRefused::Short { need, room })),
             }
         }
@@ -226,13 +301,8 @@ pub(crate) async fn run(inner: Arc<Inner>) {
     let mut disk = DiskWait {
         capacity: inner.env.capacity.clone(),
         reserve: inner.env.reserve,
-        rule: StartRule {
-            working: StorageRoot::Intermediate,
-            output: StorageRoot::Intermediate,
-            reserve: inner.env.reserve,
-        },
-        wait: StartWait::default(),
-        path: None,
+        roots: Vec::new(),
+        paths: Vec::new(),
     };
     let mut buffer: Option<Arc<PostingBuffer>> = None;
     loop {
@@ -251,7 +321,7 @@ pub(crate) async fn run(inner: Arc<Inner>) {
                     buffer = None;
                     disk.release();
                 }
-                Turn::WaitDisk => {}
+                Turn::WaitDisk => disk.settle(),
             }
         } else {
             buffer = None;
@@ -341,6 +411,7 @@ async fn turn(
     let mut fits = None::<u64>;
     let mut after = 0;
     let mut first = true;
+    disk.begin();
     let (ready, rule, booked) = loop {
         let picking = Arc::clone(inner);
         let ready = match tokio::task::spawn_blocking(move || pick(&picking, fits, after)).await {
@@ -359,7 +430,7 @@ async fn turn(
         };
         let need = ready.need;
         let Some(capacity) = disk.capacity.clone() else {
-            break (ready, disk.rule, (0, 0));
+            break (ready, disk.rule_on(StorageRoot::Intermediate), (0, 0));
         };
         let on = staging_disk(&capacity, ready.staging.as_deref()).await;
         match book(disk, &capacity, &on, need).await {
@@ -377,7 +448,7 @@ async fn turn(
                     ?refused,
                     "a posting job waits for room for its staging"
                 );
-                disk.kept(&capacity, &on, refused, first);
+                disk.kept(&capacity, &on, refused);
                 first = false;
                 after = ready.id;
                 // What a job that ran before still needs is known now: the
