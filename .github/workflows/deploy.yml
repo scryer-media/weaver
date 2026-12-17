@@ -1141,6 +1141,14 @@ jobs:
       - name: Install musl toolchain
         run: |
           sudo dpkg --add-architecture armhf
+          # The runner's mirror lacks some armhf indexes: its own sources
+          # stay arm64, and armhf comes from the ports archive.
+          if ! grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+            sudo sed -i '/^Types:/a Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+          printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates %s-security\nComponents: main universe\nArchitectures: armhf\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ports-armhf.sources > /dev/null
           sudo apt-get update
           sudo apt-get install -y mold gcc-arm-linux-gnueabihf musl-dev:armhf linux-libc-dev:armhf
           # musl-gcc for armhf: the cross gcc with the armhf musl specs.

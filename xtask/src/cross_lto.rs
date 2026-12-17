@@ -723,17 +723,17 @@ mod tests {
         }
     }
 
+    // The wrapper is a shell script run by macOS builds; a Windows host
+    // cannot run it.
+    #[cfg(unix)]
     #[test]
     fn macos_wrapper_turns_plugin_options_into_ld64_lld_options() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         // A stand-in for clang that prints each argument it receives.
         let fake_clang = dir.path().join("fixture clang");
         std::fs::write(&fake_clang, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_clang, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        std::fs::set_permissions(&fake_clang, std::fs::Permissions::from_mode(0o755)).unwrap();
         let wrapper =
             write_darwin_linker_wrapper(dir.path(), &fake_clang.to_string_lossy()).unwrap();
         let output = Command::new(&wrapper)
