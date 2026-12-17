@@ -2283,6 +2283,8 @@ export const nextPt: LocaleDictionary = {
     "Um proxy I2P só pode ser o último proxy de uma cadeia.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Só uma rota de torrents pode usar um proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Uma rota que usa I2P só pode usar proxies I2P, sem caminho direto.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Um proxy I2P não aceita credenciais.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

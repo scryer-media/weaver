@@ -2323,6 +2323,8 @@ export const nextEl: LocaleDictionary = {
     "Ένα proxy I2P μπορεί να είναι μόνο το τελευταίο proxy μιας αλυσίδας.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Ένα proxy I2P δεν δέχεται διαπιστευτήρια.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

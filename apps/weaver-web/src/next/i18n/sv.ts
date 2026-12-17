@@ -2242,6 +2242,8 @@ export const nextSv: LocaleDictionary = {
     "En I2P-proxy kan bara vara den sista proxyn i en kedja.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Bara en torrentrutt kan använda en I2P-proxy.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar inga inloggningsuppgifter.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

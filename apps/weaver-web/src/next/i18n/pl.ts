@@ -2378,6 +2378,8 @@ export const nextPl: LocaleDictionary = {
     "Serwer proxy I2P może być tylko ostatnim serwerem proxy łańcucha.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Tylko trasa torrentów może używać serwera proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Serwer proxy I2P nie przyjmuje danych logowania.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

@@ -2207,6 +2207,8 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 체인의 마지막 프록시로만 쓸 수 있습니다.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

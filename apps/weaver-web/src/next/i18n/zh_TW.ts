@@ -2115,6 +2115,8 @@ export const nextZhTw: LocaleDictionary = {
     "I2P 代理伺服器只能是串接中的最後一個代理伺服器。",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "只有 Torrent 路由可以使用 I2P 代理伺服器。",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 代理伺服器不接受認證資訊。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

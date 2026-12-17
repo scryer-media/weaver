@@ -2100,6 +2100,8 @@ export const nextZhHk: LocaleDictionary = {
     "SSH 使用 Ed25519 或 ML-DSA 私鑰，而不是密碼。",
   "next.refusal.ROUTE_I2P_LAST_HOP": "I2P 代理只能是代理鏈中的最後一個代理。",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受憑證。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
     "I2P 隧道數必須在 {{min}} 至 {{max}} 之間。",

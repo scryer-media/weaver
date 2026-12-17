@@ -6,12 +6,16 @@ import assert from "node:assert/strict";
 import {
   appendProxy,
   chainHopProfiles,
+  ladderEnd,
+  mixesI2p,
   moveProxy,
   directRouting,
   proxyLabels,
   routeOffers,
+  rungEnd,
   withChainHop,
 } from "../src/lib/proxies.ts";
+import type { NetworkRoute, Rung } from "../src/lib/networking.ts";
 
 test("first proxy blocks direct fallback, subsequent additions preserve the explicit choice", () => {
   const first = appendProxy(directRouting, 3);
@@ -136,4 +140,84 @@ test("only a torrent route is offered an I2P proxy or pool", () => {
   const ids = (list: { id: number }[]) => list.map((item) => item.id);
   assert.deepEqual(ids(routeOffers(items, true)), [1, 8, 3]);
   assert.deepEqual(ids(routeOffers(items, false)), [1, 3]);
+});
+
+test("a route that reaches I2P is offered nothing else", () => {
+  const profiles = [
+    { id: 1, kind: "SOCKS5" as const },
+    { id: 2, kind: "SOCKS5" as const },
+    { id: 8, kind: "I2P" as const },
+    { id: 9, kind: "I2P" as const },
+  ];
+  const pools = [
+    { id: 20, kind: "SOCKS5" as const },
+    { id: 21, kind: "I2P" as const },
+  ];
+  const rung = (kind: Rung["kind"], target: number | number[]): Rung => ({
+    kind,
+    proxyId: kind === "PROXY" ? (target as number) : null,
+    poolId: kind === "POOL" ? (target as number) : null,
+    chainIds: kind === "CHAIN" ? (target as number[]) : [],
+  });
+  assert.equal(rungEnd(rung("PROXY", 8), profiles, pools), "I2P");
+  assert.equal(rungEnd(rung("POOL", 20), profiles, pools), "CLEAR");
+  assert.equal(rungEnd(rung("CHAIN", [1, 9]), profiles, pools), "I2P");
+  assert.equal(rungEnd(rung("PROXY", 5), profiles, pools), null);
+
+  const i2pLadder = [rung("POOL", 21), rung("PROXY", 1)];
+  assert.equal(ladderEnd(i2pLadder, 1, false, profiles, pools), "I2P");
+  assert.equal(ladderEnd(i2pLadder, 0, false, profiles, pools), "CLEAR");
+  assert.equal(ladderEnd(i2pLadder, 0, true, profiles, pools), "CLEAR");
+  assert.equal(ladderEnd([rung("PROXY", 8)], 0, false, profiles, pools), null);
+
+  // A chain beside I2P must end in I2P: its third hop is I2P only.
+  assert.deepEqual(
+    chainHopProfiles(profiles, [1, 2], 2, { end: "I2P" }).map((p) => p.id),
+    [8, 9],
+  );
+  assert.deepEqual(
+    chainHopProfiles(profiles, [1], 1, { end: "I2P" }).map((p) => p.id),
+    [2, 8, 9],
+  );
+  // A chain beside the clearnet holds no I2P hop.
+  assert.deepEqual(
+    chainHopProfiles(profiles, [1], 1, { end: "CLEAR" }).map((p) => p.id),
+    [2],
+  );
+
+  const route = (rungs: Rung[], directFallback: boolean): NetworkRoute => ({
+    failover: "REDISTRIBUTE",
+    legs: [
+      {
+        egressId: 0,
+        weight: 100,
+        path: { kind: "LADDER", rungs, directFallback },
+      },
+    ],
+  });
+  assert.equal(
+    mixesI2p(
+      route([rung("PROXY", 8), rung("POOL", 21)], false),
+      profiles,
+      pools,
+    ),
+    false,
+  );
+  assert.equal(
+    mixesI2p(route([rung("PROXY", 1)], true), profiles, pools),
+    false,
+  );
+  assert.equal(
+    mixesI2p(route([rung("PROXY", 8)], true), profiles, pools),
+    true,
+  );
+  assert.equal(mixesI2p(route(i2pLadder, false), profiles, pools), true);
+  assert.equal(
+    mixesI2p(
+      route([rung("CHAIN", [8, 1]), rung("PROXY", 9)], false),
+      profiles,
+      pools,
+    ),
+    true,
+  );
 });

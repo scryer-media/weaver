@@ -2369,6 +2369,8 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може бути лише останнім проксі ланцюжка.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Проксі I2P може використовувати лише торрент-маршрут.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Проксі I2P не приймає облікових даних.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

@@ -2272,6 +2272,8 @@ export const nextHu: LocaleDictionary = {
     "Egy I2P-proxy csak a lánc utolsó proxyja lehet.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "I2P-proxyt csak torrentútvonal használhat.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

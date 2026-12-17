@@ -2234,6 +2234,8 @@ export const nextDa: LocaleDictionary = {
     "En I2P-proxy kan kun være den sidste proxy i en kæde.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Kun en torrentrute kan bruge en I2P-proxy.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "En rute, der bruger I2P, kan kun bruge I2P-proxyer, uden direkte vej.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tager ingen loginoplysninger.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

@@ -2328,6 +2328,8 @@ export const nextRu: LocaleDictionary = {
     "Прокси I2P может быть только последним прокси цепочки.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Прокси I2P может использовать только торрент-маршрут.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Маршрут с I2P может использовать только прокси I2P, без прямого пути.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Прокси I2P не принимает учётные данные.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

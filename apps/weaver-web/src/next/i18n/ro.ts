@@ -2341,6 +2341,8 @@ export const nextRo: LocaleDictionary = {
     "Un proxy I2P poate fi doar ultimul proxy al unui lanț.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Doar o rută de torrente poate folosi un proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

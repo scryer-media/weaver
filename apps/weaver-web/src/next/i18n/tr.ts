@@ -2248,6 +2248,8 @@ export const nextTr: LocaleDictionary = {
     "Bir I2P proksi yalnızca zincirin son proksisi olabilir.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

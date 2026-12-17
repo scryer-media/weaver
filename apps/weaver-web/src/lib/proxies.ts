@@ -6,6 +6,8 @@ import {
   directLeg,
   routeInput,
   type NetworkRoute,
+  type ProxyPool,
+  type Rung,
 } from "./networking.ts";
 export type ProxyKind =
   "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
@@ -166,12 +168,69 @@ type ChainProfile = Pick<ProxyProfile, "id" | "kind">;
 export type ChainLimits = {
   /** The proxies the ladder's other rungs already use, pool members included. */
   taken?: ReadonlySet<number>;
+  /** What the chain must end in, as the rest of its ladder leaves it. */
+  end?: RungEnd | null;
 };
+/** Where a rung leads: into I2P, or out to the clearnet. */
+export type RungEnd = "I2P" | "CLEAR";
+type EndPool = Pick<ProxyPool, "id" | "kind">;
+function kindEnd(kind: ProxyKind | undefined): RungEnd | null {
+  return kind === undefined ? null : kind === "I2P" ? "I2P" : "CLEAR";
+}
+/** Where `rung` leads, or null while it has no target. A chain leads where its top hop does. */
+export function rungEnd(
+  rung: Rung,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): RungEnd | null {
+  if (rung.kind === "POOL")
+    return kindEnd(pools.find((pool) => pool.id === rung.poolId)?.kind);
+  const id = rung.kind === "PROXY" ? rung.proxyId : rung.chainIds.at(-1);
+  return kindEnd(profiles.find((profile) => profile.id === id)?.kind);
+}
+/**
+ * What rung `own` may lead to, as the rest of its ladder leaves it. A route
+ * that reaches I2P reaches nothing else: a direct fallback or a clearnet rung
+ * rules I2P out, and an I2P rung rules out everything else.
+ */
+export function ladderEnd(
+  rungs: Rung[],
+  own: number,
+  directFallback: boolean,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): RungEnd | null {
+  if (directFallback) return "CLEAR";
+  for (const [position, rung] of rungs.entries()) {
+    const end = position === own ? null : rungEnd(rung, profiles, pools);
+    if (end) return end;
+  }
+  return null;
+}
+/** Whether `route` reaches I2P and also leaves elsewhere, which the daemon refuses. */
+export function mixesI2p(
+  route: NetworkRoute,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): boolean {
+  const ends = new Set<RungEnd>();
+  for (const leg of route.legs) {
+    if (leg.path.kind === "DIRECT" || leg.path.directFallback)
+      ends.add("CLEAR");
+    for (const rung of leg.path.rungs) {
+      const end = rungEnd(rung, profiles, pools);
+      if (end) ends.add(end);
+    }
+  }
+  return ends.size > 1;
+}
 /**
  * Whether `profile` can sit on the hops in `beneath`, as the daemon rules it.
  * A ladder uses a proxy once. WireGuard and HTTP/3 need UDP, which only the
  * egress or a WireGuard hop beneath them carries, and only WireGuard can ride
- * a WireGuard hop. An I2P proxy ends the chain: nothing sits on it.
+ * a WireGuard hop. An I2P proxy ends the chain: nothing sits on it. A chain
+ * that must lead out to the clearnet holds no I2P hop, and one that must lead
+ * into I2P takes only I2P at its third hop.
  */
 function chainHopAllows<T extends ChainProfile>(
   profiles: T[],
@@ -180,6 +239,9 @@ function chainHopAllows<T extends ChainProfile>(
   limits: ChainLimits,
 ): boolean {
   if (beneath.includes(profile.id) || limits.taken?.has(profile.id))
+    return false;
+  if (limits.end === "CLEAR" && profile.kind === "I2P") return false;
+  if (limits.end === "I2P" && profile.kind !== "I2P" && beneath.length >= 2)
     return false;
   if (beneath.length === 0) return true;
   const carrier = profiles.find(

@@ -22,6 +22,8 @@ import {
 } from "@/lib/networking";
 import {
   chainHopProfiles,
+  ladderEnd,
+  mixesI2p,
   proxyLabels,
   routeOffers,
   withChainHop,
@@ -148,9 +150,10 @@ export function RouteEditor({
     ),
   });
   const update = (index: number, leg: Leg) => onChange(withLeg(index, leg));
-  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits. */
+  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits, and reaches nothing else once it reaches I2P. */
   const allows = (route: NetworkRoute) =>
-    !torrent || torrentRouteFault(route) === null;
+    !torrent ||
+    (torrentRouteFault(route) === null && !mixesI2p(route, profiles, pools));
   const targets = routeTargets(value, cap, down);
   const assigned = targets.reduce((sum, target) => sum + target, 0);
   const weight = (index: number, next: number) =>
@@ -168,36 +171,50 @@ export function RouteEditor({
     setDown(new Set());
     onChange({ ...value, legs });
   };
-  /** What the ladder's other rungs leave a chain on rung `own`: a ladder uses a proxy once. */
-  const chainLimits = (rungs: Rung[], own: number): ChainLimits => ({
+  /** What the ladder's other rungs and its fallback leave a chain on rung `own`: a ladder uses a proxy once, and I2P is not mixed with anything else. */
+  const chainLimits = (
+    rungs: Rung[],
+    own: number,
+    directFallback: boolean,
+  ): ChainLimits => ({
     taken: new Set(
       rungs.flatMap((rung, position) =>
         position === own ? [] : rungProxyIds(rung, pools),
       ),
     ),
+    end: ladderEnd(rungs, own, directFallback, profiles, pools),
   });
-  /** What rung `own` may target besides its current choice: the daemon refuses a repeat or an empty pool. */
-  const rungTargets = (rungs: Rung[], own: number) => {
+  /** What rung `own` may target besides its current choice: the daemon refuses a repeat, an empty pool or I2P beside anything else. */
+  const rungTargets = (rungs: Rung[], own: number, directFallback: boolean) => {
     const rung = rungs[own]!;
-    const { taken } = chainLimits(rungs, own);
+    const { taken, end } = chainLimits(rungs, own, directFallback);
     const usable = (ids: number[]) => ids.every((id) => !taken?.has(id));
+    const fits = (kind: ProxyProfile["kind"]) =>
+      !end || (kind === "I2P") === (end === "I2P");
     return rung.kind === "PROXY"
       ? profiles.filter(
-          (profile) => profile.id === rung.proxyId || usable([profile.id]),
+          (profile) =>
+            profile.id === rung.proxyId ||
+            (usable([profile.id]) && fits(profile.kind)),
         )
       : pools.filter(
           (pool) =>
             pool.id === rung.poolId ||
-            (pool.memberIds.length > 0 && usable(pool.memberIds)),
+            (pool.memberIds.length > 0 &&
+              usable(pool.memberIds) &&
+              fits(pool.kind)),
         );
   };
   /** The first choice that is turned on, else the first: a new pick starts on something that carries traffic. */
   const firstOf = (options: { id: number; enabled: boolean }[]) =>
     options.find((option) => option.enabled) ?? options[0];
-  /** A chain with its two required hops filled, each with the first proxy that still leaves the hop above it a choice. */
+  /** A chain with its two required hops filled, each with the first proxy that still leaves the hop above it a choice, and with a third that leads into I2P when it must. */
   const fillChain = (chainIds: number[], limits: ChainLimits): number[] => {
     let ids = chainIds;
-    for (let hop = ids.length; hop < 2; hop += 1) {
+    const open = () =>
+      limits.end === "I2P" &&
+      profiles.find((profile) => profile.id === ids.at(-1))?.kind !== "I2P";
+    for (let hop = ids.length; hop < 2 || (hop < 3 && open()); hop += 1) {
       const options = chainHopProfiles(profiles, ids, hop, limits);
       const carrying =
         hop === 0
@@ -212,17 +229,27 @@ export function RouteEditor({
     }
     return ids;
   };
-  /** The ladder with rung `own` made a `kind` rung on the first target the other rungs leave it. */
-  const seedRung = (rungs: Rung[], own: number, kind: Rung["kind"]): Rung[] => {
+  /** The ladder with rung `own` made a `kind` rung on the first target the other rungs and the fallback leave it. */
+  const seedRung = (
+    rungs: Rung[],
+    own: number,
+    kind: Rung["kind"],
+    directFallback: boolean,
+  ): Rung[] => {
     const next = rungs.map((current, n) =>
       n === own ? { ...emptyRung(), kind } : current,
     );
     const blank = next[own]!;
     const target =
-      kind === "CHAIN" ? null : (firstOf(rungTargets(next, own))?.id ?? null);
+      kind === "CHAIN"
+        ? null
+        : (firstOf(rungTargets(next, own, directFallback))?.id ?? null);
     const seeded: Rung =
       kind === "CHAIN"
-        ? { ...blank, chainIds: fillChain([], chainLimits(next, own)) }
+        ? {
+            ...blank,
+            chainIds: fillChain([], chainLimits(next, own, directFallback)),
+          }
         : kind === "PROXY"
           ? { ...blank, proxyId: target }
           : { ...blank, poolId: target };
@@ -408,7 +435,7 @@ export function RouteEditor({
                   // A new ladder falls back to direct until that is turned off, where the route may fall back.
                   const rungs =
                     kind === "LADDER"
-                      ? seedRung([emptyRung()], 0, "PROXY")
+                      ? seedRung([emptyRung()], 0, "PROXY", false)
                       : [];
                   const next = withLeg(index, {
                     ...leg,
@@ -451,7 +478,14 @@ export function RouteEditor({
                           })}
                           value={rung.kind}
                           onChange={(kind) =>
-                            setRungs(seedRung(path.rungs, rungIndex, kind))
+                            setRungs(
+                              seedRung(
+                                path.rungs,
+                                rungIndex,
+                                kind,
+                                path.directFallback,
+                              ),
+                            )
                           }
                           options={[
                             {
@@ -461,7 +495,12 @@ export function RouteEditor({
                             ...(rung.kind === "POOL" ||
                             allows(
                               withRungs(
-                                seedRung(path.rungs, rungIndex, "POOL"),
+                                seedRung(
+                                  path.rungs,
+                                  rungIndex,
+                                  "POOL",
+                                  path.directFallback,
+                                ),
                               ),
                             )
                               ? [
@@ -529,6 +568,7 @@ export function RouteEditor({
                                       const limits = chainLimits(
                                         path.rungs,
                                         rungIndex,
+                                        path.directFallback,
                                       );
                                       // A required hop the change cut is filled again from the top of its list.
                                       const chainIds = fillChain(
@@ -564,7 +604,11 @@ export function RouteEditor({
                                         profiles,
                                         rung.chainIds,
                                         hop,
-                                        chainLimits(path.rungs, rungIndex),
+                                        chainLimits(
+                                          path.rungs,
+                                          rungIndex,
+                                          path.directFallback,
+                                        ),
                                       ).map((profile) => ({
                                         value: String(profile.id),
                                         label: `${profile.name} · ${proxyLabels[profile.kind]}`,
@@ -610,14 +654,16 @@ export function RouteEditor({
                                   ),
                                 )
                               }
-                              options={rungTargets(path.rungs, rungIndex).map(
-                                (target) => ({
-                                  value: String(target.id),
-                                  label: target.enabled
-                                    ? target.name
-                                    : `${target.name} · ${t("next.networking.disabled")}`,
-                                }),
-                              )}
+                              options={rungTargets(
+                                path.rungs,
+                                rungIndex,
+                                path.directFallback,
+                              ).map((target) => ({
+                                value: String(target.id),
+                                label: target.enabled
+                                  ? target.name
+                                  : `${target.name} · ${t("next.networking.disabled")}`,
+                              }))}
                             />
                           </div>
                         )}
@@ -640,7 +686,14 @@ export function RouteEditor({
                       className="self-center"
                       disabled={path.rungs.length >= MAX_RUNGS}
                       onClick={() =>
-                        setRungs(seedRung(added, path.rungs.length, "PROXY"))
+                        setRungs(
+                          seedRung(
+                            added,
+                            path.rungs.length,
+                            "PROXY",
+                            path.directFallback,
+                          ),
+                        )
                       }
                     >
                       {t("next.networking.route.addRung")}

@@ -2255,6 +2255,8 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシはチェーンの最後のプロキシにしかできません。",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "I2P プロキシを使えるのは Torrent 経路だけです。",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

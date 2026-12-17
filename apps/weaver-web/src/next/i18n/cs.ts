@@ -2275,6 +2275,8 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může být jen poslední proxy řetězce.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Proxy I2P může používat jen torrentová trasa.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

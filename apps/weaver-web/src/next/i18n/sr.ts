@@ -2280,6 +2280,8 @@ export const nextSr: LocaleDictionary = {
     "I2P прокси може бити само последњи прокси ланца.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Само торент рута може да користи I2P прокси.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":

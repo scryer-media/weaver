@@ -2272,6 +2272,8 @@ export const nextFi: LocaleDictionary = {
     "I2P-välityspalvelin voi olla vain ketjun viimeinen välityspalvelin.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
