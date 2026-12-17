@@ -568,7 +568,7 @@ mod tests {
         // One source, below the DHT's 50-query limit per instance.
         const QUERIES: u16 = 32;
         const MIB: usize = 4;
-        let payload: Vec<_> = (0..MIB << 20).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..251).cycle().take(MIB << 20).collect();
         let mut received = vec![0; payload.len()];
         let factory = crate::test_support::socket_factory();
         let addr = (Ipv4Addr::LOCALHOST, 0).into();
