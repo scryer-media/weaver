@@ -1580,6 +1580,144 @@ async fn room_on_any_disk_a_job_waits_on_wakes_the_queue() {
     service.shutdown().await;
 }
 
+// Once each started job kept for a full disk has its need on its row, a
+// walk reads only the first of them: the rest need more than the room that
+// one's refusal showed, and wait on that disk unread. Room there wakes the
+// queue for all of them, and each posts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_walk_passes_over_started_jobs_a_full_disk_already_refused() {
+    const RESERVE: u64 = 1 << 20;
+    const JOBS: usize = 4;
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Arc::new(Server::start());
+    let instance = Instance::new(memory_db(), Some(server.client()));
+
+    // Jobs that started in the intermediate folder and were queued again,
+    // with nothing staged. With no server to post to, each is held.
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let mut serverless = instance.env();
+    serverless.nntp = Arc::new(|| None);
+    let service = PostingService::start(instance.db.clone(), serverless, true).await;
+    let mut ids = Vec::new();
+    for _ in 0..JOBS {
+        ids.push(service.create(request(root.path(), &files)).await.unwrap().id);
+    }
+    service.shutdown().await;
+    let store = PostingStore::new(instance.db.clone());
+    let recorded = instance.intermediate();
+    let started = (ids.clone(), recorded.clone());
+    blocking(move || {
+        let (ids, recorded) = started;
+        for id in ids {
+            store
+                .set_status(
+                    id,
+                    &[UploadStatus::Held, UploadStatus::Queued],
+                    UploadStatus::Queued,
+                    None,
+                )
+                .unwrap();
+            let dir = crate::files::staging_dir(&recorded, id);
+            store.start(id, 1, &dir.to_string_lossy()).unwrap().unwrap();
+            assert!(
+                store
+                    .set_status(id, &[UploadStatus::Preparing], UploadStatus::Queued, None)
+                    .unwrap()
+            );
+        }
+    })
+    .await;
+
+    // The folder they recorded lies on a disk with no room until the test
+    // gives it some; the intermediate root moves to a roomy one.
+    let moved = temp();
+    let roomy = moved.path().join("intermediate");
+    std::fs::create_dir_all(&roomy).unwrap();
+    let full = recorded.clone();
+    let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let given = Arc::clone(&room);
+    let capacity = Arc::new(StorageCapacity::with_probe(
+        [instance.data(), roomy.clone(), recorded],
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(move |path: &Path| {
+            let room = if path.starts_with(&full) {
+                given.load(std::sync::atomic::Ordering::Acquire)
+            } else {
+                1 << 40
+            };
+            Ok(DiskSpace {
+                total_bytes: 1 << 41,
+                available_bytes: RESERVE + room,
+            })
+        }),
+    ));
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let env = || {
+        let mut env = instance.env();
+        env.capacity = Some(Arc::clone(&capacity));
+        env.reserve = RESERVE;
+        let (data, roomy) = (instance.data(), roomy.clone());
+        env.folders = Arc::new(move || PostingFolders {
+            intermediate: roomy.clone(),
+            data: data.clone(),
+        });
+        env
+    };
+    let from = capacity.root_looks();
+    let service = PostingService::start(instance.db.clone(), env(), true).await;
+    let mut looks = service.inner.looks.subscribe();
+
+    // The first walk reads each job, and keeps its need on its row.
+    loop {
+        let mut needs = Vec::new();
+        for id in &ids {
+            needs.push(service.job(*id).await.unwrap().unwrap().staging_bytes);
+        }
+        if needs.iter().all(|need| *need > 0) {
+            break;
+        }
+        looks.changed().await.unwrap();
+    }
+    // At least one walk more, then none: the service stops once every
+    // walk under way has ended.
+    let walked = *looks.borrow_and_update();
+    service.inner.wake.notify_one();
+    looks.wait_for(|walks| *walks > walked).await.unwrap();
+    service.shutdown().await;
+    let walks = *looks.borrow();
+    for id in &ids {
+        let waiting = service.job(*id).await.unwrap().unwrap();
+        assert_eq!(waiting.status, UploadStatus::Queued);
+        assert!(waiting.started_at.is_some());
+    }
+
+    // The first walk looks up the disk of the folder the jobs share, and
+    // of each job's own folder as it reads the job. Each later walk reads
+    // only the first job: two lookups, whatever the number of jobs.
+    let per_later_walk = 2;
+    assert_eq!(
+        capacity.root_looks() - from,
+        1 + JOBS as u64 + per_later_walk * (walks - 1)
+    );
+
+    // A walk that passed the later jobs over unread keeps them waiting on
+    // the disk: room there wakes the queue, and each posts.
+    let service = PostingService::start(instance.db.clone(), env(), true).await;
+    let mut looks = service.inner.looks.subscribe();
+    looks.wait_for(|walks| *walks > 0).await.unwrap();
+    room.store(1 << 40, std::sync::atomic::Ordering::Release);
+    let rereading = Arc::clone(&capacity);
+    blocking(move || rereading.reread_roots()).await;
+    for id in ids {
+        wait_status(&service, id, UploadStatus::Posted).await;
+    }
+    service.shutdown().await;
+}
+
 // The folders are read at each job start: a job made after they change
 // writes its NZB under the new data folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2002,7 +2140,7 @@ fn only_par2_stage_names_are_residue() {
 fn the_disk_fit_pick_reads_by_index() {
     use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
     use weaver_server_posting_store::store::{
-        LEAST_QUEUED_STAGING_SQL, NEXT_QUEUED_FITTING_SQL, NEXT_QUEUED_STARTED_SQL,
+        LEAST_QUEUED_STAGING_SQL, NEXT_QUEUED_FITTING_SQL, NEXT_QUEUED_SQL, STARTED_QUEUED_SQL,
     };
 
     let held = memory_db();
@@ -2026,12 +2164,18 @@ fn the_disk_fit_pick_reads_by_index() {
     assert!(
         least
             .iter()
-            .any(|step| step.contains("COVERING INDEX upload_jobs_kind_status_staging")),
+            .any(|step| step.contains("INDEX upload_jobs_new_staging")),
         "{least:?}"
     );
+    let next = plan(NEXT_QUEUED_SQL, vec![usenet(), queued(), SqlArg::I64(0)]);
+    assert!(
+        next.iter()
+            .any(|step| step.contains("INDEX upload_jobs_new_queue")),
+        "{next:?}"
+    );
     let started = plan(
-        NEXT_QUEUED_STARTED_SQL,
-        vec![usenet(), queued(), SqlArg::I64(0)],
+        STARTED_QUEUED_SQL,
+        vec![usenet(), queued(), SqlArg::I64(0), SqlArg::I64(256)],
     );
     assert!(
         started
@@ -2061,6 +2205,8 @@ fn the_disk_fit_pick_reads_by_index() {
 // otherwise gives the oldest queued job that fits.
 #[test]
 fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
+    use weaver_server_posting_store::store::StartedQueued;
+
     let store = PostingStore::new(memory_db());
     let create = |staging_bytes: u64| {
         store
@@ -2113,39 +2259,46 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     assert_eq!(store.start(small, 2, "/second").unwrap(), None);
 
     // A job that ran stages on the disk of the folder it recorded: it is
-    // looked at whatever the room on the disk a first start stages on, and
-    // passed over once looked at.
+    // read apart from the jobs that never started, with that folder and
+    // what it still needs, whatever the room on the disk a first start
+    // stages on.
     let queue = |id| {
         store
             .set_status(id, &[UploadStatus::Preparing], UploadStatus::Queued, None)
             .unwrap()
     };
     assert!(queue(small));
-    assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(0), 0).unwrap(),
-        Some(small)
-    );
-    store.set_staging_left(small, 30).unwrap();
-    assert_eq!(store.job(small).unwrap().unwrap().staging_bytes, 30);
-    assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(29), 0).unwrap(),
-        Some(small)
-    );
-    assert_eq!(
+    let started = |after| {
         store
-            .next_queued(UploadKind::Usenet, Some(29), small)
-            .unwrap(),
-        None
+            .started_queued(UploadKind::Usenet, after, 10)
+            .unwrap()
+    };
+    assert_eq!(
+        started(0),
+        vec![StartedQueued {
+            id: small,
+            staging_dir: "/first".to_owned(),
+            staging_bytes: 0,
+        }]
     );
     assert_eq!(
-        store
-            .next_queued(UploadKind::Usenet, Some(40), small)
-            .unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(45), 0).unwrap(),
         Some(smaller)
     );
     assert_eq!(
         store.next_queued(UploadKind::Usenet, None, large).unwrap(),
-        Some(small)
+        Some(smaller)
+    );
+    store.set_staging_left(small, 30).unwrap();
+    assert_eq!(started(0)[0].staging_bytes, 30);
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(39), 0).unwrap(),
+        None
+    );
+    assert!(started(small).is_empty());
+    assert_eq!(
+        store.started_queued(UploadKind::Usenet, 0, 0).unwrap(),
+        Vec::new()
     );
 }
 

@@ -2513,3 +2513,20 @@ kind = "sql"
 file = "migrations/0162_started_upload_index/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 163
+description = "index the upload jobs that never started"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0163_new_upload_queue_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0163_new_upload_queue_index/postgres.sql"
+engine = "postgres"
+scope = "all"

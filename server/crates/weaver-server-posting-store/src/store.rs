@@ -115,16 +115,30 @@ const TORRENT_TEXT_COLUMNS: &str = "job_id, trackers, web_seeds, comment, source
 // qBittorrent's creation manager keeps by default.
 pub const MAX_TORRENT_TASKS: usize = 256;
 
-// The pick's statements, each of one kind: the least staging over the
-// queued jobs, then the oldest queued job, of all or of those that fit.
-pub const LEAST_QUEUED_STAGING_SQL: &str =
-    "SELECT MIN(staging_bytes) AS least FROM upload_jobs WHERE kind = {} AND status = {}";
+// The pick's statements, each of one kind. Of the queued jobs that never
+// started: the least staging, then the oldest, of all or of those that fit.
+// Of those that started: a page, by id, with the folder each recorded and
+// what it still needs.
+pub const LEAST_QUEUED_STAGING_SQL: &str = "SELECT MIN(staging_bytes) AS least FROM upload_jobs \
+     WHERE kind = {} AND status = {} AND staging_dir IS NULL";
 pub const NEXT_QUEUED_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
-     AND status = {} AND id > {} ORDER BY id LIMIT 1";
+     AND status = {} AND staging_dir IS NULL AND id > {} ORDER BY id LIMIT 1";
 pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
-     AND status = {} AND staging_bytes <= {} AND id > {} ORDER BY id LIMIT 1";
-pub const NEXT_QUEUED_STARTED_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
-     AND status = {} AND staging_dir IS NOT NULL AND id > {} ORDER BY id LIMIT 1";
+     AND status = {} AND staging_dir IS NULL AND staging_bytes <= {} AND id > {} \
+     ORDER BY id LIMIT 1";
+pub const STARTED_QUEUED_SQL: &str = "SELECT id, staging_dir, staging_bytes FROM upload_jobs \
+     WHERE kind = {} AND status = {} AND staging_dir IS NOT NULL AND id > {} \
+     ORDER BY id LIMIT {}";
+
+// A queued job that started before: the folder it recorded, and what its
+// staging still needs as the queue last judged it, 0 when not since it
+// started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedQueued {
+    pub id: u64,
+    pub staging_dir: String,
+    pub staging_bytes: u64,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -695,19 +709,13 @@ where
         })
     }
 
-    // The oldest queued job of `kind`, by `(kind, status, id)`; with
-    // `fits`, the oldest whose staging needs no more than that. Whether any
-    // queued job fits is asked first, as the least staging a queued job
-    // needs, from the `(kind, status, staging_bytes)` index alone, so a
-    // queue where nothing fits is answered without walking it; only when
-    // one fits are the queued rows walked by id, the rows passed over
-    // filtered in that range.
-    //
-    // The oldest queued job of `kind` after job `after`. With `fits`, of
-    // those a job that never started needs at most `fits` for, and every
-    // job that started: `fits` is the room on the disk a first start
-    // stages on, and a started job stages on the disk of the folder it
-    // recorded, which may be another.
+    // The oldest queued job of `kind` after job `after` that never started,
+    // by the `(kind, status, id)` index of such jobs; with `fits`, the
+    // oldest whose staging needs no more than that. Whether any fits is
+    // asked first, as the least staging such a job needs, from their
+    // `(kind, status, staging_bytes)` index alone, so a queue where nothing
+    // fits is answered without walking it. A job that started is read by
+    // `started_queued`: it stages on the disk of the folder it recorded.
     pub fn next_queued(
         &self,
         kind: UploadKind,
@@ -720,25 +728,46 @@ where
         let Some(fits) = fits else {
             return self.first_queued(NEXT_QUEUED_SQL, vec![kind_arg, queued, after_arg]);
         };
-        let fitting = if self
+        if !self
             .least_queued_staging(kind)?
             .is_some_and(|least| least <= fits)
         {
-            self.first_queued(
-                NEXT_QUEUED_FITTING_SQL,
-                vec![
-                    kind_arg.clone(),
-                    queued.clone(),
-                    SqlArg::I64(db_i64(fits)),
-                    after_arg.clone(),
-                ],
-            )?
-        } else {
-            None
-        };
-        let started =
-            self.first_queued(NEXT_QUEUED_STARTED_SQL, vec![kind_arg, queued, after_arg])?;
-        Ok(fitting.into_iter().chain(started).min())
+            return Ok(None);
+        }
+        self.first_queued(
+            NEXT_QUEUED_FITTING_SQL,
+            vec![kind_arg, queued, SqlArg::I64(db_i64(fits)), after_arg],
+        )
+    }
+
+    // Up to `limit` queued jobs of `kind` after job `after` that started
+    // before, oldest first, by the `(kind, status, id)` index of such jobs.
+    pub fn started_queued(
+        &self,
+        kind: UploadKind,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<StartedQueued>, StateError> {
+        let datastore = self.db.datastore();
+        let args = [
+            SqlArg::I64(kind.code()),
+            SqlArg::I64(UploadStatus::Queued.code()),
+            SqlArg::I64(db_i64(after)),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ];
+        self.read_sql(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), STARTED_QUEUED_SQL, &args)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(StartedQueued {
+                        id: count(row, "id")?,
+                        staging_dir: row.text("staging_dir")?,
+                        staging_bytes: count(row, "staging_bytes")?,
+                    })
+                })
+                .collect()
+        })
     }
 
     fn first_queued(

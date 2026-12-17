@@ -7,6 +7,7 @@
 // reading while a job waits for room. A look that finds nothing to run
 // writes nothing and publishes nothing.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -23,6 +24,7 @@ use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, Stora
 use weaver_server_disk::operations::room_wait::Disk;
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_jobs::jobs::model as codes;
+use weaver_server_posting_store::store::StartedQueued;
 use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind, UploadStatus};
 
 use crate::files;
@@ -253,6 +255,157 @@ impl DiskWait {
     }
 }
 
+// The most queued jobs that started one read of the queue gives a walk.
+const STARTED_PAGE: usize = 256;
+
+// One walk's view of the queue, taken oldest first: the oldest job that
+// never started that the walk's room bound allows, and a page of those
+// that started. Each is read once and read again only when used up, or,
+// for the first kind, when the bound moves. With them, the disk each
+// started job's folder lies on, looked up once per folder it lies in, and
+// the last refusal the walk met on each disk.
+#[derive(Default)]
+struct Walk {
+    fresh: Option<Option<u64>>,
+    started: VecDeque<StartedQueued>,
+    started_end: bool,
+    keys: Vec<(PathBuf, Option<Disk>)>,
+    refusals: Vec<(Disk, StartRefused)>,
+}
+
+impl Walk {
+    // Read what the walk has used up, past job `after`.
+    async fn fill(&mut self, inner: &Arc<Inner>, fits: Option<u64>, after: u64) -> Result<(), ()> {
+        let fresh = self.fresh.is_none();
+        let started = self.started.is_empty() && !self.started_end;
+        if !fresh && !started {
+            return Ok(());
+        }
+        let reading = Arc::clone(inner);
+        let read = tokio::task::spawn_blocking(move || {
+            let next = if fresh {
+                Some(reading.store.next_queued(UploadKind::Usenet, fits, after)?)
+            } else {
+                None
+            };
+            let page = if started {
+                Some(
+                    reading
+                        .store
+                        .started_queued(UploadKind::Usenet, after, STARTED_PAGE)?,
+                )
+            } else {
+                None
+            };
+            Ok::<_, StateError>((next, page))
+        })
+        .await;
+        match read {
+            Ok(Ok((next, page))) => {
+                if let Some(next) = next {
+                    self.fresh = Some(next);
+                }
+                if let Some(page) = page {
+                    self.started_end = page.len() < STARTED_PAGE;
+                    self.started.extend(page);
+                }
+                Ok(())
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "the posting queue could not be read");
+                Err(())
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the posting queue task ended early");
+                Err(())
+            }
+        }
+    }
+
+    // The oldest job left, taken: its id, and its row when it started.
+    fn next(&mut self) -> Option<(u64, Option<StartedQueued>)> {
+        let fresh = self.fresh.flatten();
+        let started = self.started.front().map(|job| job.id);
+        match (fresh, started) {
+            (None, None) => None,
+            (Some(fresh), started) if started.is_none_or(|started| fresh < started) => {
+                self.fresh = None;
+                Some((fresh, None))
+            }
+            _ => self.started.pop_front().map(|job| (job.id, Some(job))),
+        }
+    }
+
+    // The room bound for jobs that never started moved: the oldest one is
+    // read again.
+    fn fits_moved(&mut self) {
+        self.fresh = None;
+    }
+
+    // The disk the folder holding `staging` lies on, looked up once per
+    // walk; `None` while that is not known.
+    async fn key(&mut self, capacity: &StorageCapacity, staging: &str) -> Option<DiskKey> {
+        let staging = Path::new(staging);
+        let folder = staging.parent().unwrap_or(staging);
+        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| held == folder) {
+            return disk.clone().map(DiskKey);
+        }
+        let disk = Disk::look_up(capacity, folder).await;
+        self.keys.push((folder.to_path_buf(), disk.clone()));
+        disk.map(DiskKey)
+    }
+
+    // A job was refused on `key`'s disk: the latest refusal there bounds
+    // the started jobs looked at after it.
+    fn refused(&mut self, key: DiskKey, refused: StartRefused) {
+        match self.refusals.iter_mut().find(|(disk, _)| *disk == key.0) {
+            Some((_, held)) => *held = refused,
+            None => self.refusals.push((key.0, refused)),
+        }
+    }
+
+    // The refusal a started job on `key`'s disk that needs `need` meets,
+    // known without reading it: the room or size a refusal there showed is
+    // less than it needs, or no fresh reading was found. A job whose need
+    // is not known since it started (0) is always read.
+    fn passed_over(&self, key: &DiskKey, need: u64) -> Option<StartRefused> {
+        if need == 0 {
+            return None;
+        }
+        let (_, refused) = self.refusals.iter().find(|(disk, _)| *disk == key.0)?;
+        match *refused {
+            StartRefused::Short {
+                room: Some(room), ..
+            } => (need > room).then_some(StartRefused::Short {
+                need,
+                room: Some(room),
+            }),
+            StartRefused::Short { room: None, .. } => {
+                Some(StartRefused::Short { need, room: None })
+            }
+            StartRefused::TooSmall { most, .. } => {
+                (need > most).then_some(StartRefused::TooSmall { need, most })
+            }
+        }
+    }
+}
+
+// The disk the folder holding a started job's staging lies on: a root's, or
+// that folder's own when it lies on none of theirs.
+#[derive(Clone)]
+struct DiskKey(Disk);
+
+impl DiskKey {
+    // The disk the job whose staging is `staging` waits on: the root's, or
+    // its own folder's.
+    fn job_disk(&self, staging: &str) -> Disk {
+        match &self.0 {
+            Disk::Root(root) => Disk::Root(*root),
+            Disk::Path(_) => Disk::Path(PathBuf::from(staging)),
+        }
+    }
+}
+
 // The disk a job's staging lands on: the intermediate root's for a job that
 // never started, else the disk its recorded folder lies on, a root's or its
 // own. A folder whose disk cannot be told now is read on its own.
@@ -408,13 +561,35 @@ async fn turn(
     // disk. A refusal bounds only the jobs that stage on its disk: one on
     // the disk a first start stages on bounds the jobs that never started,
     // and every job that started is looked at on its own disk.
+    //
+    // A started job is passed over unread when a job refused earlier in the
+    // walk showed its disk has less room than the job's row says it needs:
+    // it waits on that disk as if it was refused, and only the first such
+    // job per disk is read in full.
     let mut fits = None::<u64>;
     let mut after = 0;
     let mut first = true;
+    let mut walk = Walk::default();
     disk.begin();
     let (ready, rule, booked) = loop {
+        if let Err(()) = walk.fill(inner, fits, after).await {
+            return Turn::Idle;
+        }
+        let Some((id, started)) = walk.next() else {
+            return if first { Turn::Idle } else { Turn::WaitDisk };
+        };
+        after = id;
+        if let (Some(started), Some(capacity)) = (&started, disk.capacity.clone())
+            && let Some(key) = walk.key(&capacity, &started.staging_dir).await
+            && let Some(refused) = walk.passed_over(&key, started.staging_bytes)
+        {
+            let on = key.job_disk(&started.staging_dir);
+            disk.kept(&capacity, &on, refused);
+            first = false;
+            continue;
+        }
         let picking = Arc::clone(inner);
-        let ready = match tokio::task::spawn_blocking(move || pick(&picking, fits, after)).await {
+        let ready = match tokio::task::spawn_blocking(move || pick(&picking, id)).await {
             Ok(Ok(Pick::Ready(ready))) => *ready,
             Ok(Ok(Pick::Idle)) if !first => return Turn::WaitDisk,
             Ok(Ok(Pick::Idle)) => return Turn::Idle,
@@ -450,7 +625,13 @@ async fn turn(
                 );
                 disk.kept(&capacity, &on, refused);
                 first = false;
-                after = ready.id;
+                let key = match ready.staging.as_deref() {
+                    None => Some(DiskKey(on.clone())),
+                    Some(dir) => walk.key(&capacity, &dir.to_string_lossy()).await,
+                };
+                if let Some(key) = key {
+                    walk.refused(key, refused);
+                }
                 // What a job that ran before still needs is known now: the
                 // pick passes it over by it until it starts again.
                 if need != ready.recorded {
@@ -480,6 +661,7 @@ async fn turn(
                     return Turn::WaitDisk;
                 };
                 fits = Some(bound.min(less).min(fits.unwrap_or(u64::MAX)));
+                walk.fits_moved();
             }
         }
     };
@@ -602,14 +784,18 @@ async fn turn(
     Turn::Again
 }
 
-// The oldest queued job after job `after`, of those a first start's
-// staging needs at most `fits` for when it is given and those that started,
-// with what it runs over; or why none runs now.
-fn pick(inner: &Inner, fits: Option<u64>, after: u64) -> Result<Pick, StateError> {
-    let Some(id) = inner.store.next_queued(UploadKind::Usenet, fits, after)? else {
-        return Ok(Pick::Idle);
-    };
+// Queued job `id`, the walk's next, with what it runs over; or why it does
+// not run now.
+fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     let row = inner.store.job(id)?;
+    // The walk read it as queued; a job paused, removed or started since is
+    // left alone, and the queue is walked again.
+    if row
+        .as_ref()
+        .is_none_or(|row| row.status != UploadStatus::Queued)
+    {
+        return Ok(Pick::Again);
+    }
     let chosen = row
         .as_ref()
         .map(|row| row.servers.clone())
