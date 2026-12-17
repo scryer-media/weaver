@@ -362,6 +362,33 @@ var commitPin = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // files, and the build context is `git archive` of that rev (no .git, nothing
 // the rev does not hold).
 func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
+	if err := r.checkClone(ctx, b); err != nil {
+		return err
+	}
+	dir := filepath.Join(r.vendorDir(), b.vendor)
+	contextDir := filepath.Join(r.vendorDir(), ".ptr-build", b.vendor)
+	if err := os.RemoveAll(contextDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(contextDir, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(contextDir)
+	if err := extractRev(ctx, dir, b.rev, contextDir); err != nil {
+		return fmt.Errorf("git archive %s of %s: %w", b.rev, dir, err)
+	}
+	// --load: a docker-container buildx builder otherwise leaves the result
+	// only in its build cache, and compose (pull_policy never) finds no image.
+	args := []string{"buildx", "build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
+	cmd := containerengine.CommandContext(ctx, args...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	logf("%s (git archive %s of %s)", containerengine.Current().CommandLine(args...), b.rev, dir)
+	return cmd.Run()
+}
+
+// checkClone checks that a vendored image's clone can be built: it is
+// exactly at its pinned rev with no modified, untracked or ignored files.
+func (r *rig) checkClone(ctx context.Context, b imageBuild) error {
 	dir := filepath.Join(r.vendorDir(), b.vendor)
 	git := func(args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
@@ -391,24 +418,7 @@ func (r *rig) buildImage(ctx context.Context, b imageBuild) error {
 		lines := strings.Split(dirty, "\n")
 		return fmt.Errorf("%s is not clean at %s (%d modified, untracked or ignored paths, first %q)", dir, b.rev, len(lines), lines[0])
 	}
-	contextDir := filepath.Join(r.vendorDir(), ".ptr-build", b.vendor)
-	if err := os.RemoveAll(contextDir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(contextDir, 0o755); err != nil {
-		return err
-	}
-	defer os.RemoveAll(contextDir)
-	if err := extractRev(ctx, dir, b.rev, contextDir); err != nil {
-		return fmt.Errorf("git archive %s of %s: %w", b.rev, dir, err)
-	}
-	// --load: a docker-container buildx builder otherwise leaves the result
-	// only in its build cache, and compose (pull_policy never) finds no image.
-	args := []string{"buildx", "build", "--load", "-f", filepath.Join(r.repo, b.dockerfile), "-t", b.tag, contextDir}
-	cmd := containerengine.CommandContext(ctx, args...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	logf("%s (git archive %s of %s)", containerengine.Current().CommandLine(args...), b.rev, dir)
-	return cmd.Run()
+	return nil
 }
 
 // extractRev writes `git archive` of rev in repo into dst.

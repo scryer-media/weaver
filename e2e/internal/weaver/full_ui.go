@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 type fullPhaseContext struct {
@@ -167,18 +168,24 @@ func fullPhasesShareFlowImages(phases []*fullPhaseContext) bool {
 // With more than one phase process running flows, the Playwright and
 // torrent peer images are built here too: each of those processes would
 // otherwise build them.
-func prepareFullSuiteWeaverImage(phases []*fullPhaseContext) func() error {
-	if !fullPhasesShareFlowImages(phases) {
-		return prepareFullSuiteWeaverImageWith(phases, ensureLocalWeaverImage)
-	}
+//
+// The tracker rig's own images that the run's flows need and the engine
+// does not hold are built here last (rig, from fullRunRigImages).
+func prepareFullSuiteWeaverImage(phases []*fullPhaseContext, rig *trackerrig.LocalImages) func() error {
+	shared := fullPhasesShareFlowImages(phases)
 	return prepareFullSuiteWeaverImageWith(phases, func() error {
 		if err := ensureLocalWeaverImage(); err != nil {
 			return err
 		}
-		if err := ensureLocalWeaverPlaywrightImage(); err != nil {
-			return err
+		if shared {
+			if err := ensureLocalWeaverPlaywrightImage(); err != nil {
+				return err
+			}
+			if err := ensureTorrentPeerImage(); err != nil {
+				return err
+			}
 		}
-		return ensureTorrentPeerImage()
+		return rig.Build()
 	})
 }
 
@@ -904,6 +911,14 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 		log.Printf("warning: cleanup abandoned full runs: %v", err)
 	}
 
+	// The tracker rig images the flows need are checked before anything
+	// else: a missing one that cannot be built ends the run here, before
+	// fixtures, seeding or any phase.
+	rigImages, err := fullRunRigImages(context.Background(), tempRoot, phases)
+	if err != nil {
+		log.Fatalf("prepare full suite: %v", err)
+	}
+
 	// Fixtures first, before the dashboard takes the terminal: a fetch or a
 	// generation is minutes to an hour of plain log lines, and every phase
 	// below seeds from the tree it produces.
@@ -933,7 +948,7 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 			log.Printf("warning: background weaver e2e build failed: %v", err)
 		}
 	}()
-	awaitWeaverImage := prepareFullSuiteWeaverImage(phases)
+	awaitWeaverImage := prepareFullSuiteWeaverImage(phases, rigImages)
 	dashboard.setSeedDetail("running", "checking NNTP cache while Weaver builds")
 
 	if err := ensureLocalWeaverNNTPImage(); err != nil {
