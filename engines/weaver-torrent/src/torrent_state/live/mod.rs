@@ -115,7 +115,9 @@ use crate::{
 };
 
 use self::{
-    peer::{PeerTx, UploadLedger, stats::atomic::PeerCountersAtomic as AtomicPeerCounters},
+    peer::{
+        LivePeerState, PeerTx, UploadLedger, stats::atomic::PeerCountersAtomic as AtomicPeerCounters,
+    },
     peers::{
         PeerIdClaim, PeerStates,
         stats::{AggregatePeerStats, AggregatePeerStatsAtomic},
@@ -585,12 +587,17 @@ impl TorrentStateLive {
     fn set_peer_live(
         &self,
         handle: PeerHandle,
+        connection: peer::ConnectionNo,
         h: Handshake,
         connection_kind: ConnectionKind,
         upload: &std::sync::OnceLock<Arc<UploadLedger>>,
         requests: &std::sync::OnceLock<Arc<AtomicBool>>,
     ) -> bool {
         let claim = self.peers.with_peer_mut(handle, "set_peer_live", |p| {
+            // A link another replaced closes: the peer is the other's.
+            if p.connection() != connection {
+                return Err(());
+            }
             p.connecting_to_live(h.peer_id, &self.peers, connection_kind);
             // An incoming connection is live before its handshake gets here.
             if let Some(live) = p.get_live_mut() {
@@ -599,7 +606,7 @@ impl TorrentStateLive {
                 requests.get_or_init(|| live.requests_outstanding());
             }
             let outgoing = p.connected_out() == Some(true);
-            match p.get_live() {
+            Ok(match p.get_live() {
                 Some(live) if handle.sends_peer_id() => Some(self.peers.claim_peer_id(
                     handle,
                     live.peer_id(),
@@ -607,19 +614,23 @@ impl TorrentStateLive {
                     self.shared.peer_id,
                 )),
                 _ => None,
-            }
+            })
         });
-        match claim.flatten() {
-            Some(PeerIdClaim::TakenFrom(other)) => {
+        match claim.unwrap_or(Ok(None)) {
+            Err(()) => {
+                debug!("closing: another link to the peer replaced this one");
+                false
+            }
+            Ok(Some(PeerIdClaim::TakenFrom(other))) => {
                 debug!(%other, "closing the connection that sent the same peer id");
                 self.peers.with_peer(other, peer::Peer::disconnect);
                 true
             }
-            Some(PeerIdClaim::Refused) => {
+            Ok(Some(PeerIdClaim::Refused)) => {
                 debug!("closing: another connection sent the same peer id");
                 false
             }
-            Some(PeerIdClaim::Held) | None => true,
+            Ok(Some(PeerIdClaim::Held) | None) => true,
         }
     }
 
@@ -800,6 +811,9 @@ struct PeerHandler {
     pex_started: AtomicBool,
 
     addr: PeerHandle,
+    // The connection's number: what it does to the peer's state it does
+    // only while the peer's entry holds this connection.
+    connection: peer::ConnectionNo,
     incoming: bool,
     tx: PeerTx,
     // The answers to the peer's requests that wait for the writer.
@@ -814,6 +828,36 @@ struct PeerHandler {
     cancel_token: CancellationToken,
 
     client_name_and_version: String,
+}
+
+impl PeerHandler {
+    /// `f` on the live state of this connection; None once the peer's
+    /// entry holds no live state of it, as after another link replaced it.
+    fn live<R>(&self, f: impl FnOnce(&LivePeerState) -> R) -> Option<R> {
+        self.state
+            .peers
+            .with_peer(self.addr, |peer| {
+                peer.get_live().filter(|_| peer.holds(self.connection)).map(f)
+            })
+            .flatten()
+    }
+
+    /// [`Self::live`], with the live state to change.
+    fn live_mut<R>(
+        &self,
+        reason: &'static str,
+        f: impl FnOnce(&mut LivePeerState) -> R,
+    ) -> Option<R> {
+        self.state
+            .peers
+            .with_peer_mut(self.addr, reason, |peer| {
+                if !peer.holds(self.connection) {
+                    return None;
+                }
+                peer.get_live_mut().map(f)
+            })
+            .flatten()
+    }
 }
 
 // A connection leaves the live set even when cancellation drops its task

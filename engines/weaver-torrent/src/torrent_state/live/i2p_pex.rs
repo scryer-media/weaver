@@ -169,10 +169,7 @@ impl PeerHandler {
         &self,
         msg: &I2pPex<crate::buffers::ByteBuf<'_>>,
     ) -> anyhow::Result<()> {
-        let in_rate = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "i2p_pex", |live| {
+        let in_rate = self.live_mut("i2p_pex", |live| {
                 live.pex_arrived(Instant::now())
             });
         if in_rate == Some(false) {

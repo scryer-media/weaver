@@ -71,7 +71,7 @@ async fn each_pex_message_from_the_shared_map_is_the_one_a_fresh_map_gives() {
                 }
                 1 => {
                     peers.add_peer(a, PeerSourceFlag::Tracker);
-                    if let Some((handle, rx, tx)) = peers.connect_next(now) {
+                    if let Some((handle, rx, tx, _)) = peers.connect_next(now) {
                         let kind = if r & 16 != 0 {
                             ConnectionKind::Utp
                         } else {
@@ -1230,7 +1230,7 @@ fn a_connection_from_a_peer_we_dial_is_settled_by_listen_port() {
     let peers = make_peer_states();
     let dialed = peer_addr(1);
     peers.add_peer(dialed, PeerSourceFlag::Tracker);
-    let (_, mut dialing, _) = peers.connect_next(Instant::now()).unwrap();
+    let (_, mut dialing, ..) = peers.connect_next(Instant::now()).unwrap();
 
     // Our port is the lower: our connection stays, theirs is refused.
     let from = at_port(dialed, 50000);
@@ -1257,7 +1257,7 @@ fn a_connection_from_the_address_we_dial_is_refused_and_says_what_stood() {
     let peers = make_peer_states();
     let dialed = peer_addr(1);
     peers.add_peer(dialed, PeerSourceFlag::Tracker);
-    let (_, mut dialing, _) = peers.connect_next(Instant::now()).unwrap();
+    let (_, mut dialing, ..) = peers.connect_next(Instant::now()).unwrap();
 
     for (our_port, ports) in [
         (dialed.port() - 1, PortOrder::OursLower),
@@ -1708,7 +1708,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
     );
 
     let mut order = Vec::new();
-    while let Some((addr, _, _)) = peers.connect_next(t0) {
+    while let Some((addr, ..)) = peers.connect_next(t0) {
         order.push(addr.addr().unwrap());
     }
     let expected: Vec<_> = by_peer_rank(&peers, fresh)
@@ -2158,7 +2158,7 @@ fn the_saved_peers_are_the_connectable_trusted_ones_those_connected_to_first() {
     let t0 = Instant::now();
     let connecting = peer_addr(1);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
-    let (_, _connecting_rx, _connecting_tx) = peers.connect_next(t0).unwrap();
+    let (_, _connecting_rx, _connecting_tx, _) = peers.connect_next(t0).unwrap();
     let never = peer_addr(2);
     peers.add_peer(never, PeerSourceFlag::Tracker);
     let failed = peer_addr(3);
@@ -2197,7 +2197,7 @@ fn peers_never_connected_to_fill_the_saved_list_to_a_hundred() {
     let peers = make_peer_states();
     let connecting = peer_addr(0);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
-    let (_, _rx, _tx) = peers.connect_next(Instant::now()).unwrap();
+    let (_, _rx, _tx, _) = peers.connect_next(Instant::now()).unwrap();
     for i in 1..=150 {
         peers.add_peer(peer_addr(i), PeerSourceFlag::Tracker);
     }
@@ -2299,7 +2299,7 @@ fn a_dial_that_ends_wakes_the_connect_loop_and_a_web_seed_is_no_dial() {
 
     let addr = peer_addr(1);
     peers.add_peer(addr, PeerSourceFlag::Tracker);
-    let (dialled, _rx, _tx) = peers.connect_next(Instant::now()).unwrap();
+    let (dialled, _rx, _tx, _) = peers.connect_next(Instant::now()).unwrap();
     assert_eq!(dialled, crate::peer_handle::PeerHandle::from(addr));
     assert_eq!(peers.dialling(), 1);
     // What woke the loop before the dial ended is taken first.

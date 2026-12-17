@@ -149,7 +149,7 @@ fn a_peer_being_dialled_when_it_says_where_it_listens_stays() {
     peers
         .allow_multiple_connections_per_ip
         .store(true, Ordering::Relaxed);
-    let (dialled, _dialling, _) = peers.connect_next(t0).unwrap();
+    let (dialled, _dialling, ..) = peers.connect_next(t0).unwrap();
     assert_eq!(dialled, crate::peer_handle::PeerHandle::from(listen));
     peers
         .allow_multiple_connections_per_ip
@@ -405,7 +405,7 @@ fn reached_both_ways(peers: &PeerStates, listen: SocketAddr, t0: Instant) -> (Pe
     peers
         .allow_multiple_connections_per_ip
         .store(true, Ordering::Relaxed);
-    let (dialled, dialling, _) = peers.connect_next(t0).unwrap();
+    let (dialled, dialling, ..) = peers.connect_next(t0).unwrap();
     assert_eq!(dialled, crate::peer_handle::PeerHandle::from(listen));
     peers
         .allow_multiple_connections_per_ip

@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use crate::peer_handle::Network;
 use crate::session::Networks;
 use std::{
     cmp::Reverse,
@@ -53,8 +54,8 @@ use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
 
 use super::peer::{
-    IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx, listen_address,
-    stats::atomic::PeerCountersAtomic,
+    ConnectionNo, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
+    listen_address, stats::atomic::PeerCountersAtomic,
 };
 
 pub mod availability;
@@ -186,6 +187,8 @@ pub(crate) struct PeerStates {
     // live state, so a handshake looks up one id, never the list. Taken
     // while an entry of `states` is held, never the other way.
     peer_ids: Mutex<HashMap<Id20, PeerHandle>>,
+    // The connections numbered so far ([`ConnectionNo`]).
+    connections_made: AtomicU64,
     // Bumped by every change that can alter what [`Self::pex_listed`]
     // returns: a peer going live or leaving it, and a live peer's listen
     // address or advertised PEX flags changing. Each bump comes while the
@@ -698,6 +701,16 @@ pub(crate) enum PeerIdClaim {
     Refused,
 }
 
+/// A connection the torrent took: the peer's counters, the connection's
+/// number, and the connection it replaced at the peer, open or opening,
+/// which is to be closed and cleared.
+#[derive(Debug)]
+pub(crate) struct Attached {
+    pub counters: Arc<PeerCountersAtomic>,
+    pub connection: ConnectionNo,
+    pub replaced: Option<PeerState>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IncomingRefused {
     AlreadyActive(Already),
@@ -774,6 +787,7 @@ impl PeerStates {
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
             pex_moved: Notify::new(),
+            connections_made: AtomicU64::new(0),
             pex_cache: Mutex::new(None),
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
@@ -1501,7 +1515,8 @@ impl PeerStates {
     }
 
     /// A peer connected to us, on our listen port `our_port`, and holds a
-    /// slot. Returns its counters.
+    /// slot. Returns its counters. A peer with a connection, open or
+    /// opening, refuses it.
     pub fn add_incoming(
         &self,
         addr: PeerHandle,
@@ -1510,6 +1525,39 @@ impl PeerStates {
         kind: ConnectionKind,
         our_port: u16,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+        self.take_incoming(addr, peer_id, tx, kind, our_port, false)
+            .map(|attached| attached.counters)
+    }
+
+    /// [`Self::add_incoming`] for the torrent's own connections, which
+    /// settles a duplicate I2P link as libtorrent 2.0.15 does
+    /// (src/peer_list.cpp:733-772, `peer_list::new_connection`): a link to
+    /// a destination we hold a link to that we made, open or opening,
+    /// replaces it, and one to a destination that holds a link it made to
+    /// us is refused. A peer at an address keeps its one connection, and
+    /// refuses this one.
+    pub(crate) fn attach_incoming(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        kind: ConnectionKind,
+        our_port: u16,
+    ) -> Result<Attached, IncomingRefused> {
+        self.take_incoming(addr, peer_id, tx, kind, our_port, true)
+    }
+
+    fn take_incoming(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        kind: ConnectionKind,
+        our_port: u16,
+        settles_i2p_duplicates: bool,
+    ) -> Result<Attached, IncomingRefused> {
+        let connection = self.next_connection();
+        let replaces = settles_i2p_duplicates && addr.network() == Some(Network::I2p);
         let admitted = self.admit(
             addr,
             Displace::AnyIdle,
@@ -1518,8 +1566,22 @@ impl PeerStates {
             |peer| {
                 // The connection it has, read before the newcomer is tried.
                 let held = peer.held();
-                peer.incoming_connection(peer_id, tx.clone(), self, kind)
-                    .map(|()| peer.stats.counters.clone())
+                let counters = peer.stats.counters.clone();
+                if replaces && matches!(held, Some(Held::Dialling | Held::Ours)) {
+                    let replaced =
+                        peer.replace_with_incoming(peer_id, tx.clone(), kind, connection, self);
+                    return Ok(Attached {
+                        counters,
+                        connection,
+                        replaced: Some(replaced),
+                    });
+                }
+                peer.incoming_connection(peer_id, tx.clone(), self, kind, connection)
+                    .map(|()| Attached {
+                        counters,
+                        connection,
+                        replaced: None,
+                    })
                     .map_err(|IncomingConnectionResult::AlreadyActive| {
                         Already::new(
                             held.unwrap_or(Held::Dialling),
@@ -1540,11 +1602,17 @@ impl PeerStates {
                     peer_id,
                     tx.clone(),
                     kind,
+                    connection,
                 ))
             },
         );
         match admitted {
-            Admitted::Known(Ok(counters)) | Admitted::New(counters) => Ok(counters),
+            Admitted::Known(Ok(attached)) => Ok(attached),
+            Admitted::New(counters) => Ok(Attached {
+                counters,
+                connection,
+                replaced: None,
+            }),
             Admitted::Known(Err(already)) | Admitted::Duplicate(already) => {
                 Err(IncomingRefused::AlreadyActive(already))
             }
@@ -1556,12 +1624,15 @@ impl PeerStates {
     /// A connection we opened to `addr` for the torrent's metadata, handed
     /// over to the torrent: the peer, on the list, is connecting over it,
     /// and goes live as its handshake is taken. Refused when the peer is not
-    /// on the list, or is connecting or connected already.
+    /// on the list, or is connecting or connected already; but a link to an
+    /// I2P destination that holds a link it made to us replaces that one,
+    /// as [`Self::attach_incoming`] settles it.
     pub(crate) fn add_handed_outgoing(
         &self,
         addr: PeerHandle,
         tx: PeerTx,
-    ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+    ) -> Result<Attached, IncomingRefused> {
+        let connection = self.next_connection();
         let admitted = self.admit(
             addr,
             Displace::AnyIdle,
@@ -1569,16 +1640,29 @@ impl PeerStates {
             false,
             |peer| {
                 let held = peer.held();
-                if let Some(held) = held {
+                let replaces =
+                    addr.network() == Some(Network::I2p) && held == Some(Held::Theirs);
+                if let Some(held) = held
+                    && !replaces
+                {
                     return Err(Already::new(held, 0, port_of(addr), true));
                 }
-                peer.set_state(PeerState::Connecting(tx), self);
-                Ok(peer.stats.counters.clone())
+                let replaced = peer.connecting(tx, connection, self);
+                Ok(Attached {
+                    counters: peer.stats.counters.clone(),
+                    connection,
+                    replaced: replaces.then_some(replaced),
+                })
             },
             || None,
         );
         match admitted {
-            Admitted::Known(Ok(counters)) | Admitted::New(counters) => Ok(counters),
+            Admitted::Known(Ok(attached)) => Ok(attached),
+            Admitted::New(counters) => Ok(Attached {
+                counters,
+                connection,
+                replaced: None,
+            }),
             Admitted::Known(Err(already)) | Admitted::Duplicate(already) => {
                 Err(IncomingRefused::AlreadyActive(already))
             }
@@ -1884,7 +1968,6 @@ impl PeerStates {
     pub fn admit_web_seed(&self, handle: PeerHandle) -> Option<(PeerRx, PeerTx)> {
         let _admission = self.admission.lock();
         let (tx, rx) = unbounded_channel();
-        let connecting = PeerState::Connecting(tx.clone());
         if let Some(known) = self.with_peer_mut(handle, "admit_web_seed", |peer| {
             if matches!(
                 peer.get_state(),
@@ -1892,14 +1975,14 @@ impl PeerStates {
             ) {
                 return false;
             }
-            peer.set_state(connecting, self);
+            peer.connecting(tx.clone(), self.next_connection(), self);
             true
         }) {
             return known.then_some((rx, tx));
         }
         let mut peer = Peer::new_web_seed(handle);
         self.count_in(handle, peer.get_state());
-        peer.set_state(PeerState::Connecting(tx.clone()), self);
+        peer.connecting(tx.clone(), self.next_connection(), self);
         self.web_seeds.fetch_add(1, Ordering::Relaxed);
         self.states.insert(handle, peer);
         Some((rx, tx))
@@ -2084,13 +2167,18 @@ impl PeerStates {
         self.dialling.load(Ordering::Relaxed)
     }
 
+    /// The number of the next connection made to or by a peer.
+    pub(crate) fn next_connection(&self) -> ConnectionNo {
+        ConnectionNo::after(self.connections_made.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// Starts connecting to the connect candidate due at `now` that ranks
     /// first ([`Peer::connect_rank`]), at an address no connection is at.
     /// Under the admission lock, so none comes from there meanwhile. A list
     /// grown to its low watermark first forgets erase candidates,
     /// lowest-ranked first, until it is under it (libtorrent
     /// `peer_list::find_connect_candidates`).
-    pub fn connect_next(&self, now: Instant) -> Option<(PeerHandle, PeerRx, PeerTx)> {
+    pub fn connect_next(&self, now: Instant) -> Option<(PeerHandle, PeerRx, PeerTx, ConnectionNo)> {
         let _admission = self.admission.lock();
         self.erase_to(Displace::EraseCandidates, PEERLIST_LOW_WATERMARK);
         loop {
@@ -2105,7 +2193,7 @@ impl PeerStates {
                 }
                 connecting
             }) {
-                Some(Some((rx, tx))) => return Some((addr, rx, tx)),
+                Some(Some((rx, tx, connection))) => return Some((addr, rx, tx, connection)),
                 Some(None) => {}
                 None => self.index.lock().file(addr, None),
             }

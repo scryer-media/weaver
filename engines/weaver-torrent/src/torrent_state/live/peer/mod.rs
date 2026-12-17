@@ -421,6 +421,10 @@ pub(crate) fn opening_rank(trust: Trust) -> DisconnectRank {
 pub(crate) struct Peer {
     pub addr: PeerHandle,
     state: PeerState,
+    // The number of the connection `state` holds, given as it was made;
+    // what a connection's own cleanup checks it still names, so a link one
+    // replaced clears nothing of its successor.
+    connection: ConnectionNo,
     pub stats: stats::atomic::PeerStats,
     // Where the peer listens, when we know. We can connect to the peer when it
     // listens on the address it is listed under.
@@ -499,10 +503,12 @@ impl Peer {
         peer_id: Id20,
         tx: PeerTx,
         connection_kind: ConnectionKind,
+        connection: ConnectionNo,
     ) -> Self {
         let stats = stats::atomic::PeerStats::default();
         Self {
             addr,
+            connection,
             state: PeerState::Live(Box::new(LivePeerState::new(
                 peer_id,
                 tx,
@@ -576,6 +582,7 @@ impl Peer {
             entry: None,
             stats: Default::default(),
             state: Default::default(),
+            connection: ConnectionNo::default(),
             failcount: 0,
             upload_only: false,
             maybe_upload_only: false,
@@ -1151,6 +1158,7 @@ impl Peer {
         Peer {
             addr: self.addr,
             state: PeerState::Dead,
+            connection: ConnectionNo::default(),
             stats: Default::default(),
             outgoing_address: self.outgoing_address,
             listens_at_handle: self.listens_at_handle,
@@ -1274,6 +1282,21 @@ impl PeerState {
     }
 }
 
+/// A connection's number within its torrent, given as the connection is
+/// made, before it dials or is taken; none is ever given twice in a run.
+/// Every cleanup a connection makes as it ends acts only while its peer's
+/// entry still holds this number, so a connection that replaced another at
+/// the same handle keeps what is its own when the other ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConnectionNo(u64);
+
+impl ConnectionNo {
+    /// The number after `made` connections were numbered.
+    pub(crate) fn after(made: u64) -> Self {
+        Self(made + 1)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IncomingConnectionResult {
     #[error("peer already active")]
@@ -1283,6 +1306,18 @@ pub enum IncomingConnectionResult {
 impl Peer {
     pub fn get_state(&self) -> &PeerState {
         &self.state
+    }
+
+    /// The number of the connection the peer has, or had last.
+    pub(crate) fn connection(&self) -> ConnectionNo {
+        self.connection
+    }
+
+    /// Whether the peer's connection, open or opening, is connection
+    /// `connection`.
+    pub(crate) fn holds(&self, connection: ConnectionNo) -> bool {
+        self.connection == connection
+            && matches!(&self.state, PeerState::Connecting(_) | PeerState::Live(_))
     }
 
     pub fn take_state(&mut self, counters: &PeerStates) -> PeerState {
@@ -1335,14 +1370,29 @@ impl Peer {
         &mut self,
         now: Instant,
         counters: &PeerStates,
-    ) -> Option<(PeerRx, PeerTx)> {
+    ) -> Option<(PeerRx, PeerTx, ConnectionNo)> {
         if !self.is_due(now) {
             return None;
         }
         let (tx, rx) = unbounded_channel();
         let tx_2 = tx.clone();
         self.set_state(PeerState::Connecting(tx), counters);
-        Some((rx, tx_2))
+        self.connection = counters.next_connection();
+        Some((rx, tx_2, self.connection))
+    }
+
+    /// A connection we opened, `connection`, becomes the peer's one
+    /// connection in one step: the one it had, if any, is returned to be
+    /// closed and cleared.
+    pub(crate) fn connecting(
+        &mut self,
+        tx: PeerTx,
+        connection: ConnectionNo,
+        counters: &PeerStates,
+    ) -> PeerState {
+        let old = self.set_state(PeerState::Connecting(tx), counters);
+        self.connection = connection;
+        old
     }
 
     pub fn incoming_connection(
@@ -1351,19 +1401,30 @@ impl Peer {
         tx: PeerTx,
         counters: &PeerStates,
         connection_kind: ConnectionKind,
+        connection: ConnectionNo,
     ) -> Result<(), IncomingConnectionResult> {
         if matches!(&self.state, PeerState::Connecting(..) | PeerState::Live(..)) {
             return Err(IncomingConnectionResult::AlreadyActive);
         }
-        match self.take_state(counters) {
-            PeerState::Queued | PeerState::Dead | PeerState::NotNeeded => {
-                let live =
-                    LivePeerState::new(peer_id, tx, connection_kind, &self.stats.counters, false);
-                self.set_state(PeerState::Live(Box::new(live)), counters);
-            }
-            PeerState::Connecting(..) | PeerState::Live(..) => unreachable!(),
-        }
+        self.replace_with_incoming(peer_id, tx, connection_kind, connection, counters);
         Ok(())
+    }
+
+    /// The connection `connection` the peer opened to us becomes its one
+    /// connection, live, in one step: the one it had, open or opening, is
+    /// returned to be closed and cleared.
+    pub(crate) fn replace_with_incoming(
+        &mut self,
+        peer_id: Id20,
+        tx: PeerTx,
+        connection_kind: ConnectionKind,
+        connection: ConnectionNo,
+        counters: &PeerStates,
+    ) -> PeerState {
+        let live = LivePeerState::new(peer_id, tx, connection_kind, &self.stats.counters, false);
+        let old = self.set_state(PeerState::Live(Box::new(live)), counters);
+        self.connection = connection;
+        old
     }
 
     pub fn connecting_to_live(

@@ -124,10 +124,7 @@ impl PeerHandler {
     /// that sends PORT runs a DHT node even without the handshake bit, so
     /// it gets ours (`bt_peer_connection::on_dht_port`).
     pub(super) fn on_dht_port(&self, port: u16) {
-        let news = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "dht_port", |live| live.dht_node_named(port))
+        let news = self.live_mut("dht_port", |live| live.dht_node_named(port))
             .unwrap_or(false);
         if news
             && let Some(dht) = self.dht()
@@ -148,10 +145,7 @@ impl PeerHandler {
         let Some(me) = self.addr.addr() else {
             return;
         };
-        let supported = self
-            .state
-            .peers
-            .with_live(self.addr, |live| live.supports_holepunch)
+        let supported = self.live(|live| live.supports_holepunch)
             .unwrap_or(false);
         if !supported {
             debug!(
@@ -247,6 +241,13 @@ impl PeerHandler {
                 return Ok(());
             }
         };
+        // Another link to the peer replaced this one, and cleared it then
+        // (`TorrentStateLive::replaced`): what the peer holds now is the
+        // other link's.
+        if pe.value().connection() != self.connection {
+            trace!(addr = ?handle, "a replaced link closed");
+            return Ok(());
+        }
         // Whether the connection failed as libtorrent's would, above normal
         // severity (`peer_connection::failed`; see `Error::is_failure`): one
         // the peer closed or left silent once open did not, so an encrypted
@@ -428,19 +429,13 @@ impl PeerHandler {
 
         // A peer that asks without having said it is interested is taken to
         // have said so.
-        let interested = self
-            .state
-            .peers
-            .with_live(self.addr, |live| live.peer_interested);
+        let interested = self.live(|live| live.peer_interested);
         if interested == Some(false) {
             self.tell_choker_interested();
         }
 
         let chunks_per_piece = self.state.lengths.default_chunks_per_piece();
-        let Some(queued) = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "queue_upload", |live| {
+        let Some(queued) = self.live_mut("queue_upload", |live| {
                 live.queue_upload(chunk_info, chunks_per_piece)
             })
         else {
@@ -480,10 +475,7 @@ impl PeerHandler {
     fn on_invalid_request(&self, request: Request) -> anyhow::Result<()> {
         self.swarm().request_event(swarm::RequestEvent::Invalid);
         let peer_chokes_us = self.choked_by_peer();
-        let keep = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "invalid_request", |live| {
+        let keep = self.live_mut("invalid_request", |live| {
                 live.invalid_request(request, peer_chokes_us, |request| {
                     self.answer(Answer::Reject(request));
                 })
@@ -502,9 +494,7 @@ impl PeerHandler {
             trace!(?request, "cancel names no block of the torrent");
             return;
         };
-        self.state
-            .peers
-            .with_live_mut(self.addr, "cancel_upload", |live| {
+        self.live_mut("cancel_upload", |live| {
                 live.cancel_upload(&chunk)
             });
     }
@@ -513,9 +503,7 @@ impl PeerHandler {
     /// `peer_connection::set_upload_only`). Whether the connection is still
     /// of use is decided where interest is: the requester looks again.
     pub(super) fn on_upload_only(&self, upload_only: bool) {
-        self.state
-            .peers
-            .with_live_mut(self.addr, "upload_only", |live| {
+        self.live_mut("upload_only", |live| {
                 live.set_upload_only(upload_only)
             });
         self.on_bitfield_notify.notify_waiters();
@@ -532,9 +520,7 @@ impl PeerHandler {
                 .shared
                 .info_hashes
                 .for_peer(self.speaks_v2.load(Ordering::Relaxed));
-            self.state
-                .peers
-                .with_live_mut(self.addr, "send_allowed_fast", |live| {
+            self.live_mut("send_allowed_fast", |live| {
                     live.send_allowed_fast(
                         ip,
                         info_hash,
@@ -569,9 +555,7 @@ impl PeerHandler {
         {
             return Ok(());
         }
-        self.state
-            .peers
-            .with_live_mut(self.addr, "on_allowed_fast", |live| {
+        self.live_mut("on_allowed_fast", |live| {
                 if !live.allowed_fast_from_peer.contains(&piece) {
                     live.allowed_fast_from_peer.push(piece);
                 }
@@ -596,9 +580,7 @@ impl PeerHandler {
         {
             return Ok(());
         }
-        self.state
-            .peers
-            .with_live_mut(self.addr, "on_suggest", |live| live.suggest(piece));
+        self.live_mut("on_suggest", |live| live.suggest(piece));
         Ok(())
     }
 
@@ -668,9 +650,7 @@ impl PeerHandler {
 
     /// Whether the connection speaks the fast extension.
     pub(super) fn speaks_fast(&self) -> bool {
-        self.state
-            .peers
-            .with_live(self.addr, |live| live.fast)
+        self.live(|live| live.fast)
             .unwrap_or(false)
     }
 
@@ -709,10 +689,7 @@ impl PeerHandler {
             anyhow::bail!("PEX message of {len} bytes, past {MAX_PEX_MESSAGE_LEN}");
         }
         let from_local = self.addr.ip().is_some_and(is_local);
-        let news = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "pex_named", |live| {
+        let news = self.live_mut("pex_named", |live| {
                 if !live.pex_arrived(tokio::time::Instant::now()) {
                     anyhow::bail!("PEX messages too frequent");
                 }

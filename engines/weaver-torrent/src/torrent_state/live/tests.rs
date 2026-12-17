@@ -292,8 +292,14 @@ impl Harness {
             .peers
             .with_live(addr, peer::LivePeerState::upload_ledger)
             .unwrap();
+        let connection = self
+            .live
+            .peers
+            .with_peer(addr, peer::Peer::connection)
+            .unwrap();
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: true,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),

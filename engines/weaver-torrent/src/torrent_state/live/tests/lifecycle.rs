@@ -73,12 +73,13 @@ impl Harness {
         let link = seeds.link(0).unwrap();
         let addr = link.handle();
         let (rx, tx) = self.peers.admit_web_seed(addr).unwrap();
-        let counters = self
+        let (counters, connection) = self
             .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
+            .with_peer(addr, |p| (p.stats.counters.clone(), p.connection()))
             .unwrap();
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -648,7 +649,7 @@ impl Harness {
     fn dialling(&self, addr: &str) -> PeerHandler {
         let addr: SocketAddr = addr.parse().unwrap();
         self.peers.add_peer(addr, PeerSourceFlag::Tracker);
-        let (dialled, _rx, tx) = self
+        let (dialled, _rx, tx, connection) = self
             .peers
             .connect_next(tokio::time::Instant::now())
             .unwrap();
@@ -659,6 +660,7 @@ impl Harness {
             .unwrap();
         PeerHandler {
             addr: addr.into(),
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),

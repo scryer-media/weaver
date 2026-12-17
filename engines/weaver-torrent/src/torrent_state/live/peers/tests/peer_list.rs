@@ -41,7 +41,7 @@ fn the_connected_addresses_kept_empty_once_every_connection_closes() {
             match r % 9 {
                 0 | 1 => peers.add_peer(a, PeerSourceFlag::Tracker),
                 2 => {
-                    if let Some((handle, rx, tx)) = peers.connect_next(at) {
+                    if let Some((handle, rx, tx, _)) = peers.connect_next(at) {
                         keep.push((handle.into(), rx, tx));
                     }
                 }
@@ -236,7 +236,7 @@ fn index_run(seed: u64) {
             }
             5 | 6 => {
                 let q = query_times(at)[usize::try_from((r >> 8) % 4).unwrap()];
-                if let Some((addr, rx, tx)) = peers.connect_next(q) {
+                if let Some((addr, rx, tx, _)) = peers.connect_next(q) {
                     picked += 1;
                     conns.push((addr.into(), rx, tx));
                 }
@@ -1124,6 +1124,7 @@ fn a_later_entry_gives_a_listed_peer_where_it_listens() {
             crate::core::hash_id::Id20::new([1; 20]),
             tokio::sync::mpsc::unbounded_channel().0,
             crate::stream_connect::ConnectionKind::Tcp,
+            Default::default(),
         )
         .idle()
     };

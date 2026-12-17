@@ -516,7 +516,7 @@ where
     let mut kept = Vec::new();
     let mut opening = Vec::new();
     let found = loop {
-        while let Some((addr, _, _)) = peers.connect_next(Instant::now()) {
+        while let Some((addr, ..)) = peers.connect_next(Instant::now()) {
             let answer = ask(addr, &peers);
             asking.push(async move { (addr, answer.await) });
         }

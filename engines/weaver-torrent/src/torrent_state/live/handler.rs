@@ -218,10 +218,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // has not may only say it is a seed (libtorrent
         // `peer_connection::incoming_have` and `on_receive_data`).
         if self.counters.fetched_bytes.load(Ordering::Relaxed) > 0
-            && self
-                .state
-                .peers
-                .with_live(self.addr, |live| live.seeder)
+            && self.live(|live| live.seeder)
                 .unwrap_or(false)
         {
             self.state.seen_complete(tokio::time::Instant::now());
@@ -269,7 +266,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         let supports_dht = handshake.supports_dht();
         if !self
             .state
-            .set_peer_live(self.addr, handshake, ckind, &self.upload, &self.requests)
+            .set_peer_live(
+                self.addr,
+                self.connection,
+                handshake,
+                ckind,
+                &self.upload,
+                &self.requests,
+            )
         {
             return Err(crate::Error::Disconnect.into());
         }
@@ -288,9 +292,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // request and piece timeouts (libtorrent `peer_connection::second_tick`
         // snubs and times out only a peer it reads, `bw_network`).
         let gate = |waiting: bool| {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "download quota", |live| {
+            self.live_mut("download quota", |live| {
                     live.set_waiting_for_download_quota(waiting)
                 })
         };
@@ -350,9 +352,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn download_wanted(&self) -> u64 {
-        self.state
-            .peers
-            .with_live(self.addr, LivePeerState::download_wanted)
+        self.live(LivePeerState::download_wanted)
             .unwrap_or(0)
     }
 
@@ -469,15 +469,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             "a web seed sent an extended handshake"
         );
         if let Some(client_name) = hs.v.as_ref().and_then(format_peer_client_name) {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "update peer client name", |live| {
+            self.live_mut("update peer client name", |live| {
                     live.client_name = Some(client_name);
                 });
         }
-        self.state
-            .peers
-            .with_live_mut(self.addr, "update peer holepunch support", |live| {
+        self.live_mut("update peer holepunch support", |live| {
                 let holepunch = hs.m.ut_holepunch.is_some();
                 if live.supports_holepunch != holepunch {
                     live.supports_holepunch = holepunch;
@@ -498,9 +494,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if let Some(ago) = hs.complete_ago.and_then(|ago| u64::try_from(ago).ok())
             && let Some(at) = tokio::time::Instant::now().checked_sub(Duration::from_secs(ago))
         {
-            self.state
-                .peers
-                .with_live_mut(self.addr, "complete_ago", |live| {
+            self.live_mut("complete_ago", |live| {
                     live.last_seen_complete = Some(at)
                 });
         }

@@ -164,12 +164,13 @@ impl TorrentStateLive {
         _held: Held,
     ) -> crate::Result<()> {
         let addr = link.handle();
-        let counters = self
+        let (counters, connection) = self
             .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
+            .with_peer(addr, |p| (p.stats.counters.clone(), p.connection()))
             .ok_or(Error::BugPeerNotFound)?;
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
