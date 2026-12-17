@@ -402,7 +402,6 @@ impl TorrentStateLive {
             .expect("a moving connection has a home");
         let rx = rx.take().expect("the connection's queue is taken once");
         let run = state.clone();
-        drop(replaced);
         let moved = async move {
             let _token_guard = token_guard;
             let _held = _held;

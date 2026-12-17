@@ -453,7 +453,7 @@ async fn an_incoming_connection_at_the_cap_replaces_the_oldest_connect_while_man
     for addr in ["203.0.113.1:6881", "203.0.113.2:6881"] {
         h.peers.add_peer(sock(addr), PeerSourceFlag::Tracker);
         let (addr, rx, tx, _) = h.peers.connect_next(tokio::time::Instant::now()).unwrap();
-        held.push(h.hold(addr.into(), &tx));
+        held.push(h.hold(addr, &tx));
         connects.push((addr, rx));
         tokio::time::advance(Duration::from_secs(1)).await;
     }
@@ -478,7 +478,7 @@ async fn an_incoming_connection_at_the_cap_replaces_the_oldest_connect_while_man
     assert!(!asked_to_close(newer_rx));
     assert!(live.iter_mut().all(|rx| !asked_to_close(rx)));
     assert!(!h.holds_place("203.0.113.1:6881"));
-    assert!(h.places.lock().contains_key(&PeerHandle::from(*newer)));
+    assert!(h.places.lock().contains_key(&(*newer)));
     assert!(h.holds_place("192.0.2.1:6881"));
     assert_eq!(h.connections(), (10, 10));
 }

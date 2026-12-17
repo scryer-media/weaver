@@ -404,7 +404,7 @@ pub(crate) async fn keep_late_incoming(
             Ok(Fetched::Kept(handed) | Fetched::Metadata(_, Some(handed))) => kept.add(handed),
             Ok(Fetched::Opening(rest)) => opening.push(Box::pin(async move { (addr, rest.await) })),
             Ok(Fetched::Metadata(_, None) | Fetched::Evicted | Fetched::LetGo) => {
-                peers.close(PeerHandle::from(addr), Instant::now(), false);
+                peers.close(addr, Instant::now(), false);
             }
             Err(e) => failed(&peers, addr, &e, &()),
         }

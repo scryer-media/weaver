@@ -463,7 +463,9 @@ fn msg_dropped(msg: &I2pPex<ByteBufOwned>) -> Vec<I2pHash> {
     let at = body.windows(7).position(|w| w == b"dropped").unwrap() + 7;
     let colon = at + body[at..].iter().position(|&b| b == b':').unwrap();
     body[colon + 1..body.len() - 1]
-        .chunks_exact(32)
-        .map(|c| I2pHash(c.try_into().unwrap()))
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|c| I2pHash(*c))
         .collect()
 }

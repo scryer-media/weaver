@@ -42,7 +42,7 @@ fn the_connected_addresses_kept_empty_once_every_connection_closes() {
                 0 | 1 => peers.add_peer(a, PeerSourceFlag::Tracker),
                 2 => {
                     if let Some((handle, rx, tx, _)) = peers.connect_next(at) {
-                        keep.push((handle.into(), rx, tx));
+                        keep.push((handle, rx, tx));
                     }
                 }
                 3 => {
@@ -238,7 +238,7 @@ fn index_run(seed: u64) {
                 let q = query_times(at)[usize::try_from((r >> 8) % 4).unwrap()];
                 if let Some((addr, rx, tx, _)) = peers.connect_next(q) {
                     picked += 1;
-                    conns.push((addr.into(), rx, tx));
+                    conns.push((addr, rx, tx));
                 }
             }
             7 => {

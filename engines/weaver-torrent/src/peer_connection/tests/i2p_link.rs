@@ -342,7 +342,10 @@ async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
     extension_handshake(&mut read).await;
     // The peer names i2p_pex as 7.
     let theirs = b"d1:md7:i2p_pexi7eee";
-    write.write_u32(theirs.len() as u32 + 2).await.unwrap();
+    write
+        .write_u32(u32::try_from(theirs.len()).unwrap() + 2)
+        .await
+        .unwrap();
     write.write_all(&[20, 0]).await.unwrap();
     write.write_all(theirs).await.unwrap();
     named.notified().await;

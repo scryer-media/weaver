@@ -640,11 +640,11 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     let newcomer = checked.peer;
     let added = other_live.add_incoming_peer(checked, slot, None).unwrap();
     assert!(matches!(added, AddIncomingPeerResult::Added));
-    session.settle_over_limit(&other_live, newcomer.into());
+    session.settle_over_limit(&other_live, newcomer);
 
     // It holds a place under the cap, the fullest torrent one connection
     // fewer, and the slack's place is free again.
-    assert!(!other_live.exceeds_limit(newcomer.into(), slots));
+    assert!(!other_live.exceeds_limit(newcomer, slots));
     assert_eq!(fullest_live.connections().0, 1);
     assert_eq!(slots.in_use(), 2);
     assert!(slots.exceeds_limit(&slots.try_accept().unwrap()));
@@ -2317,7 +2317,8 @@ async fn a_kept_fetch_connection_is_kept_alive_while_its_torrent_checks() {
     let handle = added.unwrap().into_handle().unwrap();
     assert!(handle.shared.fetch_connections.is_keeping());
 
-    let interval = PeerConnectionOptions::default().keep_alive_interval();
+    let interval = PeerConnectionOptions::default()
+        .keep_alive_interval_over(crate::stream_connect::ConnectionKind::Tcp);
     let keepalive = |msg: &Message| matches!(msg, Message::KeepAlive);
     let mut at = Vec::new();
     for _ in 0..3 {
