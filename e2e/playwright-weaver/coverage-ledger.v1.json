@@ -22,6 +22,11 @@
       "oracle": "browser"
     },
     {
+      "path": "/upload",
+      "owner": "posting",
+      "oracle": "browser"
+    },
+    {
       "path": "/logs",
       "owner": "ui-runtime-observability",
       "oracle": "browser"
@@ -1097,6 +1102,72 @@
       "owner": "torrents",
       "oracle": "unit-only",
       "rationale": "The server API tests cover it; no release spec calls it."
+    },
+    {
+      "name": "addTorrentWebSeeds",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests add web seeds to a torrent and check that a seed URL's credentials are redacted below Admin."
+    },
+    {
+      "name": "editTorrentWebSeed",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests edit a torrent's web seed and refuse an edit of one it does not hold."
+    },
+    {
+      "name": "removeTorrentWebSeeds",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "The server API tests remove a torrent's web seeds and refuse the change from a Read key."
+    },
+    {
+      "name": "createPostingJob",
+      "owner": "posting",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "savePostingDefaults",
+      "owner": "posting",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "pauseUploadJob",
+      "owner": "posting",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "resumeUploadJob",
+      "owner": "posting",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "cancelUploadJob",
+      "owner": "posting",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "removeUploadJob",
+      "owner": "torrent-upload",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "savePostingProfile",
+      "owner": "posting",
+      "oracle": "unit-only",
+      "rationale": "The posting service tests save profiles, apply their servers to jobs and refuse a profile naming a deleted server."
+    },
+    {
+      "name": "deletePostingProfile",
+      "owner": "posting",
+      "oracle": "unit-only",
+      "rationale": "The posting service tests delete a profile and leave the others."
+    },
+    {
+      "name": "setServerPostingAllowed",
+      "owner": "posting",
+      "oracle": "unit-only",
+      "rationale": "The posting gate allows its servers through updateServer; the server API tests turn this flag on and off and refuse an unknown server."
     }
   ],
   "behaviors": [

@@ -4334,6 +4334,32 @@ async fn a_profiles_servers_apply_unless_the_job_gives_its_own() {
     service.shutdown().await;
 }
 
+// Deleting a profile removes it and only it, and says whether there was one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_profile_removes_only_it() {
+    let a = Server::start();
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), Some(pair_client((&a, 1), (&b, 1), true)));
+    let service = instance.start(true).await;
+    for name in ["kept", "gone"] {
+        service
+            .save_profile(name.to_owned(), PostingSettings::default(), Vec::new())
+            .await
+            .unwrap();
+    }
+    assert!(service.delete_profile("gone".to_owned()).await.unwrap());
+    let names: Vec<String> = service
+        .profiles()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|profile| profile.name)
+        .collect();
+    assert_eq!(names, vec!["kept".to_owned()]);
+    assert!(!service.delete_profile("gone".to_owned()).await.unwrap());
+    service.shutdown().await;
+}
+
 // A profile that lists a server twice is refused at save; one that lists a
 // server since deleted is refused when a job is planned or made from it,
 // naming that server, unless the job gives its own list.

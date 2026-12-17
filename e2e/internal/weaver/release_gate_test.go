@@ -502,7 +502,9 @@ func TestWeaverCoverageLedgerOwnersAreRegistered(t *testing.T) {
 		t.Fatalf("coverage ledger version = %d, want 1", ledger.Version)
 	}
 
-	owners := map[string]struct{}{"existing-download-pipeline": {}}
+	// The posting gate runs on its own, outside the release flows, and owns
+	// what it exercises.
+	owners := map[string]struct{}{"existing-download-pipeline": {}, "posting": {}}
 	for _, spec := range weaverReleaseFlowSpecs {
 		owners[spec.Name] = struct{}{}
 	}

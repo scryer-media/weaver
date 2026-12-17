@@ -1315,3 +1315,55 @@ async fn set_server_posting_allowed_changes_only_the_allow() {
     assert_has_errors(&missing);
     assert!(format!("{:?}", missing.errors).contains("NOT_FOUND"));
 }
+
+#[tokio::test]
+async fn set_server_posting_allowed_turns_posting_on_and_off() {
+    let h = TestHarness::new().await;
+    let resp = h
+        .execute(
+            r#"mutation {
+                addServer(input: {
+                    host: "news.example.com",
+                    port: 119,
+                    tls: false,
+                    connections: 4,
+                    active: false
+                }) { id postingAllowed }
+            }"#,
+        )
+        .await;
+    assert_no_errors(&resp);
+    let added = &response_data(&resp)["addServer"];
+    let id = added["id"].as_u64().unwrap();
+    assert_eq!(added["postingAllowed"].as_bool(), Some(false));
+
+    for allowed in [true, false] {
+        let resp = h
+            .execute(&format!(
+                "mutation {{ setServerPostingAllowed(id: {id}, allowed: {allowed}) {{ id postingAllowed }} }}"
+            ))
+            .await;
+        assert_no_errors(&resp);
+        let set = &response_data(&resp)["setServerPostingAllowed"];
+        assert_eq!(set["id"].as_u64(), Some(id));
+        assert_eq!(set["postingAllowed"].as_bool(), Some(allowed));
+        let resp = h
+            .execute(&format!("{{ server(id: {id}) {{ postingAllowed }} }}"))
+            .await;
+        assert_no_errors(&resp);
+        assert_eq!(
+            response_data(&resp)["server"]["postingAllowed"].as_bool(),
+            Some(allowed)
+        );
+    }
+
+    let resp = h
+        .execute("mutation { setServerPostingAllowed(id: 999, allowed: true) { id } }")
+        .await;
+    assert_eq!(resp.errors.len(), 1);
+    assert!(
+        format!("{:?}", resp.errors[0].extensions).contains("NOT_FOUND"),
+        "{:?}",
+        resp.errors
+    );
+}
