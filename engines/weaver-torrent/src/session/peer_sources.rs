@@ -270,7 +270,9 @@ impl FetchPhase {
         let may_serve = results()
             .filter_map(|r| r?.as_ref().ok())
             .flat_map(|ok| &ok.peers)
-            .any(|peer| !unable.contains(peer));
+            // A peer with no address is never found unable: one named keeps
+            // the fetch on its trackers.
+            .any(|peer| peer.addr().is_none_or(|addr| !unable.contains(&addr)));
         let done = results().any(|r| matches!(r, Some(Ok(_))))
             || results().all(|r| matches!(r, Some(Err(_))));
         match (done && !may_serve, discovery) {

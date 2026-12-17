@@ -798,6 +798,19 @@ impl PeerStates {
     /// row does not hold, whoever names it.
     pub(crate) fn on_networks(mut self, networks: Networks) -> Self {
         self.networks = networks;
+        // A paused list carried into the run keeps only the kinds the row
+        // holds.
+        let off: Vec<PeerHandle> = self
+            .states
+            .iter()
+            .map(|e| *e.key())
+            .filter(|handle| handle.network().is_some_and(|n| !networks.holds(n)))
+            .collect();
+        for handle in off {
+            if let Some((_, peer)) = self.states.remove(&handle) {
+                self.erased(handle, &peer);
+            }
+        }
         self
     }
 

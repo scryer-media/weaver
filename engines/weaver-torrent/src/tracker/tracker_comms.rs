@@ -1271,10 +1271,35 @@ pub struct AnnounceOk {
     pub leechers: Option<u32>,
     /// Downloads the tracker has seen finish (`downloaded`).
     pub downloaded: Option<u32>,
-    /// The peers with an address the answer named.
-    pub peers: Vec<SocketAddr>,
+    /// The peers the answer named, each of its kind.
+    pub peers: Vec<AnnouncedPeer>,
     /// The tracker's `warning message` (libtorrent `announce_entry::message`).
     pub warning: Option<String>,
+}
+
+/// A peer a tracker's answer named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnnouncedPeer {
+    /// A peer at an IP address.
+    Addr(SocketAddr),
+    /// A peer on I2P. Its destination is not given out.
+    I2p,
+}
+
+impl AnnouncedPeer {
+    /// Its address, for one that has one.
+    pub fn addr(self) -> Option<SocketAddr> {
+        match self {
+            Self::Addr(addr) => Some(addr),
+            Self::I2p => None,
+        }
+    }
+}
+
+impl From<SocketAddr> for AnnouncedPeer {
+    fn from(addr: SocketAddr) -> Self {
+        Self::Addr(addr)
+    }
 }
 
 /// Why an announce was not accepted, as libtorrent tells them apart.
@@ -2695,7 +2720,7 @@ impl TrackerComms {
                     peers: announced
                         .peers
                         .iter()
-                        .filter_map(|peer| peer.addr())
+                        .filter_map(|peer| peer.announced())
                         .collect(),
                     warning: announced.warning,
                 };

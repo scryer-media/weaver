@@ -275,3 +275,48 @@ fn a_hostless_peer_the_book_does_not_name_is_not_taken() {
     assert_eq!(book.intern(i2p_endpoint(2)), None);
     assert!(book.endpoint(current).is_some());
 }
+
+// A paused list carried into a run keeps only the kinds the run's networks
+// row holds, and lets the book entries of the rest go.
+#[test]
+fn a_carried_list_keeps_only_the_kinds_its_row_holds() {
+    let book = Arc::new(crate::peer_book::PeerBook::new(8));
+    let on_i2p = make_peer_states()
+        .on_networks(crate::session::Networks::I2P)
+        .in_book(Arc::clone(&book));
+    let i2p = book.intern(i2p_endpoint(0)).unwrap();
+    on_i2p.add_peer(i2p, PeerSourceFlag::Tracker);
+    let public = make_peer_states();
+    let addr = peer_addr(1);
+    public.add_peer(addr, PeerSourceFlag::Tracker);
+    let mut carried = on_i2p.idle_list();
+    carried.peers.extend(public.idle_list().peers);
+    drop((on_i2p, public));
+    assert_eq!(book.len(), 1);
+
+    let run = |list: PeerList, networks| {
+        PeerStates::founded_on(
+            list,
+            Default::default(),
+            u32::try_from(TOTAL_PIECES).unwrap(),
+        )
+        .in_book(Arc::clone(&book))
+        .on_networks(networks)
+    };
+    let mut again = carried.peers.iter().map(Peer::idle).collect::<Vec<_>>();
+    let on_ip = run(carried, crate::session::Networks::PUBLIC);
+    assert!(on_ip.with_peer(addr.into(), |_| ()).is_some());
+    assert!(on_ip.with_peer(i2p, |_| ()).is_none());
+    drop(on_ip);
+    assert_eq!(book.len(), 1, "the second copy still holds it");
+
+    let list = PeerList {
+        peers: std::mem::take(&mut again),
+        ..PeerList::default()
+    };
+    let on_i2p = run(list, crate::session::Networks::I2P);
+    assert!(on_i2p.with_peer(i2p, |_| ()).is_some());
+    assert!(on_i2p.with_peer(addr.into(), |_| ()).is_none());
+    drop(on_i2p);
+    assert_eq!(book.len(), 0);
+}

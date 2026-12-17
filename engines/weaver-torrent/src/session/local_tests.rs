@@ -1086,11 +1086,18 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: ports.iter().copied().map(peer).collect(),
+                peers: ports.iter().copied().map(peer).map(Into::into).collect(),
                 warning: None,
             }),
         }),
         ..Default::default()
+    };
+    let answered_i2p = |ports: &[u16]| {
+        let mut table = answered(ports);
+        if let Some(Ok(ok)) = table.last.as_mut().map(|l| &mut l.result) {
+            ok.peers.push(crate::AnnouncedPeer::I2p);
+        }
+        table
     };
     let failed = || TrackerAnnounce {
         last: Some(LastAnnounce {
@@ -1147,6 +1154,9 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         ),
         // A peer found unable that no answer named settles nothing.
         (vec![unasked()], unable(&[1]), true, Trackers),
+        // An I2P peer named is never found unable: it keeps the fetch on its
+        // trackers.
+        (vec![answered_i2p(&[1])], unable(&[1]), false, Trackers),
     ] {
         assert_eq!(
             FetchPhase::of(&table, &unable, discovery),
@@ -1177,7 +1187,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: vec![peer],
+                peers: vec![peer.into()],
                 warning: None,
             }),
         }),
@@ -1240,7 +1250,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: vec![listen],
+                peers: vec![listen.into()],
                 warning: None,
             }),
         }),
@@ -1292,7 +1302,7 @@ fn answered_naming(peers: Vec<std::net::SocketAddr>) -> Vec<crate::TrackerAnnoun
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers,
+                peers: peers.into_iter().map(Into::into).collect(),
                 warning: None,
             }),
         }),

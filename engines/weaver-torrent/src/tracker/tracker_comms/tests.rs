@@ -2315,7 +2315,7 @@ async fn an_answer_hands_on_every_peer_it_names_of_both_families() {
             seeders: Some(7),
             leechers: Some(12),
             downloaded: None,
-            peers: expected,
+            peers: expected.iter().copied().map(Into::into).collect(),
             warning: None,
         })
     );

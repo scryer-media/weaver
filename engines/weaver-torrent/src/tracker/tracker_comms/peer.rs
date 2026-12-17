@@ -51,6 +51,15 @@ impl TrackerPeer {
         }
     }
 
+    /// What the operator is shown of it.
+    pub fn announced(self) -> Option<super::AnnouncedPeer> {
+        match self {
+            Self::Addr(addr) => Some(super::AnnouncedPeer::Addr(addr)),
+            Self::I2p(_) => Some(super::AnnouncedPeer::I2p),
+            Self::Rtc(signal) => match signal {},
+        }
+    }
+
     /// Its address, for one that has one.
     pub fn addr(self) -> Option<SocketAddr> {
         match self {
@@ -78,5 +87,10 @@ mod tests {
         let i2p = TrackerPeer::I2p(I2pHash([7; 32]));
         assert_eq!(i2p.handle(), None);
         assert_eq!(i2p.addr(), None);
+        assert_eq!(
+            TrackerPeer::from(addr).announced(),
+            Some(crate::tracker::AnnouncedPeer::Addr(addr))
+        );
+        assert_eq!(i2p.announced(), Some(crate::tracker::AnnouncedPeer::I2p));
     }
 }
