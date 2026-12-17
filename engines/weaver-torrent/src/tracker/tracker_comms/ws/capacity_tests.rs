@@ -252,6 +252,34 @@ async fn full_budget_reaches_the_row() {
 }
 
 #[tokio::test]
+async fn unanswered_ping_retires_the_silent_socket() {
+    use tokio::io::AsyncReadExt;
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(0));
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint, downloading(), &token).await;
+    let mut stream = tokio::select! {
+        _=peers.next()=>panic!("unexpected peer"),
+        s=handshake(&listener)=>s,
+    };
+    let first = message(&mut stream).await;
+    stream.send(answer(&first)).await.unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    tokio::time::pause();
+    let mut raw = stream.into_inner();
+    let mut ping = [0; 6];
+    raw.read_exact(&mut ping).await.unwrap();
+    assert_eq!(ping[0], 0x89);
+    // Read raw bytes so the tracker never automatically sends a pong.
+    assert_eq!(
+        raw.read(&mut ping).await.unwrap(),
+        0,
+        "another ping on a dead stream"
+    );
+    token.cancel();
+}
+
+#[tokio::test]
 async fn periodic_with_no_free_slots_still_announces() {
     full_route(false).await;
 }

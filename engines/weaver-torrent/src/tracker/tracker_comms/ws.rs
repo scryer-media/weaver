@@ -925,6 +925,7 @@ impl Actor {
                 })?;
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
+        let mut awaiting_pong = false;
         let mut sweep = send_at + COMPLETION_TIMEOUT;
         let mut read_at = send_at;
         let mut bad = 0;
@@ -951,9 +952,13 @@ impl Actor {
                     sweep = Instant::now() + COMPLETION_TIMEOUT;
                 }
                 _ = tokio::time::sleep_until(ping) => {
+                    if awaiting_pong {
+                        return Err(CloseReason::Timeout.into());
+                    }
                     let write = stream.send(Message::Ping(Default::default()));
                     tokio::time::timeout(COMPLETION_TIMEOUT, write).await??;
-                    ping = Instant::now() + FLOOR;
+                    awaiting_pong = true;
+                    ping = Instant::now() + COMPLETION_TIMEOUT;
                 }
                 _ = tokio::time::sleep_until(send_at), if !self.answers.is_empty() && (prefer_answer || self.regular.is_empty()) => {
                     if let Some(text) = self.next_answer() {
@@ -977,6 +982,7 @@ impl Actor {
                 }, if reading.is_some() => {
                     let _message = reading.take();
                     let Some(packet) = packet else { break };
+                    awaiting_pong = false;
                     ping = Instant::now() + FLOOR;
                     read_at = Instant::now() + Duration::from_millis(10);
                     let msg = match packet? {
