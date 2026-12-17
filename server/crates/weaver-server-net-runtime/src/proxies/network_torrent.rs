@@ -44,6 +44,10 @@ impl TorrentLeg {
             route: self.route.clone(),
         })
     }
+    /// The I2P leg the leg's dials end at, when its exit is one.
+    pub fn i2p(&self) -> Option<Arc<weaver_tunnel::i2p::I2pTunnelProvider>> {
+        self.dialer().i2p()
+    }
     // The bridge onto the leg's stage its trackers and metainfo ride, started
     // the first time it is asked for. Their dials take the tunnel's reserve.
     pub fn bridge(&self) -> Result<PathBridge, String> {
@@ -282,6 +286,9 @@ impl Dialer for PinnedMember {
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
         self.current().ok()?.inbound()
     }
+    fn i2p(self: Arc<Self>) -> Option<Arc<weaver_tunnel::i2p::I2pTunnelProvider>> {
+        self.current().ok()?.i2p()
+    }
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
@@ -359,6 +366,9 @@ impl Dialer for Carried {
             inbound,
             carried: self,
         }))
+    }
+    fn i2p(self: Arc<Self>) -> Option<Arc<weaver_tunnel::i2p::I2pTunnelProvider>> {
+        Arc::clone(&self.stage).i2p()
     }
     fn bind_local_udp(
         &self,

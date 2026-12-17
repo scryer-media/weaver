@@ -960,7 +960,7 @@ impl Last<'_> {
 
 // How far one path goes. The route alone reaches the target, and a pool
 // carries it there. A proxy reaches the target when one is given; otherwise
-// an SSH or WireGuard tunnel comes up, and a stream proxy carries a
+// an SSH or WireGuard tunnel or an I2P session comes up, and a stream proxy carries a
 // connection to a DNS server it resolves with or, with none, answers at its
 // endpoint.
 fn last<'a>(
@@ -1004,7 +1004,10 @@ fn last<'a>(
             ProxyTestPass::Forwarded,
         ));
     }
-    if matches!(profile.kind, ProxyKind::Ssh | ProxyKind::WireGuard) {
+    if matches!(
+        profile.kind,
+        ProxyKind::Ssh | ProxyKind::WireGuard | ProxyKind::I2p
+    ) {
         return Ok(Last::Prepare {
             stage: top,
             endpoint: (profile.host.clone(), profile.port),

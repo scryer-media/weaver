@@ -2108,6 +2108,7 @@ fn leg(kind: LegKind) -> OpenLeg {
         http,
         leg: None,
         tunnels: None,
+        i2p: None,
     }
 }
 

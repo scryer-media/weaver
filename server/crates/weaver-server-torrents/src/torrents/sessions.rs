@@ -296,6 +296,9 @@ pub struct OpenLeg {
     /// The path each of the session's live TCP peer connections rides, on a
     /// leg whose sockets are its dialer's.
     pub tunnels: Option<Arc<PeerTunnels>>,
+    /// The I2P leg the factory's dials end at, when the leg's exit is one:
+    /// the handle a session reaches peers by destination through.
+    pub i2p: Option<Arc<weaver_tunnel::i2p::I2pTunnelProvider>>,
 }
 
 impl OpenLeg {
@@ -333,6 +336,7 @@ impl OpenLeg {
         });
         let http = tracker_client(&kind, Arc::clone(&dialer), bridge, seeds)?;
         let names: Arc<dyn Resolver> = Arc::new(LegNames(Arc::clone(&dialer)));
+        let i2p = Arc::clone(&dialer).i2p();
         Ok(Self {
             shape: kind.shape(Some(&dialer)),
             factory,
@@ -348,6 +352,7 @@ impl OpenLeg {
             kind,
             leg,
             tunnels,
+            i2p,
         })
     }
 }

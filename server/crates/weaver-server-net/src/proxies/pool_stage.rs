@@ -1160,6 +1160,9 @@ impl Dialer for MemberPin {
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::pipe::Inbound>> {
         Arc::clone(&self.member.dialer).inbound()
     }
+    fn i2p(self: Arc<Self>) -> Option<Arc<weaver_tunnel::i2p::I2pTunnelProvider>> {
+        Arc::clone(&self.member.dialer).i2p()
+    }
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,

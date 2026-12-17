@@ -467,6 +467,7 @@ impl Routes for FakeRoutes {
             http,
             leg,
             tunnels: None,
+            i2p: None,
         })
     }
 

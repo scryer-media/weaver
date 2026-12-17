@@ -190,6 +190,36 @@ impl SamBridgeDouble {
         Arc::new(DoubleTransport(self.clone()))
     }
 
+    /// The bridge on a loopback port, for a leg that reaches it through
+    /// real hops. Each connection is a new bridge connection, recorded as
+    /// one to the port; while the bridge is unreachable it is closed at
+    /// once. The port closes when the returned handle is closed or dropped.
+    pub async fn listen(&self) -> SamListening {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port for the bridge double");
+        let addr = listener.local_addr().expect("the bridge double's port");
+        let bridge = self.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut reachable = true;
+                bridge.state.send_modify(|state| {
+                    state.connects.push((addr.ip().to_string(), addr.port()));
+                    reachable = !state.unreachable;
+                });
+                if !reachable {
+                    continue;
+                }
+                let (mut client, server) = tokio::io::duplex(PIPE);
+                tokio::spawn(bridge.clone().serve(server));
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut tcp, &mut client).await;
+                });
+            }
+        });
+        SamListening { addr, task }
+    }
+
     /// Reads what the bridge has seen and holds.
     pub fn state<R>(&self, read: impl FnOnce(&BridgeState) -> R) -> R {
         read(&self.state.borrow())
@@ -573,6 +603,26 @@ async fn ended(end: &mut watch::Receiver<bool>) {
 fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split(' ')
         .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// A bridge double's loopback port.
+pub struct SamListening {
+    pub addr: std::net::SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SamListening {
+    /// Closes the port: a connection to it is refused from then on.
+    pub async fn close(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for SamListening {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 struct DoubleTransport(SamBridgeDouble);
