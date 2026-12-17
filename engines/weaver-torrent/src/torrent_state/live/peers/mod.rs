@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use crate::session::Networks;
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
@@ -205,6 +206,9 @@ pub(crate) struct PeerStates {
     // What connect candidates are ordered by beyond the peers themselves;
     // see [`Self::connect_next`].
     connect_order: ConnectOrder,
+    // The torrent's row of the networks table: [`Self::admit`] takes no
+    // peer of a kind it does not hold.
+    networks: Networks,
     // The peers never connected to that the last saved list picked; see
     // [`ResumePicks`].
     resume_picks: ResumePicks,
@@ -760,6 +764,7 @@ impl PeerStates {
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
             connect_order,
+            networks: Networks::PUBLIC,
             resume_picks: list.resume_picks,
         };
         for mut peer in list.peers {
@@ -775,6 +780,13 @@ impl PeerStates {
     /// holds from the next.
     pub fn allowing_multiple_connections_per_ip(mut self, allow: Arc<AtomicBool>) -> Self {
         self.allow_multiple_connections_per_ip = allow;
+        self
+    }
+
+    /// The list of a torrent on `networks`: it takes no peer of a kind the
+    /// row does not hold, whoever names it.
+    pub(crate) fn on_networks(mut self, networks: Networks) -> Self {
+        self.networks = networks;
         self
     }
 
@@ -1534,6 +1546,14 @@ impl PeerStates {
         newcomer: impl FnOnce() -> Option<Peer>,
     ) -> Admitted<R> {
         let _admission = self.admission.lock();
+        // A peer of a network the torrent is not on is never taken, from
+        // any source and in either direction.
+        if handle
+            .network()
+            .is_some_and(|network| !self.networks.holds(network))
+        {
+            return Admitted::Refused;
+        }
         // The list's index is keyed by address: a peer with none of its own
         // is not taken yet.
         let Some(addr) = handle.addr() else {

@@ -373,8 +373,7 @@ pub(crate) async fn addresses(
         Some(url::Host::Domain(name)) => name,
         None => anyhow::bail!("the tracker URL has no host"),
     };
-    let found = match resolver
-        .resolve(name, port)
+    let found = match crate::core::net::look_up(resolver, name, port)
         .await
         .with_context(|| format!("error looking up hostname {name}"))?
     {

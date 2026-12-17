@@ -158,3 +158,27 @@ fn peer_states_started_at(start: Instant) -> PeerStates {
         }),
     ))
 }
+
+// The list takes a peer only of a kind its torrent's row of the networks
+// table holds: a torrent on I2P takes no peer at an IP address, named or
+// connecting, and a public torrent no I2P peer.
+#[test]
+fn the_list_takes_only_the_kinds_its_networks_hold() {
+    let on_i2p = make_peer_states().on_networks(crate::session::Networks::I2P);
+    let addr = peer_addr(1);
+    on_i2p.add_peer(addr, PeerSourceFlag::Tracker);
+    assert!(on_i2p.with_peer(addr.into(), |_| ()).is_none());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(
+        on_i2p
+            .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+            .is_err()
+    );
+    assert!(on_i2p.with_peer(addr.into(), |_| ()).is_none());
+
+    let public = make_peer_states();
+    public.add_peer(PeerHandle::I2p(0), PeerSourceFlag::Tracker);
+    assert!(public.with_peer(PeerHandle::I2p(0), |_| ()).is_none());
+    public.add_peer(addr, PeerSourceFlag::Tracker);
+    assert!(public.with_peer(addr.into(), |_| ()).is_some());
+}

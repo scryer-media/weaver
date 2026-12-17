@@ -2112,8 +2112,7 @@ async fn udp_tracker_to_socket_addrs(
         {
             vec![(ip, port).into()]
         }
-        url::Host::Domain(name) => match resolver
-            .resolve(name, port)
+        url::Host::Domain(name) => match crate::core::net::look_up(&*resolver, name, port)
             .await
             .with_context(|| format!("error looking up hostname {name}"))?
         {

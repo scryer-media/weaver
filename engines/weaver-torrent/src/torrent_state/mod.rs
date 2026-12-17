@@ -167,6 +167,9 @@ pub(crate) struct ManagedTorrentOptions {
     pub disable_lsd: bool,
     /// [`AddTorrentOptions::disable_pex`](crate::AddTorrentOptions::disable_pex).
     pub disable_pex: bool,
+    /// The torrent is on I2P: its row of the networks table is
+    /// [`Networks::I2P`](crate::session::Networks::I2P). No add sets it yet.
+    pub i2p: bool,
     /// [`AddTorrentOptions::owner_wakes_full_disk`](crate::AddTorrentOptions::owner_wakes_full_disk).
     pub owner_wakes_full_disk: bool,
     /// [`AddTorrentOptions::seed_mode`](crate::AddTorrentOptions::seed_mode),
@@ -594,26 +597,30 @@ impl ManagedTorrent {
             .unwrap_or(false)
     }
 
-    /// Where the torrent looks for peers beside its trackers: none when it
-    /// is private, else the DHT and the local network unless it was added
-    /// without either.
+    /// The torrent's row of the networks table: what kinds of peer it may
+    /// hold, and where it may look for them.
+    pub(crate) fn networks(&self) -> crate::session::Networks {
+        crate::session::Networks::of(self.is_private(), self.shared.options.i2p)
+    }
+
+    /// Where the torrent looks for peers beside its trackers: where its
+    /// row allows, unless it was added without the DHT or the local
+    /// network.
     pub fn discovery(&self) -> crate::session::Discovery {
-        crate::session::Discovery::of(
-            self.is_private(),
+        self.networks().discovery(
             self.shared.options.disable_dht,
             self.shared.options.disable_lsd,
         )
     }
 
-    /// Whether the torrent speaks peer exchange: its session runs it, it
-    /// was not added without it, and it is not private.
+    /// Whether the torrent speaks peer exchange: its row allows it, its
+    /// session runs it, and it was not added without it.
     pub fn speaks_pex(&self) -> bool {
-        crate::session::speaks_pex(
+        self.networks().speaks_pex(
             self.shared
                 .session
                 .upgrade()
                 .is_some_and(|session| !session.disable_pex),
-            self.is_private(),
             self.shared.options.disable_pex,
         )
     }
@@ -1331,7 +1338,7 @@ impl ManagedTorrent {
                         // (torrent.cpp:6004, :8884, :10346, v2.0.15).
                         if let Some(trackers) = &g.trackers {
                             trackers.catch_up(
-                                session.announce_tiers(t.shared.tracker_tiers(), t.is_private()),
+                                session.announce_tiers(t.shared.tracker_tiers(), t.networks()),
                             );
                         }
                     }
@@ -1384,7 +1391,7 @@ impl ManagedTorrent {
         else {
             return;
         };
-        status.replace(session.announce_tiers(tiers, self.is_private()));
+        status.replace(session.announce_tiers(tiers, self.networks()));
     }
 
     /// Adds `tiers` after the torrent's last tier, a tracker it has already

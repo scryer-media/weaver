@@ -11,7 +11,6 @@ use super::options::AddTorrentOptions;
 use super::options::AddTorrentResponse;
 use super::options::{FetchedMetadata, ListOnlyResponse};
 use super::peer_finder::{self, PeerAsk, TrackerAsk};
-use super::peer_sources::Discovery;
 use super::peer_sources::FetchPhase;
 use super::peer_sources::MetadataFetch;
 use super::peer_sources::a_tracker_answered;
@@ -19,6 +18,7 @@ use super::peer_sources::follow_fetch;
 use super::peer_sources::merge_tracker_tiers;
 use super::peer_sources::metainfo_tracker_tiers;
 use super::peer_sources::own_tracker_tiers;
+use super::peer_sources::{Discovery, Networks};
 use std::{
     collections::HashSet,
     net::SocketAddr,
@@ -424,11 +424,11 @@ impl Session {
                         naming: naming.clone(),
                         tiers: tiers.to_vec(),
                         force_interval: opts.force_tracker_interval,
-                        private,
+                        networks: AddTorrentOptions::networks(private),
                         running,
                     },
                 },
-                Discovery::of(private, opts.disable_dht, opts.disable_lsd),
+                Discovery::added(AddTorrentOptions::networks(private), opts),
             )
         };
 
@@ -513,7 +513,7 @@ impl Session {
             None => {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
-                let sources = Discovery::added(false, &opts);
+                let sources = Discovery::added(AddTorrentOptions::networks(false), &opts);
                 let discovery =
                     (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
                 // A session that listens may get the metadata from a peer
@@ -537,7 +537,7 @@ impl Session {
                         naming: naming.clone(),
                         tiers: tracker_tiers.clone(),
                         force_interval: opts.force_tracker_interval,
-                        private: true,
+                        networks: Networks::PRIVATE,
                         running: None,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
@@ -768,7 +768,10 @@ impl Session {
                     .and_then(|task| {
                         task.take_over(
                             metadata.info_hashes,
-                            self.announce_tiers(tracker_tiers.clone(), private),
+                            self.announce_tiers(
+                                tracker_tiers.clone(),
+                                AddTorrentOptions::networks(private),
+                            ),
                         )
                     })
                     .or_else(|| {
@@ -779,7 +782,7 @@ impl Session {
                                 naming: naming.clone(),
                                 tiers: tracker_tiers.clone(),
                                 force_interval: opts.force_tracker_interval,
-                                private,
+                                networks: AddTorrentOptions::networks(private),
                                 running: None,
                             },
                             None,
@@ -860,6 +863,7 @@ impl Session {
             piece_priorities[index.get_usize()] = priority;
         }
         let only_files = Some(wanted_files(&file_priorities));
+        let networks = AddTorrentOptions::networks(metadata.info.info().private);
 
         let output_folder = match (opts.output_folder, opts.sub_folder) {
             (None, None) => self.output_folder.join(
@@ -971,6 +975,7 @@ impl Session {
                     disable_dht: opts.disable_dht,
                     disable_lsd: opts.disable_lsd,
                     disable_pex: opts.disable_pex,
+                    i2p: networks.holds(crate::peer_handle::Network::I2p),
                     owner_wakes_full_disk: opts.owner_wakes_full_disk,
                     seed: if opts.seed_mode {
                         SeedMode::over(

@@ -61,7 +61,7 @@ impl<'a> PeerAsk<'a> {
                 naming: session.naming(),
                 tiers: Vec::new(),
                 force_interval: None,
-                private: true,
+                networks: super::Networks::PRIVATE,
                 running: None,
             },
         }
@@ -75,9 +75,10 @@ pub(super) struct TrackerAsk<'a> {
     pub naming: TorrentNaming,
     pub tiers: Vec<Vec<Tracker>>,
     pub force_interval: Option<Duration>,
-    /// It is private, or taken to be (a magnet until its metadata says),
-    /// and announces to no tracker of the session's.
-    pub private: bool,
+    /// The networks it is on: which of its trackers, and whether the
+    /// session's, it announces to. A magnet is taken to be private until
+    /// its metadata says.
+    pub networks: super::Networks,
     /// A tracker task already running for the torrent, taken over in place
     /// of starting its own.
     pub running: Option<TrackerTask>,
@@ -480,7 +481,7 @@ mod tests {
         let (started, named) = run(
             &session,
             &finders,
-            Asked::Run(Discovery::of(false, false, false)),
+            Asked::Run(crate::session::Networks::of(false, false).discovery(false, false)),
         )
         .await;
         assert_eq!(started, vec![(PeerSourceFlag::Pex, true)]);
@@ -511,14 +512,14 @@ mod tests {
                 ..Default::default()
             };
             // Private: its trackers and own list.
-            let discovery = Discovery::added(true, &opts);
+            let discovery = Discovery::added(crate::session::Networks::PRIVATE, &opts);
             let finders = stand_ins();
             let (started, named) = run(&session, &finders, Asked::Run(discovery)).await;
             assert_eq!(own(&started), vec![Tracker, ResumeData], "{discovery:?}");
             assert_eq!(named, vec![(addr(1), Tracker), (addr(2), ResumeData)]);
             // Public: every finder its options leave on.
             let finders = stand_ins();
-            let discovery = Discovery::added(false, &opts);
+            let discovery = Discovery::added(crate::session::Networks::PUBLIC, &opts);
             let (started, _) = run(&session, &finders, Asked::Run(discovery)).await;
             let mut want = vec![Tracker, ResumeData];
             want.extend((!disable_dht).then_some(Dht));
@@ -549,7 +550,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(sources, vec![Dht, Lsd]);
         // And each of them is one a torrent taken to be private never asks.
-        let private = Discovery::of(true, false, false);
+        let private = crate::session::Networks::of(true, false).discovery(false, false);
         assert!(AFTER_TRACKERS.iter().all(|f| !f.allowed(private)));
     }
 
@@ -567,19 +568,19 @@ mod tests {
         };
         use PeerSourceFlag::{Dht, Lsd, ResumeData, Tracker};
         assert_eq!(
-            rules(Discovery::of(true, false, false)),
+            rules(crate::session::Networks::of(true, false).discovery(false, false)),
             vec![Tracker, ResumeData]
         );
         assert_eq!(
-            rules(Discovery::of(false, false, false)),
+            rules(crate::session::Networks::of(false, false).discovery(false, false)),
             vec![Tracker, ResumeData, Dht, Lsd]
         );
         assert_eq!(
-            rules(Discovery::of(false, true, false)),
+            rules(crate::session::Networks::of(false, false).discovery(true, false)),
             vec![Tracker, ResumeData, Lsd]
         );
         assert_eq!(
-            rules(Discovery::of(false, false, true)),
+            rules(crate::session::Networks::of(false, false).discovery(false, true)),
             vec![Tracker, ResumeData, Dht]
         );
     }

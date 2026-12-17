@@ -1599,7 +1599,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(private.is_private());
     assert_eq!(private.shared().tracker_tiers(), own_tiers());
     assert_eq!(
-        session.announce_tiers(private.shared().tracker_tiers(), true),
+        session.announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE),
         own_tiers()
     );
 
@@ -1611,7 +1611,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     let mut with_session = with_added.clone();
     with_session.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(public.shared().tracker_tiers(), public.is_private()),
+        session.announce_tiers(public.shared().tracker_tiers(), public.networks()),
         with_session
     );
 
@@ -1624,7 +1624,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(!all_off.is_private());
     assert_eq!(all_off.shared().tracker_tiers(), with_added);
     assert_eq!(
-        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.is_private()),
+        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.networks()),
         with_session
     );
 
@@ -2258,4 +2258,32 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
         Some(PIECE as u64)
     );
     session.stop().await;
+}
+
+// A torrent on I2P announces to its `.i2p` trackers alone, and to none of
+// the session's: a tier with none of them is dropped, and one with some
+// keeps them in their order.
+#[tokio::test]
+async fn a_torrent_on_i2p_announces_to_its_i2p_trackers_alone() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            trackers: HashSet::from([url("http://session.i2p/announce")]),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let own = tiers(&[
+        &["http://a.test/announce", "http://a.i2p/announce"],
+        &["udp://b.test:6969/announce"],
+        &["http://c.I2P./announce"],
+    ]);
+    assert_eq!(
+        session.announce_tiers(own, super::Networks::I2P),
+        tiers(&[&["http://a.i2p/announce"], &["http://c.I2P./announce"]])
+    );
 }
