@@ -232,6 +232,16 @@ fn initial_offer_answer() {
 
 const SCTP: &[Requirement] = &[
     (
+        "9260 §5",
+        "Reject late cookie echoes after the setup deadline",
+        Unit("setup_expiry_rejects_late_cookie_echo"),
+    ),
+    (
+        "8832 §5.2",
+        "Read both the standard and Pion ACK encodings",
+        Unit("pion_padded_channel_ack"),
+    ),
+    (
         "9260 §§3.1, 3.3.2, 8261 §6.1, 8831 §6.1, 9653 §§4–5.1",
         "Inspect INIT ports, tags, streams, address omission and extension declarations",
         Exercise(init_parameters),
@@ -274,7 +284,7 @@ const SCTP: &[Requirement] = &[
     (
         "9260 §5.1.1",
         "Negotiate asymmetric stream counts",
-        Gap("The crossed-start fixture offers identical stream counts on both endpoints"),
+        Unit("asymmetric_stream_counts"),
     ),
     (
         "9260 §§5.1.3–5.1.5",
@@ -284,12 +294,12 @@ const SCTP: &[Requirement] = &[
     (
         "9260 §6.10",
         "Validate bundling restrictions for INIT, INIT ACK and SHUTDOWN COMPLETE",
-        Gap("The normal startup and shutdown fixtures use single chunks"),
+        Unit("singleton_chunk_bundling_rules"),
     ),
     (
         "9260 §8.5.1",
         "Handle reflected verification tags on ABORT and SHUTDOWN COMPLETE",
-        Gap("The wrong-tag DATA case does not exercise the reflected-tag bit"),
+        Unit("reflected_abort_and_shutdown_complete_tags"),
     ),
     (
         "8261 §§4, 6.2, 8831 §5",
@@ -580,12 +590,12 @@ const CHANNEL: &[Requirement] = &[
     (
         "8832 §6",
         "Reject an OPEN on an already open stream without sending another ACK",
-        Gap("The refused-stream test uses a different identifier"),
+        Unit("duplicate_open_resets_the_channel_without_ack"),
     ),
     (
         "8832 §5.1",
         "Ignore the reliability parameter of an incoming reliable OPEN",
-        Gap("The test OPEN has a zero reliability parameter"),
+        Unit("reliable_open_ignores_reliability_parameter"),
     ),
     (
         "8831 §6.5",
@@ -682,6 +692,11 @@ const CHANNEL: &[Requirement] = &[
 
 const DTLS: &[Requirement] = &[
     (
+        "5246 §§7.4.3, 7.4.8",
+        "Verify signed handshakes from libdatachannel and Pion",
+        Unit("recorded_peer_handshakes_verify_both_signatures"),
+    ),
+    (
         "6347 §§4.1, 4.2.2, 4.2.4.1, 8827 §6.5",
         "Start at epoch and sequence zero, advertise DTLS 1.2 with C02B and double the initial timer",
         Exercise(dtls_first_flight),
@@ -709,17 +724,17 @@ const DTLS: &[Requirement] = &[
     (
         "5246 §§7.4.4, 7.4.5",
         "Require a compatible CertificateRequest followed by an empty ServerHelloDone",
-        Gap("Successful mutual authentication covers valid messages only"),
+        Unit("certificate_request_and_exchange_framing"),
     ),
     (
         "5246 §7.4.7",
         "Verify the structure and length of the client key exchange",
-        Gap("The point tests do not cover trailing fields in a complete client flight"),
+        Unit("certificate_request_and_exchange_framing"),
     ),
     (
         "6347 §4.2.4",
         "Recover from independent loss in every handshake flight",
-        Gap("Direct loss tests cover the initial hello and final response"),
+        Unit("recover_each_handshake_flight_independently"),
     ),
     (
         "6347 §4.2.8",
@@ -1027,12 +1042,12 @@ fn ice_and_consent_references() {
             (
                 "8489 §6.3.1",
                 "Return an error for an unknown mandatory attribute",
-                Gap("The request vector does not exercise the 420 response"),
+                Unit("unknown_mandatory_attributes_get_a_signed_420"),
             ),
             (
                 "8489 §9.1.4",
                 "Reject a success response authenticated with the wrong key",
-                Gap("The wrong-password vector exercises the request direction"),
+                Unit("consent_revocation_requires_authenticated_matching_response"),
             ),
             (
                 "8489 §9.2",
@@ -1077,7 +1092,7 @@ fn ice_and_consent_references() {
             (
                 "7675 §5.2",
                 "Revoke consent immediately on an authenticated 403",
-                Gap("A 487 role-conflict response does not exercise consent revocation"),
+                Unit("consent_revocation_requires_authenticated_matching_response"),
             ),
             (
                 "7675 §6",
@@ -1085,7 +1100,11 @@ fn ice_and_consent_references() {
                 Gap("Packet scheduling tests do not observe socket traffic classes"),
             ),
         ],
-        include_str!("../src/sdp.rs"),
+        concat!(
+            include_str!("../src/sdp.rs"),
+            "\n",
+            include_str!("../src/ice/tests.rs")
+        ),
     );
     check(
         &[
@@ -1093,6 +1112,21 @@ fn ice_and_consent_references() {
                 "5769 §2.1",
                 "Verify short-term integrity and fingerprint",
                 Unit("rfc5769_request"),
+            ),
+            (
+                "5769 §2.2",
+                "Verify IPv4 response integrity, mapping and fingerprint",
+                Unit("rfc5769_ipv4_response"),
+            ),
+            (
+                "5769 §2.3",
+                "Verify IPv6 response integrity, mapping and fingerprint",
+                Unit("rfc5769_ipv6_response"),
+            ),
+            (
+                "5769 §2.4",
+                "Check the long-term vector independently of ICE",
+                Unit("rfc5769_long_term_request_is_not_an_ice_check"),
             ),
             (
                 "8489 §14.2",
@@ -1211,6 +1245,16 @@ fn ice_and_consent_references() {
                 "8842 §§5.2–5.4",
                 "Negotiate both DTLS roles",
                 Unit("encrypted_channel_in_both_dtls_roles_and_orderly_shutdown"),
+            ),
+            (
+                "8445 §5",
+                "Carry encrypted data over selected IPv6 candidates",
+                Unit("ipv6_candidates_keep_consent_and_carry_encrypted_data"),
+            ),
+            (
+                "Plan §12.3",
+                "Survive end-to-end packet loss, reordering and duplication",
+                Unit("connection_recovers_from_loss_reordering_and_duplication"),
             ),
         ],
         include_str!("../src/connection/tests.rs"),
