@@ -143,7 +143,7 @@ impl PeerHandler {
         // Only a swarm peer speaks the extension; one with no address of
         // its own has nothing to holepunch to.
         debug_assert!(self.addr.network().is_some(), "a web seed sent a holepunch");
-        let Some(me) = self.addr.addr() else {
+        let Some(me) = self.addr.dial_addr() else {
             return;
         };
         let supported = self.live(|live| live.supports_holepunch).unwrap_or(false);
@@ -385,7 +385,7 @@ impl PeerHandler {
             self.state.peer_moved(from, to);
         }
         if rendezvous
-            && let Some(at) = handle.addr()
+            && let Some(at) = handle.dial_addr()
             && let Some(introducer) = peers.introducer(at)
         {
             self.count_holepunch(HolepunchEvent::Asked);

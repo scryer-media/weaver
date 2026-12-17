@@ -59,6 +59,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
+tokio-tungstenite = { version = "0.29", default-features = false }
 tokio-util = { workspace = true, features = ["io", "rt"] }
 tracing = { workspace = true, features = ["attributes"] }
 unicode-normalization = { workspace = true }
@@ -67,6 +68,7 @@ walkdir = { workspace = true }
 x509-parser = { version = "0.18", default-features = false }
 weaver-model = { path = "../../shared/crates/weaver-model", default-features = false }
 weaver-utp = { workspace = true }
+weaver-webrtc = { workspace = true }
 weaver-log-throttle = { workspace = true }
 weaver-tunnel = { path = "../weaver-tunnel" }
 

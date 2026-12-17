@@ -170,13 +170,20 @@ async fn a_trackers_scheme_names_its_kind() {
     assert_eq!(kind("http://t.invalid/announce"), Some(TrackerKind::Http));
     assert_eq!(kind("https://t.invalid/announce"), Some(TrackerKind::Http));
     assert_eq!(kind("udp://t.invalid:6969"), Some(TrackerKind::Udp));
-    assert_eq!(kind("wss://t.invalid/announce"), None);
+    assert_eq!(
+        kind("wss://t.invalid/announce"),
+        Some(TrackerKind::WebSocket)
+    );
+    assert_eq!(
+        kind("ws://t.invalid/announce"),
+        Some(TrackerKind::WebSocket)
+    );
     assert_eq!(
         TrackerKind::ALL
             .iter()
             .map(|kind| kind.as_str())
             .collect::<Vec<_>>(),
-        ["http", "udp"]
+        ["http", "udp", "websocket"]
     );
 }
 
@@ -2772,7 +2779,7 @@ async fn each_announce_is_counted_under_its_event_and_how_it_ended() {
             .sum::<u64>(),
         2
     );
-    assert_eq!(counted.peers, [1, 0]);
+    assert_eq!(counted.peers, [1, 0, 0]);
     token.cancel();
 }
 

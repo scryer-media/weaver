@@ -66,7 +66,8 @@ impl TorrentStateLive {
         let networks = crate::session::Networks::of(
             paused.metadata.info.info().private,
             paused.shared.options.i2p.is_set(),
-        );
+        )
+        .with_rtc(session.rtc.is_some() && paused.shared.ssl.is_none());
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
         let state = Arc::new(TorrentStateLive {
@@ -533,6 +534,9 @@ impl TorrentStateLive {
         self.tasks.close();
         *self.shared.ending_run.lock() = Some(self.tasks.clone());
         self.cancellation_token.cancel();
+        if let Some(session) = self.shared.session.upgrade() {
+            session.end_rtc(self.shared.info_hashes);
+        }
         // The blocks web seeds kept are not used, and count in this run.
         // One a closing connection keeps after this sees the run ended,
         // and drops itself.

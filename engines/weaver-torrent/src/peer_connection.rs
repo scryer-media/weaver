@@ -692,8 +692,6 @@ struct Opened {
 /// its parts ([`HandedOver`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Resumed {
-    /// The peer opened the connection.
-    pub opened_by_peer: bool,
     pub speaks_v2: bool,
     /// The bytes at the front of the read buffer the handler before read
     /// already, and the next one reads again: whole frames, counted once.
@@ -1091,7 +1089,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         );
 
         let mut write_buf = self.frame_buf();
-        if resumed.is_none() {
+        if resumed.is_none() && incoming.kind != ConnectionKind::Rtc {
             let my_handshake = self.greeting(speaks_v2);
             let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
             with_timeout(
@@ -1123,7 +1121,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 kind: incoming.kind,
                 handshake: incoming.handshake,
                 encryption: incoming.encryption,
-                opened_by_peer: resumed.is_none_or(|resumed| resumed.opened_by_peer),
+                opened_by_peer: incoming.opened_by_peer,
             },
             resumed,
             handshake_supports_extended,
@@ -2112,6 +2110,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         } = opened;
         Ok(HandOver::Kept(Box::new(HandedOver {
             checked: CheckedIncomingConnection {
+                opened_by_peer,
                 kind,
                 peer,
                 reader: read,
@@ -2122,7 +2121,6 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 meter,
             },
             resumed: Resumed {
-                opened_by_peer,
                 speaks_v2,
                 replayed: kept.len(),
                 sent,
@@ -2479,6 +2477,7 @@ mod tests {
         let (ours, _theirs) = tokio::io::duplex(16);
         let (reader, writer) = halves(ours);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -2584,6 +2583,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -2714,6 +2714,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -2835,6 +2836,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -2969,6 +2971,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -3101,6 +3104,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -3255,6 +3259,7 @@ mod tests {
         let (_, writer) = halves(to);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -3631,6 +3636,7 @@ mod tests {
             writer.into()
         };
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -3949,6 +3955,7 @@ mod tests {
         });
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -4202,6 +4209,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -4356,6 +4364,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),

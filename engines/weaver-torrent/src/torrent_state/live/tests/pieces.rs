@@ -387,6 +387,7 @@ async fn a_block_cut_short_by_a_pause_counts_as_redundant_once() {
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
         peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
@@ -431,6 +432,7 @@ async fn the_end_of_a_run_waits_for_its_connections_to_count_the_block_they_were
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
         peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
@@ -482,6 +484,7 @@ async fn a_torrent_paused_mid_piece_announces_the_payload_it_received() {
     let (ours, mut theirs) = tokio::io::duplex(1 << 16);
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: ConnectionKind::Tcp,
         peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,

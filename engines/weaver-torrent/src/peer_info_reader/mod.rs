@@ -242,6 +242,7 @@ impl KeptConnection {
             .transport()
             .unwrap_or(match self.handed.checked.peer.network() {
                 Some(crate::peer_handle::Network::I2p) => ConnectionKind::I2p,
+                Some(crate::peer_handle::Network::Rtc) => ConnectionKind::Rtc,
                 _ => ConnectionKind::Tcp,
             })
     }
@@ -329,7 +330,9 @@ async fn read_metainfo_over(
     let handshaken = Arc::new(Notify::new());
     let handler = Handler {
         addr,
-        incoming: incoming.is_some(),
+        incoming: incoming
+            .as_ref()
+            .is_some_and(|checked| checked.opened_by_peer),
         peers,
         fetch: fetch.clone(),
         transport: transport.clone(),
@@ -1648,6 +1651,7 @@ impl PeerConnectionHandler for Handler {
         // `bt_peer_connection::on_extended_handshake`, into
         // `peer_list::update_peer_port`).
         if self.incoming
+            && self.addr.is_redialable()
             && let Some(port) = extended_handshake.port().filter(|&port| port != 0)
         {
             match self.addr.ip() {

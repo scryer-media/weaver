@@ -1,0 +1,830 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::super::tests::{
+    ManualStats, http_listener, identity, live, no_vote, op, reach_all, read_request, v1_hash,
+};
+use super::super::upkeep_tests::table_once;
+use super::*;
+use crate::rtc::RtcEndpoint;
+use crate::{
+    listen::Accept,
+    stream_connect::{ConnectionKind, Link},
+    webtorrent::Signalling,
+};
+use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use tokio::io::AsyncWriteExt;
+use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+use tokio_util::sync::CancellationToken;
+
+struct TestEndpoint(Signalling);
+impl Accept for TestEndpoint {
+    const KIND: ConnectionKind = ConnectionKind::Rtc;
+    async fn accept(&self) -> anyhow::Result<Link> {
+        std::future::pending().await
+    }
+}
+impl RtcEndpoint for TestEndpoint {
+    fn capacity(&self) -> Option<usize> {
+        Some(10)
+    }
+    fn signalling(&self) -> &Signalling {
+        &self.0
+    }
+    fn watch_udp(&self, _: ListenPort) {}
+    fn end(&self, _: Id20) {}
+}
+
+pub(super) async fn handshake(
+    listener: &tokio::net::TcpListener,
+) -> WebSocketStream<tokio::net::TcpStream> {
+    let (mut conn, request) = read_request(listener).await;
+    assert!(request.starts_with("GET /announce HTTP/1.1"));
+    let nonce = request
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-key"))
+        .unwrap()
+        .1
+        .trim();
+    let accept = STANDARD.encode(digest(
+        &SHA1_FOR_LEGACY_USE_ONLY,
+        format!("{nonce}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+    ));
+    conn.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes()).await.unwrap();
+    WebSocketStream::from_raw_socket(conn, Role::Server, None).await
+}
+pub(super) async fn message(
+    stream: &mut WebSocketStream<tokio::net::TcpStream>,
+) -> serde_json::Value {
+    let packet = stream.next().await.unwrap().unwrap();
+    serde_json::from_str(packet.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn websocket_events_are_acknowledged_by_the_tracker_only() {
+    events(false, false).await
+}
+
+#[tokio::test]
+async fn lost_socket_preserves_the_accepted_start_and_owed_completion() {
+    events(true, false).await
+}
+
+#[tokio::test]
+async fn stop_overtakes_unanswered_completion() {
+    events(false, true).await
+}
+
+#[tokio::test]
+async fn move_stops_only_the_moving_hash_and_ssl_stops_the_last_member() {
+    move_tracker(Move::Shared).await;
+}
+
+#[tokio::test]
+async fn move_preserves_an_owed_completion() {
+    move_tracker(Move::Owed).await;
+}
+
+#[tokio::test]
+async fn move_waits_for_a_started_reply_on_the_old_stream() {
+    move_tracker(Move::Pending).await;
+}
+
+#[tokio::test]
+async fn move_closes_the_old_socket_when_the_stop_cannot_be_written() {
+    move_tracker(Move::Blocked).await;
+}
+
+#[tokio::test]
+async fn move_does_not_repeat_a_completion_answered_during_handover() {
+    move_tracker(Move::Completing).await;
+}
+
+#[tokio::test]
+async fn move_never_stops_a_refused_start() {
+    move_tracker(Move::Refused).await;
+}
+
+#[tokio::test]
+async fn unanswered_hash_retries_on_another_socket_before_sweep() {
+    move_tracker(Move::Timeout).await;
+}
+
+#[tokio::test]
+async fn encoding_failure_is_local_to_one_hash() {
+    move_tracker(Move::Encode).await;
+}
+
+#[tokio::test]
+async fn refusal_preserves_bounded_redacted_reason() {
+    move_tracker(Move::Reason).await;
+}
+
+#[test]
+fn refusal_without_action_is_a_tracker_response() {
+    assert!(matches!(
+        wire::decode(r#"{"failure reason":"invalid request"}"#),
+        Some(wire::Incoming::Unassigned)
+    ));
+    assert!(matches!(
+        wire::decode(r#"{"failure reason":"retry","info_hash":"abcdefghijklmnopqrst"}"#),
+        Some(wire::Incoming::Reply(_, Err(_)))
+    ));
+    assert!(wire::decode(r#"{"info_hash":"abcdefghijklmnopqrst","interval":120}"#).is_none());
+}
+
+#[tokio::test]
+async fn offers_leave_room_for_socket_and_message() {
+    let budget = Arc::new(Budget::default());
+    let _pressure = budget
+        .reserve(
+            Class::Signalling,
+            (16 << 20) - INCOMING - SOCKET_SPACE - 1024,
+        )
+        .unwrap();
+    let req = Request {
+        hash: Id20::new([1; 20]),
+        peer: Id20::new([2; 20]),
+        event: None,
+        stats: live(0, 42, false),
+        wanted: 10,
+        owner: Weak::new(),
+        departure: None,
+        cert: Some(Credentials::default().current().await.unwrap()),
+        reply: oneshot::channel().0,
+    };
+    let (text, offers) = wire::encode(&req, &budget, Instant::now()).unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["numwant"],
+        offers.len()
+    );
+    let _socket = budget.reserve(Class::Signalling, INCOMING).unwrap();
+    let _write = budget.reserve(Class::Signalling, SOCKET_SPACE).unwrap();
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Move {
+    Timeout,
+    Encode,
+    Reason,
+    Shared,
+    Owed,
+    Completing,
+    Refused,
+    Pending,
+    Blocked,
+}
+
+async fn move_tracker(case: Move) {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let socket = crate::test_support::loopback_udp().await;
+    let udp = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
+    let id = identity();
+    let stopped = StoppedAnnounces::default();
+    let route = || {
+        TrackerProtocols::new(TrackerNet {
+            http_clients: crate::test_support::loopback(),
+            reachable: reach_all(),
+            udp_client: udp.clone(),
+            http_announces: Default::default(),
+            allow_idna: false,
+            contributions: AnnounceContributions::default()
+                .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+        })
+    };
+    let manual = |stats| {
+        Arc::new(ManualStats {
+            stats: Mutex::new(stats),
+            completed: tokio::sync::watch::channel(false).0,
+        })
+    };
+    let start = |protocols, hash, id: &Identity, stats: Arc<ManualStats>, stopped| {
+        TrackerComms::start_with_tiers(TrackerSetup {
+            info_hashes: InfoHashes {
+                v1: Some(Id20::new([hash; 20])),
+                v2: None,
+            },
+            identity: id.clone(),
+            tiers: op(vec![vec![url.clone()]]),
+            stats: Box::new(stats),
+            force_interval: None,
+            listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+            vote: no_vote(),
+            protocols,
+            stopped,
+            counts: Default::default(),
+        })
+    };
+    let socket_of = |task: &TrackerTask| {
+        task.status
+            .0
+            .signalling
+            .active
+            .lock()
+            .sockets
+            .values()
+            .next()
+            .unwrap()
+            .upgrade()
+            .unwrap()
+    };
+    let old_route = route();
+    let old_stats = manual(live(8, 34, false));
+    let mut old = start(
+        old_route.clone(),
+        1,
+        &id,
+        old_stats.clone(),
+        stopped.clone(),
+    );
+    let mut first = tokio::select! {
+        _=old.peers.next()=>panic!("unexpected peer"),
+        s=handshake(&listener)=>s,
+    };
+    let sent = message(&mut first).await;
+    assert_eq!(sent["event"], "started");
+    let ack = |msg: &serde_json::Value| {
+        Message::Text(
+            serde_json::json!({
+                "action":"announce","info_hash":msg["info_hash"],"interval":120
+            })
+            .to_string()
+            .into(),
+        )
+    };
+    if case == Move::Reason {
+        // Ten malformed packets close a socket. Unattributed refusals are
+        // counted separately and cannot claim the pending started.
+        for _ in 0..10 {
+            first
+                .send(Message::Text(r#"{"failure reason":"bad request"}"#.into()))
+                .await
+                .unwrap();
+        }
+        let refusal = serde_json::json!({
+            "action": "announce", "info_hash": sent["info_hash"],
+            "failure reason": format!("retry wss://tracker.example/private?key=secret {}", "x".repeat(4096))
+        });
+        first
+            .send(Message::Text(refusal.to_string().into()))
+            .await
+            .unwrap();
+        table_once(&old.status, &mut old.peers, |r| {
+            let Some(last) = &r[0].last else { return false };
+            let reason = &last.result.as_ref().unwrap_err().message;
+            assert!(reason.contains("retry") && reason.contains("tracker.example"));
+            assert!(!reason.contains("secret") && reason.len() <= 1024);
+            true
+        })
+        .await;
+        assert_eq!(old.status.counted().unassigned_refusals, 10);
+        token.cancel();
+        return;
+    }
+    if !matches!(case, Move::Pending | Move::Refused | Move::Timeout) {
+        first.send(ack(&sent)).await.unwrap();
+        table_once(&old.status, &mut old.peers, |r| r[0].last.is_some()).await;
+    }
+    let original = socket_of(&old);
+    let other = if matches!(case, Move::Shared | Move::Timeout | Move::Encode) {
+        let mut other = start(
+            old_route,
+            3,
+            &identity(),
+            manual(live(9, 33, false)),
+            stopped.clone(),
+        );
+        let joined = tokio::select! {
+            _=other.peers.next()=>panic!("unexpected peer"),
+            _=listener.accept()=>panic!("other torrent opened a new socket"),
+            msg=message(&mut first)=>msg,
+        };
+        assert_ne!(joined["info_hash"], sent["info_hash"]);
+        first.send(ack(&joined)).await.unwrap();
+        table_once(&other.status, &mut other.peers, |r| r[0].last.is_some()).await;
+        Some((other, joined))
+    } else {
+        None
+    };
+    if matches!(case, Move::Timeout | Move::Encode) {
+        let owner = old.status.runs()[0].clone();
+        let (sibling, joined) = other.unwrap();
+        if case == Move::Timeout {
+            // Drop the timed-out future, then retry before the actor sweeps.
+            let pending = std::mem::take(&mut *owner.in_flight.lock());
+            assert_eq!(pending.len(), 1);
+            drop(pending);
+            let tracker = owner.list.lock().entries[0].tracker.clone();
+            let events = Events {
+                started: Legs::default(),
+                after_start: None,
+                unstarted: Some(Some(TrackerRequestEvent::Started)),
+            };
+            let stats = owner.stats.get();
+            let retry = owner.announce(&tracker, events, &stats);
+            tokio::pin!(retry);
+            let mut fresh = tokio::select! {
+                _=first.next()=>panic!("retired socket reused or closed"),
+                _=&mut retry=>panic!("retry ended without new socket"),
+                s=handshake(&listener)=>s,
+            };
+            let retried = message(&mut fresh).await;
+            assert_eq!(retried["event"], "started");
+            assert_eq!(retried["info_hash"], sent["info_hash"]);
+            fresh.send(ack(&retried)).await.unwrap();
+            retry.await.unwrap();
+        } else {
+            let (reply, rx) = oneshot::channel();
+            original
+                .normal
+                .send(Request {
+                    hash: owner.info_hash,
+                    peer: id.peer_id,
+                    event: None,
+                    stats: owner.stats.get(),
+                    wanted: 1,
+                    owner: Arc::downgrade(&owner),
+                    departure: None,
+                    cert: None,
+                    reply,
+                })
+                .await
+                .unwrap();
+            assert!(rx.await.is_err());
+        }
+        sibling.status.end_rtc_for_ssl();
+        let stop = message(&mut first).await;
+        assert_eq!(stop["event"], "stopped");
+        assert_eq!(stop["info_hash"], joined["info_hash"]);
+        token.cancel();
+        return;
+    }
+    // Hold every stop queue permit to prevent the actor from writing.
+    // The real stop deadline is the only way for the handoff to finish.
+    let blocked = if case == Move::Blocked {
+        tokio::time::pause();
+        Some(original.stops.reserve_many(MEMBERS).await.unwrap())
+    } else {
+        None
+    };
+    if matches!(case, Move::Owed | Move::Completing) {
+        *old_stats.stats.lock() = live(42, 0, true);
+        if case == Move::Completing {
+            old_stats.completed.send_replace(true);
+            let complete = tokio::select! {
+                _=old.peers.next()=>panic!("unexpected peer"),
+                msg=message(&mut first)=>msg,
+            };
+            assert_eq!(complete["event"], "completed");
+        }
+    }
+    let handed = old.status.hand_over().unwrap();
+    id.announcing.hand_over(Default::default(), handed);
+    drop(old);
+    let next_stats = if matches!(case, Move::Owed | Move::Completing) {
+        live(42, 0, false)
+    } else {
+        live(8, 34, false)
+    };
+    let mut new = start(
+        route(),
+        1,
+        &id,
+        manual(next_stats),
+        StoppedAnnounces::default(),
+    );
+    // Let the new run choose its event before the old reply is available.
+    assert!(futures::poll!(new.peers.next()).is_pending());
+    if matches!(case, Move::Pending | Move::Completing) {
+        first.send(ack(&sent)).await.unwrap();
+    } else if case == Move::Refused {
+        let refusal = serde_json::json!({
+            "action": "announce", "info_hash": sent["info_hash"], "failure reason": "refused"
+        });
+        first
+            .send(Message::Text(refusal.to_string().into()))
+            .await
+            .unwrap();
+    } else if case == Move::Blocked {
+        tokio::select! {
+            biased;
+            _=original.closed.cancelled()=>(),
+            _=listener.accept()=>panic!("new route overtook old socket close"),
+            _=new.peers.next()=>panic!("unexpected peer"),
+        }
+        tokio::time::resume();
+        drop(blocked);
+    }
+    if !matches!(case, Move::Blocked | Move::Refused) {
+        let stop = tokio::select! {
+            biased;
+            msg=message(&mut first)=>msg,
+            _=new.peers.next()=>panic!("unexpected peer"),
+            _=listener.accept()=>panic!("new route overtook stopped"),
+        };
+        assert_eq!(stop["event"], "stopped");
+        assert_eq!(stop["info_hash"], sent["info_hash"]);
+        assert_eq!(stop["downloaded"], next_stats.downloaded_bytes);
+        assert_eq!(stop["numwant"], 0);
+    }
+    let mut second = tokio::select! {
+        _=new.peers.next()=>panic!("unexpected peer"),
+        s=handshake(&listener)=>s,
+    };
+    if matches!(case, Move::Blocked | Move::Refused) {
+        assert!(original.closed.is_cancelled());
+        assert!(!matches!(first.next().await, Some(Ok(Message::Text(_)))));
+    }
+    let resumed = message(&mut second).await;
+    if case == Move::Owed {
+        assert_eq!(resumed["event"], "completed");
+    } else if case == Move::Refused {
+        assert_eq!(resumed["event"], "started");
+    } else {
+        assert!(resumed.get("event").is_none());
+    }
+    assert_eq!(resumed["peer_id"], sent["peer_id"]);
+    assert_eq!(resumed["downloaded"], next_stats.downloaded_bytes);
+    second.send(ack(&resumed)).await.unwrap();
+    table_once(&new.status, &mut new.peers, |r| r[0].last.is_some()).await;
+    let released = socket_of(&new).closed.clone();
+    new.switch_to(
+        crate::test_support::loopback(),
+        tokio::sync::watch::channel(ToldPorts::both(Some(6882))).1,
+    );
+    let ssl_stop = message(&mut second).await;
+    assert_eq!(ssl_stop["event"], "stopped");
+    assert_eq!(ssl_stop["info_hash"], sent["info_hash"]);
+    released.cancelled().await;
+    assert_eq!(
+        new.status.0.signalling.active.lock().disabled,
+        Some(Unavailable::Ssl)
+    );
+    drop(new);
+    if let Some((other, joined)) = other {
+        assert!(!original.closed.is_cancelled());
+        other.status.end_rtc_for_ssl();
+        let last = message(&mut first).await;
+        assert_eq!(last["event"], "stopped");
+        assert_eq!(last["info_hash"], joined["info_hash"]);
+        original.closed.cancelled().await;
+        drop(other);
+    }
+    stopped.wait_idle().await;
+    token.cancel();
+}
+
+async fn events(disconnect: bool, stop_early: bool) {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let socket = crate::test_support::loopback_udp().await;
+    let udp_client = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
+    let endpoint = Arc::new(TestEndpoint(Signalling {
+        budget: Arc::new(Budget::default()),
+        hub: Hub::default(),
+    }));
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client,
+        http_announces: Default::default(),
+        allow_idna: false,
+        contributions: AnnounceContributions::default().with_rtc(Ok(endpoint.clone())),
+    });
+
+    let stats = Arc::new(ManualStats {
+        stats: Mutex::new(live(0, 42, false)),
+        completed: tokio::sync::watch::channel(false).0,
+    });
+    let stopped = StoppedAnnounces::default();
+    let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
+        info_hashes: v1_hash(),
+        identity: identity(),
+        tiers: op(vec![vec![url]]),
+        stats: Box::new(stats.clone()),
+        force_interval: None,
+        listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+        vote: no_vote(),
+        protocols,
+        stopped: stopped.clone(),
+        counts: Default::default(),
+    });
+    let mut stream = tokio::select! {
+        _=peers.next()=>panic!("unexpected peer"),
+        s=handshake(&listener)=>s,
+    };
+    let start = message(&mut stream).await;
+    assert_eq!(start["event"], "started");
+    assert_eq!(start["numwant"], 10);
+    assert_eq!(start["offers"].as_array().unwrap().len(), 10);
+    let ack=serde_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":20,"complete":2}).to_string();
+    stream
+        .send(Message::Text(ack.clone().into()))
+        .await
+        .unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    assert!(!status.runs()[0].list.lock().entries[0].can_announce(
+        Instant::now(),
+        false,
+        ToldPorts::both(Some(6999))
+    ));
+    if disconnect {
+        let socket = endpoint
+            .0
+            .hub
+            .pools
+            .lock()
+            .values()
+            .next()
+            .unwrap()
+            .by_hash
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        stream.close(None).await.unwrap();
+        socket.normal.closed().await;
+        assert!(endpoint.0.hub.pools.lock().is_empty());
+    }
+    // Consume every remaining signalling byte after started. The same
+    // socket must still send completed and stopped and process the reply.
+    let _pressure = (!disconnect).then(|| {
+        let budget = &endpoint.0.budget;
+        let grant = budget
+            .reserve(
+                Class::Signalling,
+                (16 << 20) - SOCKET_SPACE - INCOMING - 10 * 1024,
+            )
+            .unwrap();
+        assert!(budget.reserve(Class::Signalling, 1).is_none());
+        grant
+    });
+    *stats.stats.lock() = live(42, 0, true);
+    stats.completed.send_replace(true);
+    if disconnect {
+        stream = tokio::select! {
+            _=peers.next()=>panic!("unexpected peer"),
+            s=handshake(&listener)=>s,
+        };
+    }
+    let complete = tokio::select! {
+        _=peers.next()=>panic!("unexpected peer"),
+        m=message(&mut stream)=>m,
+    };
+    assert_eq!(complete["event"], "completed");
+    assert_eq!(complete["left"], 0);
+    assert!(complete.get("offers").is_none());
+    if stop_early {
+        drop(peers);
+        let stop = message(&mut stream).await;
+        assert_eq!(stop["event"], "stopped");
+        assert_eq!(stop["downloaded"], 42);
+        stopped.wait_idle().await;
+        token.cancel();
+        return;
+    }
+    stream
+        .send(Message::Text(
+            ack.replace("\"complete\":2", "\"complete\":3").into(),
+        ))
+        .await
+        .unwrap();
+    table_once(&status, &mut peers, |r| {
+        r[0].last
+            .as_ref()
+            .is_some_and(|s| s.result.as_ref().is_ok_and(|a| a.seeders == Some(3)))
+    })
+    .await;
+    drop(peers);
+    let stop = message(&mut stream).await;
+    assert_eq!(stop["event"], "stopped");
+    assert_eq!(stop["downloaded"], 42);
+    stopped.wait_idle().await;
+    token.cancel();
+}
+
+#[tokio::test]
+async fn operator_trust_ends_on_a_relative_redirect() {
+    if crate::core::net::local_trackers() {
+        return;
+    }
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let route = upgrade::Route {
+        resolver: UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        ),
+        clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        shape: identity().shape,
+        allow_idna: false,
+    };
+    let key = Key {
+        url,
+        trust: NamedBy::Operator,
+        agent: identity().user_agent,
+        client: 1,
+        resolver: 2,
+        shape: 3,
+        allow_idna: false,
+    };
+    let connect = route.connect(&key);
+    tokio::pin!(connect);
+    let (mut stream, _) = tokio::select! {
+        incoming = read_request(&listener) => incoming,
+        _ = &mut connect => panic!("original tracker was never reached"),
+    };
+    stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /announce2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    drop(stream);
+    tokio::select! {
+        _ = read_request(&listener) => panic!("redirect inherited operator trust"),
+        result = &mut connect => assert!(matches!(result, Err(e) if e.is::<NotPublic>())),
+    }
+    token.cancel();
+}
+
+#[tokio::test]
+async fn full_socket_flushes_all_stops_before_ordinary_announces() {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let token = CancellationToken::new();
+    let resolver = UdpTrackerClient::new_with_socket(
+        token.clone(),
+        crate::test_support::loopback_udp().await,
+        None,
+    );
+    let clients = crate::test_support::loopback();
+    let route = || upgrade::Route {
+        resolver: resolver.clone(),
+        clients: clients.clone(),
+        reachable: reach_all(),
+        shape: identity().shape,
+        allow_idna: false,
+    };
+    let hub = Hub::default();
+    let key = Key {
+        url,
+        trust: NamedBy::Operator,
+        agent: identity().user_agent,
+        client: 1,
+        resolver: 2,
+        shape: 3,
+        allow_idna: false,
+    };
+    let budget = Arc::new(Budget::default());
+    let counts: Arc<TrackerStats> = Default::default();
+    let join = |i| {
+        hub.socket(
+            key.clone(),
+            route(),
+            Id20::new([i; 20]),
+            budget.clone(),
+            counts.clone(),
+        )
+    };
+    let first = join(0);
+    let mut replies = vec![];
+    // Queue everything before the upgrade so the ordinary queue is also
+    // ready on the very first turn.
+    let request = |i, event, reply| Request {
+        hash: Id20::new([i; 20]),
+        peer: Id20::new([i; 20]),
+        event: Some(event),
+        stats: live(0, 42, false),
+        wanted: 0,
+        owner: Weak::new(),
+        departure: None,
+        cert: None,
+        reply,
+    };
+    let (tx, mut ordinary) = oneshot::channel();
+    assert!(
+        first
+            .normal
+            .try_send(request(0, TrackerRequestEvent::Completed, tx))
+            .is_ok()
+    );
+    let members = u8::try_from(MEMBERS).unwrap();
+    for i in 0..members {
+        let socket = join(i);
+        assert!(Arc::ptr_eq(&first, &socket));
+        let (tx, rx) = oneshot::channel();
+        assert!(
+            socket
+                .stops
+                .try_send(request(i, TrackerRequestEvent::Stopped, tx))
+                .is_ok()
+        );
+        replies.push(rx);
+    }
+    assert!(hub.pools.lock()[&key].available.is_empty());
+    let mut stream = handshake(&listener).await;
+    for i in 0..members {
+        let msg = message(&mut stream).await;
+        assert_eq!(msg["event"], "stopped");
+        assert_eq!(msg["info_hash"], char::from(i).to_string().repeat(20));
+        assert_eq!(msg["numwant"], 0);
+        assert!(msg.get("offers").is_none());
+    }
+    for rx in replies {
+        assert!(rx.await.unwrap().is_ok())
+    }
+    first.normal.closed().await;
+    assert!(matches!(
+        ordinary.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(hub.pools.lock().is_empty());
+
+    // A second torrent keeps the stream open while the first stops and
+    // resumes. An uncorrelated reply to its stop belongs to the old stream.
+    let shared = join(0);
+    assert!(Arc::ptr_eq(&shared, &join(1)));
+    let (tx, rx) = oneshot::channel();
+    assert!(
+        shared
+            .stops
+            .try_send(request(0, TrackerRequestEvent::Stopped, tx))
+            .is_ok()
+    );
+    let mut previous = handshake(&listener).await;
+    assert_eq!(message(&mut previous).await["event"], "stopped");
+    assert!(rx.await.unwrap().is_ok());
+    let resumed = join(0);
+    assert!(!Arc::ptr_eq(&shared, &resumed));
+    assert!(Arc::ptr_eq(&shared, &join(1)));
+    assert!(Arc::ptr_eq(&shared, &join(2)));
+    hub.cancel.cancel();
+    shared.closed.cancelled().await;
+    resumed.closed.cancelled().await;
+    token.cancel();
+}
+
+#[test]
+fn reconnect_doubles_with_spread_and_stops_at_an_hour() {
+    assert_eq!(reconnect(1, 0), Duration::from_secs(10));
+    assert_eq!(reconnect(2, u16::MAX), Duration::from_secs(25));
+    assert_eq!(reconnect(3, 0), Duration::from_secs(40));
+    assert_eq!(reconnect(127, u16::MAX), Duration::from_secs(3600));
+}
+
+#[test]
+fn socket_keys_isolate_trust_route_resolver_and_identity() {
+    let base = Key {
+        url: "wss://example.invalid/a?token=1".parse().unwrap(),
+        trust: NamedBy::Operator,
+        agent: "test".into(),
+        shape: 1,
+        client: 2,
+        resolver: 3,
+        allow_idna: false,
+    };
+    let different = [
+        Key {
+            url: "wss://example.invalid/a?token=2".parse().unwrap(),
+            ..base.clone()
+        },
+        Key {
+            trust: NamedBy::Torrent,
+            ..base.clone()
+        },
+        Key {
+            agent: "other".into(),
+            ..base.clone()
+        },
+        Key {
+            shape: 2,
+            ..base.clone()
+        },
+        Key {
+            client: 3,
+            ..base.clone()
+        },
+        Key {
+            resolver: 4,
+            ..base.clone()
+        },
+        Key {
+            allow_idna: true,
+            ..base.clone()
+        },
+    ];
+    let mut registered = Registrations::default();
+    assert!(registered.permits(&base));
+    registered.replaced = Some(HashMap::from([(base.url.clone(), NamedBy::Torrent)]));
+    assert!(!registered.permits(&base));
+    assert!(registered.permits(&different[1]));
+    registered.replaced = Some(HashMap::new());
+    assert!(!registered.permits(&different[1]));
+    let mut keys = HashSet::from([base]);
+    for key in different {
+        assert!(keys.insert(key));
+    }
+}

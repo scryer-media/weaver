@@ -24,10 +24,42 @@ pub(crate) enum PeerHandle {
     /// A peer of the swarm on I2P, by its index in the session's peer book,
     /// which holds its destination.
     I2p(BookKey),
-    /// A peer of the swarm over a WebRTC data channel, by its index in the
-    /// session's peer book, which holds its peer id.
-    Rtc(BookKey),
+    /// The remote endpoint at the time the data channel opened.
+    Rtc(RtcAddr),
 }
+
+/// Family, address and port without IPv6 flow or scope. ICE candidates
+/// have neither. Keep the peer table key the size of a socket address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum RtcAddr {
+    V4([u8; 4], [u8; 2]),
+    V6([u8; 16], [u8; 2]),
+}
+
+impl RtcAddr {
+    pub const MAX: Self = Self::V6([u8::MAX; 16], [u8::MAX; 2]);
+
+    fn socket(self) -> SocketAddr {
+        match self {
+            Self::V4(ip, port) => SocketAddr::from((ip, u16::from_be_bytes(port))),
+            Self::V6(ip, port) => SocketAddr::from((ip, u16::from_be_bytes(port))),
+        }
+    }
+}
+
+impl From<SocketAddr> for RtcAddr {
+    fn from(addr: SocketAddr) -> Self {
+        let port = addr.port().to_be_bytes();
+        // Match the socket listeners' treatment of IPv4 on a dual-stack
+        // socket, so bans and one-per-host admission share a key.
+        match addr.ip().to_canonical() {
+            IpAddr::V4(ip) => Self::V4(ip.octets(), port),
+            IpAddr::V6(ip) => Self::V6(ip.octets(), port),
+        }
+    }
+}
+
+const _: () = assert!(size_of::<RtcAddr>() == 19);
 
 /// Where a peer with no address is in the session's peer book: the index of
 /// its entry, and the generation of that index, so a handle kept past its
@@ -126,7 +158,7 @@ const RTC: Standing = Standing {
     network: Some(Network::Rtc),
     listed: true,
     sends_peer_id: true,
-    has_host: false,
+    has_host: true,
     redialable: false,
     saved: false,
     gossiped: false,
@@ -147,10 +179,19 @@ impl PeerHandle {
     /// the count of connections by host read, and that the torrent's peer
     /// infos list. None for a web seed, which is reached by URL, and for a
     /// peer with no host of its own (see [`Standing::has_host`]).
-    pub const fn addr(self) -> Option<SocketAddr> {
+    pub fn addr(self) -> Option<SocketAddr> {
         match self {
             Self::Addr(addr) => Some(addr),
-            Self::WebSeed(_) | Self::I2p(_) | Self::Rtc(_) => None,
+            Self::Rtc(addr) => Some(addr.socket()),
+            Self::WebSeed(_) | Self::I2p(_) => None,
+        }
+    }
+
+    /// Only TCP and uTP can use an address to open another connection.
+    pub const fn dial_addr(self) -> Option<SocketAddr> {
+        match self {
+            Self::Addr(addr) => Some(addr),
+            _ => None,
         }
     }
 
@@ -205,7 +246,7 @@ impl std::fmt::Display for PeerHandle {
             Self::Addr(addr) => addr.fmt(f),
             Self::WebSeed(id) => write!(f, "web seed {id}"),
             Self::I2p(key) => write!(f, "i2p peer {}.{}", key.index, key.generation),
-            Self::Rtc(key) => write!(f, "rtc peer {}.{}", key.index, key.generation),
+            Self::Rtc(addr) => write!(f, "rtc peer {}", addr.socket()),
         }
     }
 }
@@ -238,6 +279,10 @@ mod tests {
         ];
         for addr in addrs {
             let peer = PeerHandle::from(addr);
+            let rtc = PeerHandle::Rtc(addr.into());
+            assert_eq!(rtc.addr(), Some(addr));
+            assert_ne!(rtc, peer);
+            assert_eq!(rtc.dial_addr(), None);
             assert_eq!(peer.addr(), Some(addr));
             assert!(peer.is_listed());
             for id in [0, 1, 7, 65536 + 7, u32::MAX] {
@@ -266,7 +311,7 @@ mod tests {
                 *peer.standing(),
                 *PeerHandle::WebSeed(3).standing(),
                 *PeerHandle::I2p(BookKey::new(3, 0)).standing(),
-                *PeerHandle::Rtc(BookKey::new(3, 0)).standing(),
+                *PeerHandle::Rtc(peer.addr().unwrap().into()).standing(),
             ],
             [
                 Standing {
@@ -300,7 +345,7 @@ mod tests {
                     network: Some(Network::Rtc),
                     listed: true,
                     sends_peer_id: true,
-                    has_host: false,
+                    has_host: true,
                     redialable: false,
                     saved: false,
                     gossiped: false,
@@ -321,7 +366,7 @@ mod tests {
             PeerHandle::from(addr),
             PeerHandle::WebSeed(0),
             PeerHandle::I2p(BookKey::new(0, 0)),
-            PeerHandle::Rtc(BookKey::new(0, 0)),
+            PeerHandle::Rtc(addr.into()),
         ] {
             assert_eq!(
                 handle.standing().has_host,
@@ -346,7 +391,7 @@ mod tests {
                 [
                     PeerHandle::WebSeed(i),
                     PeerHandle::I2p(BookKey::new(i, 0)),
-                    PeerHandle::Rtc(BookKey::new(i, 0)),
+                    PeerHandle::Rtc(SocketAddr::from((i.to_be_bytes(), 6881)).into()),
                 ]
             })
             .collect();
@@ -376,8 +421,8 @@ mod tests {
             "i2p peer 5.0"
         );
         assert_eq!(
-            format!("{:?}", PeerHandle::Rtc(BookKey::new(6, 0))),
-            "rtc peer 6.0"
+            format!("{:?}", PeerHandle::Rtc(addr.into())),
+            "rtc peer 1.2.3.4:6881"
         );
     }
 }

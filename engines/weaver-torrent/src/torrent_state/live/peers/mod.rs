@@ -547,6 +547,9 @@ pub struct ResumePeers {
 type ResumeEntry = (SocketAddr, Option<(SocketAddr, bool, bool)>);
 
 fn resume_entry(peer: &Peer) -> Option<ResumeEntry> {
+    if !peer.addr.is_saved() {
+        return None;
+    }
     let failcount = peer.failcount();
     let saved = peer
         .outgoing_address
@@ -732,6 +735,8 @@ enum SecondLinks {
     // On I2P, settled as [`second_i2p_link`] says, with our destination's
     // hash now, None while we have none.
     Settled(Option<I2pHash>),
+    // No redial and no replacement by address. Peer ids settle duplicates.
+    DataChannel { ours: bool },
 }
 
 /// How long after it goes live a dial of ours to an I2P peer still settles
@@ -1199,6 +1204,7 @@ impl PeerStates {
         handle: PeerHandle,
         listen: SocketAddr,
     ) -> Option<(PeerHandle, PeerHandle)> {
+        handle.dial_addr()?;
         let connected = self.with_peer_mut(handle, "update outgoing addr", |peer| {
             peer.listens_at(listen, self);
             peer.connected_out().is_some()
@@ -1314,7 +1320,7 @@ impl PeerStates {
     // entry that listens at its address, if one does
     // ([`Self::join_connected`]). Called under the admission lock.
     fn join_where_listened(&self, handle: PeerHandle) -> Option<(PeerHandle, PeerHandle)> {
-        let live = self.listed_listening_at(handle.addr()?)?;
+        let live = self.listed_listening_at(handle.dial_addr()?)?;
         if live == handle || !self.with_peer(live, |peer| peer.connected_out().is_some())? {
             return None;
         }
@@ -1659,6 +1665,38 @@ impl PeerStates {
         )
     }
 
+    pub(crate) fn add_for_fetch(
+        &self,
+        checked: &crate::session::CheckedIncomingConnection,
+        tx: PeerTx,
+        our_port: u16,
+    ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+        let id = checked.handshake.peer_id;
+        if checked.kind == ConnectionKind::Rtc {
+            self.attach_rtc(checked.peer, id, tx, !checked.opened_by_peer)
+                .map(|attached| attached.counters)
+        } else {
+            self.add_incoming(checked.peer, id, tx, checked.kind, our_port)
+        }
+    }
+
+    pub(crate) fn attach_rtc(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        ours: bool,
+    ) -> Result<Attached, IncomingRefused> {
+        self.take_incoming(
+            addr,
+            peer_id,
+            tx,
+            ConnectionKind::Rtc,
+            0,
+            SecondLinks::DataChannel { ours },
+        )
+    }
+
     fn take_incoming(
         &self,
         addr: PeerHandle,
@@ -1675,7 +1713,9 @@ impl PeerStates {
             SecondLinks::Settled(Some(ours)) if on_i2p => self
                 .i2p_hash_of(addr)
                 .map(|theirs| I2pEnds { ours, theirs }),
-            SecondLinks::Settled(_) | SecondLinks::Refused => None,
+            SecondLinks::Settled(_) | SecondLinks::Refused | SecondLinks::DataChannel { .. } => {
+                None
+            }
         };
         let admitted = self.admit(
             addr,
@@ -1701,10 +1741,15 @@ impl PeerStates {
                     });
                 }
                 peer.incoming_connection(peer_id, tx.clone(), self, kind, connection)
-                    .map(|()| Attached {
-                        counters,
-                        connection,
-                        replaced: None,
+                    .map(|()| {
+                        if let SecondLinks::DataChannel { ours } = second_links {
+                            peer.record_offer(ours);
+                        }
+                        Attached {
+                            counters,
+                            connection,
+                            replaced: None,
+                        }
                     })
                     .map_err(|IncomingConnectionResult::AlreadyActive| {
                         Already::new(
@@ -1720,14 +1765,18 @@ impl PeerStates {
                 if addr.addr().is_none() && entry.is_none() {
                     return None;
                 }
-                Some(Peer::new_live_for_incoming_connection(
+                let mut peer = Peer::new_live_for_incoming_connection(
                     addr,
                     entry,
                     peer_id,
                     tx.clone(),
                     kind,
                     connection,
-                ))
+                );
+                if let SecondLinks::DataChannel { ours } = second_links {
+                    peer.record_offer(ours);
+                }
+                Some(peer)
             },
         );
         self.settle_admitted(admitted, connection)
@@ -1775,10 +1824,8 @@ impl PeerStates {
 
     // The hash of the I2P destination at `handle`, from the book.
     fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
-        match self.book.as_ref()?.endpoint(handle)? {
-            Endpoint::I2p(hash) => Some(hash),
-            _ => None,
-        }
+        let Endpoint::I2p(hash) = self.book.as_ref()?.endpoint(handle)?;
+        Some(hash)
     }
 
     // A link [`Self::take_incoming`] or [`Self::add_handed_outgoing`]
@@ -1864,7 +1911,7 @@ impl PeerStates {
                 return Admitted::Banned;
             }
             if let Some(our_port) = our_port
-                && let Err(already) = self.keeps_incoming(addr, our_port)
+                && let Err(already) = self.keeps_incoming(handle, addr, our_port)
             {
                 return Admitted::Duplicate(already);
             }
@@ -1878,7 +1925,7 @@ impl PeerStates {
             return Admitted::Known(r);
         }
         if named
-            && let Some(addr) = handle.addr()
+            && let Some(addr) = handle.dial_addr()
             && let Some(listed) = self.listed_listening_at(addr)
             && let Some(r) = known_at(listed)
         {
@@ -1909,7 +1956,12 @@ impl PeerStates {
     // The connection that loses is closed, which is no failure.
     // An incoming connection that goes is returned as what it is counted
     // under.
-    fn keeps_incoming(&self, addr: SocketAddr, our_port: u16) -> Result<(), Already> {
+    fn keeps_incoming(
+        &self,
+        handle: PeerHandle,
+        addr: SocketAddr,
+        our_port: u16,
+    ) -> Result<(), Already> {
         if self
             .allow_multiple_connections_per_ip
             .load(Ordering::Relaxed)
@@ -1921,26 +1973,30 @@ impl PeerStates {
             .lock()
             .connected_at(addr.ip())
             .iter()
-            .filter_map(|other| other.addr())
-            .filter(|other| *other != addr)
+            .copied()
+            .filter(|other| *other != handle)
             .collect::<Vec<_>>();
         let Some((other, held)) = others
             .into_iter()
-            .find_map(|other| Some((other, self.with_peer(other.into(), Peer::held)??)))
+            .find_map(|other| Some((other, self.with_peer(other, Peer::held)??)))
         else {
             return Ok(());
         };
+        // Data channel ports cannot break a tie between listening ports.
+        if handle.dial_addr().is_none() || other.dial_addr().is_none() {
+            return Err(Already::new(held, our_port, port_of(other), false));
+        }
         let keep = held != Held::Theirs
-            && match our_port.cmp(&other.port()) {
+            && match our_port.cmp(&port_of(other)) {
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Greater => true,
                 std::cmp::Ordering::Equal => rand::random(),
             };
         if keep {
-            self.with_peer(other.into(), Peer::disconnect);
+            self.with_peer(other, Peer::disconnect);
             Ok(())
         } else {
-            Err(Already::new(held, our_port, other.port(), false))
+            Err(Already::new(held, our_port, port_of(other), false))
         }
     }
 
@@ -2015,7 +2071,7 @@ impl PeerStates {
         }
         let erase = peer.connected_out().is_none().then(|| erase_rank(peer));
         let candidate = peer.is_connect_candidate();
-        let listen = addr.addr().and_then(|at| listens_elsewhere(at, peer));
+        let listen = addr.dial_addr().and_then(|at| listens_elsewhere(at, peer));
         let filed = peer.indexed();
         if !candidate && !filed.candidate && erase == filed.erase && listen == filed.listen {
             return;

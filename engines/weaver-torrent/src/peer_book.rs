@@ -1,6 +1,6 @@
 //! The session's peer book: what a swarm peer with no IP address is reached
 //! at, by the key its [`PeerHandle`] carries. An I2P peer is its
-//! destination's hash; a WebRTC peer, its peer id. The handle stays the size
+//! destination's hash. The handle stays the size
 //! of an address however large what it names is.
 //!
 //! A peer is entered when it is first named (a tracker's answer, a peer
@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::core::hash_id::Id20;
 use crate::peer_handle::{BookKey, PeerHandle};
 
 /// The SHA-256 hash of an I2P destination: what a `.b32.i2p` name encodes,
@@ -38,8 +37,6 @@ impl std::fmt::Debug for I2pHash {
 pub(crate) enum Endpoint {
     /// An I2P peer, at its destination.
     I2p(I2pHash),
-    /// A WebRTC peer, by the peer id its tracker relays its offers under.
-    Rtc(Id20),
 }
 
 impl Endpoint {
@@ -47,7 +44,6 @@ impl Endpoint {
     const fn handle(self, key: BookKey) -> PeerHandle {
         match self {
             Self::I2p(_) => PeerHandle::I2p(key),
-            Self::Rtc(_) => PeerHandle::Rtc(key),
         }
     }
 }
@@ -256,8 +252,8 @@ impl std::fmt::Debug for BookEntry {
 // The key of a handle the book may name.
 const fn key_of(handle: PeerHandle) -> Option<BookKey> {
     match handle {
-        PeerHandle::I2p(key) | PeerHandle::Rtc(key) => Some(key),
-        PeerHandle::Addr(_) | PeerHandle::WebSeed(_) => None,
+        PeerHandle::I2p(key) => Some(key),
+        PeerHandle::Addr(_) | PeerHandle::WebSeed(_) | PeerHandle::Rtc(_) => None,
     }
 }
 
@@ -269,23 +265,16 @@ mod tests {
         Endpoint::I2p(I2pHash([byte; 32]))
     }
 
-    fn rtc(byte: u8) -> Endpoint {
-        Endpoint::Rtc(Id20::new([byte; 20]))
-    }
-
     // One endpoint has one handle however often it is named; each kind's
     // handle is of its kind, and names what it was entered for.
     #[test]
     fn an_endpoint_has_one_handle_of_its_kind() {
         let book = PeerBook::new(8);
         let a = book.intern(i2p(1)).unwrap();
-        let b = book.intern(rtc(1)).unwrap();
         assert!(matches!(a, PeerHandle::I2p(_)));
-        assert!(matches!(b, PeerHandle::Rtc(_)));
         assert_eq!(book.intern(i2p(1)), Some(a));
         assert_eq!(book.endpoint(a), Some(i2p(1)));
-        assert_eq!(book.endpoint(b), Some(rtc(1)));
-        assert_eq!(book.len(), 2);
+        assert_eq!(book.len(), 1);
     }
 
     // An entry leaves with its last hold, and its index is used again
@@ -302,11 +291,11 @@ mod tests {
         drop(second);
         assert_eq!(book.endpoint(a), None);
         assert_eq!(book.len(), 0);
-        let b = book.intern(rtc(2)).unwrap();
+        let b = book.intern(i2p(2)).unwrap();
         assert_eq!(key_of(b).unwrap().index, key_of(a).unwrap().index);
         assert_ne!(key_of(b), key_of(a));
         assert!(book.hold(a).is_none());
-        assert_eq!(book.endpoint(b), Some(rtc(2)));
+        assert_eq!(book.endpoint(b), Some(i2p(2)));
     }
 
     // Peers entered and held by tables, then dropped by them, leave the
@@ -352,13 +341,13 @@ mod tests {
     #[test]
     fn a_flood_keeps_held_entries_and_the_queue_bounded() {
         let book = Arc::new(PeerBook::new(16));
-        let held = book.hold(book.intern(rtc(0)).unwrap()).unwrap();
+        let held = book.hold(book.intern(i2p(255)).unwrap()).unwrap();
         for i in 0..10_000u32 {
             let mut hash = [0; 32];
             hash[..4].copy_from_slice(&i.to_le_bytes());
             assert!(book.intern(Endpoint::I2p(I2pHash(hash))).is_some());
         }
-        assert_eq!(book.endpoint(held.handle()), Some(rtc(0)));
+        assert_eq!(book.endpoint(held.handle()), Some(i2p(255)));
         assert_eq!(book.len(), 16);
         assert!(book.inner.lock().unheld.len() <= 32);
     }
@@ -372,7 +361,7 @@ mod tests {
             PeerHandle::from("1.2.3.4:6881".parse::<std::net::SocketAddr>().unwrap()),
             PeerHandle::WebSeed(0),
             PeerHandle::I2p(BookKey::new(9, 0)),
-            PeerHandle::Rtc(key_of(a).unwrap()),
+            PeerHandle::Rtc(std::net::SocketAddr::from(([1, 2, 3, 4], 6881)).into()),
         ] {
             assert!(book.hold(other).is_none());
             assert_eq!(book.endpoint(other), None);

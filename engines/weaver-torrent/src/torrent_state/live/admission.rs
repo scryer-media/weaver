@@ -31,6 +31,7 @@ use crate::{
     peer_info_reader::KeptConnection,
     session::CheckedIncomingConnection,
     session_stats::swarm,
+    stream_connect::ConnectionKind,
     torrent_state::utils::atomic_inc,
     type_aliases::PeerHandle,
 };
@@ -60,7 +61,47 @@ impl TorrentStateLive {
         slot: ConnectionSlot,
         home: Option<tokio::runtime::Handle>,
     ) -> anyhow::Result<AddIncomingPeerResult> {
-        self.admit_connection(checked_peer, None, slot, home)
+        self.admit_connection(checked_peer, None, slot, home, None)
+    }
+
+    /// A data channel occupies a place before the first handshake byte.
+    /// Reuse it through admission, so a simultaneous dial cannot take it.
+    pub(crate) fn reserve_rtc(
+        &self,
+        peer: PeerHandle,
+    ) -> Result<OwnedSemaphorePermit, crate::session_stats::incoming::IncomingEnd> {
+        use crate::session_stats::incoming::IncomingEnd;
+        let addr = peer.addr().ok_or(IncomingEnd::NotAllowed)?;
+        if self.peers.is_banned(addr) {
+            return Err(IncomingEnd::Banned);
+        }
+        if !self.wants_peers()
+            || self.shared.options.i2p.is_set()
+            || self.cancellation_token.is_cancelled()
+        {
+            return Err(IncomingEnd::NotAllowed);
+        }
+        self.peer_semaphore
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| IncomingEnd::TorrentLimit)
+    }
+
+    pub(crate) async fn rtc_ended(&self) {
+        tokio::select! {
+            () = self.cancellation_token.cancelled() => {},
+            () = crate::torrent_state::i2p_mark::set(self.shared.options.i2p.subscribe()) => {},
+        }
+    }
+
+    pub(crate) fn add_reserved_rtc(
+        self: &Arc<Self>,
+        checked: CheckedIncomingConnection,
+        slot: ConnectionSlot,
+        home: Option<tokio::runtime::Handle>,
+        permit: OwnedSemaphorePermit,
+    ) -> anyhow::Result<AddIncomingPeerResult> {
+        self.admit_connection(checked, None, slot, home, Some(permit))
     }
 
     /// Takes the connections the torrent's metadata fetch kept, each as an
@@ -74,7 +115,7 @@ impl TorrentStateLive {
         for kept in kept {
             let (handed, slot, home, end) = kept.into_parts();
             let addr = handed.checked.peer;
-            match self.admit_connection(handed.checked, Some(handed.resumed), slot, home) {
+            match self.admit_connection(handed.checked, Some(handed.resumed), slot, home, None) {
                 Ok(AddIncomingPeerResult::Added) => end.taken(),
                 Ok(_) => {
                     debug!(%addr, "the torrent refused the fetch's connection, closing it");
@@ -93,10 +134,9 @@ impl TorrentStateLive {
         resumed: Option<Resumed>,
         slot: ConnectionSlot,
         home: Option<tokio::runtime::Handle>,
+        reserved: Option<OwnedSemaphorePermit>,
     ) -> anyhow::Result<AddIncomingPeerResult> {
-        // A connection we opened is ours to dial again, and no peer's
-        // incoming connection to remember.
-        let opened_by_peer = resumed.is_none_or(|resumed| resumed.opened_by_peer);
+        let opened_by_peer = checked_peer.opened_by_peer;
         if !self.wants_peers() {
             debug!(addr = %checked_peer.peer, "finished with upload closed, refusing incoming peer");
             return Ok(AddIncomingPeerResult::NotWanted);
@@ -112,9 +152,12 @@ impl TorrentStateLive {
         // Held until the newcomer holds its place, so the connection it
         // displaces keeps its own until then.
         let mut places = self.places.lock();
-        let room = match self.peer_semaphore.clone().try_acquire_owned() {
-            Ok(permit) => Room::Free(permit),
-            Err(_) => match self.displaced_by(&places, handle) {
+        let room = match reserved.or_else(|| self.peer_semaphore.clone().try_acquire_owned().ok()) {
+            Some(permit) => Room::Free(permit),
+            None if checked_peer.kind == ConnectionKind::Rtc => {
+                return Ok(AddIncomingPeerResult::ConcurrencyLimitReached);
+            }
+            None => match self.displaced_by(&places, handle) {
                 Some(displaced) => Room::Displacing(displaced),
                 None => {
                     drop(places);
@@ -135,7 +178,14 @@ impl TorrentStateLive {
             .upgrade()
             .and_then(|s| s.listen_addr())
             .map_or(0, |a| a.port());
-        let added = if opened_by_peer {
+        let added = if checked_peer.kind == ConnectionKind::Rtc {
+            self.peers.attach_rtc(
+                handle,
+                checked_peer.handshake.peer_id,
+                tx.clone(),
+                !opened_by_peer,
+            )
+        } else if opened_by_peer {
             self.peers.attach_incoming(
                 checked_peer.peer,
                 checked_peer.handshake.peer_id,
@@ -894,6 +944,19 @@ impl TorrentStateLive {
                     self.places_changed.notify_waiters();
                 }
             }
+        }
+    }
+
+    /// Places still open for tracker offers. A greeting in progress
+    /// already occupies a permit, even before its peer is on the list.
+    pub(crate) fn peers_wanted(&self) -> usize {
+        if self.wants_peers()
+            && !self.cancellation_token.is_cancelled()
+            && !self.shared.options.i2p.is_set()
+        {
+            self.peer_semaphore.available_permits()
+        } else {
+            0
         }
     }
 

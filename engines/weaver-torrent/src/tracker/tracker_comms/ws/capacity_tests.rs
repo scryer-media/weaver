@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::super::tests::{
+    ManualStats, http_listener, identity, live, no_vote, op, reach_all, v1_hash,
+};
+use super::super::upkeep_tests::table_once;
+use super::tests::{handshake, message};
+use super::*;
+use crate::{
+    AddTorrent, AddTorrentOptions, Session, SessionOptions,
+    listen::Accept,
+    rtc::RtcEndpoint,
+    storage::StorageFactory,
+    stream_connect::{ConnectionKind, Link},
+    tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
+    webtorrent::Signalling,
+};
+use tokio::sync::watch;
+
+struct Endpoint {
+    signalling: Signalling,
+    room: watch::Sender<Option<usize>>,
+}
+
+impl Endpoint {
+    fn new(room: Option<usize>) -> Arc<Self> {
+        Arc::new(Self {
+            signalling: Default::default(),
+            room: watch::channel(room).0,
+        })
+    }
+}
+
+impl Accept for Endpoint {
+    const KIND: ConnectionKind = ConnectionKind::Rtc;
+    async fn accept(&self) -> anyhow::Result<Link> {
+        std::future::pending().await
+    }
+}
+
+impl RtcEndpoint for Endpoint {
+    fn capacity(&self) -> Option<usize> {
+        *self.room.borrow()
+    }
+    fn wait_for_udp(&self) -> BoxFuture<'_, ()> {
+        let mut room = self.room.subscribe();
+        Box::pin(async move {
+            room.wait_for(Option::is_some).await.unwrap();
+        })
+    }
+
+    fn signalling(&self) -> &Signalling {
+        &self.signalling
+    }
+    fn watch_udp(&self, _: ListenPort) {}
+    fn end(&self, _: Id20) {}
+}
+
+async fn start(
+    endpoint: Arc<Endpoint>,
+    stats: Arc<ManualStats>,
+    token: &CancellationToken,
+) -> (tokio::net::TcpListener, TrackerTask) {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let protocols = TrackerProtocols::new(TrackerNet {
+        http_clients: crate::test_support::loopback(),
+        reachable: reach_all(),
+        udp_client: UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        ),
+        http_announces: Default::default(),
+        allow_idna: false,
+        contributions: AnnounceContributions::default().with_rtc(Ok(endpoint)),
+    });
+    let task = TrackerComms::start_with_tiers(TrackerSetup {
+        info_hashes: v1_hash(),
+        identity: identity(),
+        tiers: op(vec![vec![url]]),
+        stats: Box::new(stats),
+        force_interval: None,
+        listen_port: watch::channel(ToldPorts::both(Some(6881))).1,
+        vote: no_vote(),
+        protocols,
+        stopped: Default::default(),
+        counts: Default::default(),
+    });
+    (listener, task)
+}
+
+fn downloading() -> Arc<ManualStats> {
+    Arc::new(ManualStats {
+        stats: Mutex::new(live(0, 42, false)),
+        completed: watch::channel(false).0,
+    })
+}
+
+fn answer(sent: &serde_json::Value) -> Message {
+    Message::Text(
+        serde_json::json!({
+            "action": "announce", "info_hash": sent["info_hash"], "interval": 120
+        })
+        .to_string()
+        .into(),
+    )
+}
+
+#[tokio::test]
+async fn periodic_with_no_free_slots_still_announces() {
+    full_route(false).await;
+}
+
+#[tokio::test]
+async fn completion_with_no_free_slots_still_announces() {
+    full_route(true).await;
+}
+
+async fn full_route(completing: bool) {
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(1));
+    let stats = downloading();
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint.clone(), stats.clone(), &token).await;
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let first = message(&mut stream).await;
+    assert_eq!(first["event"], "started");
+    stream.send(answer(&first)).await.unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+
+    endpoint.room.send_replace(Some(0));
+    if completing {
+        *stats.stats.lock() = live(42, 0, true);
+        stats.completed.send_replace(true);
+    } else {
+        assert!(status.reannounce(Duration::ZERO, None, true));
+    }
+    let next = tokio::select! {
+        rows = table_once(&status, &mut peers, |r| r[0].fails != 0) =>
+            panic!("a full route failed the announce: {rows:?}"),
+        m = message(&mut stream) => m,
+    };
+    assert_eq!(next["event"].as_str(), completing.then_some("completed"));
+    assert_eq!(next["numwant"], 0);
+    assert!(next.get("offers").is_none());
+    stream.send(answer(&next)).await.unwrap();
+    table_once(&status, &mut peers, |r| !r[0].in_flight).await;
+    assert_eq!(status.announces()[0].fails, 0);
+    drop(peers);
+    assert_eq!(message(&mut stream).await["event"], "stopped");
+    token.cancel();
+}
+
+#[tokio::test]
+async fn no_udp_waits_without_failing_and_wakes_on_return() {
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(None);
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint.clone(), downloading(), &token).await;
+    let rows = table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    let row = &rows[0];
+    assert_eq!(row.fails, 0, "missing UDP must not trigger tracker backoff");
+    assert!(!row.in_flight);
+    assert!(row.next_announce.is_none());
+    let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
+    assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
+    assert!(reason.message.contains("UDP"));
+
+    endpoint.room.send_replace(Some(0));
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let first = message(&mut stream).await;
+    assert_eq!(first["event"], "started");
+    assert_eq!(first["numwant"], 0);
+    stream.send(answer(&first)).await.unwrap();
+    table_once(&status, &mut peers, |r| {
+        r[0].last.as_ref().is_some_and(|l| l.result.is_ok())
+    })
+    .await;
+    drop(peers);
+    assert_eq!(message(&mut stream).await["event"], "stopped");
+    token.cancel();
+}
+
+#[tokio::test]
+async fn offers_fit_the_torrents_remaining_peer_slots() {
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            rtc: Some(Endpoint::new(Some(10))),
+            disable_trackers: false,
+            http_client: Some(crate::test_support::loopback()),
+            ..isolated_session_opts(false)
+        },
+    )
+    .await
+    .unwrap();
+    let torrent = TestTorrent::new("room", 2048, 1024).await.unwrap();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent.torrent),
+            Some(AddTorrentOptions {
+                peer_limit: Some(2),
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    let addr = std::net::SocketAddr::from(([192, 0, 2, 2], 5000));
+    let _reserved = handle
+        .live()
+        .unwrap()
+        .reserve_rtc(PeerHandle::Rtc(addr.into()))
+        .unwrap();
+    handle.add_trackers(op(vec![vec![url]]));
+    let mut stream = handshake(&listener).await;
+    let sent = message(&mut stream).await;
+    assert_eq!(sent["numwant"], 1);
+    assert_eq!(sent["offers"].as_array().unwrap().len(), 1);
+    stream.send(answer(&sent)).await.unwrap();
+    handle
+        .tracker_status()
+        .unwrap()
+        .subscribe()
+        .wait_for(|rows| rows[0].last.is_some())
+        .await
+        .unwrap();
+    session.stop().await;
+}

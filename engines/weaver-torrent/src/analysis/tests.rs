@@ -427,6 +427,7 @@ fn trackers_weaver_cannot_reach_are_flagged() {
     let mut v1 = V1::new(&[("a.mkv", 20_000)]);
     v1.tiers = vec![
         vec!["wss://tracker.example.org/announce".to_owned()],
+        vec!["ftp://unsupported.example.org/announce".to_owned()],
         vec!["udp://192.168.1.20:6969/announce".to_owned()],
         vec!["http://127.0.0.1:8080/announce".to_owned()],
     ];
@@ -449,7 +450,12 @@ fn trackers_weaver_cannot_reach_are_flagged() {
         .collect();
     assert_eq!(
         kinds,
-        vec![HostKind::Name, HostKind::LocalAddress, HostKind::Loopback]
+        vec![
+            HostKind::Name,
+            HostKind::Name,
+            HostKind::LocalAddress,
+            HostKind::Loopback
+        ]
     );
     assert_eq!(report.trackers.trackers[0].scheme, Scheme::Wss);
 }

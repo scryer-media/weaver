@@ -286,14 +286,52 @@ impl DatagramTransport {
 /// dropped, as a full socket buffer drops them.
 const DHT_INBOX: usize = 256;
 
+/// Receives a classified datagram synchronously on the uTP reader.
+/// A full queue drops it, never blocking the socket or returning it to uTP.
+pub trait DatagramTap: Send + Sync {
+    fn take(&self, head: &[u8], tail: &[u8], from: SocketAddr);
+}
+
 /// Where uTP's receive loop hands the DHT messages it reads on a socket the
 /// two share, once the DHT takes the socket.
 #[derive(Default)]
 pub(crate) struct DhtTap {
+    pub(crate) rtc: std::sync::OnceLock<Arc<dyn DatagramTap>>,
     inbox: std::sync::OnceLock<tokio::sync::mpsc::Sender<(Box<[u8]>, SocketAddr)>>,
 }
 
 impl DhtTap {
+    fn take_rtc(&self, head: &[u8], tail: &[u8], from: SocketAddr) -> bool {
+        let Some(tap) = self.rtc.get() else {
+            return false;
+        };
+        let len = head.len() + tail.len();
+        let byte = |i: usize| {
+            if i < head.len() {
+                head[i]
+            } else {
+                tail[i - head.len()]
+            }
+        };
+        if len == 0 {
+            return false;
+        }
+        let rtc = match byte(0) {
+            20..=26 => true,
+            0 | 1 => {
+                len >= 20
+                    && len.is_multiple_of(4)
+                    && [byte(4), byte(5), byte(6), byte(7)] == [0x21, 0x12, 0xa4, 0x42]
+                    && u16::from_be_bytes([byte(2), byte(3)]) as usize + 20 == len
+            }
+            _ => false,
+        };
+        if rtc && len <= 1500 {
+            tap.take(head, tail, from);
+        }
+        rtc
+    }
+
     /// Takes `datagram` for the DHT when the DHT shares the socket and it
     /// is a DHT message. libtorrent v2.0.15 hands a datagram uTP does not
     /// take to its DHT when it is longer than 20 bytes and starts with `d`
@@ -301,6 +339,9 @@ impl DhtTap {
     /// byte carries version 1, never `d`, so testing for the DHT first takes
     /// the same datagrams.
     fn take(&self, datagram: &[u8], from: SocketAddr) -> bool {
+        if self.take_rtc(datagram, &[], from) {
+            return true;
+        }
         let Some(inbox) = self.inbox.get() else {
             return false;
         };
@@ -323,11 +364,14 @@ impl DhtTap {
         if len <= head.len() {
             return self.take(&head[..len], from);
         }
+        let tail = &spill[..len - head.len()];
+        if self.take_rtc(head, tail, from) {
+            return true;
+        }
         let Some(inbox) = self.inbox.get() else {
             return false;
         };
-        let tail = &spill[..len - head.len()];
-        if !(head.first() == Some(&b'd') && tail.last() == Some(&b'e')) {
+        if !(len > 20 && head.first() == Some(&b'd') && tail.last() == Some(&b'e')) {
             return false;
         }
         let mut datagram = Vec::with_capacity(len);
@@ -1874,6 +1918,45 @@ mod pair_tests {
     };
 
     use super::{DatagramSocket, KernelSockets, PAIR_ATTEMPTS, PairedUdp, bind_pair};
+
+    #[test]
+    fn rtc_tap_classifies_split_datagrams_without_stealing_utp_or_dht() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<Vec<u8>>>);
+        impl super::DatagramTap for Capture {
+            fn take(&self, head: &[u8], tail: &[u8], _: SocketAddr) {
+                self.0.lock().unwrap().push([head, tail].concat());
+            }
+        }
+        let tap = super::DhtTap::default();
+        let from = SocketAddr::from(([127, 0, 0, 1], 9000));
+        let mut stun = [0; 20];
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        assert!(!tap.take(&stun, from));
+        let capture = Arc::new(Capture::default());
+        assert!(tap.rtc.set(capture.clone()).is_ok());
+        for split in 0..=20 {
+            let mut spill = [0; 20];
+            spill[..20 - split].copy_from_slice(&stun[split..]);
+            assert!(tap.take_split(&stun[..split], &spill, 20, from));
+            assert_eq!(capture.0.lock().unwrap().pop().unwrap(), stun);
+        }
+        assert!(tap.take(&[22; 64], from));
+        assert_eq!(capture.0.lock().unwrap().pop().unwrap(), [22; 64]);
+        assert!(tap.take(&[22; 1501], from));
+        for kind in [1, 17, 33, 49, 65] {
+            assert!(!tap.take(&[kind; 20], from));
+        }
+        stun[3] = 4;
+        assert!(!tap.take(&stun, from));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tap.inbox.set(tx).unwrap();
+        let dht = b"d01234567890123456789e";
+        assert!(tap.take(dht, from));
+        assert_eq!(rx.try_recv().unwrap().0.as_ref(), dht);
+        assert!(capture.0.lock().unwrap().is_empty());
+    }
 
     // A bound port, held until dropped.
     struct Held {

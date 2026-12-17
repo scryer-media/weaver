@@ -518,7 +518,7 @@ impl Peer {
             ))),
             stats,
             outgoing_address: addr
-                .addr()
+                .dial_addr()
                 .and_then(|addr| listen_address(addr, connection_kind)),
             listens_at_handle: false,
             entry,
@@ -538,6 +538,15 @@ impl Peer {
             sources: PeerSourceFlag::Incoming.into(),
             resumed_found: false,
             indexed: Indexed::default(),
+        }
+    }
+
+    /// Data channels are tracker introductions, even on the side that
+    /// offered the channel and never dialled a listed peer.
+    pub(crate) fn record_offer(&mut self, ours: bool) {
+        self.sources = PeerSourceFlag::Tracker.into();
+        if let Some(live) = self.get_live_mut() {
+            live.outgoing = ours;
         }
     }
 
@@ -851,7 +860,7 @@ impl Peer {
         }
         self.holepunch = true;
         self.supports_utp = true;
-        self.outgoing_address = self.addr.addr();
+        self.outgoing_address = self.addr.dial_addr();
         self.set_state(self.idle_state(peers), peers);
         self.is_connect_candidate()
     }
@@ -969,7 +978,7 @@ impl Peer {
     /// it is dialled (libtorrent `peer_list::update_peer_port` gives the one
     /// entry of the address the port the peer said).
     pub(crate) fn moves_to(&self) -> Option<PeerHandle> {
-        let addr = self.addr.addr().filter(|_| self.addr.is_listed())?;
+        let addr = self.addr.dial_addr()?;
         if self.connected_out().is_some() {
             return None;
         }

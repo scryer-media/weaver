@@ -446,7 +446,9 @@ impl Session {
                         naming: naming.clone(),
                         tiers: tiers.to_vec(),
                         force_interval: opts.force_tracker_interval,
-                        networks: AddTorrentOptions::networks(private, on_i2p),
+                        peer_limit: opts.peer_limit,
+                        networks: AddTorrentOptions::networks(private, on_i2p)
+                            .with_rtc(self.rtc.is_some()),
                         running,
                     },
                 },
@@ -472,6 +474,7 @@ impl Session {
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
             fetch_incoming = Some(incoming_rx);
             let magnet = Arc::new(FetchingMagnet {
+                networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(self.rtc.is_some()),
                 peer_id: identity.peer_id,
                 peer_opts,
                 incoming: incoming_tx,
@@ -526,9 +529,6 @@ impl Session {
         // The tracker task of this torrent's metadata fetch, for the run
         // that follows.
         let mut handover = None;
-        // A metadata hook's trackers put on I2P a torrent whose fetch was
-        // not.
-        let mut moved_onto_i2p = false;
         let (metadata, peer_list) = match metadata {
             // A private torrent saved while its list still owed its
             // untracked peers (a magnet's whose trackers had not answered)
@@ -548,6 +548,7 @@ impl Session {
                     && !discovery
                     && opts.initial_peers.as_ref().is_none_or(Vec::is_empty)
                     && self.listen_addr.is_none()
+                    && (self.rtc.is_none() || on_i2p)
                 {
                     bail!(
                         "no known way to resolve peers (no DHT, no trackers, no initial_peers, no listener)"
@@ -562,7 +563,9 @@ impl Session {
                         naming: naming.clone(),
                         tiers: tracker_tiers.clone(),
                         force_interval: opts.force_tracker_interval,
-                        networks: AddTorrentOptions::networks(true, on_i2p),
+                        peer_limit: opts.peer_limit,
+                        networks: AddTorrentOptions::networks(true, on_i2p)
+                            .with_rtc(self.rtc.is_some()),
                         running: None,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
@@ -630,7 +633,7 @@ impl Session {
                 // Ended while it fetches, the fetch is dropped where it
                 // waits, its connections with it, and the tracker task as
                 // the add returns.
-                let resolved_magnet = unless_ended(
+                let mut resolved_magnet = unless_ended(
                     ending.as_deref(),
                     self.resolve_magnet(
                         peer_info_reader::MetadataFetch::counted_in(
@@ -644,7 +647,8 @@ impl Session {
                             list: peer_list,
                             stream: peers,
                             order: self.connect_order(),
-                            networks: AddTorrentOptions::networks(true, on_i2p),
+                            networks: AddTorrentOptions::networks(true, on_i2p)
+                                .with_rtc(self.rtc.is_some()),
                             book: Arc::clone(&self.peer_book),
                             incoming: fetch_incoming.take(),
                             slots: self.connection_slots.clone(),
@@ -677,6 +681,17 @@ impl Session {
                 // a peer while the torrent checks its files
                 // (`torrent_not_ready`, src/torrent.cpp:8126-8130, libtorrent 2.0.15).
                 let metadata = resolved_magnet.metadata;
+                if metadata.info.info().ssl_cert.is_some() {
+                    // The magnet now requires TLS under its own CA. Stop
+                    // signalling and close the plain fetch queue before the
+                    // hook can wait, including any unfinished greetings.
+                    if let Some(task) = &handover {
+                        task.status().end_rtc_for_ssl();
+                    }
+                    self.end_rtc(metadata.info_hashes);
+                    resolved_magnet.late = None;
+                    resolved_magnet.opening = Default::default();
+                }
                 // The metadata's hashes the link did not name, a hybrid's
                 // other one, are claimed before the torrent goes on under
                 // them ([`SessionDatabase::grow_claim`]).
@@ -738,6 +753,10 @@ impl Session {
                             registration.take(),
                             kept,
                             peers,
+                            AddTorrentOptions::networks(metadata.info.info().private, on_i2p)
+                                .with_rtc(
+                                    self.rtc.is_some() && metadata.info.info().ssl_cert.is_none(),
+                                ),
                             &resolved_magnet.peer_opts,
                             resolved_magnet.late,
                             resolved_magnet.opening,
@@ -750,7 +769,13 @@ impl Session {
                         // torrent added on I2P never reached it.
                         let fetched_off_i2p = !on_i2p;
                         on_i2p |= AddTorrentOptions::on_i2p(&tracker_tiers);
-                        moved_onto_i2p = fetched_off_i2p && on_i2p;
+                        let moved_onto_i2p = fetched_off_i2p && on_i2p;
+                        if moved_onto_i2p {
+                            self.end_rtc(metadata.info_hashes);
+                            // No further connection on the old networks
+                            // can be handed over, including a pending offer.
+                            drop(held.late.take());
+                        }
                         let (fetch_registration, kept, list) =
                             unless_ended(ending.as_deref(), async {
                                 Ok(held.before_build().await)
@@ -765,13 +790,13 @@ impl Session {
                                 .as_ref()
                                 .is_some_and(|h| a_tracker_answered(&h.status().announces())),
                         );
-                        fetch_connections = kept;
-                        if moved_onto_i2p {
-                            fetch_connections.clear();
+                        if !moved_onto_i2p {
+                            fetch_connections = kept;
+                            // The announce table, read again as the fetch lets
+                            // go, after an SSL torrent took the task.
+                            held_fetch =
+                                Some((held, handover.as_ref().map(|h| h.status().clone())));
                         }
-                        // The announce table, read again as the fetch lets
-                        // go, after an SSL torrent took the task.
-                        held_fetch = Some((held, handover.as_ref().map(|h| h.status().clone())));
                         (metadata, list)
                     }
                     None => {
@@ -819,7 +844,9 @@ impl Session {
                                 naming: naming.clone(),
                                 tiers: tracker_tiers.clone(),
                                 force_interval: opts.force_tracker_interval,
-                                networks: AddTorrentOptions::networks(private, on_i2p),
+                                peer_limit: opts.peer_limit,
+                                networks: AddTorrentOptions::networks(private, on_i2p)
+                                    .with_rtc(self.rtc.is_some()),
                                 running: None,
                             },
                             None,
@@ -1118,12 +1145,8 @@ impl Session {
         // were; the torrent has not started, so its list is the one its
         // first run is founded on.
         if let Some((held, status)) = held_fetch.take() {
-            let (mut late, opening, list) = held.finish().await;
+            let (late, opening, list) = held.finish().await;
             fetch_opening = opening;
-            if moved_onto_i2p {
-                late.clear();
-                fetch_opening = crate::dht_utils::Openings::default();
-            }
             let (late, list) = carried_over(
                 late,
                 list,
@@ -1218,7 +1241,7 @@ impl Session {
                         }
                     };
                     if named.as_ref().is_some_and(|named| {
-                        !kept.handed.resumed.opened_by_peer && !named.contains(&addr)
+                        !kept.handed.checked.opened_by_peer && !named.contains(&addr)
                     }) {
                         continue;
                     }
@@ -1334,7 +1357,7 @@ fn carried_over(
     } else if info.private {
         let named = peers.tracker_or_operator_named();
         kept.retain(|kept| {
-            kept.handed.resumed.opened_by_peer || named.contains(&kept.handed.checked.peer)
+            kept.handed.checked.opened_by_peer || named.contains(&kept.handed.checked.peer)
         });
     }
     let peers = if info.private {

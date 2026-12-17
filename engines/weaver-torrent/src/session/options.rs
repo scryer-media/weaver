@@ -594,6 +594,8 @@ impl IpFilter {
 }
 
 pub struct SessionOptions {
+    #[cfg(test)]
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
     /// DHT configuration. Set to None to disable DHT entirely.
     /// Defaults to DHT enabled with persistence.
     pub dht: Option<DhtSessionConfig>,
@@ -807,6 +809,8 @@ impl SessionOptions {
     /// opens.
     pub fn new(socket_factory: Arc<dyn SocketFactory>) -> Self {
         Self {
+            #[cfg(test)]
+            rtc: None,
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,

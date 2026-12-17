@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! A route delivers an open data channel, regardless of which peer offered it.
+//! No connection to a peer can be made by dialling its ICE address.
+
+use std::sync::Arc;
+
+use crate::{core::hash_id::Id20, listen::PeerAcceptor, webtorrent::Signalling};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub hash: Id20,
+    pub ours: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Unavailable {
+    #[error("WebRTC disabled")]
+    Disabled,
+    #[error("waiting for a UDP socket on this route")]
+    NoUdp,
+    #[error("SSL torrent cannot use WebRTC")]
+    Ssl,
+    #[error("I2P torrent cannot use WebRTC")]
+    I2p,
+}
+
+pub(crate) type Access = Result<Arc<dyn RtcEndpoint>, Unavailable>;
+
+pub(crate) trait RtcEndpoint: PeerAcceptor {
+    /// None for a route without UDP, zero when every slot is in use.
+    fn capacity(&self) -> Option<usize>;
+    /// A full endpoint can still announce and answer tracker events.
+    fn ready(&self) -> Result<usize, Unavailable> {
+        self.capacity().ok_or(Unavailable::NoUdp)
+    }
+    /// A route that can regain UDP waits on its socket state here. Check
+    /// the current state when subscribing so a recovery cannot be missed.
+    /// A fixed route without UDP has no change to wait for.
+    fn wait_for_udp(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn signalling(&self) -> &Signalling;
+    /// Changes to either family invalidate candidates from the old mapping.
+    fn watch_udp(&self, mappings: crate::tracker::ListenPort);
+    /// Revoke every pending offer and channel for this hash on the route.
+    fn end(&self, hash: Id20);
+}
+
+#[cfg(test)]
+mod tests;

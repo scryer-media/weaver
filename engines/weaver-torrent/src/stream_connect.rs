@@ -66,6 +66,8 @@ pub(crate) struct Link<W = BoxAsyncWrite> {
     pub home: Option<tokio::runtime::Handle>,
     /// Its kind's, until a transport whose links differ fills its own.
     pub caps: Capabilities,
+    /// Only data channels arrive already bound to a torrent and an offerer.
+    pub rtc: Option<crate::rtc::Offer>,
 }
 
 impl Link {
@@ -84,6 +86,7 @@ impl Link {
             write,
             home,
             caps: *kind.capabilities(),
+            rtc: None,
         }
     }
 }
@@ -544,6 +547,7 @@ impl StreamConnector {
             write: w,
             home,
             caps,
+            rtc,
         } = {
             let dial = self.dial_noting(to, transports, &expired, wants, seen, &started, order);
             tokio::pin!(dial);
@@ -575,6 +579,7 @@ impl StreamConnector {
             write,
             home,
             caps,
+            rtc,
         };
 
         let policy = match guard {
@@ -696,7 +701,7 @@ impl StreamConnector {
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
     ) -> Result<Link> {
-        let Some(addr) = to.addr() else {
+        let Some(addr) = to.dial_addr() else {
             return self.dial_hostless(to, transports, expired).await;
         };
         let addr = crate::network::canonical_socket_addr(addr);
@@ -1735,15 +1740,14 @@ mod tests {
         assert_eq!(dialed.recv().await.unwrap().0, addr);
     }
 
-    // TCP and uTP reach peers by address alone: a peer without one is never
-    // theirs to dial, and a dial to it tries nothing and counts nothing.
+    // A data channel has an address but a dial must never try it.
     #[tokio::test(start_paused = true)]
-    async fn tcp_and_utp_never_dial_a_peer_without_an_address() {
+    async fn tcp_and_utp_never_dial_an_i2p_or_rtc_peer() {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
         let expired = AtomicBool::new(false);
         for peer in [
             PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0)),
-            PeerHandle::Rtc(crate::peer_handle::BookKey::new(0, 0)),
+            PeerHandle::Rtc(std::net::SocketAddr::from(([1, 2, 3, 4], 6881)).into()),
         ] {
             for transport in [&connector.tcp as &dyn PeerTransport, &connector.utp] {
                 assert!(!transport.may_dial(peer, Transports::Any));

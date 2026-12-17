@@ -17,6 +17,7 @@ counted! {
     TrackerKind {
         Http => "http",
         Udp => "udp",
+        WebSocket => "websocket",
     }
 }
 
@@ -58,6 +59,7 @@ pub struct TrackerStats {
     announces: [[Tally<{ TrackerResult::COUNT }>; AnnounceEvent::COUNT]; TrackerKind::COUNT],
     announce_nanos: Tally<{ TrackerKind::COUNT }>,
     peers: Tally<{ TrackerKind::COUNT }>,
+    unassigned_refusals: Tally<1>,
 }
 
 fn nanos(took: Duration) -> u64 {
@@ -83,11 +85,17 @@ impl TrackerStats {
         add(&self.peers, kind as usize, peers as u64);
     }
 
+    /// A WebSocket failure without a hash is not an announce outcome.
+    pub(crate) fn unassigned_refusal(&self) {
+        add(&self.unassigned_refusals, 0, 1);
+    }
+
     pub fn snapshot(&self) -> TrackerSnapshot {
         TrackerSnapshot {
             announces: self.announces.each_ref().map(|by| by.each_ref().map(read)),
             announce_nanos: read(&self.announce_nanos),
             peers: read(&self.peers),
+            unassigned_refusals: read(&self.unassigned_refusals)[0],
         }
     }
 }
@@ -102,6 +110,8 @@ pub struct TrackerSnapshot {
     pub announce_nanos: [u64; TrackerKind::COUNT],
     /// The peers accepted announces named, by [`TrackerKind`].
     pub peers: [u64; TrackerKind::COUNT],
+    /// WebSocket refusals that did not identify a torrent.
+    pub unassigned_refusals: u64,
 }
 
 #[cfg(test)]
@@ -145,6 +155,6 @@ mod tests {
             2
         );
         assert_eq!(read.announce_nanos[udp], 30_250_000_000);
-        assert_eq!(read.peers, [0, 40]);
+        assert_eq!(read.peers, [0, 40, 0]);
     }
 }

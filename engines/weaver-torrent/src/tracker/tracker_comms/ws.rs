@@ -1,0 +1,842 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! WebSocket tracker announces use the same event state as UDP and HTTP.
+use super::*;
+use crate::rtc::{Access, Unavailable};
+use futures::SinkExt;
+use std::sync::Weak;
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+use weaver_webrtc::{
+    budget::{Budget, Class, Grant},
+    dtls::Identity as Certificate,
+};
+#[cfg(test)]
+mod capacity_tests;
+#[cfg(test)]
+mod tests;
+mod upgrade;
+mod wire;
+const INCOMING: usize = 128 << 10;
+const OUTGOING: usize = 16 << 10;
+const SOCKET_SPACE: usize = OUTGOING + 8192; // write plus the framing read buffer
+
+// Sessions share one process budget. Release the grant before waking a
+// paused reader. A notification is only a hint, the charge is atomic.
+static READ_SPACE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+struct Space(Option<Grant>);
+impl Drop for Space {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        READ_SPACE.notify_one();
+    }
+}
+const MEMBERS: usize = 250;
+const FLOOR: Duration = Duration::from_secs(60);
+
+fn reconnect(fails: u8, spread: u16) -> Duration {
+    let base = 10_000u64 << fails.saturating_sub(1).min(9);
+    let jitter = base * u64::from(spread) / (4 * u64::from(u16::MAX));
+    Duration::from_millis((base + jitter).min(3_600_000))
+}
+
+fn backoff(fails: u8) -> Duration {
+    reconnect(fails, u16::from_ne_bytes(random().unwrap_or_default()))
+}
+
+fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
+    let mut out = [0; N];
+    aws_lc_rs::rand::fill(&mut out)
+        .map_err(|_| anyhow::anyhow!("signalling randomness unavailable"))?;
+    Ok(out)
+}
+/// Owned by one torrent on one route. Tracker sockets can be shared, keys cannot.
+#[derive(Default)]
+pub(super) struct Credentials {
+    certificate: tokio::sync::Mutex<Option<Certificate>>,
+    active: Mutex<Registrations>,
+}
+#[derive(Default)]
+struct Registrations {
+    disabled: Option<Unavailable>,
+    sockets: HashMap<(Id20, Url), Weak<Socket>>,
+    // Before the first edit, the original tracker list is authoritative.
+    replaced: Option<HashMap<Url, NamedBy>>,
+}
+impl Registrations {
+    fn permits(&self, key: &Key) -> bool {
+        self.disabled.is_none()
+            && self
+                .replaced
+                .as_ref()
+                .is_none_or(|urls| urls.get(&key.url) == Some(&key.trust))
+    }
+}
+impl Credentials {
+    // Freeze membership before extracting the sockets. Never go through
+    // the pool to leave a registration: a move must use its original stream.
+    pub(super) fn end(&self, runs: &[Arc<TrackerComms>], reason: Unavailable) {
+        let sockets = {
+            let mut active = self.active.lock();
+            if active.disabled.is_some() {
+                return;
+            }
+            active.disabled = Some(reason);
+            std::mem::take(&mut active.sockets)
+        };
+        let Some(first) = runs.first() else { return };
+        if sockets.is_empty() {
+            return;
+        }
+        // Every hash and tracker of this torrent uses the same counters.
+        let stats = first.stats.get();
+        let by_hash: HashMap<_, _> = runs.iter().map(|run| (run.info_hash, run)).collect();
+        let exits = sockets
+            .into_iter()
+            .filter_map(|(key, weak)| {
+                let owner = *by_hash.get(&key.0)?;
+                let socket = weak.upgrade()?;
+                if !socket.members.lock().contains(&key.0) {
+                    return None;
+                }
+                Some((key, socket.leave(owner.clone(), stats)))
+            })
+            .collect::<Vec<_>>();
+        first.identity.announcing.closing_sockets(exits.into_iter());
+    }
+
+    pub(super) fn replace(&self, trackers: &[SupportedTracker]) {
+        let urls: HashMap<_, _> = trackers
+            .iter()
+            .filter(|t| t.protocol.kind() == TrackerKind::WebSocket)
+            .map(|t| (t.url.clone(), t.named_by))
+            .collect();
+        let mut active = self.active.lock();
+        active.sockets.retain(|(_, url), weak| {
+            weak.upgrade()
+                .is_some_and(|s| urls.get(url) == Some(&s.trust))
+        });
+        active.replaced = Some(urls);
+    }
+
+    async fn current(&self) -> anyhow::Result<Certificate> {
+        let mut cert = self.certificate.lock().await;
+        let time = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_secs() as i64;
+        if let Some(c) = cert.as_ref()
+            && !c.needs_rotation(time)
+        {
+            return Ok(c.clone());
+        }
+        let fresh = tokio::task::spawn_blocking(move || Certificate::generate(time))
+            .await?
+            .map_err(|_| anyhow::anyhow!("certificate creation failed"))?;
+        *cert = Some(fresh.clone());
+        Ok(fresh)
+    }
+}
+pub(super) struct WsProtocol {
+    clients: HttpClientsSlot,
+    endpoint: Access,
+    names: UdpTrackerClient,
+    reachable: Reachable,
+    allow_idna: bool,
+}
+impl WsProtocol {
+    pub(super) fn new(net: &TrackerNet, clients: HttpClientsSlot, endpoint: Access) -> Self {
+        Self {
+            clients,
+            endpoint,
+            names: net.udp_client.clone(),
+            reachable: net.reachable.clone(),
+            allow_idna: net.allow_idna,
+        }
+    }
+    async fn send(&self, ask: AnnounceAsk<'_>) -> anyhow::Result<Announced> {
+        let credentials = &ask.owner.status.0.signalling;
+        if let Some(reason) = credentials.active.lock().disabled {
+            return Err(reason.into());
+        }
+        let endpoint = self.endpoint.as_ref().map_err(|e| *e)?;
+        let event = ask
+            .events
+            .over(Leg::Unbound)
+            .context("tracker was never started")?;
+        let wanted = match event {
+            Some(TrackerRequestEvent::Stopped) => 0,
+            Some(TrackerRequestEvent::Completed) => {
+                endpoint.ready()?;
+                0
+            }
+            _ => endpoint
+                .ready()?
+                .min(10)
+                .min(ask.owner.stats.peers_wanted()),
+        };
+        let ctx = endpoint.signalling();
+        let route = upgrade::Route {
+            clients: self.clients.read().clone(),
+            resolver: self.names.clone(),
+            shape: ask.identity.shape,
+            reachable: self.reachable.clone(),
+            allow_idna: self.allow_idna,
+        };
+        let key = Key::of(&route, &ask);
+        let (tx, rx) = oneshot::channel();
+        let stopping = event == Some(TrackerRequestEvent::Stopped);
+        let cert = if matches!(event, None | Some(TrackerRequestEvent::Started)) {
+            Some(credentials.current().await?)
+        } else {
+            None
+        };
+        let request = Request {
+            hash: ask.info_hash,
+            peer: ask.identity.peer_id,
+            event,
+            stats: *ask.stats,
+            cert,
+            wanted,
+            owner: Arc::downgrade(ask.owner),
+            departure: None,
+            reply: tx,
+        };
+        let socket = {
+            let mut active = credentials.active.lock();
+            if let Some(reason) = active.disabled {
+                return Err(reason.into());
+            }
+            let registered = active.permits(&key);
+            anyhow::ensure!(registered || stopping, "tracker removed");
+            let socket = ctx.hub.socket(
+                key,
+                route,
+                ask.info_hash,
+                ctx.budget.clone(),
+                ask.owner.counts.clone(),
+            );
+            if registered {
+                active.sockets.insert(
+                    (ask.info_hash, ask.tracker.url.clone()),
+                    Arc::downgrade(&socket),
+                );
+            }
+            socket
+        };
+        let queue = if stopping {
+            &socket.stops
+        } else {
+            &socket.normal
+        };
+        queue
+            .send(request)
+            .await
+            .map_err(|_| anyhow::anyhow!("tracker socket closed"))?;
+        // Mark cancellation synchronously. A retry can arrive before the
+        // actor next polls the socket, even before it sees the first request.
+        let mut waiting = AwaitingReply {
+            socket: (!stopping).then_some(&socket),
+            hash: ask.info_hash,
+        };
+        let reply = rx.await;
+        waiting.socket = None;
+        let reply = reply.context("WebSocket tracker disconnected")??;
+        let mut accepted = Accepted::default();
+        accepted.take(Leg::Unbound, event);
+        Ok(Announced {
+            peers: vec![],
+            interval: Duration::from_secs(reply.interval.into())
+                .min(tracker_comms_http::MAX_INTERVAL),
+            min_interval: Duration::from_secs(reply.minimum.into())
+                .clamp(FLOOR, tracker_comms_http::MAX_INTERVAL),
+            seeders: reply.seeders,
+            leechers: reply.leechers,
+            downloaded: None,
+            warning: None,
+            seen_as: None,
+            body_len: None,
+            accepted,
+        })
+    }
+}
+impl TrackerProtocol for WsProtocol {
+    fn kind(&self) -> TrackerKind {
+        TrackerKind::WebSocket
+    }
+    fn supports_paused(&self) -> bool {
+        false
+    }
+    fn stop_each_registration(&self) -> bool {
+        true
+    }
+    fn minimum(&self) -> Duration {
+        FLOOR
+    }
+    fn retry(&self, fails: u8, interval: Duration) -> Duration {
+        backoff(fails).max(FLOOR).max(interval)
+    }
+    fn announce<'a>(&'a self, ask: AnnounceAsk<'a>) -> BoxFuture<'a, anyhow::Result<Announced>> {
+        self.send(ask).boxed()
+    }
+}
+// Each session owns a separate hub. Live sockets retain both Arcs, so
+// allocation identities cannot be recycled while a key is registered.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Key {
+    url: Url,
+    trust: NamedBy,
+    agent: String,
+    shape: usize,
+    client: usize,
+    resolver: usize,
+    allow_idna: bool,
+}
+impl Key {
+    fn of(route: &upgrade::Route, ask: &AnnounceAsk<'_>) -> Self {
+        Self {
+            url: ask.tracker.url.clone(),
+            trust: ask.tracker.named_by,
+            agent: ask.identity.user_agent.clone(),
+            shape: std::ptr::from_ref(route.shape) as usize,
+            client: Arc::as_ptr(&route.clients) as *const () as usize,
+            resolver: std::ptr::from_ref(route.resolver.resolver()) as *const () as usize,
+            allow_idna: route.allow_idna,
+        }
+    }
+}
+struct Request {
+    cert: Option<Certificate>,
+    hash: Id20,
+    peer: Id20,
+    event: Option<TrackerRequestEvent>,
+    stats: TrackerCommsStats,
+    wanted: usize,
+    owner: Weak<TrackerComms>,
+    departure: Option<Arc<crate::identity::SocketExit>>,
+    reply: oneshot::Sender<Result<Reply, Refused>>,
+}
+#[derive(Default)]
+struct Reply {
+    interval: u32,
+    minimum: u32,
+    seeders: Option<u32>,
+    leechers: Option<u32>,
+}
+#[derive(Default)]
+pub(crate) struct Hub {
+    pools: Arc<Mutex<HashMap<Key, Pool>>>,
+    cancel: tokio_util::sync::CancellationToken,
+}
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.cancel.cancel()
+    }
+}
+#[derive(Default)]
+struct Pool {
+    by_hash: HashMap<Id20, Arc<Socket>>,
+    available: std::collections::BTreeMap<u64, Arc<Socket>>,
+    next: u64,
+}
+struct Socket {
+    number: u64,
+    trust: NamedBy,
+    cancel: CancellationToken,
+    closed: CancellationToken,
+    stops: mpsc::Sender<Request>,
+    normal: mpsc::Sender<Request>,
+    members: Mutex<HashSet<Id20>>,
+    // Replies carry no request id. A late reply from a previous run of a
+    // hash must never satisfy its next started on this stream. The lifetime
+    // total of active and retired memberships is bounded by MEMBERS.
+    retired: Mutex<HashSet<Id20>>,
+    reap: tokio::sync::Notify,
+}
+
+struct AwaitingReply<'a> {
+    socket: Option<&'a Socket>,
+    hash: Id20,
+}
+impl Drop for AwaitingReply<'_> {
+    fn drop(&mut self) {
+        if let Some(socket) = self.socket {
+            socket.retired.lock().insert(self.hash);
+            socket.reap.notify_one();
+        }
+    }
+}
+type Pools = Weak<Mutex<HashMap<Key, Pool>>>;
+impl Hub {
+    fn socket(
+        &self,
+        key: Key,
+        route: upgrade::Route,
+        hash: Id20,
+        budget: Arc<Budget>,
+        counts: Arc<TrackerStats>,
+    ) -> Arc<Socket> {
+        let mut pools = self.pools.lock();
+        let pool = pools.entry(key.clone()).or_default();
+        if let Some(s) = pool.by_hash.get(&hash)
+            && !s.retired.lock().contains(&hash)
+        {
+            return s.clone();
+        }
+        let available = pool
+            .available
+            .values()
+            .next()
+            .filter(|s| !s.retired.lock().contains(&hash));
+        let socket = match available {
+            Some(s) => s.clone(),
+            None => {
+                let (stops, urgent) = mpsc::channel(MEMBERS);
+                let (normal, regular) = mpsc::channel(MEMBERS);
+                pool.next += 1;
+                let s = Arc::new(Socket {
+                    number: pool.next,
+                    trust: key.trust,
+                    cancel: self.cancel.child_token(),
+                    closed: CancellationToken::new(),
+                    stops,
+                    normal,
+                    members: Default::default(),
+                    retired: Default::default(),
+                    reap: Default::default(),
+                });
+                pool.available.insert(s.number, s.clone());
+                let weak = Arc::downgrade(&self.pools);
+                let cancel = s.cancel.clone();
+                let closed = s.closed.clone().drop_guard();
+                let task_socket = s.clone();
+                tokio::spawn(async move {
+                    let _closed = closed;
+                    let mut actor = Actor {
+                        key,
+                        route,
+                        budget,
+                        counts,
+                        weak,
+                        socket: task_socket,
+                        urgent,
+                        regular,
+                        rows: HashMap::new(),
+                    };
+                    tokio::select! {biased; _=cancel.cancelled()=>{}, _=actor.run()=>{}}
+                    actor.retire();
+                });
+                s
+            }
+        };
+        pool.by_hash.insert(hash, socket.clone());
+        let mut members = socket.members.lock();
+        members.insert(hash);
+        if members.len() + socket.retired.lock().len() >= MEMBERS {
+            pool.available.remove(&socket.number);
+        }
+        drop(members);
+        socket
+    }
+}
+
+impl Socket {
+    fn leave(
+        self: Arc<Self>,
+        owner: Arc<TrackerComms>,
+        stats: TrackerCommsStats,
+    ) -> Arc<crate::identity::SocketExit> {
+        let bound = owner.stopped.timeout();
+        let runtime = tokio::runtime::Handle::try_current()
+            .ok()
+            .filter(|_| !bound.is_zero());
+        let Some(runtime) = runtime else {
+            self.cancel.cancel();
+            return Arc::new(crate::identity::SocketExit {
+                done: self.closed.clone(),
+                ..Default::default()
+            });
+        };
+        let deadline = Instant::now() + bound;
+        let exit = Arc::new(crate::identity::SocketExit::default());
+        let (reply, written) = oneshot::channel();
+        let request = Request {
+            hash: owner.info_hash,
+            peer: owner.identity.peer_id,
+            event: Some(TrackerRequestEvent::Stopped),
+            stats,
+            wanted: 0,
+            cert: None,
+            owner: Arc::downgrade(&owner),
+            departure: Some(exit.clone()),
+            reply,
+        };
+        let running = owner.stopped.register();
+        let done = exit.done.clone();
+        // Put the stop ahead of already queued regular work before returning
+        // to the caller. Queue pressure and an outstanding reply share one bound.
+        let queued = self.stops.try_send(request);
+        runtime.spawn(async move {
+            // Pin the old endpoint until the stop is flushed or its actor exits.
+            let _running = running;
+            let write = async {
+                if let Err(err) = queued {
+                    if owner.stopped.timeout().is_zero() || Instant::now() >= deadline {
+                        return None;
+                    }
+                    self.stops.send(err.into_inner()).await.ok()?;
+                }
+                written.await.ok()?.ok()
+            };
+            if !matches!(tokio::time::timeout_at(deadline, write).await, Ok(Some(_))) {
+                self.cancel.cancel();
+                self.closed.cancelled().await;
+            }
+            done.cancel();
+            drop(owner);
+        });
+        exit
+    }
+}
+
+struct Row {
+    peer: Id20,
+    started: bool,
+    event: Option<TrackerRequestEvent>,
+    departure: Option<Request>,
+    owner: Weak<TrackerComms>,
+    pending: Option<oneshot::Sender<Result<Reply, Refused>>>,
+    offers: Vec<wire::Pending>,
+    sent: Instant,
+}
+struct Actor {
+    key: Key,
+    route: upgrade::Route,
+    budget: Arc<Budget>,
+    counts: Arc<TrackerStats>,
+    weak: Pools,
+    socket: Arc<Socket>,
+    urgent: mpsc::Receiver<Request>,
+    regular: mpsc::Receiver<Request>,
+    rows: HashMap<Id20, Row>,
+}
+impl Actor {
+    fn remove(&mut self, hash: Id20) -> bool {
+        self.rows.remove(&hash);
+        let Some(pools) = self.weak.upgrade() else {
+            return true;
+        };
+        let mut all = pools.lock();
+        let Some(pool) = all.get_mut(&self.key) else {
+            return true;
+        };
+        if pool
+            .by_hash
+            .get(&hash)
+            .is_some_and(|s| Arc::ptr_eq(s, &self.socket))
+        {
+            pool.by_hash.remove(&hash);
+        }
+        let mut members = self.socket.members.lock();
+        members.remove(&hash);
+        if members.is_empty() {
+            pool.available.remove(&self.socket.number);
+            if pool.by_hash.is_empty() {
+                all.remove(&self.key);
+            }
+            return true;
+        }
+        self.socket.retired.lock().insert(hash);
+        false
+    }
+    fn retire(&mut self) {
+        if let Some(pools) = self.weak.upgrade() {
+            let mut all = pools.lock();
+            if let Some(pool) = all.get_mut(&self.key) {
+                for hash in self.socket.members.lock().drain() {
+                    if pool
+                        .by_hash
+                        .get(&hash)
+                        .is_some_and(|s| Arc::ptr_eq(s, &self.socket))
+                    {
+                        pool.by_hash.remove(&hash);
+                    }
+                }
+                if pool
+                    .available
+                    .get(&self.socket.number)
+                    .is_some_and(|s| Arc::ptr_eq(s, &self.socket))
+                {
+                    pool.available.remove(&self.socket.number);
+                }
+                if pool.by_hash.is_empty() {
+                    all.remove(&self.key);
+                }
+            }
+        }
+        // A lost socket does not acknowledge anything. Wake the original
+        // announcer, preserving its accepted events, floor and backoff.
+        for row in self.rows.values() {
+            if row.pending.is_none()
+                && let Some(owner) = row.owner.upgrade()
+            {
+                let mut list = owner.list.lock();
+                if let Some(entry) = list
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.tracker.url == self.key.url)
+                    && entry.fails == 0
+                {
+                    entry.next_announce = entry
+                        .next_announce
+                        .min((row.sent + FLOOR).max(Instant::now() + backoff(1)));
+                    owner.poke.notify_one();
+                }
+            }
+        }
+    }
+
+    async fn send(
+        &mut self,
+        mut req: Request,
+        stream: &mut upgrade::Stream,
+    ) -> anyhow::Result<bool> {
+        let now = Instant::now();
+        let hash = req.hash;
+        let stop = req.event == Some(TrackerRequestEvent::Stopped);
+        // A stop can overtake a queued periodic announce. Never let that
+        // stale request recreate the registration or remove its successor.
+        if !self.socket.members.lock().contains(&hash) {
+            if req.departure.is_some() {
+                let _ = req.reply.send(Ok(Reply::default()));
+            }
+            return Ok(false);
+        }
+        if let Some(exit) = &req.departure {
+            // Keep reading replies and servicing the other hashes while this
+            // hash waits. The departing owner can already have dropped its
+            // original reply receiver.
+            if let Some(row) = self.rows.get_mut(&hash) {
+                row.offers.clear();
+                if row.pending.is_some() {
+                    row.departure = Some(req);
+                    return Ok(false);
+                }
+                if row.started {
+                    exit.started
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+            if !exit.started.load(std::sync::atomic::Ordering::Acquire) {
+                let last = self.remove(hash);
+                let _ = req.reply.send(Ok(Reply::default()));
+                return Ok(last);
+            }
+        }
+        if req.reply.is_closed()
+            || (!stop
+                && req.owner.upgrade().is_none_or(|owner| {
+                    let active = owner.list.lock().announcing;
+                    !active || !Self::registered(&owner, &self.key)
+                }))
+        {
+            return Ok((stop || !self.rows.contains_key(&hash)) && self.remove(hash));
+        }
+        if let Some(row) = self.rows.get_mut(&hash) {
+            if row.peer != req.peer || (!stop && row.pending.is_some()) {
+                // An ambiguous request cannot take down unrelated members.
+                return Ok(false);
+            }
+            row.offers.retain(|p| p.until > now);
+            req.wanted = req.wanted.saturating_sub(row.offers.len());
+        }
+        let Ok((text, offers)) = wire::encode(&req, &self.budget, now) else {
+            // Nothing went on the wire. Keep an existing registration so
+            // its next announce or stop still uses the same connection.
+            return Ok(!self.rows.contains_key(&hash) && self.remove(hash));
+        };
+        tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
+        if stop {
+            let last = self.remove(hash);
+            let _ = req.reply.send(Ok(Reply::default()));
+            return Ok(last);
+        }
+        let row = self.rows.entry(hash).or_insert_with(|| Row {
+            peer: req.peer,
+            started: req.event != Some(TrackerRequestEvent::Started),
+            event: req.event,
+            departure: None,
+            owner: req.owner.clone(),
+            offers: vec![],
+            sent: now,
+            pending: None,
+        });
+        row.sent = now;
+        row.event = req.event;
+        row.owner = req.owner;
+        row.offers.extend(offers);
+        row.pending = Some(req.reply);
+        Ok(false)
+    }
+    fn registered(owner: &TrackerComms, key: &Key) -> bool {
+        owner.status.0.signalling.active.lock().permits(key)
+    }
+
+    fn deliver(&mut self, msg: wire::Incoming) -> Option<Request> {
+        match msg {
+            wire::Incoming::Reply(hash, reply) => {
+                if let Some(row) = self.rows.get_mut(&hash)
+                    && let Some(tx) = row.pending.take()
+                {
+                    if reply.is_ok() {
+                        match row.event {
+                            Some(TrackerRequestEvent::Started) => row.started = true,
+                            Some(TrackerRequestEvent::Completed) => {
+                                if let Some(owner) = row.owner.upgrade() {
+                                    owner.identity.completion.sent();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let _ = tx.send(reply);
+                    return row.departure.take();
+                }
+            }
+            wire::Incoming::Signal {
+                hash,
+                peer,
+                offer_id,
+                answer,
+                sdp,
+            } => {
+                let row = self.rows.get_mut(&hash)?;
+                if peer == row.peer {
+                    return None;
+                }
+                let owner = row.owner.upgrade()?;
+                let active = owner.list.lock().announcing;
+                if !active || !Self::registered(&owner, &self.key) {
+                    return None;
+                }
+                if answer {
+                    let i = row
+                        .offers
+                        .iter()
+                        .position(|o| o.id == offer_id.0 && o.until > Instant::now())?;
+                    if weaver_webrtc::sdp::Description::parse(&sdp, true).is_ok() {
+                        row.offers.swap_remove(i);
+                    }
+                } else {
+                    let _ = weaver_webrtc::sdp::Description::parse(&sdp, false);
+                }
+            }
+            wire::Incoming::Unassigned => self.counts.unassigned_refusal(),
+        }
+        None
+    }
+    fn sweep(&mut self, now: Instant) -> bool {
+        let mut gone = vec![];
+        for (&hash, row) in &mut self.rows {
+            row.offers.retain(|o| o.until > now);
+            let owner = row.owner.upgrade();
+            // A departing hash has its own deadline and may still be owed
+            // the reply to an announce the old run no longer drives.
+            if row.departure.is_some()
+                || owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.status.0.signalling.active.lock().disabled.is_some())
+            {
+                continue;
+            }
+            // Retired hashes cannot rejoin this stream, so a delayed reply
+            // cannot be mistaken for the next run's acknowledgement.
+            if self.socket.retired.lock().contains(&hash)
+                || row.pending.as_ref().is_some_and(oneshot::Sender::is_closed)
+                || owner.is_none_or(|owner| !Self::registered(&owner, &self.key))
+            {
+                gone.push(hash)
+            }
+        }
+        gone.into_iter().any(|hash| self.remove(hash))
+    }
+    async fn run(&mut self) -> anyhow::Result<()> {
+        // Reserve writes for the socket's lifetime, including urgent stops.
+        let _space = Space(Some(
+            self.budget
+                .reserve_with_headroom(Class::Signalling, SOCKET_SPACE, INCOMING)
+                .context("tracker budget full")?,
+        ));
+        let mut reading = None;
+        let (mut stream, _client) =
+            tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.key)).await??;
+        let mut send_at = Instant::now();
+        let mut ping = send_at + FLOOR;
+        let mut sweep = send_at + COMPLETION_TIMEOUT;
+        let mut read_at = send_at;
+        let mut bad = 0;
+        loop {
+            // A cancelled next() can leave a partial frame in the codec.
+            // Retain its credit until the complete message has been handled.
+            if reading.is_none() {
+                reading = self
+                    .budget
+                    .reserve(Class::Signalling, INCOMING)
+                    .map(|g| Space(Some(g)));
+            }
+            tokio::select! {
+                biased;
+                Some(req) = self.urgent.recv() => {
+                    if self.send(req, &mut stream).await? { break }
+                }
+                _ = self.socket.reap.notified() => {
+                    if self.sweep(Instant::now()) { break }
+                }
+                _ = tokio::time::sleep_until(sweep) => {
+                    if self.sweep(Instant::now()) { break }
+                    sweep = Instant::now() + COMPLETION_TIMEOUT;
+                }
+                _ = tokio::time::sleep_until(ping) => {
+                    let write = stream.send(Message::Ping(Default::default()));
+                    tokio::time::timeout(COMPLETION_TIMEOUT, write).await??;
+                    ping = Instant::now() + FLOOR;
+                }
+                Some(req) = async {
+                    if send_at > Instant::now() { tokio::time::sleep_until(send_at).await }
+                    self.regular.recv().await
+                } => {
+                    if self.send(req, &mut stream).await? { break }
+                    send_at = Instant::now() + Duration::from_millis(50);
+                }
+                _ = READ_SPACE.notified(), if reading.is_none() => continue,
+                packet = async {
+                    if read_at > Instant::now() { tokio::time::sleep_until(read_at).await }
+                    stream.next().await
+                }, if reading.is_some() => {
+                    let _message = reading.take();
+                    let Some(packet) = packet else { break };
+                    ping = Instant::now() + FLOOR;
+                    read_at = Instant::now() + Duration::from_millis(10);
+                    let msg = match packet? {
+                        Message::Text(text) => wire::decode(&text),
+                        Message::Binary(data) => std::str::from_utf8(&data).ok().and_then(wire::decode),
+                        Message::Ping(_) => {
+                            tokio::time::timeout(COMPLETION_TIMEOUT, stream.flush()).await??;
+                            continue
+                        }
+                        Message::Close(_) => break,
+                        _ => continue,
+                    };
+                    if let Some(msg) = msg {
+                        bad = 0;
+                        if let Some(stop) = self.deliver(msg)
+                            && self.send(stop, &mut stream).await? { break }
+                    } else {
+                        bad += 1;
+                        if bad >= 10 { break }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

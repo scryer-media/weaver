@@ -409,7 +409,7 @@ const TRACKER_ARGS: [&str; 9] = [
     "peer_id",
 ];
 
-fn has_tracker_query(query: &str) -> bool {
+pub(super) fn has_tracker_query(query: &str) -> bool {
     query.split('&').any(|arg| {
         let name = arg.split_once('=').map_or(arg, |(name, _)| name);
         TRACKER_ARGS.iter().any(|a| a.eq_ignore_ascii_case(name))
@@ -488,7 +488,7 @@ pub(crate) async fn addresses(
 /// exits has no address here: only the name is checked (see
 /// [`NamedBy::may_ask_by_name`]), and the client hands it on. Its header
 /// names are written in `shape`'s case.
-async fn reach(
+pub(super) async fn reach(
     clients: &dyn HttpClients,
     url: &url::Url,
     named_by: NamedBy,
@@ -527,7 +527,7 @@ async fn reach(
 }
 
 /// The most redirects one GET follows.
-const MAX_REDIRECTS: usize = 5;
+pub(super) const MAX_REDIRECTS: usize = 5;
 
 /// Whether a redirect came from a tracker at a public address, reached at
 /// one of `addrs` and answering from `endpoint`: the address it connected

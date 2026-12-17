@@ -761,6 +761,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -1020,6 +1021,7 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         const KEY: &[u8] = b"an rc4 key for the test";
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),

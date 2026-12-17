@@ -612,7 +612,14 @@ impl ManagedTorrent {
     /// The torrent's row of the networks table: what kinds of peer it may
     /// hold, and where it may look for them.
     pub(crate) fn networks(&self) -> crate::session::Networks {
-        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set())
+        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set()).with_rtc(
+            self.shared.ssl.is_none()
+                && self
+                    .shared
+                    .session
+                    .upgrade()
+                    .is_some_and(|s| s.rtc.is_some()),
+        )
     }
 
     /// Where the torrent looks for peers beside its trackers: where its
@@ -1439,6 +1446,9 @@ impl ManagedTorrent {
             return;
         }
         debug!("a tracker on I2P put the torrent on I2P");
+        if let Some(session) = self.shared.session.upgrade() {
+            session.end_rtc(self.shared.info_hashes);
+        }
         self.shared.fetch_connections.clear();
         if let Some(session) = self.shared.session.upgrade()
             && let Some(held) = self.shared.held_trackers.lock().as_ref()
@@ -1531,19 +1541,17 @@ impl ManagedTorrent {
     }
 
     /// A route move is about to take the torrent out of this session to add
-    /// it to another under its identity. A move is not a start: its
-    /// announcing trackers are sent no `stopped` as it leaves, and the
-    /// session it is added to goes on from where its announces stand, its
+    /// it to another under its identity. Only WebSocket trackers hear
+    /// `stopped` on the old route. The new session continues with its
     /// counters running on and no `started` sent again to a tracker that
     /// answered one. A torrent not announcing hands nothing over: its next
     /// run is a start. Call it just before removing the torrent from this
     /// session.
     pub fn hand_over(&self) {
+        // WebSocket stops read the torrent's counters. Release the state
+        // lock first so those reads cannot block behind a waiting writer.
         let started = self
-            .locked
-            .read()
-            .trackers
-            .as_ref()
+            .tracker_status()
             .and_then(|trackers| trackers.hand_over());
         match started {
             Some(started) => {

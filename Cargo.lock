@@ -7652,6 +7652,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tokio-tungstenite 0.29.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -7662,6 +7663,7 @@ dependencies = [
  "weaver-model",
  "weaver-tunnel",
  "weaver-utp",
+ "weaver-webrtc",
  "windows",
  "x509-parser",
 ]

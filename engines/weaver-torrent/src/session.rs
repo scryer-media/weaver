@@ -448,6 +448,7 @@ const FETCH_INCOMING_QUEUE: usize = 8;
 /// A magnet whose metadata is being fetched, as the listener sees it: what
 /// a connection greeting it is checked against, and where it is handed.
 pub(crate) struct FetchingMagnet {
+    pub networks: Networks,
     pub peer_id: Id20,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
@@ -551,6 +552,7 @@ impl FetchHandover {
         registration: Option<FetchRegistration>,
         kept: Vec<crate::peer_info_reader::KeptConnection>,
         list: PeerList,
+        networks: Networks,
         peer_opts: &PeerConnectionOptions,
         late: Option<crate::dht_utils::LateIncoming>,
         opening: crate::dht_utils::Openings,
@@ -562,6 +564,7 @@ impl FetchHandover {
         // address.
         let peers = Arc::new(
             crate::torrent_state::live::peers::PeerStates::founded_on(list, Default::default(), 0)
+                .on_networks(networks)
                 .allowing_multiple_connections_per_ip(Arc::new(
                     std::sync::atomic::AtomicBool::new(true),
                 )),
@@ -776,6 +779,7 @@ fn dht_peers(
 }
 
 pub struct Session {
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
     // Core state and services
     pub(crate) db: RwLock<SessionDatabase>,
     next_id: AtomicUsize,
@@ -955,6 +959,8 @@ pub fn read_local_file_including_stdin(filename: &str) -> anyhow::Result<Vec<u8>
 }
 
 pub(crate) struct CheckedIncomingConnection {
+    /// The remote peer connected to us or made the channel offer.
+    pub opened_by_peer: bool,
     pub kind: ConnectionKind,
     pub peer: crate::peer_handle::PeerHandle,
     pub reader: BoxAsyncReadVectored,
@@ -1396,6 +1402,8 @@ pub(crate) struct ResolveMagnetResult {
 // Ad adapter for converting stats into the format that tracker_comms accepts.
 struct PeerRxTorrentInfo {
     info_hashes: InfoHashes,
+    // A tracker can ask for peers before the add becomes a managed torrent.
+    peer_limit: Option<usize>,
     // Weak for the reason `Session::reachable` gives.
     session: std::sync::Weak<Session>,
     // Kept once found, so the counters stay readable after the torrent is

@@ -765,6 +765,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let addr: std::net::SocketAddr = addr.parse().unwrap();
         let checked = super::CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: crate::stream_connect::ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(addr),
             reader,

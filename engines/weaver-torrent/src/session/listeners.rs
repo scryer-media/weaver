@@ -19,7 +19,6 @@ use crate::{
     session_stats::incoming::{EncryptionEnd, IncomingEnd},
     stream_connect::{ConnectionKind, Link},
     torrent_state::{AddIncomingPeerResult, TorrentStateLive},
-    type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
 use anyhow::{Context, bail};
 use futures::{StreamExt, TryFutureExt, stream::FuturesUnordered};
@@ -30,6 +29,14 @@ use super::{
 };
 
 impl Session {
+    pub(crate) fn end_rtc(&self, hashes: crate::core::hash_id::InfoHashes) {
+        if let Some(endpoint) = &self.rtc {
+            for hash in hashes.ids20() {
+                endpoint.end(hash);
+            }
+        }
+    }
+
     // The session's one address rule, whichever direction the connection
     // goes (libtorrent `session_impl::incoming_connection` refuses a
     // filtered endpoint with `peer_blocked_alert::ip_filter`; it never sees
@@ -63,14 +70,38 @@ impl Session {
     /// The checks a link that arrived to one of the session's transports
     /// passes before it goes to what it greets: every transport's incoming
     /// links come here, `peer` being who is at the remote end.
+    #[cfg(test)]
     pub(super) async fn check_incoming_connection(
         self: Arc<Self>,
         peer: PeerHandle,
         kind: ConnectionKind,
         tls: bool,
-        reader: BoxAsyncReadVectored,
-        writer: BoxAsyncWrite,
+        reader: crate::type_aliases::BoxAsyncReadVectored,
+        writer: crate::type_aliases::BoxAsyncWrite,
     ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
+        self.check_link(Link::new(kind, peer, reader, writer, None), tls)
+            .await
+    }
+
+    async fn check_link(
+        self: Arc<Self>,
+        link: Link,
+        tls: bool,
+    ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
+        let Link {
+            peer,
+            kind,
+            read: reader,
+            write: writer,
+            rtc,
+            ..
+        } = link;
+        anyhow::ensure!(
+            (kind == ConnectionKind::Rtc) == rtc.is_some()
+                && matches!(peer, PeerHandle::Rtc(_)) == rtc.is_some()
+                && !(tls && rtc.is_some()),
+            "wrong transport for data channel"
+        );
         let handshake_timeout = self.peer_opts.handshake_timeout_over(kind);
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
 
@@ -84,11 +115,52 @@ impl Session {
         // it greets, and is charged to it once the connection is its own.
         let (meter, mut reader, writer) = Meter::wrap(reader, writer);
 
-        // A connection on the SSL listener is TLS from its first byte, under
-        // the torrent its SNI names: that torrent's CA checks the peer's
-        // chain and our identity under it answers. No encryption handshake
-        // runs inside it.
-        let (encryption, writer, named, skey_named) = if tls {
+        let mut reserved = None;
+        let mut fetching = None;
+        let mut send_first = None;
+        let (encryption, mut writer, named, skey_named) = if let Some(offer) = rtc {
+            // DTLS has already secured this channel. Bind our greeting to
+            // the offered hash before either side waits for the other.
+            use crate::peer_handle::Network;
+            let target = self.db.read().target_of(offer.hash);
+            send_first = Some(match target {
+                Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
+                    let Some(live) = t.live() else {
+                        refused(IncomingEnd::NotLive);
+                        bail!("torrent does not accept data channels while stopped");
+                    };
+                    let permit = live.reserve_rtc(peer).map_err(|end| {
+                        refused(end);
+                        anyhow::anyhow!("data channel refused by torrent: {end:?}")
+                    })?;
+                    reserved = Some((live, permit));
+                    let hashes = t.info_hashes();
+                    crate::peer_connection::greeting(
+                        hashes,
+                        t.shared().peer_id,
+                        hashes.is_v2(offer.hash),
+                        !t.is_private() && self.get_dht().is_some(),
+                    )
+                }
+                Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) => {
+                    let id = m.peer_id;
+                    fetching = Some(m);
+                    crate::peer_protocol::Handshake::new(offer.hash, id)
+                }
+                _ => {
+                    refused(IncomingEnd::NotAllowed);
+                    bail!("torrent does not accept data channels");
+                }
+            });
+            (
+                crate::mse::Encryption::None,
+                writer.into(),
+                None,
+                Some(offer.hash),
+            )
+        } else if tls {
+            // TLS starts with the torrent's SNI. Its CA checks the peer's
+            // chain and our identity under it answers. No MSE runs inside it.
             let greeted = tokio::time::timeout(handshake_timeout, async {
                 let incoming = crate::ssl::Incoming::start(reader, writer)
                     .await
@@ -154,11 +226,42 @@ impl Session {
         };
 
         let mut read_buf = ReadBuf::new();
-        let h = read_buf
-            .read_handshake(&mut reader, handshake_timeout)
-            .await
-            .inspect_err(|_| refused(IncomingEnd::Handshake))
-            .context("error reading handshake")?;
+        let greeting = async {
+            if let Some(ours) = send_first {
+                let mut bytes = [0; 68];
+                let len = ours.serialize_unchecked_len(&mut bytes);
+                tokio::time::timeout(handshake_timeout, writer.write_all(&mut bytes[..len]))
+                    .await
+                    .context("data channel greeting timed out")?
+                    .context("writing data channel greeting")?;
+            }
+            read_buf
+                .read_handshake(&mut reader, handshake_timeout)
+                .await
+                .context("error reading handshake")
+        };
+        // A peer need not be reading our greeting. Cancel the write as
+        // well as the read when the run ends or the fetch closes its queue.
+        let h = if rtc.is_some() {
+            let ended = async {
+                if let Some((live, _)) = &reserved {
+                    live.rtc_ended().await;
+                } else if let Some(magnet) = &fetching {
+                    magnet.incoming.closed().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = ended => {
+                    refused(IncomingEnd::NotLive);
+                    bail!("data channel ended during handshake");
+                }
+                result = greeting => result,
+            }
+        } else {
+            greeting.await
+        }
+        .inspect_err(|_| refused(IncomingEnd::Handshake))?;
         trace!("received handshake from {peer}: {:?}", h);
 
         let target = self
@@ -168,6 +271,7 @@ impl Session {
             .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
         let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
+            opened_by_peer: rtc.is_none_or(|offer| !offer.ours),
             peer,
             reader,
             writer,
@@ -185,6 +289,14 @@ impl Session {
             // It has no SSL certificate before its metadata, so it is
             // never named over TLS.
             Target::Fetching(magnet) => {
+                if reserved.is_some()
+                    || fetching
+                        .as_ref()
+                        .is_some_and(|original| !Arc::ptr_eq(original, &magnet))
+                {
+                    refused(IncomingEnd::NotLive);
+                    bail!("data channel's torrent ended during handshake");
+                }
                 // The encryption handshake must have named this magnet's
                 // add by a hash its claim holds now: the ones the link
                 // named, and those its metadata added once it held them.
@@ -213,7 +325,7 @@ impl Session {
                 let policy = magnet
                     .peer_opts
                     .encryption_under(self.connector.encryption());
-                if !policy.allows(encryption) {
+                if !kind.capabilities().encrypted && !policy.allows(encryption) {
                     refused(IncomingEnd::NotAllowed);
                     bail!("the magnet keeps no {encryption:?} connection under {policy:?}");
                 }
@@ -229,6 +341,7 @@ impl Session {
             skey_named,
             named,
             checked(reader, writer, h, read_buf),
+            reserved,
         )
     }
 
@@ -242,6 +355,7 @@ impl Session {
         skey_named: Option<crate::core::hash_id::Id20>,
         named: Option<crate::session::TorrentId>,
         checked: CheckedIncomingConnection,
+        reserved: Option<(Arc<TorrentStateLive>, tokio::sync::OwnedSemaphorePermit)>,
     ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
         let (kind, encryption) = (checked.kind, checked.encryption);
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
@@ -283,7 +397,7 @@ impl Session {
                     .options
                     .peer_opts
                     .encryption_under(self.connector.encryption());
-                if !policy.allows(encryption) {
+                if !kind.capabilities().encrypted && !policy.allows(encryption) {
                     refused(IncomingEnd::NotAllowed);
                     bail!("torrent {id} keeps no {encryption:?} connection under {policy:?}");
                 }
@@ -295,7 +409,17 @@ impl Session {
         // written (libtorrent `torrent::attach_peer` disconnects it with
         // `torrent_not_ready` while the files are checked).
         match torrent.live() {
-            Some(live) => Ok((CheckedFor::Live(live), checked)),
+            Some(live) => {
+                let permit = match reserved {
+                    Some((run, permit)) if Arc::ptr_eq(&run, &live) => Some(permit),
+                    Some(_) => {
+                        refused(IncomingEnd::NotLive);
+                        bail!("data channel's torrent restarted during handshake");
+                    }
+                    None => None,
+                };
+                Ok((CheckedFor::Live(live, permit), checked))
+            }
             None => {
                 refused(IncomingEnd::NotLive);
                 bail!("torrent {id} is not live, ignoring connection");
@@ -312,7 +436,12 @@ impl Session {
     ) {
         let addr = listening.addr;
         for acceptor in listening.acceptors() {
-            self.spawn_acceptor(acceptor, addr, tls, max_pending_incoming_handshake_checks);
+            self.spawn_acceptor(
+                acceptor.into(),
+                addr,
+                tls,
+                max_pending_incoming_handshake_checks,
+            );
         }
     }
 
@@ -320,7 +449,7 @@ impl Session {
     /// address leaves out of its span.
     pub(super) fn spawn_acceptor(
         self: &Arc<Self>,
-        acceptor: Box<dyn PeerAcceptor>,
+        acceptor: Arc<dyn PeerAcceptor>,
         addr: std::net::SocketAddr,
         tls: bool,
         max_pending_incoming_handshake_checks: usize,
@@ -339,7 +468,7 @@ impl Session {
 
     async fn task_listener(
         self: Arc<Self>,
-        l: Box<dyn PeerAcceptor>,
+        l: Arc<dyn PeerAcceptor>,
         tls: bool,
         max_pending_incoming_handshake_checks: usize,
     ) -> anyhow::Result<()> {
@@ -358,19 +487,26 @@ impl Session {
                 () = backoff.as_mut(), if resting => resting = false,
                 r = l.accept(), if !resting && futs.len() < max_pending_incoming_handshake_checks => {
                     match r {
-                        Ok(Link { peer, read, write, home, .. }) => {
+                        Ok(mut link) => {
+                            let peer = link.peer;
+                            let home = link.home.take();
                             trace!("accepted connection from {peer}");
                             let session = session.upgrade().context("session is dead")?;
                             // Dropping the halves closes a connection past the
                             // session's cap and its slack.
-                            let Some(slot) = session.connection_slots.try_accept() else {
+                            let slot = if kind == ConnectionKind::Rtc {
+                                session.connection_slots.try_open()
+                            } else {
+                                session.connection_slots.try_accept()
+                            };
+                            let Some(slot) = slot else {
                                 debug!(%peer, "at the session's connection limit, closing incoming connection");
                                 session.stats.incoming.ended(kind, IncomingEnd::SessionLimit);
                                 continue;
                             };
                             let span = debug_span!(parent: session.rs(), "incoming", addr=%peer);
                             futs.push(
-                                session.check_incoming_connection(peer, kind, tls, read, write)
+                                session.check_link(link, tls)
                                     .map_ok(|(live, checked)| (live, checked, slot, home))
                                     .map_err(|e| {
                                         debug!("error checking incoming connection: {e:#}");
@@ -415,12 +551,15 @@ impl Session {
         slot: crate::connection_slots::ConnectionSlot,
         home: Option<tokio::runtime::Handle>,
     ) {
-        let live = match target {
-            CheckedFor::Live(live) => live,
+        let (live, reserved) = match target {
+            CheckedFor::Live(live, permit) => (live, permit),
             CheckedFor::Fetch(magnet) => return self.hand_to_fetch(&magnet, checked, slot, home),
         };
         let (addr, kind) = (checked.peer, checked.kind);
-        let added = live.add_incoming_peer(checked, slot, home);
+        let added = match reserved {
+            Some(permit) => live.add_reserved_rtc(checked, slot, home, permit),
+            None => live.add_incoming_peer(checked, slot, home),
+        };
         self.stats.incoming.ended(kind, IncomingEnd::of(&added));
         if let Ok(AddIncomingPeerResult::AlreadyActive(already)) = &added {
             self.stats.incoming.already(kind, *already);
@@ -481,7 +620,7 @@ impl Session {
                 // against the link's ids, which the torrent answers to, and
                 // took no TLS connection. A torrent that checks its files
                 // refuses it as it refuses one that greets it.
-                match self.checked_for_torrent(id, torrent, None, None, checked) {
+                match self.checked_for_torrent(id, torrent, None, None, checked, None) {
                     Ok((target, checked)) => self.take_incoming(target, checked, slot, home),
                     Err(e) => debug!("error checking incoming connection: {e:#}"),
                 }
@@ -492,7 +631,10 @@ impl Session {
 
 /// What a connection that passed the session's checks greets.
 pub(super) enum CheckedFor {
-    Live(Arc<TorrentStateLive>),
+    Live(
+        Arc<TorrentStateLive>,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
     /// A magnet whose metadata is being fetched.
     Fetch(Arc<FetchingMagnet>),
 }

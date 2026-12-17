@@ -402,6 +402,10 @@ impl Session {
             let started = tokio::time::Instant::now();
             let external_ips = Arc::new(ExternalIps::new(started));
             let session = Arc::new(Self {
+                #[cfg(test)]
+                rtc: opts.rtc,
+                #[cfg(not(test))]
+                rtc: None,
                 persistence,
                 bitv_factory,
                 identity,
@@ -488,6 +492,15 @@ impl Session {
                 handed_out: Default::default(),
             });
 
+            // Data channels can also arrive on a session without an IP listener.
+            if let Some(endpoint) = &session.rtc {
+                endpoint.watch_udp(session.announce_port.subscribe_udp());
+                let max = listen_result.as_ref().map_or(
+                    crate::listen::DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS,
+                    |listen| listen.max_pending_incoming_handshake_checks,
+                );
+                session.spawn_acceptor(endpoint.clone(), ([0, 0, 0, 0], 0).into(), false, max);
+            }
             // The links peers open to our I2P destination, whether or not
             // the session listens over IP.
             if let Some(i2p) = session.connector.i2p() {
@@ -496,7 +509,7 @@ impl Session {
                     |listen| listen.max_pending_incoming_handshake_checks,
                 );
                 session.spawn_acceptor(
-                    Box::new(i2p.acceptor()),
+                    Arc::new(i2p.acceptor()),
                     std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
                     false,
                     max,

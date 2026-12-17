@@ -72,12 +72,12 @@ A private tracker bans an account for a client that leaks a torrent, reports wro
   - `started` goes to a tracker until that tracker answers one.
   - `completed` goes once, only for a torrent that became a seed in a run that began short of one, and counts as sent only when a tracker answers it. One still owed is sent after a pause or a route move. It is not kept across a restart.
   - A torrent added, rechecked or restarted complete never sends `completed`.
-  - `stopped` goes only to a tracker that answered a `started`, on pause, remove and shutdown, and the stop waits for it within its bound.
+  - `stopped` goes only to a tracker that answered a `started`, on pause, remove and shutdown, and for a WebSocket tracker also on a route move, and the stop waits for it within its bound.
 - **Counters are exact.**
   - `uploaded`, `downloaded`, corrupt and redundant bytes count from each start, as libtorrent's do: the `started` after a pause, resume or restart reports zero. A route move is not a start; the counters run on across it.
   - Only bytes that moved are reported. Never report a byte twice, an estimate, or a byte of a piece that was not sent.
   - What the operator sees and what the ratio and seeding goals read are the totals since the add. They are separate from what an announce reports.
-- **No announce storms.** Honour the tracker's interval and minimum interval, the 300 second floor and the failure backoff. Weaver does not scrape trackers.
+- **No announce storms.** Honour the tracker's interval and minimum interval, the 300 second floor (60 seconds for a WebSocket tracker) and the failure backoff. Weaver does not scrape trackers.
 - **Identity is stable and whole.** A torrent keeps one peer id and one tracker key from add to remove within a run of the process. While the qBittorrent shape exists, an announce made under it (query order, escaping, headers, user agent, key, peer id prefix) matches a captured qBittorrent announce exactly, and changing any part needs that test updated from a new capture. An announce under Weaver's own name follows the specifications.
 - **One route.** A torrent's announces and peer connections leave on its saved route and no other.
 - **Passkeys do not leak.** A tracker URL appears in no log, error, debug output, event, metric or diagnostics bundle except as scheme, host and port. `SECURITY.md` says which keys may read it.
