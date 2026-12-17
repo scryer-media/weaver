@@ -642,7 +642,7 @@ func (ctx *restartCaseContext) startWeaverWithOptions(failpoint string, connecti
 		}
 		filteredEnv = append(filteredEnv, entry)
 	}
-	filteredEnv = managedWeaverEnv(filteredEnv, ctx.CaseDir, "info,weaver::pipeline=debug,weaver_nntp=info")
+	filteredEnv = managedWeaverEnv(filteredEnv, ctx.CaseDir, gateWeaverLog)
 	filteredEnv = appendOrReplaceEnv(filteredEnv, "WEAVER_ENCRYPTION_KEY", restartSuiteEncryptionKey(ctx))
 	filteredEnv = append(filteredEnv, "WEAVER_MAX_CONCURRENT_EXTRACTIONS="+strings.TrimSpace(env("E2E_RESTART_MAX_CONCURRENT_EXTRACTIONS", "1")))
 	if strings.TrimSpace(failpoint) != "" {

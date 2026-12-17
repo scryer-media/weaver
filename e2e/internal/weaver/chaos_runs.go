@@ -520,7 +520,7 @@ func cmdTcpChaosTest() {
 	// Start weaver
 	log.Println("starting weaver...")
 	weaverCmd := exec.Command(weaverBin, "--config", configPath, "serve", "--port", weaverPort)
-	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), "info,weaver::pipeline=debug")
+	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), gateWeaverLog)
 	_ = os.MkdirAll(filepath.Dir(localWeaverLogPath()), 0o755)
 	logFile, _ := os.Create(localWeaverLogPath())
 	weaverCmd.Stdout = logFile
@@ -958,7 +958,7 @@ func cmdAdaptiveDispatchTest() {
 
 	log.Println("starting weaver for adaptive-dispatch...")
 	weaverCmd := exec.Command(weaverBin, "--config", configPath, "serve", "--port", weaverPort)
-	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), "info,weaver::pipeline=debug,weaver_nntp=debug")
+	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), gateWeaverLog)
 	_ = os.MkdirAll(filepath.Dir(localWeaverLogPath()), 0o755)
 	logFile, err := os.Create(localWeaverLogPath())
 	if err != nil {
@@ -1145,7 +1145,7 @@ name = "series"
 	// Start weaver
 	log.Println("starting weaver with TLS NNTP config...")
 	weaverCmd := exec.Command(weaverBin, "--config", configPath, "serve", "--port", weaverPort)
-	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), "info,weaver::pipeline=debug,weaver_nntp=debug")
+	weaverCmd.Env = managedWeaverEnv(os.Environ(), localRunDir(), gateWeaverLog)
 	_ = os.MkdirAll(filepath.Dir(localWeaverLogPath()), 0o755)
 	logFile, _ := os.Create(localWeaverLogPath())
 	weaverCmd.Stdout = logFile

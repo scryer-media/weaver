@@ -382,7 +382,7 @@ func startTwoNICWeaver(ctx context.Context, cfg twoNICConfig, stage string) (fun
 			return nil, err
 		}
 		cmd := exec.CommandContext(ctx, findWeaverBin(), "--config", configPath, "serve", "--port", strconv.Itoa(cfg.WeaverPort))
-		cmd.Env = managedWeaverEnv(os.Environ(), cfg.RunDir, "info")
+		cmd.Env = managedWeaverEnv(os.Environ(), cfg.RunDir, gateWeaverLog)
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		if err := cmd.Start(); err != nil {
