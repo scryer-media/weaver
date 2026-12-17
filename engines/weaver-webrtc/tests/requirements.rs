@@ -713,7 +713,7 @@ const CHANNEL: &[Requirement] = &[
 const DTLS: &[Requirement] = &[
     (
         "5246 §§7.4.3, 7.4.8",
-        "Verify signed handshakes from libdatachannel and Pion",
+        "Verify signed handshakes from libdatachannel, Pion, Chromium, Firefox and Linux WebKit",
         Unit("recorded_peer_handshakes_verify_both_signatures"),
     ),
     (

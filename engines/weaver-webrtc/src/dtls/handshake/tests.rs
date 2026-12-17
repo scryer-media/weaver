@@ -33,8 +33,9 @@ fn reference_ems(exchange: &ServerExchange, point: &[u8], transcript: &[u8]) -> 
     result
 }
 
-// Loopback data-channel handshakes with libdatachannel 0.25.0 and
-// Pion WebRTC v4.2.30 as clients. The isolated fixture generator used
+// Loopback DTLS clients: libdatachannel 0.25.0, Pion WebRTC v4.2.30,
+// Firefox 159.0, Linux WebKit 27.2 and Chromium 159.0.8154.6.
+// The isolated fixture generator used
 // a fixed test-only server ECDH scalar. Signing keys are not retained.
 #[test]
 fn recorded_peer_handshakes_verify_both_signatures() {
@@ -50,6 +51,21 @@ fn recorded_peer_handshakes_verify_both_signatures() {
             "577b199b059e22f4692c34c3af62bd8ddb0011d9dff59ee04fe531ffb55b27c5",
             "682ee7b724d2f4c7cff362982d73b8a5e335aee82bcebef6ede238d7643fa4de",
         ),
+        (
+            include_bytes!("firefox.dtls").as_slice(),
+            "8f17cba317d60b9f7db5d874f76057b84c35264ad7c8eee898925f183342b19f",
+            "ed75b24b7767ed5bed67b66f957f9cae0c665d289a03b60cb46d3bb254951a10",
+        ),
+        (
+            include_bytes!("webkit.dtls").as_slice(),
+            "2dab951bed30663018a7b802a1f9e252234cda42f04f3406c573e045547fdd1e",
+            "90f889728d80956517f96675ee31921481f734bbe667a967cbe1211634369d20",
+        ),
+        (
+            include_bytes!("chromium.dtls").as_slice(),
+            "b31d8d46c1ac15df0ed963bffe54c38137f537196c5e9d7860fc2d5f7712b8d2",
+            "c5c6f519448f27f437a9fce760b5d7fcdfe89a7f8b04bc9b17777b8fcc0a481a",
+        ),
     ] {
         let pin = |text: &str| {
             std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
@@ -60,28 +76,35 @@ fn recorded_peer_handshakes_verify_both_signatures() {
             digest: digest::Context::new(&digest::SHA256),
             seq: 0,
         };
-        let mut next = |expected, seq: u16| {
+        // Each side has its own message sequence. Chromium's ClientHello
+        // crosses records, and only the reassembled message enters the hash.
+        let mut from_client = Fragments::default();
+        let mut from_server = Fragments::default();
+        let mut next = |fragments: &mut Fragments, expected, seq: u16| loop {
             let (record, tail) = Record::take(std::mem::take(&mut rest)).unwrap();
             rest = tail;
             assert_eq!(record.kind, HANDSHAKE);
             assert!(!record.protected());
-            let body = &record.body[12..];
-            assert_eq!(
-                &record.body[..12],
-                &message_header(expected, seq, body.len())
-            );
-            let prior = tx.hash();
-            tx.receive(expected, seq, body);
-            (body.to_vec(), prior)
+            let mut reader = Reader(record.body);
+            fragments.insert(&mut reader, false).unwrap();
+            reader.end().unwrap();
+            if let Some((kind, number, body)) = fragments.pop() {
+                assert_eq!((kind, number), (expected, seq));
+                let prior = tx.hash();
+                tx.receive(kind, number, &body);
+                break (body, prior);
+            }
         };
         let randoms = Randoms {
-            client: hello::parse(&next(CLIENT_HELLO, 0).0, true).unwrap().random,
-            server: hello::parse(&next(SERVER_HELLO, 0).0, false)
+            client: hello::parse(&next(&mut from_client, CLIENT_HELLO, 0).0, true)
+                .unwrap()
+                .random,
+            server: hello::parse(&next(&mut from_server, SERVER_HELLO, 0).0, false)
                 .unwrap()
                 .random,
         };
-        let server = peer_key(&next(CERTIFICATE, 1).0, &pin(server_pin)).unwrap();
-        let params = next(SERVER_EXCHANGE, 2).0;
+        let server = peer_key(&next(&mut from_server, CERTIFICATE, 1).0, &pin(server_pin)).unwrap();
+        let params = next(&mut from_server, SERVER_EXCHANGE, 2).0;
         assert_eq!(params[..4], [3, 0, 23, 65]);
         point(&params[4..69]).unwrap();
         server
@@ -90,14 +113,14 @@ fn recorded_peer_handshakes_verify_both_signatures() {
                 signature(&params[69..]).unwrap(),
             )
             .unwrap();
-        check_request(&next(CERTIFICATE_REQUEST, 3).0).unwrap();
-        assert!(next(SERVER_DONE, 4).0.is_empty());
-        let client = peer_key(&next(CERTIFICATE, 1).0, &pin(client_pin)).unwrap();
-        let exchange = next(CLIENT_EXCHANGE, 2).0;
+        check_request(&next(&mut from_server, CERTIFICATE_REQUEST, 3).0).unwrap();
+        assert!(next(&mut from_server, SERVER_DONE, 4).0.is_empty());
+        let client = peer_key(&next(&mut from_client, CERTIFICATE, 1).0, &pin(client_pin)).unwrap();
+        let exchange = next(&mut from_client, CLIENT_EXCHANGE, 2).0;
         let mut body = Reader(&exchange);
         let client_point = point(body.vec8().unwrap()).unwrap();
         body.end().unwrap();
-        let (proof, hash) = next(CERTIFICATE_VERIFY, 3);
+        let (proof, hash) = next(&mut from_client, CERTIFICATE_VERIFY, 3);
         client.verify(&hash, signature(&proof).unwrap()).unwrap();
         let key =
             agreement::PrivateKey::from_private_key(&agreement::ECDH_P256, &[0x42; 32]).unwrap();
