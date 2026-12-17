@@ -3820,9 +3820,10 @@ async fn test_a_fetch_on_discovery_announces_nothing_on_local_discovery() -> any
     view.phase
         .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
         .await?;
-    // It asks the DHT, and listens on local discovery.
+    // It asks the DHT, and listens on local discovery: each source starts
+    // as the fetch's peer stream first polls it, in no set order.
     next_get_peers(&node, info_hash).await?;
-    assert!(lsd.registered(info_hash));
+    lsd.wait_registered(info_hash).await;
 
     // A running torrent registers after it and announces: an announce of
     // the fetch would have gone first.
