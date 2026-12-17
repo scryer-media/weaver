@@ -88,14 +88,16 @@ pub fn delete_file(path: &Path) {
     }
 }
 
-// Delete the files named in a job's staging folder and its PAR3 work
-// folder, then the staging folder when nothing else is in it. Only names the
-// job's state lists, and the work folder by its exact name, are deleted.
+// Delete the files named in a job's staging folder and what recovery
+// creation left in it (its PAR3 work folder and PAR2 stage files), then the
+// staging folder when nothing else is in it. Only names the job's state
+// lists, the work folder by its exact name and par2-rs's stage names are
+// deleted.
 pub fn delete_staged(staging: &Path, names: &[String]) {
     for name in names {
         delete_file(&staging.join(name));
     }
-    remove_par3_work(staging);
+    remove_recovery_residue(staging);
     remove_if_empty(staging);
 }
 

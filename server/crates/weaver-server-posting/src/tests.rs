@@ -1927,16 +1927,21 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     service.shutdown().await;
 }
 
-// A job's staging cleanup, on settle and on restart, removes its PAR3 work
-// folder whole, and nothing in staging the job does not own.
+// A job's staging cleanup, on settle, remove and restart, removes its PAR3
+// work folder whole and its PAR2 stage files, and nothing in staging the job
+// does not own.
 #[test]
-fn staging_cleanup_removes_the_par3_work_folder() {
+fn staging_cleanup_removes_recovery_residue() {
+    const STAGE: &str = ".par2-create-1-2-3-4.tmp";
+    const LOOKALIKE: &str = ".par2-create-backup.tmp";
     let fill = |staging: &std::path::Path| {
         let work = staging.join(weaver_posting::PAR3_WORK_DIR);
         std::fs::create_dir_all(work.join("recovery-spool")).unwrap();
         std::fs::write(work.join("show.vol0+1.par3"), b"part").unwrap();
         std::fs::write(work.join("recovery-spool").join("spool"), b"spool").unwrap();
         std::fs::write(staging.join("show.par3"), b"set").unwrap();
+        std::fs::write(staging.join(STAGE), b"recovery").unwrap();
+        std::fs::write(staging.join(LOOKALIKE), b"not the job's").unwrap();
         std::fs::write(staging.join("other"), b"not the job's").unwrap();
         work
     };
@@ -1946,18 +1951,22 @@ fn staging_cleanup_removes_the_par3_work_folder() {
     crate::files::delete_staged(settled.path(), &["show.par3".to_owned()]);
     assert!(!work.exists());
     assert!(!settled.path().join("show.par3").exists());
+    assert!(!settled.path().join(STAGE).exists());
+    assert!(settled.path().join(LOOKALIKE).exists());
     assert!(settled.path().join("other").exists());
 
     let restarted = temp();
     let work = fill(restarted.path());
     crate::files::remove_recovery_residue(restarted.path());
     assert!(!work.exists());
+    assert!(!restarted.path().join(STAGE).exists());
     assert!(restarted.path().join("show.par3").exists());
     assert!(restarted.path().join("other").exists());
 
     let emptied = temp();
     let work = fill(emptied.path());
     std::fs::remove_file(emptied.path().join("other")).unwrap();
+    std::fs::remove_file(emptied.path().join(LOOKALIKE)).unwrap();
     crate::files::delete_staged(emptied.path(), &["show.par3".to_owned()]);
     assert!(!work.exists());
     assert!(!emptied.path().exists());
