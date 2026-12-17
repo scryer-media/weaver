@@ -187,6 +187,29 @@ pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, password: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PASSWORD: &str = "VOkJxbRl1RmTxUk/WvJxBt";
+    const TRANSACTION: Tx = [
+        0xb7, 0xe7, 0xa7, 1, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae,
+    ];
+
+    fn vector(raw: &str) -> Vec<u8> {
+        (0..raw.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    // Keep the RFC's original attribute order and padding. Recreate both
+    // MESSAGE-INTEGRITY and FINGERPRINT and compare the complete packet.
+    fn short_term(bytes: &[u8]) -> Message<'_> {
+        assert_eq!(transaction(bytes), Some(TRANSACTION));
+        let mut rebuilt = bytes[..bytes.len() - 32].to_vec();
+        sign(&mut rebuilt, PASSWORD);
+        assert_eq!(rebuilt, bytes);
+        authenticate(bytes, PASSWORD).unwrap()
+    }
+
     #[test]
     fn rfc5769_request() {
         let raw = concat!(
@@ -197,21 +220,81 @@ mod tests {
             "000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2",
             "80280004e57a3bcf"
         );
-        let mut bytes: Vec<_> = (0..raw.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
-            .collect();
-        let password = "VOkJxbRl1RmTxUk/WvJxBt";
-        let msg = authenticate(&bytes, password).unwrap();
+        let mut bytes = vector(raw);
+        let msg = short_term(&bytes);
+        assert_eq!(msg.kind, 1);
+        assert_eq!(msg.priority, Some(0x6e00_01ff));
+        assert_eq!(msg.tie, 0x932f_f9b1_5126_3b36);
         assert_eq!(msg.username, Some("evtj:h6vY"));
         assert_eq!(msg.controlling, Some(false));
         assert!(authenticate(&bytes, "wrong").is_none());
         for end in 0..bytes.len() {
-            assert!(authenticate(&bytes[..end], password).is_none())
+            assert!(authenticate(&bytes[..end], PASSWORD).is_none())
         }
         bytes[22] ^= 1;
-        assert!(authenticate(&bytes, password).is_none());
+        assert!(authenticate(&bytes, PASSWORD).is_none());
     }
+    #[test]
+    fn rfc5769_ipv4_response() {
+        let bytes = vector(concat!(
+            "0101003c2112a442b7e7a701bc34d686fa87dfae",
+            "8022000b7465737420766563746f7220",
+            "002000080001a147e112a643",
+            "000800142b91f599fd9e90c38c7489f92af9ba53f06be7d7",
+            "80280004c07d4c96"
+        ));
+        let response = short_term(&bytes);
+        assert_eq!(response.kind, 0x101);
+        assert_eq!(response.mapped, Some("192.0.2.1:32853".parse().unwrap()));
+    }
+
+    #[test]
+    fn rfc5769_ipv6_response() {
+        let bytes = vector(concat!(
+            "010100482112a442b7e7a701bc34d686fa87dfae",
+            "8022000b7465737420766563746f7220",
+            "002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d9",
+            "00080014a382954e4be67bf11784c97c8292c275bfe3ed41",
+            "80280004c8fb0b4c"
+        ));
+        let response = short_term(&bytes);
+        assert_eq!(response.kind, 0x101);
+        assert_eq!(
+            response.mapped,
+            Some(
+                "[2001:db8:1234:5678:11:2233:4455:6677]:32853"
+                    .parse()
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn rfc5769_long_term_request_is_not_an_ice_check() {
+        let bytes = vector(concat!(
+            "000100602112a44278ad3433c6ad72c029da412e",
+            "00060012e3839ee38388e383aae38383e382afe382b90000",
+            "0015001c662f2f3439396b39353464364f4c33346f4c39465354767936347341",
+            "0014000b6578616d706c652e6f726700",
+            "00080014f67024656dd64a3e02b8e0712e85c9a28ca89666"
+        ));
+        assert_eq!(
+            transaction(&bytes),
+            Some([
+                0x78, 0xad, 0x34, 0x33, 0xc6, 0xad, 0x72, 0xc0, 0x29, 0xda, 0x41, 0x2e
+            ])
+        );
+        // RFC 5769 §2.4 uses a long-term key. Check its published MAC
+        // with the precomputed MD5 of username:realm:prepared-password.
+        // ICE authenticates only the short-term profile in §§2.1–2.3.
+        let key = hmac::Key::new(
+            hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+            &vector("e8ca7ad59d5eb0518e312911d2dab2a9"),
+        );
+        hmac::verify(&key, &bytes[..92], &bytes[96..]).unwrap();
+        assert!(authenticate(&bytes, "TheMatrIX").is_none());
+    }
+
     #[test]
     fn mapped_ipv4_and_ipv6() {
         for value in ["8.8.8.8:9000", "[2606:4700:4700::1111]:5555"] {
