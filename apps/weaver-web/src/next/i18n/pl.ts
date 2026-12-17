@@ -1346,6 +1346,9 @@ export const nextPl: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "Puste oznacza {{seconds}} s; 0 wyłącza.",
   "next.proxies.natpmp": "Przekierowanie portów NAT-PMP",
   "next.proxies.forwardedPort": "Przekierowany port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Zewnętrzny",
+  "next.proxies.i2pModeBuiltIn": "Wbudowany",
   "next.proxies.i2pTunnels": "Tunele I2P",
   "next.proxies.i2pInboundQuantity": "Tunele przychodzące",
   "next.proxies.i2pOutboundQuantity": "Tunele wychodzące",
@@ -2380,6 +2383,8 @@ export const nextPl: LocaleDictionary = {
     "Tylko trasa torrentów może używać serwera proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Ten Weaver nie ma wbudowanego routera I2P.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Serwer proxy I2P nie przyjmuje danych logowania.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3299,6 +3304,8 @@ export const nextPl: LocaleDictionary = {
     "Router I2P wciąż buduje tunele sesji.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "Most SAM routera I2P odrzucił lub zakończył sesję.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Ten Weaver nie ma wbudowanego routera I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy jest wyłączone lub nie udało się go skonfigurować.",
   "next.proxyFault.STREAM_FAILED":

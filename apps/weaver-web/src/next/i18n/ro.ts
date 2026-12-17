@@ -1316,6 +1316,9 @@ export const nextRo: LocaleDictionary = {
     "Gol folosește {{seconds}} secunde; 0 îl dezactivează.",
   "next.proxies.natpmp": "Redirecționare de porturi NAT-PMP",
   "next.proxies.forwardedPort": "Port redirecționat",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Extern",
+  "next.proxies.i2pModeBuiltIn": "Integrat",
   "next.proxies.i2pTunnels": "Tuneluri I2P",
   "next.proxies.i2pInboundQuantity": "Tuneluri de intrare",
   "next.proxies.i2pOutboundQuantity": "Tuneluri de ieșire",
@@ -2343,6 +2346,8 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Acest Weaver nu are un router I2P integrat.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3264,6 +3269,8 @@ export const nextRo: LocaleDictionary = {
     "Routerul I2P încă construiește tunelurile sesiunii.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Acest Weaver nu are un router I2P integrat.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":

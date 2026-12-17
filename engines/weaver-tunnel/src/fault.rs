@@ -84,6 +84,8 @@ pub enum ProxyFault {
     I2pBridgeUnreachable,
     I2pSessionCreating,
     I2pSessionFailed,
+    // An I2P proxy in Built-in mode: this Weaver has no router of its own.
+    I2pBuiltinUnavailable,
 
     // Weaver's own routing.
     ProxyUnavailable,
@@ -141,6 +143,7 @@ impl ProxyFault {
             Self::I2pBridgeUnreachable => "I2P_BRIDGE_UNREACHABLE",
             Self::I2pSessionCreating => "I2P_SESSION_CREATING",
             Self::I2pSessionFailed => "I2P_SESSION_FAILED",
+            Self::I2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
             Self::ProxyUnavailable => "PROXY_UNAVAILABLE",
             Self::StreamFailed => "STREAM_FAILED",
             Self::TestNeedsDns => "TEST_NEEDS_DNS",
@@ -207,6 +210,7 @@ impl ProxyFault {
             | Self::I2pBridgeUnreachable
             | Self::I2pSessionCreating
             | Self::I2pSessionFailed
+            | Self::I2pBuiltinUnavailable
             | Self::ProxyUnavailable
             | Self::StreamFailed
             | Self::TestNeedsDns => Vec::new(),
@@ -334,6 +338,9 @@ impl fmt::Display for ProxyFault {
             ),
             Self::I2pSessionFailed => {
                 f.write_str("The I2P router's SAM bridge refused or ended the session.")
+            }
+            Self::I2pBuiltinUnavailable => {
+                f.write_str("This Weaver has no built-in I2P router. Use an external router.")
             }
             Self::ProxyUnavailable => f.write_str("The proxy is disabled or could not be set up."),
             Self::StreamFailed => {

@@ -1250,6 +1250,9 @@ export const nextJa: LocaleDictionary = {
     "空欄なら {{seconds}} 秒を使います。0 でオフになります。",
   "next.proxies.natpmp": "NAT-PMP ポート転送",
   "next.proxies.forwardedPort": "転送ポート",
+  "next.proxies.i2pMode": "ルーター",
+  "next.proxies.i2pModeExternal": "外部",
+  "next.proxies.i2pModeBuiltIn": "内蔵",
   "next.proxies.i2pTunnels": "I2P トンネル",
   "next.proxies.i2pInboundQuantity": "受信トンネル数",
   "next.proxies.i2pOutboundQuantity": "送信トンネル数",
@@ -2257,6 +2260,8 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "この Weaver には内蔵の I2P ルーターがありません。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3164,6 +3169,8 @@ export const nextJa: LocaleDictionary = {
     "I2P ルーターはセッションのトンネルをまだ構築中です。",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "この Weaver には内蔵の I2P ルーターがありません。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":

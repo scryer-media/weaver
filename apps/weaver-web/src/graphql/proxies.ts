@@ -30,6 +30,7 @@ export const PROXY_PROFILES_QUERY = gql`
         inboundLengthVariance
         outboundLengthVariance
       }
+      i2pMode
       hasUsername
       hasPassword
       hasPrivateKey

@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::proxies::{
-    Consumer, DEFAULT_I2P_SAM_PORT, EgressBinding, I2pTunnels, NetworkRefusal, TorrentRouteFault,
-    TorrentScope,
+    Consumer, DEFAULT_I2P_SAM_PORT, EgressBinding, I2pMode, I2pTunnels, NetworkRefusal,
+    TorrentRouteFault, TorrentScope,
 };
 
 fn route(weights: &[u8], failover: Failover) -> Route {
@@ -43,6 +43,7 @@ fn profile(id: u32, kind: ProxyKind) -> ProxyProfile {
         natpmp: false,
         forwarded_port: None,
         i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }
@@ -823,6 +824,52 @@ fn i2p_tunnels_round_trip_through_the_stored_settings() {
     let mut changed = i2p.clone();
     changed.i2p = Some(I2pTunnels::default());
     assert_eq!(changed.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
+}
+
+// An I2P proxy's mode: a profile stored before the mode existed reads as
+// External and keeps its stored form and revision; Built-in, with no host
+// or port, is refused by its own code, on any kind.
+#[test]
+fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
+    let mut i2p = profile(1, ProxyKind::I2p);
+    i2p.port = DEFAULT_I2P_SAM_PORT;
+    assert_eq!(i2p.i2p_mode, I2pMode::External);
+    let stored = serde_json::to_string(&i2p).unwrap();
+    assert!(!stored.contains("i2p_mode"), "{stored}");
+    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read.i2p_mode, I2pMode::External);
+    assert_eq!(i2p.check_i2p_mode(), Ok(()));
+    assert_eq!(i2p.validate(), Ok(()));
+
+    let mut built_in = i2p.clone();
+    built_in.i2p_mode = I2pMode::BuiltIn;
+    built_in.host.clear();
+    built_in.port = 0;
+    let stored = serde_json::to_string(&built_in).unwrap();
+    assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
+    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
+    assert_eq!(
+        built_in.check_i2p_mode(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    assert_eq!(
+        built_in.validate_config(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    assert_eq!(
+        built_in.validate(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    // Changing the mode is a change of settings.
+    assert_eq!(built_in.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
+
+    let mut socks = profile(2, ProxyKind::Socks5);
+    socks.i2p_mode = I2pMode::BuiltIn;
+    assert_eq!(
+        socks.validate(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
 }
 
 // An I2P proxy ends every chain it is in: it may sit above other proxies,

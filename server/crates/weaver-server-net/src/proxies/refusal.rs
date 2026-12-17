@@ -108,6 +108,8 @@ pub enum NetworkRefusal {
     ProxyI2pQuantityRange,
     ProxyI2pLengthRange,
     ProxyI2pVarianceRange,
+    // An I2P proxy in Built-in mode: this Weaver has no router of its own.
+    ProxyI2pBuiltinUnavailable,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
     ProxyTunnel(String),
@@ -335,6 +337,7 @@ impl NetworkRefusal {
             Self::ProxyI2pQuantityRange => "PROXY_I2P_QUANTITY_RANGE",
             Self::ProxyI2pLengthRange => "PROXY_I2P_LENGTH_RANGE",
             Self::ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
+            Self::ProxyI2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
             Self::ProxyTunnel(_) => "PROXY_TUNNEL_CONFIGURATION",
             Self::ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
             Self::ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",
@@ -612,6 +615,7 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyI2pQuantityRange => "I2P tunnel quantity must be between 1 and 16",
             Self::ProxyI2pLengthRange => "I2P tunnel length must be between 0 and 7",
             Self::ProxyI2pVarianceRange => "I2P tunnel length variance must be between -7 and 7",
+            Self::ProxyI2pBuiltinUnavailable => "this Weaver has no built-in I2P router",
             Self::ProxyTunnel(detail) => detail,
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {

@@ -1265,6 +1265,9 @@ export const nextHu: LocaleDictionary = {
     "Üresen {{seconds}} másodperc; a 0 kikapcsolja.",
   "next.proxies.natpmp": "NAT-PMP-porttovábbítás",
   "next.proxies.forwardedPort": "Továbbított port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Külső",
+  "next.proxies.i2pModeBuiltIn": "Beépített",
   "next.proxies.i2pTunnels": "I2P-alagutak",
   "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
   "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
@@ -2274,6 +2277,8 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Ebben a Weaverben nincs beépített I2P-router.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3182,6 +3187,8 @@ export const nextHu: LocaleDictionary = {
     "Az I2P-router még építi a munkamenet alagútjait.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "Az I2P-router SAM-hídja elutasította vagy lezárta a munkamenetet.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Ebben a Weaverben nincs beépített I2P-router.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "A proxy le van tiltva, vagy nem sikerült beállítani.",
   "next.proxyFault.STREAM_FAILED":

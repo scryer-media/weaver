@@ -1279,6 +1279,9 @@ export const nextSr: LocaleDictionary = {
     "Празно користи {{seconds}} с; 0 искључује keepalive.",
   "next.proxies.natpmp": "NAT-PMP прослеђивање порта",
   "next.proxies.forwardedPort": "Прослеђени порт",
+  "next.proxies.i2pMode": "Рутер",
+  "next.proxies.i2pModeExternal": "Спољни",
+  "next.proxies.i2pModeBuiltIn": "Уграђени",
   "next.proxies.i2pTunnels": "I2P тунели",
   "next.proxies.i2pInboundQuantity": "Долазни тунели",
   "next.proxies.i2pOutboundQuantity": "Одлазни тунели",
@@ -2282,6 +2285,8 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Овај Weaver нема уграђени I2P рутер.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3179,6 +3184,8 @@ export const nextSr: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_CREATING": "I2P рутер још гради тунеле сесије.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "SAM мост I2P рутера је одбио или завршио сесију.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Овај Weaver нема уграђени I2P рутер.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси је искључен или није могао да се постави.",
   "next.proxyFault.STREAM_FAILED": "Веза кроз прокси је пала након отварања.",

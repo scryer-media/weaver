@@ -1184,6 +1184,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "留空則使用 {{seconds}} 秒；0 表示關閉。",
   "next.proxies.natpmp": "NAT-PMP 連接埠轉送",
   "next.proxies.forwardedPort": "已轉送的連接埠",
+  "next.proxies.i2pMode": "路由器",
+  "next.proxies.i2pModeExternal": "外部",
+  "next.proxies.i2pModeBuiltIn": "內建",
   "next.proxies.i2pTunnels": "I2P 通道",
   "next.proxies.i2pInboundQuantity": "入站通道數",
   "next.proxies.i2pOutboundQuantity": "出站通道數",
@@ -2117,6 +2120,7 @@ export const nextZhTw: LocaleDictionary = {
     "只有 Torrent 路由可以使用 I2P 代理伺服器。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此 Weaver 沒有內建的 I2P 路由器。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 代理伺服器不接受認證資訊。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2957,6 +2961,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立工作階段的通道。",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 路由器的 SAM 橋接拒絕或結束了工作階段。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "此 Weaver 沒有內建的 I2P 路由器。",
   "next.proxyFault.PROXY_UNAVAILABLE": "代理伺服器已停用或無法設定。",
   "next.proxyFault.STREAM_FAILED": "經由代理伺服器的連線在開啟後失敗。",
   "next.proxyFault.TEST_NEEDS_DNS":

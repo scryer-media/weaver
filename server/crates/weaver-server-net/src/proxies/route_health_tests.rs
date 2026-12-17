@@ -40,6 +40,7 @@ fn wireguard(id: u32, revision: u64) -> ProxyProfile {
         natpmp: false,
         forwarded_port: None,
         i2p: None,
+        i2p_mode: Default::default(),
         revision,
         secrets: ProxySecrets::default(),
     }

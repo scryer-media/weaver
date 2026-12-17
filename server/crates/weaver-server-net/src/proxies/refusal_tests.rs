@@ -616,6 +616,11 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "PROXY_I2P_VARIANCE_RANGE",
             "I2P tunnel length variance must be between -7 and 7",
         ),
+        (
+            R::ProxyI2pBuiltinUnavailable,
+            "I2P_BUILTIN_UNAVAILABLE",
+            "this Weaver has no built-in I2P router",
+        ),
     ]
 }
 
@@ -742,9 +747,10 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pLengthRange => 116,
         R::ProxyI2pVarianceRange => 117,
         R::RouteI2pNotMixed => 118,
+        R::ProxyI2pBuiltinUnavailable => 119,
     }
 }
-const SLOTS: usize = 119;
+const SLOTS: usize = 120;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {

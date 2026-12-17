@@ -27,6 +27,7 @@ fn proxy() -> ProxyProfile {
         natpmp: false,
         forwarded_port: None,
         i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }

@@ -1248,6 +1248,9 @@ export const nextNb: LocaleDictionary = {
     "Tomt bruker {{seconds}} sekunder; 0 slår det av.",
   "next.proxies.natpmp": "NAT-PMP-portvideresending",
   "next.proxies.forwardedPort": "Videresendt port",
+  "next.proxies.i2pMode": "Ruter",
+  "next.proxies.i2pModeExternal": "Ekstern",
+  "next.proxies.i2pModeBuiltIn": "Innebygd",
   "next.proxies.i2pTunnels": "I2P-tunneler",
   "next.proxies.i2pInboundQuantity": "Innkommende tunneler",
   "next.proxies.i2pOutboundQuantity": "Utgående tunneler",
@@ -2241,6 +2244,8 @@ export const nextNb: LocaleDictionary = {
     "Bare en torrentrute kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Denne Weaver har ingen innebygd I2P-ruter.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar ingen påloggingsdetaljer.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3137,6 +3142,8 @@ export const nextNb: LocaleDictionary = {
     "I2P-ruteren bygger fortsatt øktens tunneler.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-ruterens SAM-bro avviste eller avsluttet økten.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Denne Weaver har ingen innebygd I2P-ruter.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyen er deaktivert eller kunne ikke settes opp.",
   "next.proxyFault.STREAM_FAILED":

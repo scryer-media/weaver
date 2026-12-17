@@ -665,6 +665,7 @@ fn stand_in_profile(id: u32) -> crate::proxies::ProxyProfile {
         natpmp: false,
         forwarded_port: None,
         i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: crate::proxies::ProxySecrets {
             username: Some("fixture".into()),

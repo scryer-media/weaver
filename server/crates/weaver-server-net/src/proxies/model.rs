@@ -74,6 +74,26 @@ impl Default for I2pTunnels {
     }
 }
 
+// Which router an I2P proxy uses. A profile saved before the mode existed
+// is External.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum I2pMode {
+    // A router the operator runs, reached at the profile's host and port.
+    #[default]
+    External,
+    // Weaver's own router, with no host or port. Not built yet: saving or
+    // resolving a proxy in this mode is refused.
+    BuiltIn,
+}
+impl I2pMode {
+    pub fn is_external(&self) -> bool {
+        match self {
+            Self::External => true,
+            Self::BuiltIn => false,
+        }
+    }
+}
+
 // The SAM bridge port an I2P router listens on unless set otherwise.
 pub const DEFAULT_I2P_SAM_PORT: u16 = 7656;
 
@@ -128,6 +148,11 @@ pub struct ProxyProfile {
     // saved without them takes the defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub i2p: Option<I2pTunnels>,
+    // I2P: which router the proxy uses. Stored only when it is not
+    // External, so a profile saved before the mode existed keeps its
+    // stored form and its revision.
+    #[serde(default, skip_serializing_if = "I2pMode::is_external")]
+    pub i2p_mode: I2pMode,
     // The DNS profile that finds this proxy's own address when it is a
     // name: System, or a proxy name profile. Stored in its own column, so it
     // is no part of the settings a revision covers: pointing a proxy at
@@ -185,6 +210,8 @@ impl ProxyProfile {
         if self.name.trim().is_empty() || self.name.len() > 128 {
             return Err(Refusal::ProxyNameLength);
         }
+        // Built-in has no host or port to check; it is refused first.
+        self.check_i2p_mode()?;
         if self.host.is_empty()
             || self.host.len() > 253
             || self.host.bytes().any(|b| {
@@ -223,6 +250,14 @@ impl ProxyProfile {
     // every other kind.
     pub fn i2p_tunnels(&self) -> Option<I2pTunnels> {
         (self.kind == ProxyKind::I2p).then(|| self.i2p.unwrap_or_default())
+    }
+    // I2P: whether the proxy's router can be used. Built-in is refused on
+    // every profile, of any kind, until Weaver has a router of its own.
+    pub fn check_i2p_mode(&self) -> Result<(), super::NetworkRefusal> {
+        match self.i2p_mode {
+            I2pMode::External => Ok(()),
+            I2pMode::BuiltIn => Err(super::NetworkRefusal::ProxyI2pBuiltinUnavailable),
+        }
     }
     // Everything a save checks: the profile's own settings, then those that
     // need its secrets, such as a WireGuard or SSH key.

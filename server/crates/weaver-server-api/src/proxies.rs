@@ -116,6 +116,33 @@ pub struct RoutingStatus {
     pub failures: Vec<RoutingFailure>,
 }
 
+/// I2P: which router a proxy uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "I2pMode")]
+pub enum I2pMode {
+    /// A router the operator runs, at the proxy's host and port.
+    External,
+    /// Weaver's own router, with no host or port. Refused with
+    /// I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+    BuiltIn,
+}
+impl From<I2pMode> for proxies::I2pMode {
+    fn from(v: I2pMode) -> Self {
+        match v {
+            I2pMode::External => Self::External,
+            I2pMode::BuiltIn => Self::BuiltIn,
+        }
+    }
+}
+impl From<proxies::I2pMode> for I2pMode {
+    fn from(v: proxies::I2pMode) -> Self {
+        match v {
+            proxies::I2pMode::External => Self::External,
+            proxies::I2pMode::BuiltIn => Self::BuiltIn,
+        }
+    }
+}
+
 /// I2P: the tunnels the router builds for the leg's session.
 #[derive(Clone, Copy, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "I2pTunnels")]
@@ -194,6 +221,9 @@ pub struct ProxyProfileGql {
     /// I2P: the tunnels the router builds. Null for every other kind.
     #[graphql(name = "i2p")]
     pub i2p: Option<I2pTunnelsGql>,
+    /// I2P: which router the proxy uses. Null for every other kind.
+    #[graphql(name = "i2pMode")]
+    pub i2p_mode: Option<I2pMode>,
     pub has_username: bool,
     pub has_password: bool,
     pub has_private_key: bool,
@@ -229,6 +259,7 @@ impl From<ProxyProfile> for ProxyProfileGql {
             natpmp: p.natpmp,
             forwarded_port: p.forwarded_port,
             i2p,
+            i2p_mode: (p.kind == proxies::ProxyKind::I2p).then(|| p.i2p_mode.into()),
             has_username: p.secrets.username.is_some(),
             has_password: p.secrets.password.is_some(),
             has_private_key: p.secrets.private_key.is_some(),
@@ -264,6 +295,11 @@ pub struct ProxyProfileInput {
     /// ones; a new proxy starts with the defaults.
     #[graphql(name = "i2p")]
     pub i2p: Option<I2pTunnelsInput>,
+    /// I2P only: which router the proxy uses. Omitted keeps the saved mode;
+    /// a new proxy is EXTERNAL. BUILT_IN is refused with
+    /// I2P_BUILTIN_UNAVAILABLE.
+    #[graphql(name = "i2pMode")]
+    pub i2p_mode: Option<I2pMode>,
     pub username: MaybeUndefined<String>,
     pub password: MaybeUndefined<String>,
     pub private_key: MaybeUndefined<String>,
@@ -333,6 +369,19 @@ impl ProxyProfileInput {
                     .or(existing.and_then(|p| p.i2p))
                     .unwrap_or_default()
             }),
+            // Only an I2P proxy has a router mode.
+            i2p_mode: match self.kind {
+                ProxyKind::I2p => self
+                    .i2p_mode
+                    .map(Into::into)
+                    .or(existing.map(|p| p.i2p_mode))
+                    .unwrap_or_default(),
+                ProxyKind::HttpConnect
+                | ProxyKind::Http3Connect
+                | ProxyKind::Socks5
+                | ProxyKind::Ssh
+                | ProxyKind::WireGuard => proxies::I2pMode::External,
+            },
             revision: 0,
             dns_profile_id: self
                 .dns_profile_id

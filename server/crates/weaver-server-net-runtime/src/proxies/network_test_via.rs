@@ -472,14 +472,7 @@ impl NetworkRuntime {
                         .map(|id| {
                             self.hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
                                 .map(|hop| (*id, hop))
-                                .map_err(|error| {
-                                    (
-                                        ProxyFault::Other {
-                                            detail: error.to_string(),
-                                        },
-                                        Some(*id),
-                                    )
-                                })
+                                .map_err(|error| (hop_fault(error), Some(*id)))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let top: Arc<dyn Dialer> = PoolStage::new(pool, members, self.handle.clone());
@@ -514,14 +507,7 @@ impl NetworkRuntime {
                     Some(id) => self
                         .hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
                         .map(|top| (stage, Some(top)))
-                        .map_err(|error| {
-                            (
-                                ProxyFault::Other {
-                                    detail: error.to_string(),
-                                },
-                                Some(*id),
-                            )
-                        }),
+                        .map_err(|error| (hop_fault(error), Some(*id))),
                 });
                 let ids: Vec<u32> = carriers.iter().copied().chain(*subject).collect();
                 let (kind, down, names) = torrent_leg(match ids.as_slice() {
@@ -569,16 +555,22 @@ impl NetworkRuntime {
             }
             stage = self
                 .hop(config, *id, stage, bottom.clone(), &carriers[..index])
-                .map_err(|error| {
-                    (
-                        ProxyFault::Other {
-                            detail: error.to_string(),
-                        },
-                        Some(*id),
-                    )
-                })?;
+                .map_err(|error| (hop_fault(error), Some(*id)))?;
         }
         Ok(stage)
+    }
+}
+
+// Why a hop of a tested path could not be built. A refusal that names a
+// fault of its own gives that fault; anything else is told in its words.
+fn hop_fault(error: RouteError) -> ProxyFault {
+    match error {
+        RouteError::Refused(NetworkRefusal::ProxyI2pBuiltinUnavailable) => {
+            ProxyFault::I2pBuiltinUnavailable
+        }
+        error => ProxyFault::Other {
+            detail: error.to_string(),
+        },
     }
 }
 

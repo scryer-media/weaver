@@ -1174,6 +1174,9 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "留空则使用 {{seconds}} 秒;0 表示关闭。",
   "next.proxies.natpmp": "NAT-PMP 端口转发",
   "next.proxies.forwardedPort": "转发端口",
+  "next.proxies.i2pMode": "路由器",
+  "next.proxies.i2pModeExternal": "外部",
+  "next.proxies.i2pModeBuiltIn": "内置",
   "next.proxies.i2pTunnels": "I2P 隧道",
   "next.proxies.i2pInboundQuantity": "入站隧道数",
   "next.proxies.i2pOutboundQuantity": "出站隧道数",
@@ -2092,6 +2095,7 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直连。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此 Weaver 没有内置的 I2P 路由器。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受凭据。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
     "I2P 隧道数必须在 {{min}} 到 {{max}} 之间。",
@@ -2916,6 +2920,8 @@ export const nextZh: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立会话的隧道。",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 路由器的 SAM 桥接拒绝或结束了会话。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "此 Weaver 没有内置的 I2P 路由器。",
   "next.proxyFault.PROXY_UNAVAILABLE": "代理已停用或无法设置。",
   "next.proxyFault.STREAM_FAILED": "经由代理的连接在打开后失败。",
   "next.proxyFault.TEST_NEEDS_DNS":

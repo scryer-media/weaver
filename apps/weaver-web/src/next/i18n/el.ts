@@ -1289,6 +1289,9 @@ export const nextEl: LocaleDictionary = {
     "Αν μείνει κενό, χρησιμοποιούνται {{seconds}} δευτερόλεπτα· το 0 το απενεργοποιεί.",
   "next.proxies.natpmp": "Προώθηση θύρας NAT-PMP",
   "next.proxies.forwardedPort": "Προωθημένη θύρα",
+  "next.proxies.i2pMode": "Δρομολογητής",
+  "next.proxies.i2pModeExternal": "Εξωτερικός",
+  "next.proxies.i2pModeBuiltIn": "Ενσωματωμένος",
   "next.proxies.i2pTunnels": "Σήραγγες I2P",
   "next.proxies.i2pInboundQuantity": "Εισερχόμενες σήραγγες",
   "next.proxies.i2pOutboundQuantity": "Εξερχόμενες σήραγγες",
@@ -2325,6 +2328,8 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Αυτό το Weaver δεν έχει ενσωματωμένο δρομολογητή I2P.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Ένα proxy I2P δεν δέχεται διαπιστευτήρια.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3249,6 +3254,8 @@ export const nextEl: LocaleDictionary = {
     "Ο δρομολογητής I2P δημιουργεί ακόμη τις σήραγγες της συνεδρίας.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "Η γέφυρα SAM του δρομολογητή I2P απέρριψε ή τερμάτισε τη συνεδρία.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Αυτό το Weaver δεν έχει ενσωματωμένο δρομολογητή I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Το proxy είναι απενεργοποιημένο ή δεν ήταν δυνατό να ρυθμιστεί.",
   "next.proxyFault.STREAM_FAILED":

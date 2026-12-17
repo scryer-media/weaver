@@ -1345,6 +1345,14 @@ impl NetworkRuntime {
                     // The router's SAM bridge is reached through the hops
                     // beneath, as an SSH server is.
                     ProxyKind::I2p => {
+                        match profile.i2p_mode {
+                            I2pMode::External => {}
+                            I2pMode::BuiltIn => {
+                                return Err(RouteError::Refused(
+                                    NetworkRefusal::ProxyI2pBuiltinUnavailable,
+                                ));
+                            }
+                        }
                         let input = Arc::new(InnerTransport {
                             inner: inner.clone(),
                             proxy: id,

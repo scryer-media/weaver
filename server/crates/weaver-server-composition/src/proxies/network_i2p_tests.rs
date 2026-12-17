@@ -402,6 +402,80 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
+// A stored I2P proxy in Built-in mode resolves to nothing: a test of it is
+// refused, a test of its route fails with the fault of the same code, its
+// route's leg is refused, and the bridge is never asked.
+#[tokio::test]
+async fn a_built_in_i2p_proxy_is_refused_where_it_resolves() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let Fixture {
+        runtime, bridge, ..
+    } = fixture;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let profile = config.profiles.get_mut(&I2P).unwrap();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    runtime.apply_configuration(config).unwrap();
+
+    let direct = Route {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        failover: Failover::default(),
+    };
+    assert_eq!(
+        runtime
+            .test_via(
+                &direct,
+                SYSTEM_DNS_PROFILE_ID,
+                TestSubject::Proxy(I2P),
+                None
+            )
+            .await
+            .err(),
+        Some(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    let through = Route {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id: I2P }],
+                direct_fallback: false,
+            },
+        }],
+        failover: Failover::default(),
+    };
+    let tests = runtime
+        .test_via(
+            &through,
+            SYSTEM_DNS_PROFILE_ID,
+            TestSubject::Route,
+            Some(("tracker.i2p".into(), 80)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0].outcome, Err(ProxyFault::I2pBuiltinUnavailable));
+    assert_eq!(tests[0].failing_proxy, Some(I2P));
+    assert_eq!(
+        ProxyFault::I2pBuiltinUnavailable.code(),
+        NetworkRefusal::ProxyI2pBuiltinUnavailable.code()
+    );
+
+    let refused = runtime.torrent_leg(SCOPE, 0, 1, WAIT).err().unwrap();
+    assert!(
+        refused.contains(&NetworkRefusal::ProxyI2pBuiltinUnavailable.to_string()),
+        "{refused}"
+    );
+    assert!(bridge.state(|state| state.commands().is_empty()));
+    runtime.shutdown().await;
+}
+
 // Reads `stream` until it ends: what is read before it ends, then how.
 async fn ended(stream: weaver_tunnel::pipe::DialedStream) -> std::io::Result<usize> {
     use tokio::io::AsyncReadExt;

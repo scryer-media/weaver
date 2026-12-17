@@ -1266,6 +1266,9 @@ export const nextFi: LocaleDictionary = {
     "Tyhjänä käytetään {{seconds}} sekuntia; 0 poistaa sen käytöstä.",
   "next.proxies.natpmp": "NAT-PMP-portinohjaus",
   "next.proxies.forwardedPort": "Ohjattu portti",
+  "next.proxies.i2pMode": "Reititin",
+  "next.proxies.i2pModeExternal": "Ulkoinen",
+  "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
   "next.proxies.i2pTunnels": "I2P-tunnelit",
   "next.proxies.i2pInboundQuantity": "Saapuvat tunnelit",
   "next.proxies.i2pOutboundQuantity": "Lähtevät tunnelit",
@@ -2274,6 +2277,8 @@ export const nextFi: LocaleDictionary = {
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3187,6 +3192,8 @@ export const nextFi: LocaleDictionary = {
     "I2P-reititin rakentaa vielä istunnon tunneleita.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-reitittimen SAM-silta hylkäsi tai päätti istunnon.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Välityspalvelin on pois käytöstä tai sitä ei voitu ottaa käyttöön.",
   "next.proxyFault.STREAM_FAILED":

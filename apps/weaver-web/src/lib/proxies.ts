@@ -19,6 +19,9 @@ export const proxyLabels: Record<ProxyKind, string> = {
   WIRE_GUARD: "WireGuard",
   I2P: "I2P",
 };
+/** Which router an I2P proxy uses: one the operator runs, or Weaver's own. */
+export type I2pMode = "EXTERNAL" | "BUILT_IN";
+
 /** The tunnels an I2P router builds for the proxy, as the daemon bounds them. */
 export type I2pTunnels = {
   inboundQuantity: number;
@@ -157,6 +160,8 @@ export type ProxyProfile = {
   forwardedPort: number | null;
   /** An I2P proxy's tunnels; null for every other kind. */
   i2p: I2pTunnels | null;
+  /** An I2P proxy's router; null for every other kind. */
+  i2pMode: I2pMode | null;
   hasUsername: boolean;
   hasPassword: boolean;
   hasPrivateKey: boolean;

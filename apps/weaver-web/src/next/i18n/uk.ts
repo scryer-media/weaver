@@ -1340,6 +1340,9 @@ export const nextUk: LocaleDictionary = {
     "Якщо порожньо, використовується {{seconds}} с; 0 вимикає.",
   "next.proxies.natpmp": "Переадресація портів NAT-PMP",
   "next.proxies.forwardedPort": "Переадресований порт",
+  "next.proxies.i2pMode": "Маршрутизатор",
+  "next.proxies.i2pModeExternal": "Зовнішній",
+  "next.proxies.i2pModeBuiltIn": "Вбудований",
   "next.proxies.i2pTunnels": "Тунелі I2P",
   "next.proxies.i2pInboundQuantity": "Вхідні тунелі",
   "next.proxies.i2pOutboundQuantity": "Вихідні тунелі",
@@ -2371,6 +2374,8 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Проксі I2P не приймає облікових даних.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3282,6 +3287,8 @@ export const nextUk: LocaleDictionary = {
     "Маршрутизатор I2P ще будує тунелі сеансу.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "Міст SAM маршрутизатора I2P відхилив або завершив сеанс.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Проксі вимкнено або не вдалося налаштувати.",
   "next.proxyFault.STREAM_FAILED":

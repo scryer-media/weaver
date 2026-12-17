@@ -1241,6 +1241,9 @@ export const nextEn: LocaleDictionary = {
     "Blank uses {{seconds}} seconds; 0 switches it off.",
   "next.proxies.natpmp": "NAT-PMP port forwarding",
   "next.proxies.forwardedPort": "Forwarded port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "External",
+  "next.proxies.i2pModeBuiltIn": "Built-in",
   "next.proxies.i2pTunnels": "I2P tunnels",
   "next.proxies.i2pInboundQuantity": "Inbound tunnels",
   "next.proxies.i2pOutboundQuantity": "Outbound tunnels",
@@ -2215,6 +2218,8 @@ export const nextEn: LocaleDictionary = {
     "Only a torrent route can use an I2P proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "This Weaver has no built-in I2P router.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "An I2P proxy takes no credentials.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3099,6 +3104,8 @@ export const nextEn: LocaleDictionary = {
     "The I2P router is still building the session's tunnels.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "The I2P router's SAM bridge refused or ended the session.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "This Weaver has no built-in I2P router.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "The proxy is disabled or could not be set up.",
   "next.proxyFault.STREAM_FAILED":

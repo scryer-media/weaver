@@ -1253,6 +1253,9 @@ export const nextTr: LocaleDictionary = {
     "Boş bırakılırsa {{seconds}} saniye kullanılır; 0 kapatır.",
   "next.proxies.natpmp": "NAT-PMP bağlantı noktası yönlendirme",
   "next.proxies.forwardedPort": "Yönlendirilen bağlantı noktası",
+  "next.proxies.i2pMode": "Yönlendirici",
+  "next.proxies.i2pModeExternal": "Harici",
+  "next.proxies.i2pModeBuiltIn": "Yerleşik",
   "next.proxies.i2pTunnels": "I2P tünelleri",
   "next.proxies.i2pInboundQuantity": "Gelen tüneller",
   "next.proxies.i2pOutboundQuantity": "Giden tüneller",
@@ -2250,6 +2253,8 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3140,6 +3145,8 @@ export const nextTr: LocaleDictionary = {
     "I2P yönlendiricisi oturumun tünellerini hâlâ oluşturuyor.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P yönlendiricisinin SAM köprüsü oturumu reddetti veya sonlandırdı.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
   "next.proxyFault.PROXY_UNAVAILABLE": "Proksi devre dışı ya da kurulamadı.",
   "next.proxyFault.STREAM_FAILED":
     "Proksi üzerinden bağlantı açıldıktan sonra başarısız oldu.",

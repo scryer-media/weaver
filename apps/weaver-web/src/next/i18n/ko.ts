@@ -1227,6 +1227,9 @@ export const nextKo: LocaleDictionary = {
     "비워 두면 {{seconds}}초를 사용하며, 0이면 끕니다.",
   "next.proxies.natpmp": "NAT-PMP 포트 포워딩",
   "next.proxies.forwardedPort": "포워딩된 포트",
+  "next.proxies.i2pMode": "라우터",
+  "next.proxies.i2pModeExternal": "외부",
+  "next.proxies.i2pModeBuiltIn": "내장",
   "next.proxies.i2pTunnels": "I2P 터널",
   "next.proxies.i2pInboundQuantity": "수신 터널 수",
   "next.proxies.i2pOutboundQuantity": "송신 터널 수",
@@ -2209,6 +2212,8 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3096,6 +3101,8 @@ export const nextKo: LocaleDictionary = {
     "I2P 라우터가 아직 세션의 터널을 구축하고 있습니다.",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 라우터의 SAM 브리지가 세션을 거부하거나 종료했습니다.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "프록시가 비활성화되었거나 설정할 수 없습니다.",
   "next.proxyFault.STREAM_FAILED": "프록시를 통한 연결이 열린 뒤 실패했습니다.",

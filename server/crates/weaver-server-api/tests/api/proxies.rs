@@ -1822,3 +1822,76 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
     );
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
+
+// An I2P proxy is External unless told otherwise, and keeps its mode across
+// an update that leaves it out. Built-in, with no host or port, is refused
+// by its code. Another kind has no mode.
+#[tokio::test]
+async fn an_i2p_proxy_is_external_and_built_in_is_refused() {
+    let h = harness().await;
+    let code = |result: &async_graphql::Response| {
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let error = serde_json::to_value(&result.errors[0]).unwrap();
+        error["extensions"]["code"].as_str().unwrap().to_owned()
+    };
+    let result = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: {
+        name: "router", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656
+    }) { id i2pMode } }"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    let saved = &response_data(&result)["saveProxyProfile"];
+    assert_eq!(saved["i2pMode"], "EXTERNAL");
+    let i2p = saved["id"].as_u64().unwrap();
+
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ saveProxyProfile(id: {i2p}, input: {{
+        name: "router", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656,
+        i2pMode: EXTERNAL
+    }}) {{ i2pMode }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["saveProxyProfile"]["i2pMode"],
+        "EXTERNAL"
+    );
+
+    for id in [String::new(), format!("id: {i2p}, ")] {
+        let result = h
+            .execute(&format!(
+                r#"mutation {{ saveProxyProfile({id}input: {{
+        name: "own", kind: I2P, enabled: true, host: "", port: 0, i2pMode: BUILT_IN
+    }}) {{ id }} }}"#
+            ))
+            .await;
+        assert_eq!(code(&result), "I2P_BUILTIN_UNAVAILABLE", "{id}");
+    }
+    let result = h
+        .execute("{ proxyProfiles { id i2pMode host port } }")
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["proxyProfiles"],
+        serde_json::json!([{ "id": i2p, "i2pMode": "EXTERNAL", "host": "127.0.0.1", "port": 7656 }])
+    );
+
+    // Another kind has no mode, and one given to it is dropped.
+    let result = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: {
+        name: "gateway", kind: SOCKS5, enabled: true, host: "127.0.0.1", port: 1080,
+        i2pMode: BUILT_IN
+    }) { i2pMode } }"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["saveProxyProfile"]["i2pMode"],
+        serde_json::Value::Null
+    );
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
