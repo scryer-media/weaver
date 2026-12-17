@@ -1844,7 +1844,7 @@ impl Recovery for Par2 {
     // A set whose last ruling stands clean and that protects the member: a
     // file it only lists, outside its recovery set, it never checks.
     fn vouches(&self, member: MemberId) -> bool {
-        self.covered.sets(member).into_iter().any(|key| {
+        self.covered.sets(member).iter().any(|key| {
             let Some(state) = self.sets.get(key) else {
                 return false;
             };
