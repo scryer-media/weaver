@@ -330,9 +330,23 @@ impl Association {
         self.reply(ERROR, &body);
     }
 
+    fn awaiting_cookie_ack(&self) -> bool {
+        !self.established
+            && self
+                .flight
+                .as_ref()
+                .is_some_and(|f| f.control.kind == COOKIE_ECHO && f.tries > 0)
+    }
+
     /// Accept only a single decrypted, authenticated application record.
     /// Invalid packets, addresses and verification tags elicit no response.
     pub fn receive(&mut self, packet: &mut [u8], now: Instant) {
+        // The opaque cookie is valid only in this association. A queued
+        // COOKIE ECHO cannot extend setup by racing the caller's timer.
+        if self.state == State::Opening && self.expires.is_some_and(|end| now >= end) {
+            self.fail(Reason::Timeout);
+            return;
+        }
         if matches!(self.state, State::Closed(_))
             || self.final_packet.is_some()
             || !self.header.accepts(packet, self.tag, self.sent_init)
@@ -351,13 +365,17 @@ impl Association {
                     self.reply(COOKIE_ACK, &[]);
                     self.establish()
                 }
+                Chunk::StaleCookie => {
+                    // RFC 9260 §5.2.6 option 2. Leave a simultaneous
+                    // open that has already completed undisturbed.
+                    if self.awaiting_cookie_ack() {
+                        self.state = State::Closed(Reason::Timeout);
+                        return;
+                    }
+                    Ok(())
+                }
                 Chunk::CookieAck => {
-                    if !self.established
-                        && !self
-                            .flight
-                            .as_ref()
-                            .is_some_and(|f| f.control.kind == COOKIE_ECHO && f.tries > 0)
-                    {
+                    if !self.established && !self.awaiting_cookie_ack() {
                         return;
                     }
                     self.establish()

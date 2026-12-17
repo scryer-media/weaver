@@ -284,6 +284,7 @@ pub(super) enum Chunk<'a> {
     InitAck(Init<'a>),
     CookieEcho(&'a [u8]),
     CookieAck,
+    StaleCookie,
     Data(Data<'a>),
     Sack(Sack<'a>),
     Heartbeat(&'a [u8]),
@@ -319,6 +320,22 @@ impl<'a> Chunk<'a> {
                     && take(b).is_some_and(|(p, r)| u16_at(p, 0) == 1 && r.is_empty()) =>
             {
                 Self::Heartbeat(b)
+            }
+            ERROR => {
+                let mut causes = b;
+                let mut stale = false;
+                while !causes.is_empty() {
+                    let Some((cause, rest)) = take(causes) else {
+                        return Self::Ignore;
+                    };
+                    stale |= u16_at(cause, 0) == 3 && cause.len() == 8;
+                    causes = rest;
+                }
+                if stale {
+                    Self::StaleCookie
+                } else {
+                    Self::Ignore
+                }
             }
             ABORT => Self::Abort,
             SHUTDOWN if b.len() == 4 => Self::Shutdown(Tsn(u32_at(b, 0))),

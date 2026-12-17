@@ -288,8 +288,13 @@ const SCTP: &[Requirement] = &[
     ),
     (
         "9260 §§5.1.3–5.1.5",
-        "Check cookie lifetime and stale-cookie handling",
-        Gap("An association-local cookie equality test does not exercise expiration"),
+        "Limit the opaque cookie to the association's setup lifetime",
+        Unit("cookie_echo_cannot_beat_a_due_setup_timer"),
+    ),
+    (
+        "9260 §5.2.6",
+        "End a stale cookie exchange only in COOKIE-ECHOED",
+        Unit("stale_cookie_error_applies_only_while_awaiting_ack"),
     ),
     (
         "9260 §6.10",

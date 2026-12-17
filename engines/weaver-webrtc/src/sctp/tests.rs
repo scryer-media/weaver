@@ -139,6 +139,47 @@ fn asymmetric_stream_counts() {
 }
 
 #[test]
+fn stale_cookie_error_applies_only_while_awaiting_ack() {
+    let now = Instant::now();
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    assert_eq!(transfer(&mut a, &mut b, now)[12], INIT);
+    assert_eq!(packet(&mut b, now)[12], INIT);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], INIT_ACK);
+    b.error(3, &50u32.to_be_bytes());
+    assert_eq!(transfer(&mut b, &mut a, now)[12], ERROR);
+    assert_eq!(packet(&mut a, now)[12], COOKIE_ECHO);
+    b.error(3, &[]);
+    transfer(&mut b, &mut a, now);
+    assert_eq!(a.state(), State::Opening);
+    b.error(3, &50u32.to_be_bytes());
+    transfer(&mut b, &mut a, now);
+    assert_eq!(a.state(), State::Closed(Reason::Timeout));
+    assert!(a.deadline().is_none());
+
+    let (mut a, mut b) = pair(now, true);
+    b.error(3, &50u32.to_be_bytes());
+    assert_eq!(transfer(&mut b, &mut a, now)[12], ERROR);
+    assert_eq!(a.state(), State::Open);
+}
+
+#[test]
+fn cookie_echo_cannot_beat_a_due_setup_timer() {
+    let now = Instant::now();
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    transfer(&mut a, &mut b, now);
+    assert_eq!(packet(&mut b, now)[12], INIT);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], INIT_ACK);
+    let mut echo = packet(&mut a, now);
+    assert_eq!(echo[12], COOKIE_ECHO);
+    let expired = now + Duration::from_secs(30);
+    b.receive(&mut echo, expired);
+    assert!(!b.established);
+    assert_eq!(packet(&mut b, expired)[12], ABORT);
+}
+
+#[test]
 fn setup_expiry_rejects_late_cookie_echo() {
     let now = Instant::now();
     let mut a = Association::new(config(true, true), now).unwrap();
