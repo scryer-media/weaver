@@ -168,6 +168,7 @@ impl From<proxies::I2pTunnels> for I2pTunnelsGql {
 }
 /// I2P: the tunnels the router builds. Out-of-range values are refused.
 #[derive(Clone, Copy, Debug, InputObject)]
+#[graphql(name = "I2pTunnelsInput")]
 pub struct I2pTunnelsInput {
     #[graphql(default = 3)]
     pub inbound_quantity: u8,
