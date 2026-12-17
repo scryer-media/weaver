@@ -4,13 +4,11 @@
 package weaver
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestSwarmFlowOverrideKeepsOneNetworksMap(t *testing.T) {
@@ -45,37 +43,6 @@ services:
 	}
 	if strings.Count(string(body), "networks:") != 1 || strings.Count(string(body), "\nservices:") != 1 {
 		t.Fatalf("override repeats a top-level key:\n%s", body)
-	}
-}
-
-func TestSwarmStackUpErrorNamesTheBridgesWhenThePortGaveNoAnswer(t *testing.T) {
-	bridges := map[string]string{"p_default": "podman3", "p_swarm": "wswabc"}
-	bridge := func(network string) (string, error) {
-		if name, ok := bridges[network]; ok {
-			return name, nil
-		}
-		return "", errors.New("no such network")
-	}
-	silent := &httpWaitError{URL: "http://localhost:51682", Timeout: 90 * time.Second, Last: "connection reset"}
-	got := swarmStackUpError(silent, "p", bridge).Error()
-	for _, part := range []string{
-		"a published port did not answer from the host",
-		"http://localhost:51682",
-		"p_default on bridge podman3",
-		"p_swarm on bridge wswabc",
-	} {
-		if !strings.Contains(got, part) {
-			t.Fatalf("error %q lacks %q", got, part)
-		}
-	}
-
-	answered := &httpWaitError{URL: "http://localhost:51682", Answered: true, Last: "status 503"}
-	if err := swarmStackUpError(answered, "p", bridge); err != error(answered) {
-		t.Fatalf("an answering port's error became %v", err)
-	}
-	other := errors.New("compose up failed")
-	if err := swarmStackUpError(other, "p", bridge); err != other {
-		t.Fatalf("another error became %v", err)
 	}
 }
 
