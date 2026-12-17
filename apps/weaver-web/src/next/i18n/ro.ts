@@ -3559,12 +3559,10 @@ export const nextRo: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Încărcări",
   "next.posting.saveFailed": "Setarea de postare nu a putut fi salvată.",
-  "next.posting.note": "Fișiere pe Usenet sau un torrent nou",
   "next.posting.tab.settings": "Valori implicite și profiluri",
   "next.posting.jobs": "Sarcini de încărcare",
   "next.posting.listFailed": "Sarcinile de încărcare nu au putut fi citite.",
   "next.posting.emptyTitle": "Nicio sarcină de încărcare",
-  "next.posting.emptyBody": "O sarcină pe care o porniți apare aici.",
   "next.posting.loadMore": "Încarcă mai multe",
   "next.posting.allStatuses": "Toate stările",
   "next.posting.statusFilter": "Stare",
@@ -3636,23 +3634,6 @@ export const nextRo: LocaleDictionary = {
     "Copia trackerului este acum partajată în locul torrentului creat.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Deja în partajare: trackerele din fișierul trackerului au fost adăugate la el.",
-  "next.posting.help.torrentSource":
-    "Un fișier sau folder dintr-un folder în care pot fi salvate descărcările.",
-  "next.posting.help.torrentFormat":
-    "Torrentele hibride se deschid atât în clienții v1, cât și în cei v2.",
-  "next.posting.help.torrentPieceSize":
-    "Automat alege una după dimensiunea conținutului.",
-  "next.posting.help.torrentPrivate":
-    "Un torrent privat folosește doar trackerele sale: fără DHT, schimb de parteneri sau descoperire locală.",
-  "next.posting.help.torrentTrackers":
-    "Câte un URL de anunț pe linie; o linie goală începe următorul nivel.",
-  "next.posting.help.torrentWebSeeds": "Câte un URL pe linie.",
-  "next.posting.help.torrentInfoSource":
-    "Scrisă în secțiunea info a torrentului, ceea ce dă unui torrent creat pentru un anumit tracker propriul info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Fișierele și folderele ale căror nume încep cu punct nu sunt incluse.",
-  "next.posting.help.torrentStartSeeding":
-    "Partajează torrentul creat acolo unde se află sursa lui.",
   "next.posting.backToJobs": "Înapoi la sarcini",
   "next.posting.jobFailed": "Sarcina de încărcare nu a putut fi citită.",
   "next.posting.jobGone": "Sarcina nu a fost găsită",
@@ -3684,8 +3665,6 @@ export const nextRo: LocaleDictionary = {
     "Toate conexiunile la server sunt folosite; se așteaptă una",
   "next.posting.elapsed": "Timp scurs",
   "next.posting.firstRunTitle": "Înainte de prima sarcină",
-  "next.posting.firstRunNote":
-    "Fiecare sarcină are nevoie de grupuri de știri și de o adresă From. Indicați-le aici pentru această sarcină și salvați-le ca valori implicite pentru a le indica o singură dată.",
   "next.posting.saveAsDefaults": "Salvează ca valori implicite",
   "next.posting.saveAsProfile": "Salvează ca profil",
   "next.posting.savedDefaults": "Valorile implicite au fost salvate.",
@@ -3701,8 +3680,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.noProfile": "Niciun profil",
   "next.posting.newJob": "Sarcină nouă",
   "next.posting.overrides": "Setări pentru această sarcină",
-  "next.posting.overridesNote":
-    "fiecare câmp arată de unde provine valoarea lui",
   "next.posting.plan": "Previzualizare",
   "next.posting.planFiles": "Fișiere",
   "next.posting.planArticles": "Articole",
@@ -3720,8 +3697,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.keepJob": "Păstrează sarcina",
   "next.posting.cancelBody":
     "Anulați {{name}}? Fișierele ei de pregătire sunt șterse. Articolele deja postate rămân pe servere.",
-  "next.posting.firstRunNoteJob":
-    "Fiecare sarcină are nevoie de grupuri de știri și de o adresă From. Indicați-le aici pentru această sarcină; o cheie de administrator le poate salva ca valori implicite.",
   "next.posting.planEmptyFiles.one": "{{count}} fișier",
   "next.posting.planEmptyFiles.other": "{{count}} de fișiere",
   "next.posting.planEmptyFiles.few": "{{count}} fișiere",
@@ -3740,30 +3715,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.preview": "Previzualizare",
   "next.posting.start": "Pornește",
   "next.posting.profileName": "Numele profilului",
-  "next.posting.help.name": "Numele sarcinii, afișat în listă.",
-  "next.posting.help.baseDir":
-    "Folderul în care se află intrările; numele postate sunt relative la el.",
-  "next.posting.help.inputs":
-    "Fișiere și foldere din folderul de bază; un folder se postează cu tot conținutul său.",
-  "next.posting.help.profile":
-    "Un set salvat de setări de la care pornește sarcina.",
-  "next.posting.help.groups":
-    "Grupurile de știri în care se postează, separate prin virgule.",
-  "next.posting.help.from": "Antetul From al fiecărui articol.",
-  "next.posting.help.domain": "Domeniul din Message-ID-urile articolelor.",
-  "next.posting.help.obfuscation":
-    "„Niciuna” postează numele așa cum sunt; „Nume” ascunde numele fișierelor în subiecte; „Completă” ascunde subiectele, autorii și Message-ID-urile.",
-  "next.posting.help.articleBytes": "Octeții de conținut util ai unui articol.",
-  "next.posting.help.lineLength": "Lungimea liniei yEnc.",
-  "next.posting.help.check":
-    "Dacă articolele postate sunt verificate pe server.",
-  "next.posting.help.checkDelayMs":
-    "Cât se așteaptă înainte de verificare, în milisecunde.",
-  "next.posting.help.recovery": "Setul de recuperare postat cu fișierele.",
-  "next.posting.help.packaging":
-    "„Direct” postează fiecare fișier așa cum este; „7z” le împachetează într-o singură arhivă, postată în locul lor, cu setul de recuperare creat pe arhivă.",
-  "next.posting.help.laneCount":
-    "Numărul maxim de conexiuni pe care sarcina postează simultan.",
   "next.posting.field.groups": "Grupuri de știri",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Domeniul Message-ID",
@@ -3775,10 +3726,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.field.recovery": "Recuperare",
   "next.posting.field.packaging": "Împachetare",
   "next.posting.field.compress": "Comprimare",
-  "next.posting.help.compress":
-    "Dacă o sarcină 7z își comprimă fișierele; când este dezactivată, fiecare fișier este stocat așa cum este.",
-  "next.posting.compressNote":
-    "Membrii necomprimabili sunt stocați direct; membrii comprimabili sunt stocați cu LZMA2 nivelul 3",
   "next.posting.field.laneCount": "Conexiuni",
   "next.posting.layer.JOB": "Setat pentru această sarcină",
   "next.posting.layer.PROFILE": "Din profil",
@@ -3800,8 +3747,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Arhivă 7z",
   "next.posting.reset": "Resetează",
   "next.posting.defaults": "Valorile mele implicite",
-  "next.posting.defaultsNote":
-    "folosite de fiecare sarcină, cu excepția câmpurilor setate de profilul ei sau de sarcină",
   "next.posting.profiles": "Profiluri",
   "next.posting.addProfile": "Adaugă profil",
   "next.posting.noProfiles": "Niciun profil salvat.",
@@ -3864,10 +3809,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.serverOff": "Server dezactivat",
   "next.posting.enablePosting": "Permite postarea",
   "next.posting.serverGone": "Serverul {{id}}, șters",
-  "next.posting.help.servers":
-    "Serverele pe care postează sarcina, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
-  "next.posting.help.profileServers":
-    "Serverele pe care postează sarcinile profilului, în această ordine. Dacă nu este ales niciunul, se folosesc toate serverele care permit postarea, după prioritate.",
   "next.posting.renamedTitle.one":
     "{{count}} fișier va primi un nume modificat",
   "next.posting.renamedTitle.few":
@@ -3890,8 +3831,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.leftOutTitle.one": "{{count}} fișier de sistem omis",
   "next.posting.leftOutTitle.few": "{{count}} fișiere de sistem omise",
   "next.posting.leftOutTitle.other": "{{count}} de fișiere de sistem omise",
-  "next.posting.leftOutNote":
-    "Fișierele pe care sistemul de operare le păstrează lângă ale tale, precum .DS_Store sau Thumbs.db, nu sunt postate.",
   "next.posting.planFolders": "Dosare",
   "next.posting.planFoldersKept":
     "Fișierele sunt postate sub propriile nume; doar setul de recuperare sau arhiva le păstrează dosarele.",

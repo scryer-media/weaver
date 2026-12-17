@@ -13,7 +13,6 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { DetailBlock, EmptyState } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { useTouchLayout } from "../../components/use-touch-layout";
 import { postingRefusal } from "./refusal";
 import {
   PrimaryButton,
@@ -48,7 +47,6 @@ type Editing =
 /** The saved posting defaults and profiles: listed, edited and deleted. */
 export function PostingLayers() {
   const t = useTranslate();
-  const touch = useTouchLayout();
   const [{ data, error }, reexecute] = useQuery<PostingLayersData>({
     query: POSTING_LAYERS_QUERY,
   });
@@ -120,7 +118,6 @@ export function PostingLayers() {
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <DetailBlock
         title={t("next.posting.defaults")}
-        note={touch ? undefined : t("next.posting.defaultsNote")}
         right={
           editing?.kind === "defaults" ? undefined : (
             <SecondaryButton
@@ -228,9 +225,6 @@ export function PostingLayers() {
               <div className="flex flex-col gap-1">
                 <span className="text-[12.5px] font-medium">
                   {t("next.providers.servers")}
-                </span>
-                <span className="text-[12px] text-wv-faint">
-                  {t("next.posting.help.profileServers")}
                 </span>
                 <ServerPicker
                   value={editing.servers}

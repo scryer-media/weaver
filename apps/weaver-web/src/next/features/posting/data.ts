@@ -494,15 +494,6 @@ export function missingRequired(
   );
 }
 
-/** Whether Compress resolves to on: from the first layer that sets it, off when none does, as the server's built-in value is. */
-export function compressOn(
-  job: PostingSettingsLayer,
-  profile: PostingSettingsLayer | null,
-  defaults: PostingSettingsLayer | null,
-): boolean {
-  return job.compress ?? inheritedValue("compress", profile, defaults) ?? false;
-}
-
 /** What a plan does with its empty files and folders, each counted in its own number. */
 export function planEmptyText(
   t: Translate,

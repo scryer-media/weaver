@@ -3577,12 +3577,10 @@ export const nextUk: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Відвантаження",
   "next.posting.saveFailed": "Не вдалося зберегти налаштування публікації.",
-  "next.posting.note": "Файли в Usenet або новий торрент",
   "next.posting.tab.settings": "Типові значення й профілі",
   "next.posting.jobs": "Завдання відвантаження",
   "next.posting.listFailed": "Не вдалося прочитати завдання відвантаження.",
   "next.posting.emptyTitle": "Завдань відвантаження немає",
-  "next.posting.emptyBody": "Тут з'явиться завдання, яке ви запустите.",
   "next.posting.loadMore": "Завантажити ще",
   "next.posting.allStatuses": "Усі стани",
   "next.posting.statusFilter": "Стан",
@@ -3652,23 +3650,6 @@ export const nextUk: LocaleDictionary = {
     "Тепер замість створеного торрента роздається копія трекера.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Уже роздається: до нього додано трекери з копії трекера.",
-  "next.posting.help.torrentSource":
-    "Файл або папка всередині папки, у яку можуть зберігатися завантаження.",
-  "next.posting.help.torrentFormat":
-    "Гібридні торренти відкриваються і в клієнтах v1, і в клієнтах v2.",
-  "next.posting.help.torrentPieceSize":
-    "«Автоматично» вибирає розмір за розміром корисних даних.",
-  "next.posting.help.torrentPrivate":
-    "Приватний торрент використовує лише свої трекери: без DHT, обміну пірами та локального виявлення.",
-  "next.posting.help.torrentTrackers":
-    "Один URL анонсу в рядку; порожній рядок починає наступний рівень.",
-  "next.posting.help.torrentWebSeeds": "Один URL у рядку.",
-  "next.posting.help.torrentInfoSource":
-    "Записується в info торрента, тож торрент, створений для одного трекера, отримує власний інфо-хеш.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Файли й папки, назви яких починаються з крапки, не включаються.",
-  "next.posting.help.torrentStartSeeding":
-    "Роздавати створений торрент там, де лежить його джерело.",
   "next.posting.backToJobs": "Назад до завдань",
   "next.posting.jobFailed": "Не вдалося прочитати завдання відвантаження.",
   "next.posting.jobGone": "Завдання не знайдено",
@@ -3700,8 +3681,6 @@ export const nextUk: LocaleDictionary = {
     "Усі з'єднання із сервером зайняті; очікування вільного",
   "next.posting.elapsed": "Минуло",
   "next.posting.firstRunTitle": "Перед першим завданням",
-  "next.posting.firstRunNote":
-    "Кожне завдання потребує груп новин і адреси From. Вкажіть їх тут для цього завдання й збережіть як типові значення, щоб вказувати їх лише один раз.",
   "next.posting.saveAsDefaults": "Зберегти як мої типові значення",
   "next.posting.saveAsProfile": "Зберегти як профіль",
   "next.posting.savedDefaults": "Типові значення збережено.",
@@ -3717,7 +3696,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.noProfile": "Без профілю",
   "next.posting.newJob": "Нове завдання",
   "next.posting.overrides": "Налаштування цього завдання",
-  "next.posting.overridesNote": "кожне поле вказує, звідки взято його значення",
   "next.posting.plan": "Попередній перегляд",
   "next.posting.planFiles": "Файли",
   "next.posting.planArticles": "Статті",
@@ -3734,8 +3712,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.keepJob": "Залишити завдання",
   "next.posting.cancelBody":
     "Скасувати {{name}}? Його файли підготовки буде видалено. Уже опубліковані статті залишаться на серверах.",
-  "next.posting.firstRunNoteJob":
-    "Кожне завдання потребує груп новин і адреси From. Вкажіть їх тут для цього завдання; ключ адміністратора може зберегти їх як типові значення.",
   "next.posting.planEmptyFiles.one": "{{count}} файл",
   "next.posting.planEmptyFiles.other": "{{count}} файлів",
   "next.posting.planEmptyFiles.few": "{{count}} файли",
@@ -3756,29 +3732,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.preview": "Попередній перегляд",
   "next.posting.start": "Почати",
   "next.posting.profileName": "Назва профілю",
-  "next.posting.help.name": "Назва завдання, показана в списку.",
-  "next.posting.help.baseDir":
-    "Папка, у якій лежать вхідні файли; опубліковані назви відносні до неї.",
-  "next.posting.help.inputs":
-    "Файли й папки всередині базової папки; папка публікується з усім вмістом.",
-  "next.posting.help.profile":
-    "Збережений набір налаштувань, з якого починається завдання.",
-  "next.posting.help.groups": "Групи новин для публікації, через кому.",
-  "next.posting.help.from": "Заголовок From кожної статті.",
-  "next.posting.help.domain": "Домен Message-ID статей.",
-  "next.posting.help.obfuscation":
-    "«Немає» публікує назви як є; «Назви» приховує назви файлів у темах; «Повна» приховує теми, авторів і Message-ID.",
-  "next.posting.help.articleBytes": "Байти корисних даних однієї статті.",
-  "next.posting.help.lineLength": "Довжина рядка yEnc.",
-  "next.posting.help.check": "Чи перевіряються опубліковані статті на сервері.",
-  "next.posting.help.checkDelayMs":
-    "Скільки чекати перед перевіркою, у мілісекундах.",
-  "next.posting.help.recovery":
-    "Набір відновлення, що публікується разом із файлами.",
-  "next.posting.help.packaging":
-    "«Напряму» публікує кожен файл як є; 7z пакує їх в один архів, що публікується замість них, а набір відновлення створюється для архіву.",
-  "next.posting.help.laneCount":
-    "Максимальна кількість з'єднань, якими завдання публікує одночасно.",
   "next.posting.field.groups": "Групи новин",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Домен Message-ID",
@@ -3790,10 +3743,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.field.recovery": "Відновлення",
   "next.posting.field.packaging": "Пакування",
   "next.posting.field.compress": "Стискати",
-  "next.posting.help.compress":
-    "Чи стискає завдання 7z свої файли; якщо вимкнено, кожен файл зберігається як є.",
-  "next.posting.compressNote":
-    "Файли, що не стискаються, зберігаються напряму; ті, що стискаються, зберігаються з LZMA2 рівня 3",
   "next.posting.field.laneCount": "З'єднання",
   "next.posting.layer.JOB": "Задано для цього завдання",
   "next.posting.layer.PROFILE": "З профілю",
@@ -3815,8 +3764,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Архів 7z",
   "next.posting.reset": "Скинути",
   "next.posting.defaults": "Мої типові значення",
-  "next.posting.defaultsNote":
-    "використовуються кожним завданням, якщо поле не задано профілем чи самим завданням",
   "next.posting.profiles": "Профілі",
   "next.posting.addProfile": "Додати профіль",
   "next.posting.noProfiles": "Профілів не збережено.",
@@ -3879,10 +3826,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.serverOff": "Сервер вимкнено",
   "next.posting.enablePosting": "Дозволити публікацію",
   "next.posting.serverGone": "Сервер {{id}}, видалено",
-  "next.posting.help.servers":
-    "Сервери, на які публікує завдання, у цьому порядку. Якщо не вибрано жодного, використовуються всі сервери, що дозволяють публікацію, за пріоритетом.",
-  "next.posting.help.profileServers":
-    "Сервери, на які публікують завдання профілю, у цьому порядку. Якщо не вибрано жодного, використовуються всі сервери, що дозволяють публікацію, за пріоритетом.",
   "next.posting.renamedTitle.one": "{{count}} файл отримає змінену назву",
   "next.posting.renamedTitle.few": "{{count}} файли отримають змінену назву",
   "next.posting.renamedTitle.many": "{{count}} файлів отримають змінену назву",
@@ -3904,8 +3847,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.leftOutTitle.few": "Пропущено {{count}} системні файли",
   "next.posting.leftOutTitle.many": "Пропущено {{count}} системних файлів",
   "next.posting.leftOutTitle.other": "Пропущено {{count}} системного файлу",
-  "next.posting.leftOutNote":
-    "Файли, які операційна система зберігає поруч із вашими, як-от .DS_Store чи Thumbs.db, не публікуються.",
   "next.posting.planFolders": "Папки",
   "next.posting.planFoldersKept":
     "Файли публікуються під власними назвами; їхні папки зберігає лише набір відновлення або архів.",

@@ -3499,13 +3499,11 @@ export const nextIt: LocaleDictionary = {
   "next.nav.upload": "Upload",
   "next.posting.saveFailed":
     "Non è stato possibile salvare l'impostazione di pubblicazione.",
-  "next.posting.note": "file su Usenet o un nuovo torrent",
   "next.posting.tab.settings": "Predefiniti e profili",
   "next.posting.jobs": "Lavori di pubblicazione",
   "next.posting.listFailed":
     "Non è stato possibile leggere i lavori di pubblicazione.",
   "next.posting.emptyTitle": "Nessun lavoro di pubblicazione",
-  "next.posting.emptyBody": "Un lavoro che avvii compare qui.",
   "next.posting.loadMore": "Carica altri",
   "next.posting.allStatuses": "Tutti gli stati",
   "next.posting.statusFilter": "Stato",
@@ -3576,23 +3574,6 @@ export const nextIt: LocaleDictionary = {
     "La copia del tracker ora fa seeding al posto del torrent creato.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Già in seeding: i tracker della copia sono stati aggiunti.",
-  "next.posting.help.torrentSource":
-    "Un file o una cartella all’interno di una cartella in cui si possono salvare i download.",
-  "next.posting.help.torrentFormat":
-    "I torrent ibridi si aprono nei client v1 e v2.",
-  "next.posting.help.torrentPieceSize":
-    "Automatica la sceglie in base alla dimensione dei dati.",
-  "next.posting.help.torrentPrivate":
-    "Un torrent privato usa solo i suoi tracker: niente DHT, scambio peer o rilevamento peer locale.",
-  "next.posting.help.torrentTrackers":
-    "Un URL di annuncio per riga; una riga vuota inizia il livello successivo.",
-  "next.posting.help.torrentWebSeeds": "Un URL per riga.",
-  "next.posting.help.torrentInfoSource":
-    "Scritta nelle info del torrent, dà a un torrent creato per un tracker il proprio info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "File e cartelle il cui nome inizia con un punto non vengono inclusi.",
-  "next.posting.help.torrentStartSeeding":
-    "Fai seeding del torrent creato dove si trova la sua origine.",
   "next.posting.backToJobs": "Torna ai lavori",
   "next.posting.jobFailed":
     "Non è stato possibile leggere il lavoro di pubblicazione.",
@@ -3664,8 +3645,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.stage.CHECK": "Verifica",
   "next.posting.elapsed": "Trascorso",
   "next.posting.firstRunTitle": "Prima del primo lavoro",
-  "next.posting.firstRunNote":
-    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro e salvali come tuoi predefiniti per indicarli una volta sola.",
   "next.posting.saveAsDefaults": "Salva come miei predefiniti",
   "next.posting.saveAsProfile": "Salva come profilo",
   "next.posting.savedDefaults": "Predefiniti salvati.",
@@ -3681,7 +3660,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.noProfile": "Nessun profilo",
   "next.posting.newJob": "Nuovo lavoro",
   "next.posting.overrides": "Impostazioni di questo lavoro",
-  "next.posting.overridesNote": "ogni campo dice da dove viene il suo valore",
   "next.posting.plan": "Anteprima",
   "next.posting.planFiles": "File",
   "next.posting.planArticles": "Articoli",
@@ -3700,35 +3678,9 @@ export const nextIt: LocaleDictionary = {
   "next.posting.serverOff": "Server disattivato",
   "next.posting.enablePosting": "Consenti la pubblicazione",
   "next.posting.serverGone": "Server {{id}}, eliminato",
-  "next.posting.help.servers":
-    "I server su cui pubblica il lavoro, in quest’ordine. Senza scelta, tutti i server che consentono la pubblicazione, per priorità.",
-  "next.posting.help.profileServers":
-    "I server su cui pubblicano i lavori del profilo, in quest’ordine. Senza scelta, tutti i server che consentono la pubblicazione, per priorità.",
   "next.posting.preview": "Anteprima",
   "next.posting.start": "Avvia",
   "next.posting.profileName": "Nome del profilo",
-  "next.posting.help.name": "Il nome del lavoro, mostrato nell'elenco.",
-  "next.posting.help.baseDir":
-    "La cartella in cui si trovano gli input; i nomi pubblicati sono relativi a essa.",
-  "next.posting.help.inputs":
-    "File e cartelle dentro la cartella di base; una cartella viene pubblicata con tutto il suo contenuto.",
-  "next.posting.help.profile":
-    "Un insieme di impostazioni salvato da cui parte il lavoro.",
-  "next.posting.help.groups":
-    "I newsgroup in cui pubblicare, separati da virgole.",
-  "next.posting.help.from": "L'intestazione From di ogni articolo.",
-  "next.posting.help.domain": "Il dominio dei Message-ID degli articoli.",
-  "next.posting.help.obfuscation":
-    "Nessuno pubblica i nomi così come sono; Nomi nasconde i nomi dei file negli oggetti; Completo nasconde oggetti, mittenti e Message-ID.",
-  "next.posting.help.articleBytes": "I byte di dati utili di un articolo.",
-  "next.posting.help.lineLength": "La lunghezza di riga yEnc.",
-  "next.posting.help.check":
-    "Se gli articoli pubblicati vengono verificati sul server.",
-  "next.posting.help.checkDelayMs":
-    "Quanto attendere prima di verificare, in millisecondi.",
-  "next.posting.help.recovery": "Il set di recupero pubblicato con i file.",
-  "next.posting.help.laneCount":
-    "Il massimo di connessioni su cui il lavoro pubblica insieme.",
   "next.posting.field.groups": "Newsgroup",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Dominio dei Message-ID",
@@ -3759,12 +3711,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Archivio 7z",
   "next.posting.field.packaging": "Impacchettamento",
   "next.posting.field.compress": "Comprimi",
-  "next.posting.help.compress":
-    "Se un lavoro 7z comprime i suoi file; spento, ogni file è archiviato così com'è.",
-  "next.posting.compressNote":
-    "I file non comprimibili sono archiviati direttamente; quelli comprimibili sono archiviati con LZMA2 livello 3",
-  "next.posting.help.packaging":
-    "Diretto pubblica ogni file così com'è; 7z li raccoglie in un archivio pubblicato al loro posto, con il set di recupero fatto sull'archivio.",
   "next.posting.planArchive": "Archivio",
   "next.posting.planEmpty": "Voci vuote",
   "next.posting.planEmptyPacked": "{{files}} e {{folders}}, nell'archivio",
@@ -3775,8 +3721,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.keepJob": "Mantieni lavoro",
   "next.posting.cancelBody":
     "Annullare {{name}}? I suoi file di preparazione vengono eliminati. Gli articoli già pubblicati restano sui server.",
-  "next.posting.firstRunNoteJob":
-    "Ogni lavoro richiede newsgroup e un indirizzo From. Indicali qui per questo lavoro; una chiave di amministratore può salvarli come predefiniti.",
   "next.posting.planEmptyFiles.one": "{{count}} file",
   "next.posting.planEmptyFiles.other": "{{count}} file",
   "next.posting.planEmptyFolders.one": "{{count}} cartella",
@@ -3797,8 +3741,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.renameSetName": "Nel set di recupero o nell'archivio: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} file di sistema escluso",
   "next.posting.leftOutTitle.other": "{{count}} file di sistema esclusi",
-  "next.posting.leftOutNote":
-    "I file che il sistema operativo tiene accanto ai tuoi, come .DS_Store o Thumbs.db, non vengono pubblicati.",
   "next.posting.planFolders": "Cartelle",
   "next.posting.planFoldersKept":
     "I file sono pubblicati con il proprio nome; solo il set di recupero o l'archivio conserva le loro cartelle.",
@@ -3815,8 +3757,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.invalidRange": "Fuori intervallo: {{range}}.",
   "next.posting.reset": "Ripristina",
   "next.posting.defaults": "I miei predefiniti",
-  "next.posting.defaultsNote":
-    "usati da ogni lavoro a meno che il suo profilo o il lavoro imposti un campo",
   "next.posting.profiles": "Profili",
   "next.posting.addProfile": "Aggiungi profilo",
   "next.posting.noProfiles": "Nessun profilo salvato.",

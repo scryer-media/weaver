@@ -3532,13 +3532,11 @@ export const nextDe: LocaleDictionary = {
   "next.nav.upload": "Uploads",
   "next.posting.saveFailed":
     "Die Posting-Einstellung konnte nicht gespeichert werden.",
-  "next.posting.note": "Dateien ins Usenet oder ein neuer Torrent",
   "next.posting.tab.settings": "Standardwerte und Profile",
   "next.posting.jobs": "Posting-Aufträge",
   "next.posting.listFailed":
     "Die Posting-Aufträge konnten nicht gelesen werden.",
   "next.posting.emptyTitle": "Keine Posting-Aufträge",
-  "next.posting.emptyBody": "Ein gestarteter Auftrag erscheint hier.",
   "next.posting.loadMore": "Mehr laden",
   "next.posting.allStatuses": "Alle Status",
   "next.posting.statusFilter": "Status",
@@ -3610,23 +3608,6 @@ export const nextDe: LocaleDictionary = {
     "Die Kopie des Trackers seedet jetzt anstelle des erstellten Torrents.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Wird bereits geseedet: die Tracker der Kopie wurden hinzugefügt.",
-  "next.posting.help.torrentSource":
-    "Eine Datei oder ein Ordner innerhalb eines Ordners, in dem Downloads gespeichert werden dürfen.",
-  "next.posting.help.torrentFormat":
-    "Hybride Torrents öffnen sich in v1- und v2-Clients.",
-  "next.posting.help.torrentPieceSize":
-    "Automatisch wählt eine anhand der Datenmenge.",
-  "next.posting.help.torrentPrivate":
-    "Ein privater Torrent nutzt nur seine Tracker: kein DHT, kein Peer-Exchange, keine lokale Peer-Auffindung.",
-  "next.posting.help.torrentTrackers":
-    "Eine Ankündigungs-URL pro Zeile; eine Leerzeile beginnt die nächste Ebene.",
-  "next.posting.help.torrentWebSeeds": "Eine URL pro Zeile.",
-  "next.posting.help.torrentInfoSource":
-    "Wird in die Info des Torrents geschrieben und gibt einem für einen Tracker erstellten Torrent einen eigenen Info-Hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Dateien und Ordner, deren Name mit einem Punkt beginnt, werden nicht aufgenommen.",
-  "next.posting.help.torrentStartSeeding":
-    "Den erstellten Torrent dort seeden, wo seine Quelle liegt.",
   "next.posting.backToJobs": "Zurück zu den Aufträgen",
   "next.posting.jobFailed": "Der Posting-Auftrag konnte nicht gelesen werden.",
   "next.posting.jobGone": "Auftrag nicht gefunden",
@@ -3696,8 +3677,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.stage.CHECK": "Prüfen",
   "next.posting.elapsed": "Vergangen",
   "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
-  "next.posting.firstRunNote":
-    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an und speichern Sie sie als Ihre Standardwerte, um sie nur einmal anzugeben.",
   "next.posting.saveAsDefaults": "Als meine Standardwerte speichern",
   "next.posting.saveAsProfile": "Als Profil speichern",
   "next.posting.savedDefaults": "Standardwerte gespeichert.",
@@ -3713,7 +3692,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.noProfile": "Kein Profil",
   "next.posting.newJob": "Neuer Auftrag",
   "next.posting.overrides": "Einstellungen für diesen Auftrag",
-  "next.posting.overridesNote": "jedes Feld zeigt, woher sein Wert kommt",
   "next.posting.plan": "Vorschau",
   "next.posting.planFiles": "Dateien",
   "next.posting.planArticles": "Artikel",
@@ -3731,36 +3709,9 @@ export const nextDe: LocaleDictionary = {
   "next.posting.serverOff": "Server deaktiviert",
   "next.posting.enablePosting": "Posten erlauben",
   "next.posting.serverGone": "Server {{id}}, gelöscht",
-  "next.posting.help.servers":
-    "Die Server, auf die der Auftrag postet, in dieser Reihenfolge. Ohne Auswahl jeder Server, der Posten erlaubt, nach Priorität.",
-  "next.posting.help.profileServers":
-    "Die Server, auf die die Aufträge des Profils posten, in dieser Reihenfolge. Ohne Auswahl jeder Server, der Posten erlaubt, nach Priorität.",
   "next.posting.preview": "Vorschau",
   "next.posting.start": "Starten",
   "next.posting.profileName": "Profilname",
-  "next.posting.help.name": "Der Name des Auftrags, in der Liste gezeigt.",
-  "next.posting.help.baseDir":
-    "Der Ordner, in dem die Eingaben liegen; gepostete Namen sind relativ zu ihm.",
-  "next.posting.help.inputs":
-    "Dateien und Ordner im Basisordner; ein Ordner wird mit allem darin gepostet.",
-  "next.posting.help.profile":
-    "Ein gespeicherter Satz Einstellungen, von dem der Auftrag ausgeht.",
-  "next.posting.help.groups":
-    "Die Newsgroups, in die gepostet wird, durch Kommas getrennt.",
-  "next.posting.help.from": "Der From-Header jedes Artikels.",
-  "next.posting.help.domain": "Die Domain der Message-IDs der Artikel.",
-  "next.posting.help.obfuscation":
-    "Keine postet Namen wie sie sind; Namen verbirgt Dateinamen in Betreffs; Voll verbirgt Betreffs, Absender und Message-IDs.",
-  "next.posting.help.articleBytes": "Die Nutzdaten-Bytes eines Artikels.",
-  "next.posting.help.lineLength": "Die yEnc-Zeilenlänge.",
-  "next.posting.help.check":
-    "Ob gepostete Artikel auf dem Server geprüft werden.",
-  "next.posting.help.checkDelayMs":
-    "Wie lange vor dem Prüfen gewartet wird, in Millisekunden.",
-  "next.posting.help.recovery":
-    "Der Wiederherstellungssatz, der mit den Dateien gepostet wird.",
-  "next.posting.help.laneCount":
-    "Die meisten Verbindungen, auf denen der Auftrag gleichzeitig postet.",
   "next.posting.field.groups": "Newsgroups",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID-Domain",
@@ -3791,12 +3742,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z-Archiv",
   "next.posting.field.packaging": "Verpackung",
   "next.posting.field.compress": "Komprimieren",
-  "next.posting.help.compress":
-    "Ob ein 7z-Auftrag seine Dateien komprimiert; aus speichert jede Datei unverändert.",
-  "next.posting.compressNote":
-    "Nicht komprimierbare Dateien werden direkt gespeichert; komprimierbare Dateien werden mit LZMA2 Stufe 3 gespeichert",
-  "next.posting.help.packaging":
-    "Direkt postet jede Datei, wie sie ist; 7z packt sie in ein Archiv, das an ihrer Stelle gepostet wird, mit dem Wiederherstellungssatz über das Archiv.",
   "next.posting.planArchive": "Archiv",
   "next.posting.planEmpty": "Leere Einträge",
   "next.posting.planEmptyPacked":
@@ -3808,8 +3753,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.keepJob": "Auftrag behalten",
   "next.posting.cancelBody":
     "{{name}} abbrechen? Seine Zwischendateien werden gelöscht. Bereits gepostete Artikel bleiben auf den Servern.",
-  "next.posting.firstRunNoteJob":
-    "Jeder Auftrag braucht Newsgroups und eine From-Adresse. Geben Sie sie hier für diesen Auftrag an; ein Admin-Schlüssel kann sie als Standardwerte speichern.",
   "next.posting.planEmptyFiles.one": "{{count}} Datei",
   "next.posting.planEmptyFiles.other": "{{count}} Dateien",
   "next.posting.planEmptyFolders.one": "{{count}} Ordner",
@@ -3832,8 +3775,6 @@ export const nextDe: LocaleDictionary = {
     "Im Wiederherstellungssatz oder Archiv: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} Systemdatei ausgelassen",
   "next.posting.leftOutTitle.other": "{{count}} Systemdateien ausgelassen",
-  "next.posting.leftOutNote":
-    "Dateien, die das Betriebssystem neben Ihren Dateien ablegt, etwa .DS_Store oder Thumbs.db, werden nicht gepostet.",
   "next.posting.planFolders": "Ordner",
   "next.posting.planFoldersKept":
     "Dateien werden unter ihrem eigenen Namen gepostet; nur der Wiederherstellungssatz oder das Archiv behält ihre Ordner.",
@@ -3850,8 +3791,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.invalidRange": "Außerhalb des Bereichs: {{range}}.",
   "next.posting.reset": "Zurücksetzen",
   "next.posting.defaults": "Meine Standardwerte",
-  "next.posting.defaultsNote":
-    "gelten für jeden Auftrag, außer sein Profil oder der Auftrag setzt ein Feld",
   "next.posting.profiles": "Profile",
   "next.posting.addProfile": "Profil hinzufügen",
   "next.posting.noProfiles": "Keine Profile gespeichert.",

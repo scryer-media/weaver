@@ -3471,12 +3471,10 @@ export const nextSr: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Отпремање",
   "next.posting.saveFailed": "Подешавање објављивања није могло да се сачува.",
-  "next.posting.note": "Датотеке на Usenet или нови торент",
   "next.posting.tab.settings": "Подразумевано и профили",
   "next.posting.jobs": "Послови отпремања",
   "next.posting.listFailed": "Послови отпремања нису могли да се прочитају.",
   "next.posting.emptyTitle": "Нема послова отпремања",
-  "next.posting.emptyBody": "Посао који покренете приказује се овде.",
   "next.posting.loadMore": "Учитај још",
   "next.posting.allStatuses": "Сви статуси",
   "next.posting.statusFilter": "Статус",
@@ -3547,23 +3545,6 @@ export const nextSr: LocaleDictionary = {
     "Копија трекера сада донира уместо направљеног торента.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Већ донира: трекери из торента трекера су му додати.",
-  "next.posting.help.torrentSource":
-    "Датотека или фасцикла унутар фасцикле у коју се преузимања могу чувати.",
-  "next.posting.help.torrentFormat":
-    "Хибридни торенти се отварају и у v1 и у v2 клијентима.",
-  "next.posting.help.torrentPieceSize":
-    "Аутоматски бира величину према величини садржаја.",
-  "next.posting.help.torrentPrivate":
-    "Приватни торент користи само своје трекере: без DHT-а, размене учесника и локалног проналажења.",
-  "next.posting.help.torrentTrackers":
-    "Један URL за објаву по реду; празан ред започиње следећи ниво.",
-  "next.posting.help.torrentWebSeeds": "Један URL по реду.",
-  "next.posting.help.torrentInfoSource":
-    "Уписује се у info торента, чиме торент направљен за један трекер добија сопствени инфо-хеш.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Датотеке и фасцикле чији називи почињу тачком нису укључене.",
-  "next.posting.help.torrentStartSeeding":
-    "Направљени торент се донира тамо где се налази његов извор.",
   "next.posting.backToJobs": "Назад на послове",
   "next.posting.jobFailed": "Посао отпремања није могао да се прочита.",
   "next.posting.jobGone": "Посао није пронађен",
@@ -3594,8 +3575,6 @@ export const nextSr: LocaleDictionary = {
     "Све везе са сервером су заузете; чека се слободна",
   "next.posting.elapsed": "Протекло",
   "next.posting.firstRunTitle": "Пре првог посла",
-  "next.posting.firstRunNote":
-    "Сваком послу су потребне дискусионе групе и From адреса. Наведите их овде за овај посао и сачувајте их као подразумеване да бисте их наводили само једном.",
   "next.posting.saveAsDefaults": "Сачувај као моја подразумевана подешавања",
   "next.posting.saveAsProfile": "Сачувај као профил",
   "next.posting.savedDefaults": "Подразумевана подешавања су сачувана.",
@@ -3611,8 +3590,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.noProfile": "Без профила",
   "next.posting.newJob": "Нови посао",
   "next.posting.overrides": "Подешавања за овај посао",
-  "next.posting.overridesNote":
-    "свако поље показује одакле долази његова вредност",
   "next.posting.plan": "Преглед",
   "next.posting.planFiles": "Датотеке",
   "next.posting.planArticles": "Чланци",
@@ -3629,8 +3606,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.keepJob": "Задржи посао",
   "next.posting.cancelBody":
     "Отказати {{name}}? Његове припремне датотеке се бришу. Већ објављени чланци остају на серверима.",
-  "next.posting.firstRunNoteJob":
-    "Сваком послу су потребне дискусионе групе и From адреса. Наведите их овде за овај посао; администраторски кључ може да их сачува као подразумеване.",
   "next.posting.planEmptyFiles.one": "{{count}} датотека",
   "next.posting.planEmptyFiles.other": "{{count}} датотека",
   "next.posting.planEmptyFiles.few": "{{count}} датотеке",
@@ -3649,29 +3624,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.preview": "Преглед",
   "next.posting.start": "Покрени",
   "next.posting.profileName": "Назив профила",
-  "next.posting.help.name": "Назив посла, приказан на листи.",
-  "next.posting.help.baseDir":
-    "Фасцикла у којој су улазне ставке; објављени називи су релативни у односу на њу.",
-  "next.posting.help.inputs":
-    "Датотеке и фасцикле унутар основне фасцикле; фасцикла се објављује са свим садржајем.",
-  "next.posting.help.profile": "Сачуван скуп подешавања од ког посао почиње.",
-  "next.posting.help.groups":
-    "Дискусионе групе у које се објављује, раздвојене зарезима.",
-  "next.posting.help.from": "Заглавље From сваког чланка.",
-  "next.posting.help.domain": "Домен Message-ID-јева чланака.",
-  "next.posting.help.obfuscation":
-    "„Без“ објављује називе какви јесу; „Називи“ скрива називе датотека у насловима; „Потпуно“ скрива наслове, пошиљаоце и Message-ID-јеве.",
-  "next.posting.help.articleBytes": "Бајтови садржаја једног чланка.",
-  "next.posting.help.lineLength": "Дужина реда за yEnc.",
-  "next.posting.help.check":
-    "Да ли се објављени чланци проверавају на серверу.",
-  "next.posting.help.checkDelayMs":
-    "Колико чекати пре провере, у милисекундама.",
-  "next.posting.help.recovery": "Скуп за опоравак објављен уз датотеке.",
-  "next.posting.help.packaging":
-    "„Директно“ објављује сваку датотеку какву јесте; 7z их пакује у једну архиву, објављену уместо њих, са скупом за опоравак направљеним над архивом.",
-  "next.posting.help.laneCount":
-    "Највећи број веза на којима посао истовремено објављује.",
   "next.posting.field.groups": "Дискусионе групе",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Домен Message-ID-ја",
@@ -3683,10 +3635,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.field.recovery": "Опоравак",
   "next.posting.field.packaging": "Паковање",
   "next.posting.field.compress": "Компресуј",
-  "next.posting.help.compress":
-    "Да ли 7z посао компресује своје датотеке; када је искључено, свака датотека се чува каква јесте.",
-  "next.posting.compressNote":
-    "Чланови који се не могу компресовати чувају се директно; остали се чувају са LZMA2 нивоом 3",
   "next.posting.field.laneCount": "Везе",
   "next.posting.layer.JOB": "Постављено за овај посао",
   "next.posting.layer.PROFILE": "Из профила",
@@ -3708,8 +3656,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z архива",
   "next.posting.reset": "Ресетуј",
   "next.posting.defaults": "Моја подразумевана подешавања",
-  "next.posting.defaultsNote":
-    "користи их сваки посао осим ако поље не постави његов профил или сам посао",
   "next.posting.profiles": "Профили",
   "next.posting.addProfile": "Додај профил",
   "next.posting.noProfiles": "Нема сачуваних профила.",
@@ -3773,10 +3719,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.serverOff": "Сервер искључен",
   "next.posting.enablePosting": "Дозволи објављивање",
   "next.posting.serverGone": "Сервер {{id}}, избрисан",
-  "next.posting.help.servers":
-    "Сервери на које посао објављује, овим редом. Ако ниједан није изабран, користе се сви сервери који дозвољавају објављивање, по приоритету.",
-  "next.posting.help.profileServers":
-    "Сервери на које објављују послови профила, овим редом. Ако ниједан није изабран, користе се сви сервери који дозвољавају објављивање, по приоритету.",
   "next.posting.renamedTitle.one": "{{count}} датотека ће добити измењено име",
   "next.posting.renamedTitle.few": "{{count}} датотеке ће добити измењено име",
   "next.posting.renamedTitle.other":
@@ -3797,8 +3739,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.leftOutTitle.few": "{{count}} системске датотеке изостављене",
   "next.posting.leftOutTitle.other":
     "{{count}} системских датотека изостављено",
-  "next.posting.leftOutNote":
-    "Датотеке које оперативни систем чува поред ваших, као што су .DS_Store или Thumbs.db, не објављују се.",
   "next.posting.planFolders": "Фасцикле",
   "next.posting.planFoldersKept":
     "Датотеке се објављују под својим именима; само скуп за опоравак или архива чува њихове фасцикле.",

@@ -3478,12 +3478,10 @@ export const nextHu: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Feltöltések",
   "next.posting.saveFailed": "A posztolási beállítást nem sikerült menteni.",
-  "next.posting.note": "Fájlok a Usenetre vagy új torrent",
   "next.posting.tab.settings": "Alapértelmezések és profilok",
   "next.posting.jobs": "Feltöltési feladatok",
   "next.posting.listFailed": "A feltöltési feladatokat nem sikerült beolvasni.",
   "next.posting.emptyTitle": "Nincs feltöltési feladat",
-  "next.posting.emptyBody": "Az elindított feladatok itt jelennek meg.",
   "next.posting.loadMore": "Továbbiak betöltése",
   "next.posting.allStatuses": "Minden állapot",
   "next.posting.statusFilter": "Állapot",
@@ -3554,23 +3552,6 @@ export const nextHu: LocaleDictionary = {
     "Mostantól a tracker példánya seedel a létrehozott torrent helyett.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Már seedel: a Weaver hozzáadta a tracker trackereit.",
-  "next.posting.help.torrentSource":
-    "Fájl vagy mappa egy olyan mappán belül, ahová letöltések menthetők.",
-  "next.posting.help.torrentFormat":
-    "A hibrid torrentek v1 és v2 kliensekben is megnyílnak.",
-  "next.posting.help.torrentPieceSize":
-    "Az Automatikus a tartalom mérete alapján választ.",
-  "next.posting.help.torrentPrivate":
-    "A privát torrent csak a trackereit használja: nincs DHT, peercsere vagy helyi felderítés.",
-  "next.posting.help.torrentTrackers":
-    "Soronként egy bejelentési URL; egy üres sor új szintet kezd.",
-  "next.posting.help.torrentWebSeeds": "Soronként egy URL.",
-  "next.posting.help.torrentInfoSource":
-    "A torrent info részébe kerül, így az egy trackerhez készült torrentnek saját info hash-e lesz.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "A ponttal kezdődő nevű fájlok és mappák kimaradnak.",
-  "next.posting.help.torrentStartSeeding":
-    "A létrehozott torrent seedelése onnan, ahol a forrása van.",
   "next.posting.backToJobs": "Vissza a feladatokhoz",
   "next.posting.jobFailed": "A feltöltési feladatot nem sikerült beolvasni.",
   "next.posting.jobGone": "A feladat nem található",
@@ -3602,8 +3583,6 @@ export const nextHu: LocaleDictionary = {
     "Minden szerverkapcsolat foglalt; várakozás egy szabadra",
   "next.posting.elapsed": "Eltelt idő",
   "next.posting.firstRunTitle": "Az első feladat előtt",
-  "next.posting.firstRunNote":
-    "Minden feladathoz hírcsoportok és feladócím (From) kell. Adja meg őket itt ehhez a feladathoz, és mentse alapértelmezésként, hogy csak egyszer kelljen megadnia.",
   "next.posting.saveAsDefaults": "Mentés alapértelmezésként",
   "next.posting.saveAsProfile": "Mentés profilként",
   "next.posting.savedDefaults": "Alapértelmezések mentve.",
@@ -3619,8 +3598,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.noProfile": "Nincs profil",
   "next.posting.newJob": "Új feladat",
   "next.posting.overrides": "A feladat beállításai",
-  "next.posting.overridesNote":
-    "minden mezőnél látható, honnan származik az értéke",
   "next.posting.plan": "Előnézet",
   "next.posting.planFiles": "Fájlok",
   "next.posting.planArticles": "Cikkek",
@@ -3638,8 +3615,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.keepJob": "Feladat megtartása",
   "next.posting.cancelBody":
     "Megszakítja ezt: {{name}}? Az átmeneti fájljai törlődnek. A már posztolt cikkek a szervereken maradnak.",
-  "next.posting.firstRunNoteJob":
-    "Minden feladathoz hírcsoportok és feladócím (From) kell. Adja meg őket itt ehhez a feladathoz; egy adminisztrátori kulccsal alapértelmezésként menthetők.",
   "next.posting.planEmptyFiles.one": "{{count}} fájl",
   "next.posting.planEmptyFiles.other": "{{count}} fájl",
   "next.posting.planEmptyFolders.one": "{{count}} mappa",
@@ -3656,30 +3631,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.preview": "Előnézet",
   "next.posting.start": "Indítás",
   "next.posting.profileName": "Profil neve",
-  "next.posting.help.name": "A feladat neve, ahogy a listában megjelenik.",
-  "next.posting.help.baseDir":
-    "A bemenetek mappája; a posztolt nevek ehhez a mappához viszonyítva értendők.",
-  "next.posting.help.inputs":
-    "Fájlok és mappák az alapmappán belül; mappa esetén a Weaver a teljes tartalmát posztolja.",
-  "next.posting.help.profile":
-    "Mentett beállításkészlet, amelyből a feladat indul.",
-  "next.posting.help.groups":
-    "A hírcsoportok, ahová posztol, vesszővel elválasztva.",
-  "next.posting.help.from": "Minden cikk From fejléce.",
-  "next.posting.help.domain": "A cikkek Message-ID-jének tartománya.",
-  "next.posting.help.obfuscation":
-    "A Nincs a neveket változatlanul posztolja; a Nevek elrejti a fájlneveket a tárgysorokban; a Teljes elrejti a tárgysorokat, a posztolókat és a Message-ID-ket.",
-  "next.posting.help.articleBytes": "Egy cikk tartalmának mérete bájtban.",
-  "next.posting.help.lineLength": "Az yEnc sorhossza.",
-  "next.posting.help.check": "Ellenőrizze-e a posztolt cikkeket a szerveren.",
-  "next.posting.help.checkDelayMs":
-    "Mennyit várjon az ellenőrzés előtt, ezredmásodpercben.",
-  "next.posting.help.recovery":
-    "A fájlokkal együtt posztolt helyreállítási készlet.",
-  "next.posting.help.packaging":
-    "A Közvetlen minden fájlt változatlanul posztol; a 7z egy archívumba csomagolja őket, és azt posztolja helyettük, a helyreállítási készletet pedig az archívumra készíti.",
-  "next.posting.help.laneCount":
-    "Legfeljebb ennyi kapcsolaton posztol egyszerre a feladat.",
   "next.posting.field.groups": "Hírcsoportok",
   "next.posting.field.from": "Feladó (From)",
   "next.posting.field.domain": "Message-ID tartomány",
@@ -3691,10 +3642,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.field.recovery": "Helyreállítás",
   "next.posting.field.packaging": "Csomagolás",
   "next.posting.field.compress": "Tömörítés",
-  "next.posting.help.compress":
-    "Tömörítse-e egy 7z-feladat a fájljait; kikapcsolva minden fájlt változatlanul tárol.",
-  "next.posting.compressNote":
-    "A nem tömöríthető tagokat közvetlenül, a tömöríthetőket LZMA2 3-as szinttel tárolja",
   "next.posting.field.laneCount": "Kapcsolatok",
   "next.posting.layer.JOB": "Ennél a feladatnál beállítva",
   "next.posting.layer.PROFILE": "A profilból",
@@ -3716,8 +3663,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z-archívum",
   "next.posting.reset": "Visszaállítás",
   "next.posting.defaults": "Alapértelmezéseim",
-  "next.posting.defaultsNote":
-    "minden feladat ezeket használja, hacsak a profilja vagy maga a feladat nem állít be egy mezőt",
   "next.posting.profiles": "Profilok",
   "next.posting.addProfile": "Profil hozzáadása",
   "next.posting.noProfiles": "Nincs mentett profil.",
@@ -3780,10 +3725,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.serverOff": "Szerver letiltva",
   "next.posting.enablePosting": "Posztolás engedélyezése",
   "next.posting.serverGone": "{{id}}. szerver, törölve",
-  "next.posting.help.servers":
-    "A szerverek, amelyekre a feladat posztol, ebben a sorrendben. Ha egy sincs kiválasztva, minden posztolást engedélyező szerver, prioritás szerint.",
-  "next.posting.help.profileServers":
-    "A szerverek, amelyekre a profil feladatai posztolnak, ebben a sorrendben. Ha egy sincs kiválasztva, minden posztolást engedélyező szerver, prioritás szerint.",
   "next.posting.renamedTitle.one": "{{count}} fájl módosított nevet kap",
   "next.posting.renamedTitle.other": "{{count}} fájl módosított nevet kap",
   "next.posting.renamedMore.one": "További {{count}}, nincs felsorolva",
@@ -3800,8 +3741,6 @@ export const nextHu: LocaleDictionary = {
     "A helyreállítási készletben vagy az archívumban: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} rendszerfájl kihagyva",
   "next.posting.leftOutTitle.other": "{{count}} rendszerfájl kihagyva",
-  "next.posting.leftOutNote":
-    "Az operációs rendszer által a fájljaid mellett tárolt fájlok, például a .DS_Store vagy a Thumbs.db, nem kerülnek posztolásra.",
   "next.posting.planFolders": "Mappák",
   "next.posting.planFoldersKept":
     "A fájlok a saját nevükön kerülnek posztolásra; a mappáikat csak a helyreállítási készlet vagy az archívum őrzi meg.",

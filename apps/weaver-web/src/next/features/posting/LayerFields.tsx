@@ -17,7 +17,6 @@ import { formatCount } from "../../data/format";
 import {
   POSTING_FIELDS,
   POSTING_NUMBER_BOUNDS,
-  compressOn,
   fieldLayer,
   inheritedValue,
   layerOf,
@@ -229,7 +228,6 @@ export function LayerFields({
       };
     }
     const error = refused.find((entry) => entry.field === field)?.error;
-    const help = t(`next.posting.help.${field}`);
     const errorText =
       error && isNumberField(field)
         ? t(
@@ -257,8 +255,8 @@ export function LayerFields({
       id: inner.id,
       label,
       help: isNumberField(field)
-        ? `${help} ${t("next.posting.allowed", { range: rangeText(t, field) })}`
-        : help,
+        ? t("next.posting.allowed", { range: rangeText(t, field) })
+        : undefined,
       // A touch row that already reads the value does not repeat it.
       under: touch && layer !== "JOB" ? layerName : source,
       control: {
@@ -293,14 +291,6 @@ export function LayerFields({
             {errorText ? (
               <span role="alert" className="text-[12px] text-wv-error-text">
                 {errorText}
-              </span>
-            ) : null}
-            {field === "compress" && compressOn(value, profile, defaults) ? (
-              <span
-                role="note"
-                className="max-w-[360px] rounded-[6px] bg-wv-cell-hover px-3 py-2 text-[12px] leading-[1.5] text-wv-secondary"
-              >
-                {t("next.posting.compressNote")}
               </span>
             ) : null}
           </span>

@@ -3592,13 +3592,10 @@ export const nextPl: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Wysyłanie",
   "next.posting.saveFailed": "Nie udało się zapisać ustawienia publikowania.",
-  "next.posting.note": "Pliki do Usenetu lub nowy torrent",
   "next.posting.tab.settings": "Ustawienia domyślne i profile",
   "next.posting.jobs": "Zadania wysyłania",
   "next.posting.listFailed": "Nie udało się odczytać zadań wysyłania.",
   "next.posting.emptyTitle": "Brak zadań wysyłania",
-  "next.posting.emptyBody":
-    "Tutaj pojawi się uruchomione przez ciebie zadanie.",
   "next.posting.loadMore": "Wczytaj więcej",
   "next.posting.allStatuses": "Wszystkie statusy",
   "next.posting.statusFilter": "Status",
@@ -3669,23 +3666,6 @@ export const nextPl: LocaleDictionary = {
     "Kopia z trackera jest teraz seedowana zamiast utworzonego torrenta.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Już seedowany: dodano do niego trackery z pliku trackera.",
-  "next.posting.help.torrentSource":
-    "Plik lub folder wewnątrz folderu, do którego mogą być zapisywane pobierania.",
-  "next.posting.help.torrentFormat":
-    "Torrenty hybrydowe otwierają się zarówno w klientach v1, jak i v2.",
-  "next.posting.help.torrentPieceSize":
-    "Opcja „Automatycznie” dobiera rozmiar na podstawie rozmiaru danych.",
-  "next.posting.help.torrentPrivate":
-    "Prywatny torrent używa wyłącznie swoich trackerów: bez DHT, wymiany peerów i wykrywania lokalnego.",
-  "next.posting.help.torrentTrackers":
-    "Jeden URL rozgłaszania w wierszu; pusty wiersz rozpoczyna kolejny poziom.",
-  "next.posting.help.torrentWebSeeds": "Jeden URL w wierszu.",
-  "next.posting.help.torrentInfoSource":
-    "Zapisywany w sekcji info torrenta, dzięki czemu torrent utworzony dla jednego trackera ma własny info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Pliki i foldery, których nazwy zaczynają się od kropki, nie są uwzględniane.",
-  "next.posting.help.torrentStartSeeding":
-    "Seeduj utworzony torrent z miejsca, w którym leży jego źródło.",
   "next.posting.backToJobs": "Wróć do zadań",
   "next.posting.jobFailed": "Nie udało się odczytać zadania wysyłania.",
   "next.posting.jobGone": "Nie znaleziono zadania",
@@ -3716,8 +3696,6 @@ export const nextPl: LocaleDictionary = {
     "Wszystkie połączenia z serwerem są zajęte; oczekiwanie na wolne",
   "next.posting.elapsed": "Upłynęło",
   "next.posting.firstRunTitle": "Przed pierwszym zadaniem",
-  "next.posting.firstRunNote":
-    "Każde zadanie wymaga grup dyskusyjnych i adresu nadawcy (From). Podaj je tutaj dla tego zadania i zapisz jako ustawienia domyślne, aby podawać je tylko raz.",
   "next.posting.saveAsDefaults": "Zapisz jako moje domyślne",
   "next.posting.saveAsProfile": "Zapisz jako profil",
   "next.posting.savedDefaults": "Zapisano ustawienia domyślne.",
@@ -3733,8 +3711,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.noProfile": "Bez profilu",
   "next.posting.newJob": "Nowe zadanie",
   "next.posting.overrides": "Ustawienia tego zadania",
-  "next.posting.overridesNote":
-    "przy każdym polu widać, skąd pochodzi jego wartość",
   "next.posting.plan": "Podgląd",
   "next.posting.planFiles": "Pliki",
   "next.posting.planArticles": "Artykuły",
@@ -3752,8 +3728,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.keepJob": "Zachowaj zadanie",
   "next.posting.cancelBody":
     "Anulować {{name}}? Jego pliki robocze zostaną usunięte. Opublikowane już artykuły pozostaną na serwerach.",
-  "next.posting.firstRunNoteJob":
-    "Każde zadanie wymaga grup dyskusyjnych i adresu nadawcy (From). Podaj je tutaj dla tego zadania; klucz administratora może zapisać je jako ustawienia domyślne.",
   "next.posting.planEmptyFiles.one": "{{count}} plik",
   "next.posting.planEmptyFiles.other": "{{count}} plików",
   "next.posting.planEmptyFiles.few": "{{count}} pliki",
@@ -3774,30 +3748,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.preview": "Podgląd",
   "next.posting.start": "Rozpocznij",
   "next.posting.profileName": "Nazwa profilu",
-  "next.posting.help.name": "Nazwa zadania wyświetlana na liście.",
-  "next.posting.help.baseDir":
-    "Folder, w którym znajdują się wejścia; publikowane nazwy są względne wobec niego.",
-  "next.posting.help.inputs":
-    "Pliki i foldery wewnątrz folderu bazowego; folder jest publikowany z całą zawartością.",
-  "next.posting.help.profile":
-    "Zapisany zestaw ustawień, od którego zadanie zaczyna.",
-  "next.posting.help.groups":
-    "Grupy dyskusyjne, w których publikować, rozdzielone przecinkami.",
-  "next.posting.help.from": "Nagłówek From każdego artykułu.",
-  "next.posting.help.domain": "Domena w Message-ID artykułów.",
-  "next.posting.help.obfuscation":
-    "„Brak” publikuje nazwy bez zmian; „Nazwy” ukrywa nazwy plików w tematach; „Pełne” ukrywa tematy, nadawców i Message-ID.",
-  "next.posting.help.articleBytes": "Liczba bajtów danych w jednym artykule.",
-  "next.posting.help.lineLength": "Długość wiersza yEnc.",
-  "next.posting.help.check":
-    "Czy opublikowane artykuły są sprawdzane na serwerze.",
-  "next.posting.help.checkDelayMs":
-    "Jak długo czekać przed sprawdzeniem, w milisekundach.",
-  "next.posting.help.recovery": "Zestaw naprawczy publikowany z plikami.",
-  "next.posting.help.packaging":
-    "„Bezpośrednio” publikuje każdy plik bez zmian; „Archiwum 7z” pakuje je do jednego archiwum publikowanego zamiast nich, z zestawem naprawczym utworzonym dla archiwum.",
-  "next.posting.help.laneCount":
-    "Największa liczba połączeń, na których zadanie publikuje jednocześnie.",
   "next.posting.field.groups": "Grupy dyskusyjne",
   "next.posting.field.from": "Nadawca (From)",
   "next.posting.field.domain": "Domena Message-ID",
@@ -3809,10 +3759,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.field.recovery": "Dane naprawcze",
   "next.posting.field.packaging": "Pakowanie",
   "next.posting.field.compress": "Kompresja",
-  "next.posting.help.compress":
-    "Czy zadanie 7z kompresuje swoje pliki; po wyłączeniu każdy plik jest zapisywany bez zmian.",
-  "next.posting.compressNote":
-    "Nieskompresowalne elementy są zapisywane bez kompresji; skompresowalne są kompresowane LZMA2 na poziomie 3",
   "next.posting.field.laneCount": "Połączenia",
   "next.posting.layer.JOB": "Ustawione dla tego zadania",
   "next.posting.layer.PROFILE": "Z profilu",
@@ -3834,8 +3780,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Archiwum 7z",
   "next.posting.reset": "Resetuj",
   "next.posting.defaults": "Moje ustawienia domyślne",
-  "next.posting.defaultsNote":
-    "używane w każdym zadaniu, chyba że pole ustawia jego profil lub samo zadanie",
   "next.posting.profiles": "Profile",
   "next.posting.addProfile": "Dodaj profil",
   "next.posting.noProfiles": "Brak zapisanych profili.",
@@ -3899,10 +3843,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.serverOff": "Serwer wyłączony",
   "next.posting.enablePosting": "Zezwól na publikowanie",
   "next.posting.serverGone": "Serwer {{id}}, usunięty",
-  "next.posting.help.servers":
-    "Serwery, na których zadanie publikuje, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
-  "next.posting.help.profileServers":
-    "Serwery, na których publikują zadania profilu, w tej kolejności. Gdy nie wybrano żadnego, używane są według priorytetu wszystkie serwery zezwalające na publikowanie.",
   "next.posting.renamedTitle.one": "{{count}} plik otrzyma zmienioną nazwę",
   "next.posting.renamedTitle.few": "{{count}} pliki otrzymają zmienioną nazwę",
   "next.posting.renamedTitle.many": "{{count}} plików otrzyma zmienioną nazwę",
@@ -3925,8 +3865,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.leftOutTitle.few": "Pominięto {{count}} pliki systemowe",
   "next.posting.leftOutTitle.many": "Pominięto {{count}} plików systemowych",
   "next.posting.leftOutTitle.other": "Pominięto {{count}} pliku systemowego",
-  "next.posting.leftOutNote":
-    "Pliki, które system operacyjny przechowuje obok Twoich, takie jak .DS_Store lub Thumbs.db, nie są publikowane.",
   "next.posting.planFolders": "Foldery",
   "next.posting.planFoldersKept":
     "Pliki są publikowane pod własnymi nazwami; ich foldery zachowuje tylko zestaw odzyskiwania lub archiwum.",

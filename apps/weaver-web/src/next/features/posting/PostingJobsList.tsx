@@ -141,7 +141,7 @@ function PostingJobsPage({
       <EmptyState
         centered
         title={t("next.posting.emptyTitle")}
-        body={t("next.posting.emptyBody")}
+        body=""
         action={emptyAction}
       />
     );

@@ -3479,12 +3479,10 @@ export const nextFi: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Lähetykset",
   "next.posting.saveFailed": "Postausasetusta ei voitu tallentaa.",
-  "next.posting.note": "Tiedostoja Usenetiin tai uusi torrentti",
   "next.posting.tab.settings": "Oletukset ja profiilit",
   "next.posting.jobs": "Lähetystyöt",
   "next.posting.listFailed": "Lähetystöitä ei voitu lukea.",
   "next.posting.emptyTitle": "Ei lähetystöitä",
-  "next.posting.emptyBody": "Aloittamasi työ näkyy täällä.",
   "next.posting.loadMore": "Lataa lisää",
   "next.posting.allStatuses": "Kaikki tilat",
   "next.posting.statusFilter": "Tila",
@@ -3555,23 +3553,6 @@ export const nextFi: LocaleDictionary = {
     "Seurantapalvelimen kopio jaetaan nyt luodun torrentin sijaan.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Jaetaan jo: seurantapalvelimen seurantapalvelinosoitteet lisättiin siihen.",
-  "next.posting.help.torrentSource":
-    "Tiedosto tai kansio kansiossa, johon latauksia voidaan tallentaa.",
-  "next.posting.help.torrentFormat":
-    "Hybriditorrentit aukeavat sekä v1- että v2-asiakasohjelmissa.",
-  "next.posting.help.torrentPieceSize":
-    "Automaattinen valitsee koon sisällön koon perusteella.",
-  "next.posting.help.torrentPrivate":
-    "Yksityinen torrentti käyttää vain seurantapalvelimiaan: ei DHT:tä, vertaisvaihtoa eikä paikallista etsintää.",
-  "next.posting.help.torrentTrackers":
-    "Yksi ilmoitus-URL riviä kohden; tyhjä rivi aloittaa seuraavan tason.",
-  "next.posting.help.torrentWebSeeds": "Yksi URL riviä kohden.",
-  "next.posting.help.torrentInfoSource":
-    "Kirjoitetaan torrentin info-osaan, mikä antaa yhdelle seurantapalvelimelle tehdylle torrentille oman infotarkistussumman.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Tiedostoja ja kansioita, joiden nimi alkaa pisteellä, ei oteta mukaan.",
-  "next.posting.help.torrentStartSeeding":
-    "Jaa luotu torrentti siitä paikasta, jossa sen lähde on.",
   "next.posting.backToJobs": "Takaisin töihin",
   "next.posting.jobFailed": "Lähetystyötä ei voitu lukea.",
   "next.posting.jobGone": "Työtä ei löytynyt",
@@ -3601,8 +3582,6 @@ export const nextFi: LocaleDictionary = {
     "Kaikki palvelinyhteydet ovat käytössä; odotetaan vapaata",
   "next.posting.elapsed": "Kulunut",
   "next.posting.firstRunTitle": "Ennen ensimmäistä työtä",
-  "next.posting.firstRunNote":
-    "Jokainen työ tarvitsee uutisryhmät ja From-osoitteen. Anna ne tässä tälle työlle ja tallenna ne oletuksiksesi, niin sinun tarvitsee antaa ne vain kerran.",
   "next.posting.saveAsDefaults": "Tallenna oletuksikseni",
   "next.posting.saveAsProfile": "Tallenna profiiliksi",
   "next.posting.savedDefaults": "Oletukset tallennettu.",
@@ -3618,7 +3597,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.noProfile": "Ei profiilia",
   "next.posting.newJob": "Uusi työ",
   "next.posting.overrides": "Tämän työn asetukset",
-  "next.posting.overridesNote": "jokainen kenttä kertoo, mistä sen arvo tulee",
   "next.posting.plan": "Esikatselu",
   "next.posting.planFiles": "Tiedostot",
   "next.posting.planArticles": "Artikkelit",
@@ -3635,8 +3613,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.keepJob": "Säilytä työ",
   "next.posting.cancelBody":
     "Peruutetaanko {{name}}? Sen valmistelutiedostot poistetaan. Jo postatut artikkelit jäävät palvelimille.",
-  "next.posting.firstRunNoteJob":
-    "Jokainen työ tarvitsee uutisryhmät ja From-osoitteen. Anna ne tässä tälle työlle; ylläpitoavaimella ne voi tallentaa oletuksiksi.",
   "next.posting.planEmptyFiles.one": "{{count}} tiedosto",
   "next.posting.planEmptyFiles.other": "{{count}} tiedostoa",
   "next.posting.planEmptyFolders.one": "{{count}} kansio",
@@ -3653,29 +3629,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.preview": "Esikatsele",
   "next.posting.start": "Aloita",
   "next.posting.profileName": "Profiilin nimi",
-  "next.posting.help.name": "Työn nimi, näytetään luettelossa.",
-  "next.posting.help.baseDir":
-    "Kansio, jossa syötteet ovat; postatut nimet ovat suhteessa siihen.",
-  "next.posting.help.inputs":
-    "Peruskansion sisällä olevat tiedostot ja kansiot; kansio postataan kaikkine sisältöineen.",
-  "next.posting.help.profile": "Tallennettu asetusjoukko, josta työ alkaa.",
-  "next.posting.help.groups":
-    "Uutisryhmät, joihin postataan, pilkuin eroteltuina.",
-  "next.posting.help.from": "Jokaisen artikkelin From-otsake.",
-  "next.posting.help.domain":
-    "Artikkelien Message-ID-tunnisteiden verkkotunnus.",
-  "next.posting.help.obfuscation":
-    "Ei mitään postaa nimet sellaisinaan; Nimet piilottaa tiedostonimet otsikoista; Täysi piilottaa otsikot, postaajat ja Message-ID:t.",
-  "next.posting.help.articleBytes": "Yhden artikkelin sisältötavut.",
-  "next.posting.help.lineLength": "yEnc-rivin pituus.",
-  "next.posting.help.check": "Tarkistetaanko postatut artikkelit palvelimelta.",
-  "next.posting.help.checkDelayMs":
-    "Kuinka kauan odotetaan ennen tarkistusta, millisekunteina.",
-  "next.posting.help.recovery": "Tiedostojen mukana postattava palautusjoukko.",
-  "next.posting.help.packaging":
-    "Suora postaa jokaisen tiedoston sellaisenaan; 7z pakkaa ne yhteen arkistoon, joka postataan niiden sijaan, ja palautusjoukko tehdään arkistosta.",
-  "next.posting.help.laneCount":
-    "Suurin määrä yhteyksiä, joilla työ postaa kerralla.",
   "next.posting.field.groups": "Uutisryhmät",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID:n verkkotunnus",
@@ -3687,10 +3640,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.field.recovery": "Palautus",
   "next.posting.field.packaging": "Paketointi",
   "next.posting.field.compress": "Pakkaa",
-  "next.posting.help.compress":
-    "Pakkaako 7z-työ tiedostonsa; pois päältä jokainen tiedosto tallennetaan sellaisenaan.",
-  "next.posting.compressNote":
-    "Pakkautumattomat jäsenet tallennetaan suoraan; pakkautuvat jäsenet tallennetaan LZMA2-tasolla 3",
   "next.posting.field.laneCount": "Yhteydet",
   "next.posting.layer.JOB": "Asetettu tälle työlle",
   "next.posting.layer.PROFILE": "Profiilista",
@@ -3712,8 +3661,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z-arkisto",
   "next.posting.reset": "Nollaa",
   "next.posting.defaults": "Omat oletukset",
-  "next.posting.defaultsNote":
-    "käytetään jokaisessa työssä, ellei sen profiili tai työ itse aseta kenttää",
   "next.posting.profiles": "Profiilit",
   "next.posting.addProfile": "Lisää profiili",
   "next.posting.noProfiles": "Ei tallennettuja profiileja.",
@@ -3776,10 +3723,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.serverOff": "Palvelin pois käytöstä",
   "next.posting.enablePosting": "Salli postaus",
   "next.posting.serverGone": "Palvelin {{id}}, poistettu",
-  "next.posting.help.servers":
-    "Palvelimet, joille työ postaa, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
-  "next.posting.help.profileServers":
-    "Palvelimet, joille profiilin työt postaavat, tässä järjestyksessä. Jos yhtään ei ole valittu, käytetään kaikkia postauksen sallivia palvelimia prioriteetin mukaan.",
   "next.posting.renamedTitle.one": "{{count}} tiedosto saa muutetun nimen",
   "next.posting.renamedTitle.other": "{{count}} tiedostoa saa muutetun nimen",
   "next.posting.renamedMore.one": "{{count}} muu, ei luettelossa",
@@ -3796,8 +3739,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.leftOutTitle.one": "{{count}} järjestelmätiedosto jätetty pois",
   "next.posting.leftOutTitle.other":
     "{{count}} järjestelmätiedostoa jätetty pois",
-  "next.posting.leftOutNote":
-    "Käyttöjärjestelmän omien tiedostojesi viereen tallentamia tiedostoja, kuten .DS_Store tai Thumbs.db, ei postata.",
   "next.posting.planFolders": "Kansiot",
   "next.posting.planFoldersKept":
     "Tiedostot postataan omilla nimillään; vain palautusjoukko tai arkisto säilyttää niiden kansiot.",

@@ -3465,12 +3465,10 @@ export const nextCs: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Odesílání",
   "next.posting.saveFailed": "Nastavení publikování se nepodařilo uložit.",
-  "next.posting.note": "Soubory na Usenet, nebo nový torrent",
   "next.posting.tab.settings": "Výchozí hodnoty a profily",
   "next.posting.jobs": "Úlohy odesílání",
   "next.posting.listFailed": "Úlohy odesílání se nepodařilo načíst.",
   "next.posting.emptyTitle": "Žádné úlohy odesílání",
-  "next.posting.emptyBody": "Zde se zobrazí úloha, kterou spustíte.",
   "next.posting.loadMore": "Načíst další",
   "next.posting.allStatuses": "Všechny stavy",
   "next.posting.statusFilter": "Stav",
@@ -3541,23 +3539,6 @@ export const nextCs: LocaleDictionary = {
     "Místo vytvořeného torrentu se nyní seeduje kopie od trackeru.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Už se seeduje: trackery z kopie od trackeru byly přidány k němu.",
-  "next.posting.help.torrentSource":
-    "Soubor nebo složka uvnitř složky, do které se smí ukládat stahování.",
-  "next.posting.help.torrentFormat":
-    "Hybridní torrenty otevřou klienti v1 i v2.",
-  "next.posting.help.torrentPieceSize":
-    "Automaticky ji zvolí podle velikosti obsahu.",
-  "next.posting.help.torrentPrivate":
-    "Soukromý torrent používá jen své trackery: žádné DHT, výměnu peerů ani místní vyhledávání.",
-  "next.posting.help.torrentTrackers":
-    "Jedna oznamovací URL na řádek; prázdný řádek začíná další třídu.",
-  "next.posting.help.torrentWebSeeds": "Jedna URL na řádek.",
-  "next.posting.help.torrentInfoSource":
-    "Zapíše se do info torrentu, takže torrent vytvořený pro jeden tracker má vlastní info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Soubory a složky, jejichž názvy začínají tečkou, nebudou zahrnuty.",
-  "next.posting.help.torrentStartSeeding":
-    "Seedovat vytvořený torrent tam, kde leží jeho zdroj.",
   "next.posting.backToJobs": "Zpět na úlohy",
   "next.posting.jobFailed": "Úlohu odesílání se nepodařilo načíst.",
   "next.posting.jobGone": "Úloha nenalezena",
@@ -3589,8 +3570,6 @@ export const nextCs: LocaleDictionary = {
     "Všechna připojení k serveru se používají; čeká se na volné",
   "next.posting.elapsed": "Uplynulo",
   "next.posting.firstRunTitle": "Před první úlohou",
-  "next.posting.firstRunNote":
-    "Každá úloha potřebuje diskusní skupiny a adresu From. Zadejte je zde pro tuto úlohu a uložte je jako své výchozí hodnoty, abyste je zadávali jen jednou.",
   "next.posting.saveAsDefaults": "Uložit jako mé výchozí hodnoty",
   "next.posting.saveAsProfile": "Uložit jako profil",
   "next.posting.savedDefaults": "Výchozí hodnoty uloženy.",
@@ -3606,8 +3585,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.noProfile": "Bez profilu",
   "next.posting.newJob": "Nová úloha",
   "next.posting.overrides": "Nastavení pro tuto úlohu",
-  "next.posting.overridesNote":
-    "u každého pole je uvedeno, odkud pochází jeho hodnota",
   "next.posting.plan": "Náhled",
   "next.posting.planFiles": "Soubory",
   "next.posting.planArticles": "Články",
@@ -3624,8 +3601,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.keepJob": "Ponechat úlohu",
   "next.posting.cancelBody":
     "Zrušit {{name}}? Její pracovní soubory se smažou. Již publikované články zůstanou na serverech.",
-  "next.posting.firstRunNoteJob":
-    "Každá úloha potřebuje diskusní skupiny a adresu From. Zadejte je zde pro tuto úlohu; klíč s oprávněním správce je může uložit jako výchozí hodnoty.",
   "next.posting.planEmptyFiles.one": "{{count}} soubor",
   "next.posting.planEmptyFiles.other": "{{count}} souborů",
   "next.posting.planEmptyFiles.few": "{{count}} soubory",
@@ -3644,29 +3619,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.preview": "Náhled",
   "next.posting.start": "Spustit",
   "next.posting.profileName": "Název profilu",
-  "next.posting.help.name": "Název úlohy zobrazený v seznamu.",
-  "next.posting.help.baseDir":
-    "Složka, ve které jsou vstupy; publikované názvy jsou vůči ní relativní.",
-  "next.posting.help.inputs":
-    "Soubory a složky uvnitř základní složky; složka se publikuje se vším, co obsahuje.",
-  "next.posting.help.profile":
-    "Uložená sada nastavení, ze které úloha vychází.",
-  "next.posting.help.groups":
-    "Diskusní skupiny, do kterých se publikuje, oddělené čárkami.",
-  "next.posting.help.from": "Hlavička From každého článku.",
-  "next.posting.help.domain": "Doména Message-ID článků.",
-  "next.posting.help.obfuscation":
-    "Žádná publikuje názvy tak, jak jsou; Názvy skryje názvy souborů v předmětech; Úplná skryje předměty, odesílatele a Message-ID.",
-  "next.posting.help.articleBytes": "Bajty obsahu jednoho článku.",
-  "next.posting.help.lineLength": "Délka řádku yEnc.",
-  "next.posting.help.check": "Zda se publikované články kontrolují na serveru.",
-  "next.posting.help.checkDelayMs":
-    "Jak dlouho čekat před kontrolou, v milisekundách.",
-  "next.posting.help.recovery": "Obnovovací sada publikovaná se soubory.",
-  "next.posting.help.packaging":
-    "Přímo publikuje každý soubor tak, jak je; 7z je zabalí do jednoho archivu, publikovaného místo nich, s obnovovací sadou vytvořenou nad archivem.",
-  "next.posting.help.laneCount":
-    "Nejvyšší počet připojení, na kterých úloha publikuje současně.",
   "next.posting.field.groups": "Diskusní skupiny",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Doména Message-ID",
@@ -3678,10 +3630,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.field.recovery": "Obnova",
   "next.posting.field.packaging": "Balení",
   "next.posting.field.compress": "Komprimovat",
-  "next.posting.help.compress":
-    "Zda úloha 7z komprimuje své soubory; vypnuto uloží každý soubor tak, jak je.",
-  "next.posting.compressNote":
-    "Nekomprimovatelné položky se ukládají přímo; komprimovatelné se ukládají pomocí LZMA2 úrovně 3",
   "next.posting.field.laneCount": "Připojení",
   "next.posting.layer.JOB": "Nastaveno pro tuto úlohu",
   "next.posting.layer.PROFILE": "Z profilu",
@@ -3703,8 +3651,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Archiv 7z",
   "next.posting.reset": "Obnovit výchozí",
   "next.posting.defaults": "Mé výchozí hodnoty",
-  "next.posting.defaultsNote":
-    "používá je každá úloha, pokud pole nenastaví její profil nebo úloha sama",
   "next.posting.profiles": "Profily",
   "next.posting.addProfile": "Přidat profil",
   "next.posting.noProfiles": "Žádné uložené profily.",
@@ -3768,10 +3714,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.serverOff": "Server vypnut",
   "next.posting.enablePosting": "Povolit publikování",
   "next.posting.serverGone": "Server {{id}}, smazán",
-  "next.posting.help.servers":
-    "Servery, na které úloha publikuje, v tomto pořadí. Pokud není vybrán žádný, použijí se podle priority všechny servery, které povolují publikování.",
-  "next.posting.help.profileServers":
-    "Servery, na které publikují úlohy profilu, v tomto pořadí. Pokud není vybrán žádný, použijí se podle priority všechny servery, které povolují publikování.",
   "next.posting.renamedTitle.one": "{{count}} soubor dostane změněný název",
   "next.posting.renamedTitle.few": "{{count}} soubory dostanou změněný název",
   "next.posting.renamedTitle.many": "{{count}} souboru dostane změněný název",
@@ -3793,8 +3735,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.leftOutTitle.few": "{{count}} systémové soubory vynechány",
   "next.posting.leftOutTitle.many": "{{count}} systémového souboru vynecháno",
   "next.posting.leftOutTitle.other": "{{count}} systémových souborů vynecháno",
-  "next.posting.leftOutNote":
-    "Soubory, které operační systém ukládá vedle vašich, například .DS_Store nebo Thumbs.db, se nepublikují.",
   "next.posting.planFolders": "Složky",
   "next.posting.planFoldersKept":
     "Soubory se publikují pod vlastními názvy; jejich složky zachová jen sada pro obnovu nebo archiv.",

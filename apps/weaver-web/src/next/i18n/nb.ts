@@ -3427,12 +3427,10 @@ export const nextNb: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Opplastinger",
   "next.posting.saveFailed": "Postingsinnstillingen kunne ikke lagres.",
-  "next.posting.note": "Filer til Usenet, eller en ny torrent",
   "next.posting.tab.settings": "Standardverdier og profiler",
   "next.posting.jobs": "Opplastingsjobber",
   "next.posting.listFailed": "Opplastingsjobbene kunne ikke leses.",
   "next.posting.emptyTitle": "Ingen opplastingsjobber",
-  "next.posting.emptyBody": "En jobb du starter, vises her.",
   "next.posting.loadMore": "Last inn flere",
   "next.posting.allStatuses": "Alle statuser",
   "next.posting.statusFilter": "Status",
@@ -3503,23 +3501,6 @@ export const nextNb: LocaleDictionary = {
     "Sporerens kopi deler nå i stedet for den lagde torrenten.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Deler allerede: sporerens sporere ble lagt til den.",
-  "next.posting.help.torrentSource":
-    "En fil eller mappe i en mappe som nedlastinger kan lagres i.",
-  "next.posting.help.torrentFormat":
-    "Hybridtorrenter kan åpnes i både v1- og v2-klienter.",
-  "next.posting.help.torrentPieceSize":
-    "«Automatisk» velger en ut fra størrelsen på innholdet.",
-  "next.posting.help.torrentPrivate":
-    "En privat torrent bruker bare sporerne sine: ingen DHT, likemannsutveksling eller lokal oppdagelse.",
-  "next.posting.help.torrentTrackers":
-    "Én annonserings-URL per linje; en tom linje starter neste nivå.",
-  "next.posting.help.torrentWebSeeds": "Én URL per linje.",
-  "next.posting.help.torrentInfoSource":
-    "Skrives inn i torrentens info, slik at en torrent som er laget for én sporer, får sin egen info-hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Filer og mapper med navn som begynner med punktum, tas ikke med.",
-  "next.posting.help.torrentStartSeeding":
-    "Del den lagde torrenten der kilden ligger.",
   "next.posting.backToJobs": "Tilbake til jobber",
   "next.posting.jobFailed": "Opplastingsjobben kunne ikke leses.",
   "next.posting.jobGone": "Fant ikke jobben",
@@ -3550,8 +3531,6 @@ export const nextNb: LocaleDictionary = {
     "Alle servertilkoblinger er i bruk; venter på en",
   "next.posting.elapsed": "Medgått tid",
   "next.posting.firstRunTitle": "Før den første jobben",
-  "next.posting.firstRunNote":
-    "Alle jobber trenger nyhetsgrupper og en From-adresse. Oppgi dem her for denne jobben, og lagre dem som standardverdiene dine, så trenger du bare å oppgi dem én gang.",
   "next.posting.saveAsDefaults": "Lagre som mine standardverdier",
   "next.posting.saveAsProfile": "Lagre som profil",
   "next.posting.savedDefaults": "Standardverdiene er lagret.",
@@ -3567,7 +3546,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.noProfile": "Ingen profil",
   "next.posting.newJob": "Ny jobb",
   "next.posting.overrides": "Innstillinger for denne jobben",
-  "next.posting.overridesNote": "hvert felt viser hvor verdien kommer fra",
   "next.posting.plan": "Forhåndsvisning",
   "next.posting.planFiles": "Filer",
   "next.posting.planArticles": "Artikler",
@@ -3584,8 +3562,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.keepJob": "Behold jobb",
   "next.posting.cancelBody":
     "Avbryte {{name}}? Klargjøringsfilene slettes. Artikler som allerede er postet, blir liggende på serverne.",
-  "next.posting.firstRunNoteJob":
-    "Alle jobber trenger nyhetsgrupper og en From-adresse. Oppgi dem her for denne jobben; en admin-nøkkel kan lagre dem som standardverdier.",
   "next.posting.planEmptyFiles.one": "{{count}} fil",
   "next.posting.planEmptyFiles.other": "{{count}} filer",
   "next.posting.planEmptyFolders.one": "{{count}} mappe",
@@ -3602,29 +3578,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.preview": "Forhåndsvis",
   "next.posting.start": "Start",
   "next.posting.profileName": "Profilnavn",
-  "next.posting.help.name": "Navnet på jobben, slik det vises i listen.",
-  "next.posting.help.baseDir":
-    "Mappen inndataene ligger i; postede navn er relative til den.",
-  "next.posting.help.inputs":
-    "Filer og mapper i basismappen; en mappe postes med alt innholdet.",
-  "next.posting.help.profile":
-    "Et lagret sett med innstillinger som jobben starter fra.",
-  "next.posting.help.groups":
-    "Nyhetsgruppene det skal postes til, skilt med komma.",
-  "next.posting.help.from": "From-headeren i alle artikler.",
-  "next.posting.help.domain": "Domenet i Message-ID-ene til artiklene.",
-  "next.posting.help.obfuscation":
-    "«Ingen» poster navnene som de er; «Navn» skjuler filnavn i emnefeltene; «Full» skjuler emner, avsendere og Message-ID-er.",
-  "next.posting.help.articleBytes": "Antall byte innhold i én artikkel.",
-  "next.posting.help.lineLength": "Linjelengden for yEnc.",
-  "next.posting.help.check": "Om postede artikler kontrolleres på serveren.",
-  "next.posting.help.checkDelayMs":
-    "Hvor lenge det skal ventes før kontrollen, i millisekunder.",
-  "next.posting.help.recovery": "Gjenopprettingssettet som postes med filene.",
-  "next.posting.help.packaging":
-    "«Direkte» poster hver fil som den er; 7z pakker dem i ett arkiv som postes i stedet, med gjenopprettingssettet laget over arkivet.",
-  "next.posting.help.laneCount":
-    "Det høyeste antallet tilkoblinger jobben poster på samtidig.",
   "next.posting.field.groups": "Nyhetsgrupper",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Domene for Message-ID",
@@ -3636,10 +3589,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.field.recovery": "Gjenoppretting",
   "next.posting.field.packaging": "Pakking",
   "next.posting.field.compress": "Komprimer",
-  "next.posting.help.compress":
-    "Om en 7z-jobb komprimerer filene sine; av lagrer hver fil som den er.",
-  "next.posting.compressNote":
-    "Filer som ikke kan komprimeres, lagres direkte; filer som kan komprimeres, lagres med LZMA2 nivå 3",
   "next.posting.field.laneCount": "Tilkoblinger",
   "next.posting.layer.JOB": "Angitt for denne jobben",
   "next.posting.layer.PROFILE": "Fra profilen",
@@ -3661,8 +3610,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z-arkiv",
   "next.posting.reset": "Tilbakestill",
   "next.posting.defaults": "Mine standardverdier",
-  "next.posting.defaultsNote":
-    "brukes av alle jobber med mindre profilen eller jobben angir et felt",
   "next.posting.profiles": "Profiler",
   "next.posting.addProfile": "Legg til profil",
   "next.posting.noProfiles": "Ingen profiler lagret.",
@@ -3725,10 +3672,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.serverOff": "Server slått av",
   "next.posting.enablePosting": "Tillat posting",
   "next.posting.serverGone": "Server {{id}}, slettet",
-  "next.posting.help.servers":
-    "Serverne jobben poster til, i denne rekkefølgen. Når ingen er valgt, brukes alle servere som tillater posting, etter prioritet.",
-  "next.posting.help.profileServers":
-    "Serverne profilens jobber poster til, i denne rekkefølgen. Når ingen er valgt, brukes alle servere som tillater posting, etter prioritet.",
   "next.posting.renamedTitle.one": "{{count}} fil får et endret navn",
   "next.posting.renamedTitle.other": "{{count}} filer får et endret navn",
   "next.posting.renamedMore.one": "{{count}} til, ikke vist",
@@ -3745,8 +3688,6 @@ export const nextNb: LocaleDictionary = {
     "I gjenopprettingssettet eller arkivet: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} systemfil utelatt",
   "next.posting.leftOutTitle.other": "{{count}} systemfiler utelatt",
-  "next.posting.leftOutNote":
-    "Filer operativsystemet legger ved siden av dine, som .DS_Store eller Thumbs.db, postes ikke.",
   "next.posting.planFolders": "Mapper",
   "next.posting.planFoldersKept":
     "Filer postes under sine egne navn; bare gjenopprettingssettet eller arkivet beholder mappene deres.",

@@ -3533,12 +3533,10 @@ export const nextRu: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Публикация",
   "next.posting.saveFailed": "Не удалось сохранить настройку публикации.",
-  "next.posting.note": "Файлы в Usenet или новый торрент",
   "next.posting.tab.settings": "Значения по умолчанию и профили",
   "next.posting.jobs": "Задания публикации",
   "next.posting.listFailed": "Не удалось прочитать задания публикации.",
   "next.posting.emptyTitle": "Заданий публикации нет",
-  "next.posting.emptyBody": "Здесь появится запущенное вами задание.",
   "next.posting.loadMore": "Показать ещё",
   "next.posting.allStatuses": "Все состояния",
   "next.posting.statusFilter": "Состояние",
@@ -3608,23 +3606,6 @@ export const nextRu: LocaleDictionary = {
     "Теперь вместо созданного торрента раздаётся копия трекера.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Уже раздаётся: к нему добавлены трекеры из файла трекера.",
-  "next.posting.help.torrentSource":
-    "Файл или папка внутри папки, в которую можно сохранять загрузки.",
-  "next.posting.help.torrentFormat":
-    "Гибридные торренты открываются и в клиентах v1, и в клиентах v2.",
-  "next.posting.help.torrentPieceSize":
-    "«Автоматически» выбирает размер по объёму содержимого.",
-  "next.posting.help.torrentPrivate":
-    "Частный торрент использует только свои трекеры: без DHT, обмена пирами и обнаружения локальных пиров.",
-  "next.posting.help.torrentTrackers":
-    "Один адрес анонса на строку; пустая строка начинает следующий уровень.",
-  "next.posting.help.torrentWebSeeds": "Один адрес на строку.",
-  "next.posting.help.torrentInfoSource":
-    "Записывается в info торрента, поэтому торрент, созданный для одного трекера, получает собственный инфо-хеш.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Файлы и папки, имена которых начинаются с точки, не включаются.",
-  "next.posting.help.torrentStartSeeding":
-    "Раздавать созданный торрент из места, где лежит его источник.",
   "next.posting.backToJobs": "К заданиям",
   "next.posting.jobFailed": "Не удалось прочитать задание публикации.",
   "next.posting.jobGone": "Задание не найдено",
@@ -3654,8 +3635,6 @@ export const nextRu: LocaleDictionary = {
     "Все соединения с сервером заняты; ожидание свободного",
   "next.posting.elapsed": "Прошло",
   "next.posting.firstRunTitle": "Перед первым заданием",
-  "next.posting.firstRunNote":
-    "Каждому заданию нужны группы новостей и адрес отправителя (From). Укажите их здесь для этого задания и сохраните как значения по умолчанию, чтобы указывать их только один раз.",
   "next.posting.saveAsDefaults": "Сохранить как мои значения по умолчанию",
   "next.posting.saveAsProfile": "Сохранить как профиль",
   "next.posting.savedDefaults": "Значения по умолчанию сохранены.",
@@ -3671,7 +3650,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.noProfile": "Без профиля",
   "next.posting.newJob": "Новое задание",
   "next.posting.overrides": "Настройки этого задания",
-  "next.posting.overridesNote": "у каждого поля указано, откуда взято значение",
   "next.posting.plan": "Предпросмотр",
   "next.posting.planFiles": "Файлы",
   "next.posting.planArticles": "Статьи",
@@ -3688,8 +3666,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.keepJob": "Оставить задание",
   "next.posting.cancelBody":
     "Отменить {{name}}? Его промежуточные файлы будут удалены. Уже опубликованные статьи останутся на серверах.",
-  "next.posting.firstRunNoteJob":
-    "Каждому заданию нужны группы новостей и адрес отправителя (From). Укажите их здесь для этого задания; ключ администратора может сохранить их как значения по умолчанию.",
   "next.posting.planEmptyFiles.one": "{{count}} файл",
   "next.posting.planEmptyFiles.other": "{{count}} файлов",
   "next.posting.planEmptyFiles.few": "{{count}} файла",
@@ -3710,28 +3686,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.preview": "Предпросмотр",
   "next.posting.start": "Начать",
   "next.posting.profileName": "Имя профиля",
-  "next.posting.help.name": "Имя задания, показываемое в списке.",
-  "next.posting.help.baseDir":
-    "Папка, в которой лежат входные данные; публикуемые имена указываются относительно неё.",
-  "next.posting.help.inputs":
-    "Файлы и папки внутри базовой папки; папка публикуется со всем содержимым.",
-  "next.posting.help.profile":
-    "Сохранённый набор настроек, с которого начинается задание.",
-  "next.posting.help.groups": "Группы новостей для публикации, через запятую.",
-  "next.posting.help.from": "Заголовок From каждой статьи.",
-  "next.posting.help.domain": "Домен в Message-ID статей.",
-  "next.posting.help.obfuscation":
-    "«Нет» публикует имена как есть; «Имена» скрывает имена файлов в темах; «Полная» скрывает темы, авторов и Message-ID.",
-  "next.posting.help.articleBytes": "Объём содержимого одной статьи в байтах.",
-  "next.posting.help.lineLength": "Длина строки yEnc.",
-  "next.posting.help.check": "Проверять ли опубликованные статьи на сервере.",
-  "next.posting.help.checkDelayMs":
-    "Сколько ждать перед проверкой, в миллисекундах.",
-  "next.posting.help.recovery": "Набор восстановления, публикуемый с файлами.",
-  "next.posting.help.packaging":
-    "«Напрямую» публикует каждый файл как есть; 7z упаковывает их в один архив, который публикуется вместо них, а набор восстановления создаётся для архива.",
-  "next.posting.help.laneCount":
-    "Максимум соединений, которые задание использует одновременно.",
   "next.posting.field.groups": "Группы новостей",
   "next.posting.field.from": "От (From)",
   "next.posting.field.domain": "Домен Message-ID",
@@ -3743,10 +3697,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.field.recovery": "Восстановление",
   "next.posting.field.packaging": "Упаковка",
   "next.posting.field.compress": "Сжимать",
-  "next.posting.help.compress":
-    "Сжимает ли задание 7z свои файлы; если выключено, каждый файл сохраняется как есть.",
-  "next.posting.compressNote":
-    "Несжимаемые файлы сохраняются напрямую; сжимаемые — с LZMA2 уровня 3",
   "next.posting.field.laneCount": "Соединения",
   "next.posting.layer.JOB": "Задано для этого задания",
   "next.posting.layer.PROFILE": "Из профиля",
@@ -3768,8 +3718,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Архив 7z",
   "next.posting.reset": "Сбросить",
   "next.posting.defaults": "Мои значения по умолчанию",
-  "next.posting.defaultsNote":
-    "используются каждым заданием, если поле не задано его профилем или самим заданием",
   "next.posting.profiles": "Профили",
   "next.posting.addProfile": "Добавить профиль",
   "next.posting.noProfiles": "Сохранённых профилей нет.",
@@ -3832,10 +3780,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.serverOff": "Сервер отключён",
   "next.posting.enablePosting": "Разрешить публикацию",
   "next.posting.serverGone": "Сервер {{id}}, удалён",
-  "next.posting.help.servers":
-    "Серверы, на которые публикует задание, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
-  "next.posting.help.profileServers":
-    "Серверы, на которые публикуют задания профиля, в этом порядке. Если не выбран ни один, используются все серверы, разрешающие публикацию, по приоритету.",
   "next.posting.renamedTitle.one": "{{count}} файл получит изменённое имя",
   "next.posting.renamedTitle.few": "{{count}} файла получат изменённое имя",
   "next.posting.renamedTitle.many": "{{count}} файлов получат изменённое имя",
@@ -3857,8 +3801,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.leftOutTitle.few": "Пропущено {{count}} системных файла",
   "next.posting.leftOutTitle.many": "Пропущено {{count}} системных файлов",
   "next.posting.leftOutTitle.other": "Пропущено {{count}} системного файла",
-  "next.posting.leftOutNote":
-    "Файлы, которые операционная система хранит рядом с вашими, например .DS_Store или Thumbs.db, не публикуются.",
   "next.posting.planFolders": "Папки",
   "next.posting.planFoldersKept":
     "Файлы публикуются под собственными именами; их папки сохраняет только набор восстановления или архив.",

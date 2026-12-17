@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  compressOn,
   EMPTY_LAYER,
   EMPTY_TORRENT_DRAFT,
   offeredKinds,
@@ -251,39 +250,6 @@ test("a job needs groups and a From from some layer before it starts", () => {
   assert.deepEqual(
     missingRequired(layer({ groups: [], from: "x@y.invalid" }), null, null),
     ["groups"],
-  );
-});
-
-test("compress resolves through the layers to the server's built-in off", () => {
-  assert.equal(compressOn(EMPTY_LAYER, null, null), false);
-  assert.equal(compressOn(EMPTY_LAYER, null, layer({ compress: true })), true);
-  assert.equal(compressOn(EMPTY_LAYER, layer({ compress: true }), null), true);
-  assert.equal(
-    compressOn(layer({ compress: true }), layer({ compress: false }), null),
-    true,
-  );
-  assert.equal(
-    compressOn(
-      layer({ compress: false }),
-      layer({ compress: true }),
-      layer({ compress: true }),
-    ),
-    false,
-  );
-  assert.equal(
-    compressOn(
-      EMPTY_LAYER,
-      layer({ compress: false }),
-      layer({ compress: true }),
-    ),
-    false,
-  );
-});
-
-test("the compress callout says how members are stored", () => {
-  assert.equal(
-    nextEn["next.posting.compressNote"],
-    "Incompressible members are stored directly; compressible members are stored with LZMA2 level 3",
   );
 });
 

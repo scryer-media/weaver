@@ -3431,12 +3431,10 @@ export const nextTr: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Yüklemeler",
   "next.posting.saveFailed": "Yükleme ayarı kaydedilemedi.",
-  "next.posting.note": "Usenet'e dosyalar ya da yeni bir torrent",
   "next.posting.tab.settings": "Varsayılanlar ve profiller",
   "next.posting.jobs": "Yükleme işleri",
   "next.posting.listFailed": "Yükleme işleri okunamadı.",
   "next.posting.emptyTitle": "Yükleme işi yok",
-  "next.posting.emptyBody": "Başlattığınız bir iş burada görünür.",
   "next.posting.loadMore": "Daha fazla yükle",
   "next.posting.allStatuses": "Tüm durumlar",
   "next.posting.statusFilter": "Durum",
@@ -3507,23 +3505,6 @@ export const nextTr: LocaleDictionary = {
     "Artık oluşturulan torrentin yerine izleyicinin kopyası gönderiliyor.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Zaten gönderiliyor: izleyicinin izleyicileri ona eklendi.",
-  "next.posting.help.torrentSource":
-    "İndirmelerin kaydedilebileceği bir klasörün içindeki bir dosya veya klasör.",
-  "next.posting.help.torrentFormat":
-    "Karma torrentler hem v1 hem v2 istemcilerinde açılır.",
-  "next.posting.help.torrentPieceSize":
-    "Otomatik, içeriğin boyutuna göre birini seçer.",
-  "next.posting.help.torrentPrivate":
-    "Özel bir torrent yalnızca kendi izleyicilerini kullanır: DHT, eş değişimi veya yerel keşif yok.",
-  "next.posting.help.torrentTrackers":
-    "Her satıra bir duyuru URL'si; boş bir satır sonraki katmanı başlatır.",
-  "next.posting.help.torrentWebSeeds": "Her satıra bir URL.",
-  "next.posting.help.torrentInfoSource":
-    "Torrentin bilgi bölümüne yazılır; bu, bir izleyici için yapılan torrente kendi bilgi adreslemesini verir.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Adı nokta ile başlayan dosya ve klasörler dahil edilmez.",
-  "next.posting.help.torrentStartSeeding":
-    "Oluşturulan torrenti kaynağının bulunduğu yerden gönder.",
   "next.posting.backToJobs": "İşlere dön",
   "next.posting.jobFailed": "Yükleme işi okunamadı.",
   "next.posting.jobGone": "İş bulunamadı",
@@ -3553,8 +3534,6 @@ export const nextTr: LocaleDictionary = {
     "Tüm sunucu bağlantıları kullanımda; biri bekleniyor",
   "next.posting.elapsed": "Geçen süre",
   "next.posting.firstRunTitle": "İlk işten önce",
-  "next.posting.firstRunNote":
-    "Her iş haber grupları ve bir From adresi gerektirir. Bunları burada bu iş için verin ve yalnızca bir kez vermek için varsayılanlarınız olarak kaydedin.",
   "next.posting.saveAsDefaults": "Varsayılanlarım olarak kaydet",
   "next.posting.saveAsProfile": "Profil olarak kaydet",
   "next.posting.savedDefaults": "Varsayılanlar kaydedildi.",
@@ -3570,7 +3549,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.noProfile": "Profil yok",
   "next.posting.newJob": "Yeni iş",
   "next.posting.overrides": "Bu işin ayarları",
-  "next.posting.overridesNote": "her alan değerinin nereden geldiğini gösterir",
   "next.posting.plan": "Önizleme",
   "next.posting.planFiles": "Dosyalar",
   "next.posting.planArticles": "Makaleler",
@@ -3587,8 +3565,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.keepJob": "İşi tut",
   "next.posting.cancelBody":
     "“{{name}}” iptal edilsin mi? Hazırlık dosyaları silinir. Zaten yüklenmiş makaleler sunucularda kalır.",
-  "next.posting.firstRunNoteJob":
-    "Her iş haber grupları ve bir From adresi gerektirir. Bunları burada bu iş için verin; bir yönetici anahtarı bunları varsayılan olarak kaydedebilir.",
   "next.posting.planEmptyFiles.one": "{{count}} dosya",
   "next.posting.planEmptyFiles.other": "{{count}} dosya",
   "next.posting.planEmptyFolders.one": "{{count}} klasör",
@@ -3605,28 +3581,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.preview": "Önizle",
   "next.posting.start": "Başlat",
   "next.posting.profileName": "Profil adı",
-  "next.posting.help.name": "İşin listede gösterilen adı.",
-  "next.posting.help.baseDir":
-    "Girdilerin bulunduğu klasör; yüklenen adlar ona göre görelidir.",
-  "next.posting.help.inputs":
-    "Temel klasörün içindeki dosyalar ve klasörler; bir klasör içindeki her şeyle birlikte yüklenir.",
-  "next.posting.help.profile": "İşin başladığı kayıtlı ayar kümesi.",
-  "next.posting.help.groups": "Yüklenecek haber grupları, virgülle ayrılmış.",
-  "next.posting.help.from": "Her makalenin From başlığı.",
-  "next.posting.help.domain": "Makalelerin Message-ID'lerindeki alan adı.",
-  "next.posting.help.obfuscation":
-    "Yok, adları olduğu gibi yükler; Adlar, konulardaki dosya adlarını gizler; Tam, konuları, gönderenleri ve Message-ID'leri gizler.",
-  "next.posting.help.articleBytes": "Bir makalenin içerik baytları.",
-  "next.posting.help.lineLength": "yEnc satır uzunluğu.",
-  "next.posting.help.check":
-    "Yüklenen makalelerin sunucuda denetlenip denetlenmeyeceği.",
-  "next.posting.help.checkDelayMs":
-    "Denetlemeden önce ne kadar bekleneceği, milisaniye cinsinden.",
-  "next.posting.help.recovery": "Dosyalarla birlikte yüklenen kurtarma kümesi.",
-  "next.posting.help.packaging":
-    "Doğrudan, her dosyayı olduğu gibi yükler; 7z onları tek bir arşive paketler ve onların yerine yükler, kurtarma kümesi arşiv üzerinden oluşturulur.",
-  "next.posting.help.laneCount":
-    "İşin aynı anda yükleme yaptığı en fazla bağlantı sayısı.",
   "next.posting.field.groups": "Haber grupları",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID alan adı",
@@ -3638,10 +3592,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.field.recovery": "Kurtarma",
   "next.posting.field.packaging": "Paketleme",
   "next.posting.field.compress": "Sıkıştır",
-  "next.posting.help.compress":
-    "Bir 7z işinin dosyalarını sıkıştırıp sıkıştırmayacağı; kapalıyken her dosya olduğu gibi saklanır.",
-  "next.posting.compressNote":
-    "Sıkıştırılamayan öğeler doğrudan saklanır; sıkıştırılabilen öğeler LZMA2 düzey 3 ile saklanır",
   "next.posting.field.laneCount": "Bağlantılar",
   "next.posting.layer.JOB": "Bu iş için ayarlandı",
   "next.posting.layer.PROFILE": "Profilden",
@@ -3663,8 +3613,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z arşivi",
   "next.posting.reset": "Sıfırla",
   "next.posting.defaults": "Varsayılanlarım",
-  "next.posting.defaultsNote":
-    "profili veya işin kendisi bir alanı ayarlamadıkça her iş tarafından kullanılır",
   "next.posting.profiles": "Profiller",
   "next.posting.addProfile": "Profil ekle",
   "next.posting.noProfiles": "Kayıtlı profil yok.",
@@ -3727,10 +3675,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.serverOff": "Sunucu kapalı",
   "next.posting.enablePosting": "Yüklemeye izin ver",
   "next.posting.serverGone": "Sunucu {{id}}, silindi",
-  "next.posting.help.servers":
-    "İşin yükleme yaptığı sunucular, bu sırayla. Hiçbiri seçilmezse yüklemeye izin veren tüm sunucular önceliğe göre kullanılır.",
-  "next.posting.help.profileServers":
-    "Profilin işlerinin yükleme yaptığı sunucular, bu sırayla. Hiçbiri seçilmezse yüklemeye izin veren tüm sunucular önceliğe göre kullanılır.",
   "next.posting.renamedTitle.one": "{{count}} dosyanın adı değişecek",
   "next.posting.renamedTitle.other": "{{count}} dosyanın adı değişecek",
   "next.posting.renamedMore.one": "{{count}} tane daha, listelenmedi",
@@ -3748,8 +3692,6 @@ export const nextTr: LocaleDictionary = {
     "{{count}} sistem dosyası dışarıda bırakıldı",
   "next.posting.leftOutTitle.other":
     "{{count}} sistem dosyası dışarıda bırakıldı",
-  "next.posting.leftOutNote":
-    "İşletim sisteminin dosyalarınızın yanında tuttuğu .DS_Store veya Thumbs.db gibi dosyalar yüklenmez.",
   "next.posting.planFolders": "Klasörler",
   "next.posting.planFoldersKept":
     "Dosyalar kendi adlarıyla yüklenir; klasörlerini yalnızca kurtarma kümesi veya arşiv korur.",

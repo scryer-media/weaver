@@ -3386,12 +3386,10 @@ export const nextEn: LocaleDictionary = {
   // Posting
   "next.nav.upload": "Uploads",
   "next.posting.saveFailed": "The posting setting could not be saved.",
-  "next.posting.note": "Files to Usenet, or a new torrent",
   "next.posting.tab.settings": "Defaults and profiles",
   "next.posting.jobs": "Upload jobs",
   "next.posting.listFailed": "The upload jobs could not be read.",
   "next.posting.emptyTitle": "No upload jobs",
-  "next.posting.emptyBody": "A job you start shows here.",
   "next.posting.loadMore": "Load more",
   "next.posting.allStatuses": "All statuses",
   "next.posting.statusFilter": "Status",
@@ -3462,23 +3460,6 @@ export const nextEn: LocaleDictionary = {
     "The tracker's copy now seeds in place of the made torrent.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Already seeding: the tracker's trackers were added to it.",
-  "next.posting.help.torrentSource":
-    "A file or folder inside a folder downloads may be saved to.",
-  "next.posting.help.torrentFormat":
-    "Hybrid torrents open in both v1 and v2 clients.",
-  "next.posting.help.torrentPieceSize":
-    "Automatic picks one from the payload's size.",
-  "next.posting.help.torrentPrivate":
-    "A private torrent uses its trackers only: no DHT, peer exchange or local discovery.",
-  "next.posting.help.torrentTrackers":
-    "One announce URL per line; a blank line starts the next tier.",
-  "next.posting.help.torrentWebSeeds": "One URL per line.",
-  "next.posting.help.torrentInfoSource":
-    "Written into the torrent's info, which gives a torrent made for one tracker its own info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Files and folders whose names start with a dot are not included.",
-  "next.posting.help.torrentStartSeeding":
-    "Seed the made torrent where its source lies.",
   "next.posting.backToJobs": "Back to jobs",
   "next.posting.jobFailed": "The upload job could not be read.",
   "next.posting.jobGone": "Job not found",
@@ -3546,8 +3527,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.stage.CHECK": "Checking",
   "next.posting.elapsed": "Elapsed",
   "next.posting.firstRunTitle": "Before the first job",
-  "next.posting.firstRunNote":
-    "Every job needs newsgroups and a From address. Give them here for this job, and save them as your defaults to give them only once.",
   "next.posting.saveAsDefaults": "Save as my defaults",
   "next.posting.saveAsProfile": "Save as profile",
   "next.posting.savedDefaults": "Defaults saved.",
@@ -3563,7 +3542,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.noProfile": "No profile",
   "next.posting.newJob": "New job",
   "next.posting.overrides": "Settings for this job",
-  "next.posting.overridesNote": "each field says where its value comes from",
   "next.posting.plan": "Preview",
   "next.posting.planFiles": "Files",
   "next.posting.planArticles": "Articles",
@@ -3581,10 +3559,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.serverOff": "Server disabled",
   "next.posting.enablePosting": "Enable posting",
   "next.posting.serverGone": "Server {{id}}, deleted",
-  "next.posting.help.servers":
-    "The servers the job posts to, in this order. With none chosen, every server that allows posting, by priority.",
-  "next.posting.help.profileServers":
-    "The servers the profile's jobs post to, in this order. With none chosen, every server that allows posting, by priority.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Empty entries",
   "next.posting.planEmptyPacked":
@@ -3596,8 +3570,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.keepJob": "Keep job",
   "next.posting.cancelBody":
     "Cancel {{name}}? Its staging files are deleted. Articles already posted stay on the servers.",
-  "next.posting.firstRunNoteJob":
-    "Every job needs newsgroups and a From address. Give them here for this job; an admin key can save them as the defaults.",
   "next.posting.planEmptyFiles.one": "{{count}} file",
   "next.posting.planEmptyFiles.other": "{{count}} files",
   "next.posting.planEmptyFolders.one": "{{count}} folder",
@@ -3617,8 +3589,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.renameSetName": "In the recovery set or archive: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} system file left out",
   "next.posting.leftOutTitle.other": "{{count}} system files left out",
-  "next.posting.leftOutNote":
-    "Files the operating system keeps beside yours, such as .DS_Store or Thumbs.db, are not posted.",
   "next.posting.planFolders": "Folders",
   "next.posting.planFoldersKept":
     "Files are posted under their own names; only the recovery set or archive keeps their folders.",
@@ -3636,28 +3606,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.preview": "Preview",
   "next.posting.start": "Start",
   "next.posting.profileName": "Profile name",
-  "next.posting.help.name": "The job's name, shown in the list.",
-  "next.posting.help.baseDir":
-    "The folder the inputs are in; posted names are relative to it.",
-  "next.posting.help.inputs":
-    "Files and folders inside the base folder; a folder is posted with everything in it.",
-  "next.posting.help.profile": "A saved set of settings the job starts from.",
-  "next.posting.help.groups": "The newsgroups to post to, separated by commas.",
-  "next.posting.help.from": "The From header of every article.",
-  "next.posting.help.domain": "The domain of the articles' Message-IDs.",
-  "next.posting.help.obfuscation":
-    "None posts names as they are; Names hides file names in subjects; Full hides subjects, posters and Message-IDs.",
-  "next.posting.help.articleBytes": "The payload bytes of one article.",
-  "next.posting.help.lineLength": "The yEnc line length.",
-  "next.posting.help.check":
-    "Whether posted articles are checked on the server.",
-  "next.posting.help.checkDelayMs":
-    "How long to wait before checking, in milliseconds.",
-  "next.posting.help.recovery": "The recovery set posted with the files.",
-  "next.posting.help.packaging":
-    "Direct posts each file as it is; 7z packs them into one archive, posted in their place, with the recovery set made over the archive.",
-  "next.posting.help.laneCount":
-    "The most connections the job posts on at once.",
   "next.posting.field.groups": "Newsgroups",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID domain",
@@ -3669,10 +3617,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.field.recovery": "Recovery",
   "next.posting.field.packaging": "Packaging",
   "next.posting.field.compress": "Compress",
-  "next.posting.help.compress":
-    "Whether a 7z job compresses its files; off stores every file as it is.",
-  "next.posting.compressNote":
-    "Incompressible members are stored directly; compressible members are stored with LZMA2 level 3",
   "next.posting.field.laneCount": "Connections",
   "next.posting.layer.JOB": "Set for this job",
   "next.posting.layer.PROFILE": "From the profile",
@@ -3694,8 +3638,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z archive",
   "next.posting.reset": "Reset",
   "next.posting.defaults": "My defaults",
-  "next.posting.defaultsNote":
-    "used by every job unless its profile or the job sets a field",
   "next.posting.profiles": "Profiles",
   "next.posting.addProfile": "Add profile",
   "next.posting.noProfiles": "No profiles saved.",

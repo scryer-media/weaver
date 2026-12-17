@@ -3209,12 +3209,10 @@ export const nextZhHk: LocaleDictionary = {
   // Posting
   "next.nav.upload": "上載",
   "next.posting.saveFailed": "無法儲存發佈設定。",
-  "next.posting.note": "將檔案發佈到 Usenet，或建立新 Torrent",
   "next.posting.tab.settings": "預設值及設定檔",
   "next.posting.jobs": "上載工作",
   "next.posting.listFailed": "無法讀取上載工作。",
   "next.posting.emptyTitle": "沒有上載工作",
-  "next.posting.emptyBody": "您開始的工作會在此顯示。",
   "next.posting.loadMore": "載入更多",
   "next.posting.allStatuses": "所有狀態",
   "next.posting.statusFilter": "狀態",
@@ -3283,20 +3281,6 @@ export const nextZhHk: LocaleDictionary = {
     "追蹤器的副本現已取代所建立的 Torrent 做種。",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "已在做種：已將追蹤器所提供 .torrent 中的追蹤器加入其中。",
-  "next.posting.help.torrentSource": "位於可儲存下載的資料夾內的檔案或資料夾。",
-  "next.posting.help.torrentFormat":
-    "混合 Torrent 可在 v1 及 v2 用戶端中開啟。",
-  "next.posting.help.torrentPieceSize": "「自動」會按內容大小選擇。",
-  "next.posting.help.torrentPrivate":
-    "私人 Torrent 只使用其追蹤器：不使用 DHT、同路人交換或本地同路人發現。",
-  "next.posting.help.torrentTrackers": "每行一個公告 URL；空行會開始下一層。",
-  "next.posting.help.torrentWebSeeds": "每行一個 URL。",
-  "next.posting.help.torrentInfoSource":
-    "會寫入 Torrent 的資訊中，讓為某個追蹤器建立的 Torrent 擁有自己的資訊雜湊值。",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "名稱以點開頭的檔案及資料夾不會包括在內。",
-  "next.posting.help.torrentStartSeeding":
-    "在來源所在位置為建立的 Torrent 做種。",
   "next.posting.backToJobs": "返回工作",
   "next.posting.jobFailed": "無法讀取上載工作。",
   "next.posting.jobGone": "找不到工作",
@@ -3326,8 +3310,6 @@ export const nextZhHk: LocaleDictionary = {
     "伺服器的所有連線都在使用中；正在等待",
   "next.posting.elapsed": "已用時間",
   "next.posting.firstRunTitle": "第一個工作之前",
-  "next.posting.firstRunNote":
-    "每個工作都需要新聞組及寄件者（From）地址。請在此為此工作填寫，並儲存為您的預設值，以後便不必再填。",
   "next.posting.saveAsDefaults": "儲存為我的預設值",
   "next.posting.saveAsProfile": "儲存為設定檔",
   "next.posting.savedDefaults": "已儲存預設值。",
@@ -3342,7 +3324,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.noProfile": "沒有設定檔",
   "next.posting.newJob": "新工作",
   "next.posting.overrides": "此工作的設定",
-  "next.posting.overridesNote": "每個欄位都會註明其數值來源",
   "next.posting.plan": "預覽",
   "next.posting.planFiles": "檔案",
   "next.posting.planArticles": "文章",
@@ -3359,8 +3340,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.keepJob": "保留工作",
   "next.posting.cancelBody":
     "要取消 {{name}} 嗎？其暫存檔案會被刪除。已發佈的文章會保留在伺服器上。",
-  "next.posting.firstRunNoteJob":
-    "每個工作都需要新聞組及寄件者（From）地址。請在此為此工作填寫；管理員密鑰可將它們儲存為預設值。",
   "next.posting.planEmptyFiles.one": "{{count}} 個檔案",
   "next.posting.planEmptyFiles.other": "{{count}} 個檔案",
   "next.posting.planEmptyFolders.one": "{{count}} 個資料夾",
@@ -3375,25 +3354,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.preview": "預覽",
   "next.posting.start": "開始",
   "next.posting.profileName": "設定檔名稱",
-  "next.posting.help.name": "工作的名稱，會在清單中顯示。",
-  "next.posting.help.baseDir":
-    "輸入項目所在的資料夾；發佈的名稱以此為相對路徑。",
-  "next.posting.help.inputs":
-    "基本資料夾內的檔案及資料夾；資料夾會連同其中所有內容一併發佈。",
-  "next.posting.help.profile": "工作開始時採用的已儲存設定組合。",
-  "next.posting.help.groups": "要發佈到的新聞組，以逗號分隔。",
-  "next.posting.help.from": "每篇文章的 From 標頭。",
-  "next.posting.help.domain": "文章 Message-ID 的網域。",
-  "next.posting.help.obfuscation":
-    "「無」會按原樣發佈名稱；「名稱」會在主旨中隱藏檔案名稱；「完整」會隱藏主旨、發佈者及 Message-ID。",
-  "next.posting.help.articleBytes": "一篇文章的內容位元組數。",
-  "next.posting.help.lineLength": "yEnc 行長度。",
-  "next.posting.help.check": "是否在伺服器上檢查已發佈的文章。",
-  "next.posting.help.checkDelayMs": "檢查前的等待時間（毫秒）。",
-  "next.posting.help.recovery": "隨檔案發佈的修復檔案組。",
-  "next.posting.help.packaging":
-    "「直接」會按原樣發佈每個檔案；「7z」會將它們封裝成一個壓縮檔來代替發佈，修復檔案組亦會針對該壓縮檔建立。",
-  "next.posting.help.laneCount": "工作同時發佈所用的最多連線數。",
   "next.posting.field.groups": "新聞組",
   "next.posting.field.from": "寄件者（From）",
   "next.posting.field.domain": "Message-ID 網域",
@@ -3405,10 +3365,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.field.recovery": "修復",
   "next.posting.field.packaging": "封裝方式",
   "next.posting.field.compress": "壓縮",
-  "next.posting.help.compress":
-    "7z 工作是否壓縮其檔案；關閉時每個檔案會按原樣儲存。",
-  "next.posting.compressNote":
-    "無法壓縮的成員會直接儲存；可壓縮的成員會以 LZMA2 第 3 級儲存",
   "next.posting.field.laneCount": "連線數",
   "next.posting.layer.JOB": "為此工作設定",
   "next.posting.layer.PROFILE": "來自設定檔",
@@ -3430,8 +3386,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z 壓縮檔",
   "next.posting.reset": "重設",
   "next.posting.defaults": "我的預設值",
-  "next.posting.defaultsNote":
-    "除非工作的設定檔或工作本身設定了某欄位，否則每個工作都會使用",
   "next.posting.profiles": "設定檔",
   "next.posting.addProfile": "新增設定檔",
   "next.posting.noProfiles": "沒有已儲存的設定檔。",
@@ -3489,10 +3443,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.serverOff": "伺服器已停用",
   "next.posting.enablePosting": "允許發佈",
   "next.posting.serverGone": "伺服器 {{id}}，已刪除",
-  "next.posting.help.servers":
-    "工作會按此次序發佈到這些伺服器。如沒有選擇，則按優先次序使用所有允許發佈的伺服器。",
-  "next.posting.help.profileServers":
-    "設定檔的工作會按此次序發佈到這些伺服器。如沒有選擇，則按優先次序使用所有允許發佈的伺服器。",
   "next.posting.renamedTitle.one": "{{count}} 個檔案的名稱會變更",
   "next.posting.renamedTitle.other": "{{count}} 個檔案的名稱會變更",
   "next.posting.renamedMore.one": "另有 {{count}} 個未列出",
@@ -3507,8 +3457,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.posting.renameSetName": "在復原檔案組或封存檔中：{{name}}",
   "next.posting.leftOutTitle.one": "已略過 {{count}} 個系統檔案",
   "next.posting.leftOutTitle.other": "已略過 {{count}} 個系統檔案",
-  "next.posting.leftOutNote":
-    "作業系統存放在您檔案旁的檔案（例如 .DS_Store 或 Thumbs.db）不會發佈。",
   "next.posting.planFolders": "資料夾",
   "next.posting.planFoldersKept":
     "檔案會以本身的名稱發佈；只有復原檔案組或封存檔會保留其資料夾。",

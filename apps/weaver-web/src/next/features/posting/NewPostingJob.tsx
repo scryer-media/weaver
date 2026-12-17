@@ -23,7 +23,6 @@ import {
   TextField,
 } from "../../components/controls";
 import { RowIconButton } from "../../components/rows";
-import { useTouchLayout } from "../../components/use-touch-layout";
 import { formatCount, formatSize } from "../../data/format";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
@@ -134,7 +133,6 @@ function FirstRun({
   onSaved: () => void;
 }) {
   const t = useTranslate();
-  const touch = useTouchLayout();
   // Newsgroups are typed as a list; the text is kept as typed between changes.
   const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
   const groupsShown =
@@ -152,7 +150,6 @@ function FirstRun({
     {
       id: "posting-first-groups",
       label: t("next.posting.field.groups"),
-      help: t("next.posting.help.groups"),
       control: {
         kind: "text",
         value: groupsShown,
@@ -166,7 +163,6 @@ function FirstRun({
     {
       id: "posting-first-from",
       label: t("next.posting.field.from"),
-      help: t("next.posting.help.from"),
       control: {
         kind: "text",
         value: from,
@@ -193,18 +189,7 @@ function FirstRun({
     onSaved();
   };
   return (
-    <DetailBlock
-      title={t("next.posting.firstRunTitle")}
-      note={
-        touch
-          ? undefined
-          : t(
-              admin
-                ? "next.posting.firstRunNote"
-                : "next.posting.firstRunNoteJob",
-            )
-      }
-    >
+    <DetailBlock title={t("next.posting.firstRunTitle")}>
       <FieldRows fields={fields} />
       {error ? (
         <p role="alert" className="pt-3 text-[12.5px] text-wv-error-text">
@@ -234,7 +219,6 @@ function FirstRun({
  */
 export function NewPostingJob({ admin }: { admin: boolean }) {
   const t = useTranslate();
-  const touch = useTouchLayout();
   const navigate = useNavigate();
   const client = useClient();
   const [{ data: layers, error: layersError }, reexecuteLayers] =
@@ -351,7 +335,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     {
       id: "posting-name",
       label: t("next.posting.name"),
-      help: t("next.posting.help.name"),
       control: {
         kind: "text",
         value: draft.name,
@@ -361,7 +344,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     {
       id: "posting-base",
       label: t("next.posting.baseDir"),
-      help: t("next.posting.help.baseDir"),
       control: {
         kind: "path",
         value: draft.baseDir,
@@ -372,7 +354,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     {
       id: "posting-inputs",
       label: t("next.posting.inputs"),
-      help: t("next.posting.help.inputs"),
       stacked: true,
       control: {
         kind: "custom",
@@ -424,7 +405,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     {
       id: "posting-profile",
       label: t("next.posting.profile"),
-      help: t("next.posting.help.profile"),
       control: {
         kind: "select",
         value: draft.profile ?? "",
@@ -443,7 +423,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           {
             id: "posting-servers",
             label: t("next.providers.servers"),
-            help: t("next.posting.help.servers"),
             stacked: true,
             control: {
               kind: "custom" as const,
@@ -491,10 +470,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
       <DetailBlock title={t("next.posting.newJob")}>
         <FieldRows fields={jobFields} />
       </DetailBlock>
-      <DetailBlock
-        title={t("next.posting.overrides")}
-        note={touch ? undefined : t("next.posting.overridesNote")}
-      >
+      <DetailBlock title={t("next.posting.overrides")}>
         <LayerFields
           value={draft.overrides}
           onChange={(overrides) => change({ overrides })}

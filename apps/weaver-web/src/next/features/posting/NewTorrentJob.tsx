@@ -97,7 +97,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-source",
       label: t("next.posting.torrent.source"),
-      help: t("next.posting.help.torrentSource"),
       stacked: true,
       control: {
         kind: "custom",
@@ -132,7 +131,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-format",
       label: t("next.posting.torrent.format"),
-      help: t("next.posting.help.torrentFormat"),
       control: {
         kind: "segmented",
         value: draft.format,
@@ -146,7 +144,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-piece-size",
       label: t("next.posting.torrent.pieceSize"),
-      help: t("next.posting.help.torrentPieceSize"),
       control: {
         kind: "select",
         value: draft.pieceLength === null ? "" : String(draft.pieceLength),
@@ -164,7 +161,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-private",
       label: t("next.posting.torrent.private"),
-      help: t("next.posting.help.torrentPrivate"),
       control: {
         kind: "toggle",
         value: draft.private,
@@ -174,7 +170,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-trackers",
       label: t("next.posting.torrent.trackers"),
-      help: t("next.posting.help.torrentTrackers"),
       stacked: true,
       control: {
         kind: "textarea",
@@ -187,7 +182,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-web-seeds",
       label: t("next.posting.torrent.webSeeds"),
-      help: t("next.posting.help.torrentWebSeeds"),
       stacked: true,
       control: {
         kind: "textarea",
@@ -209,7 +203,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-info-source",
       label: t("next.posting.torrent.infoSource"),
-      help: t("next.posting.help.torrentInfoSource"),
       control: {
         kind: "text",
         value: draft.source,
@@ -219,7 +212,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-ignore-dotfiles",
       label: t("next.posting.torrent.ignoreDotfiles"),
-      help: t("next.posting.help.torrentIgnoreDotfiles"),
       control: {
         kind: "toggle",
         value: draft.ignoreDotfiles,
@@ -229,7 +221,6 @@ export function NewTorrentJob() {
     {
       id: "torrent-start-seeding",
       label: t("next.posting.torrent.startSeeding"),
-      help: t("next.posting.help.torrentStartSeeding"),
       control: {
         kind: "toggle",
         value: draft.startSeeding,

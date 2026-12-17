@@ -187,7 +187,6 @@ function PostingScreen() {
   return (
     <NextShell
       title={t("next.nav.upload")}
-      note={t("next.posting.note")}
       controls={
         touch ? undefined : (
           <>

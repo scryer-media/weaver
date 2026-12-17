@@ -3523,13 +3523,11 @@ export const nextFr: LocaleDictionary = {
   "next.nav.upload": "Téléversements",
   "next.posting.saveFailed":
     "Le paramètre de publication n'a pas pu être enregistré.",
-  "next.posting.note": "fichiers vers Usenet ou nouveau torrent",
   "next.posting.tab.settings": "Valeurs par défaut et profils",
   "next.posting.jobs": "Tâches de publication",
   "next.posting.listFailed":
     "Les tâches de publication n'ont pas pu être lues.",
   "next.posting.emptyTitle": "Aucune tâche de publication",
-  "next.posting.emptyBody": "Une tâche que vous lancez apparaît ici.",
   "next.posting.loadMore": "Charger plus",
   "next.posting.allStatuses": "Tous les états",
   "next.posting.statusFilter": "État",
@@ -3600,23 +3598,6 @@ export const nextFr: LocaleDictionary = {
     "La copie du tracker est maintenant partagée à la place du torrent créé.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Déjà partagé : les trackers de la copie y ont été ajoutés.",
-  "next.posting.help.torrentSource":
-    "Un fichier ou dossier situé dans un dossier où les téléchargements peuvent être enregistrés.",
-  "next.posting.help.torrentFormat":
-    "Les torrents hybrides s’ouvrent dans les clients v1 et v2.",
-  "next.posting.help.torrentPieceSize":
-    "Automatique la choisit selon la taille des données.",
-  "next.posting.help.torrentPrivate":
-    "Un torrent privé n’utilise que ses trackers : ni DHT, ni échange de pairs, ni découverte de pairs sur le réseau local.",
-  "next.posting.help.torrentTrackers":
-    "Une URL d’annonce par ligne ; une ligne vide commence le niveau suivant.",
-  "next.posting.help.torrentWebSeeds": "Une URL par ligne.",
-  "next.posting.help.torrentInfoSource":
-    "Écrite dans les infos du torrent, elle donne à un torrent créé pour un tracker son propre info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Les fichiers et dossiers dont le nom commence par un point ne sont pas inclus.",
-  "next.posting.help.torrentStartSeeding":
-    "Partager le torrent créé là où se trouve sa source.",
   "next.posting.backToJobs": "Retour aux tâches",
   "next.posting.jobFailed": "La tâche de publication n'a pas pu être lue.",
   "next.posting.jobGone": "Tâche introuvable",
@@ -3687,8 +3668,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.stage.CHECK": "Vérification",
   "next.posting.elapsed": "Écoulé",
   "next.posting.firstRunTitle": "Avant la première tâche",
-  "next.posting.firstRunNote":
-    "Chaque tâche a besoin de groupes de discussion et d'une adresse From. Indiquez-les ici pour cette tâche, et enregistrez-les comme vos valeurs par défaut pour ne les indiquer qu'une fois.",
   "next.posting.saveAsDefaults": "Enregistrer comme mes valeurs par défaut",
   "next.posting.saveAsProfile": "Enregistrer comme profil",
   "next.posting.savedDefaults": "Valeurs par défaut enregistrées.",
@@ -3704,7 +3683,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.noProfile": "Aucun profil",
   "next.posting.newJob": "Nouvelle tâche",
   "next.posting.overrides": "Paramètres de cette tâche",
-  "next.posting.overridesNote": "chaque champ indique d'où vient sa valeur",
   "next.posting.plan": "Aperçu",
   "next.posting.planFiles": "Fichiers",
   "next.posting.planArticles": "Articles",
@@ -3723,37 +3701,9 @@ export const nextFr: LocaleDictionary = {
   "next.posting.serverOff": "Serveur désactivé",
   "next.posting.enablePosting": "Autoriser la publication",
   "next.posting.serverGone": "Serveur {{id}}, supprimé",
-  "next.posting.help.servers":
-    "Les serveurs sur lesquels la tâche publie, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
-  "next.posting.help.profileServers":
-    "Les serveurs sur lesquels publient les tâches du profil, dans cet ordre. Sans choix, tous les serveurs qui autorisent la publication, par priorité.",
   "next.posting.preview": "Aperçu",
   "next.posting.start": "Lancer",
   "next.posting.profileName": "Nom du profil",
-  "next.posting.help.name": "Le nom de la tâche, affiché dans la liste.",
-  "next.posting.help.baseDir":
-    "Le dossier où se trouvent les entrées ; les noms publiés sont relatifs à lui.",
-  "next.posting.help.inputs":
-    "Fichiers et dossiers dans le dossier de base ; un dossier est publié avec tout son contenu.",
-  "next.posting.help.profile":
-    "Un ensemble de paramètres enregistré dont part la tâche.",
-  "next.posting.help.groups":
-    "Les groupes de discussion où publier, séparés par des virgules.",
-  "next.posting.help.from": "L'en-tête From de chaque article.",
-  "next.posting.help.domain": "Le domaine des Message-ID des articles.",
-  "next.posting.help.obfuscation":
-    "Aucune publie les noms tels quels ; Noms masque les noms de fichiers dans les sujets ; Complète masque sujets, expéditeurs et Message-ID.",
-  "next.posting.help.articleBytes":
-    "Les octets de données utiles d'un article.",
-  "next.posting.help.lineLength": "La longueur de ligne yEnc.",
-  "next.posting.help.check":
-    "Si les articles publiés sont vérifiés sur le serveur.",
-  "next.posting.help.checkDelayMs":
-    "Combien de temps attendre avant de vérifier, en millisecondes.",
-  "next.posting.help.recovery":
-    "Le jeu de récupération publié avec les fichiers.",
-  "next.posting.help.laneCount":
-    "Le plus de connexions sur lesquelles la tâche publie à la fois.",
   "next.posting.field.groups": "Groupes de discussion",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Domaine des Message-ID",
@@ -3784,12 +3734,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Archive 7z",
   "next.posting.field.packaging": "Empaquetage",
   "next.posting.field.compress": "Compresser",
-  "next.posting.help.compress":
-    "Si une tâche 7z compresse ses fichiers ; désactivé, chaque fichier est stocké tel quel.",
-  "next.posting.compressNote":
-    "Les fichiers incompressibles sont stockés directement ; les fichiers compressibles sont stockés en LZMA2 niveau 3",
-  "next.posting.help.packaging":
-    "Direct publie chaque fichier tel quel ; 7z les regroupe dans une archive publiée à leur place, avec le jeu de récupération fait sur l'archive.",
   "next.posting.planArchive": "Archive",
   "next.posting.planEmpty": "Entrées vides",
   "next.posting.planEmptyPacked":
@@ -3801,8 +3745,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.keepJob": "Garder la tâche",
   "next.posting.cancelBody":
     "Annuler {{name}} ? Ses fichiers de préparation sont supprimés. Les articles déjà publiés restent sur les serveurs.",
-  "next.posting.firstRunNoteJob":
-    "Chaque tâche a besoin de groupes de discussion et d'une adresse From. Indiquez-les ici pour cette tâche ; une clé administrateur peut les enregistrer comme valeurs par défaut.",
   "next.posting.planEmptyFiles.one": "{{count}} fichier",
   "next.posting.planEmptyFiles.other": "{{count}} fichiers",
   "next.posting.planEmptyFolders.one": "{{count}} dossier",
@@ -3823,8 +3765,6 @@ export const nextFr: LocaleDictionary = {
     "Dans le jeu de récupération ou l'archive : {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} fichier système ignoré",
   "next.posting.leftOutTitle.other": "{{count}} fichiers système ignorés",
-  "next.posting.leftOutNote":
-    "Les fichiers que le système d'exploitation garde à côté des vôtres, comme .DS_Store ou Thumbs.db, ne sont pas publiés.",
   "next.posting.planFolders": "Dossiers",
   "next.posting.planFoldersKept":
     "Les fichiers sont publiés sous leur propre nom ; seul le jeu de récupération ou l'archive conserve leurs dossiers.",
@@ -3841,8 +3781,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.invalidRange": "Hors limites : {{range}}.",
   "next.posting.reset": "Réinitialiser",
   "next.posting.defaults": "Mes valeurs par défaut",
-  "next.posting.defaultsNote":
-    "utilisées par chaque tâche sauf si son profil ou la tâche fixe un champ",
   "next.posting.profiles": "Profils",
   "next.posting.addProfile": "Ajouter un profil",
   "next.posting.noProfiles": "Aucun profil enregistré.",

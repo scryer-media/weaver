@@ -3459,12 +3459,10 @@ export const nextJa: LocaleDictionary = {
   // Posting
   "next.nav.upload": "アップロード",
   "next.posting.saveFailed": "投稿の設定を保存できませんでした。",
-  "next.posting.note": "ファイルを Usenet へ、または新しい Torrent",
   "next.posting.tab.settings": "既定値とプロファイル",
   "next.posting.jobs": "投稿ジョブ",
   "next.posting.listFailed": "投稿ジョブを読み込めませんでした。",
   "next.posting.emptyTitle": "投稿ジョブはありません",
-  "next.posting.emptyBody": "開始したジョブがここに表示されます。",
   "next.posting.loadMore": "さらに読み込む",
   "next.posting.allStatuses": "すべての状態",
   "next.posting.statusFilter": "状態",
@@ -3535,22 +3533,6 @@ export const nextJa: LocaleDictionary = {
     "作成した Torrent に代わり、トラッカーのコピーをシードしています。",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "既にシード中です。コピーのトラッカーを追加しました。",
-  "next.posting.help.torrentSource":
-    "ダウンロードの保存が許可されたフォルダー内のファイルまたはフォルダー。",
-  "next.posting.help.torrentFormat":
-    "ハイブリッドの Torrent は v1 と v2 の両方のクライアントで開けます。",
-  "next.posting.help.torrentPieceSize": "自動ではデータのサイズから選びます。",
-  "next.posting.help.torrentPrivate":
-    "プライベート Torrent はトラッカーのみを使い、DHT、ピア交換、ローカルピア検出は使いません。",
-  "next.posting.help.torrentTrackers":
-    "1 行に 1 つのアナウンス URL。空行で次の階層を始めます。",
-  "next.posting.help.torrentWebSeeds": "1 行に 1 つの URL。",
-  "next.posting.help.torrentInfoSource":
-    "Torrent の info に書き込まれ、特定のトラッカー向けの Torrent に独自の Infoハッシュを与えます。",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "名前がドットで始まるファイルとフォルダーは含めません。",
-  "next.posting.help.torrentStartSeeding":
-    "作成した Torrent を作成元の場所でシードします。",
   "next.posting.backToJobs": "ジョブ一覧に戻る",
   "next.posting.jobFailed": "投稿ジョブを読み込めませんでした。",
   "next.posting.jobGone": "ジョブが見つかりません",
@@ -3620,8 +3602,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.stage.CHECK": "確認中",
   "next.posting.elapsed": "経過時間",
   "next.posting.firstRunTitle": "最初のジョブの前に",
-  "next.posting.firstRunNote":
-    "どのジョブにもニュースグループと From アドレスが必要です。このジョブ用にここで入力し、既定値として保存すれば入力は一度で済みます。",
   "next.posting.saveAsDefaults": "既定値として保存",
   "next.posting.saveAsProfile": "プロファイルとして保存",
   "next.posting.savedDefaults": "既定値を保存しました。",
@@ -3637,7 +3617,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.noProfile": "プロファイルなし",
   "next.posting.newJob": "新しいジョブ",
   "next.posting.overrides": "このジョブの設定",
-  "next.posting.overridesNote": "各項目に値の出どころを表示します",
   "next.posting.plan": "プレビュー",
   "next.posting.planFiles": "ファイル",
   "next.posting.planArticles": "記事",
@@ -3655,31 +3634,9 @@ export const nextJa: LocaleDictionary = {
   "next.posting.serverOff": "サーバーは無効",
   "next.posting.enablePosting": "投稿を許可",
   "next.posting.serverGone": "サーバー {{id}}（削除済み）",
-  "next.posting.help.servers":
-    "ジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
-  "next.posting.help.profileServers":
-    "プロファイルのジョブが投稿するサーバーを、この順で使います。選ばない場合は、投稿を許可するすべてのサーバーを優先度順に使います。",
   "next.posting.preview": "プレビュー",
   "next.posting.start": "開始",
   "next.posting.profileName": "プロファイル名",
-  "next.posting.help.name": "一覧に表示されるジョブの名前です。",
-  "next.posting.help.baseDir":
-    "入力があるフォルダーです。投稿される名前はここからの相対パスです。",
-  "next.posting.help.inputs":
-    "ベースフォルダー内のファイルとフォルダーです。フォルダーは中身ごと投稿されます。",
-  "next.posting.help.profile": "ジョブの出発点となる保存済みの設定です。",
-  "next.posting.help.groups": "投稿先のニュースグループ（カンマ区切り）。",
-  "next.posting.help.from": "各記事の From ヘッダーです。",
-  "next.posting.help.domain": "記事の Message-ID のドメインです。",
-  "next.posting.help.obfuscation":
-    "なしは名前をそのまま投稿し、名前は件名のファイル名を隠し、完全は件名・投稿者・Message-ID を隠します。",
-  "next.posting.help.articleBytes": "1 記事あたりのペイロードのバイト数です。",
-  "next.posting.help.lineLength": "yEnc の行の長さです。",
-  "next.posting.help.check": "投稿した記事をサーバーで確認するかどうか。",
-  "next.posting.help.checkDelayMs": "確認までの待ち時間（ミリ秒）。",
-  "next.posting.help.recovery":
-    "ファイルと一緒に投稿するリカバリーセットです。",
-  "next.posting.help.laneCount": "ジョブが同時に投稿する最大接続数です。",
   "next.posting.field.groups": "ニュースグループ",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID のドメイン",
@@ -3710,12 +3667,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z アーカイブ",
   "next.posting.field.packaging": "パッケージ",
   "next.posting.field.compress": "圧縮",
-  "next.posting.help.compress":
-    "7z ジョブがファイルを圧縮するかどうか。オフではすべてのファイルをそのまま格納します。",
-  "next.posting.compressNote":
-    "圧縮できないファイルはそのまま格納され、圧縮できるファイルは LZMA2 レベル 3 で格納されます",
-  "next.posting.help.packaging":
-    "そのままは各ファイルをそのまま投稿します。7z はファイルを 1 つのアーカイブにまとめて代わりに投稿し、リカバリーセットはアーカイブに対して作ります。",
   "next.posting.planArchive": "アーカイブ",
   "next.posting.planEmpty": "空の項目",
   "next.posting.planEmptyPacked": "{{files}} と {{folders}}、アーカイブに格納",
@@ -3726,8 +3677,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.keepJob": "ジョブを残す",
   "next.posting.cancelBody":
     "{{name}} を中止しますか？作業用ファイルは削除されます。投稿済みの記事はサーバーに残ります。",
-  "next.posting.firstRunNoteJob":
-    "どのジョブにもニュースグループと From アドレスが必要です。このジョブ用にここで入力してください。既定値として保存できるのは管理者キーだけです。",
   "next.posting.planEmptyFiles.one": "ファイル {{count}} 個",
   "next.posting.planEmptyFiles.other": "ファイル {{count}} 個",
   "next.posting.planEmptyFolders.one": "フォルダー {{count}} 個",
@@ -3748,8 +3697,6 @@ export const nextJa: LocaleDictionary = {
     "リカバリセットまたはアーカイブ内の名前: {{name}}",
   "next.posting.leftOutTitle.one": "システムファイル {{count}} 個を除外",
   "next.posting.leftOutTitle.other": "システムファイル {{count}} 個を除外",
-  "next.posting.leftOutNote":
-    ".DS_Store や Thumbs.db など、OS がファイルの横に置くファイルは投稿されません。",
   "next.posting.planFolders": "フォルダー",
   "next.posting.planFoldersKept":
     "ファイルはそれぞれの名前で投稿されます。フォルダーはリカバリセットまたはアーカイブだけが保持します。",
@@ -3766,8 +3713,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.invalidRange": "範囲外です（{{range}}）。",
   "next.posting.reset": "リセット",
   "next.posting.defaults": "既定値",
-  "next.posting.defaultsNote":
-    "プロファイルやジョブが項目を設定しない限り、すべてのジョブで使われます",
   "next.posting.profiles": "プロファイル",
   "next.posting.addProfile": "プロファイルを追加",
   "next.posting.noProfiles": "保存されたプロファイルはありません。",

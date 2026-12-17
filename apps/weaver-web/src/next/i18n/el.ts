@@ -3549,13 +3549,11 @@ export const nextEl: LocaleDictionary = {
   "next.nav.upload": "Αποστολές",
   "next.posting.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της ρύθμισης δημοσίευσης.",
-  "next.posting.note": "Αρχεία στο Usenet ή νέο torrent",
   "next.posting.tab.settings": "Προεπιλογές και προφίλ",
   "next.posting.jobs": "Εργασίες αποστολής",
   "next.posting.listFailed":
     "Δεν ήταν δυνατή η ανάγνωση των εργασιών αποστολής.",
   "next.posting.emptyTitle": "Δεν υπάρχουν εργασίες αποστολής",
-  "next.posting.emptyBody": "Μια εργασία που ξεκινάτε εμφανίζεται εδώ.",
   "next.posting.loadMore": "Φόρτωση περισσότερων",
   "next.posting.allStatuses": "Όλες οι καταστάσεις",
   "next.posting.statusFilter": "Κατάσταση",
@@ -3626,23 +3624,6 @@ export const nextEl: LocaleDictionary = {
     "Το αντίγραφο του tracker κάνει πλέον seeding στη θέση του torrent που δημιουργήθηκε.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Γίνεται ήδη seeding: προστέθηκαν σε αυτό οι tracker του αντιγράφου του tracker.",
-  "next.posting.help.torrentSource":
-    "Ένα αρχείο ή φάκελος μέσα σε φάκελο όπου μπορούν να αποθηκεύονται λήψεις.",
-  "next.posting.help.torrentFormat":
-    "Τα υβριδικά torrent ανοίγουν σε προγράμματα-πελάτες τόσο v1 όσο και v2.",
-  "next.posting.help.torrentPieceSize":
-    "Το αυτόματο επιλέγει ένα με βάση το μέγεθος του περιεχομένου.",
-  "next.posting.help.torrentPrivate":
-    "Ένα ιδιωτικό torrent χρησιμοποιεί μόνο τους tracker του: χωρίς DHT, ανταλλαγή peer ή τοπική ανακάλυψη.",
-  "next.posting.help.torrentTrackers":
-    "Ένα URL ανακοίνωσης ανά γραμμή· μια κενή γραμμή ξεκινά το επόμενο επίπεδο.",
-  "next.posting.help.torrentWebSeeds": "Ένα URL ανά γραμμή.",
-  "next.posting.help.torrentInfoSource":
-    "Γράφεται στο info του torrent, κάτι που δίνει σε ένα torrent φτιαγμένο για έναν tracker το δικό του info hash.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Τα αρχεία και οι φάκελοι των οποίων τα ονόματα ξεκινούν με τελεία δεν περιλαμβάνονται.",
-  "next.posting.help.torrentStartSeeding":
-    "Seeding του torrent που δημιουργήθηκε από τη θέση όπου βρίσκεται η πηγή του.",
   "next.posting.backToJobs": "Πίσω στις εργασίες",
   "next.posting.jobFailed":
     "Δεν ήταν δυνατή η ανάγνωση της εργασίας αποστολής.",
@@ -3676,8 +3657,6 @@ export const nextEl: LocaleDictionary = {
     "Όλες οι συνδέσεις του διακομιστή είναι σε χρήση· αναμονή για μία",
   "next.posting.elapsed": "Χρόνος που πέρασε",
   "next.posting.firstRunTitle": "Πριν από την πρώτη εργασία",
-  "next.posting.firstRunNote":
-    "Κάθε εργασία χρειάζεται ομάδες ειδήσεων και διεύθυνση From. Δώστε τες εδώ για αυτή την εργασία και αποθηκεύστε τες ως προεπιλογές σας για να τις δώσετε μόνο μία φορά.",
   "next.posting.saveAsDefaults": "Αποθήκευση ως προεπιλογές μου",
   "next.posting.saveAsProfile": "Αποθήκευση ως προφίλ",
   "next.posting.savedDefaults": "Οι προεπιλογές αποθηκεύτηκαν.",
@@ -3693,8 +3672,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.noProfile": "Χωρίς προφίλ",
   "next.posting.newJob": "Νέα εργασία",
   "next.posting.overrides": "Ρυθμίσεις για αυτή την εργασία",
-  "next.posting.overridesNote":
-    "κάθε πεδίο δείχνει από πού προέρχεται η τιμή του",
   "next.posting.plan": "Προεπισκόπηση",
   "next.posting.planFiles": "Αρχεία",
   "next.posting.planArticles": "Άρθρα",
@@ -3713,8 +3690,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.keepJob": "Διατήρηση εργασίας",
   "next.posting.cancelBody":
     "Ακύρωση της εργασίας {{name}}; Τα αρχεία προετοιμασίας της διαγράφονται. Τα άρθρα που έχουν ήδη δημοσιευτεί παραμένουν στους διακομιστές.",
-  "next.posting.firstRunNoteJob":
-    "Κάθε εργασία χρειάζεται ομάδες ειδήσεων και διεύθυνση From. Δώστε τες εδώ για αυτή την εργασία· ένα κλειδί διαχειριστή μπορεί να τις αποθηκεύσει ως προεπιλογές.",
   "next.posting.planEmptyFiles.one": "{{count}} αρχείο",
   "next.posting.planEmptyFiles.other": "{{count}} αρχεία",
   "next.posting.planEmptyFolders.one": "{{count}} φάκελος",
@@ -3731,32 +3706,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.preview": "Προεπισκόπηση",
   "next.posting.start": "Έναρξη",
   "next.posting.profileName": "Όνομα προφίλ",
-  "next.posting.help.name":
-    "Το όνομα της εργασίας, όπως εμφανίζεται στη λίστα.",
-  "next.posting.help.baseDir":
-    "Ο φάκελος όπου βρίσκονται οι είσοδοι· τα δημοσιευμένα ονόματα είναι σχετικά με αυτόν.",
-  "next.posting.help.inputs":
-    "Αρχεία και φάκελοι μέσα στον βασικό φάκελο· ένας φάκελος δημοσιεύεται με όλο του το περιεχόμενο.",
-  "next.posting.help.profile":
-    "Ένα αποθηκευμένο σύνολο ρυθμίσεων από το οποίο ξεκινά η εργασία.",
-  "next.posting.help.groups":
-    "Οι ομάδες ειδήσεων όπου γίνεται η δημοσίευση, χωρισμένες με κόμματα.",
-  "next.posting.help.from": "Η κεφαλίδα From κάθε άρθρου.",
-  "next.posting.help.domain": "Ο τομέας των Message-ID των άρθρων.",
-  "next.posting.help.obfuscation":
-    "Το «Καμία» δημοσιεύει τα ονόματα όπως είναι· το «Ονόματα» κρύβει τα ονόματα αρχείων στα θέματα· το «Πλήρης» κρύβει θέματα, αποστολείς και Message-ID.",
-  "next.posting.help.articleBytes": "Τα byte περιεχομένου ενός άρθρου.",
-  "next.posting.help.lineLength": "Το μήκος γραμμής yEnc.",
-  "next.posting.help.check":
-    "Αν τα δημοσιευμένα άρθρα ελέγχονται στον διακομιστή.",
-  "next.posting.help.checkDelayMs":
-    "Πόση αναμονή πριν από τον έλεγχο, σε χιλιοστά του δευτερολέπτου.",
-  "next.posting.help.recovery":
-    "Το σύνολο ανάκτησης που δημοσιεύεται μαζί με τα αρχεία.",
-  "next.posting.help.packaging":
-    "Το «Απευθείας» δημοσιεύει κάθε αρχείο όπως είναι· το 7z τα συσκευάζει σε μία αρχειοθήκη, που δημοσιεύεται στη θέση τους, με το σύνολο ανάκτησης φτιαγμένο πάνω στην αρχειοθήκη.",
-  "next.posting.help.laneCount":
-    "Ο μέγιστος αριθμός συνδέσεων στις οποίες δημοσιεύει ταυτόχρονα η εργασία.",
   "next.posting.field.groups": "Ομάδες ειδήσεων",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Τομέας Message-ID",
@@ -3768,10 +3717,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.field.recovery": "Ανάκτηση",
   "next.posting.field.packaging": "Συσκευασία",
   "next.posting.field.compress": "Συμπίεση",
-  "next.posting.help.compress":
-    "Αν μια εργασία 7z συμπιέζει τα αρχεία της· όταν είναι απενεργοποιημένο, κάθε αρχείο αποθηκεύεται όπως είναι.",
-  "next.posting.compressNote":
-    "Τα μη συμπιέσιμα μέλη αποθηκεύονται απευθείας· τα συμπιέσιμα αποθηκεύονται με LZMA2 επιπέδου 3",
   "next.posting.field.laneCount": "Συνδέσεις",
   "next.posting.layer.JOB": "Ορίστηκε για αυτή την εργασία",
   "next.posting.layer.PROFILE": "Από το προφίλ",
@@ -3793,8 +3738,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "Αρχειοθήκη 7z",
   "next.posting.reset": "Επαναφορά",
   "next.posting.defaults": "Οι προεπιλογές μου",
-  "next.posting.defaultsNote":
-    "χρησιμοποιούνται από κάθε εργασία, εκτός αν το προφίλ της ή η ίδια η εργασία ορίζει ένα πεδίο",
   "next.posting.profiles": "Προφίλ",
   "next.posting.addProfile": "Προσθήκη προφίλ",
   "next.posting.noProfiles": "Δεν υπάρχουν αποθηκευμένα προφίλ.",
@@ -3859,10 +3802,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.serverOff": "Ο διακομιστής είναι απενεργοποιημένος",
   "next.posting.enablePosting": "Να επιτρέπεται η δημοσίευση",
   "next.posting.serverGone": "Διακομιστής {{id}}, διαγραμμένος",
-  "next.posting.help.servers":
-    "Οι διακομιστές στους οποίους δημοσιεύει η εργασία, με αυτή τη σειρά. Αν δεν επιλεγεί κανένας, χρησιμοποιούνται όλοι όσοι επιτρέπουν δημοσίευση, κατά προτεραιότητα.",
-  "next.posting.help.profileServers":
-    "Οι διακομιστές στους οποίους δημοσιεύουν οι εργασίες του προφίλ, με αυτή τη σειρά. Αν δεν επιλεγεί κανένας, χρησιμοποιούνται όλοι όσοι επιτρέπουν δημοσίευση, κατά προτεραιότητα.",
   "next.posting.renamedTitle.one": "{{count}} αρχείο θα αλλάξει όνομα",
   "next.posting.renamedTitle.other": "{{count}} αρχεία θα αλλάξουν όνομα",
   "next.posting.renamedMore.one": "{{count}} ακόμη, δεν εμφανίζεται",
@@ -3880,8 +3819,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.leftOutTitle.one": "Παραλείφθηκε {{count}} αρχείο συστήματος",
   "next.posting.leftOutTitle.other":
     "Παραλείφθηκαν {{count}} αρχεία συστήματος",
-  "next.posting.leftOutNote":
-    "Τα αρχεία που κρατά το λειτουργικό σύστημα δίπλα στα δικά σας, όπως τα .DS_Store ή Thumbs.db, δεν δημοσιεύονται.",
   "next.posting.planFolders": "Φάκελοι",
   "next.posting.planFoldersKept":
     "Τα αρχεία δημοσιεύονται με τα δικά τους ονόματα· μόνο το σύνολο ανάκτησης ή το συμπιεσμένο αρχείο διατηρεί τους φακέλους τους.",

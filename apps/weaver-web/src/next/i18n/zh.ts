@@ -3188,12 +3188,10 @@ export const nextZh: LocaleDictionary = {
   // Posting
   "next.nav.upload": "上传",
   "next.posting.saveFailed": "无法保存发帖设置。",
-  "next.posting.note": "将文件发到 Usenet，或制作新 Torrent",
   "next.posting.tab.settings": "默认值和配置文件",
   "next.posting.jobs": "发帖任务",
   "next.posting.listFailed": "无法读取发帖任务。",
   "next.posting.emptyTitle": "没有发帖任务",
-  "next.posting.emptyBody": "你开始的任务会显示在这里。",
   "next.posting.loadMore": "加载更多",
   "next.posting.allStatuses": "所有状态",
   "next.posting.statusFilter": "状态",
@@ -3262,21 +3260,6 @@ export const nextZh: LocaleDictionary = {
     "现在由 Tracker 的副本代替所制作的 Torrent 做种。",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "已在做种：已添加副本中的 Tracker。",
-  "next.posting.help.torrentSource":
-    "位于允许保存下载的文件夹中的文件或文件夹。",
-  "next.posting.help.torrentFormat":
-    "混合 Torrent 可在 v1 和 v2 客户端中打开。",
-  "next.posting.help.torrentPieceSize": "自动会根据数据大小选择。",
-  "next.posting.help.torrentPrivate":
-    "私有 Torrent 只使用其 Tracker：不使用 DHT、用户交换或本地用户发现。",
-  "next.posting.help.torrentTrackers": "每行一个汇报 URL；空行开始下一层。",
-  "next.posting.help.torrentWebSeeds": "每行一个 URL。",
-  "next.posting.help.torrentInfoSource":
-    "写入 Torrent 的 info，使为某个 Tracker 制作的 Torrent 拥有自己的信息哈希值。",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "不包含名称以点开头的文件和文件夹。",
-  "next.posting.help.torrentStartSeeding":
-    "在来源所在位置为所制作的 Torrent 做种。",
   "next.posting.backToJobs": "返回任务",
   "next.posting.jobFailed": "无法读取发帖任务。",
   "next.posting.jobGone": "未找到任务",
@@ -3336,8 +3319,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.stage.CHECK": "正在检查",
   "next.posting.elapsed": "已用时间",
   "next.posting.firstRunTitle": "第一个任务之前",
-  "next.posting.firstRunNote":
-    "每个任务都需要新闻组和 From 地址。在此为本任务填写，并保存为你的默认值，以后就无需再填。",
   "next.posting.saveAsDefaults": "保存为我的默认值",
   "next.posting.saveAsProfile": "保存为配置文件",
   "next.posting.savedDefaults": "默认值已保存。",
@@ -3352,7 +3333,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.noProfile": "无配置文件",
   "next.posting.newJob": "新任务",
   "next.posting.overrides": "此任务的设置",
-  "next.posting.overridesNote": "每个字段都会说明其值的来源",
   "next.posting.plan": "预览",
   "next.posting.planFiles": "文件",
   "next.posting.planArticles": "文章",
@@ -3370,29 +3350,9 @@ export const nextZh: LocaleDictionary = {
   "next.posting.serverOff": "服务器已停用",
   "next.posting.enablePosting": "允许发帖",
   "next.posting.serverGone": "服务器 {{id}}（已删除）",
-  "next.posting.help.servers":
-    "任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
-  "next.posting.help.profileServers":
-    "此配置文件的任务发帖的服务器，按此顺序使用。未选择时，按优先级使用所有允许发帖的服务器。",
   "next.posting.preview": "预览",
   "next.posting.start": "开始",
   "next.posting.profileName": "配置文件名称",
-  "next.posting.help.name": "任务名称，显示在列表中。",
-  "next.posting.help.baseDir": "输入所在的文件夹；发布的名称相对于它。",
-  "next.posting.help.inputs":
-    "基础文件夹中的文件和文件夹；文件夹会连同其中所有内容一起发布。",
-  "next.posting.help.profile": "任务所基于的已保存设置。",
-  "next.posting.help.groups": "要发布到的新闻组，用逗号分隔。",
-  "next.posting.help.from": "每篇文章的 From 头。",
-  "next.posting.help.domain": "文章 Message-ID 的域名。",
-  "next.posting.help.obfuscation":
-    "无：按原样发布名称；名称：在主题中隐藏文件名；完全：隐藏主题、发帖人和 Message-ID。",
-  "next.posting.help.articleBytes": "一篇文章的有效数据字节数。",
-  "next.posting.help.lineLength": "yEnc 行长度。",
-  "next.posting.help.check": "是否在服务器上检查已发布的文章。",
-  "next.posting.help.checkDelayMs": "检查前等待的时间，单位为毫秒。",
-  "next.posting.help.recovery": "随文件一起发布的恢复集。",
-  "next.posting.help.laneCount": "任务同时发帖使用的最多连接数。",
   "next.posting.field.groups": "新闻组",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID 域名",
@@ -3423,12 +3383,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z 压缩包",
   "next.posting.field.packaging": "打包方式",
   "next.posting.field.compress": "压缩",
-  "next.posting.help.compress":
-    "7z 任务是否压缩其文件；关闭时每个文件按原样存储。",
-  "next.posting.compressNote":
-    "无法压缩的文件直接存储；可压缩的文件以 LZMA2 级别 3 存储",
-  "next.posting.help.packaging":
-    "直接方式按原样发布每个文件；7z 将它们打包成一个压缩包代为发布，恢复集针对压缩包制作。",
   "next.posting.planArchive": "压缩包",
   "next.posting.planEmpty": "空条目",
   "next.posting.planEmptyPacked": "{{files}}和{{folders}}，打包在压缩包中",
@@ -3438,8 +3392,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.keepJob": "保留任务",
   "next.posting.cancelBody":
     "取消 {{name}}？其暂存文件会被删除。已发布的文章仍保留在服务器上。",
-  "next.posting.firstRunNoteJob":
-    "每个任务都需要新闻组和 From 地址。在此为本任务填写；只有管理员密钥可以把它们保存为默认值。",
   "next.posting.planEmptyFiles.one": "{{count}} 个文件",
   "next.posting.planEmptyFiles.other": "{{count}} 个文件",
   "next.posting.planEmptyFolders.one": "{{count}} 个文件夹",
@@ -3458,8 +3410,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.renameSetName": "在恢复集或压缩包中的名称：{{name}}",
   "next.posting.leftOutTitle.one": "已排除 {{count}} 个系统文件",
   "next.posting.leftOutTitle.other": "已排除 {{count}} 个系统文件",
-  "next.posting.leftOutNote":
-    "操作系统放在文件旁边的文件（如 .DS_Store 或 Thumbs.db）不会发布。",
   "next.posting.planFolders": "文件夹",
   "next.posting.planFoldersKept":
     "文件以各自的名称发布；只有恢复集或压缩包保留其文件夹。",
@@ -3475,8 +3425,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.invalidRange": "超出范围：{{range}}。",
   "next.posting.reset": "重置",
   "next.posting.defaults": "我的默认值",
-  "next.posting.defaultsNote":
-    "除非配置文件或任务设置了某个字段，否则每个任务都使用它们",
   "next.posting.profiles": "配置文件",
   "next.posting.addProfile": "添加配置文件",
   "next.posting.noProfiles": "没有已保存的配置文件。",

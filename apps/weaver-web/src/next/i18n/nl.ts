@@ -3489,12 +3489,10 @@ export const nextNl: LocaleDictionary = {
   "next.nav.upload": "Uploads",
   "next.posting.saveFailed":
     "De instelling voor posten kon niet worden opgeslagen.",
-  "next.posting.note": "Bestanden naar Usenet, of een nieuwe torrent",
   "next.posting.tab.settings": "Standaardwaarden en profielen",
   "next.posting.jobs": "Uploadtaken",
   "next.posting.listFailed": "De uploadtaken konden niet worden gelezen.",
   "next.posting.emptyTitle": "Geen uploadtaken",
-  "next.posting.emptyBody": "Een taak die je start, verschijnt hier.",
   "next.posting.loadMore": "Meer laden",
   "next.posting.allStatuses": "Alle statussen",
   "next.posting.statusFilter": "Status",
@@ -3565,23 +3563,6 @@ export const nextNl: LocaleDictionary = {
     "Het exemplaar van de tracker seedt nu in plaats van de gemaakte torrent.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Wordt al geseed: de trackers uit de .torrent van de tracker zijn eraan toegevoegd.",
-  "next.posting.help.torrentSource":
-    "Een bestand of map binnen een map waarin downloads mogen worden opgeslagen.",
-  "next.posting.help.torrentFormat":
-    "Hybride torrents openen in zowel v1- als v2-clients.",
-  "next.posting.help.torrentPieceSize":
-    "“Automatisch” kiest er een op basis van de grootte van de inhoud.",
-  "next.posting.help.torrentPrivate":
-    "Een privétorrent gebruikt alleen zijn trackers: geen DHT, peer-uitwisseling of lokale peer-ontdekking.",
-  "next.posting.help.torrentTrackers":
-    "Eén aankondigings-URL per regel; een lege regel begint het volgende niveau.",
-  "next.posting.help.torrentWebSeeds": "Eén URL per regel.",
-  "next.posting.help.torrentInfoSource":
-    "Wordt in de info van de torrent geschreven, waardoor een torrent die voor één tracker is gemaakt een eigen info-hash krijgt.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "Bestanden en mappen waarvan de naam met een punt begint, worden niet opgenomen.",
-  "next.posting.help.torrentStartSeeding":
-    "De gemaakte torrent seeden vanaf de plek waar de bron staat.",
   "next.posting.backToJobs": "Terug naar taken",
   "next.posting.jobFailed": "De uploadtaak kon niet worden gelezen.",
   "next.posting.jobGone": "Taak niet gevonden",
@@ -3611,8 +3592,6 @@ export const nextNl: LocaleDictionary = {
     "Alle serververbindingen zijn in gebruik; wacht op een vrije",
   "next.posting.elapsed": "Verstreken",
   "next.posting.firstRunTitle": "Voor de eerste taak",
-  "next.posting.firstRunNote":
-    "Elke taak heeft nieuwsgroepen en een From-adres nodig. Geef ze hier op voor deze taak, en sla ze op als standaardwaarden om ze maar één keer op te hoeven geven.",
   "next.posting.saveAsDefaults": "Opslaan als mijn standaardwaarden",
   "next.posting.saveAsProfile": "Opslaan als profiel",
   "next.posting.savedDefaults": "Standaardwaarden opgeslagen.",
@@ -3628,8 +3607,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.noProfile": "Geen profiel",
   "next.posting.newJob": "Nieuwe taak",
   "next.posting.overrides": "Instellingen voor deze taak",
-  "next.posting.overridesNote":
-    "bij elk veld staat waar de waarde vandaan komt",
   "next.posting.plan": "Voorbeeld",
   "next.posting.planFiles": "Bestanden",
   "next.posting.planArticles": "Artikelen",
@@ -3647,8 +3624,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.keepJob": "Taak behouden",
   "next.posting.cancelBody":
     "{{name}} annuleren? De klaargezette bestanden worden verwijderd. Artikelen die al zijn gepost, blijven op de servers.",
-  "next.posting.firstRunNoteJob":
-    "Elke taak heeft nieuwsgroepen en een From-adres nodig. Geef ze hier op voor deze taak; met een beheerderssleutel kunnen ze als standaardwaarden worden opgeslagen.",
   "next.posting.planEmptyFiles.one": "{{count}} bestand",
   "next.posting.planEmptyFiles.other": "{{count}} bestanden",
   "next.posting.planEmptyFolders.one": "{{count}} map",
@@ -3665,32 +3640,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.preview": "Voorbeeld",
   "next.posting.start": "Starten",
   "next.posting.profileName": "Profielnaam",
-  "next.posting.help.name": "De naam van de taak, getoond in de lijst.",
-  "next.posting.help.baseDir":
-    "De map waarin de invoer staat; geposte namen zijn relatief ten opzichte daarvan.",
-  "next.posting.help.inputs":
-    "Bestanden en mappen binnen de basismap; een map wordt gepost met alles erin.",
-  "next.posting.help.profile":
-    "Een opgeslagen set instellingen waarmee de taak begint.",
-  "next.posting.help.groups":
-    "De nieuwsgroepen om naar te posten, gescheiden door komma's.",
-  "next.posting.help.from": "De From-header van elk artikel.",
-  "next.posting.help.domain":
-    "Het domein van de Message-ID's van de artikelen.",
-  "next.posting.help.obfuscation":
-    "“Geen” post namen zoals ze zijn; “Namen” verbergt bestandsnamen in onderwerpen; “Volledig” verbergt onderwerpen, posters en Message-ID's.",
-  "next.posting.help.articleBytes": "De inhoudsbytes van één artikel.",
-  "next.posting.help.lineLength": "De regellengte van yEnc.",
-  "next.posting.help.check":
-    "Of geposte artikelen op de server worden gecontroleerd.",
-  "next.posting.help.checkDelayMs":
-    "Hoe lang er vóór het controleren wordt gewacht, in milliseconden.",
-  "next.posting.help.recovery":
-    "De herstelset die met de bestanden wordt gepost.",
-  "next.posting.help.packaging":
-    "“Direct” post elk bestand zoals het is; “7z-archief” pakt ze in één archief dat in hun plaats wordt gepost, met de herstelset gemaakt over het archief.",
-  "next.posting.help.laneCount":
-    "Het maximale aantal verbindingen waarop de taak tegelijk post.",
   "next.posting.field.groups": "Nieuwsgroepen",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID-domein",
@@ -3702,10 +3651,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.field.recovery": "Herstel",
   "next.posting.field.packaging": "Verpakking",
   "next.posting.field.compress": "Comprimeren",
-  "next.posting.help.compress":
-    "Of een 7z-taak de bestanden comprimeert; uit slaat elk bestand op zoals het is.",
-  "next.posting.compressNote":
-    "Niet-comprimeerbare bestanden worden ongecomprimeerd opgeslagen; comprimeerbare bestanden met LZMA2 niveau 3",
   "next.posting.field.laneCount": "Verbindingen",
   "next.posting.layer.JOB": "Ingesteld voor deze taak",
   "next.posting.layer.PROFILE": "Uit het profiel",
@@ -3727,8 +3672,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z-archief",
   "next.posting.reset": "Resetten",
   "next.posting.defaults": "Mijn standaardwaarden",
-  "next.posting.defaultsNote":
-    "gebruikt door elke taak, tenzij het profiel of de taak een veld instelt",
   "next.posting.profiles": "Profielen",
   "next.posting.addProfile": "Profiel toevoegen",
   "next.posting.noProfiles": "Geen profielen opgeslagen.",
@@ -3790,10 +3733,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.serverOff": "Server uitgeschakeld",
   "next.posting.enablePosting": "Posten toestaan",
   "next.posting.serverGone": "Server {{id}}, verwijderd",
-  "next.posting.help.servers":
-    "De servers waarnaar de taak post, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
-  "next.posting.help.profileServers":
-    "De servers waarnaar de taken van het profiel posten, in deze volgorde. Als er geen is gekozen: elke server die posten toestaat, op prioriteit.",
   "next.posting.renamedTitle.one":
     "{{count}} bestand krijgt een gewijzigde naam",
   "next.posting.renamedTitle.other":
@@ -3811,8 +3750,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.renameSetName": "In de herstelset of het archief: {{name}}",
   "next.posting.leftOutTitle.one": "{{count}} systeembestand weggelaten",
   "next.posting.leftOutTitle.other": "{{count}} systeembestanden weggelaten",
-  "next.posting.leftOutNote":
-    "Bestanden die het besturingssysteem naast die van jou bewaart, zoals .DS_Store of Thumbs.db, worden niet gepost.",
   "next.posting.planFolders": "Mappen",
   "next.posting.planFoldersKept":
     "Bestanden worden onder hun eigen naam gepost; alleen de herstelset of het archief bewaart hun mappen.",

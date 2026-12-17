@@ -92,9 +92,6 @@ export function LeftOutFiles({ leftOut }: { leftOut: PostingLeftOut }) {
     <DetailBlock
       title={countLabel(t, "next.posting.leftOutTitle", leftOut.count)}
     >
-      <p className="text-[12.5px] text-wv-muted">
-        {t("next.posting.leftOutNote")}
-      </p>
       <ul
         className="flex flex-col gap-1 text-[12.5px]"
         data-testid={postingIds.leftOut}

@@ -3381,12 +3381,10 @@ export const nextKo: LocaleDictionary = {
   // Posting
   "next.nav.upload": "업로드",
   "next.posting.saveFailed": "게시 설정을 저장하지 못했습니다.",
-  "next.posting.note": "파일을 Usenet으로, 또는 새 토렌트",
   "next.posting.tab.settings": "기본값과 프로필",
   "next.posting.jobs": "게시 작업",
   "next.posting.listFailed": "게시 작업을 읽지 못했습니다.",
   "next.posting.emptyTitle": "게시 작업 없음",
-  "next.posting.emptyBody": "시작한 작업이 여기에 표시됩니다.",
   "next.posting.loadMore": "더 불러오기",
   "next.posting.allStatuses": "모든 상태",
   "next.posting.statusFilter": "상태",
@@ -3457,22 +3455,6 @@ export const nextKo: LocaleDictionary = {
     "만든 토렌트 대신 트래커 사본을 시딩합니다.",
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "이미 시딩 중입니다. 사본의 트래커를 추가했습니다.",
-  "next.posting.help.torrentSource":
-    "다운로드를 저장할 수 있는 폴더 안의 파일 또는 폴더.",
-  "next.posting.help.torrentFormat":
-    "하이브리드 토렌트는 v1과 v2 클라이언트 모두에서 열립니다.",
-  "next.posting.help.torrentPieceSize": "자동은 데이터 크기에 따라 고릅니다.",
-  "next.posting.help.torrentPrivate":
-    "비공개 토렌트는 트래커만 사용하며 DHT, 피어 교환, 로컬 피어 찾기는 쓰지 않습니다.",
-  "next.posting.help.torrentTrackers":
-    "한 줄에 알림 URL 하나, 빈 줄은 다음 단계를 시작합니다.",
-  "next.posting.help.torrentWebSeeds": "한 줄에 URL 하나.",
-  "next.posting.help.torrentInfoSource":
-    "토렌트 info에 기록되어 한 트래커용 토렌트에 고유한 정보 해시를 줍니다.",
-  "next.posting.help.torrentIgnoreDotfiles":
-    "이름이 점으로 시작하는 파일과 폴더는 포함하지 않습니다.",
-  "next.posting.help.torrentStartSeeding":
-    "만든 토렌트를 원본이 있는 곳에서 시딩합니다.",
   "next.posting.backToJobs": "작업 목록으로",
   "next.posting.jobFailed": "게시 작업을 읽지 못했습니다.",
   "next.posting.jobGone": "작업을 찾을 수 없음",
@@ -3536,8 +3518,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.stage.CHECK": "확인 중",
   "next.posting.elapsed": "경과 시간",
   "next.posting.firstRunTitle": "첫 작업 전에",
-  "next.posting.firstRunNote":
-    "모든 작업에는 뉴스그룹과 From 주소가 필요합니다. 이 작업에 쓸 값을 여기에 입력하고, 기본값으로 저장하면 한 번만 입력하면 됩니다.",
   "next.posting.saveAsDefaults": "내 기본값으로 저장",
   "next.posting.saveAsProfile": "프로필로 저장",
   "next.posting.savedDefaults": "기본값을 저장했습니다.",
@@ -3552,7 +3532,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.noProfile": "프로필 없음",
   "next.posting.newJob": "새 작업",
   "next.posting.overrides": "이 작업의 설정",
-  "next.posting.overridesNote": "각 항목에 값의 출처가 표시됩니다",
   "next.posting.plan": "미리 보기",
   "next.posting.planFiles": "파일",
   "next.posting.planArticles": "기사",
@@ -3570,30 +3549,9 @@ export const nextKo: LocaleDictionary = {
   "next.posting.serverOff": "서버 꺼짐",
   "next.posting.enablePosting": "게시 허용",
   "next.posting.serverGone": "서버 {{id}}, 삭제됨",
-  "next.posting.help.servers":
-    "작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
-  "next.posting.help.profileServers":
-    "프로필의 작업이 게시할 서버로, 이 순서대로 사용합니다. 선택하지 않으면 게시를 허용하는 모든 서버를 우선순위 순으로 사용합니다.",
   "next.posting.preview": "미리 보기",
   "next.posting.start": "시작",
   "next.posting.profileName": "프로필 이름",
-  "next.posting.help.name": "목록에 표시되는 작업 이름입니다.",
-  "next.posting.help.baseDir":
-    "입력이 있는 폴더입니다. 게시되는 이름은 이 폴더 기준 상대 경로입니다.",
-  "next.posting.help.inputs":
-    "기준 폴더 안의 파일과 폴더입니다. 폴더는 안의 모든 것과 함께 게시됩니다.",
-  "next.posting.help.profile": "작업이 시작점으로 삼는 저장된 설정입니다.",
-  "next.posting.help.groups": "게시할 뉴스그룹으로, 쉼표로 구분합니다.",
-  "next.posting.help.from": "모든 기사의 From 헤더입니다.",
-  "next.posting.help.domain": "기사 Message-ID의 도메인입니다.",
-  "next.posting.help.obfuscation":
-    "없음은 이름을 그대로 게시하고, 이름은 제목의 파일 이름을 숨기며, 전체는 제목, 게시자, Message-ID를 숨깁니다.",
-  "next.posting.help.articleBytes": "기사 하나의 페이로드 바이트 수입니다.",
-  "next.posting.help.lineLength": "yEnc 줄 길이입니다.",
-  "next.posting.help.check": "게시한 기사를 서버에서 확인할지 여부입니다.",
-  "next.posting.help.checkDelayMs": "확인 전 대기 시간(밀리초)입니다.",
-  "next.posting.help.recovery": "파일과 함께 게시하는 복구 세트입니다.",
-  "next.posting.help.laneCount": "작업이 동시에 게시하는 최대 연결 수입니다.",
   "next.posting.field.groups": "뉴스그룹",
   "next.posting.field.from": "From",
   "next.posting.field.domain": "Message-ID 도메인",
@@ -3624,12 +3582,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.packaging.SEVEN_Z": "7z 압축 파일",
   "next.posting.field.packaging": "패키징",
   "next.posting.field.compress": "압축",
-  "next.posting.help.compress":
-    "7z 작업이 파일을 압축할지 여부입니다. 끄면 모든 파일을 그대로 저장합니다.",
-  "next.posting.compressNote":
-    "압축할 수 없는 파일은 그대로 저장되고, 압축할 수 있는 파일은 LZMA2 레벨 3으로 저장됩니다",
-  "next.posting.help.packaging":
-    "그대로는 각 파일을 있는 그대로 게시합니다. 7z는 파일을 하나의 압축 파일로 묶어 대신 게시하며, 복구 세트는 압축 파일을 대상으로 만듭니다.",
   "next.posting.planArchive": "압축 파일",
   "next.posting.planEmpty": "빈 항목",
   "next.posting.planEmptyPacked": "{{files}} 및 {{folders}}, 압축 파일에 포함",
@@ -3640,8 +3592,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.keepJob": "작업 유지",
   "next.posting.cancelBody":
     "{{name}}을(를) 취소할까요? 준비 파일은 삭제됩니다. 이미 게시된 기사는 서버에 남습니다.",
-  "next.posting.firstRunNoteJob":
-    "모든 작업에는 뉴스그룹과 From 주소가 필요합니다. 이 작업에 쓸 값을 여기에 입력하세요. 기본값 저장은 관리자 키만 할 수 있습니다.",
   "next.posting.planEmptyFiles.one": "파일 {{count}}개",
   "next.posting.planEmptyFiles.other": "파일 {{count}}개",
   "next.posting.planEmptyFolders.one": "폴더 {{count}}개",
@@ -3660,8 +3610,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.renameSetName": "복구 세트 또는 압축 파일 안의 이름: {{name}}",
   "next.posting.leftOutTitle.one": "시스템 파일 {{count}}개 제외",
   "next.posting.leftOutTitle.other": "시스템 파일 {{count}}개 제외",
-  "next.posting.leftOutNote":
-    ".DS_Store나 Thumbs.db처럼 운영체제가 파일 옆에 두는 파일은 게시하지 않습니다.",
   "next.posting.planFolders": "폴더",
   "next.posting.planFoldersKept":
     "파일은 각자의 이름으로 게시되며, 폴더는 복구 세트나 압축 파일에만 남습니다.",
@@ -3677,8 +3625,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.invalidRange": "범위를 벗어났습니다 ({{range}}).",
   "next.posting.reset": "초기화",
   "next.posting.defaults": "내 기본값",
-  "next.posting.defaultsNote":
-    "프로필이나 작업이 항목을 설정하지 않으면 모든 작업에 쓰입니다",
   "next.posting.profiles": "프로필",
   "next.posting.addProfile": "프로필 추가",
   "next.posting.noProfiles": "저장된 프로필이 없습니다.",
