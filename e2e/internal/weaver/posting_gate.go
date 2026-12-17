@@ -291,7 +291,7 @@ func assignPostingGateNetworks(ctx context.Context, phases []*postingGroupPhase)
 	for _, p := range phases {
 		named = append(named, &weaverReleasePhase{Project: p.Project})
 	}
-	subnets, err := composeutil.SelectNonOverlappingSubnets(len(phases), weaverReleaseNetworkCandidates(named), used)
+	subnets, err := composeutil.SelectNonOverlappingSubnets(len(phases), postingGateNetworkCandidates(named), used)
 	if err != nil {
 		return err
 	}
@@ -305,6 +305,20 @@ func assignPostingGateNetworks(ctx context.Context, phases []*postingGroupPhase)
 		}
 	}
 	return nil
+}
+
+// postingGateNetworkCandidates are the release gate's candidates moved to
+// 10.246.0.0/16: a full run holds both gates at once, the release gate
+// picks its subnets before it makes them, and a posting group's fixed
+// addresses cannot move to another.
+func postingGateNetworkCandidates(phases []*weaverReleasePhase) []string {
+	release := weaverReleaseNetworkCandidates(phases)
+	candidates := make([]string, 0, 256)
+	for _, subnet := range release[:256] {
+		_, rest, _ := strings.Cut(strings.TrimPrefix(subnet, "10."), ".")
+		candidates = append(candidates, "10.246."+rest)
+	}
+	return candidates
 }
 
 // Host parts of the fixed addresses in a group's subnet. Server A is

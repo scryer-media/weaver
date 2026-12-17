@@ -83,6 +83,9 @@ var fullPhaseDefinitions = []fullPhaseDefinition{
 	// Behavior Gate has a slot of its own and starts at once wherever it sits.
 	{name: "Restart Postgres", command: "restart-all", slug: "restart-postgres", seedProfile: "restart", datastore: weaverDatastorePostgres},
 	{name: "Restart SQLite", command: "restart-all", slug: "restart-sqlite", seedProfile: "restart", datastore: weaverDatastoreSQLite},
+	// The Usenet posting gate brings up a stack per group of its own; it
+	// seeds nothing from the corpus.
+	{name: "Posting Gate", command: "posting", slug: "posting", skipSeed: true, datastore: weaverDatastoreSQLite},
 	{name: "Filesystem Gate", command: "filesystem", slug: "filesystem", skipSeed: true, datastore: weaverDatastoreSQLite},
 	{name: "TCP Chaos", command: "tcp-chaos", slug: "tcp-chaos", seedProfile: "tcp-chaos", datastore: weaverDatastoreSQLite},
 	{name: "NNTP Chaos", command: "chaos-test", slug: "nntp-chaos", seedProfile: "chaos", datastore: weaverDatastoreSQLite},
@@ -125,15 +128,38 @@ func fullPhaseFixtureProfiles(phases []*fullPhaseContext) []string {
 }
 
 func fullPhaseNeedsLocalWeaverImage(phase *fullPhaseContext) bool {
-	return phase != nil && (phase.Command == "container-restart" || phase.Command == "release-gate")
+	return phase != nil && (phase.Command == "container-restart" || phase.Command == "release-gate" || phase.Command == "posting")
+}
+
+// fullPhasesPost: the posting gate runs, whose groups use the Playwright
+// image the release gate's flows use too.
+func fullPhasesPost(phases []*fullPhaseContext) bool {
+	for _, phase := range phases {
+		if phase != nil && phase.Command == "posting" {
+			return true
+		}
+	}
+	return false
 }
 
 // Start the one Linux image preparation in the parent process. Container
 // phases are separate child processes and would otherwise race to rebuild the
 // same fixed tag when a source fingerprint changes. Other phases keep seeding
 // and waiting on the native release build while Docker/BuildKit works.
+//
+// With the posting gate in the run, the Playwright image is built here too:
+// it and the release gate are separate child processes that would each
+// build it.
 func prepareFullSuiteWeaverImage(phases []*fullPhaseContext) func() error {
-	return prepareFullSuiteWeaverImageWith(phases, ensureLocalWeaverImage)
+	if !fullPhasesPost(phases) {
+		return prepareFullSuiteWeaverImageWith(phases, ensureLocalWeaverImage)
+	}
+	return prepareFullSuiteWeaverImageWith(phases, func() error {
+		if err := ensureLocalWeaverImage(); err != nil {
+			return err
+		}
+		return ensureLocalWeaverPlaywrightImage()
+	})
 }
 
 func prepareFullSuiteWeaverImageWith(phases []*fullPhaseContext, prepare func() error) func() error {
@@ -1600,6 +1626,9 @@ func (p *fullPhaseContext) env() map[string]string {
 		if strings.TrimSpace(os.Getenv("E2E_WEAVER_RELEASE_GATE_JOBS")) == "" {
 			env["E2E_WEAVER_RELEASE_GATE_JOBS"] = strconv.Itoa(fullRunReleaseGateJobs)
 		}
+	}
+	if p.Command == "posting" {
+		env[postingGateRootEnv] = filepath.Join(p.RunDir, "posting")
 	}
 	if p.Command == "restart-all" {
 		env["E2E_SEED_RETRIES"] = "5"
