@@ -275,12 +275,11 @@ pub(crate) struct Landing {
 impl Landing {
     // The folder holds `held` now: what grew since it was last measured
     // landed, from the promise while it lasts and unpromised past it.
-    // Whether anything was told.
-    pub(crate) fn report(&mut self, held: u64) -> bool {
+    pub(crate) fn report(&mut self, held: u64) {
         let now = held.saturating_sub(self.from);
         let grew = now.saturating_sub(self.seen);
         if grew == 0 {
-            return false;
+            return;
         }
         self.seen = now;
         let promised = grew.min(self.promised);
@@ -288,7 +287,6 @@ impl Landing {
         self.capacity
             .ledger(self.rule.working)
             .landed(promised, grew - promised);
-        true
     }
 }
 
@@ -814,9 +812,8 @@ async fn turn(
                 if let Ok(held) =
                     tokio::task::spawn_blocking(move || held_on_disk(&dir)).await
                     && let Some(landing) = &mut landing
-                    && landing.report(held)
                 {
-                    inner.landings.send_modify(|landings| *landings = landings.wrapping_add(1));
+                    landing.report(held);
                 }
             }
             moved = changed(nntp) => {

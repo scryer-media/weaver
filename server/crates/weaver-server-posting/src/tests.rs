@@ -1369,12 +1369,14 @@ fn a_run_draws_its_staging_promise_down_as_the_staging_lands() {
         seen: 0,
     };
     // What the folder held as the run began is not new.
-    assert!(!landing.report(300));
-    assert!(landing.report(700));
+    landing.report(300);
+    assert_eq!(ledger.promised(), 1000);
+    landing.report(700);
     assert_eq!(ledger.promised(), 600);
     // A file removed lands nothing.
-    assert!(!landing.report(500));
-    assert!(landing.report(1600));
+    landing.report(500);
+    assert_eq!(ledger.promised(), 600);
+    landing.report(1600);
     assert_eq!((ledger.promised(), landing.promised), (0, 0));
 }
 
