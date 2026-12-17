@@ -1271,7 +1271,7 @@ async fn a_listener_or_an_open_stream_keeps_the_session_through_retire() {
         .await;
 
     // A listener with no stream keeps its destination.
-    listener.retire().await;
+    assert!(!listener.retire_unused().await);
     assert_eq!(listener.local_hash(), Some(them));
 
     let outgoing = dialer.dial(&them.b32_host(), 0).await.unwrap();
@@ -1279,17 +1279,17 @@ async fn a_listener_or_an_open_stream_keeps_the_session_through_retire() {
     // An open stream keeps the dialer's session, and the accepted one the
     // listener's once the listener is gone.
     let me = dialer.local_hash();
-    dialer.retire().await;
+    assert!(!dialer.retire_unused().await);
     assert_eq!(dialer.local_hash(), me);
     drop(listening);
-    listener.retire().await;
+    assert!(!listener.retire_unused().await);
     assert_eq!(listener.local_hash(), Some(them));
 
     // With none left, retire lets each go.
     drop(incoming);
     drop(outgoing);
-    listener.retire().await;
-    dialer.retire().await;
+    assert!(listener.retire_unused().await);
+    assert!(dialer.retire_unused().await);
     assert!(listener.local_hash().is_none());
     assert!(dialer.local_hash().is_none());
     dialer.shutdown().await;

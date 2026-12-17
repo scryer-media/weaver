@@ -742,9 +742,14 @@ impl TunnelProvider for I2pTunnelProvider {
     // not idle: its destination is what peers reach it by, so it keeps the
     // session. A session being created is never abandoned.
     async fn retire(&self) {
-        if Arc::strong_count(&self.shared.users) == 1 {
+        self.retire_unused().await;
+    }
+    async fn retire_unused(&self) -> bool {
+        let unused = Arc::strong_count(&self.shared.users) == 1;
+        if unused {
             self.shared.close();
         }
+        unused
     }
     async fn shutdown(&self) {
         self.shared.shutdown();
