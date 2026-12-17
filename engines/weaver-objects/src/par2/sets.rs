@@ -123,9 +123,6 @@ struct Taken {
     // against the set's descriptions and checksums as it builds the set, so
     // a set that holds one takes no description or checksums in place.
     extension: bool,
-    // The first slice checksum packet of each file, by its place among the
-    // packets: par2-rs keeps it before the file's description arrives.
-    checksums: BTreeMap<FileId, usize>,
     // At least what par2-rs charges its packet budget for them.
     retained: usize,
     bytes: usize,
@@ -151,8 +148,8 @@ impl Taken {
             limit,
             ..Self::default()
         };
-        for (at, packet) in packets.iter().enumerate() {
-            taken.note(at, packet);
+        for packet in packets {
+            taken.note(packet);
         }
         let Some(index) = index else {
             return taken;
@@ -181,20 +178,13 @@ impl Taken {
         taken
     }
 
-    // Charge the packet, and hold its place when it is the first slice
-    // checksum packet of its file par2-rs keeps.
-    fn note(&mut self, at: usize, packet: &Packet) {
+    // Charge the packet.
+    fn note(&mut self, packet: &Packet) {
         self.retained += 1;
         self.bytes = self.bytes.saturating_add(retained_bytes(packet));
         match packet {
             Packet::UnicodeFilename(_) => self.unicode = true,
             Packet::Unknown { .. } => self.extension = true,
-            Packet::InputFileSliceChecksum(ifsc)
-                if self.checksums.len() < MAX_FILES_PER_SET
-                    && !self.checksums.contains_key(&ifsc.file_id) =>
-            {
-                self.checksums.insert(ifsc.file_id, at);
-            }
             _ => {}
         }
     }
@@ -406,11 +396,13 @@ impl SetState {
     }
 
     // Take the packets that arrived since the last rebuild into the index
-    // as par2-rs builds it: the first description of each file and the
-    // first slice checksum packet, each up to its file bound, the
-    // checksums kept only for a described file with one entry per slice,
-    // and the first creator; an unknown packet is ignored. Then the maps
-    // beside the index for the files those packets changed.
+    // as par2-rs builds it: the first description of each file, up to the
+    // file bound; one slice checksum packet a file, up to the same bound,
+    // which is the first to arrive for a file not described yet and the
+    // first with one entry per slice for a described one, and which a
+    // description it does not fit drops; and the first creator. An unknown
+    // packet is ignored. Then the maps beside the index for the files those
+    // packets changed.
     fn take_in_place(&mut self) -> Rebuilt {
         let usable = self.usable().is_some();
         let packets = &self.packets.get().0;
@@ -422,12 +414,15 @@ impl SetState {
             self.walked += fresh.len();
         }
         let mut described = Vec::new();
+        // The described files that came to hold their checksums.
         let mut checksummed = Vec::new();
+        // What each file whose checksums this take changed held before it.
+        let mut held: BTreeMap<FileId, Option<Vec<par2_rs::SliceChecksum>>> = BTreeMap::new();
         let mut admitted = true;
         let mut creator = false;
         for at in fresh {
             let packet = &packets[at];
-            taken.note(at, packet);
+            taken.note(packet);
             let Some(index) = self.index.as_mut() else {
                 continue;
             };
@@ -456,29 +451,38 @@ impl SetState {
                         index.slice_size,
                         taken.limit,
                     );
-                    let held = taken.checksums.get(&file.file_id).map(|at| &packets[*at]);
-                    if let Some(Packet::InputFileSliceChecksum(ifsc)) = held
-                        && checksums_fit(ifsc.checksums.len(), file.file_length, index.slice_size)
-                    {
-                        index
-                            .slice_checksums
-                            .insert(file.file_id, ifsc.checksums.clone());
+                    let Some(checksums) = index.slice_checksums.get(&file.file_id) else {
+                        continue;
+                    };
+                    if checksums_fit(checksums.len(), file.file_length, index.slice_size) {
                         checksummed.push(file.file_id);
+                    } else {
+                        let dropped = index.slice_checksums.remove(&file.file_id);
+                        held.entry(file.file_id).or_insert(dropped);
+                        taken.unchecksummed +=
+                            taken.recovery.get(&file.file_id).copied().unwrap_or(0);
                     }
                 }
                 Packet::InputFileSliceChecksum(ifsc) => {
-                    // Kept only when `note` held this packet's place.
-                    if taken.checksums.get(&ifsc.file_id) != Some(&at) {
+                    if index.slice_checksums.contains_key(&ifsc.file_id)
+                        || index.slice_checksums.len() >= MAX_FILES_PER_SET
+                    {
                         continue;
                     }
-                    if let Some(description) = index.files.get(&ifsc.file_id)
-                        && checksums_fit(ifsc.checksums.len(), description.length, index.slice_size)
-                    {
-                        index
-                            .slice_checksums
-                            .insert(ifsc.file_id, ifsc.checksums.clone());
+                    let description = index.files.get(&ifsc.file_id);
+                    if description.is_some_and(|description| {
+                        !checksums_fit(ifsc.checksums.len(), description.length, index.slice_size)
+                    }) {
+                        continue;
+                    }
+                    if description.is_some() {
                         checksummed.push(ifsc.file_id);
                     }
+                    index
+                        .slice_checksums
+                        .insert(ifsc.file_id, ifsc.checksums.clone());
+                    held.entry(ifsc.file_id).or_insert(None);
+                    taken.unchecksummed -= taken.recovery.get(&ifsc.file_id).copied().unwrap_or(0);
                 }
                 Packet::Creator(id) if index.creator.is_none() => {
                     index.creator = Some(id.creator_id.clone());
@@ -500,8 +504,11 @@ impl SetState {
             let limit = taken.limit;
             let mut before = self.index.take().expect("an index taken into");
             // The catalogue filed the index as it stood before this take.
-            for file in &checksummed {
-                before.slice_checksums.remove(file);
+            for (file, checksums) in held {
+                match checksums {
+                    Some(checksums) => before.slice_checksums.insert(file, checksums),
+                    None => before.slice_checksums.remove(&file),
+                };
             }
             for file in &described {
                 before.files.remove(file);
@@ -525,9 +532,6 @@ impl SetState {
                 binds_alike: false,
                 checked: Vec::new(),
             };
-        }
-        for file in &checksummed {
-            taken.unchecksummed -= taken.recovery.get(file).copied().unwrap_or(0);
         }
         self.described = taken.undescribed == 0;
         self.checksummed = taken.unchecksummed == 0;
@@ -574,7 +578,7 @@ impl SetState {
             self.protected = self.usable().map_or_else(BTreeMap::new, protected_of);
             self.free = free_of(&self.protected, &self.members);
         }
-        if !described.is_empty() || !checksummed.is_empty() {
+        if !described.is_empty() || !held.is_empty() {
             self.last = None;
         }
         let binds_alike = usable && described.is_empty();
@@ -1637,6 +1641,110 @@ mod tests {
                 "{case}"
             );
             assert_eq!(state.alike.is_empty(), case == "past the limit", "{case}");
+        }
+    }
+
+    // Slice checksum packets taken in place leave what one build from every
+    // packet leaves, after each take: with the checksums in the set before
+    // its descriptions, with a packet of the wrong entry count ahead of its
+    // file's description and the right one behind it, and with the wrong
+    // one after the description.
+    #[test]
+    fn checksums_taken_in_place_stand_as_one_build_leaves_them() {
+        let contents: Vec<Vec<u8>> = (0..4)
+            .map(|at| payload(40 + at as u64, 1500 + 300 * at))
+            .collect();
+        let names: Vec<String> = (0..4).map(|at| format!("file{at}.bin")).collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .zip(&contents)
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        let volumes = par2_set("set", &files, 512, 1, 1);
+        let packets = metadata(&volumes[0].1);
+        let of = |kind: fn(&Packet) -> bool| -> Vec<Packet> {
+            packets
+                .iter()
+                .filter(|packet| kind(packet))
+                .cloned()
+                .collect()
+        };
+        let main = of(|packet| matches!(packet, Packet::Main(_)));
+        let descriptions = of(|packet| matches!(packet, Packet::FileDescription(_)));
+        let checksums = of(|packet| matches!(packet, Packet::InputFileSliceChecksum(_)));
+        let short = |packet: &Packet| {
+            let Packet::InputFileSliceChecksum(ifsc) = packet else {
+                panic!("a slice checksum packet");
+            };
+            let mut ifsc = ifsc.clone();
+            ifsc.checksums.pop().expect("a slice");
+            Packet::InputFileSliceChecksum(ifsc)
+        };
+        let description_of = |packet: &Packet| {
+            let Packet::InputFileSliceChecksum(ifsc) = packet else {
+                panic!("a slice checksum packet");
+            };
+            descriptions
+                .iter()
+                .find(
+                    |packet| matches!(packet, Packet::FileDescription(file) if file.file_id == ifsc.file_id),
+                )
+                .cloned()
+                .expect("its description")
+        };
+        // Each case: the takes, each a batch of packets before one rebuild.
+        let one_by_one = |packets: Vec<Packet>| packets.into_iter().map(|packet| vec![packet]);
+        let held_first: Vec<Vec<Packet>> =
+            std::iter::once([main.clone(), checksums.clone()].concat())
+                .chain(one_by_one(descriptions.clone()))
+                .collect();
+        let unfit_ahead: Vec<Vec<Packet>> = one_by_one(main.clone())
+            .chain(checksums.iter().flat_map(|right| {
+                one_by_one(vec![short(right), description_of(right), right.clone()])
+            }))
+            .collect();
+        let unfit_behind: Vec<Vec<Packet>> = one_by_one(main.clone())
+            .chain(checksums.iter().flat_map(|right| {
+                one_by_one(vec![description_of(right), short(right), right.clone()])
+            }))
+            .collect();
+        for (case, takes) in [
+            ("held first", held_first),
+            ("unfit ahead", unfit_ahead),
+            ("unfit behind", unfit_behind),
+        ] {
+            let mut state = SetState::new((weaver_graph::VolumeIndex(0), 0));
+            let mut so_far = Vec::new();
+            let mut id = 0u8;
+            for (at, take) in takes.into_iter().enumerate() {
+                for packet in take {
+                    assert!(state.take_metadata([id; 16], packet.clone()));
+                    so_far.push(([id; 16], packet));
+                    id += 1;
+                }
+                state.rebuild(u64::MAX);
+                let mut whole = SetState::new((weaver_graph::VolumeIndex(0), 0));
+                for (id, packet) in so_far.iter().cloned() {
+                    assert!(whole.take_metadata(id, packet));
+                }
+                whole.rebuild(u64::MAX);
+                let checksums = |state: &SetState| {
+                    state
+                        .index
+                        .as_ref()
+                        .map(|index| index.slice_checksums.clone())
+                };
+                assert_eq!(checksums(&state), checksums(&whole), "{case}, take {at}");
+                assert_eq!(state.whole, whole.whole, "{case}, take {at}");
+                assert_eq!(state.alike, whole.alike, "{case}, take {at}");
+                assert_eq!(
+                    (state.described, state.checksummed),
+                    (whole.described, whole.checksummed),
+                    "{case}, take {at}"
+                );
+            }
+            assert_eq!(state.built_whole, 1, "{case}");
+            assert!(state.usable().is_some() && state.checksummed, "{case}");
         }
     }
 

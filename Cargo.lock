@@ -821,9 +821,9 @@ dependencies = [
 
 [[package]]
 name = "blake3-scryer-media"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "725b2d8e7f1ab8b90dd60b2f486c893d9189b331dbdce47171c38be79d0ed97e"
+checksum = "88abaa0641768302abdcd2f821d02f1f9de243c12854fd23ba9f1d5d427154b3"
 dependencies = [
  "blake3",
  "rayon",
@@ -965,9 +965,9 @@ dependencies = [
 
 [[package]]
 name = "bzip2-turbo"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89c597068d0026578bb8aced3c2eb44beb7134c772daa2ba189382cb026e3224"
+checksum = "8d4c8faad4f3d4ac214d2d60c32d4eb4c4bae60a3de583c13dbaf2ba44dc922d"
 dependencies = [
  "crc-turbo",
 ]
@@ -1347,9 +1347,9 @@ checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc-turbo"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d123053a59431af3d9961f14b3227b11a9ea45f352beea66a030910e9a0432f"
+checksum = "b973af6315ecc0b0851777bea276f27b8d65c615ab4938047d589f476e45894e"
 dependencies = [
  "digest 0.10.7",
  "spin 0.10.1",
@@ -3245,9 +3245,9 @@ dependencies = [
 
 [[package]]
 name = "lzma-turbo"
-version = "0.12.2"
+version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df4d47b3d2de246d8a1dc5ec9dd76a6218b396f44919c3dcb148743f403efe3e"
+checksum = "4ae1a6cf5bcd6d6c2f55053d7cf5ce039d9ca6f18a6c80d36416fa0f222fda38"
 dependencies = [
  "aws-lc-rs",
  "crc-turbo",
@@ -3821,9 +3821,9 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.2"
+version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4c9949c2e9e8cafc94d92c23b66b861a5da8488f1666c16e23ffe50b22bb774"
+checksum = "2ffedd64dcb166478ea1406b8c410512f6657de004e952605596e4f6ceb65404"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -3842,9 +3842,9 @@ dependencies = [
 
 [[package]]
 name = "par3-rs"
-version = "0.9.1"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e9f86cd18718f683130b69b31793f327d0839575d662daefb7d2db8994de19b"
+checksum = "de4518e1e24096f448613c3beb51a765ef3ff476604a4861bad916ebfb0aaee9"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -4128,9 +4128,9 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "ppmd-turbo"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c867fd7c0cc3266ba567952a9e8d02d21229f197e2ca105cfcb14ce2386e99e7"
+checksum = "b3a3c750b1f40e435b45e6d3de2193a10ec847627b68ed180c78fc4ded7d8593"
 
 [[package]]
 name = "ppv-lite86"
@@ -4461,9 +4461,9 @@ dependencies = [
 
 [[package]]
 name = "reedsolomon-rs"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "394afb354f883a85e1e8085280eb38be85cc04016e33a39cfc1a239de7ec853a"
+checksum = "189996b630c5c9ee71eec3bc9518809973f062f51a4a0a7acee699cb0014c71d"
 dependencies = [
  "memmap2",
  "rayon",
@@ -5183,9 +5183,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-turbo"
-version = "0.31.3"
+version = "0.31.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cbac8709331ab716f2dabbc1571ed24eadb230af0e9f02a50ceabe95b3f898a9"
+checksum = "fd0db832be02d8a7a911e41cf04a9f9623a44564db3aebe53a54541e79d60f50"
 dependencies = [
  "aws-lc-rs",
  "brotli",
@@ -6378,9 +6378,9 @@ dependencies = [
 
 [[package]]
 name = "unrar-rs"
-version = "0.16.12"
+version = "0.16.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "deba75dffc031d405dbcf095ce593a6bbc305dd4f0414a67dcdc1fc152d70695"
+checksum = "383d3f95a639b31485b65d1acb7aa4c6a308f927a9d3aaece32445080fc9b071"
 dependencies = [
  "aws-lc-rs",
  "blake2s_simd",
