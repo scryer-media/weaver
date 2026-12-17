@@ -1920,6 +1920,58 @@ mod pair_tests {
     use super::{DatagramSocket, KernelSockets, PAIR_ATTEMPTS, PairedUdp, bind_pair};
 
     #[test]
+    #[ignore = "bench: compare shared UDP dispatch with WebRTC off and on"]
+    fn rtc_tap_dispatch_bench() {
+        use std::{hint::black_box, sync::Arc, time::Instant};
+
+        struct Unexpected;
+        impl super::DatagramTap for Unexpected {
+            fn take(&self, _: &[u8], _: &[u8], _: SocketAddr) {
+                panic!("WebRTC consumed a uTP or DHT packet");
+            }
+        }
+
+        const PACKETS: usize = 100_000;
+        const ROUNDS: usize = 9;
+        let from = SocketAddr::from(([127, 0, 0, 1], 9000));
+        let mut data = [0u8; 1200];
+        data[0] = 1; // uTP DATA, version 1
+        let ping = b"d1:ad2:id20:01234567890123456789e1:q4:ping1:t2:aa1:y1:qe";
+        for (name, packet, dht) in [("uTP", &data[..], false), ("DHT", &ping[..], true)] {
+            let mut samples = [[0u128; ROUNDS]; 2];
+            for round in 0..ROUNDS {
+                // Alternate the first measurement. Both paths have a DHT
+                // consumer, and every DHT message crosses the bounded inbox.
+                for enabled in [round % 2 == 0, round % 2 != 0] {
+                    let tap = super::DhtTap::default();
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                    tap.inbox.set(tx).unwrap();
+                    if enabled {
+                        assert!(tap.rtc.set(Arc::new(Unexpected)).is_ok());
+                    }
+                    let start = Instant::now();
+                    for _ in 0..PACKETS {
+                        assert_eq!(black_box(&tap).take(black_box(packet), from), dht);
+                        if dht {
+                            black_box(rx.try_recv().unwrap());
+                        }
+                    }
+                    samples[usize::from(enabled)][round] = start.elapsed().as_nanos();
+                    assert!(rx.is_empty());
+                }
+            }
+            let [off, on] = samples.map(|mut times| {
+                times.sort_unstable();
+                times[ROUNDS / 2] as f64 / PACKETS as f64
+            });
+            println!(
+                "BENCH {name} {ROUNDS} x {PACKETS}, median ns/packet: WebRTC off {off:.2}, on {on:.2}, delta {:+.2}",
+                on - off
+            );
+        }
+    }
+
+    #[test]
     fn rtc_tap_classifies_split_datagrams_without_stealing_utp_or_dht() {
         use std::sync::{Arc, Mutex};
         #[derive(Default)]
