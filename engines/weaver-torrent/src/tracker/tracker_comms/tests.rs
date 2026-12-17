@@ -889,11 +889,29 @@ async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
     // A request that never ends: a tracker trickling bytes, each within
     // the receive timeout, or a UDP exchange retried without end.
     let start = tokio::time::Instant::now();
-    let e = super::within_completion_timeout(std::future::pending::<anyhow::Result<()>>())
-        .await
-        .unwrap_err();
+    let e = super::within_completion_timeout(
+        super::COMPLETION_TIMEOUT,
+        std::future::pending::<anyhow::Result<()>>(),
+    )
+    .await
+    .unwrap_err();
     assert!(format!("{e:#}").contains("did not answer"), "{e:#}");
     assert!(start.elapsed() >= super::COMPLETION_TIMEOUT);
+}
+
+// A tracker on I2P is given four times as long (libtorrent 2.0.15
+// src/http_connection.cpp:298-300); any other the timeout as it is.
+#[test]
+fn a_tracker_on_i2p_is_given_four_times_the_completion_timeout() {
+    let url = |s: &str| Url::parse(s).unwrap();
+    assert_eq!(
+        super::completion_timeout(&url("http://tracker.i2p/a")),
+        super::COMPLETION_TIMEOUT * 4
+    );
+    assert_eq!(
+        super::completion_timeout(&url("http://tracker.example.org/a")),
+        super::COMPLETION_TIMEOUT
+    );
 }
 
 #[tokio::test(start_paused = true)]

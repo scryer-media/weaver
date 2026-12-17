@@ -16,13 +16,14 @@ use url::Url;
 use crate::Identity;
 use crate::core::hash_id::Id20;
 use crate::core::net::HttpClients;
+use crate::peer_handle::PeerHandle;
 use crate::session_stats::tracker::{TrackerKind, TrackerResult};
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 use super::{
-    Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
+    TrackerPeer, Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
     TrackerCommsStats, UdpTracker,
 };
 
@@ -114,9 +115,22 @@ pub struct TrackerNet {
 /// each contribution for what it carries; one that adds nothing leaves the
 /// announce byte for byte as it was.
 pub(crate) trait AnnounceContribution: Send + Sync {
+    /// Whether an announce to `tracker`, one only a transport reaches (see
+    /// [`AnnounceContributions::may_announce`]), may go out over this one
+    /// now.
+    fn carries(&self, _tracker: &Url) -> bool {
+        false
+    }
+
     /// The arguments it adds to an HTTP announce to `tracker`, after the
     /// shape's own.
     fn http_args(&self, _tracker: &Url, _args: &mut AnnounceArgs<'_>) {}
+
+    /// The handle of `peer`, a peer of its own kind a tracker named; None
+    /// for any other, and for one it does not take.
+    fn handle(&self, _peer: TrackerPeer) -> Option<PeerHandle> {
+        None
+    }
 }
 
 /// The query of an HTTP announce, which a contribution adds arguments to,
@@ -127,6 +141,11 @@ pub(crate) struct AnnounceArgs<'a> {
 }
 
 impl AnnounceArgs<'_> {
+    /// `name=value` added as given, unescaped.
+    pub fn push_raw(&mut self, name: &str, value: &str) {
+        self.shape.push_raw(self.query, name, value);
+    }
+
     /// `name=value` added, `value` escaped.
     #[cfg_attr(
         not(test),
@@ -149,12 +168,28 @@ impl Default for AnnounceContributions {
 }
 
 impl AnnounceContributions {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no transport adds to an announce yet")
-    )]
     pub fn new(contributions: Vec<Arc<dyn AnnounceContribution>>) -> Self {
         Self(contributions.into())
+    }
+
+    /// Whether an announce to `tracker` may go out now. A tracker whose host
+    /// is on I2P is reached only over the I2P transport, and only while it
+    /// has a destination to announce (libtorrent 2.0.15
+    /// `http_tracker_connection::start` fails it with `no_i2p_endpoint`
+    /// while the SAM session has none, src/http_tracker_connection.cpp:
+    /// 175-179); any other tracker may.
+    pub(crate) fn may_announce(&self, tracker: &Url) -> bool {
+        !on_i2p(tracker) || self.0.iter().any(|c| c.carries(tracker))
+    }
+
+    /// The handle of `peer`, a peer a tracker named: one at an address as
+    /// the session names it, one of a transport's kind as that transport
+    /// takes it; None when no transport takes it.
+    pub(crate) fn handle(&self, peer: TrackerPeer) -> Option<PeerHandle> {
+        match peer.addr() {
+            Some(addr) => Some(PeerHandle::from(addr)),
+            None => self.0.iter().find_map(|c| c.handle(peer)),
+        }
     }
 
     /// The arguments each adds to an HTTP announce to `tracker`, onto its
@@ -198,6 +233,16 @@ pub struct TrackerProtocols {
     rows: Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>,
     /// What its HTTP trackers are asked over, when it speaks HTTP.
     http_clients: Option<HttpClientsSlot>,
+    /// What the session's peer transports add to its announces, and how
+    /// they take the peers of their kinds that trackers name.
+    contributions: AnnounceContributions,
+}
+
+/// Whether `tracker`'s host is on I2P (libtorrent 2.0.15 `is_i2p_url`).
+pub(crate) fn on_i2p(tracker: &Url) -> bool {
+    tracker
+        .host_str()
+        .is_some_and(crate::core::net::is_i2p_name)
 }
 
 impl TrackerProtocols {
@@ -222,6 +267,7 @@ impl TrackerProtocols {
             .collect();
         Self {
             http_clients: Some(clients),
+            contributions: net.contributions,
             ..Self::from_rows(rows)
         }
     }
@@ -230,7 +276,22 @@ impl TrackerProtocols {
         Self {
             rows: rows.into(),
             http_clients: None,
+            contributions: Default::default(),
         }
+    }
+
+    /// Its table with `contributions` in place of none.
+    #[cfg(test)]
+    pub(super) fn with_contributions(self, contributions: AnnounceContributions) -> Self {
+        Self {
+            contributions,
+            ..self
+        }
+    }
+
+    /// What the session's peer transports add to its announces.
+    pub(super) fn contributions(&self) -> &AnnounceContributions {
+        &self.contributions
     }
 
     /// Its HTTP trackers are asked over `clients` from the next request on.
@@ -240,8 +301,16 @@ impl TrackerProtocols {
         }
     }
 
-    /// The protocol `scheme` names, None when the session speaks none.
-    pub(super) fn of(&self, scheme: &str) -> Option<&Arc<dyn TrackerProtocol>> {
+    /// The protocol `tracker` is spoken to over, None when the session
+    /// speaks none for its scheme. A tracker on I2P is spoken to over HTTP
+    /// alone, never TLS, and never UDP (libtorrent 2.0.15 fails a UDP
+    /// tracker on I2P rather than look its name up,
+    /// src/udp_tracker_connection.cpp:98-108).
+    pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
+        let scheme = tracker.scheme();
+        if on_i2p(tracker) && scheme != "http" {
+            return None;
+        }
         self.rows
             .iter()
             .find(|(named, _)| *named == scheme)

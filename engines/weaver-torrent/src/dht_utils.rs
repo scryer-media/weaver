@@ -83,6 +83,12 @@ pub struct MetadataPeers<A> {
     pub stream: A,
     /// What the list orders its connect candidates by.
     pub(crate) order: ConnectOrder,
+    /// The networks the torrent is on: the list takes no peer of a kind its
+    /// row does not hold.
+    pub(crate) networks: crate::session::Networks,
+    /// The session's peer book, where the list holds its peers without an
+    /// address.
+    pub(crate) book: Arc<crate::peer_book::PeerBook>,
     /// The connections peers open to the magnet while its metadata is
     /// fetched, handed over by the session's listeners.
     pub(crate) incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
@@ -228,9 +234,14 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         Some((addr, answer))
     };
 
+    let (order, networks, book) = (peers.order, peers.networks, peers.book);
     match first_answer_with(
         peers.list,
-        peers.order,
+        |list: PeerStates| {
+            list.ordering_connects_by(order)
+                .on_networks(networks)
+                .in_book(book)
+        },
         peers.stream,
         &*unable,
         read_info_guarded,
@@ -432,7 +443,7 @@ where
 {
     let (found, addrs, seen, list, _) = first_answer_with(
         list,
-        order,
+        |list: PeerStates| list.ordering_connects_by(order),
         addrs,
         unable,
         ask,
@@ -455,9 +466,10 @@ where
 
 /// [`first_answer`], with the connections peers open to us, from
 /// `incoming`, each joining as `take` lets it; `incoming` is given back.
+/// The peers of `list` are kept as `kept` sets them up.
 async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     list: PeerList,
-    order: ConnectOrder,
+    kept: impl FnOnce(PeerStates) -> PeerStates,
     mut addrs: A,
     unable: &impl Unable,
     ask: F,
@@ -479,13 +491,11 @@ where
 {
     // No metadata yet, so no pieces to count availability over. Each answer
     // comes over a connection of its own, wherever its peer is.
-    let peers = Arc::new(
-        PeerStates::founded_on(list, Default::default(), 0)
-            .allowing_multiple_connections_per_ip(Arc::new(std::sync::atomic::AtomicBool::new(
-                true,
-            )))
-            .ordering_connects_by(order),
-    );
+    let peers = Arc::new(kept(
+        PeerStates::founded_on(list, Default::default(), 0).allowing_multiple_connections_per_ip(
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        ),
+    ));
     let mut seen = HashSet::<SocketAddr>::new();
     let mut name = |peer: PeerHandle, source| {
         peers.add_peer(peer, source);
@@ -949,6 +959,8 @@ mod tests {
                 list: PeerList::default(),
                 stream: peer_rx,
                 order: Default::default(),
+                networks: crate::session::Networks::PUBLIC,
+                book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
                 incoming: None,
                 slots: crate::test_support::slots(),
             },

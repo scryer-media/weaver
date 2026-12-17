@@ -26,6 +26,7 @@ use std::task::{Context, Poll};
 
 use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, ReadBuf};
+use url::Url;
 use tokio::sync::watch;
 use tracing::debug;
 
@@ -34,6 +35,7 @@ use crate::network::{I2pEndpoint, I2pHash, I2pLocal};
 use crate::peer_book::{Endpoint, PeerBook};
 use crate::peer_handle::{Network, PeerHandle};
 use crate::stream_connect::{ConnectionKind, Link, PeerTransport, Tally, Transports};
+use crate::tracker::{AnnounceArgs, AnnounceContribution, TrackerPeer, on_i2p};
 use crate::type_aliases::BoxAsyncReadVectored;
 use crate::vectored_traits::AsyncReadVectored;
 
@@ -75,6 +77,12 @@ impl I2pTransport {
             return None;
         }
         self.book.intern(Endpoint::I2p(hash))
+    }
+
+    /// What the book holds for `handle`.
+    #[cfg(test)]
+    pub fn book_endpoint(&self, handle: PeerHandle) -> Option<Endpoint> {
+        self.book.endpoint(handle)
     }
 
     /// The acceptor of the links peers open to our destination.
@@ -128,6 +136,36 @@ impl PeerTransport for I2pTransport {
             debug!(%to, "connected over I2P");
             Ok(Some(self.link(to, local.generation, read, write)))
         })
+    }
+}
+
+/// What the transport tells I2P trackers: our destination as `ip`, after
+/// the shape's own arguments, unescaped, read afresh for each announce
+/// (libtorrent 2.0.15 `http_tracker_connection::start`,
+/// src/http_tracker_connection.cpp:173-185). An announce to one goes out
+/// only while we have a destination; a new destination is told at each
+/// tracker's next announce, as libtorrent tells it (`session_impl::
+/// on_i2p_open` announces nothing). The 32-byte hashes such a tracker
+/// names are entered in the peer book here.
+impl AnnounceContribution for I2pTransport {
+    fn carries(&self, tracker: &Url) -> bool {
+        on_i2p(tracker) && self.local.borrow().is_some()
+    }
+
+    fn http_args(&self, tracker: &Url, args: &mut AnnounceArgs<'_>) {
+        if !on_i2p(tracker) {
+            return;
+        }
+        if let Some(local) = &*self.local.borrow() {
+            args.push_raw("ip", &format!("{}.i2p", local.destination));
+        }
+    }
+
+    fn handle(&self, peer: TrackerPeer) -> Option<PeerHandle> {
+        match peer {
+            TrackerPeer::I2p(hash) => self.intern(hash),
+            _ => None,
+        }
     }
 }
 

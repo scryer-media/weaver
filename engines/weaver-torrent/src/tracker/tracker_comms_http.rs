@@ -8,8 +8,8 @@
 use crate::EncryptionPolicy;
 use crate::buffers::ByteBuf;
 use crate::core::net::{
-    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_idna,
-    is_public,
+    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
+    is_idna, is_public,
 };
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms::{NotPublic, Reachable, only_reachable};
@@ -216,8 +216,11 @@ where
     }
 }
 
+/// A tracker's accepted answer, its `peers` read as `P`: by default as
+/// BEP 3 and BEP 23 write them, as [`I2pPeers`] from a tracker on I2P.
 #[derive(Deserialize, Debug)]
-pub struct TrackerResponse<'a> {
+#[serde(bound(deserialize = "'de: 'a, P: serde::Deserialize<'de> + Default"))]
+pub struct TrackerResponse<'a, P = Peers<'a, SocketAddrV4>> {
     /// Shown beside the tracker, the announce accepted (libtorrent
     /// `parse_tracker_response` reads it into `announce_entry::message`).
     #[serde(rename = "warning message", borrow)]
@@ -240,8 +243,8 @@ pub struct TrackerResponse<'a> {
     pub incomplete: Option<u64>,
     /// IPv4 peers when compact (BEP 23), or peers of either family as
     /// dictionaries. Absent when the tracker lists only IPv6 peers.
-    #[serde(default, borrow)]
-    pub peers: Peers<'a, SocketAddrV4>,
+    #[serde(default)]
+    pub peers: P,
     /// IPv6 peers (BEP 7).
     #[serde(default, borrow)]
     pub peers6: Peers<'a, SocketAddrV6>,
@@ -255,7 +258,9 @@ impl TrackerResponse<'_> {
     pub fn iter_peers(&self) -> impl Iterator<Item = SocketAddr> {
         self.peers.iter().chain(self.peers6.iter())
     }
+}
 
+impl<P> TrackerResponse<'_, P> {
     /// The `external ip` the answer gave, None when it gave none or one of
     /// neither length.
     pub fn external_ip(&self) -> Option<IpAddr> {
@@ -265,6 +270,76 @@ impl TrackerResponse<'_> {
             16 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
             _ => None,
         }
+    }
+}
+
+/// The `peers` of a tracker on I2P's answer. A string is the hash of each
+/// peer's destination, 32 bytes apiece, a short one at its end left out
+/// (libtorrent 2.0.15 `parse_tracker_response`,
+/// src/http_tracker_connection.cpp:602-611). A list names its peers by
+/// destination name; those are counted in `named` and not taken, and its
+/// entries of any other kind are left out. `peers6` names no I2P peer.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct I2pPeers {
+    pub hashes: Vec<crate::peer_book::I2pHash>,
+    pub named: usize,
+}
+
+/// The length of an I2P destination's hash.
+const I2P_HASH_LEN: usize = 32;
+
+impl I2pPeers {
+    fn of_compact(bytes: &[u8]) -> Self {
+        Self {
+            hashes: bytes
+                .chunks_exact(I2P_HASH_LEN)
+                .map(|hash| crate::peer_book::I2pHash(hash.try_into().unwrap()))
+                .collect(),
+            named: 0,
+        }
+    }
+}
+
+impl<'de> serde::de::Deserialize<'de> for I2pPeers {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A dictionary entry's `ip`, whatever else it holds.
+        #[derive(Deserialize)]
+        struct Named<'a> {
+            #[serde(borrow)]
+            ip: Option<ByteBuf<'a>>,
+        }
+
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = I2pPeers;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("I2P peers, compact or as a list")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<I2pPeers, E> {
+                Ok(I2pPeers::of_compact(v))
+            }
+
+            fn visit_borrowed_bytes<E: serde::de::Error>(self, v: &'de [u8]) -> Result<I2pPeers, E> {
+                Ok(I2pPeers::of_compact(v))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<I2pPeers, A::Error> {
+                let mut named = 0;
+                while let Some(peer) = seq.next_element::<Named<'de>>()? {
+                    let on_i2p = peer.ip.is_some_and(|ip| {
+                        std::str::from_utf8(ip.as_ref()).is_ok_and(crate::core::net::is_i2p_name)
+                    });
+                    named += usize::from(on_i2p);
+                }
+                Ok(I2pPeers {
+                    hashes: Vec::new(),
+                    named,
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -361,7 +436,10 @@ fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<&'static str> {
 
 /// `url`'s host as a client is told it, and its addresses: the address it
 /// names, or what `resolver` finds for its name. None when the session's
-/// network resolves the name where it exits.
+/// network resolves the name where it exits, and for a name on I2P, which
+/// no resolver is asked: the route's I2P looks it up (libtorrent 2.0.15
+/// `http_connection::get` hands a `.i2p` name to the SAM session,
+/// src/http_connection.cpp:291-300).
 pub(crate) async fn addresses(
     url: &url::Url,
     resolver: &dyn Resolver,
@@ -373,6 +451,9 @@ pub(crate) async fn addresses(
         Some(url::Host::Domain(name)) => name,
         None => anyhow::bail!("the tracker URL has no host"),
     };
+    if is_i2p_name(name) {
+        return Ok((name.to_owned(), Vec::new()));
+    }
     let found = match crate::core::net::look_up(resolver, name, port)
         .await
         .with_context(|| format!("error looking up hostname {name}"))?
@@ -514,6 +595,13 @@ pub(crate) async fn get(
         url = url
             .join(location)
             .context("the tracker redirected to no URL")?;
+        // A tracker on I2P stays on I2P, and one off it stays off it: a hop
+        // across would ask the route's I2P for a name off it, or leave an
+        // I2P torrent's announce off I2P.
+        let on_i2p = |url: &url::Url| url.host_str().is_some_and(is_i2p_name);
+        if on_i2p(&url) != on_i2p(tracker) {
+            anyhow::bail!("the tracker redirected on or off I2P");
+        }
         // A hop whose name was resolved where the session's network exits
         // was answered at an address nothing here knows: the operator's
         // trust stays with what was looked up here, and the redirect is

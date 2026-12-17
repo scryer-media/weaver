@@ -18,7 +18,7 @@ use super::peer_sources::follow_fetch;
 use super::peer_sources::merge_tracker_tiers;
 use super::peer_sources::metainfo_tracker_tiers;
 use super::peer_sources::own_tracker_tiers;
-use super::peer_sources::{Discovery, Networks};
+use super::peer_sources::Discovery;
 use std::{
     collections::HashSet,
     net::SocketAddr,
@@ -398,6 +398,9 @@ impl Session {
             mut tracker_tiers,
             name,
         } = add_res;
+        // Read once, from the trackers it was added with: what is learned
+        // later does not move it on or off I2P.
+        let on_i2p = AddTorrentOptions::on_i2p(&tracker_tiers);
         let identity = opts
             .identity
             .take()
@@ -424,11 +427,11 @@ impl Session {
                         naming: naming.clone(),
                         tiers: tiers.to_vec(),
                         force_interval: opts.force_tracker_interval,
-                        networks: AddTorrentOptions::networks(private),
+                        networks: AddTorrentOptions::networks(private, on_i2p),
                         running,
                     },
                 },
-                Discovery::added(AddTorrentOptions::networks(private), opts),
+                Discovery::added(AddTorrentOptions::networks(private, on_i2p), opts),
             )
         };
 
@@ -513,7 +516,7 @@ impl Session {
             None => {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
-                let sources = Discovery::added(AddTorrentOptions::networks(false), &opts);
+                let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
                 let discovery =
                     (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
                 // A session that listens may get the metadata from a peer
@@ -530,14 +533,14 @@ impl Session {
                 }
                 // Whether the torrent is private is known only once its
                 // metadata arrives: until then it is taken to be, and asks
-                // its own trackers alone.
+                // its own trackers alone, those on I2P alone for one on I2P.
                 handover = {
                     let mut trackers = TrackerAsk {
                         identity: &identity,
                         naming: naming.clone(),
                         tiers: tracker_tiers.clone(),
                         force_interval: opts.force_tracker_interval,
-                        networks: Networks::PRIVATE,
+                        networks: AddTorrentOptions::networks(true, on_i2p),
                         running: None,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
@@ -619,6 +622,8 @@ impl Session {
                             list: peer_list,
                             stream: peers,
                             order: self.connect_order(),
+                            networks: AddTorrentOptions::networks(true, on_i2p),
+                            book: Arc::clone(&self.peer_book),
                             incoming: fetch_incoming.take(),
                             slots: self.connection_slots.clone(),
                         },
@@ -771,7 +776,7 @@ impl Session {
                             metadata.info_hashes,
                             self.announce_tiers(
                                 tracker_tiers.clone(),
-                                AddTorrentOptions::networks(private),
+                                AddTorrentOptions::networks(private, on_i2p),
                             ),
                         )
                     })
@@ -783,7 +788,7 @@ impl Session {
                                 naming: naming.clone(),
                                 tiers: tracker_tiers.clone(),
                                 force_interval: opts.force_tracker_interval,
-                                networks: AddTorrentOptions::networks(private),
+                                networks: AddTorrentOptions::networks(private, on_i2p),
                                 running: None,
                             },
                             None,
@@ -864,7 +869,7 @@ impl Session {
             piece_priorities[index.get_usize()] = priority;
         }
         let only_files = Some(wanted_files(&file_priorities));
-        let networks = AddTorrentOptions::networks(metadata.info.info().private);
+        let networks = AddTorrentOptions::networks(metadata.info.info().private, on_i2p);
 
         let output_folder = match (opts.output_folder, opts.sub_folder) {
             (None, None) => self.output_folder.join(

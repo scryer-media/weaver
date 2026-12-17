@@ -15,7 +15,7 @@ use std::{
 use crate::core::{hash_id::InfoHashes, torrent_metainfo::TorrentMetaV1Owned};
 use crate::ssl::{SslHttpClients, SslTorrent};
 use crate::tracker::{
-    Reachable, Tracker, TrackerAnnounce, TrackerComms, TrackerNet, TrackerProtocols, TrackerSetup,
+    AnnounceContribution, AnnounceContributions, Reachable, Tracker, TrackerAnnounce, TrackerComms, TrackerNet, TrackerProtocols, TrackerSetup,
     TrackerStatus, TrackerTask, Unreachable,
 };
 use crate::{
@@ -94,9 +94,12 @@ pub(crate) struct Networks {
 /// The trackers a torrent announces to, by their host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TrackerHosts {
-    /// Every one it names.
+    /// Those not on I2P. A torrent with a tracker on I2P is on I2P itself
+    /// (see [`AddTorrentOptions::networks`]), so this leaves out only the
+    /// session's own trackers on I2P: a torrent not on I2P never tells its
+    /// destination to one.
     #[default]
-    Any,
+    Ip,
     /// Those on I2P alone, whose host is a `.i2p` name (libtorrent 2.0
     /// `torrent::announce_with_tracker` skips every other tracker of an I2P
     /// torrent, src/torrent.cpp:3246, through `i2p_compatible_tracker`,
@@ -108,7 +111,7 @@ impl TrackerHosts {
     /// Whether a tracker at `url` is announced to.
     pub(crate) fn announces_to(self, url: &url::Url) -> bool {
         match self {
-            Self::Any => true,
+            Self::Ip => !url.host_str().is_some_and(crate::core::net::is_i2p_name),
             Self::I2p => url.host_str().is_some_and(crate::core::net::is_i2p_name),
         }
     }
@@ -120,7 +123,7 @@ impl Networks {
         ip: true,
         i2p: false,
         rtc: false,
-        trackers: TrackerHosts::Any,
+        trackers: TrackerHosts::Ip,
         session_trackers: true,
         dht: true,
         lsd: true,
@@ -223,13 +226,27 @@ impl Discovery {
 }
 
 impl AddTorrentOptions {
-    /// The networks a torrent added is on, `private` or not. No option puts a torrent on I2P yet: this is the one place
-    /// an add decides it, and [`ManagedTorrentOptions::i2p`] keeps what it
-    /// decided.
+    /// Whether a torrent added with the trackers `tiers` is on I2P: one with
+    /// a tracker whose host is on I2P is
+    /// (libtorrent 2.0.15 sets `torrent_flags::i2p_torrent` for such a
+    /// tracker of a magnet, src/magnet_uri.cpp:350-352, and of a torrent
+    /// file, src/torrent_info.cpp:1660-1661 and 1683-1684, which
+    /// src/load_torrent.cpp:54-55 carries into the add). This is the one
+    /// place an add decides it, and [`ManagedTorrentOptions::i2p`] keeps
+    /// what it decided for the run, whatever its route and trackers become.
     ///
     /// [`ManagedTorrentOptions::i2p`]: crate::torrent_state::ManagedTorrentOptions::i2p
-    pub(crate) const fn networks(private: bool) -> Networks {
-        Networks::of(private, false)
+    pub(crate) fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
+        tiers
+            .iter()
+            .flatten()
+            .any(|t| TrackerHosts::I2p.announces_to(&t.url))
+    }
+
+    /// The networks a torrent added is on, `private` or not, on I2P or not
+    /// ([`Self::on_i2p`]).
+    pub(crate) const fn networks(private: bool, i2p: bool) -> Networks {
+        Networks::of(private, i2p)
     }
 }
 
@@ -449,12 +466,10 @@ impl Session {
             !networks.session_trackers(),
         );
         let hosts = networks.trackers();
-        if hosts != TrackerHosts::Any {
-            for tier in &mut tiers {
-                tier.retain(|t| hosts.announces_to(&t.url));
-            }
-            tiers.retain(|tier| !tier.is_empty());
+        for tier in &mut tiers {
+            tier.retain(|t| hosts.announces_to(&t.url));
         }
+        tiers.retain(|tier| !tier.is_empty());
         tiers
     }
 
@@ -540,7 +555,13 @@ impl Session {
                 .with_resolver(naming.resolver.clone()),
             http_announces: self.http_announces.clone(),
             allow_idna: self.allow_idna,
-            contributions: Default::default(),
+            contributions: AnnounceContributions::new(
+                self.connector
+                    .i2p()
+                    .map(|i2p| Arc::clone(i2p) as Arc<dyn AnnounceContribution>)
+                    .into_iter()
+                    .collect(),
+            ),
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes,
@@ -769,7 +790,7 @@ mod networks_tests {
                     "public",
                     (
                         [true, false, false],
-                        TrackerHosts::Any,
+                        TrackerHosts::Ip,
                         true,
                         d(true, true),
                         true
@@ -779,7 +800,7 @@ mod networks_tests {
                     "private",
                     (
                         [true, false, false],
-                        TrackerHosts::Any,
+                        TrackerHosts::Ip,
                         false,
                         d(false, false),
                         false
@@ -826,6 +847,7 @@ mod networks_tests {
         assert!(i2p.announces_to(&url("http://TRACKER.I2P./a")));
         assert!(!i2p.announces_to(&url("http://tracker.example.org/announce")));
         assert!(!i2p.announces_to(&url("http://192.0.2.1/announce")));
-        assert!(TrackerHosts::Any.announces_to(&url("http://tracker.example.org/announce")));
+        assert!(TrackerHosts::Ip.announces_to(&url("http://tracker.example.org/announce")));
+        assert!(!TrackerHosts::Ip.announces_to(&url("http://tracker.i2p/announce")));
     }
 }
