@@ -1104,3 +1104,53 @@ fn a_torrent_route_does_not_mix_i2p_with_anything_else() {
     assert_eq!(refused(db.update_proxy_pool(&pool)), "ROUTE_I2P_NOT_MIXED");
 }
 
+// A restore brings in no route a save would refuse: one that reaches I2P
+// for a consumer other than a torrent, or beside a clearnet exit.
+#[test]
+fn a_restore_checks_its_routes_as_a_save_does() {
+    let backup = |consumer: Consumer, policy: RoutingPolicy| {
+        let source = Database::open_in_memory().unwrap();
+        source.save_proxy_profile(&profile(1)).unwrap();
+        source.save_proxy_profile(&i2p_profile(2)).unwrap();
+        // Stored behind the save's checks, as an older or edited bundle may hold it.
+        insert_route_for(&source, consumer, policy.route());
+        let archive = source.export_logical_backup().unwrap();
+        let mut target = Database::open_in_memory().unwrap();
+        target.set_encryption_key(source.encryption_key().unwrap().clone());
+        let result = target.import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        );
+        (target, result)
+    };
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    for (consumer, policy, code) in [
+        (
+            Consumer::Server(1),
+            ladder_policy(vec![Rung::Proxy { id: 2 }], false),
+            "ROUTE_I2P_TORRENT_ONLY",
+        ),
+        (
+            torrent,
+            ladder_policy(vec![Rung::Proxy { id: 2 }], true),
+            "ROUTE_I2P_NOT_MIXED",
+        ),
+        (
+            torrent,
+            ladder_policy(vec![Rung::Chain { ids: vec![2, 1] }], false),
+            "ROUTE_I2P_LAST_HOP",
+        ),
+    ] {
+        let (target, result) = backup(consumer, policy);
+        assert_eq!(refused(result), code);
+        // Nothing of the refused bundle was kept.
+        assert!(target.list_proxy_profiles().unwrap().is_empty());
+    }
+    let (target, result) = backup(
+        torrent,
+        ladder_policy(vec![Rung::Chain { ids: vec![1, 2] }], false),
+    );
+    result.unwrap();
+    assert_eq!(target.list_proxy_profiles().unwrap().len(), 2);
+}
