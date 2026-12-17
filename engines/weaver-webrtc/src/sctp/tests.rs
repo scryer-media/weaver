@@ -664,6 +664,31 @@ fn controls_and_limits() {
 }
 
 #[test]
+fn empty_binary_message_spends_one_byte_without_inserting_stream_data() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::new()).is_none());
+    assert!(next_packet(&mut a, now).is_none());
+    assert!(a.write_empty_message());
+    let empty = transfer(&mut a, &mut b, now);
+    assert_eq!(empty[13], BEGIN | END);
+    assert_eq!(u16_at(&empty, 14), 17);
+    assert_eq!(u32_at(&empty, 24), 57);
+    assert_eq!(empty[28], 0);
+    assert!(b.read().is_none());
+    let data = Bytes::from(vec![9; MIN_GRANT]);
+    assert_eq!(a.write(data).unwrap().len(), 1);
+    assert!(!a.write_empty_message());
+    let next = transfer(&mut a, &mut b, now);
+    assert_eq!(u16_at(&next, 22), u16_at(&empty, 22).wrapping_add(1));
+    assert_eq!(u32_at(&next, 24), 53);
+    let bytes = b.read().unwrap();
+    assert!(bytes.iter().all(|&byte| byte == 9));
+    a.close(now);
+    assert!(!a.write_empty_message());
+}
+
+#[test]
 fn binary_and_text() {
     let now = Instant::now();
     let (mut a, mut b) = pair(now, true);
@@ -734,6 +759,73 @@ fn unknown_chunks_before_data() {
         assert_eq!(b.read().is_some(), kind & 0x80 != 0);
         let report = next_packet(&mut b, now).is_some_and(|p| p[12] == ERROR);
         assert_eq!(report, kind & 0x40 != 0);
+    }
+}
+
+#[test]
+fn fragment_boundaries_advance_the_stream_sequence_only_on_end() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let data = Bytes::from(vec![7; MTU]);
+    assert!(a.write(data.clone()).is_none());
+    assert!(a.write(Bytes::from_static(b"next")).is_none());
+    let first = transfer(&mut a, &mut b, now);
+    assert_eq!(first[13], BEGIN);
+    assert!(b.channel.fragmented());
+    assert_eq!(b.read().unwrap(), &data[..MTU - 28]);
+    let last = transfer(&mut a, &mut b, now);
+    assert_eq!(last[13], END);
+    assert_eq!(u16_at(&first, 22), u16_at(&last, 22));
+    assert!(!b.channel.fragmented());
+    assert_eq!(b.read().unwrap(), &data[MTU - 28..]);
+    let next = transfer(&mut a, &mut b, now);
+    assert_eq!(next[13], BEGIN | END);
+    assert_eq!(u16_at(&next, 22), u16_at(&last, 22).wrapping_add(1));
+    assert_eq!(b.read().unwrap(), "next");
+
+    for (flags, ssn, ppid) in [(BEGIN | END, 1, 53), (END, 2, 53), (END, 1, 52)] {
+        let (_, mut b) = pair(now, true);
+        inject(&mut b, now, BEGIN, 53, b"first");
+        let bad = Data {
+            tsn: b.rx.cumulative.next(),
+            sid: b.channel.sid.unwrap(),
+            ssn,
+            ppid,
+            flags,
+            bytes: b"second",
+        };
+        assert_eq!(b.data(bad, now), Err(Reason::Channel));
+        assert_eq!(b.read().unwrap(), "first");
+        assert!(b.read().is_none());
+    }
+}
+
+#[test]
+fn only_an_ordered_reliable_open_is_accepted() {
+    for mode in [1, 2, 0x80, 0x81, 0x82] {
+        let mut channel = Channel::new(false, true);
+        let mut open = channel::OPEN.to_vec();
+        open[1] = mode;
+        let frame = Data {
+            sid: 1,
+            tsn: Tsn(0),
+            ssn: 0,
+            flags: BEGIN | END,
+            ppid: 50,
+            bytes: &open,
+        };
+        assert!(matches!(channel.receive(frame), Ok(Action::Reset(1))));
+        assert!(!channel.open);
+        assert!(matches!(
+            channel.receive(Data {
+                sid: 3,
+                tsn: Tsn(1),
+                bytes: channel::OPEN,
+                ..frame
+            }),
+            Ok(Action::Accept)
+        ));
+        assert_eq!(channel.sid, Some(3));
     }
 }
 

@@ -213,6 +213,14 @@ impl Sender {
         (!bytes.is_empty()).then_some(bytes)
     }
 
+    pub fn write_empty_message(&mut self) -> bool {
+        if self.full() || self.unsent >= MAX_PENDING || self.pending.len() >= MAX_PIECES {
+            return false;
+        }
+        self.enqueue(Bytes::from_static(&[0]), super::channel::EMPTY_BINARY);
+        true
+    }
+
     pub fn channel(&mut self, bytes: &'static [u8]) {
         self.enqueue(Bytes::from_static(bytes), 50);
     }

@@ -256,6 +256,12 @@ impl Association {
         self.tx.write(bytes)
     }
 
+    /// Queue one empty binary message when the channel and grant allow it.
+    /// A zero-length stream write remains a no-op.
+    pub fn write_empty_message(&mut self) -> bool {
+        self.state == State::Open && self.tx.write_empty_message()
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         if matches!(self.state, State::Closed(_)) {
             return None;

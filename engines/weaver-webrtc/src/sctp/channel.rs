@@ -11,7 +11,7 @@ pub(super) const ACK: &[u8] = &[2];
 const DCEP: u32 = 50;
 const BINARY: u32 = 53;
 const BINARY_PARTIAL: u32 = 52;
-const EMPTY_BINARY: u32 = 57;
+pub(super) const EMPTY_BINARY: u32 = 57;
 
 pub(super) enum Action {
     Wait,

@@ -4,9 +4,9 @@
 //! RFC numbers and section numbers refer to the published RFC Editor texts.
 //! Exercise runs a wire assertion here. Unit and Explicit check references to
 //! ordinary and opt-in unit tests respectively. Run those separately for results.
-//! Outside explains an inapplicable scenario. Gap identifies missing evidence
-//! or an unmet requirement, including deliberate limits of the single-channel
-//! profile. A passing reference check does not establish full RFC conformance.
+//! Outside explains an inapplicable scenario. ProfileLimit names a deliberate
+//! deviation and the test for the narrower behavior. Gap marks missing evidence.
+//! A passing reference check does not establish full RFC conformance.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +27,7 @@ enum Evidence {
     Exercise(fn()),
     Unit(&'static str),
     Gap(&'static str),
+    ProfileLimit(&'static str, &'static str),
     Explicit(&'static str),
     Outside(&'static str),
 }
@@ -583,14 +584,15 @@ const CHANNEL: &[Requirement] = &[
     (
         "8831 §6.1",
         "Support multiple simultaneous streams and partial-reliability policies",
-        Gap("The WebTorrent profile only opens a single ordered reliable channel"),
+        ProfileLimit(
+            "Plan §10.4 refuses additional channels, unordered delivery and partial reliability",
+            "only_an_ordered_reliable_open_is_accepted",
+        ),
     ),
     (
         "8831 §6.6",
         "Use an empty binary PPID for a zero-length application message",
-        Gap(
-            "The receive fixture covers this encoding, while the API has no empty-message send operation",
-        ),
+        Unit("empty_binary_message_spends_one_byte_without_inserting_stream_data"),
     ),
     (
         "8832 §6",
@@ -645,7 +647,10 @@ const CHANNEL: &[Requirement] = &[
     (
         "8831 §6.6",
         "Preserve application message boundaries on receive",
-        Gap("The byte-stream API verifies ordering but does not expose message boundaries"),
+        ProfileLimit(
+            "Plan §5.4 validates boundaries at the channel and streams fragments to BitTorrent immediately",
+            "fragment_boundaries_advance_the_stream_sequence_only_on_end",
+        ),
     ),
     (
         "8831 §6.6",
@@ -1038,6 +1043,14 @@ fn check(rows: &[Requirement], source: &str) {
                     tests.get(name).copied(),
                     Some(expected),
                     "{reference} {rule} cites missing or incorrectly classified test {name}"
+                );
+            }
+            ProfileLimit(reason, name) => {
+                assert!(!reason.trim().is_empty());
+                assert_eq!(
+                    tests.get(name),
+                    Some(&false),
+                    "{reference} {rule} needs {name}"
                 );
             }
             Gap(reason) | Outside(reason) => {
