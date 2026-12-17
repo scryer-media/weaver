@@ -3922,7 +3922,7 @@ async fn an_unknown_or_repeated_server_is_refused_at_plan_and_create() {
         assert_eq!(created.code(), Some(codes::POSTING_SERVERS_INVALID));
         assert_eq!(created.servers_refused(), Some(refusal));
     }
-    assert!(service.list(None, None, 10).await.unwrap().is_empty());
+    assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
     assert_eq!(ServerChoiceError::Unknown(9).reason(), "SERVER_UNKNOWN");
     assert_eq!(ServerChoiceError::Repeated(9).reason(), "SERVER_REPEATED");
     service.shutdown().await;

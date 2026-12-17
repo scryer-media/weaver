@@ -39,6 +39,7 @@ import {
   type PostingServerChoice,
   type PostingServerRoute,
   type PostingSettingsLayer,
+  uploadJobPath,
 } from "./data";
 import { LayerFields } from "./LayerFields";
 import { PostingServers } from "./PostingServers";
@@ -185,7 +186,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     setBusy(false);
     const id = (result.data as { createPostingJob?: { id: number } })
       ?.createPostingJob?.id;
-    if (id !== undefined) void navigate(`/upload/${id}`);
+    if (id !== undefined) void navigate(uploadJobPath(id));
   };
 
   const saveAsDefaults = async () => {

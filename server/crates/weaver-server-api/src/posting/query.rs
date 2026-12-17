@@ -28,7 +28,8 @@ pub struct PostingQuery;
 
 #[Object]
 impl PostingQuery {
-    /// Upload jobs, newest first, or those of one status: the `first`
+    /// Upload jobs, newest first, or those of one status, one kind, or
+    /// both: the `first`
     /// (50 when not given, at most 200) with an id below `after`, and the
     /// `after` of the next page, null on the last. One job past the page is
     /// read to know whether there is a next; nothing is counted. Jobs left
@@ -41,6 +42,7 @@ impl PostingQuery {
         first: Option<u32>,
         after: Option<u64>,
         status: Option<UploadJobStatusGql>,
+        kind: Option<UploadKindGql>,
     ) -> Result<UploadJobPageGql> {
         let Some(service) = built(ctx) else {
             return Ok(UploadJobPageGql {
@@ -51,7 +53,12 @@ impl PostingQuery {
         let limit = first.map_or(DEFAULT_UPLOAD_PAGE, |first| first as usize);
         let limit = limit.min(MAX_UPLOAD_PAGE);
         let mut rows = service
-            .list(status.map(Into::into), after, limit + 1)
+            .list(
+                kind.map(Into::into),
+                status.map(Into::into),
+                after,
+                limit + 1,
+            )
             .await
             .map_err(posting_error)?;
         let next_after = (limit > 0 && rows.len() > limit).then(|| rows[limit - 1].id);

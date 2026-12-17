@@ -3494,7 +3494,6 @@ export const nextSv: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Öppna torrent",
   "next.posting.downloadTorrent": "Ladda ner .torrent",
-  "next.posting.torrentFileSaved": "Sparade {{name}}.torrent.",
   "next.posting.torrentFileFailed": ".torrent-filen kunde inte laddas ner.",
   "next.posting.addTrackerTorrent": "Lägg till spårarens .torrent",
   "next.posting.trackerTorrentFailed":
@@ -3504,18 +3503,14 @@ export const nextSv: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Distribueras redan: spårarens spårare lades till i den.",
   "next.posting.backToJobs": "Tillbaka till jobben",
-  "next.posting.jobFailed": "Uppladdningsjobbet kunde inte läsas.",
   "next.posting.jobGone": "Jobbet hittades inte",
-  "next.posting.jobGoneBody": "Det här uppladdningsjobbet finns inte längre.",
   "next.posting.downloadNzb": "Ladda ner NZB",
   "next.posting.downloadFailedNzb": "Ladda ner ofullständig NZB",
   "next.posting.nzbFailed": "NZB-filen kunde inte laddas ner.",
-  "next.posting.nzbSaved": "Sparade {{name}}.",
   "next.posting.remove": "Ta bort jobb",
   "next.posting.removeBody":
     "Ta bort {{name}}, dess NZB och dess mellanlagrade filer? Artiklar som redan postats finns kvar på servrarna.",
   "next.posting.error": "Fel",
-  "next.posting.progress": "Förlopp",
   "next.posting.postedArticles": "Postade artiklar",
   "next.posting.sentArticles": "Skickade artiklar",
   "next.posting.checkedArticles": "Kontrollerade artiklar",

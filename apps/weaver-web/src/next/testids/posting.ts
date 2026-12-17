@@ -92,6 +92,9 @@ export const postingIds = {
   lastTry: (key: string) => `upload-last-try-${key}`,
   lastTryStage: (stage: string) => `upload-last-try-stage-${stage}`,
 
+  // The job's inspector beside the list, and its close button.
+  inspector: "upload-inspector",
+  inspectorClose: "upload-inspector-close",
   // The job's actions, and its two confirmations' dialog ids.
   jobPause: "upload-job-pause",
   jobResume: "upload-job-resume",

@@ -3552,7 +3552,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Torrent openen",
   "next.posting.downloadTorrent": ".torrent downloaden",
-  "next.posting.torrentFileSaved": "{{name}}.torrent opgeslagen.",
   "next.posting.torrentFileFailed": "De .torrent kon niet worden gedownload.",
   "next.posting.addTrackerTorrent": ".torrent van tracker toevoegen",
   "next.posting.trackerTorrentFailed":
@@ -3562,18 +3561,14 @@ export const nextNl: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Wordt al geseed: de trackers uit de .torrent van de tracker zijn eraan toegevoegd.",
   "next.posting.backToJobs": "Terug naar taken",
-  "next.posting.jobFailed": "De uploadtaak kon niet worden gelezen.",
   "next.posting.jobGone": "Taak niet gevonden",
-  "next.posting.jobGoneBody": "Deze uploadtaak bestaat niet meer.",
   "next.posting.downloadNzb": "NZB downloaden",
   "next.posting.downloadFailedNzb": "NZB van mislukte taak downloaden",
   "next.posting.nzbFailed": "De NZB kon niet worden gedownload.",
-  "next.posting.nzbSaved": "{{name}} opgeslagen.",
   "next.posting.remove": "Taak verwijderen",
   "next.posting.removeBody":
     "{{name}}, de NZB en de klaargezette bestanden verwijderen? Artikelen die al zijn gepost, blijven op de servers.",
   "next.posting.error": "Fout",
-  "next.posting.progress": "Voortgang",
   "next.posting.postedArticles": "Geposte artikelen",
   "next.posting.sentArticles": "Verzonden artikelen",
   "next.posting.checkedArticles": "Gecontroleerde artikelen",

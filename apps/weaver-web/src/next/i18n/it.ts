@@ -3563,7 +3563,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Apri torrent",
   "next.posting.downloadTorrent": "Scarica .torrent",
-  "next.posting.torrentFileSaved": "{{name}}.torrent salvato.",
   "next.posting.torrentFileFailed": "Impossibile scaricare il .torrent.",
   "next.posting.addTrackerTorrent": "Aggiungi il .torrent del tracker",
   "next.posting.trackerTorrentFailed":
@@ -3573,19 +3572,14 @@ export const nextIt: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Già in seeding: i tracker della copia sono stati aggiunti.",
   "next.posting.backToJobs": "Torna ai lavori",
-  "next.posting.jobFailed":
-    "Non è stato possibile leggere il lavoro di pubblicazione.",
   "next.posting.jobGone": "Lavoro non trovato",
-  "next.posting.jobGoneBody": "Questo lavoro di pubblicazione non esiste più.",
   "next.posting.downloadNzb": "Scarica NZB",
   "next.posting.downloadFailedNzb": "Scarica NZB non riuscito",
   "next.posting.nzbFailed": "Non è stato possibile scaricare l'NZB.",
-  "next.posting.nzbSaved": "{{name}} salvato.",
   "next.posting.remove": "Rimuovi lavoro",
   "next.posting.removeBody":
     "Rimuovere {{name}}, il suo NZB e i suoi file di preparazione? Gli articoli già pubblicati restano sui server.",
   "next.posting.error": "Errore",
-  "next.posting.progress": "Avanzamento",
   "next.posting.postedArticles": "Articoli pubblicati",
   "next.posting.sentArticles": "Articoli inviati",
   "next.posting.checkedArticles": "Articoli verificati",

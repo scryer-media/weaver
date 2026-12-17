@@ -88,7 +88,7 @@ async function createFromForm(page: Page): Promise<number> {
   const id = answer.data?.createPostingJob?.id;
   if (typeof id !== "number")
     throw new Error(`CreatePostingJob made no job: ${JSON.stringify(answer)}`);
-  await expect(page).toHaveURL(new RegExp(`/upload/${id}$`));
+  await expect(page).toHaveURL(new RegExp(`/upload\\?job=${id}$`));
   return id;
 }
 
@@ -100,7 +100,7 @@ test("web-create-and-watch: a job made from the Upload form posts every article 
   const id = await createFromForm(page);
   leaveJobId(id);
 
-  // The job's own page follows it until it posts.
+  // The job's inspector follows it until it posts.
   await expect(page.getByTestId(postingIds.jobStatus("POSTED"))).toBeVisible();
   // copy-is-claim: every article the plan counted is posted
   await expect(page.getByTestId(postingIds.field("posted"))).toHaveText(
@@ -127,7 +127,7 @@ test("web-held-shows-code: a held job's page shows why, and resumes from the pag
 
   expect(stage).toBe("resume");
   const id = Number(required("E2E_POSTING_JOB_ID"));
-  await page.goto(`/upload/${id}`);
+  await page.goto(`/upload?job=${id}`);
   await expect(page.getByTestId(postingIds.jobStatus("HELD"))).toBeVisible();
   await expect(
     page.getByTestId(postingIds.errorCode("POSTING_SERVER_REFUSED")),

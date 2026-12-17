@@ -3490,7 +3490,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Åpne torrent",
   "next.posting.downloadTorrent": "Last ned .torrent",
-  "next.posting.torrentFileSaved": "Lagret {{name}}.torrent.",
   "next.posting.torrentFileFailed": ".torrent-filen kunne ikke lastes ned.",
   "next.posting.addTrackerTorrent": "Legg til sporerens .torrent",
   "next.posting.trackerTorrentFailed":
@@ -3500,18 +3499,14 @@ export const nextNb: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Deler allerede: sporerens sporere ble lagt til den.",
   "next.posting.backToJobs": "Tilbake til jobber",
-  "next.posting.jobFailed": "Opplastingsjobben kunne ikke leses.",
   "next.posting.jobGone": "Fant ikke jobben",
-  "next.posting.jobGoneBody": "Denne opplastingsjobben finnes ikke lenger.",
   "next.posting.downloadNzb": "Last ned NZB",
   "next.posting.downloadFailedNzb": "Last ned ufullstendig NZB",
   "next.posting.nzbFailed": "NZB-en kunne ikke lastes ned.",
-  "next.posting.nzbSaved": "Lagret {{name}}.",
   "next.posting.remove": "Fjern jobb",
   "next.posting.removeBody":
     "Fjerne {{name}}, NZB-en og klargjøringsfilene? Artikler som allerede er postet, blir liggende på serverne.",
   "next.posting.error": "Feil",
-  "next.posting.progress": "Fremdrift",
   "next.posting.postedArticles": "Postede artikler",
   "next.posting.sentArticles": "Sendte artikler",
   "next.posting.checkedArticles": "Kontrollerte artikler",

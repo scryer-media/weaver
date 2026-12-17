@@ -989,15 +989,17 @@ impl PostingService {
         }
     }
 
-    // A page of jobs, newest first, read off the async workers.
+    // A page of jobs, newest first, of one kind and status when given, read
+    // off the async workers.
     pub async fn list(
         &self,
+        kind: Option<UploadKind>,
         status: Option<UploadStatus>,
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<UploadJobRow>, PostingError> {
         let inner = Arc::clone(&self.inner);
-        blocking(move || Ok(inner.store.list(status, after, limit)?)).await
+        blocking(move || Ok(inner.store.list_of(kind, status, after, limit)?)).await
     }
 
     pub async fn job(&self, id: u64) -> Result<Option<UploadJobRow>, PostingError> {

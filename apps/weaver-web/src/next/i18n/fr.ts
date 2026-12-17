@@ -3587,7 +3587,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Ouvrir le torrent",
   "next.posting.downloadTorrent": "Télécharger le .torrent",
-  "next.posting.torrentFileSaved": "{{name}}.torrent enregistré.",
   "next.posting.torrentFileFailed": "Le .torrent n’a pas pu être téléchargé.",
   "next.posting.addTrackerTorrent": "Ajouter le .torrent du tracker",
   "next.posting.trackerTorrentFailed":
@@ -3597,18 +3596,14 @@ export const nextFr: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Déjà partagé : les trackers de la copie y ont été ajoutés.",
   "next.posting.backToJobs": "Retour aux tâches",
-  "next.posting.jobFailed": "La tâche de publication n'a pas pu être lue.",
   "next.posting.jobGone": "Tâche introuvable",
-  "next.posting.jobGoneBody": "Cette tâche de publication n'existe plus.",
   "next.posting.downloadNzb": "Télécharger le NZB",
   "next.posting.downloadFailedNzb": "Télécharger le NZB en échec",
   "next.posting.nzbFailed": "Le NZB n'a pas pu être téléchargé.",
-  "next.posting.nzbSaved": "{{name}} enregistré.",
   "next.posting.remove": "Retirer la tâche",
   "next.posting.removeBody":
     "Retirer {{name}}, son NZB et ses fichiers de préparation ? Les articles déjà publiés restent sur les serveurs.",
   "next.posting.error": "Erreur",
-  "next.posting.progress": "Progression",
   "next.posting.postedArticles": "Articles publiés",
   "next.posting.sentArticles": "Articles envoyés",
   "next.posting.checkedArticles": "Articles vérifiés",

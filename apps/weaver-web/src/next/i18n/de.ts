@@ -3596,7 +3596,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Torrent öffnen",
   "next.posting.downloadTorrent": ".torrent herunterladen",
-  "next.posting.torrentFileSaved": "{{name}}.torrent gespeichert.",
   "next.posting.torrentFileFailed":
     "Die .torrent-Datei konnte nicht heruntergeladen werden.",
   "next.posting.addTrackerTorrent": ".torrent des Trackers hinzufügen",
@@ -3607,18 +3606,14 @@ export const nextDe: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Wird bereits geseedet: die Tracker der Kopie wurden hinzugefügt.",
   "next.posting.backToJobs": "Zurück zu den Aufträgen",
-  "next.posting.jobFailed": "Der Posting-Auftrag konnte nicht gelesen werden.",
   "next.posting.jobGone": "Auftrag nicht gefunden",
-  "next.posting.jobGoneBody": "Dieser Posting-Auftrag existiert nicht mehr.",
   "next.posting.downloadNzb": "NZB herunterladen",
   "next.posting.downloadFailedNzb": "Fehlgeschlagenes NZB herunterladen",
   "next.posting.nzbFailed": "Die NZB konnte nicht heruntergeladen werden.",
-  "next.posting.nzbSaved": "{{name}} gespeichert.",
   "next.posting.remove": "Auftrag entfernen",
   "next.posting.removeBody":
     "{{name}}, seine NZB und seine Zwischendateien entfernen? Bereits gepostete Artikel bleiben auf den Servern.",
   "next.posting.error": "Fehler",
-  "next.posting.progress": "Fortschritt",
   "next.posting.postedArticles": "Gepostete Artikel",
   "next.posting.sentArticles": "Gesendete Artikel",
   "next.posting.checkedArticles": "Geprüfte Artikel",

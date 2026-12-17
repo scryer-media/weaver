@@ -49,8 +49,13 @@ const POSTING_SETTINGS_FIELDS = `
 
 /** One page of upload jobs, newest first, with what the running ones have done. */
 export const UPLOAD_JOBS_QUERY = gql`
-  query UploadJobs($first: Int, $after: Int, $status: UploadJobStatus) {
-    uploadJobs(first: $first, after: $after, status: $status) {
+  query UploadJobs(
+    $first: Int
+    $after: Int
+    $status: UploadJobStatus
+    $kind: UploadKind
+  ) {
+    uploadJobs(first: $first, after: $after, status: $status, kind: $kind) {
       items {
         ...UploadJobRowFields
         progress {

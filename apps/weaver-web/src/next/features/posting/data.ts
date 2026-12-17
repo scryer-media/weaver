@@ -18,9 +18,23 @@ export type UploadJobStatus =
   | "FAILED"
   | "CANCELLED";
 
-export const POSTING_STATUSES: readonly UploadJobStatus[] = [
+/**
+ * What the list filters on: a status, or Hashing, a torrent job's Preparing.
+ * Preparing alone is a Usenet job's.
+ */
+/** The address parameter naming the upload job the inspector shows. */
+export const UPLOAD_JOB_PARAM = "job";
+
+/** The Uploads list with one job's inspector open. */
+export const uploadJobPath = (id: number) =>
+  `/upload?${UPLOAD_JOB_PARAM}=${id}`;
+
+export type UploadFilter = UploadJobStatus | "HASHING";
+
+export const UPLOAD_FILTERS: readonly UploadFilter[] = [
   "QUEUED",
   "PREPARING",
+  "HASHING",
   "POSTING",
   "CHECKING",
   "PAUSED",
@@ -30,6 +44,16 @@ export const POSTING_STATUSES: readonly UploadJobStatus[] = [
   "FAILED",
   "CANCELLED",
 ];
+
+/** The list query's status and kind for a filter. */
+export function uploadFilterQuery(filter: UploadFilter | null): {
+  status: UploadJobStatus | null;
+  kind: UploadKind | null;
+} {
+  if (filter === "HASHING") return { status: "PREPARING", kind: "TORRENT" };
+  if (filter === "PREPARING") return { status: "PREPARING", kind: "USENET" };
+  return { status: filter, kind: null };
+}
 
 /** What an upload job makes: a Usenet post or a torrent. */
 export type UploadKind = "USENET" | "TORRENT";

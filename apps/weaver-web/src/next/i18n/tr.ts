@@ -3494,7 +3494,6 @@ export const nextTr: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Torrenti aç",
   "next.posting.downloadTorrent": ".torrent dosyasını indir",
-  "next.posting.torrentFileSaved": "Kaydedildi: {{name}}.torrent.",
   "next.posting.torrentFileFailed": ".torrent dosyası indirilemedi.",
   "next.posting.addTrackerTorrent": "İzleyicinin .torrent dosyasını ekle",
   "next.posting.trackerTorrentFailed":
@@ -3504,18 +3503,14 @@ export const nextTr: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Zaten gönderiliyor: izleyicinin izleyicileri ona eklendi.",
   "next.posting.backToJobs": "İşlere dön",
-  "next.posting.jobFailed": "Yükleme işi okunamadı.",
   "next.posting.jobGone": "İş bulunamadı",
-  "next.posting.jobGoneBody": "Bu yükleme işi artık yok.",
   "next.posting.downloadNzb": "NZB'yi indir",
   "next.posting.downloadFailedNzb": "Başarısız NZB'yi indir",
   "next.posting.nzbFailed": "NZB indirilemedi.",
-  "next.posting.nzbSaved": "Kaydedildi: {{name}}.",
   "next.posting.remove": "İşi kaldır",
   "next.posting.removeBody":
     "“{{name}}”, NZB'si ve hazırlık dosyaları kaldırılsın mı? Zaten yüklenmiş makaleler sunucularda kalır.",
   "next.posting.error": "Hata",
-  "next.posting.progress": "İlerleme",
   "next.posting.postedArticles": "Yüklenen makaleler",
   "next.posting.sentArticles": "Gönderilen makaleler",
   "next.posting.checkedArticles": "Denetlenen makaleler",

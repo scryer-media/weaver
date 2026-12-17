@@ -3528,7 +3528,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Otevřít torrent",
   "next.posting.downloadTorrent": "Stáhnout .torrent",
-  "next.posting.torrentFileSaved": "Uloženo {{name}}.torrent.",
   "next.posting.torrentFileFailed": "Soubor .torrent se nepodařilo stáhnout.",
   "next.posting.addTrackerTorrent": "Přidat .torrent od trackeru",
   "next.posting.trackerTorrentFailed":
@@ -3538,18 +3537,14 @@ export const nextCs: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Už se seeduje: trackery z kopie od trackeru byly přidány k němu.",
   "next.posting.backToJobs": "Zpět na úlohy",
-  "next.posting.jobFailed": "Úlohu odesílání se nepodařilo načíst.",
   "next.posting.jobGone": "Úloha nenalezena",
-  "next.posting.jobGoneBody": "Tato úloha odesílání už neexistuje.",
   "next.posting.downloadNzb": "Stáhnout NZB",
   "next.posting.downloadFailedNzb": "Stáhnout NZB neúspěšných",
   "next.posting.nzbFailed": "NZB se nepodařilo stáhnout.",
-  "next.posting.nzbSaved": "Uloženo {{name}}.",
   "next.posting.remove": "Odebrat úlohu",
   "next.posting.removeBody":
     "Odebrat {{name}}, její NZB a pracovní soubory? Již publikované články zůstanou na serverech.",
   "next.posting.error": "Chyba",
-  "next.posting.progress": "Průběh",
   "next.posting.postedArticles": "Publikované články",
   "next.posting.sentArticles": "Odeslané články",
   "next.posting.checkedArticles": "Zkontrolované články",

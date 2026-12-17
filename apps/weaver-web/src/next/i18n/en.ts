@@ -3449,7 +3449,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Open torrent",
   "next.posting.downloadTorrent": "Download .torrent",
-  "next.posting.torrentFileSaved": "Saved {{name}}.torrent.",
   "next.posting.torrentFileFailed": "The .torrent could not be downloaded.",
   "next.posting.addTrackerTorrent": "Add tracker's .torrent",
   "next.posting.trackerTorrentFailed":
@@ -3459,18 +3458,14 @@ export const nextEn: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Already seeding: the tracker's trackers were added to it.",
   "next.posting.backToJobs": "Back to jobs",
-  "next.posting.jobFailed": "The upload job could not be read.",
   "next.posting.jobGone": "Job not found",
-  "next.posting.jobGoneBody": "This upload job no longer exists.",
   "next.posting.downloadNzb": "Download NZB",
   "next.posting.downloadFailedNzb": "Download failed NZB",
   "next.posting.nzbFailed": "The NZB could not be downloaded.",
-  "next.posting.nzbSaved": "Saved {{name}}.",
   "next.posting.remove": "Remove job",
   "next.posting.removeBody":
     "Remove {{name}}, its NZB and its staging files? Articles already posted stay on the servers.",
   "next.posting.error": "Error",
-  "next.posting.progress": "Progress",
   "next.posting.postedArticles": "Posted articles",
   "next.posting.sentArticles": "Sent articles",
   "next.posting.checkedArticles": "Checked articles",

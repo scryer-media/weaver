@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useRef, useState, type ChangeEvent } from "react";
-import { Link, useNavigate } from "react-router";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
+import { Link } from "react-router";
+import { useBackDismiss } from "@/lib/android-back";
+import { anyDialogOpen } from "@/next/components/Dialog";
+import { Icon } from "@/next/components/icons";
+import { WV } from "../../data/palette";
 import { useMutation, useQuery } from "urql";
 import { authHeaders, fetchWithSessionRetry } from "@/graphql/client";
 import {
@@ -19,7 +29,6 @@ import {
   saveResponseAsDownload,
 } from "@/lib/download";
 import { postingIds, testIds } from "@/next/testids";
-import { PostingServers } from "./PostingServers";
 import { postingRefusal } from "./refusal";
 import { usePostingAbilities } from "./use-posting-abilities";
 import { uploadsAvailable } from "../../data/posting-shown";
@@ -28,14 +37,9 @@ import {
   useUploadPresence,
 } from "../../data/use-posting-shown";
 import { useUploadRefresh } from "./use-upload-refresh";
-import {
-  DetailBlock,
-  EmptyState,
-  KeyValueRow,
-  StateChip,
-} from "../../components/chrome";
+import { Bar, Eyebrow } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { SecondaryButton } from "../../components/controls";
+import { DangerButton, SecondaryButton } from "../../components/controls";
 import {
   EM_DASH,
   formatCount,
@@ -48,6 +52,7 @@ import {
   postingPausable,
   postingRemovable,
   postingResumable,
+  postingRouteText,
   postingSettled,
   uploadNzbPath,
   type PostingServerRoute,
@@ -134,7 +139,7 @@ async function saveJobTorrent(
   t: Translate,
   id: number,
   name: string,
-): Promise<string> {
+): Promise<string | null> {
   try {
     const response = await fetch(
       new URL(uploadTorrentPath(id), document.baseURI).href,
@@ -149,7 +154,7 @@ async function saveJobTorrent(
       );
     }
     await saveResponseAsDownload(response, `${name}.torrent`);
-    return t("next.posting.torrentFileSaved", { name });
+    return null;
   } catch (error) {
     return error instanceof Error
       ? error.message
@@ -372,7 +377,7 @@ async function saveJobNzb(
   id: number,
   name: string,
   incomplete: boolean,
-): Promise<string> {
+): Promise<string | null> {
   try {
     const response = await fetch(
       new URL(uploadNzbPath(id), document.baseURI).href,
@@ -385,16 +390,83 @@ async function saveJobNzb(
     }
     const file = `${name}${incomplete ? ".failed.nzb" : ".nzb"}`;
     await saveResponseAsDownload(response, file);
-    return t("next.posting.nzbSaved", { name });
+    return null;
   } catch (error) {
     return error instanceof Error ? error.message : t("next.posting.nzbFailed");
   }
 }
 
-/** One upload job: where it stands, what it has done, and what can be done to it. */
-export function PostingJobDetail({ id }: { id: number }) {
+/** A label and its value, as the download inspector lays them out. */
+function Field({
+  label,
+  value,
+  testId,
+  tone = "text-wv-fg",
+}: {
+  label: string;
+  value: ReactNode;
+  testId?: string;
+  tone?: string;
+}) {
+  return (
+    <div className="flex gap-3">
+      <span className="w-[104px] flex-none text-[12.5px] text-wv-muted">
+        {label}
+      </span>
+      <span
+        data-testid={testId}
+        className={`min-w-0 flex-1 text-[12.5px] leading-[1.35] [overflow-wrap:anywhere] ${tone}`}
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-none flex-col gap-[9px] border-b border-wv-hairline px-5 py-[18px]">
+      {title ? <Eyebrow tone="rail">{title}</Eyebrow> : null}
+      {children}
+    </div>
+  );
+}
+
+/**
+ * One upload job beside the list, as the download queue's inspector: where
+ * it stands, what it has done, and what can be done to it.
+ */
+export function PostingInspector({
+  id,
+  onClose,
+}: {
+  id: number;
+  /** Closes the inspector: its close button, Escape, or the job removed. */
+  onClose: () => void;
+}) {
   const t = useTranslate();
-  const navigate = useNavigate();
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  // Escape closes the inspector, unless a dialog, a menu or a field takes it.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (anyDialogOpen()) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.isContentEditable ||
+        target?.closest("input, textarea, select")
+      )
+        return;
+      onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+  // In the Android app Back closes it too.
+  useBackDismiss(true, () => onCloseRef.current());
   const [{ data, error, fetching }, reexecute] = useQuery<PostingJobDetailData>(
     { query: UPLOAD_JOB_QUERY, variables: { id } },
   );
@@ -422,25 +494,43 @@ export function PostingJobDetail({ id }: { id: number }) {
     job !== null && postingChangesItself(job.status),
   );
 
-  if (error && !data) {
-    return (
-      <EmptyState
-        title={t("next.posting.jobFailed")}
-        body={postingRefusal(t, error)}
-      />
-    );
-  }
-  if (!data) {
-    return (
-      <EmptyState loading={fetching} title={t("next.common.loading")} body="" />
-    );
-  }
+  const frame = (children: ReactNode) => (
+    <aside
+      data-testid={postingIds.inspector}
+      className="flex max-h-[46vh] min-h-0 w-full flex-none flex-col border-t border-wv-line-strong bg-wv-input xl:max-h-none xl:w-[344px] xl:border-t-0 xl:border-l"
+    >
+      {children}
+    </aside>
+  );
+  const closeButton = (
+    <button
+      type="button"
+      onClick={onClose}
+      data-testid={postingIds.inspectorClose}
+      aria-label={t("next.networking.close")}
+      title={t("next.networking.close")}
+      className="flex size-7 flex-none cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg"
+    >
+      <Icon name="close" size={16} />
+    </button>
+  );
   if (!job) {
-    return (
-      <EmptyState
-        title={t("next.posting.jobGone")}
-        body={t("next.posting.jobGoneBody")}
-      />
+    return frame(
+      <div className="flex flex-col gap-3 px-5 py-[22px]">
+        <div className="-mt-[5px] -mr-[9px] flex items-center justify-between">
+          <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+          {closeButton}
+        </div>
+        <div className="text-[12.5px] text-wv-muted">
+          {error && !data
+            ? postingRefusal(t, error)
+            : !data
+              ? fetching
+                ? t("next.common.loading")
+                : ""
+              : t("next.posting.jobGone")}
+        </div>
+      </div>,
     );
   }
 
@@ -581,198 +671,255 @@ export function PostingJobDetail({ id }: { id: number }) {
     postingResumable(job.status) &&
     (job.kind !== "TORRENT" || torrentsOn);
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <DetailBlock
-        title={job.name}
-        right={
-          <StateChip
-            label={statusLabel}
-            tone={status === "FAILED" ? "bad" : "ok"}
-            testId={postingIds.jobStatus(status)}
-          />
-        }
-      >
-        <div className="flex flex-wrap gap-2">
-          {control && postingPausable(job.status) ? (
-            <SecondaryButton
-              icon="pause"
-              disabled={busy}
-              onClick={() => void act(pause)}
-              testId={postingIds.jobPause}
-            >
-              {t("action.pause")}
-            </SecondaryButton>
-          ) : null}
-          {control && resumable ? (
-            <SecondaryButton
-              icon="resume"
-              disabled={busy}
-              onClick={() => void act(resume)}
-              testId={postingIds.jobResume}
-            >
-              {t("action.resume")}
-            </SecondaryButton>
-          ) : null}
-          {control && postingCancellable(job.status) ? (
-            <SecondaryButton
-              icon="cancelDownload"
-              disabled={busy}
-              onClick={() => setConfirming("cancel")}
-              testId={postingIds.jobCancel}
-            >
-              {t("action.cancel")}
-            </SecondaryButton>
-          ) : null}
-          {job.nzbLength !== null &&
-          (job.status === "POSTED" || job.nzbIncomplete) ? (
-            <SecondaryButton
-              icon="downloadFile"
-              disabled={busy}
-              onClick={() =>
-                void saveJobNzb(t, job.id, job.name, job.nzbIncomplete).then(
-                  setNotice,
-                )
-              }
-              testId={postingIds.jobNzb}
-            >
-              {job.nzbIncomplete
-                ? t("next.posting.downloadFailedNzb")
-                : t("next.posting.downloadNzb")}
-            </SecondaryButton>
-          ) : null}
-          {control && job.status === "CREATED" && torrent ? (
-            <SecondaryButton
-              icon="downloadFile"
-              disabled={busy}
-              onClick={() =>
-                void saveJobTorrent(t, job.id, job.name).then(setNotice)
-              }
-            >
-              {t("next.posting.downloadTorrent")}
-            </SecondaryButton>
-          ) : null}
-          {control && job.status === "CREATED" && torrent ? (
-            <>
-              <input
-                ref={trackerFile}
-                type="file"
-                accept=".torrent,application/x-bittorrent"
-                className="hidden"
-                onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = "";
-                  if (!file) return;
-                  setBusy(true);
-                  setNotice(null);
-                  void addTrackerTorrent(t, job.id, file).then((said) => {
-                    setBusy(false);
-                    setNotice(said);
-                    void reexecute({ requestPolicy: "network-only" });
-                  });
-                }}
-              />
-              <SecondaryButton
-                icon="chooseFile"
-                disabled={busy || !torrentsOn}
-                onClick={() => trackerFile.current?.click()}
-              >
-                {t("next.posting.addTrackerTorrent")}
-              </SecondaryButton>
-            </>
-          ) : null}
-          {control && postingRemovable(job.status) ? (
-            <SecondaryButton
-              icon="remove"
-              disabled={busy}
-              onClick={() => setConfirming("remove")}
-              testId={postingIds.jobRemove}
-            >
-              {t("next.posting.remove")}
-            </SecondaryButton>
-          ) : null}
+  const done =
+    status === "POSTED" || status === "CREATED"
+      ? 100
+      : torrent
+        ? progress?.hashedPieces != null && torrent.totalPieces > 0
+          ? (progress.hashedPieces / torrent.totalPieces) * 100
+          : 0
+        : job.totalArticles > 0
+          ? ((progress?.postedArticles ?? job.postedArticles) /
+              job.totalArticles) *
+            100
+          : 0;
+  const color = status === "FAILED" ? WV.error : WV.accent;
+  const full = "w-full justify-center";
+
+  return frame(
+    <>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-5 py-[22px]">
+          <div className="-mt-[5px] -mr-[9px] flex items-center justify-between">
+            <Eyebrow tone="rail">{t("next.inspector.selected")}</Eyebrow>
+            {closeButton}
+          </div>
+          <div className="font-wv-title text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] text-wv-strong">
+            {job.name}
+          </div>
+          <div
+            className="mt-1 flex items-center gap-3"
+            data-testid={postingIds.jobStatus(status)}
+          >
+            <Bar
+              percent={done}
+              color={color}
+              height={16}
+              className="flex-1"
+              label={statusLabel}
+            />
+            <span className="w-[34px] flex-none text-right font-wv-mono text-[11.5px] text-wv-secondary">
+              {Math.floor(done)}%
+            </span>
+          </div>
         </div>
-        {notice ? (
-          <p role="status" className="pt-3 text-[12.5px] text-wv-muted">
-            {notice}
-          </p>
-        ) : null}
-      </DetailBlock>
-      {job.errorCode ? (
-        <DetailBlock
-          title={t("next.posting.error")}
-          note={
-            <span data-testid={postingIds.errorCode(job.errorCode)}>
+
+        {job.errorCode ? (
+          <Section title={t("next.posting.error")}>
+            <span
+              className="font-wv-mono text-[11.5px] text-wv-faint"
+              data-testid={postingIds.errorCode(job.errorCode)}
+            >
               {job.errorCode}
             </span>
-          }
-        >
-          {POSTING_ERROR_CODES.has(job.errorCode) ? (
-            <p className="text-[13px] text-wv-error-text">
-              {t(`next.posting.errorCode.${job.errorCode}`)}
-            </p>
-          ) : null}
-          {job.errorReason ? (
+            {POSTING_ERROR_CODES.has(job.errorCode) ? (
+              <p className="text-[12.5px] text-wv-error-text">
+                {t(`next.posting.errorCode.${job.errorCode}`)}
+              </p>
+            ) : null}
+            {job.errorReason ? (
+              <p
+                className="text-[12.5px] text-wv-error-text"
+                data-reason={job.errorReason}
+                data-testid={postingIds.errorReason(job.errorReason)}
+              >
+                {codeText(POSTING_FAILURE_REASONS, job.errorReason, (reason) =>
+                  t(`next.posting.reason.${reason}`),
+                )}
+              </p>
+            ) : null}
             <p
-              className="text-[13px] text-wv-error-text"
-              data-reason={job.errorReason}
-              data-testid={postingIds.errorReason(job.errorReason)}
+              className="text-[12.5px] [overflow-wrap:anywhere] text-wv-error-text"
+              data-testid={postingIds.errorText}
             >
-              {codeText(POSTING_FAILURE_REASONS, job.errorReason, (reason) =>
-                t(`next.posting.reason.${reason}`),
-              )}
+              {job.errorText ?? job.errorCode}
             </p>
-          ) : null}
-          <p
-            className="text-[13px] text-wv-error-text"
-            data-testid={postingIds.errorText}
+          </Section>
+        ) : null}
+
+        <Section>
+          {rows.map(([testId, label, value]) => (
+            <Field key={label} label={label} value={value} testId={testId} />
+          ))}
+        </Section>
+
+        {job.failedTry ? (
+          <Section title={t("next.posting.lastTry")}>
+            {failedTryRows(t, job.failedTry).map(([testId, label, value]) => (
+              <Field key={label} label={label} value={value} testId={testId} />
+            ))}
+          </Section>
+        ) : null}
+
+        {torrent ? (
+          <Section title={t("next.posting.torrent.title")}>
+            {torrentRows(t, torrent).map(([label, value]) => (
+              <Field key={label} label={label} value={value} />
+            ))}
+            {torrent.seedJobId !== null ? (
+              <Field
+                label={t("next.posting.torrent.seeding")}
+                value={
+                  <Link
+                    to={`/jobs/${torrent.seedJobId}`}
+                    className="text-wv-accent hover:text-wv-accent-hover"
+                  >
+                    {t("next.posting.openTorrent")}
+                  </Link>
+                }
+              />
+            ) : null}
+          </Section>
+        ) : null}
+
+        {job.postingServers ? (
+          <Section title={t("next.providers.servers")}>
+            {job.postingServers.length ? (
+              job.postingServers.map((server) => (
+                <Field
+                  key={server.serverId}
+                  label={server.host}
+                  value={
+                    server.mayPost
+                      ? postingRouteText(t, server)
+                      : t("next.posting.serverPostingDisabled")
+                  }
+                />
+              ))
+            ) : (
+              <p className="text-[12.5px] text-wv-muted">
+                {t("next.posting.noPostingServers")}
+              </p>
+            )}
+          </Section>
+        ) : null}
+      </div>
+
+      <div className="flex flex-none flex-col gap-[10px] border-t border-wv-hairline px-5 py-[18px]">
+        {notice === null ? null : (
+          <div role="status" className="text-[12px] text-wv-muted">
+            {notice}
+          </div>
+        )}
+        {control && (postingPausable(job.status) || resumable) ? (
+          <div className="flex flex-wrap gap-[10px]">
+            {postingPausable(job.status) ? (
+              <SecondaryButton
+                icon="pause"
+                className="flex-auto justify-center"
+                disabled={busy}
+                onClick={() => void act(pause)}
+                testId={postingIds.jobPause}
+              >
+                {t("action.pause")}
+              </SecondaryButton>
+            ) : null}
+            {resumable ? (
+              <SecondaryButton
+                icon="resume"
+                className="flex-auto justify-center"
+                disabled={busy}
+                onClick={() => void act(resume)}
+                testId={postingIds.jobResume}
+              >
+                {t("action.resume")}
+              </SecondaryButton>
+            ) : null}
+          </div>
+        ) : null}
+        {job.nzbLength !== null &&
+        (job.status === "POSTED" || job.nzbIncomplete) ? (
+          <SecondaryButton
+            icon="downloadFile"
+            className={full}
+            disabled={busy}
+            onClick={() =>
+              void saveJobNzb(t, job.id, job.name, job.nzbIncomplete).then(
+                setNotice,
+              )
+            }
+            testId={postingIds.jobNzb}
           >
-            {job.errorText ?? job.errorCode}
-          </p>
-        </DetailBlock>
-      ) : null}
-      {job.failedTry ? (
-        <DetailBlock title={t("next.posting.lastTry")}>
-          {failedTryRows(t, job.failedTry).map(([testId, label, value]) => (
-            <KeyValueRow
-              key={label}
-              label={label}
-              value={value}
-              testId={testId}
+            {job.nzbIncomplete
+              ? t("next.posting.downloadFailedNzb")
+              : t("next.posting.downloadNzb")}
+          </SecondaryButton>
+        ) : null}
+        {control && job.status === "CREATED" && torrent ? (
+          <SecondaryButton
+            icon="downloadFile"
+            className={full}
+            disabled={busy}
+            onClick={() =>
+              void saveJobTorrent(t, job.id, job.name).then(setNotice)
+            }
+          >
+            {t("next.posting.downloadTorrent")}
+          </SecondaryButton>
+        ) : null}
+        {control && job.status === "CREATED" && torrent ? (
+          <>
+            <input
+              ref={trackerFile}
+              type="file"
+              accept=".torrent,application/x-bittorrent"
+              className="hidden"
+              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                setBusy(true);
+                setNotice(null);
+                void addTrackerTorrent(t, job.id, file).then((said) => {
+                  setBusy(false);
+                  setNotice(said);
+                  void reexecute({ requestPolicy: "network-only" });
+                });
+              }}
             />
-          ))}
-        </DetailBlock>
-      ) : null}
-      <DetailBlock title={t("next.posting.progress")}>
-        {rows.map(([testId, label, value]) => (
-          <KeyValueRow
-            key={label}
-            label={label}
-            value={value}
-            testId={testId}
-          />
-        ))}
-      </DetailBlock>
-      {torrent ? (
-        <DetailBlock title={t("next.posting.torrent.title")}>
-          {torrentRows(t, torrent).map(([label, value]) => (
-            <KeyValueRow key={label} label={label} value={value} />
-          ))}
-          {torrent.seedJobId !== null ? (
-            <KeyValueRow
-              label={t("next.posting.torrent.seeding")}
-              value={
-                <Link to={`/jobs/${torrent.seedJobId}`}>
-                  {t("next.posting.openTorrent")}
-                </Link>
-              }
-            />
-          ) : null}
-        </DetailBlock>
-      ) : null}
-      {job.postingServers ? (
-        <PostingServers servers={job.postingServers} />
-      ) : null}
+            <SecondaryButton
+              icon="chooseFile"
+              className={full}
+              disabled={busy || !torrentsOn}
+              onClick={() => trackerFile.current?.click()}
+            >
+              {t("next.posting.addTrackerTorrent")}
+            </SecondaryButton>
+          </>
+        ) : null}
+        {control && postingCancellable(job.status) ? (
+          <DangerButton
+            icon="cancelDownload"
+            className={full}
+            disabled={busy}
+            onClick={() => setConfirming("cancel")}
+            testId={postingIds.jobCancel}
+          >
+            {t("action.cancel")}
+          </DangerButton>
+        ) : null}
+        {control && postingRemovable(job.status) ? (
+          <DangerButton
+            icon="remove"
+            className={full}
+            disabled={busy}
+            onClick={() => setConfirming("remove")}
+            testId={postingIds.jobRemove}
+          >
+            {t("next.posting.remove")}
+          </DangerButton>
+        ) : null}
+      </div>
 
       <ConfirmDialog
         open={confirming === "cancel"}
@@ -780,6 +927,7 @@ export function PostingJobDetail({ id }: { id: number }) {
         title={t("next.posting.cancelJob")}
         note={job.name}
         busy={busy}
+        destructive
         confirmLabel={t("next.posting.cancelJob")}
         dismissLabel={t("next.posting.keepJob")}
         body={t("next.posting.cancelBody", { name: job.name })}
@@ -792,15 +940,16 @@ export function PostingJobDetail({ id }: { id: number }) {
         title={t("next.posting.remove")}
         note={job.name}
         busy={busy}
+        destructive
         confirmLabel={t("next.posting.remove")}
         body={t("next.posting.removeBody", { name: job.name })}
         onConfirm={() =>
-          void act(remove, () => void navigate("/upload")).then(() =>
+          void act(remove, () => onCloseRef.current()).then(() =>
             setConfirming(null),
           )
         }
         onDismiss={() => setConfirming(null)}
       />
-    </div>
+    </>,
   );
 }

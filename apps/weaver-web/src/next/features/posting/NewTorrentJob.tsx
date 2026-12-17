@@ -27,6 +27,7 @@ import {
   torrentInput,
   type TorrentCreateFormat,
   type TorrentJobDraft,
+  uploadJobPath,
 } from "./data";
 import { postingRefusal } from "./refusal";
 
@@ -90,7 +91,7 @@ export function NewTorrentJob() {
     setBusy(false);
     const id = (result.data as { createTorrentJob?: { id: number } })
       ?.createTorrentJob?.id;
-    if (id !== undefined) void navigate(`/upload/${id}`);
+    if (id !== undefined) void navigate(uploadJobPath(id));
   };
 
   const badTrackers = badUrlLines(draft.trackers);

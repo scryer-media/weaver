@@ -3522,7 +3522,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Torrent を開く",
   "next.posting.downloadTorrent": ".torrent をダウンロード",
-  "next.posting.torrentFileSaved": "{{name}}.torrent を保存しました。",
   "next.posting.torrentFileFailed": ".torrent をダウンロードできませんでした。",
   "next.posting.addTrackerTorrent": "トラッカーの .torrent を追加",
   "next.posting.trackerTorrentFailed":
@@ -3532,18 +3531,14 @@ export const nextJa: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "既にシード中です。コピーのトラッカーを追加しました。",
   "next.posting.backToJobs": "ジョブ一覧に戻る",
-  "next.posting.jobFailed": "投稿ジョブを読み込めませんでした。",
   "next.posting.jobGone": "ジョブが見つかりません",
-  "next.posting.jobGoneBody": "この投稿ジョブはもう存在しません。",
   "next.posting.downloadNzb": "NZB をダウンロード",
   "next.posting.downloadFailedNzb": "失敗した NZB をダウンロード",
   "next.posting.nzbFailed": "NZB をダウンロードできませんでした。",
-  "next.posting.nzbSaved": "{{name}} を保存しました。",
   "next.posting.remove": "ジョブを削除",
   "next.posting.removeBody":
     "{{name}} とその NZB、作業用ファイルを削除しますか？投稿済みの記事はサーバーに残ります。",
   "next.posting.error": "エラー",
-  "next.posting.progress": "進捗",
   "next.posting.postedArticles": "投稿した記事",
   "next.posting.sentArticles": "送信した記事",
   "next.posting.checkedArticles": "確認した記事",

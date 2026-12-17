@@ -3549,7 +3549,6 @@ export const nextPt: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Abrir torrent",
   "next.posting.downloadTorrent": "Baixar .torrent",
-  "next.posting.torrentFileSaved": "{{name}}.torrent salvo.",
   "next.posting.torrentFileFailed": "Não foi possível baixar o .torrent.",
   "next.posting.addTrackerTorrent": "Adicionar o .torrent do rastreador",
   "next.posting.trackerTorrentFailed":
@@ -3559,18 +3558,14 @@ export const nextPt: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Já está semeando: os rastreadores da cópia foram adicionados.",
   "next.posting.backToJobs": "Voltar às tarefas",
-  "next.posting.jobFailed": "Não foi possível ler a tarefa de publicação.",
   "next.posting.jobGone": "Tarefa não encontrada",
-  "next.posting.jobGoneBody": "Esta tarefa de publicação já não existe.",
   "next.posting.downloadNzb": "Transferir NZB",
   "next.posting.downloadFailedNzb": "Transferir NZB falhado",
   "next.posting.nzbFailed": "Não foi possível transferir o NZB.",
-  "next.posting.nzbSaved": "{{name}} guardado.",
   "next.posting.remove": "Remover tarefa",
   "next.posting.removeBody":
     "Remover {{name}}, o seu NZB e os seus ficheiros de preparação? Os artigos já publicados ficam nos servidores.",
   "next.posting.error": "Erro",
-  "next.posting.progress": "Progresso",
   "next.posting.postedArticles": "Artigos publicados",
   "next.posting.sentArticles": "Artigos enviados",
   "next.posting.checkedArticles": "Artigos verificados",

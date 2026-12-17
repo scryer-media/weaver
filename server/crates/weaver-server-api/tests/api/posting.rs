@@ -513,6 +513,19 @@ async fn job_pages_end_at_their_limits() {
             .await,
     );
     assert_eq!(page_ids(&data), newest_first[..200]);
+    // By kind, alone or with a status: every seeded job is a Usenet post.
+    let data = response_data(
+        &harness
+            .execute("{ uploadJobs(first: 3, kind: USENET, status: QUEUED) { items { id } } }")
+            .await,
+    );
+    assert_eq!(page_ids(&data), newest_first[..3]);
+    let data = response_data(
+        &harness
+            .execute("{ uploadJobs(kind: TORRENT) { items { id } nextAfter } }")
+            .await,
+    );
+    assert!(page_ids(&data).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

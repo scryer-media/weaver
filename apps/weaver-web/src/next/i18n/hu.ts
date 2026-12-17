@@ -3541,7 +3541,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Torrent megnyitása",
   "next.posting.downloadTorrent": ".torrent letöltése",
-  "next.posting.torrentFileSaved": "Mentve: {{name}}.torrent.",
   "next.posting.torrentFileFailed": "A .torrent fájlt nem sikerült letölteni.",
   "next.posting.addTrackerTorrent": "A tracker .torrent fájljának hozzáadása",
   "next.posting.trackerTorrentFailed":
@@ -3551,18 +3550,14 @@ export const nextHu: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Már seedel: a Weaver hozzáadta a tracker trackereit.",
   "next.posting.backToJobs": "Vissza a feladatokhoz",
-  "next.posting.jobFailed": "A feltöltési feladatot nem sikerült beolvasni.",
   "next.posting.jobGone": "A feladat nem található",
-  "next.posting.jobGoneBody": "Ez a feltöltési feladat már nem létezik.",
   "next.posting.downloadNzb": "NZB letöltése",
   "next.posting.downloadFailedNzb": "Hiányos NZB letöltése",
   "next.posting.nzbFailed": "Az NZB-t nem sikerült letölteni.",
-  "next.posting.nzbSaved": "Mentve: {{name}}.",
   "next.posting.remove": "Feladat eltávolítása",
   "next.posting.removeBody":
     "Eltávolítja ezt a feladatot, az NZB-jét és az átmeneti fájljait: {{name}}? A már posztolt cikkek a szervereken maradnak.",
   "next.posting.error": "Hiba",
-  "next.posting.progress": "Folyamat",
   "next.posting.postedArticles": "Posztolt cikkek",
   "next.posting.sentArticles": "Elküldött cikkek",
   "next.posting.checkedArticles": "Ellenőrzött cikkek",

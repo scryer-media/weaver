@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { useNavigate } from "react-router";
+import { useSearchParams } from "react-router";
 import { useQuery } from "urql";
 import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -28,10 +28,13 @@ import { WV } from "../../data/palette";
 import { formatSize } from "../../data/format";
 import {
   POSTING_PAGE_SIZE,
-  POSTING_STATUSES,
+  UPLOAD_FILTERS,
+  uploadFilterQuery,
   uploadStatusKey,
+  type UploadFilter,
   type UploadJobStatus,
   type UploadKind,
+  UPLOAD_JOB_PARAM,
 } from "./data";
 import { createRefreshFanout, type RefreshFanout } from "./upload-refresh";
 import { postingRefusal } from "./refusal";
@@ -140,11 +143,19 @@ function PostingJobEntry({
   touch: boolean;
 }) {
   const t = useTranslate();
-  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const selected = params.get(UPLOAD_JOB_PARAM) === String(job.id);
   const status = job.progress?.phase ?? job.status;
   const { percent, eta } = useUploadProgress(job, status);
   const color = STATUS_COLOR[status] ?? WV.idle;
-  const open = () => void navigate(`/upload/${job.id}`);
+  // A second click on the open row closes its inspector.
+  const open = () =>
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (selected) next.delete(UPLOAD_JOB_PARAM);
+      else next.set(UPLOAD_JOB_PARAM, String(job.id));
+      return next;
+    });
   if (touch) {
     return (
       <RecordCard
@@ -190,6 +201,7 @@ function PostingJobEntry({
   return (
     <GridRow
       columns={COLUMNS}
+      selected={selected}
       onClick={open}
       className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
       testId={postingIds.row(job.id)}
@@ -240,7 +252,7 @@ function PostingJobsPage({
   emptyAction,
 }: {
   after: number | null;
-  status: UploadJobStatus | null;
+  status: UploadFilter | null;
   /** The newest page loaded so far: it offers the next. */
   last: boolean;
   onMore: (after: number) => void;
@@ -253,7 +265,11 @@ function PostingJobsPage({
   const touch = useTouchLayout();
   const [{ data, fetching, error }, reexecute] = useQuery<PostingJobsData>({
     query: UPLOAD_JOBS_QUERY,
-    variables: { first: POSTING_PAGE_SIZE, after, status },
+    variables: {
+      first: POSTING_PAGE_SIZE,
+      after,
+      ...uploadFilterQuery(status),
+    },
     // A cached page is shown at once and read again as the section opens.
     requestPolicy: "cache-and-network",
   });
@@ -310,8 +326,8 @@ export function PostingStatusFilter({
   value,
   onChange,
 }: {
-  value: UploadJobStatus | null;
-  onChange: (next: UploadJobStatus | null) => void;
+  value: UploadFilter | null;
+  onChange: (next: UploadFilter | null) => void;
 }) {
   const t = useTranslate();
   return (
@@ -319,14 +335,12 @@ export function PostingStatusFilter({
       value={value ?? ""}
       options={[
         { value: "", label: t("next.posting.allStatuses") },
-        ...POSTING_STATUSES.map((status) => ({
+        ...UPLOAD_FILTERS.map((status) => ({
           value: status,
           label: t(`next.posting.status.${status}`),
         })),
       ]}
-      onChange={(next) =>
-        onChange(next === "" ? null : (next as UploadJobStatus))
-      }
+      onChange={(next) => onChange(next === "" ? null : (next as UploadFilter))}
       label={t("next.posting.statusFilter")}
       testId={postingIds.statusFilter}
     />
@@ -339,8 +353,8 @@ export function PostingJobsList({
   onStatus,
   emptyAction,
 }: {
-  status: UploadJobStatus | null;
-  onStatus: (next: UploadJobStatus | null) => void;
+  status: UploadFilter | null;
+  onStatus: (next: UploadFilter | null) => void;
   /** What the empty list offers to start one: the new-job buttons this key may use. */
   emptyAction?: ReactNode;
 }) {
@@ -349,7 +363,7 @@ export function PostingJobsList({
   // The `after` of each page loaded: the first page has none. A new filter
   // starts again from the first page.
   const [loaded, setLoaded] = useState<{
-    status: UploadJobStatus | null;
+    status: UploadFilter | null;
     afters: (number | null)[];
   }>({ status, afters: [null] });
   const afters = loaded.status === status ? loaded.afters : [null];
@@ -384,7 +398,7 @@ export function PostingJobsList({
         className="max-lg:hidden"
         tabs={[
           { id: "ALL", label: t("next.posting.allStatuses") },
-          ...POSTING_STATUSES.map((id) => ({
+          ...UPLOAD_FILTERS.map((id) => ({
             id,
             label: t(`next.posting.status.${id}`),
           })),

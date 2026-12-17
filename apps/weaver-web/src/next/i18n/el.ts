@@ -3613,7 +3613,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Άνοιγμα torrent",
   "next.posting.downloadTorrent": "Λήψη .torrent",
-  "next.posting.torrentFileSaved": "Αποθηκεύτηκε: {{name}}.torrent.",
   "next.posting.torrentFileFailed": "Δεν ήταν δυνατή η λήψη του .torrent.",
   "next.posting.addTrackerTorrent": "Προσθήκη του .torrent του tracker",
   "next.posting.trackerTorrentFailed":
@@ -3623,19 +3622,14 @@ export const nextEl: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Γίνεται ήδη seeding: προστέθηκαν σε αυτό οι tracker του αντιγράφου του tracker.",
   "next.posting.backToJobs": "Πίσω στις εργασίες",
-  "next.posting.jobFailed":
-    "Δεν ήταν δυνατή η ανάγνωση της εργασίας αποστολής.",
   "next.posting.jobGone": "Η εργασία δεν βρέθηκε",
-  "next.posting.jobGoneBody": "Αυτή η εργασία αποστολής δεν υπάρχει πλέον.",
   "next.posting.downloadNzb": "Λήψη NZB",
   "next.posting.downloadFailedNzb": "Λήψη ελλιπούς NZB",
   "next.posting.nzbFailed": "Δεν ήταν δυνατή η λήψη του NZB.",
-  "next.posting.nzbSaved": "Αποθηκεύτηκε: {{name}}.",
   "next.posting.remove": "Αφαίρεση εργασίας",
   "next.posting.removeBody":
     "Αφαίρεση της εργασίας {{name}}, του NZB της και των αρχείων προετοιμασίας της; Τα άρθρα που έχουν ήδη δημοσιευτεί παραμένουν στους διακομιστές.",
   "next.posting.error": "Σφάλμα",
-  "next.posting.progress": "Πρόοδος",
   "next.posting.postedArticles": "Δημοσιευμένα άρθρα",
   "next.posting.sentArticles": "Απεσταλμένα άρθρα",
   "next.posting.checkedArticles": "Ελεγμένα άρθρα",

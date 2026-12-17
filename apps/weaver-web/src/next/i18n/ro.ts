@@ -3622,7 +3622,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Deschide torrentul",
   "next.posting.downloadTorrent": "Descarcă .torrent",
-  "next.posting.torrentFileSaved": "{{name}}.torrent a fost salvat.",
   "next.posting.torrentFileFailed":
     "Fișierul .torrent nu a putut fi descărcat.",
   "next.posting.addTrackerTorrent": "Adaugă fișierul .torrent al trackerului",
@@ -3633,18 +3632,14 @@ export const nextRo: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Deja în partajare: trackerele din fișierul trackerului au fost adăugate la el.",
   "next.posting.backToJobs": "Înapoi la sarcini",
-  "next.posting.jobFailed": "Sarcina de încărcare nu a putut fi citită.",
   "next.posting.jobGone": "Sarcina nu a fost găsită",
-  "next.posting.jobGoneBody": "Această sarcină de încărcare nu mai există.",
   "next.posting.downloadNzb": "Descarcă NZB",
   "next.posting.downloadFailedNzb": "Descarcă NZB-ul articolelor eșuate",
   "next.posting.nzbFailed": "NZB-ul nu a putut fi descărcat.",
-  "next.posting.nzbSaved": "{{name}} a fost salvat.",
   "next.posting.remove": "Elimină sarcina",
   "next.posting.removeBody":
     "Eliminați {{name}}, NZB-ul său și fișierele de pregătire? Articolele deja postate rămân pe servere.",
   "next.posting.error": "Eroare",
-  "next.posting.progress": "Progres",
   "next.posting.postedArticles": "Articole postate",
   "next.posting.sentArticles": "Articole trimise",
   "next.posting.checkedArticles": "Articole verificate",

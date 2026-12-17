@@ -3541,7 +3541,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Avaa torrentti",
   "next.posting.downloadTorrent": "Lataa .torrent",
-  "next.posting.torrentFileSaved": "Tallennettu: {{name}}.torrent.",
   "next.posting.torrentFileFailed": ".torrent-tiedostoa ei voitu ladata.",
   "next.posting.addTrackerTorrent": "Lisää seurantapalvelimen .torrent",
   "next.posting.trackerTorrentFailed":
@@ -3551,18 +3550,14 @@ export const nextFi: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Jaetaan jo: seurantapalvelimen seurantapalvelinosoitteet lisättiin siihen.",
   "next.posting.backToJobs": "Takaisin töihin",
-  "next.posting.jobFailed": "Lähetystyötä ei voitu lukea.",
   "next.posting.jobGone": "Työtä ei löytynyt",
-  "next.posting.jobGoneBody": "Tätä lähetystyötä ei enää ole.",
   "next.posting.downloadNzb": "Lataa NZB",
   "next.posting.downloadFailedNzb": "Lataa epäonnistunut NZB",
   "next.posting.nzbFailed": "NZB:tä ei voitu ladata.",
-  "next.posting.nzbSaved": "Tallennettu: {{name}}.",
   "next.posting.remove": "Poista työ",
   "next.posting.removeBody":
     "Poistetaanko {{name}}, sen NZB ja sen valmistelutiedostot? Jo postatut artikkelit jäävät palvelimille.",
   "next.posting.error": "Virhe",
-  "next.posting.progress": "Edistyminen",
   "next.posting.postedArticles": "Postatut artikkelit",
   "next.posting.sentArticles": "Lähetetyt artikkelit",
   "next.posting.checkedArticles": "Tarkistetut artikkelit",

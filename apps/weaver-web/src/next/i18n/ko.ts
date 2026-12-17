@@ -3444,7 +3444,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "토렌트 열기",
   "next.posting.downloadTorrent": ".torrent 다운로드",
-  "next.posting.torrentFileSaved": "{{name}}.torrent을(를) 저장했습니다.",
   "next.posting.torrentFileFailed": ".torrent을 다운로드하지 못했습니다.",
   "next.posting.addTrackerTorrent": "트래커의 .torrent 추가",
   "next.posting.trackerTorrentFailed":
@@ -3454,18 +3453,14 @@ export const nextKo: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "이미 시딩 중입니다. 사본의 트래커를 추가했습니다.",
   "next.posting.backToJobs": "작업 목록으로",
-  "next.posting.jobFailed": "게시 작업을 읽지 못했습니다.",
   "next.posting.jobGone": "작업을 찾을 수 없음",
-  "next.posting.jobGoneBody": "이 게시 작업은 더 이상 없습니다.",
   "next.posting.downloadNzb": "NZB 다운로드",
   "next.posting.downloadFailedNzb": "실패한 NZB 다운로드",
   "next.posting.nzbFailed": "NZB를 다운로드하지 못했습니다.",
-  "next.posting.nzbSaved": "{{name}}을(를) 저장했습니다.",
   "next.posting.remove": "작업 제거",
   "next.posting.removeBody":
     "{{name}}과(와) 그 NZB, 준비 파일을 제거할까요? 이미 게시된 기사는 서버에 남습니다.",
   "next.posting.error": "오류",
-  "next.posting.progress": "진행",
   "next.posting.postedArticles": "게시한 기사",
   "next.posting.sentArticles": "보낸 기사",
   "next.posting.checkedArticles": "확인한 기사",

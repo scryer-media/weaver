@@ -3534,7 +3534,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.torrentFormat.V2": "v2",
   "next.posting.openTorrent": "Отвори торент",
   "next.posting.downloadTorrent": "Преузми .torrent",
-  "next.posting.torrentFileSaved": "Сачувано {{name}}.torrent.",
   "next.posting.torrentFileFailed": ".torrent није могао да се преузме.",
   "next.posting.addTrackerTorrent": "Додај .torrent трекера",
   "next.posting.trackerTorrentFailed":
@@ -3544,18 +3543,14 @@ export const nextSr: LocaleDictionary = {
   "next.posting.trackerOutcome.ALREADY_SEEDING":
     "Већ донира: трекери из торента трекера су му додати.",
   "next.posting.backToJobs": "Назад на послове",
-  "next.posting.jobFailed": "Посао отпремања није могао да се прочита.",
   "next.posting.jobGone": "Посао није пронађен",
-  "next.posting.jobGoneBody": "Овај посао отпремања више не постоји.",
   "next.posting.downloadNzb": "Преузми NZB",
   "next.posting.downloadFailedNzb": "Преузми NZB неуспелих чланака",
   "next.posting.nzbFailed": "NZB није могао да се преузме.",
-  "next.posting.nzbSaved": "Сачувано {{name}}.",
   "next.posting.remove": "Уклони посао",
   "next.posting.removeBody":
     "Уклонити {{name}}, његов NZB и припремне датотеке? Већ објављени чланци остају на серверима.",
   "next.posting.error": "Грешка",
-  "next.posting.progress": "Напредак",
   "next.posting.postedArticles": "Објављени чланци",
   "next.posting.sentArticles": "Послати чланци",
   "next.posting.checkedArticles": "Проверени чланци",

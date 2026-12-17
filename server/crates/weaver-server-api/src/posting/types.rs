@@ -33,6 +33,15 @@ pub enum UploadKindGql {
     Torrent,
 }
 
+impl From<UploadKindGql> for UploadKind {
+    fn from(kind: UploadKindGql) -> Self {
+        match kind {
+            UploadKindGql::Usenet => Self::Usenet,
+            UploadKindGql::Torrent => Self::Torrent,
+        }
+    }
+}
+
 impl From<UploadKind> for UploadKindGql {
     fn from(kind: UploadKind) -> Self {
         match kind {

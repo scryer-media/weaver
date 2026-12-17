@@ -2,7 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useCallback, useState, type ReactNode } from "react";
-import { Navigate, useLocation, useNavigate, useParams } from "react-router";
+import {
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
@@ -20,12 +26,14 @@ import { NextRouteFallback } from "../../shell/route-states";
 import {
   listedJobKinds,
   newJobKinds,
-  type UploadJobStatus,
+  UPLOAD_JOB_PARAM,
+  uploadJobPath,
+  type UploadFilter,
   type UploadKind,
 } from "./data";
 import { NewPostingJob } from "./NewPostingJob";
 import { NewTorrentJob } from "./NewTorrentJob";
-import { PostingJobDetail } from "./PostingJobDetail";
+import { PostingInspector } from "./PostingInspector";
 import { PostingJobsList, PostingStatusFilter } from "./PostingJobsList";
 import { PostingLayers } from "./PostingLayers";
 import { usePostingAbilities } from "./use-posting-abilities";
@@ -183,10 +191,24 @@ function PostingScreen() {
         }),
     );
   };
-  const [status, setStatus] = useState<UploadJobStatus | null>(null);
+  const [status, setStatus] = useState<UploadFilter | null>(null);
+  const [params, setParams] = useSearchParams();
+  const raw = params.get(UPLOAD_JOB_PARAM);
+  const openId = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
+  const close = useCallback(
+    () =>
+      setParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete(UPLOAD_JOB_PARAM);
+        return next;
+      }),
+    [setParams],
+  );
   return (
     <NextShell
       title={t("next.nav.upload")}
+      // Side by side only where both fit; below that the inspector sits under the list.
+      contentClassName="flex-col xl:flex-row"
       controls={
         touch ? undefined : (
           <PostingActions kinds={kinds} defaults={defaults} onStart={start} />
@@ -206,6 +228,9 @@ function PostingScreen() {
           emptyAction={<EmptyAdds kinds={kinds} onStart={start} />}
         />
       </div>
+      {openId === null ? null : (
+        <PostingInspector key={openId} id={openId} onClose={close} />
+      )}
       {optIn.dialog}
     </NextShell>
   );
@@ -317,30 +342,17 @@ export function PostingDefaultsRoute() {
   );
 }
 
-function PostingJobScreen() {
-  const t = useTranslate();
-  const navigate = useNavigate();
-  const touch = useTouchLayout();
+/** An older link to a job's own page: the list with that job's inspector open. */
+function PostingJobRedirect() {
   const { id } = useParams();
   const jobId = Number(id);
   return (
-    <NextShell
-      title={t("next.nav.upload")}
-      // On a touch screen the top bar's back arrow goes to the jobs.
-      controls={
-        touch ? undefined : (
-          <SecondaryButton icon="back" onClick={() => void navigate("/upload")}>
-            {t("next.posting.backToJobs")}
-          </SecondaryButton>
-        )
+    <Navigate
+      to={
+        Number.isInteger(jobId) && jobId > 0 ? uploadJobPath(jobId) : "/upload"
       }
-    >
-      {Number.isInteger(jobId) && jobId > 0 ? (
-        <PostingJobDetail key={jobId} id={jobId} />
-      ) : (
-        <Navigate to="/upload" replace />
-      )}
-    </NextShell>
+      replace
+    />
   );
 }
 
@@ -348,7 +360,7 @@ function PostingJobScreen() {
 export function PostingJobRoute() {
   return (
     <UploadOnly fallback={<Navigate to="/" replace />} pending={pending}>
-      <PostingJobScreen />
+      <PostingJobRedirect />
     </UploadOnly>
   );
 }
