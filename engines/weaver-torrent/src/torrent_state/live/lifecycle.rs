@@ -19,7 +19,7 @@ use std::{
 use crate::core::lengths::ValidPieceIndex;
 use crate::spawn_utils::DropOffShard;
 use anyhow::Context;
-use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use tokio::sync::{Notify, Semaphore, mpsc::unbounded_channel, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{debug, debug_span, warn};
