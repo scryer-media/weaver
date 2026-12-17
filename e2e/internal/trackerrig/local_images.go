@@ -46,8 +46,14 @@ func (g *Rig) LocalImages(vendored bool) (*LocalImages, error) {
 	}
 	ctx := g.ctx
 	return planLocalImages(images, r.spec.imageBuilds, r.spec.buildServices, vendored, localImageOps{
-		held:          func(image string) (bool, error) { return containerengine.Held(ctx, image) },
-		checkVendored: func(b imageBuild) error { return r.checkClone(ctx, b) },
+		held: func(image string) (bool, error) { return containerengine.Held(ctx, image) },
+		checkVendored: func(b imageBuild) error {
+			if r.fetchesClone(b) {
+				// The build fetches it.
+				return nil
+			}
+			return r.checkClone(ctx, b)
+		},
 		buildVendored: func(b imageBuild) error { return r.buildImage(ctx, b) },
 		buildService:  func(service string) error { return r.compose(ctx, "build", service) },
 		vendorDir:     r.vendorDir(),
