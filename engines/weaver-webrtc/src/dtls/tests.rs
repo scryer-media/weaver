@@ -386,6 +386,81 @@ fn fragments() {
 }
 
 #[test]
+fn recover_each_handshake_flight_independently() {
+    for lost in 0..4 {
+        let mut now = Instant::now();
+        let (mut client, mut server) = peers(now);
+        for flight in 0..4 {
+            let (sender, receiver) = if flight % 2 == 0 {
+                (&mut client, &mut server)
+            } else {
+                (&mut server, &mut client)
+            };
+            let mut packets = drain(sender);
+            assert!(!packets.is_empty());
+            if flight == lost {
+                let next = if flight == 3 {
+                    let at = receiver.deadline().unwrap();
+                    receiver.timeout(at).unwrap();
+                    feed(sender, drain(receiver), at).unwrap();
+                    at
+                } else {
+                    let at = sender.deadline().unwrap();
+                    sender.timeout(at).unwrap();
+                    at
+                };
+                now = next;
+                let resent = drain(sender);
+                assert_eq!(resent.len(), packets.len());
+                assert_ne!(resent[0][3..11], packets[0][3..11]);
+                packets = resent;
+            }
+            feed(receiver, packets, now).unwrap();
+        }
+        assert!(
+            client.is_connected() && server.is_connected(),
+            "flight {lost}"
+        );
+    }
+}
+
+#[test]
+fn certificate_request_and_exchange_framing() {
+    for (kind, expected) in [
+        (CERTIFICATE_REQUEST, Error::Negotiation),
+        (SERVER_DONE, Error::Unexpected),
+        (CLIENT_EXCHANGE, Error::Length),
+    ] {
+        let now = Instant::now();
+        let (mut client, mut server) = peers(now);
+        feed(&mut server, drain(&mut client), now).unwrap();
+        let (sender, receiver) = if kind == CLIENT_EXCHANGE {
+            feed(&mut client, drain(&mut server), now).unwrap();
+            (&mut client, &mut server)
+        } else {
+            (&mut server, &mut client)
+        };
+        let mut flight = drain(sender);
+        let packet = flight
+            .iter_mut()
+            .find(|p| p[0] == HANDSHAKE && p[13] == kind)
+            .unwrap();
+        if kind == CERTIFICATE_REQUEST {
+            packet[26] = 1; // RSA only
+        } else {
+            packet.push(0);
+            let size = packet.len() - 13;
+            packet[11..13].copy_from_slice(&(size as u16).to_be_bytes());
+            let len = ((size - 12) as u32).to_be_bytes();
+            packet[14..17].copy_from_slice(&len[1..]);
+            packet[22..25].copy_from_slice(&len[1..]);
+        }
+        assert_eq!(feed(receiver, flight, now), Err(expected), "message {kind}");
+        assert!(!receiver.is_connected());
+    }
+}
+
+#[test]
 fn lost_flight() {
     let now = Instant::now();
     let (mut c, mut s) = peers(now);
