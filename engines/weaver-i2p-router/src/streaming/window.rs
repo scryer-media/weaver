@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Sequence-indexed send and receive windows. A hole cannot alias a later
+//! sequence, even if every packet after the hole was selectively ACKed.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use weaver_i2p_proto::streaming::Packet;
+
+use super::{
+    Error, Outbound, Result,
+    pipe::{CHUNKS, Chunk, Mail},
+};
+use crate::budget::{Budget, Class};
+
+pub(super) const WINDOW: usize = 512;
+
+fn slot(n: u32) -> usize {
+    n as usize % WINDOW
+}
+
+fn ring<T>() -> Vec<Option<Box<T>>> {
+    (0..WINDOW).map(|_| None).collect()
+}
+
+struct Segment {
+    chunk: Chunk,
+    close: bool,
+}
+
+pub(super) struct Receive {
+    slots: Vec<Option<Box<Segment>>>,
+    bitmap: [u64; WINDOW / 64],
+    next: u32,
+    highest: u32,
+    pub closed: bool,
+    pub blocked: bool,
+}
+
+impl Receive {
+    pub fn new() -> Self {
+        Self {
+            slots: ring(),
+            bitmap: [0; WINDOW / 64],
+            next: 0,
+            highest: 0,
+            closed: false,
+            blocked: false,
+        }
+    }
+
+    fn held(&self, seq: u32) -> bool {
+        let i = slot(seq);
+        self.bitmap[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    /// True requests an immediate acknowledgement for a gap, duplicate,
+    /// or end of stream. Never ACK a packet we couldn't afford to retain.
+    pub fn insert(&mut self, packet: &Packet, budget: &Budget) -> Result<bool> {
+        let seq = packet.seq;
+        if self.closed || seq < self.next || seq - self.next >= WINDOW as u32 || self.held(seq) {
+            return Ok(true);
+        }
+        if seq == u32::MAX {
+            return Err(Error::Sequence);
+        }
+        let i = slot(seq);
+        let charge = budget.charge(Class::Streams, packet.payload.len() + 128)?;
+        self.slots[i] = Some(Box::new(Segment {
+            chunk: Chunk {
+                bytes: packet.payload.clone(),
+                charge: Arc::new(charge),
+            },
+            close: packet.close,
+        }));
+        self.bitmap[i / 64] |= 1 << (i % 64);
+        self.highest = self.highest.max(seq);
+        Ok(seq != self.next || packet.syn || packet.close)
+    }
+
+    pub fn has_gaps(&self) -> bool {
+        !self.blocked && !self.closed && self.next <= self.highest
+    }
+
+    /// Move contiguous chunks to the bounded application queue. Resume on
+    /// the read-side wakeup when a slot becomes available.
+    pub fn deliver(&mut self, mail: &Mail) -> bool {
+        let before = self.next;
+        let mut app = mail.lock();
+        while !self.closed && self.held(self.next) && app.incoming.len() < CHUNKS {
+            let i = slot(self.next);
+            let segment = self.slots[i].take().unwrap();
+            self.bitmap[i / 64] &= !(1 << (i % 64));
+            self.next += 1;
+            if !segment.chunk.bytes.is_empty() && !app.dropped {
+                app.incoming.push_back(segment.chunk);
+            }
+            if segment.close {
+                app.eof = true;
+                self.closed = true;
+            }
+        }
+        let full = app.incoming.len() == CHUNKS;
+        let changed = full != self.blocked;
+        self.blocked = full;
+        if self.next != before {
+            let reader = app.reader.take();
+            drop(app);
+            if let Some(reader) = reader {
+                reader.wake();
+            }
+        }
+        changed || self.next != before
+    }
+
+    pub fn ack(&self, selective: bool) -> (Option<u32>, Vec<u32>) {
+        let mut through = self.next.checked_sub(1);
+        let mut gaps = Vec::new();
+        if selective && !self.blocked && !self.closed {
+            let mut committed = 0;
+            for n in self.next..=self.highest {
+                if self.held(n) {
+                    through = Some(n);
+                    committed = gaps.len();
+                } else if gaps.len() < 255 {
+                    gaps.push(n);
+                } else {
+                    break;
+                }
+            }
+            gaps.truncate(committed);
+        }
+        (through, gaps)
+    }
+}
+
+struct Sent {
+    message: Outbound,
+    sent: Instant,
+    retries: u8,
+    nacks: u8,
+}
+
+pub(super) struct SendWindow {
+    slots: Vec<Option<Box<Sent>>>,
+    base: u32,
+    pub next: u32,
+    count: usize,
+    window: usize,
+    threshold: usize,
+    credits: usize,
+    smoothed: Option<Duration>,
+    variance: Duration,
+    pub rto: Duration,
+    fast: Option<u32>,
+    pause: Option<Instant>,
+    pub finished: bool,
+}
+
+impl SendWindow {
+    pub fn new() -> Self {
+        Self {
+            slots: ring(),
+            base: 0,
+            next: 0,
+            count: 0,
+            window: 10,
+            threshold: WINDOW,
+            credits: 0,
+            smoothed: None,
+            variance: Duration::ZERO,
+            rto: Duration::from_secs(9),
+            fast: None,
+            pause: None,
+            finished: false,
+        }
+    }
+
+    pub fn empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn room(&self, now: Instant) -> bool {
+        !self.finished
+            && self.count < self.window
+            && self.next - self.base < WINDOW as u32
+            && self.pause.is_none_or(|until| until <= now)
+    }
+
+    pub fn remember(&mut self, message: Outbound, now: Instant, close: bool) {
+        self.slots[slot(self.next)] = Some(Box::new(Sent {
+            message,
+            sent: now,
+            retries: 0,
+            nacks: 0,
+        }));
+        self.next += 1;
+        self.count += 1;
+        self.finished = close;
+    }
+
+    fn sample(&mut self, sample: Duration) {
+        let mean = match self.smoothed {
+            None => {
+                self.variance = sample / 2;
+                sample
+            }
+            Some(old) => {
+                self.variance = (self.variance * 3 + old.abs_diff(sample)) / 4;
+                (old * 7 + sample) / 8
+            }
+        };
+        self.smoothed = Some(mean);
+        self.rto =
+            (mean + self.variance * 4).clamp(Duration::from_millis(100), Duration::from_secs(45));
+    }
+
+    pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
+        if let Some(ms) = packet.delay {
+            self.pause = (ms != 0).then(|| now + Duration::from_millis(ms as u64));
+        }
+        let Some(through) = packet.ack else {
+            return Ok(());
+        };
+        if through >= self.next {
+            return Err(Error::Sequence);
+        }
+        let mut gaps = packet
+            .nacks
+            .iter()
+            .copied()
+            .filter(|&n| n >= self.base)
+            .peekable();
+        let mut sample = None;
+        for seq in self.base..=through {
+            let i = slot(seq);
+            if gaps.next_if_eq(&seq).is_some() {
+                if let Some(sent) = &mut self.slots[i] {
+                    sent.nacks = sent.nacks.saturating_add(1);
+                    if sent.nacks == 2 && self.fast.is_none() {
+                        self.fast = Some(seq);
+                    }
+                }
+                continue;
+            }
+            let Some(sent) = self.slots[i].take() else {
+                continue;
+            };
+            if self.fast == Some(seq) {
+                self.fast = None;
+            }
+            if sent.retries == 0 {
+                sample = Some(now.saturating_duration_since(sent.sent));
+            }
+            self.count -= 1;
+            self.credits += 1;
+            if self.window < self.threshold || self.credits >= self.window {
+                self.window = (self.window + 1).min(WINDOW);
+                self.credits = 0;
+            }
+        }
+        while self.base < self.next && self.slots[slot(self.base)].is_none() {
+            self.base += 1;
+        }
+        if let Some(sample) = sample {
+            self.sample(sample);
+        }
+        Ok(())
+    }
+
+    pub fn deadline(&self, now: Instant) -> Option<Instant> {
+        let pause = self.pause.filter(|&until| until > now);
+        if self.empty() {
+            return pause;
+        }
+        let sent = self.slots[slot(self.base)].as_ref().unwrap();
+        let due = if self.fast.is_some() {
+            now
+        } else {
+            sent.sent + self.rto
+        };
+        Some(pause.map_or(due, |until| until.max(due)))
+    }
+
+    pub fn retransmit(&mut self, now: Instant) -> Result<Option<Outbound>> {
+        if self.empty() || self.deadline(now).is_none_or(|when| when > now) {
+            return Ok(None);
+        }
+        let fast = self.fast.take();
+        let sent = self.slots[slot(fast.unwrap_or(self.base))]
+            .as_mut()
+            .unwrap();
+        if sent.retries == 10 {
+            return Err(Error::Timeout);
+        }
+        self.threshold = (self.window / 2).max(3);
+        self.window = if fast.is_some() { self.threshold } else { 3 };
+        self.credits = 0;
+        if fast.is_none() {
+            self.rto = (self.rto * 2).min(Duration::from_secs(45));
+        }
+        sent.retries += 1;
+        sent.nacks = 0;
+        sent.sent = now;
+        Ok(Some(sent.message.clone()))
+    }
+}

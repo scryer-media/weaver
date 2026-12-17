@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::{
+    DestHash,
+    i2np::{Message, MessageType},
+};
+use payload::Block;
+use std::collections::BTreeSet;
+
+const NOW: u32 = 1_800_000_000;
+
+fn ephemeral(mut n: u8) -> Ephemeral {
+    Ephemeral::generate(|bytes| {
+        n = n.wrapping_add(1);
+        bytes.fill(n);
+    })
+    .unwrap()
+}
+
+fn hello() -> Vec<u8> {
+    payload::encode(&[Block::DateTime(NOW), Block::Padding(&[15; 5])]).unwrap()
+}
+
+#[test]
+fn classic_wire_matches_independent_openssl_transcript() {
+    // Fixed synthetic keys and payload. Expected bytes derived separately
+    // with OpenSSL X25519, HKDF-SHA256 and ChaCha20-Poly1305.
+    let a = X25519::new(&[27; 32]).unwrap();
+    let b = X25519::new(&[73; 32]).unwrap();
+    let (mut pending, ns) = Initiator::start(
+        Suite::Classic,
+        &a,
+        &b.public_key().unwrap(),
+        ephemeral(31),
+        &hello(),
+    )
+    .unwrap();
+    assert_eq!(
+        hex::encode(&ns),
+        concat!(
+            "751ba595ef2e45d9077517efa14d6de6c5b1c0357cd7fb4f6d258b71741b5612",
+            "f957e5668829746ab4890c842cf6dcc56db97521937da257d82626a8963d18cb",
+            "ecce6c724f400dfac7d71d1e5766dbd38a766b13a3b929899d3fad24142d60c",
+            "704dc48a6799ce0576b34e341668536"
+        )
+    );
+    let (resp, _) = Responder::accept(Suite::Classic, &b, &ns, NOW.into()).unwrap();
+    let (mut right, nsr) = resp.reply(ephemeral(111), &hello()).unwrap();
+    assert_eq!(
+        hex::encode(&nsr),
+        concat!(
+            "51f82f2729c961c42d3e9ea6e54094cb8f07d5d37bf96c3a71fe669cb0755543",
+            "e4794d0dcaec8370147b3c6b482de6ecd4432e4f7ea07d69bb38571f0d568569",
+            "67a785068c60e0c693652611871fa4347e7086bf7a3030"
+        )
+    );
+    let (mut left, _) = pending.finish(&a, &nsr).unwrap();
+    assert_eq!(
+        hex::encode(left.seal(&hello()).unwrap()),
+        "086279d49ef25b501885aa5b6cfaa9fd623ac64f2ae7e46f34fb8dcda82d4946e478acde7832dc"
+    );
+    assert_eq!(
+        hex::encode(right.seal(&hello()).unwrap()),
+        "b0e005b9e9e6fbd3e9426c9da54e93a38bcddc3525e00cdbe32e20deb17498a1bb066a9e1ae56b"
+    );
+}
+
+fn start(suite: Suite) -> (Initiator, Responder, X25519) {
+    let local = X25519::new(&[27; 32]).unwrap();
+    let peer = X25519::new(&[73; 32]).unwrap();
+    let (initiator, mut wire) = Initiator::start(
+        suite,
+        &local,
+        &peer.public_key().unwrap(),
+        ephemeral(31),
+        &hello(),
+    )
+    .unwrap();
+    assert_eq!(wire.len(), suite.new_overhead() + hello().len());
+    let decoded = replay_key(&wire).unwrap();
+    wire[31] ^= 0xc0;
+    assert_eq!(decoded, replay_key(&wire).unwrap());
+    let (responder, clear) = Responder::accept(suite, &peer, &wire, NOW.into()).unwrap();
+    assert_eq!(*clear, hello());
+    assert_eq!(responder.peer(), local.public_key().unwrap());
+    (initiator, responder, local)
+}
+
+fn pair() -> (Session, Session) {
+    let (mut init, resp, local) = start(Suite::Classic);
+    let (b, wire) = resp.reply(ephemeral(111), &[]).unwrap();
+    let (a, _) = init.finish(&local, &wire).unwrap();
+    (a, b)
+}
+
+#[test]
+fn classic_and_all_hybrid_handshakes_authenticate_and_split_in_both_directions() {
+    for suite in [
+        Suite::Classic,
+        Suite::MlKem512,
+        Suite::MlKem768,
+        Suite::MlKem1024,
+    ] {
+        let (mut init, mut resp, local) = start(suite);
+        assert_eq!(init.tags().count(), 12);
+        let (mut b, mut wire) = resp.reply_next(ephemeral(111), &hello()).unwrap();
+        assert_eq!(wire.len(), suite.reply_overhead() + hello().len());
+        assert_eq!(init.tags().next().unwrap(), wire[..8]);
+        for offset in [0, 40, wire.len() - 1] {
+            wire[offset] ^= 1;
+            assert!(init.finish(&local, &wire).is_err());
+            wire[offset] ^= 1;
+        }
+        assert_eq!(init.tags().count(), 12);
+        let (mut a, clear) = init.finish(&local, &wire).unwrap();
+        assert_eq!(*clear, hello());
+        assert!(matches!(init.finish(&local, &wire), Err(Error::Tag)));
+        assert_eq!(init.tags().count(), 11);
+        let (_, another) = resp.reply_next(ephemeral(145), &[]).unwrap();
+        assert!(init.finish(&local, &another).is_ok());
+        assert_eq!(a.tags().count(), 24);
+        assert_eq!(b.tags().count(), 24);
+        let first = a.seal(&[]).unwrap();
+        assert!(b.open(&first).unwrap().is_empty());
+        let reverse = b.seal(&hello()).unwrap();
+        assert_eq!(*a.open(&reverse).unwrap(), hello());
+    }
+}
+
+#[test]
+fn refuses_stale_wrong_suite_wrong_key_and_truncated_new_session() {
+    let suite = Suite::MlKem768;
+    let a = X25519::new(&[22; 32]).unwrap();
+    let b = X25519::new(&[39; 32]).unwrap();
+    let (_, mut wire) =
+        Initiator::start(suite, &a, &b.public_key().unwrap(), ephemeral(45), &hello()).unwrap();
+    for time in [NOW - 121, NOW + 301] {
+        assert!(matches!(
+            Responder::accept(suite, &b, &wire, time.into()),
+            Err(Error::Time)
+        ));
+    }
+    for time in [NOW - 120, NOW + 300] {
+        assert!(Responder::accept(suite, &b, &wire, time.into()).is_ok());
+    }
+    assert!(Responder::accept(Suite::Classic, &b, &wire, NOW.into()).is_err());
+    assert!(Responder::accept(suite, &a, &wire, NOW.into()).is_err());
+    for end in [0, 31, suite.new_overhead() - 1, wire.len() - 1] {
+        assert!(Responder::accept(suite, &b, &wire[..end], NOW.into()).is_err());
+    }
+    wire[40] ^= 1;
+    assert!(Responder::accept(suite, &b, &wire, NOW.into()).is_err());
+}
+
+#[test]
+fn kdf_known_answers_from_independent_hmac_sha256_expansion() {
+    let root = std::array::from_fn(|i| i as u8);
+    let seed: [u8; 32] = std::array::from_fn(|i| 32 + i as u8);
+    let mut chain = chain::Chain::new(&root, &seed, 0).unwrap();
+    assert_eq!(
+        hex::encode(&chain.root[..]),
+        "5328bb969b5f1b1339fc635cf2e4cd9cb3cd594d5a2739caf07893f45958670d"
+    );
+    let (tag, key) = chain.step().unwrap();
+    assert_eq!(hex::encode(tag), "fad4c17fbf19747f");
+    assert_eq!(
+        hex::encode(&key[..]),
+        "c34c34ba92727e9e4430be57a9b8f3632d4b1f2f3f56496e381cd2828199f693"
+    );
+    for _ in 1..256 {
+        chain.step().unwrap();
+    }
+    let (tag, key) = chain.step().unwrap();
+    assert_eq!(hex::encode(tag), "579b31da1268b1e7");
+    assert_eq!(
+        hex::encode(&key[..]),
+        "0ea03fb7818f132ed24814905469dd77c68ab34f022b4fa31dfbd5b0b956c073"
+    );
+}
+
+fn update(index: &mut BTreeSet<Tag>, session: &mut Session) {
+    for event in session.changes() {
+        match event {
+            TagChange::Add(t) => assert!(index.insert(t)),
+            TagChange::Remove(t) => assert!(index.remove(&t)),
+            TagChange::Reset => index.clear(),
+        }
+    }
+    assert!(index.len() <= MAX_TAGS);
+    assert!(*index == session.tags().collect());
+}
+
+#[test]
+fn out_of_order_trim_replay_and_tag_deltas_follow_only_authenticated_packets() {
+    let (mut sender, mut recv) = pair();
+    let mut tags = recv.tags().collect();
+    let mut packets: Vec<_> = (0..25).map(|_| sender.seal(&[]).unwrap()).collect();
+    assert!(matches!(recv.open(&packets[24]), Err(Error::Tag)));
+    packets[23][8] ^= 1;
+    assert!(matches!(recv.open(&packets[23]), Err(Error::Crypto)));
+    assert_eq!(recv.changes().count(), 0);
+    packets[23][8] ^= 1;
+    recv.open(&packets[23]).unwrap();
+    update(&mut tags, &mut recv);
+    assert!(matches!(recv.open(&packets[23]), Err(Error::Tag)));
+    assert!(matches!(recv.open(&packets[0]), Err(Error::Tag)));
+    recv.open(&packets[11]).unwrap();
+    recv.open(&packets[24]).unwrap();
+    update(&mut tags, &mut recv);
+    for _ in 0..600 {
+        recv.open(&sender.seal(&[]).unwrap()).unwrap();
+    }
+    // Simulate a caller missing enough changes to require a bounded reset.
+    update(&mut tags, &mut recv);
+    assert!(tags.len() >= 160 && tags.len() <= 240);
+    let request = payload::encode(&[Block::AckRequest]).unwrap();
+    let (_, n) = sender.next_message().unwrap();
+    recv.open(&sender.seal(&request).unwrap()).unwrap();
+    assert!(recv.needs_reply());
+    let ack = sender.open(&recv.seal(&[]).unwrap()).unwrap();
+    assert!(!recv.needs_reply());
+    assert!(
+        matches!(payload::decode(&ack).unwrap().as_slice(),[Block::Ack(raw)] if raw[..2]==[0;2] && raw[2..]==n.to_be_bytes())
+    );
+}
+
+#[test]
+fn dh_rotation_survives_lost_requests_and_late_messages() {
+    let (mut a, mut b) = pair();
+    for step in 1..=3 {
+        // Reach the real rekey boundary. Deliver in batches with gaps
+        // smaller than the initial lookahead.
+        let (_, start) = a.next_message().unwrap();
+        for n in start..4095 {
+            let packet = a.seal(&[]).unwrap();
+            if n % 16 == 0 {
+                b.open(&packet).unwrap();
+            }
+        }
+        let late = a.seal(&[]).unwrap();
+        assert!(matches!(a.seal(&[]), Err(Error::Prepare)));
+        a.prepare(|bytes| bytes.fill(step + 53)).unwrap();
+        let _lost = a.seal(&[]).unwrap();
+        b.open(&a.seal(&[]).unwrap()).unwrap();
+        assert!(b.needs_reply());
+        b.prepare(|bytes| bytes.fill(step + 106)).unwrap();
+        assert_eq!(b.receive_generation(), u16::from(step));
+        let _lost_reverse = b.seal(&[]).unwrap();
+        a.open(&b.seal(&[]).unwrap()).unwrap();
+        assert_eq!(a.next_message().unwrap(), (u16::from(step), 0));
+        b.open(&a.seal(&[]).unwrap()).unwrap();
+        b.open(&late).unwrap();
+        assert_eq!(b.seal(&[]).unwrap().len(), 24);
+        b.retire_previous();
+        assert_eq!(b.tags().count(), 160);
+    }
+}
+
+#[test]
+fn directed_and_local_cloves_are_distinct_and_strictly_bounded() {
+    let destination = DestHash::new([42; 32]);
+    let message = Message {
+        kind: MessageType::Data,
+        id: 55,
+        expiration_ms: u64::from(NOW) * 1000,
+        payload: &[0, 0, 0, 1, 8],
+    };
+    let blocks = [
+        Block::DateTime(NOW),
+        Block::Clove(message),
+        Block::Destination(destination, message),
+        Block::Padding(&[]),
+    ];
+    let wire = payload::encode(&blocks).unwrap();
+    assert!(payload::decode(&wire).unwrap() == blocks);
+    for bad in [
+        &[4, 0, 1, 1, 9, 0, 1, 0][..],
+        &[254, 0, 0, 254, 0, 0],
+        &[11, 0, 1, 0x40],
+        &[7, 0, 3, 1, 0, 0],
+        &[8, 0, 1, 1],
+        &[11, 255, 255],
+    ] {
+        assert!(payload::decode(bad).is_err());
+    }
+    let keys = payload::encode(&[Block::AckRequest]).unwrap();
+    assert!(payload::check(&keys, payload::Stage::Reply).is_err());
+    assert!(payload::check(&wire[7..], payload::Stage::New).is_err());
+    assert!(payload::decode(&[5, 0, 0].repeat(payload::MAX_BLOCKS + 1)).is_err());
+    assert!(payload::encode(&[Block::Padding(&vec![0; MAX_WIRE])]).is_err());
+}

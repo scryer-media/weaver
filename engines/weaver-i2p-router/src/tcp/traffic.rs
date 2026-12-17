@@ -55,7 +55,7 @@ impl Meter {
             let now = self.ticks(now);
             let _ = self
                 .due
-                .fetch_update(Relaxed, Relaxed, |t| Some(t.max(now).saturating_add(cost)));
+                .try_update(Relaxed, Relaxed, |t| Some(t.max(now).saturating_add(cost)));
         }
     }
 

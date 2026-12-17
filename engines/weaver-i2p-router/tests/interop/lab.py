@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-"""Manual private NTCP2 interop fixture. Requires the three images cached locally.
+"""Private NTCP2 and SAM interop fixture. Requires three cached images.
 
 Run lab.py up, then the ignored interop test, then lab.py down. Use lab.py
 refresh before rerunning with a new RouterInfo from the same running peers.
+The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
 """
 
+import base64
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -58,7 +62,12 @@ enabled=false
 [socksproxy]
 enabled=false
 [sam]
-enabled=false
+enabled=true
+address=10.77.190.2
+port=7656
+[exploratory]
+inbound.length=0
+outbound.length=0
 [upnp]
 enabled=false
 [addressbook]
@@ -72,10 +81,16 @@ mkdir -p /tmp/interop
 cat > /tmp/interop/router.config <<EOF
 router.networkID=77
 router.reseedDisable=true
+# A local destination always looks up records on another floodfill.
+router.floodfillParticipant=true
 # The bundled bogon list includes this fixture's private subnet.
 router.blocklist.enable=false
 router.rejectStartupTime=0
 router.clientConfigFile=/tmp/interop/clients.config
+router.inboundPool.length=0
+router.inboundPool.lengthVariance=0
+router.outboundPool.length=0
+router.outboundPool.lengthVariance=0
 time.disabled=true
 i2np.allowLocal=true
 i2np.udp.enable=false
@@ -88,7 +103,13 @@ i2np.ntcp.port=19777
 i2np.ntcp.ipv6=false
 i2cp.disableInterface=true
 EOF
-touch /tmp/interop/clients.config
+cat > /tmp/interop/clients.config <<EOF
+clientApp.0.main=net.i2p.sam.SAMBridge
+clientApp.0.name=SAMBridge
+clientApp.0.args=sam.keys 10.77.190.3 7656
+clientApp.0.startOnLoad=true
+clientApp.0.delay=0
+EOF
 exec java -Xmx256m -cp "/i2p/lib/*" -Di2p.dir.base=/i2p -Di2p.dir.config=/tmp/interop -Di2p.dir.router=/tmp/interop -Di2p.dir.pid=/tmp/interop -Di2p.dir.log=/tmp/interop -Drouter.configLocation=/tmp/interop/router.config -Dtime.disabled=true -Djava.net.preferIPv4Stack=true net.i2p.router.RouterLaunch > /tmp/interop/router.log 2>&1"""
 
 
@@ -156,19 +177,48 @@ def up():
     java, _ = owned("java")
     pid = 'echo "$$" > /tmp/interop.pid\n'
     podman("exec", "-d", i2pd, "sh", "-c", pid + I2PD)
+    refresh(("i2pd",))
+    # Each router loads the other's signed public record at startup. Generate
+    # the floodfill identity first, then restart just that process with its
+    # original keys once the other identity exists.
+    seed("i2pd", "java", "i2p")
+    podman("exec", i2pd, "sh", "-ec",
+           'pid=$(cat /tmp/interop.pid); test "$(cat /proc/$pid/comm)" = i2pd-daemon; kill -TERM "$pid"')
     podman("exec", "-d", "--user", "i2p", java, "sh", "-c", pid + JAVA)
+    refresh(("java",))
+    while podman("exec", i2pd, "sh", "-ec",
+                 'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
+        pass
+    seed("java", "i2pd", "i2pd")
+    podman("exec", "-d", i2pd, "sh", "-c", pid + I2PD)
     refresh()
 
 
-def refresh():
+def seed(source, target, user):
+    identity, _ = owned(target)
+    info = (STATE / f"{source}.dat").read_bytes()
+    cert_end = 387 + int.from_bytes(info[385:387], "big")
+    if not 387 <= cert_end < len(info) <= 3072:
+        sys.exit("Invalid seed identity")
+    digest = hashlib.sha256(info[:cert_end]).digest()
+    key = base64.b64encode(digest, altchars=b"-~").decode("ascii")
+    subdir = f"/tmp/interop/netDb/r{key[0]}"
+    subprocess.run(["podman", "exec", "-i", "--user", user, identity, "sh", "-ec",
+                    'mkdir -p "$1"; cat > "$1/routerInfo-$2.dat"', "seed", subdir, key],
+                   input=info, check=True)
+
+
+def refresh(names=("i2pd", "java")):
     check_network()
     # Read only the signed, public RouterInfo. Keys stay in the container.
     for name, user, ip in (("i2pd", "i2pd", b"10.77.190.2"), ("java", "i2p", b"10.77.190.3")):
+        if name not in names:
+            continue
         identity, _ = owned(name)
         # Wait for the actual listener. The startup shell execs the router
         # in place, so a dead child fails the check during startup.
         probe = """
-if grep -q ':4D41 .* 0A ' /proc/net/tcp && test -s /tmp/interop/router.info; then
+if grep -q ':4D41 .* 0A ' /proc/net/tcp && grep -q ':1DE8 .* 0A ' /proc/net/tcp && test -s /tmp/interop/router.info; then
     cat /tmp/interop/router.info
 else
     kill -0 "$(cat /tmp/interop.pid)"
@@ -177,10 +227,12 @@ fi"""
         while not info:
             info = podman("exec", "--user", user, identity, "sh", "-c", probe)
         expected = (b"NTCP2", ip, b"19777", b"pq=\x014;", b"netId=\x0277;")
-        if not all(field in info for field in expected):
+        caps = info.rpartition(b"\x04caps=")[2]
+        if (not all(field in info for field in expected) or not caps
+                or b"f" not in caps[1:1 + caps[0]]):
             sys.exit(f"{name} is not ready. Inspect /tmp/interop/router.log and use refresh.")
         (STATE / f"{name}.dat").write_bytes(info)
-        print(f"{name} listening on {ip.decode()}:19777, network 77")
+        print(f"{name} listening on {ip.decode()} NTCP2 19777 SAM 7656, network 77")
 
 
 def down():
@@ -197,7 +249,29 @@ def down():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["published"]:
+        # SAM READY precedes publication. Wait for this exact public
+        # destination's signed record at the other floodfill.
+        check_network()
+        identity, _ = owned("i2pd")
+        target = sys.stdin.buffer.readline(54).strip()
+        if not re.fullmatch(rb"[a-z2-7]{52}", target):
+            sys.exit("invalid test destination")
+        with subprocess.Popen(["podman", "exec", identity, "tail", "-n", "+1",
+                               "-f", "/tmp/interop/router.log"], stdout=subprocess.PIPE) as log:
+            try:
+                for row in log.stdout:
+                    if row.rstrip().endswith(b"NetDb: LeaseSet2 updated: " + target):
+                        sys.exit(0)
+                sys.exit("router log closed before publication")
+            finally:
+                log.terminate()
+    if len(sys.argv) == 3 and sys.argv[1] == "peer" and sys.argv[2] in ("java", "i2pd"):
+        check_network()
+        identity, _ = owned("pipe")
+        os.execvp("podman", ["podman", "exec", "-i", identity, "python3", "-u", "-c",
+                            (HERE / "peer.py").read_text(), sys.argv[2]])
     actions = {"up": up, "refresh": refresh, "down": down}
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        sys.exit("expected up, refresh or down")
+        sys.exit("expected up, refresh, down or peer [java|i2pd]")
     actions[sys.argv[1]]()

@@ -200,6 +200,7 @@ fn private_java() {
 }
 
 mod circuits;
+mod torrent;
 
 #[tokio::test]
 async fn handshake_records_and_revocation() {

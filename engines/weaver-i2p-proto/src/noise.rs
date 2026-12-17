@@ -224,6 +224,21 @@ impl SymmetricState {
         Ok(())
     }
 
+    /// Start each reply from the same authenticated transcript. Never copy
+    /// the old cipher or its nonce. The reply must mix in a new DH first.
+    pub(crate) fn ratchet_reply(&self) -> Self {
+        Self {
+            chain: self.chain.clone(),
+            hash: self.hash,
+            key: None,
+            counter: 0,
+        }
+    }
+
+    pub(crate) fn ratchet_root(&self) -> &[u8; 32] {
+        &self.chain
+    }
+
     /// Start the short build key schedule after authenticating the record.
     pub(crate) fn build_reply(&self) -> Result<Zeroizing<[u8; 64]>, CryptoError> {
         self.key.as_ref().ok_or(CryptoError)?;

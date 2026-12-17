@@ -11,6 +11,7 @@ repository.workspace = true
 weaver-i2p-proto = { path = "../weaver-i2p-proto" }
 base64 = { workspace = true }
 bytes = { workspace = true }
+data-encoding = { workspace = true }
 thiserror = { workspace = true }
 # Streams, timers and channels. The router opens no sockets itself.
 tokio = { workspace = true }
@@ -18,4 +19,6 @@ zeroize = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
+weaver-tunnel = { path = "../weaver-tunnel", features = ["test-support"] }

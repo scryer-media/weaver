@@ -16,12 +16,15 @@ pub mod elligator;
 pub mod frame;
 pub mod i2np;
 mod ids;
+pub mod lease;
 pub mod noise;
 pub mod ntcp2;
+pub mod ratchet;
 pub mod record;
 pub mod router_store;
 pub mod routing;
 pub mod signature;
+pub mod streaming;
 pub mod su3;
 pub mod tunnel;
 

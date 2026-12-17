@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Manual interop on network 77. Both endpoints possess one verified piece
+//! of a two-piece synthetic torrent. Exchange each piece over the stream
+//! and verify its digest independently of the other endpoint.
+
+use super::*;
+use crate::{
+    address::{Options, RouterHandle, Shape, transport::Requests},
+    directory::{Directory, Verified},
+    names::Names,
+    tunnels::Pool,
+};
+use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY as SHA1, digest};
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdout, Command},
+};
+
+#[test]
+#[ignore = "requires the isolated router lab"]
+fn private_torrent_i2pd() {
+    run("i2pd", "java")
+}
+
+#[test]
+#[ignore = "requires the isolated router lab"]
+fn private_torrent_java() {
+    run("java", "i2pd")
+}
+
+fn run(client: &'static str, floodfill: &'static str) {
+    let (_, record) = pipe::peer(floodfill);
+    let directory = Verified::parse(record.into(), wall(&Lab).unwrap()).unwrap();
+    let (net, wire) = pipe::peer(client);
+    let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
+    assert!(
+        directory.is_floodfill(),
+        "refresh the private lab's floodfill records"
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let budget = Budget::new(64).unwrap();
+        let caps = net.capabilities();
+        let generation = caps.borrow().generation;
+        let (_live, rx) = watch::channel(());
+        let workers = Arc::new(worker::Workers::new(budget.clone()).unwrap());
+        let (handle, requests) =
+            Requests::bind(budget.clone(), caps, generation, 8, workers, rx).unwrap();
+        tokio::select! {
+            _=network(requests,net,peer,directory,budget)=>panic!("driver ended"),
+            _=application(handle,client)=>{}
+        }
+    })
+}
+
+async fn network(
+    mut requests: Requests,
+    net: Arc<dyn RouterNet>,
+    peer: Verified,
+    directory: Verified,
+    budget: Budget,
+) {
+    let mut env = Lab;
+    let mut addr = requests.next(Lab).await.unwrap();
+    let owner = addr.owner();
+    let (local, key) = identity(&mut env, None);
+    let tcp = Tcp::new(
+        net,
+        ROUTE,
+        &env,
+        budget.clone(),
+        Limits::default(),
+        local,
+        key,
+    )
+    .await
+    .unwrap();
+    let entropy = Entropy::draw(&mut env);
+    let mut link = tcp.connect_verified(&env, &peer, entropy).await.unwrap();
+    let mut dir = Directory::new(budget.clone()).unwrap();
+    let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
+    let inbound = pool
+        .build(&mut env, owner, &[&peer], None, &mut link)
+        .unwrap();
+    link.flush(&env).await.unwrap();
+    let raw = circuits::next(&mut link, MessageType::ShortTunnelBuild)
+        .await
+        .pop()
+        .unwrap();
+    let reply = Message::parse(Header::Short, &raw, 2048).unwrap();
+    assert!(pool.finish(&env, &link, None, &reply).unwrap() == inbound);
+    let outbound = pool
+        .build(&mut env, owner, &[&peer], Some(inbound), &mut link)
+        .unwrap();
+    link.flush(&env).await.unwrap();
+    dir.bootstrap(directory).unwrap();
+    let mut setup = false;
+    loop {
+        let mut sender = Lab;
+        tokio::select! {
+            item=addr.next(&pool,&mut dir,&mut sender),if setup=>{
+                let out=item.unwrap();
+                assert_eq!(out.first_hop(),link.peer());
+                let mut cursor=out.packets(&pool,env.now()).unwrap();
+                while !cursor.is_empty(){
+                    cursor.queue_next(&mut env,&mut link).unwrap();
+                    link.flush(&env).await.unwrap();
+                }
+            }
+            batch=circuits::next(&mut link,MessageType::TunnelData)=>{
+                for packet in batch{
+                    let data=Message::parse(Header::Short,&packet,1037).unwrap();
+                    let mut body:[u8;1028]=data.payload.try_into().unwrap();
+                    let mut build=None;
+                    pool.receive(&env,&link,&mut body,|source,path,msg|{
+                        assert_eq!(source,owner);
+                        assert!(path==inbound);
+                        if !setup{build=Some(msg.encode(Header::Standard,2048).unwrap())}
+                        else{addr.receive(&env,source,path,msg).unwrap()}
+                    }).unwrap();
+                    if let Some(raw)=build{
+                        let reply=Message::parse(Header::Standard,&raw,2048).unwrap();
+                        assert!(pool.finish(&env,&link,Some(inbound),&reply).unwrap()==outbound);
+                        addr.attach(&pool,&env,&[inbound],&[outbound]).unwrap();
+                        setup=true;
+                        eprintln!("address tunnels established");
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Peer {
+    child: Child,
+    reader: BufReader<ChildStdout>,
+    writer: tokio::process::ChildStdin,
+}
+impl Peer {
+    async fn start(client: &str) -> Self {
+        let mut child = Command::new("python3")
+            .args(["-B", "tests/interop/lab.py", "peer", client])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let writer = child.stdin.take().unwrap();
+        Self {
+            child,
+            reader,
+            writer,
+        }
+    }
+    async fn line(&mut self) -> String {
+        let mut line = String::new();
+        (&mut self.reader)
+            .take(2048)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(
+            line.ends_with('\n'),
+            "sidecar exited or sent oversized line"
+        );
+        line.pop();
+        line
+    }
+    async fn command(&mut self, cmd: &str) {
+        self.writer
+            .write_all(format!("{cmd}\n").as_bytes())
+            .await
+            .unwrap()
+    }
+}
+
+fn info_hash() -> [u8; 20] {
+    let mut info = b"d6:lengthi2048e4:name8:lab.data12:piece lengthi1024e6:pieces40:".to_vec();
+    for byte in b"AB" {
+        info.extend_from_slice(digest(&SHA1, &[*byte; 1024]).as_ref());
+    }
+    info.push(b'e');
+    digest(&SHA1, &info).as_ref().try_into().unwrap()
+}
+
+const ID: &str = "WWWWWWWWWWWWWWWWWWWW";
+
+async fn application(handle: RouterHandle, client: &str) {
+    let shape = Shape {
+        quantity: 1,
+        length: 1,
+        variance: 0,
+    };
+    let address = handle
+        .open_address(Options {
+            inbound: shape,
+            outbound: shape,
+        })
+        .await
+        .unwrap();
+    eprintln!("signed LeaseSet acknowledged");
+    let mut listener = address.listen().await.unwrap();
+    let mut peer = Peer::start(client).await;
+    let ready = peer.line().await;
+    let remote = I2P.decode(ready.strip_prefix("READY ").unwrap()).unwrap();
+    let hash = crate::names::destination(&remote).unwrap();
+    if client == "java" {
+        let mut publication = Command::new("python3")
+            .args(["-B", "tests/interop/lab.py", "published"])
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let key = data_encoding::BASE32_NOPAD
+            .encode(hash.as_bytes())
+            .to_ascii_lowercase();
+        publication
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(key.as_bytes())
+            .await
+            .unwrap();
+        assert!(publication.wait().await.unwrap().success());
+        eprintln!("SAM destination published at floodfill");
+    }
+    let call = async |peer: &mut Peer, listener: &mut crate::address::Listener| {
+        peer.command(&format!("CALL {}", I2P.encode(address.local().unwrap().0)))
+            .await;
+        let (sender, inbound) = tokio::select! {
+            result=listener.accept()=>result.unwrap(),
+            status=peer.child.wait()=>panic!("reference caller ended: {status:?}"),
+        };
+        assert_eq!(sender, hash);
+        transfer(inbound).await;
+        assert!(peer.line().await == "OK");
+        eprintln!("{client} inbound exchanged both verified pieces");
+    };
+    if client == "i2pd" {
+        call(&mut peer, &mut listener).await;
+    }
+    let mut names = Names::new(&Budget::new(64).unwrap()).unwrap();
+    names.set("tracker.i2p", hash).unwrap();
+    peer.command("TRACKER").await;
+    assert!(peer.line().await == "ACCEPTING");
+    // The external leg's SAM STREAM CONNECT does not specify a remote port.
+    let mut tracker = tokio::select! {
+        result=address.connect_hash(names.resolve("tracker.i2p").unwrap(),0)=>result.unwrap(),
+        status=peer.child.wait()=>panic!("reference tracker ended: {status:?}"),
+    };
+    eprintln!("{client} tracker stream up");
+    let quoted = info_hash()
+        .iter()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect::<String>();
+    let request = format!(
+        "GET /announce?info_hash={quoted}&peer_id={ID}&compact=1&port=6881&uploaded=0&downloaded=0&left=1024&event=started HTTP/1.1\r\nHost: tracker.i2p\r\nConnection: close\r\n\r\n"
+    );
+    tracker.write_all(request.as_bytes()).await.unwrap();
+    let mut reply = Vec::new();
+    tracker.take(4096).read_to_end(&mut reply).await.unwrap();
+    assert!(reply.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(
+        reply.ends_with(
+            &[
+                b"d8:intervali300e5:peers32:".as_slice(),
+                hash.as_bytes(),
+                b"e"
+            ]
+            .concat()
+        )
+    );
+    assert!(peer.line().await == "OK");
+    eprintln!("{client} compact announce returned expected peer");
+    peer.command("PEER").await;
+    assert!(peer.line().await == "ACCEPTING");
+    transfer(address.connect(&remote, 0).await.unwrap()).await;
+    assert!(peer.line().await == "OK");
+    eprintln!("{client} outbound exchanged both verified pieces");
+    if client == "java" {
+        call(&mut peer, &mut listener).await;
+    }
+    peer.command("QUIT").await;
+    assert!(peer.child.wait().await.unwrap().success());
+}
+
+async fn frame(stream: &mut Stream, out: &[u8], expected: usize) -> Vec<u8> {
+    stream.write_u32(out.len() as u32).await.unwrap();
+    stream.write_all(out).await.unwrap();
+    assert_eq!(stream.read_u32().await.unwrap() as usize, expected);
+    let mut received = vec![0; expected];
+    stream.read_exact(&mut received).await.unwrap();
+    received
+}
+
+async fn transfer(mut stream: Stream) {
+    let mut hello = [0; 68];
+    hello[..20].copy_from_slice(b"\x13BitTorrent protocol");
+    hello[28..48].copy_from_slice(&info_hash());
+    hello[48..].copy_from_slice(ID.as_bytes());
+    stream.write_all(&hello).await.unwrap();
+    let mut remote = [0; 68];
+    stream.read_exact(&mut remote).await.unwrap();
+    assert!(remote[..48] == hello[..48] && remote[48..] != hello[48..]);
+    assert_eq!(frame(&mut stream, &[5, 64], 2).await, [5, 128]);
+    for byte in [2, 1] {
+        assert_eq!(frame(&mut stream, &[byte], 1).await, [byte]);
+    }
+    let mut request = [0; 13];
+    request[0] = 6;
+    request[9..].copy_from_slice(&1024u32.to_be_bytes());
+    let other = frame(&mut stream, &request, 13).await;
+    request[4] = 1;
+    assert_eq!(other, request);
+    let mut piece = vec![0; 9];
+    piece[0] = 7;
+    piece[4] = 1;
+    piece.extend_from_slice(&[b'B'; 1024]);
+    let got = frame(&mut stream, &piece, 1033).await;
+    assert_eq!(got[..9], [7, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        digest(&SHA1, &got[9..]).as_ref(),
+        digest(&SHA1, &[b'A'; 1024]).as_ref()
+    );
+}

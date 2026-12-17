@@ -30,7 +30,7 @@ fn circuit(name: &'static str) {
     runtime.block_on(exercise(name, net, peer));
 }
 
-async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
+pub(super) async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
     loop {
         let batch = link
             .receive(&Lab, |blocks| {

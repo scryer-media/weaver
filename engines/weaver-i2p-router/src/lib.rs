@@ -16,12 +16,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod address;
 pub mod bootstrap;
 pub mod budget;
 pub mod directory;
 pub mod driver;
+pub mod names;
 pub mod ports;
 pub mod recovery;
+pub mod streaming;
 pub mod tcp;
 pub mod tunnels;
 

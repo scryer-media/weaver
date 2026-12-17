@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! The boundary between a route leg and a live destination. Each session
+//! gets fresh queues. Dropping the last handle closes the command queue.
+//! Closing the router end invalidates even already queued accept results.
+
+use crate::{
+    Capabilities, DestHash, Generation, Stream,
+    budget::{Budget, Charge, Class},
+    names,
+};
+use bytes::Bytes;
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+
+const PENDING: usize = 32;
+const ACCEPT: usize = 16;
+
+mod pump;
+mod records;
+mod sessions;
+pub mod transport;
+
+#[cfg(test)]
+mod contract;
+#[cfg(test)]
+mod loopback;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("I2P router unavailable")]
+    Down,
+    #[error("invalid I2P tunnel settings")]
+    Settings,
+    #[error("I2P address capacity exhausted")]
+    Busy,
+    #[error("I2P destination unreachable")]
+    Unreachable,
+    #[error("I2P listener unavailable")]
+    Listener,
+    #[error(transparent)]
+    Name(#[from] names::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shape {
+    pub quantity: u8,
+    pub length: u8,
+    pub variance: i8,
+}
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            quantity: 3,
+            length: 3,
+            variance: 0,
+        }
+    }
+}
+impl Shape {
+    fn validate(self) -> Result<()> {
+        if !(1..=16).contains(&self.quantity)
+            || self.length > 7
+            || !(-7..=7).contains(&self.variance)
+        {
+            return Err(Error::Settings);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Options {
+    pub inbound: Shape,
+    pub outbound: Shape,
+}
+
+#[derive(Clone)]
+struct Route {
+    running: Option<watch::Receiver<()>>,
+    caps: watch::Receiver<Capabilities>,
+    generation: Generation,
+}
+
+impl Route {
+    fn check(&self) -> Result<()> {
+        let caps = self.caps.borrow();
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|s| s.has_changed().is_err())
+            || self.caps.has_changed().is_err()
+            || caps.route.is_none()
+            || caps.generation != self.generation
+        {
+            return Err(Error::Down);
+        }
+        Ok(())
+    }
+    async fn revoked(&self) {
+        let mut caps = self.caps.clone();
+        tokio::select! {
+            _=caps.wait_for(|current| current.generation != self.generation || current.route.is_none())=>{},
+            _=async{match self.running.clone(){Some(mut s)=>{let _=s.changed().await;},None=>std::future::pending().await}}=>{},
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RouterHandle {
+    tx: mpsc::Sender<Open>,
+    slots: Arc<Semaphore>,
+    route: Route,
+    budget: Budget,
+}
+
+pub(crate) struct Open {
+    pub options: Options,
+    pub reply: oneshot::Sender<Result<Bytes>>,
+    pub endpoint: Endpoint,
+}
+
+pub(crate) enum Command {
+    Connect {
+        peer: DestHash,
+        port: u16,
+        reply: oneshot::Sender<Result<Stream>>,
+    },
+    Listen {
+        incoming: mpsc::Sender<(DestHash, Stream)>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+}
+
+pub(crate) struct Endpoint {
+    pub commands: mpsc::Receiver<Command>,
+    _permit: OwnedSemaphorePermit,
+    _charge: Arc<Charge>,
+}
+
+#[derive(Clone)]
+pub struct AddressHandle {
+    local: Bytes,
+    hash: DestHash,
+    tx: mpsc::Sender<Command>,
+    route: Route,
+    _charge: Arc<Charge>,
+}
+
+pub struct Listener {
+    owner: AddressHandle,
+    incoming: mpsc::Receiver<(DestHash, Stream)>,
+}
+
+fn admission<T>(error: mpsc::error::TrySendError<T>) -> Error {
+    match error {
+        mpsc::error::TrySendError::Full(_) => Error::Busy,
+        mpsc::error::TrySendError::Closed(_) => Error::Down,
+    }
+}
+
+impl RouterHandle {
+    pub(crate) fn bind(
+        budget: Budget,
+        caps: watch::Receiver<Capabilities>,
+        generation: Generation,
+        limit: usize,
+    ) -> Result<(Self, mpsc::Receiver<Open>)> {
+        if !(1..=64).contains(&limit) {
+            return Err(Error::Settings);
+        }
+        let route = Route {
+            caps,
+            generation,
+            running: None,
+        };
+        route.check()?;
+        let (tx, rx) = mpsc::channel(limit);
+        Ok((
+            Self {
+                tx,
+                slots: Arc::new(Semaphore::new(limit)),
+                route,
+                budget,
+            },
+            rx,
+        ))
+    }
+
+    pub async fn open_address(&self, options: Options) -> Result<AddressHandle> {
+        self.route.check()?;
+        options.inbound.validate()?;
+        options.outbound.validate()?;
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let charge = Arc::new(
+            self.budget
+                .charge(Class::Control, 16384)
+                .map_err(|_| Error::Busy)?,
+        );
+        let (tx, commands) = mpsc::channel(PENDING);
+        let endpoint = Endpoint {
+            commands,
+            _permit: permit,
+            _charge: charge.clone(),
+        };
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .try_send(Open {
+                options,
+                reply,
+                endpoint,
+            })
+            .map_err(admission)?;
+        let local = tokio::select! {
+            biased;
+            _=self.route.revoked()=>return Err(Error::Down),
+            result=rx=>result.map_err(|_|Error::Down)??,
+        };
+        self.route.check()?;
+        let hash = names::destination(&local)?;
+        Ok(AddressHandle {
+            local,
+            hash,
+            tx,
+            route: self.route.clone(),
+            _charge: charge,
+        })
+    }
+}
+
+impl AddressHandle {
+    fn check(&self) -> Result<()> {
+        if self.tx.is_closed() {
+            return Err(Error::Down);
+        }
+        self.route.check()
+    }
+    pub fn local(&self) -> Result<(&[u8], DestHash)> {
+        self.check()?;
+        Ok((&self.local, self.hash))
+    }
+    pub async fn closed(&self) {
+        tokio::select! {_=self.tx.closed()=>{},_=self.route.revoked()=>{}}
+    }
+    async fn receive<T>(&self, rx: oneshot::Receiver<Result<T>>) -> Result<T> {
+        tokio::select! {
+            biased;
+            _=self.closed()=>Err(Error::Down),
+            value=rx=>{self.check()?;value.map_err(|_|Error::Down)?},
+        }
+    }
+    pub async fn connect_hash(&self, peer: DestHash, port: u16) -> Result<Stream> {
+        self.check()?;
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .try_send(Command::Connect { peer, port, reply })
+            .map_err(admission)?;
+        self.receive(rx).await
+    }
+    pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Stream> {
+        self.connect_hash(names::destination(destination)?, port)
+            .await
+    }
+    pub async fn listen(&self) -> Result<Listener> {
+        self.check()?;
+        let (reply, rx) = oneshot::channel();
+        let (incoming, accepted) = mpsc::channel(ACCEPT);
+        self.tx
+            .try_send(Command::Listen { incoming, reply })
+            .map_err(admission)?;
+        self.receive(rx).await?;
+        Ok(Listener {
+            owner: self.clone(),
+            incoming: accepted,
+        })
+    }
+}
+
+impl Listener {
+    pub async fn accept(&mut self) -> Result<(DestHash, Stream)> {
+        tokio::select! {
+            biased;
+            _=self.owner.closed()=>Err(Error::Down),
+            item=self.incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Listener)},
+        }
+    }
+}

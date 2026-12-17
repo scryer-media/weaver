@@ -58,6 +58,7 @@ pub struct Active<'a> {
     directory: Directory,
     tcp: Tcp,
     tunnels: crate::tunnels::Pool,
+    addresses: Option<watch::Sender<()>>,
     retry: Retry,
 }
 
@@ -143,6 +144,7 @@ impl Router {
         check(&caps, generation)?;
         let tunnels = crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), 128)?;
         Ok(Active {
+            addresses: None,
             tunnels,
             owner: self,
             caps,
@@ -156,6 +158,28 @@ impl Router {
 }
 
 impl Active<'_> {
+    pub fn addresses(
+        &mut self,
+        limit: usize,
+    ) -> crate::address::Result<(
+        crate::address::RouterHandle,
+        crate::address::transport::Requests,
+    )> {
+        if self.addresses.is_some() {
+            return Err(crate::address::Error::Busy);
+        }
+        let (running, rx) = watch::channel(());
+        let pair = crate::address::transport::Requests::bind(
+            self.owner.budget.clone(),
+            self.caps.clone(),
+            self.generation,
+            limit,
+            self.owner.workers.clone(),
+            rx,
+        )?;
+        self.addresses = Some(running);
+        Ok(pair)
+    }
     pub fn hash(&self) -> RouterHash {
         self.tcp.hash()
     }
@@ -169,9 +193,9 @@ impl Active<'_> {
         &mut self.directory
     }
 
-    pub fn paths(&mut self) -> Result<(&Directory, &mut crate::tunnels::Pool)> {
+    pub fn paths(&mut self) -> Result<(&mut Directory, &mut crate::tunnels::Pool)> {
         check(&self.caps, self.generation)?;
-        Ok((&self.directory, &mut self.tunnels))
+        Ok((&mut self.directory, &mut self.tunnels))
     }
 
     pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {

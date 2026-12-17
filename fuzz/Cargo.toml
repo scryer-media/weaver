@@ -62,6 +62,27 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_lease"
+path = "fuzz_targets/i2p_lease.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_streaming"
+path = "fuzz_targets/i2p_streaming.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ratchet"
+path = "fuzz_targets/i2p_ratchet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_tunnel"
 path = "fuzz_targets/i2p_tunnel.rs"
 test = false

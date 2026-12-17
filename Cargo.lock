@@ -6769,12 +6769,15 @@ dependencies = [
 name = "weaver-i2p-router"
 version = "0.18.0"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
+ "data-encoding",
  "thiserror 2.0.21",
  "tokio",
  "weaver-i2p-proto",
+ "weaver-tunnel",
  "zeroize",
  "zip",
 ]

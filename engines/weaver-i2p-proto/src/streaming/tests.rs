@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use flate2::{Compression, GzBuilder};
+use std::io::Write;
+
+fn local() -> Local {
+    let key = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
+    let mut destination = vec![0; 391];
+    destination[352..384].copy_from_slice(key.public_key().as_ref());
+    destination[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    Local::new(destination.into(), &[5; 32]).unwrap()
+}
+
+fn compressed(wire: &[u8]) -> Vec<u8> {
+    let mut encoder = GzBuilder::new()
+        .operating_system(6)
+        .write(Vec::new(), Compression::fast());
+    encoder.write_all(wire).unwrap();
+    let gzip = encoder.finish().unwrap();
+    let mut data = (gzip.len() as u32).to_be_bytes().to_vec();
+    data.extend(gzip);
+    data
+}
+
+#[test]
+fn data_header_and_plain_ack_are_network_order() {
+    let local = local();
+    let packet = Packet {
+        send_id: 9,
+        receive_id: 42,
+        ack: Some(5),
+        nacks: vec![1, 3],
+        delay: Some(0),
+        ..Packet::default()
+    };
+    let data = local
+        .encode(&packet, local.hash(), 0x1234, 0xbada, 7)
+        .unwrap();
+    assert_eq!(
+        &data[..14],
+        &[0, 0, 0, 55, 31, 139, 8, 0, 18, 52, 186, 218, 0, 6]
+    );
+    let frame = decode(&data).unwrap();
+    assert_eq!((frame.from_port, frame.to_port), (0x1234, 0xbada));
+    assert_eq!(
+        frame.wire,
+        [
+            0, 0, 0, 9, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 5, 2, 0, 0, 0, 1, 0, 0, 0, 3, 7, 0, 64,
+            0, 2, 0, 0
+        ]
+    );
+    let ack = frame
+        .verify(local.hash(), local.hash(), None, 0)
+        .unwrap()
+        .packet;
+    assert_eq!(ack.nacks, [1, 3]);
+    assert_eq!(ack.delay, Some(0));
+}
+
+#[test]
+fn signed_syn_binds_peer_recipient_and_payload_and_close_uses_prior_key() {
+    let sender = local();
+    let recipient = DestHash::new([7; 32]);
+    let syn = Packet {
+        receive_id: 5,
+        syn: true,
+        mtu: Some(1812),
+        payload: Bytes::from_static(b"first"),
+        ..Packet::default()
+    };
+    let data = sender.encode(&syn, recipient, 0, 80, 3).unwrap();
+    let verify = |frame: Frame| frame.verify(sender.hash(), recipient, None, 0);
+    assert!(
+        decode(&data)
+            .unwrap()
+            .verify(sender.hash(), sender.hash(), None, 0)
+            .is_err()
+    );
+    assert!(
+        decode(&data)
+            .unwrap()
+            .verify(recipient, recipient, None, 0)
+            .is_err()
+    );
+    let mut tampered = decode(&data).unwrap();
+    *tampered.wire.last_mut().unwrap() ^= 1;
+    assert!(matches!(verify(tampered), Err(Error::Signature)));
+    let first = verify(decode(&data).unwrap()).unwrap();
+    assert_eq!(first.packet.mtu, Some(1812));
+    let fin = Packet {
+        send_id: 3,
+        receive_id: 5,
+        seq: 1,
+        close: true,
+        ack: Some(0),
+        ..Packet::default()
+    };
+    let data = sender.encode(&fin, recipient, 0, 80, 2).unwrap();
+    assert!(verify(decode(&data).unwrap()).is_err());
+    let received = decode(&data)
+        .unwrap()
+        .verify(sender.hash(), recipient, first.signer.as_ref(), 0)
+        .unwrap();
+    assert!(received.packet.close);
+}
+
+#[test]
+fn compressed_packet_requires_intact_crc_single_member_and_bounded_output() {
+    let raw = [0; MAX_PACKET];
+    let mut valid = compressed(&raw);
+    assert_eq!(decode(&valid).unwrap().wire, raw);
+    for len in 0..valid.len() {
+        assert!(decode(&valid[..len]).is_err());
+    }
+    let mut over = valid.clone();
+    over.extend(&valid[4..]);
+    let len = (over.len() - 4) as u32;
+    over[..4].copy_from_slice(&len.to_be_bytes());
+    assert!(decode(&over).is_err());
+    let i = valid.len() - 8;
+    valid[i] ^= 1;
+    assert!(matches!(decode(&valid), Err(Error::Gzip)));
+    assert!(matches!(
+        decode(&compressed(&[0; MAX_PACKET + 1])),
+        Err(Error::Size)
+    ));
+}
+
+#[test]
+fn malformed_optional_fields_and_unsigned_close_fail_closed() {
+    for flags in [SYN, CLOSE, RESET, SIGNED, FROM, DELAY, MAX_SIZE, OFFLINE] {
+        let mut wire = [0; HEADER];
+        wire[18..20].copy_from_slice(&flags.to_be_bytes());
+        let frame = decode(&compressed(&wire)).unwrap();
+        let hash = DestHash::new([0; 32]);
+        assert!(frame.verify(hash, hash, None, 0).is_err());
+    }
+}

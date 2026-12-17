@@ -1,0 +1,687 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Streaming for one destination and route generation. The address driver
+//! supplies authenticated session input, drains output and arms the next
+//! deadline. Application reads and writes wake it without a per-stream task.
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    io::ErrorKind,
+    sync::Arc,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+use bytes::Bytes;
+use tokio::sync::Notify;
+use weaver_i2p_proto::streaming::{self as wire, Local, MTU, Packet, Verifier};
+use zeroize::Zeroizing;
+
+use crate::{
+    DestHash, Env, Generation, Stream,
+    budget::{Budget, Charge, Class},
+    tcp::worker::Workers,
+};
+
+mod pipe;
+#[cfg(test)]
+mod tests;
+mod window;
+
+use pipe::{Mail, Ready};
+use window::{Receive, SendWindow, WINDOW};
+
+const ACK_DELAY: Duration = Duration::from_millis(50);
+const BACKLOG_AGE: Duration = Duration::from_secs(10);
+const MAX_REJECTIONS: usize = 16;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Packet(#[from] wire::Error),
+    #[error(transparent)]
+    Budget(#[from] crate::budget::Error),
+    #[error("stream limit reached")]
+    Full,
+    #[error("stream verification unavailable")]
+    Worker,
+    #[error("destination closed")]
+    Closed,
+    #[error("listener already open")]
+    Listening,
+    #[error("unknown stream")]
+    Unknown,
+    #[error("stream peer mismatch")]
+    Peer,
+    #[error("invalid stream sequence")]
+    Sequence,
+    #[error("stream retransmissions exhausted")]
+    Timeout,
+    #[error("invalid clock")]
+    Clock,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+/// Payload of an I2NP Data message, including its four-byte length.
+#[derive(Clone)]
+pub struct Outbound {
+    pub peer: DestHash,
+    pub data: Bytes,
+    _charge: Arc<Charge>,
+}
+
+struct Flow {
+    id: u32,
+    peer: DestHash,
+    remote: u32,
+    from: u16,
+    to: u16,
+    verifier: Verifier,
+    mail: Arc<Mail>,
+    tx: SendWindow,
+    rx: Receive,
+    ack: Option<Instant>,
+    choked: bool,
+    deadline: Option<Instant>,
+    backlog: Option<(Instant, u32)>,
+    linger: Option<Instant>,
+    _charge: Charge,
+}
+
+struct Reply {
+    peer: DestHash,
+    from: u16,
+    to: u16,
+    remote: u32,
+}
+
+pub struct Streams {
+    local: Arc<Local>,
+    budget: Budget,
+    workers: Arc<Workers>,
+    generation: Generation,
+    limit: usize,
+    listener: Option<u16>,
+    flows: HashMap<u32, Flow>,
+    unreported: HashSet<u32>,
+    completed: VecDeque<u32>,
+    incoming: HashMap<(DestHash, u32), u32>,
+    backlog: BTreeSet<(Instant, u32)>,
+    timers: BTreeSet<(Instant, u32)>,
+    ready: Arc<Ready>,
+    rejects: VecDeque<Reply>,
+    revoked: bool,
+    _charge: Charge,
+}
+
+impl Streams {
+    pub fn new(
+        local: Bytes,
+        signing_seed: Zeroizing<[u8; 32]>,
+        budget: Budget,
+        workers: Arc<Workers>,
+        generation: Generation,
+        limit: usize,
+    ) -> Result<Self> {
+        if limit == 0 {
+            return Err(Error::Full);
+        }
+        // Bound retained hash-table capacity and pending listener replies.
+        let bytes = limit
+            .checked_mul(1024)
+            .and_then(|n| n.checked_add(8192))
+            .ok_or(Error::Full)?;
+        let charge = budget.charge(Class::Control, bytes)?;
+        Ok(Self {
+            local: Arc::new(Local::new(local, &signing_seed)?),
+            budget,
+            workers,
+            generation,
+            limit,
+            listener: None,
+            flows: HashMap::new(),
+            unreported: HashSet::new(),
+            completed: VecDeque::new(),
+            incoming: HashMap::new(),
+            backlog: BTreeSet::new(),
+            timers: BTreeSet::new(),
+            ready: Arc::default(),
+            rejects: VecDeque::new(),
+            revoked: false,
+            _charge: charge,
+        })
+    }
+
+    pub fn ready(&self) -> Arc<Notify> {
+        self.ready.notify.clone()
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.timers.first().map(|(at, _)| *at)
+    }
+
+    fn active(&self) -> Result<()> {
+        if self.revoked {
+            Err(Error::Closed)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn listen(&mut self, port: u16) -> Result<()> {
+        self.active()?;
+        if self.listener.is_some() {
+            return Err(Error::Listening);
+        }
+        self.listener = Some(port);
+        Ok(())
+    }
+
+    pub fn close_listener(&mut self) {
+        self.listener = None;
+        while let Some((_, id)) = self.backlog.pop_first() {
+            self.reject(id);
+        }
+    }
+
+    pub fn accept(&mut self) -> Option<(DestHash, Stream)> {
+        let (_, id) = self.backlog.pop_first()?;
+        let flow = self.flows.get_mut(&id)?;
+        flow.backlog = None;
+        self.ready.push(id);
+        Some((flow.peer, flow.mail.handle()))
+    }
+
+    pub fn open(
+        &mut self,
+        env: &mut impl Env,
+        peer: Bytes,
+        from_port: u16,
+        to_port: u16,
+    ) -> Result<(u32, Stream)> {
+        self.active()?;
+        if self.unreported.len() >= self.limit {
+            return Err(Error::Full);
+        }
+        let verifier = Verifier::destination(&peer)?;
+        let flow = self.allocate(env, verifier, from_port, to_port)?;
+        let id = flow.id;
+        let handle = flow.mail.handle();
+        self.unreported.insert(id);
+        self.flows.insert(id, flow);
+        self.ready.push(id);
+        Ok((id, handle))
+    }
+
+    /// Each outgoing open reserves a completion slot until the driver
+    /// consumes the result. Query is_established for the current outcome.
+    pub fn completed(&mut self) -> Option<u32> {
+        let id = self.completed.pop_front()?;
+        self.unreported.remove(&id);
+        Some(id)
+    }
+
+    pub fn is_established(&self, id: u32) -> Result<bool> {
+        self.active()?;
+        Ok(self.flows.get(&id).ok_or(Error::Unknown)?.remote != 0)
+    }
+
+    fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
+        if self.flows.len() >= self.limit {
+            return Err(Error::Full);
+        }
+        let id = (0..16)
+            .find_map(|_| {
+                let mut bytes = [0; 4];
+                env.fill(&mut bytes);
+                let id = u32::from_be_bytes(bytes);
+                (id != 0 && !self.flows.contains_key(&id) && !self.unreported.contains(&id))
+                    .then_some(id)
+            })
+            .ok_or(Error::Full)?;
+        let charge = self
+            .budget
+            .charge(Class::Streams, WINDOW * 2 * size_of::<usize>() + 2048)?;
+        let mail = Mail::new(id, self.budget.clone(), self.ready.clone())?;
+        Ok(Flow {
+            id,
+            peer: verifier.hash(),
+            remote: 0,
+            from,
+            to,
+            verifier,
+            mail,
+            tx: SendWindow::new(),
+            rx: Receive::new(),
+            ack: None,
+            deadline: None,
+            backlog: None,
+            linger: None,
+            choked: false,
+            _charge: charge,
+        })
+    }
+
+    /// Input is scoped by the ratchet session. A stream ID alone is never
+    /// enough to inject data, acknowledge bytes or close a connection.
+    pub async fn input(&mut self, env: &mut impl Env, peer: DestHash, data: Bytes) -> Result<()> {
+        self.active()?;
+        if data.len() > wire::MAX_DATA {
+            return Err(wire::Error::Size.into());
+        }
+        // ACK processing must still release outstanding sends when all
+        // stream bytes are committed. Only retained data uses that pool.
+        let _scratch = self.budget.charge(Class::Control, wire::MAX_PACKET * 2)?;
+        let frame = self
+            .workers
+            .run(self.generation, 96 * 1024, move || Ok(wire::decode(&data)))
+            .await
+            .map_err(|_| Error::Worker)?
+            .value?;
+        let (from, to) = (frame.from_port, frame.to_port);
+        let remote = frame.receive_id();
+        let id = match frame.send_id() {
+            0 => self.incoming.get(&(peer, remote)).copied(),
+            id => Some(id),
+        };
+        let known = if let Some(id) = id {
+            let flow = self.flows.get(&id).ok_or(Error::Unknown)?;
+            if flow.peer != peer
+                || flow.from != to
+                || flow.to != from
+                || (flow.remote != 0 && flow.remote != remote && remote != 0)
+            {
+                return Err(Error::Peer);
+            }
+            Some(flow.verifier.clone())
+        } else {
+            None
+        };
+        let local = self.local.hash();
+        let seconds = env
+            .wall()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Clock)?
+            .as_secs();
+        let received = self
+            .workers
+            .run(self.generation, 16384, move || {
+                Ok(frame.verify(peer, local, known.as_ref(), seconds))
+            })
+            .await
+            .map_err(|_| Error::Worker)?
+            .value?;
+        let packet = received.packet;
+        let now = env.now();
+        if let Some(id) = id {
+            if packet.reset {
+                self.remove(id, Some(ErrorKind::ConnectionReset));
+                return Ok(());
+            }
+            let flow = self.flows.get_mut(&id).unwrap();
+            if remote == 0 || (flow.remote == 0 && !packet.syn) {
+                return Err(Error::Peer);
+            }
+            let opening = flow.remote == 0;
+            if opening {
+                if flow.tx.next == 0 {
+                    return Err(Error::Sequence);
+                }
+                flow.verifier = received.signer.ok_or(Error::Peer)?;
+            }
+            flow.input(packet, now, &self.budget)?;
+            if opening {
+                self.completed.push_back(id);
+            }
+            self.ready.push(id);
+        } else {
+            if !packet.syn {
+                return Err(Error::Unknown);
+            }
+            if self.listener.is_none_or(|port| port != 0 && port != to)
+                || self.flows.len() >= self.limit
+            {
+                self.queue_reset(Reply {
+                    peer,
+                    from: to,
+                    to: from,
+                    remote,
+                });
+                return Ok(());
+            }
+            let mut flow = self.allocate(env, received.signer.ok_or(Error::Peer)?, to, from)?;
+            flow.input(packet, now, &self.budget)?;
+            let id = flow.id;
+            flow.backlog = Some((now, id));
+            self.backlog.insert((now, id));
+            self.incoming.insert((peer, remote), id);
+            self.flows.insert(id, flow);
+            self.ready.push(id);
+        }
+        Ok(())
+    }
+
+    fn queue_reset(&mut self, reply: Reply) {
+        if self.rejects.len() < MAX_REJECTIONS {
+            self.rejects.push_back(reply);
+            self.ready.notify.notify_one();
+        }
+    }
+
+    fn reject(&mut self, id: u32) {
+        if let Some(flow) = self.flows.get(&id) {
+            self.queue_reset(Reply {
+                peer: flow.peer,
+                from: flow.from,
+                to: flow.to,
+                remote: flow.remote,
+            });
+        }
+        self.remove(id, Some(ErrorKind::ConnectionAborted));
+    }
+
+    fn remove(&mut self, id: u32, error: Option<ErrorKind>) {
+        if let Some(flow) = self.flows.remove(&id) {
+            if flow.remote == 0 {
+                self.completed.push_back(id);
+                self.ready.notify.notify_one();
+            }
+            if let Some(at) = flow.deadline {
+                self.timers.remove(&(at, id));
+            }
+            if let Some(key) = flow.backlog {
+                self.backlog.remove(&key);
+            }
+            if self.incoming.get(&(flow.peer, flow.remote)) == Some(&id) {
+                self.incoming.remove(&(flow.peer, flow.remote));
+            }
+            flow.mail.retire(error);
+        }
+    }
+
+    /// Drain until None before waiting for ready() or next_deadline().
+    pub async fn output(&mut self, env: &impl Env) -> Result<Option<Outbound>> {
+        self.active()?;
+        let now = env.now();
+        while let Some(&(at, id)) = self.timers.first() {
+            if at > now {
+                break;
+            }
+            self.timers.pop_first();
+            self.ready.push(id);
+        }
+        while let Some(id) = self.ready.pop() {
+            let Some(flow) = self.flows.get_mut(&id) else {
+                continue;
+            };
+            if flow.backlog.is_some_and(|(at, _)| now >= at + BACKLOG_AGE) {
+                self.reject(id);
+                continue;
+            }
+            if flow.linger.is_some_and(|at| now >= at) {
+                self.remove(id, None);
+                continue;
+            }
+            if flow.mail.lock().dropped && flow.remote == 0 {
+                self.remove(id, Some(ErrorKind::ConnectionAborted));
+                continue;
+            }
+            let resend = flow.tx.retransmit(now);
+            match resend {
+                Err(Error::Timeout) => {
+                    self.remove(id, Some(ErrorKind::TimedOut));
+                    self.ready.notify.notify_one();
+                    continue;
+                }
+                Ok(Some(message)) => {
+                    self.ready.push(id);
+                    return Ok(Some(message));
+                }
+                Err(error) => return Err(error),
+                Ok(None) => {}
+            }
+            let Some(out) = flow.prepare(now)? else {
+                if let Some(at) = flow.deadline.take() {
+                    self.timers.remove(&(at, id));
+                }
+                flow.deadline = flow.due(now);
+                if let Some(at) = flow.deadline {
+                    self.timers.insert((at, id));
+                }
+                continue;
+            };
+            // Reschedule before awaiting signatures. If cancelled, the
+            // original data and sequence number still belong to the stream.
+            self.ready.push(id);
+            let signed = out.packet.syn || out.packet.close;
+            let close = out.packet.close;
+            let kind = out.kind;
+            let peer = flow.peer;
+            let (from, to) = (flow.from, flow.to);
+            let rto = flow.tx.rto.as_secs() as u8;
+            let message = if signed {
+                self.signed(peer, from, to, out.packet, rto).await?
+            } else {
+                let charge = match out.charge {
+                    Some(charge) => charge,
+                    None => Arc::new(self.budget.charge(Class::Control, 1280)?),
+                };
+                Outbound {
+                    peer,
+                    data: self.local.encode(&out.packet, peer, from, to, rto)?,
+                    _charge: charge,
+                }
+            };
+            self.flows
+                .get_mut(&id)
+                .unwrap()
+                .commit(kind, message.clone(), now, close);
+            return Ok(Some(message));
+        }
+        if let Some(reply) = self.rejects.front() {
+            let packet = Packet {
+                send_id: reply.remote,
+                reset: true,
+                ack: Some(0),
+                ..Packet::default()
+            };
+            let message = self
+                .signed(reply.peer, reply.from, reply.to, packet, 0)
+                .await?;
+            self.rejects.pop_front();
+            return Ok(Some(message));
+        }
+        Ok(None)
+    }
+
+    async fn signed(
+        &self,
+        peer: DestHash,
+        from: u16,
+        to: u16,
+        packet: Packet,
+        rto: u8,
+    ) -> Result<Outbound> {
+        let local = self.local.clone();
+        let charge = Arc::new(self.budget.charge(Class::Control, 1024)?);
+        let data = self
+            .workers
+            .run(self.generation, 8192, move || {
+                Ok(local.encode(&packet, peer, from, to, rto))
+            })
+            .await
+            .map_err(|_| Error::Worker)?
+            .value?;
+        Ok(Outbound {
+            peer,
+            data,
+            _charge: charge,
+        })
+    }
+
+    /// Called by the owning address before its route generation changes.
+    pub fn revoke(&mut self) {
+        self.revoked = true;
+        self.listener = None;
+        self.rejects.clear();
+        for (_, flow) in self.flows.drain() {
+            if flow.remote == 0 {
+                self.completed.push_back(flow.id);
+            }
+            flow.mail.retire(Some(ErrorKind::ConnectionAborted));
+        }
+        self.backlog.clear();
+        self.timers.clear();
+        self.incoming.clear();
+        self.ready.notify.notify_one();
+    }
+}
+
+impl Drop for Streams {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+enum Kind {
+    Control,
+    Data,
+    Ack,
+}
+
+struct Prepared {
+    packet: Packet,
+    kind: Kind,
+    charge: Option<Arc<Charge>>,
+}
+
+impl Flow {
+    fn input(&mut self, packet: Packet, now: Instant, budget: &Budget) -> Result<()> {
+        if packet.ack.is_some_and(|through| through >= self.tx.next) {
+            return Err(Error::Sequence);
+        }
+        if packet.seq == 0 && !packet.syn {
+            return self.tx.acknowledge(&packet, now);
+        }
+        let new = self.remote == 0;
+        let remote = packet.receive_id;
+        let mtu = usize::from(packet.mtu.unwrap_or(1730)).min(MTU);
+        let requested = packet.delay == Some(0);
+        // Retain the reply before releasing the SYN it acknowledges.
+        let immediate = self.rx.insert(&packet, budget)?;
+        self.tx.acknowledge(&packet, now)?;
+        if new {
+            self.remote = remote;
+            let mut app = self.mail.lock();
+            app.mtu = mtu;
+            let writer = app.writer.take();
+            drop(app);
+            if let Some(waker) = writer {
+                waker.wake();
+            }
+        }
+        self.rx.deliver(&self.mail);
+        self.ack = Some(
+            if requested || immediate || self.ack.is_some() || self.rx.blocked {
+                now
+            } else {
+                now + ACK_DELAY
+            },
+        );
+        Ok(())
+    }
+
+    fn prepare(&mut self, now: Instant) -> Result<Option<Prepared>> {
+        if self.rx.deliver(&self.mail) {
+            self.ack = Some(now);
+        }
+        let app = self.mail.lock();
+        if (self.rx.closed || app.dropped)
+            && self.tx.finished
+            && self.tx.empty()
+            && self.linger.is_none()
+        {
+            self.linger = Some(now + self.tx.rto * 2);
+        }
+        let mut packet = Packet {
+            send_id: self.remote,
+            receive_id: self.id,
+            seq: self.tx.next,
+            ..Packet::default()
+        };
+        let (kind, charge) = if self.tx.next == 0 {
+            packet.syn = true;
+            packet.mtu = Some(MTU as u16);
+            (Kind::Control, None)
+        } else if self.rx.has_gaps() && self.ack.is_some_and(|at| at <= now) {
+            // A full reverse-direction packet would omit the selective ACK.
+            packet.seq = 0;
+            (Kind::Ack, None)
+        } else if self.remote != 0 && self.tx.room(now) && !app.outgoing.is_empty() {
+            let chunk = app.outgoing.front().unwrap();
+            packet.payload = chunk.bytes.clone();
+            (Kind::Data, Some(chunk.charge.clone()))
+        } else if self.remote != 0
+            && self.tx.room(now)
+            && self.tx.empty()
+            && (app.shutdown || app.dropped)
+        {
+            packet.close = true;
+            (Kind::Control, None)
+        } else if self.ack.is_some_and(|at| at <= now) {
+            packet.seq = 0;
+            (Kind::Ack, None)
+        } else {
+            return Ok(None);
+        };
+        if packet.seq == u32::MAX {
+            return Err(Error::Sequence);
+        }
+        let selective = matches!(kind, Kind::Ack);
+        (packet.ack, packet.nacks) = self.rx.ack(selective);
+        if self.rx.blocked {
+            packet.delay = Some(61_000);
+        } else if self.choked {
+            packet.delay = Some(0);
+        }
+        Ok(Some(Prepared {
+            packet,
+            kind,
+            charge,
+        }))
+    }
+
+    fn commit(&mut self, kind: Kind, message: Outbound, now: Instant, close: bool) {
+        self.ack = None;
+        self.choked = self.rx.blocked;
+        if matches!(kind, Kind::Ack) {
+            return;
+        }
+        self.tx.remember(message, now, close);
+        let mut app = self.mail.lock();
+        if matches!(kind, Kind::Data) {
+            app.outgoing.pop_front();
+        }
+        if close {
+            app.fin_sent = true;
+        }
+        let writer = app.writer.take();
+        drop(app);
+        if let Some(writer) = writer {
+            writer.wake();
+        }
+    }
+
+    fn due(&self, now: Instant) -> Option<Instant> {
+        [
+            self.tx.deadline(now),
+            self.ack,
+            self.backlog.map(|(at, _)| at + BACKLOG_AGE),
+            self.linger,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}

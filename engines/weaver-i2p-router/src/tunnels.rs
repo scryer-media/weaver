@@ -229,6 +229,17 @@ impl Pool {
         Ok(self.path(id, owner, true, now)?.gateway)
     }
 
+    pub(crate) fn details(
+        &self,
+        id: TunnelId,
+        owner: Owner,
+        inbound: bool,
+        now: Instant,
+    ) -> Result<(Gateway, Instant, usize)> {
+        let path = self.path(id, owner, inbound, now)?;
+        Ok((path.gateway, path.until, path.layers.len()))
+    }
+
     /// Supply hops in forwarding order. An outbound build returns via a
     /// live inbound path belonging to this same owner.
     pub fn build(

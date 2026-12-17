@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Existing-session message protection and independent DH rotation in
+//! each direction. No key or nonce is ever reset on an active chain.
+
+use super::{
+    ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
+    chain::{Chain, Window},
+    hkdf_sha256,
+    payload::{self, Block, NextKey, Stage},
+};
+use zeroize::Zeroizing;
+
+const REKEY: usize = 4096;
+const MAX_ACKS: usize = 32;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TagChange {
+    Add(Tag),
+    Remove(Tag),
+    /// The caller missed updates. Clear only this session's index before
+    /// processing the following Add events.
+    Reset,
+}
+
+struct Journal {
+    entries: Vec<TagChange>,
+    reset: bool,
+}
+
+impl Journal {
+    fn push(&mut self, change: TagChange) {
+        if self.entries.len() == MAX_TAGS * 2 {
+            self.reset = true;
+        }
+        if !self.reset {
+            self.entries.push(change);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Dh {
+    local: Option<X25519>,
+    remote: Option<[u8; 32]>,
+}
+
+impl Dh {
+    fn generate(&mut self, fill: &mut impl FnMut(&mut [u8])) -> Result<[u8; 32]> {
+        let mut seed = Zeroizing::new([0; 32]);
+        fill(&mut seed[..]);
+        let key = X25519::new(&seed)?;
+        let public = key.public_key()?;
+        self.local = Some(key);
+        Ok(public)
+    }
+
+    fn advance(&mut self, chain: &Chain, block: NextKey) -> Result<Chain> {
+        let peer = block.public.or(self.remote).ok_or(Error::Key)?;
+        let shared = self.local.as_ref().ok_or(Error::Key)?.agree(&peer)?;
+        let seed = hkdf_sha256::<32>(&shared[..], &[], b"XDHRatchetTagSet")?;
+        let id = chain.id.checked_add(1).ok_or(Error::Exhausted)?;
+        let next = Chain::new(&chain.root, &seed[..], id)?;
+        self.remote = Some(peer);
+        Ok(next)
+    }
+}
+
+pub struct Session {
+    send: Chain,
+    recv: Window,
+    previous: Option<Window>,
+    outbound: Dh,
+    inbound: Dh,
+    forward: Option<NextKey>,
+    reverse: Option<NextKey>,
+    offer: Option<NextKey>,
+    acks: Vec<u8>,
+    journal: Journal,
+}
+
+fn nonce(number: u16) -> [u8; 12] {
+    let mut iv = [0; 12];
+    iv[4..6].copy_from_slice(&number.to_le_bytes());
+    iv
+}
+
+impl Session {
+    pub(super) fn new(materials: Materials, initiator: bool) -> Result<Self> {
+        let ab = Chain::new(&materials.root, &materials.keys[..32], 0)?;
+        let ba = Chain::new(&materials.root, &materials.keys[32..], 0)?;
+        let (send, receive) = if initiator { (ab, ba) } else { (ba, ab) };
+        Ok(Self {
+            send,
+            recv: Window::new(receive)?,
+            previous: None,
+            outbound: Dh::default(),
+            inbound: Dh::default(),
+            forward: None,
+            reverse: None,
+            offer: None,
+            acks: Vec::with_capacity(MAX_ACKS * 4),
+            journal: Journal {
+                entries: Vec::with_capacity(MAX_TAGS * 2),
+                reset: false,
+            },
+        })
+    }
+
+    /// Seed the caller's per-address tag index once, then drain changes.
+    pub fn tags(&self) -> impl Iterator<Item = Tag> + '_ {
+        self.recv
+            .tags()
+            .chain(self.previous.iter().flat_map(Window::tags))
+    }
+
+    /// Apply after prepare, open and retire_previous, including on error.
+    /// A bounded journal prevents a stalled caller accumulating updates.
+    pub fn changes(&mut self) -> impl Iterator<Item = TagChange> + '_ {
+        if self.journal.reset {
+            self.journal.reset = false;
+            let entries = &mut self.journal.entries;
+            entries.clear();
+            entries.push(TagChange::Reset);
+            entries.extend(self.recv.tags().map(TagChange::Add));
+            if let Some(old) = &self.previous {
+                entries.extend(old.tags().map(TagChange::Add));
+            }
+        }
+        self.journal.entries.drain(..)
+    }
+
+    /// Arm a three-minute timer for the preceding generation on a change.
+    pub fn receive_generation(&self) -> u16 {
+        self.recv.chain.id
+    }
+
+    pub fn retire_previous(&mut self) {
+        if let Some(old) = self.previous.take() {
+            for tag in old.tags() {
+                self.journal.push(TagChange::Remove(tag));
+            }
+        }
+    }
+
+    pub fn needs_reply(&self) -> bool {
+        self.offer.is_some() || !self.acks.is_empty()
+    }
+
+    /// Before sending, prepare any outstanding reverse key and initiate a
+    /// new outbound DH step if needed. Only key generation draws entropy.
+    pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8])) -> Result<()> {
+        if let Some(offer) = self.offer {
+            let public = if offer.request {
+                Some(self.inbound.generate(&mut fill)?)
+            } else {
+                None
+            };
+            let next = self.inbound.advance(&self.recv.chain, offer)?;
+            let id = (next.id - 1) / 2;
+            self.retire_previous();
+            let window = Window::new(next)?;
+            for tag in window.tags() {
+                self.journal.push(TagChange::Add(tag));
+            }
+            self.previous = Some(std::mem::replace(&mut self.recv, window));
+            self.reverse = Some(NextKey {
+                id,
+                public,
+                reverse: true,
+                request: false,
+            });
+            self.offer = None;
+        }
+        if self.send.next >= REKEY && self.forward.is_none() {
+            self.request_step(&mut fill)?;
+        }
+        Ok(())
+    }
+
+    fn request_step(&mut self, fill: &mut impl FnMut(&mut [u8])) -> Result<()> {
+        let next = self.send.id.checked_add(1).ok_or(Error::Exhausted)?;
+        // Both keys change on the first step, then the peers alternate.
+        let public = if next == 1 || next.is_multiple_of(2) {
+            Some(self.outbound.generate(fill)?)
+        } else {
+            None
+        };
+        self.forward = Some(NextKey {
+            id: next / 2,
+            reverse: false,
+            request: !next.is_multiple_of(2),
+            public,
+        });
+        Ok(())
+    }
+
+    /// The pair returned in an ACK if the next message requests one.
+    pub fn next_message(&self) -> Result<(u16, u16)> {
+        let number = u16::try_from(self.send.next).map_err(|_| Error::Exhausted)?;
+        Ok((self.send.id, number))
+    }
+
+    /// Send an existing-session payload. NextKey and queued ACK blocks are
+    /// prepended so that any padding in the supplied payload stays last.
+    pub fn seal(&mut self, payload: &[u8]) -> Result<Vec<u8>> {
+        if self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none()) {
+            return Err(Error::Prepare);
+        }
+        let (_, number) = self.next_message()?;
+        let mut has_key = false;
+        let mut count = 0;
+        payload::scan(payload, Stage::Existing, |block| {
+            count += 1;
+            has_key |= matches!(block, Block::NextKey(_));
+        })?;
+        if has_key {
+            return Err(Error::Payload);
+        }
+        let mut control = Vec::with_capacity(3);
+        if let Some(key) = self.forward {
+            control.push(Block::NextKey(key));
+        }
+        if let Some(key) = self.reverse {
+            control.push(Block::NextKey(key));
+        }
+        if !self.acks.is_empty() {
+            control.push(Block::Ack(&self.acks));
+        }
+        if count + control.len() > payload::MAX_BLOCKS {
+            return Err(Error::Length);
+        }
+        let prefix = payload::encode(&control)?;
+        let len = prefix.len() + payload.len() + 24;
+        if len > MAX_WIRE {
+            return Err(Error::Length);
+        }
+        let mut clear = Zeroizing::new(Vec::with_capacity(len - 8));
+        clear.extend_from_slice(&prefix);
+        clear.extend_from_slice(payload);
+        let (tag, key) = self.send.step()?;
+        ChaChaPoly::new(&key)?.seal(nonce(number), &tag, &mut clear)?;
+        let mut wire = Vec::with_capacity(len);
+        wire.extend_from_slice(&tag);
+        wire.extend_from_slice(&clear);
+        self.acks.clear();
+        Ok(wire)
+    }
+
+    pub fn open(&mut self, wire: &[u8]) -> Result<Plain> {
+        if !(24..=MAX_WIRE).contains(&wire.len()) {
+            return Err(Error::Length);
+        }
+        let (tag, body) = wire.split_first_chunk::<8>().ok_or(Error::Length)?;
+        let (window, current, number, cipher) = if let Some((n, key)) = self.recv.lookup(tag) {
+            let cipher = ChaChaPoly::new(key)?;
+            (&mut self.recv, true, n, cipher)
+        } else {
+            let old = self.previous.as_mut().ok_or(Error::Tag)?;
+            let (n, key) = old.lookup(tag).ok_or(Error::Tag)?;
+            let cipher = ChaChaPoly::new(key)?;
+            (old, false, n, cipher)
+        };
+        let mut plain = Zeroizing::new(body.to_vec());
+        cipher.open(nonce(number), tag, &mut plain)?;
+        let mut ack = false;
+        let mut reverse = None;
+        let mut forward = None;
+        payload::scan(&plain, Stage::Existing, |block| match block {
+            Block::NextKey(key) if key.reverse => reverse = Some(key),
+            Block::NextKey(key) if current => forward = Some(key),
+            Block::AckRequest => ack = true,
+            _ => {}
+        })?;
+        let id = window.chain.id;
+        if let Some(offer) = forward {
+            let next = id.checked_add(1).ok_or(Error::Exhausted)?;
+            if offer.id != next / 2
+                || offer.request == next.is_multiple_of(2)
+                || offer.public.is_some() != (next == 1 || next.is_multiple_of(2))
+                || self.offer.is_some_and(|previous| previous != offer)
+            {
+                return Err(Error::Key);
+            }
+        }
+        if let Some(response) = reverse
+            && self.forward.is_some()
+        {
+            let next = self.send.id.checked_add(1).ok_or(Error::Exhausted)?;
+            // Late reverse blocks from a previous generation are harmless.
+            if response.id == (next - 1) / 2 && response.public.is_some() != next.is_multiple_of(2)
+            {
+                self.send = self.outbound.advance(&self.send, response)?;
+                self.forward = None;
+            }
+        }
+        window.consume(number, |event| self.journal.push(event))?;
+        if current {
+            self.reverse = None;
+        }
+        if let Some(next) = forward {
+            self.offer = Some(next);
+        }
+        if ack && self.acks.len() < MAX_ACKS * 4 {
+            self.acks.extend_from_slice(&id.to_be_bytes());
+            self.acks.extend_from_slice(&number.to_be_bytes());
+        }
+        Ok(plain)
+    }
+}
