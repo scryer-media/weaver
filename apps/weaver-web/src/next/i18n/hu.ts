@@ -1416,6 +1416,11 @@ export const nextHu: LocaleDictionary = {
   "next.security.trustedProxies": "Megbízható proxyk",
   "next.security.trustedProxiesHelp":
     "A továbbítási fejléceket csak ezekről a címekről vagy CIDR-ekről fogadja el. Csak a saját telepítésében futó proxykat sorolja fel.",
+  "next.security.proxySignIn": "Bejelentkezés proxyn keresztül",
+  "next.security.proxySignInOn": "Be: {{header}} innen: {{peers}}",
+  "next.security.proxySignInOff": "Ki",
+  "next.security.proxySignInHelp":
+    "Az a fordított proxy, amely már bejelentkeztetett egy böngészőt, a Weaverbe is bejelentkeztetheti, ha egy fejlécben megnevezi a felhasználót. Mindenki, akit a proxy beenged, a Weaver rendszergazdája. Beállítása: WEAVER_TRUSTED_AUTH_HEADER és WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Ez a böngésző",
   "next.security.connectionHelp":
     "A kapcsolat távoli címe, és a kliens címe, amelyet a Weaver ebből határozott meg.",
@@ -1926,6 +1931,9 @@ export const nextHu: LocaleDictionary = {
   "next.login.username": "Felhasználónév",
   "next.login.password": "Jelszó",
   "next.login.submit": "Bejelentkezés",
+  "next.login.proxy": "Folytatás a proxyval",
+  "next.login.proxyFailed":
+    "A proxy nem jelentkeztette be. Jelentkezzen be a jelszavával.",
   "next.login.signingIn": "Bejelentkezés…",
   "next.login.invalid":
     "Érvénytelen hitelesítő adatok. Ellenőrizze a felhasználónevet és a jelszót.",

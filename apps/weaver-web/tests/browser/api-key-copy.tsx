@@ -74,6 +74,9 @@ const networkAccess = {
     forwardingHeadersIgnored: false,
   },
   bindAddress,
+  proxySignInEnabled: false,
+  proxySignInHeader: null,
+  proxySignInPeers: [],
 };
 const key = {
   id: 1,

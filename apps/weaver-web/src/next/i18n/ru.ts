@@ -1460,6 +1460,11 @@ export const nextRu: LocaleDictionary = {
   "next.security.trustedProxies": "Доверенные прокси",
   "next.security.trustedProxiesHelp":
     "Заголовкам пересылки верят только с этих адресов или CIDR. Указывайте только прокси вашего развёртывания.",
+  "next.security.proxySignIn": "Вход через прокси",
+  "next.security.proxySignInOn": "Вкл.: {{header}} от {{peers}}",
+  "next.security.proxySignInOff": "Выкл.",
+  "next.security.proxySignInHelp":
+    "Обратный прокси, в котором браузер уже выполнил вход, может войти и в Weaver, указав пользователя в заголовке. Каждый, кого пропускает прокси, — администратор Weaver. Задаётся через WEAVER_TRUSTED_AUTH_HEADER и WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Этот браузер",
   "next.security.connectionHelp":
     "Адрес другой стороны соединения и адрес клиента, который weaver из него определил.",
@@ -1978,6 +1983,8 @@ export const nextRu: LocaleDictionary = {
   "next.login.username": "Имя пользователя",
   "next.login.password": "Пароль",
   "next.login.submit": "Войти",
+  "next.login.proxy": "Продолжить через прокси",
+  "next.login.proxyFailed": "Прокси не выполнил вход. Войдите с паролем.",
   "next.login.signingIn": "Вход…",
   "next.login.invalid":
     "Неверные учётные данные. Проверьте имя пользователя и пароль.",

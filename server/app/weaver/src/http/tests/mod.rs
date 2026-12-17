@@ -2197,16 +2197,19 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    db.create_browser_session(&weaver_server_core::auth::BrowserSession {
-        token_hash,
-        csrf_verifier: "fixture-csrf".to_string(),
-        origin: "http://localhost".to_string(),
-        client_ip: None,
-        remembered: false,
-        created_at: now - 3_600,
-        expires_at: now + 3_600,
-        revoked_at: None,
-    })
+    db.create_browser_session(
+        &weaver_server_core::auth::BrowserSession {
+            token_hash,
+            csrf_verifier: "fixture-csrf".to_string(),
+            origin: "http://localhost".to_string(),
+            client_ip: None,
+            remembered: false,
+            created_at: now - 3_600,
+            expires_at: now + 3_600,
+            revoked_at: None,
+        },
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
     .unwrap();
     let expired = router
         .oneshot(request(None, Some("weaver_session=fixture-expired-admin")))

@@ -1488,6 +1488,11 @@ export const nextUk: LocaleDictionary = {
   "next.security.trustedProxies": "Довірені проксі",
   "next.security.trustedProxiesHelp":
     "Заголовкам переадресації довіряють лише з цих адрес або CIDR. Указуйте лише проксі, які працюють у вашому розгортанні.",
+  "next.security.proxySignIn": "Вхід через проксі",
+  "next.security.proxySignInOn": "Увімк.: {{header}} від {{peers}}",
+  "next.security.proxySignInOff": "Вимк.",
+  "next.security.proxySignInHelp":
+    "Зворотний проксі, у якому браузер уже виконав вхід, може ввійти й у Weaver, указавши користувача в заголовку. Кожен, кого пропускає проксі, є адміністратором Weaver. Задається через WEAVER_TRUSTED_AUTH_HEADER і WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Цей браузер",
   "next.security.connectionHelp":
     "Адреса іншої сторони з'єднання та адреса клієнта, яку weaver з неї визначив.",
@@ -2023,6 +2028,8 @@ export const nextUk: LocaleDictionary = {
   "next.login.username": "Ім'я користувача",
   "next.login.password": "Пароль",
   "next.login.submit": "Увійти",
+  "next.login.proxy": "Продовжити через проксі",
+  "next.login.proxyFailed": "Проксі не виконав вхід. Увійдіть з паролем.",
   "next.login.signingIn": "Вхід…",
   "next.login.invalid":
     "Неправильні облікові дані. Перевірте ім'я користувача й пароль.",

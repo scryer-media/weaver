@@ -58,7 +58,11 @@ fn assert_contract(db: &Database) {
 
     db.mark_initial_setup_pending().unwrap();
     let duplicate = session("collision");
-    db.create_browser_session(&duplicate).unwrap();
+    db.create_browser_session(
+        &duplicate,
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
+    .unwrap();
     let mut failing = setup("collision");
     failing.browser_session = duplicate.clone();
     assert!(db.complete_initial_authenticated_setup(&failing).is_err());

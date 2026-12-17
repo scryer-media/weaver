@@ -30,8 +30,16 @@ fn session(label: &str, remembered: bool) -> BrowserSession {
 fn assert_session_lifecycle(db: &Database) {
     let first = session("first-browser", true);
     let second = session("second-browser", false);
-    db.create_browser_session(&first).unwrap();
-    db.create_browser_session(&second).unwrap();
+    db.create_browser_session(
+        &first,
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
+    .unwrap();
+    db.create_browser_session(
+        &second,
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
+    .unwrap();
 
     assert_eq!(
         db.get_active_browser_session(&first.token_hash, 1_999)
@@ -59,7 +67,13 @@ fn assert_session_lifecycle(db: &Database) {
     let mut collision = first.clone();
     collision.origin = "https://attacker.example.test".into();
     collision.expires_at = 9_000;
-    assert!(db.create_browser_session(&collision).is_err());
+    assert!(
+        db.create_browser_session(
+            &collision,
+            weaver_server_core::auth::repository::SessionPassword::Checked
+        )
+        .is_err()
+    );
     assert_eq!(
         db.get_active_browser_session(&first.token_hash, 1_500)
             .unwrap(),
@@ -88,7 +102,11 @@ fn assert_session_lifecycle(db: &Database) {
             .is_none()
     );
     let third = session("fresh-password-login", true);
-    db.create_browser_session(&third).unwrap();
+    db.create_browser_session(
+        &third,
+        weaver_server_core::auth::repository::SessionPassword::Checked,
+    )
+    .unwrap();
     assert!(
         db.get_active_browser_session(&third.token_hash, 1_505)
             .unwrap()
@@ -111,8 +129,16 @@ fn sqlite_session_revocation_survives_reopening() {
     let active = session("active-browser", true);
     {
         let db = Database::open(&path).unwrap();
-        db.create_browser_session(&revoked).unwrap();
-        db.create_browser_session(&active).unwrap();
+        db.create_browser_session(
+            &revoked,
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
+        db.create_browser_session(
+            &active,
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
         db.revoke_browser_session(&revoked.token_hash, 1_500)
             .unwrap();
     }

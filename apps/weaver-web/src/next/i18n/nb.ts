@@ -1396,6 +1396,11 @@ export const nextNb: LocaleDictionary = {
   "next.security.trustedProxies": "Klarerte proxyer",
   "next.security.trustedProxiesHelp":
     "Videresendingshoder godtas bare fra disse adressene eller CIDR-ene. Oppgi bare proxyer som distribusjonen din kjører.",
+  "next.security.proxySignIn": "Pålogging via proxy",
+  "next.security.proxySignInOn": "På: {{header}} fra {{peers}}",
+  "next.security.proxySignInOff": "Av",
+  "next.security.proxySignInHelp":
+    "En omvendt proxy som har logget inn en nettleser, kan også logge den inn i Weaver ved å oppgi brukeren i et hode. Alle som proxyen slipper inn, er administrator av Weaver. Angis med WEAVER_TRUSTED_AUTH_HEADER og WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Denne nettleseren",
   "next.security.connectionHelp":
     "Peer-adressen til tilkoblingen, og klientadressen Weaver utledet fra den.",
@@ -1899,6 +1904,9 @@ export const nextNb: LocaleDictionary = {
   "next.login.username": "Brukernavn",
   "next.login.password": "Passord",
   "next.login.submit": "Logg inn",
+  "next.login.proxy": "Fortsett med proxyen din",
+  "next.login.proxyFailed":
+    "Proxyen logget deg ikke inn. Logg inn med passordet ditt.",
   "next.login.signingIn": "Logger inn…",
   "next.login.invalid":
     "Ugyldige påloggingsopplysninger. Kontroller brukernavnet og passordet.",

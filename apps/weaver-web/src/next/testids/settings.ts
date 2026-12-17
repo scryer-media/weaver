@@ -123,6 +123,7 @@ export const settingsIds = {
 
   // Sign-in and Security.
   loginSubmit: "login-submit",
+  loginProxy: "login-proxy",
   loginSetup: "security-login-setup",
   loginOff: "security-login-off",
   passwordChange: "security-password-change",

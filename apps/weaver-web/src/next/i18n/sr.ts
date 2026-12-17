@@ -1427,6 +1427,11 @@ export const nextSr: LocaleDictionary = {
   "next.security.trustedProxies": "Поуздани проксији",
   "next.security.trustedProxiesHelp":
     "Заглављима прослеђивања се верује само са ових адреса или CIDR-ова. Наведите само проксије које покреће ваше окружење.",
+  "next.security.proxySignIn": "Пријава преко проксија",
+  "next.security.proxySignInOn": "Укључено: {{header}} са {{peers}}",
+  "next.security.proxySignInOff": "Искључено",
+  "next.security.proxySignInHelp":
+    "Обрнути прокси који је пријавио прегледач може да га пријави и у Weaver тако што наведе корисника у заглављу. Свако кога прокси пропусти је администратор Weaver-а. Подешава се преко WEAVER_TRUSTED_AUTH_HEADER и WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Овај прегледач",
   "next.security.connectionHelp":
     "Адреса друге стране везе и адреса клијента коју је weaver из ње разрешио.",
@@ -1936,6 +1941,8 @@ export const nextSr: LocaleDictionary = {
   "next.login.username": "Корисничко име",
   "next.login.password": "Лозинка",
   "next.login.submit": "Пријави се",
+  "next.login.proxy": "Настави преко проксија",
+  "next.login.proxyFailed": "Прокси вас није пријавио. Пријавите се лозинком.",
   "next.login.signingIn": "Пријављивање…",
   "next.login.invalid":
     "Неважећи акредитиви. Проверите корисничко име и лозинку.",

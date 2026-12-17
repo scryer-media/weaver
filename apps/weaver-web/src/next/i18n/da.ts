@@ -1397,6 +1397,11 @@ export const nextDa: LocaleDictionary = {
   "next.security.trustedProxies": "Betroede proxyer",
   "next.security.trustedProxiesHelp":
     "Videresendelsesheadere troes kun fra disse adresser eller CIDR'er. Angiv kun proxyer, som din udrulning kører.",
+  "next.security.proxySignIn": "Login via proxy",
+  "next.security.proxySignInOn": "Til: {{header}} fra {{peers}}",
+  "next.security.proxySignInOff": "Fra",
+  "next.security.proxySignInHelp":
+    "En omvendt proxy, der har logget en browser ind, kan også logge den ind i Weaver ved at angive brugeren i en header. Alle, som proxyen lukker ind, er administrator af Weaver. Indstilles med WEAVER_TRUSTED_AUTH_HEADER og WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Denne browser",
   "next.security.connectionHelp":
     "Forbindelsens modpartsadresse og den klientadresse, weaver har udledt af den.",
@@ -1897,6 +1902,9 @@ export const nextDa: LocaleDictionary = {
   "next.login.username": "Brugernavn",
   "next.login.password": "Adgangskode",
   "next.login.submit": "Log ind",
+  "next.login.proxy": "Fortsæt med din proxy",
+  "next.login.proxyFailed":
+    "Din proxy loggede dig ikke ind. Log ind med din adgangskode.",
   "next.login.signingIn": "Logger ind…",
   "next.login.invalid":
     "Ugyldige loginoplysninger. Kontrollér brugernavn og adgangskode.",

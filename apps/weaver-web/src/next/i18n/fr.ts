@@ -1430,6 +1430,11 @@ export const nextFr: LocaleDictionary = {
   "next.security.trustedProxies": "Proxys de confiance",
   "next.security.trustedProxiesHelp":
     "Les en-têtes de transfert ne sont acceptés que depuis ces adresses ou CIDR. N'indiquez que les proxys de votre propre déploiement.",
+  "next.security.proxySignIn": "Connexion par proxy",
+  "next.security.proxySignInOn": "Activée : {{header}} depuis {{peers}}",
+  "next.security.proxySignInOff": "Désactivée",
+  "next.security.proxySignInHelp":
+    "Un proxy inverse qui a connecté un navigateur peut le connecter à Weaver en nommant l'utilisateur dans un en-tête. Toute personne admise par le proxy est l'administrateur de Weaver. Défini par WEAVER_TRUSTED_AUTH_HEADER et WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Ce navigateur",
   "next.security.connectionHelp":
     "L'adresse du pair de la connexion, et l'adresse client que weaver en a déduite.",
@@ -1944,6 +1949,9 @@ export const nextFr: LocaleDictionary = {
   "next.login.username": "Nom d’utilisateur",
   "next.login.password": "Mot de passe",
   "next.login.submit": "Se connecter",
+  "next.login.proxy": "Continuer avec votre proxy",
+  "next.login.proxyFailed":
+    "Votre proxy ne vous a pas connecté. Connectez-vous avec votre mot de passe.",
   "next.login.signingIn": "Connexion…",
   "next.login.invalid":
     "Identifiants invalides. Vérifiez le nom d’utilisateur et le mot de passe.",

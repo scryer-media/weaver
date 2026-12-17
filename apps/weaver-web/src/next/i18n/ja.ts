@@ -1400,6 +1400,11 @@ export const nextJa: LocaleDictionary = {
   "next.security.trustedProxies": "信頼するプロキシ",
   "next.security.trustedProxiesHelp":
     "転送ヘッダーはこれらのアドレスまたはCIDRからのみ信頼されます。自分のデプロイで運用するプロキシだけを指定してください。",
+  "next.security.proxySignIn": "プロキシでのサインイン",
+  "next.security.proxySignInOn": "オン: {{peers}} からの {{header}}",
+  "next.security.proxySignInOff": "オフ",
+  "next.security.proxySignInHelp":
+    "ブラウザをサインインさせたリバースプロキシは、ヘッダーでユーザーを示すことで Weaver にもサインインさせられます。プロキシが通す人は全員 Weaver の管理者になります。WEAVER_TRUSTED_AUTH_HEADER と WEAVER_TRUSTED_AUTH_PROXIES で設定します。",
   "next.security.thisBrowser": "このブラウザ",
   "next.security.connectionHelp":
     "接続のピアアドレスと、そこからweaverが判定したクライアントアドレス。",
@@ -1905,6 +1910,9 @@ export const nextJa: LocaleDictionary = {
   "next.login.username": "ユーザー名",
   "next.login.password": "パスワード",
   "next.login.submit": "サインイン",
+  "next.login.proxy": "プロキシで続行",
+  "next.login.proxyFailed":
+    "プロキシでサインインできませんでした。パスワードでサインインしてください。",
   "next.login.signingIn": "サインイン中…",
   "next.login.invalid":
     "認証情報が正しくありません。ユーザー名とパスワードを確認してください。",

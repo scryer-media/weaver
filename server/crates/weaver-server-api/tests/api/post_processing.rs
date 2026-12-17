@@ -1315,16 +1315,19 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
     // Signed in an hour ago, and the password not typed since.
     harness
         .db
-        .create_browser_session(&weaver_server_core::auth::BrowserSession {
-            token_hash: "07".repeat(32),
-            csrf_verifier: "test-verifier".into(),
-            origin: "https://test".into(),
-            client_ip: None,
-            remembered: false,
-            created_at: now - 3600,
-            expires_at: now + 3600,
-            revoked_at: None,
-        })
+        .create_browser_session(
+            &weaver_server_core::auth::BrowserSession {
+                token_hash: "07".repeat(32),
+                csrf_verifier: "test-verifier".into(),
+                origin: "https://test".into(),
+                client_ip: None,
+                remembered: false,
+                created_at: now - 3600,
+                expires_at: now + 3600,
+                revoked_at: None,
+            },
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
         .unwrap();
     let kept = harness.db.create_secret("Kept", "hunter2").unwrap();
     let before = stored_secrets(&harness);

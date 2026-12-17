@@ -1387,6 +1387,11 @@ export const nextEn: LocaleDictionary = {
   "next.security.trustedProxies": "Trusted proxies",
   "next.security.trustedProxiesHelp":
     "Forwarding headers are believed only from these addresses or CIDRs. List only proxies your deployment runs.",
+  "next.security.proxySignIn": "Proxy sign-in",
+  "next.security.proxySignInOn": "On: {{header}} from {{peers}}",
+  "next.security.proxySignInOff": "Off",
+  "next.security.proxySignInHelp":
+    "A reverse proxy that has signed a browser in can sign it in to Weaver by naming the user in a header. Everyone the proxy admits is the Weaver administrator. Set by WEAVER_TRUSTED_AUTH_HEADER and WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "This browser",
   "next.security.connectionHelp":
     "The connection's peer address, and the client address weaver resolved from it.",
@@ -1881,6 +1886,9 @@ export const nextEn: LocaleDictionary = {
   "next.login.username": "Username",
   "next.login.password": "Password",
   "next.login.submit": "Sign in",
+  "next.login.proxy": "Continue with your proxy",
+  "next.login.proxyFailed":
+    "Your proxy did not sign you in. Sign in with your password.",
   "next.login.signingIn": "Signing in…",
   "next.login.invalid": "Invalid credentials. Check the username and password.",
   "next.login.tooMany":

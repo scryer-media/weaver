@@ -1418,6 +1418,11 @@ export const nextIt: LocaleDictionary = {
   "next.security.trustedProxies": "Proxy attendibili",
   "next.security.trustedProxiesHelp":
     "Le intestazioni di inoltro sono accettate solo da questi indirizzi o CIDR. Indica solo proxy della tua installazione.",
+  "next.security.proxySignIn": "Accesso tramite proxy",
+  "next.security.proxySignInOn": "Attivo: {{header}} da {{peers}}",
+  "next.security.proxySignInOff": "Disattivato",
+  "next.security.proxySignInHelp":
+    "Un reverse proxy che ha fatto accedere un browser può farlo accedere a Weaver indicando l'utente in un'intestazione. Chiunque il proxy ammetta è l'amministratore di Weaver. Impostato da WEAVER_TRUSTED_AUTH_HEADER e WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Questo browser",
   "next.security.connectionHelp":
     "L'indirizzo del peer della connessione e l'indirizzo client che weaver ne ha ricavato.",
@@ -1931,6 +1936,9 @@ export const nextIt: LocaleDictionary = {
   "next.login.username": "Nome utente",
   "next.login.password": "Password",
   "next.login.submit": "Accedi",
+  "next.login.proxy": "Continua con il tuo proxy",
+  "next.login.proxyFailed":
+    "Il tuo proxy non ti ha fatto accedere. Accedi con la tua password.",
   "next.login.signingIn": "Accesso in corso…",
   "next.login.invalid":
     "Credenziali non valide. Controlla nome utente e password.",
