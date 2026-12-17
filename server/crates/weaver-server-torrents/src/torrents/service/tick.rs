@@ -398,7 +398,7 @@ impl TorrentService {
                     .unpacked(job_id, &store, &tee, delivered, true, &steps.landings())
                     .await
                 {
-                    steps.hold(step);
+                    steps.hold(*step);
                 }
             }
         }

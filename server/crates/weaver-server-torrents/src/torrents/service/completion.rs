@@ -217,14 +217,14 @@ impl TorrentService {
                     dropped: Vec::new(),
                     there: Vec::new(),
                 };
-                return Placing::Recording(self.not_placed(
+                return Placing::Recording(Box::new(self.not_placed(
                     job_id,
                     &work,
                     &error.to_string(),
                     left,
                     complete,
                     to,
-                ));
+                )));
             }
         };
         let unplaced_why = placed.failed.as_ref().map(|error| {
@@ -249,13 +249,13 @@ impl TorrentService {
             }
             db.finish_torrent_unpack(job_id, &names, &gone, &held, &ending)
         });
-        Placing::Recording(UnpackStep {
+        Placing::Recording(Box::new(UnpackStep {
             job_id,
             stage: Stage::Placed {
                 placement: Placement { placed, work, end },
                 complete,
             },
-        })
+        }))
     }
 
     // The placing's write answered: what follows it, as it followed the
@@ -391,10 +391,10 @@ impl TorrentService {
         self.queue_step(job_id, "finish_torrent_unpack", to, move |db| {
             db.finish_torrent_unpack(job_id, &[], &[], &[], &ending)
         });
-        Placing::Recording(UnpackStep {
+        Placing::Recording(Box::new(UnpackStep {
             job_id,
             stage: Stage::Unplaced { end, complete },
-        })
+        }))
     }
 
     // Whether the placing was written.
@@ -440,7 +440,7 @@ impl TorrentService {
         else {
             return false;
         };
-        steps.hold(step);
+        steps.hold(*step);
         self.run_steps(&mut steps, false).await;
         true
     }
@@ -772,7 +772,7 @@ pub(super) enum Placing {
     // Not yet: the next settle asks again.
     Waits,
     // Its end's write is queued: the step goes on when it answers.
-    Recording(UnpackStep),
+    Recording(Box<UnpackStep>),
 }
 
 // A write of a torrent's unpacking ending, queued on its lane, and what
