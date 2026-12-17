@@ -1224,14 +1224,21 @@ func (client *facadeClient) info(hash string) ([]map[string]any, error) {
 
 func (client *facadeClient) waitState(hash, describe string, want ...string) (string, error) {
 	var state string
+	listed := false
 	err := waitUntil(describe, func() (bool, string, error) {
 		list, err := client.info(hash)
 		if err != nil {
 			return false, "", err
 		}
+		// A torrent listed once and then no longer is gone: nothing
+		// brings it back, so the wait ends.
+		if len(list) == 0 && listed {
+			return false, "", fmt.Errorf("torrent %s is gone after %s", hash, state)
+		}
 		if len(list) != 1 {
 			return false, fmt.Sprintf("%d listed", len(list)), nil
 		}
+		listed = true
 		state, _ = list[0]["state"].(string)
 		return slices.Contains(want, state), state, nil
 	})
