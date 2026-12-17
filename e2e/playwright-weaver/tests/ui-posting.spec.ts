@@ -52,8 +52,8 @@ async function pickFolder(page: Page, folder: string) {
 }
 
 /**
- * Make a job from the Upload form: its name, base folder, one input folder
- * and server 1, then Start. Answers the job's id, read from the create
+ * Make a job from the Upload form: its name, one input folder and server 1,
+ * then Start. Answers the job's id, read from the create
  * operation's own answer, once the job's page is open.
  */
 async function createFromForm(page: Page): Promise<number> {
@@ -67,12 +67,6 @@ async function createFromForm(page: Page): Promise<number> {
   await page.getByTestId(postingIds.addKind("usenet")).click();
 
   await page.getByTestId(testIds.field("posting-name")).fill(name);
-  await page.getByTestId(testIds.browse(testIds.field("posting-base"))).click();
-  await pickFolder(page, base);
-  await expect(page.getByTestId(testIds.field("posting-base"))).toHaveValue(
-    base,
-  );
-
   await page.getByTestId(postingIds.addFolder).click();
   await pickFolder(page, input);
   await expect(page.getByTestId(postingIds.input(input))).toBeVisible();

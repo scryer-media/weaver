@@ -39,6 +39,8 @@ import {
   type PostingServerChoice,
   type PostingServerRoute,
   type PostingSettingsLayer,
+  inputsFolder,
+  pathName,
   uploadJobPath,
 } from "./data";
 import { LayerFields } from "./LayerFields";
@@ -86,7 +88,6 @@ interface PostingPlan {
 
 const EMPTY_DRAFT: PostingJobDraft = {
   name: "",
-  baseDir: "",
   inputs: [],
   profile: null,
   overrides: EMPTY_LAYER,
@@ -238,16 +239,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         kind: "text",
         value: draft.name,
         onChange: (name) => change({ name }),
-      },
-    },
-    {
-      id: "posting-base",
-      label: t("next.posting.baseDir"),
-      control: {
-        kind: "path",
-        value: draft.baseDir,
-        pick: "folder",
-        onChange: (baseDir) => change({ baseDir }),
       },
     },
     {
@@ -486,7 +477,9 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
 
       <DirectoryBrowserDialog
         open={picking !== null}
-        initialPath={draft.baseDir.trim() || null}
+        initialPath={
+          draft.inputs.length > 0 ? inputsFolder(draft.inputs) : null
+        }
         pick={picking === "file" ? "file" : "folder"}
         title={
           picking === "file"
@@ -497,7 +490,18 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         onChoose={(path) => {
           setPicking(null);
           if (!draft.inputs.includes(path)) {
-            change({ inputs: [...draft.inputs, path] });
+            change({
+              inputs: [...draft.inputs, path],
+              // Named after the first thing added, until a name is typed.
+              ...(draft.name.trim() === ""
+                ? {
+                    name:
+                      picking === "file"
+                        ? pathName(path).replace(/\.[^.]+$/, "")
+                        : pathName(path),
+                  }
+                : {}),
+            });
           }
         }}
       />

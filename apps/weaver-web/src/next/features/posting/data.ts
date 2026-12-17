@@ -289,7 +289,6 @@ export function parseGroups(text: string): string[] {
 /** A new job as the form holds it. */
 export interface PostingJobDraft {
   name: string;
-  baseDir: string;
   inputs: string[];
   profile: string | null;
   overrides: PostingSettingsLayer;
@@ -297,12 +296,59 @@ export interface PostingJobDraft {
   servers: number[] | null;
 }
 
+/** A path's parts, and the separator it is written with. */
+function pathParts(path: string): { parts: string[]; sep: "/" | "\\" } {
+  const sep = !path.startsWith("/") && path.includes("\\") ? "\\" : "/";
+  return {
+    parts: path
+      .split(/[\\/]+/)
+      .filter((part, index) => part !== "" || index === 0),
+    sep,
+  };
+}
+
+/**
+ * The folder that holds every input: the job's base folder, which the
+ * posted files' paths are taken from. A folder input keeps its own name.
+ */
+export function inputsFolder(inputs: readonly string[]): string {
+  if (inputs.length === 0) return "";
+  const { sep } = pathParts(inputs[0]);
+  let common: string[] | null = null;
+  for (const input of inputs) {
+    const parents = pathParts(input).parts.slice(0, -1);
+    if (common === null) {
+      common = parents;
+      continue;
+    }
+    let shared = 0;
+    while (
+      shared < common.length &&
+      shared < parents.length &&
+      common[shared] === parents[shared]
+    )
+      shared += 1;
+    common = common.slice(0, shared);
+  }
+  const parts = common ?? [];
+  // The root itself: "/" or a drive such as "C:\".
+  if (parts.length === 0) return sep;
+  if (parts.length === 1) return parts[0] === "" ? sep : `${parts[0]}${sep}`;
+  return parts.join(sep);
+}
+
+/** The last part of a path: what a job is named after by default. */
+export function pathName(path: string): string {
+  const parts = pathParts(path).parts;
+  return parts[parts.length - 1] ?? "";
+}
+
 /** The job input the plan and the create take. */
 export function jobInput(draft: PostingJobDraft) {
   const overrides = layerInput(draft.overrides);
   return {
     name: draft.name.trim(),
-    baseDir: draft.baseDir.trim(),
+    baseDir: inputsFolder(draft.inputs),
     inputs: draft.inputs,
     ...(draft.profile ? { profile: draft.profile } : {}),
     ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
@@ -312,11 +358,7 @@ export function jobInput(draft: PostingJobDraft) {
 
 /** Whether the draft names enough to plan or start: a name, a base folder and an input. */
 export function draftReady(draft: PostingJobDraft): boolean {
-  return (
-    draft.name.trim() !== "" &&
-    draft.baseDir.trim() !== "" &&
-    draft.inputs.length > 0
-  );
+  return draft.name.trim() !== "" && draft.inputs.length > 0;
 }
 
 /**

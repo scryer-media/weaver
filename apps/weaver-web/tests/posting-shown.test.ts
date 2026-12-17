@@ -19,7 +19,9 @@ import {
   connectionTestKey,
   EMPTY_LAYER,
   fieldLayer,
+  inputsFolder,
   jobInput,
+  pathName,
   layerInput,
   layerOf,
   postingRemovable,
@@ -147,19 +149,17 @@ test("a job input sends only what the draft sets", () => {
   assert.deepEqual(
     jobInput({
       name: " Holiday ",
-      baseDir: "/data/out ",
-      inputs: ["a.mkv"],
+      inputs: ["/data/out/a.mkv"],
       profile: null,
       overrides: EMPTY_LAYER,
       servers: null,
     }),
-    { name: "Holiday", baseDir: "/data/out", inputs: ["a.mkv"] },
+    { name: "Holiday", baseDir: "/data/out", inputs: ["/data/out/a.mkv"] },
   );
   assert.deepEqual(
     jobInput({
       name: "x",
-      baseDir: "/d",
-      inputs: ["a"],
+      inputs: ["/d/a"],
       profile: "fast",
       overrides: layer({ check: false }),
       servers: null,
@@ -167,18 +167,31 @@ test("a job input sends only what the draft sets", () => {
     {
       name: "x",
       baseDir: "/d",
-      inputs: ["a"],
+      inputs: ["/d/a"],
       profile: "fast",
       overrides: { check: false },
     },
   );
 });
 
+test("a job's base folder is the folder that holds every input", () => {
+  assert.equal(inputsFolder(["/data/out/a.mkv"]), "/data/out");
+  assert.equal(inputsFolder(["/data/out/Show"]), "/data/out");
+  assert.equal(
+    inputsFolder(["/data/out/a/x.mkv", "/data/out/b/y.mkv"]),
+    "/data/out",
+  );
+  assert.equal(inputsFolder(["/a.mkv", "/data/b.mkv"]), "/");
+  assert.equal(inputsFolder(["C:\\out\\a.mkv", "C:\\out\\b"]), "C:\\out");
+  assert.equal(inputsFolder(["C:\\a.mkv"]), "C:\\");
+  assert.equal(pathName("/data/out/Show"), "Show");
+  assert.equal(pathName("C:\\out\\a.mkv"), "a.mkv");
+});
+
 test("a job input sends its chosen servers, an empty choice included", () => {
   const draft = {
     name: "x",
-    baseDir: "/d",
-    inputs: ["a"],
+    inputs: ["/d/a"],
     profile: "fast",
     overrides: EMPTY_LAYER,
   };
