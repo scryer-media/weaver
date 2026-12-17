@@ -111,10 +111,8 @@ test("web-create-and-watch: a job made from the Upload form posts every article 
   await page.getByTestId(testIds.navLink("post")).click();
   const row = page.getByTestId(postingIds.row(id));
   await expect(row.getByTestId(postingIds.rowStatus("POSTED"))).toBeVisible();
-  // copy-is-claim: every article the plan counted is posted
-  await expect(row.getByTestId(postingIds.rowPosted)).toHaveText(
-    `${articles} / ${articles}`,
-  );
+  // copy-is-claim: a posted job is whole
+  await expect(row.getByTestId(postingIds.rowPercent)).toHaveText("100%");
 });
 
 test("web-held-shows-code: a held job's page shows why, and resumes from the page", async ({

@@ -72,7 +72,9 @@ export const postingIds = {
   row: (jobId: string | number) => `upload-row-${jobId}`,
   rowPrefix: "upload-row-",
   rowStatus: (status: string) => `upload-entry-status-${status}`,
-  rowPosted: "upload-entry-posted",
+  rowPercent: "upload-entry-percent",
+  rowEta: "upload-entry-eta",
+  statusTabs: "upload-status",
   loadMore: "upload-load-more",
 
   // An upload job's screen: its status and hold by the product's value, a

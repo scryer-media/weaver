@@ -189,10 +189,7 @@ function PostingScreen() {
       title={t("next.nav.upload")}
       controls={
         touch ? undefined : (
-          <>
-            <PostingStatusFilter value={status} onChange={setStatus} />
-            <PostingActions kinds={kinds} defaults={defaults} onStart={start} />
-          </>
+          <PostingActions kinds={kinds} defaults={defaults} onStart={start} />
         )
       }
     >
@@ -205,6 +202,7 @@ function PostingScreen() {
         ) : null}
         <PostingJobsList
           status={status}
+          onStatus={setStatus}
           emptyAction={<EmptyAdds kinds={kinds} onStart={start} />}
         />
       </div>

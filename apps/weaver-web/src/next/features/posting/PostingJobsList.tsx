@@ -14,12 +14,18 @@ import { UPLOAD_JOBS_QUERY } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds } from "@/next/testids";
 import { EmptyState, SectionHeader } from "../../components/chrome";
+import {
+  formatEtaFromRemainingBytes,
+  useStableEtaSpeed,
+} from "@/lib/hooks/use-stable-queue-eta";
 import { SecondaryButton, Select } from "../../components/controls";
+import { Bar } from "../../components/chrome";
+import { Tabs } from "../../components/Tabs";
 import { Card, RecordCard, RecordStatus } from "../../components/cards";
 import { Cell, GridHeader, GridRow } from "../../components/rows";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { WV } from "../../data/palette";
-import { formatCount, formatSize } from "../../data/format";
+import { formatSize } from "../../data/format";
 import {
   POSTING_PAGE_SIZE,
   POSTING_STATUSES,
@@ -32,7 +38,7 @@ import { postingRefusal } from "./refusal";
 import { useUploadRefresh } from "./use-upload-refresh";
 
 /** How often a shown page is read again, while a run is under way and the tab is visible. */
-export const POSTING_LIST_REFRESH_MS = 10_000;
+export const POSTING_LIST_REFRESH_MS = 3_000;
 
 interface PostingJobRow {
   id: number;
@@ -53,27 +59,162 @@ interface PostingJobRow {
 }
 
 /**
- * How far a job has come: posted of all articles for a Usenet post, hashed
- * of all pieces for a torrent while it hashes. A torrent job that is not
- * hashing shows only its piece count.
+ * How far a job has come, in its own units: posted of all articles for a
+ * Usenet post, hashed of all pieces for a torrent while it hashes. A torrent
+ * job that is not hashing has made all of its pieces or none.
  */
-function progressText(job: PostingJobRow): string {
+function progressUnits(job: PostingJobRow): { done: number; total: number } {
   if (job.kind === "TORRENT") {
     const total = job.torrent?.totalPieces ?? 0;
     const hashed = job.progress?.hashedPieces;
-    return hashed == null
-      ? formatCount(total)
-      : `${formatCount(hashed)} / ${formatCount(total)}`;
+    return {
+      done: hashed ?? (job.status === "CREATED" ? total : 0),
+      total,
+    };
   }
-  const posted = job.progress?.postedArticles ?? job.postedArticles;
-  return `${formatCount(posted)} / ${formatCount(job.totalArticles)}`;
+  return {
+    done: job.progress?.postedArticles ?? job.postedArticles,
+    total: job.totalArticles,
+  };
+}
+
+/** The statuses in which a job's units move. */
+const MOVING: ReadonlySet<UploadJobStatus> = new Set(["PREPARING", "POSTING"]);
+
+/**
+ * A job's bar, percentage and time left. The time left eases as the
+ * download queue's does: the same estimator, fed this job's units.
+ */
+function useUploadProgress(job: PostingJobRow, status: UploadJobStatus) {
+  const { done, total } = progressUnits(job);
+  const finished = status === "POSTED" || status === "CREATED";
+  const percent = finished ? 100 : total > 0 ? (done / total) * 100 : 0;
+  const moving = MOVING.has(status) && total > 0 && done < total;
+  const speed = useStableEtaSpeed(
+    moving
+      ? [
+          {
+            id: job.id,
+            status: "DOWNLOADING",
+            totalBytes: total,
+            downloadedBytes: done,
+            remainingBytes: total - done,
+          },
+        ]
+      : [],
+    0,
+    { paused: !moving, speedLimit: 0 },
+  );
+  const eta =
+    moving && speed > 0
+      ? formatEtaFromRemainingBytes(total - done, speed)
+      : null;
+  return { percent, eta };
+}
+
+function ProgressBar({ percent, color }: { percent: number; color: string }) {
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-3">
+      <Bar
+        percent={percent}
+        color={color}
+        height={10}
+        className="min-w-0 flex-1"
+      />
+      <span
+        data-testid={postingIds.rowPercent}
+        className="w-[34px] flex-none font-wv-mono text-[11.5px] text-wv-muted"
+      >
+        {Math.floor(percent)}%
+      </span>
+    </span>
+  );
+}
+
+/** One upload job, as a grid row or, on touch, a card. */
+function PostingJobEntry({
+  job,
+  touch,
+}: {
+  job: PostingJobRow;
+  touch: boolean;
+}) {
+  const t = useTranslate();
+  const navigate = useNavigate();
+  const status = job.progress?.phase ?? job.status;
+  const { percent, eta } = useUploadProgress(job, status);
+  const color = STATUS_COLOR[status] ?? WV.idle;
+  const open = () => void navigate(`/upload/${job.id}`);
+  if (touch) {
+    return (
+      <RecordCard
+        opens
+        model={{
+          name: job.name,
+          mark: "next",
+          status: (
+            <RecordStatus color={color}>
+              <span data-testid={postingIds.rowStatus(status)}>
+                {t(uploadStatusKey(job.kind, status))}
+              </span>
+            </RecordStatus>
+          ),
+          lines: [
+            <ProgressBar key="bar" percent={percent} color={color} />,
+            <span key="facts">
+              {[
+                t(`next.posting.kind.${job.kind}`),
+                eta,
+                formatSize(job.totalBytes),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>,
+          ],
+        }}
+        rowProps={{
+          role: "button",
+          tabIndex: 0,
+          "data-testid": postingIds.row(job.id),
+          onClick: open,
+          onKeyDown: (event: KeyboardEvent) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              open();
+            }
+          },
+        }}
+      />
+    );
+  }
+  return (
+    <GridRow
+      columns={COLUMNS}
+      onClick={open}
+      className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
+      testId={postingIds.row(job.id)}
+    >
+      <Cell title={job.name}>{job.name}</Cell>
+      <Cell mono>{t(`next.posting.kind.${job.kind}`)}</Cell>
+      <Cell mono testId={postingIds.rowStatus(status)}>
+        {t(uploadStatusKey(job.kind, status))}
+      </Cell>
+      <Cell>
+        <ProgressBar percent={percent} color={color} />
+      </Cell>
+      <Cell mono testId={postingIds.rowEta}>
+        {eta ?? ""}
+      </Cell>
+      <Cell mono>{formatSize(job.totalBytes)}</Cell>
+    </GridRow>
+  );
 }
 
 interface PostingJobsData {
   uploadJobs: { items: PostingJobRow[]; nextAfter: number | null };
 }
 
-const COLUMNS = "minmax(0, 1.6fr) 90px 120px 140px 110px";
+const COLUMNS = "minmax(0, 1.6fr) 90px 120px minmax(160px, 1fr) 100px 100px";
 
 /** The colour of a job's status square on a touch card. */
 const STATUS_COLOR: Record<UploadJobStatus, string> = {
@@ -109,7 +250,6 @@ function PostingJobsPage({
   emptyAction?: ReactNode;
 }) {
   const t = useTranslate();
-  const navigate = useNavigate();
   const touch = useTouchLayout();
   const [{ data, fetching, error }, reexecute] = useQuery<PostingJobsData>({
     query: UPLOAD_JOBS_QUERY,
@@ -148,69 +288,9 @@ function PostingJobsPage({
   }
   return (
     <>
-      {items.map((job) => {
-        const status = job.progress?.phase ?? job.status;
-        const open = () => void navigate(`/upload/${job.id}`);
-        if (touch) {
-          return (
-            <RecordCard
-              key={job.id}
-              opens
-              model={{
-                name: job.name,
-                mark: "next",
-                status: (
-                  <RecordStatus color={STATUS_COLOR[status] ?? WV.idle}>
-                    <span data-testid={postingIds.rowStatus(status)}>
-                      {t(uploadStatusKey(job.kind, status))}
-                    </span>
-                  </RecordStatus>
-                ),
-                lines: [
-                  <span key="facts">
-                    {t(`next.posting.kind.${job.kind}`)} ·{" "}
-                    <span data-testid={postingIds.rowPosted}>
-                      {progressText(job)}
-                    </span>{" "}
-                    · {formatSize(job.totalBytes)}
-                  </span>,
-                ],
-              }}
-              rowProps={{
-                role: "button",
-                tabIndex: 0,
-                "data-testid": postingIds.row(job.id),
-                onClick: open,
-                onKeyDown: (event: KeyboardEvent) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    open();
-                  }
-                },
-              }}
-            />
-          );
-        }
-        return (
-          <GridRow
-            key={job.id}
-            columns={COLUMNS}
-            onClick={open}
-            className="h-10 border-b border-wv-hairline px-4 sm:px-[22px]"
-            testId={postingIds.row(job.id)}
-          >
-            <Cell title={job.name}>{job.name}</Cell>
-            <Cell mono>{t(`next.posting.kind.${job.kind}`)}</Cell>
-            <Cell mono testId={postingIds.rowStatus(status)}>
-              {t(uploadStatusKey(job.kind, status))}
-            </Cell>
-            <Cell mono testId={postingIds.rowPosted}>
-              {progressText(job)}
-            </Cell>
-            <Cell mono>{formatSize(job.totalBytes)}</Cell>
-          </GridRow>
-        );
-      })}
+      {items.map((job) => (
+        <PostingJobEntry key={job.id} job={job} touch={touch} />
+      ))}
       {last && nextAfter !== null ? (
         <div className="flex justify-center px-4 py-4">
           <SecondaryButton
@@ -256,9 +336,11 @@ export function PostingStatusFilter({
 /** The upload jobs of `status`, newest first, a page at a time. */
 export function PostingJobsList({
   status,
+  onStatus,
   emptyAction,
 }: {
   status: UploadJobStatus | null;
+  onStatus: (next: UploadJobStatus | null) => void;
   /** What the empty list offers to start one: the new-job buttons this key may use. */
   emptyAction?: ReactNode;
 }) {
@@ -296,7 +378,24 @@ export function PostingJobsList({
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      <SectionHeader label={t("next.posting.jobs")} sticky={false} />
+      {/* The statuses as tabs above the list, as the queue has them; a
+          narrow window takes the same choice as one select. */}
+      <Tabs
+        className="max-lg:hidden"
+        tabs={[
+          { id: "ALL", label: t("next.posting.allStatuses") },
+          ...POSTING_STATUSES.map((id) => ({
+            id,
+            label: t(`next.posting.status.${id}`),
+          })),
+        ]}
+        active={status ?? "ALL"}
+        onSelect={(next) => onStatus(next === "ALL" ? null : next)}
+        testId={postingIds.statusTabs}
+      />
+      <div className="flex h-11 flex-none items-center border-b border-wv-hairline px-4 sm:px-6 lg:hidden">
+        <PostingStatusFilter value={status} onChange={onStatus} />
+      </div>
       <GridHeader
         columns={COLUMNS}
         cells={[
@@ -304,6 +403,7 @@ export function PostingJobsList({
           t("next.posting.kindColumn"),
           t("next.posting.statusColumn"),
           t("next.posting.progressColumn"),
+          t("next.common.timeLeft"),
           t("next.posting.size"),
         ]}
       />
