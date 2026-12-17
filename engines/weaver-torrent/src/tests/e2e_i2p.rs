@@ -270,3 +270,118 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
     leecher.stop().await;
     tracker_task.abort();
 }
+
+/// A route with no I2P, its TCP and UDP from the kernel on loopback,
+/// counting the TCP connections it is asked for.
+struct NoI2p {
+    connect_tcp: AtomicUsize,
+}
+
+impl SocketFactory for NoI2p {
+    fn connect_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+        self.connect_tcp.fetch_add(1, Ordering::SeqCst);
+        Box::pin(crate::test_support::tcp(addr))
+    }
+
+    fn listen_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<Box<dyn StreamListener>>> {
+        Box::pin(async move { crate::test_support::sockets().listen_tcp(addr).await })
+    }
+
+    fn bind_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(crate::test_support::udp_at(addr))
+    }
+}
+
+// A session's route is fixed for its life (its socket factory, and the I2P
+// transport made from it, are read once as the session is built), so a
+// torrent moves to another route by moving to another session. A torrent
+// on I2P moved to a session whose route has no I2P is still on I2P there:
+// it announces to no tracker, its tracker on I2P waiting for a destination
+// and its tracker off I2P dropped, and takes and dials no peer at an IP
+// address. It never falls back to the clearnet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
+    let route = Arc::new(NoI2p {
+        connect_tcp: AtomicUsize::new(0),
+    });
+    let clients = Arc::new(ToTracker {
+        tracker: (Ipv4Addr::LOCALHOST, 9).into(),
+        asked: Mutex::default(),
+    });
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            dht: None,
+            persistence: None,
+            disable_trackers: false,
+            disable_local_service_discovery: true,
+            socket_factory: Arc::clone(&route) as Arc<dyn SocketFactory>,
+            http_client: Some(Arc::clone(&clients) as Arc<dyn HttpClients>),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(session.connector.i2p().is_none());
+
+    let torrent = TestTorrent::new("e2e_i2p_moved", 16 * 1024, 1024)
+        .await
+        .unwrap();
+    let peer: SocketAddr = (Ipv4Addr::LOCALHOST, 6881).into();
+    // As a move hands a torrent on I2P over: marked, its trackers as they
+    // were, one of them off I2P.
+    let handle = add(
+        &session,
+        &torrent,
+        &MemoryStorageFactory::default(),
+        AddTorrentOptions {
+            i2p: true,
+            trackers: Some(vec![
+                TRACKER.to_owned(),
+                "http://clear.test/announce".to_owned(),
+            ]),
+            initial_peers: Some(vec![peer]),
+            ..Default::default()
+        },
+    )
+    .await;
+    handle.wait_until_initialized().await.unwrap();
+    assert!(handle.is_i2p());
+
+    let mut table = handle.tracker_status().unwrap().subscribe();
+    let rows = table
+        .wait_for(|rows| rows.iter().any(|r| r.fails > 0))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        rows.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+        vec![TRACKER]
+    );
+    assert_eq!(
+        rows[0]
+            .last
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap_err()
+            .message,
+        "waiting for an I2P destination to announce"
+    );
+    assert!(clients.asked.lock().is_empty());
+    let live = handle.live().unwrap();
+    assert!(live.peer_states().with_peer(peer.into(), |_| ()).is_none());
+    assert_eq!(route.connect_tcp.load(Ordering::SeqCst), 0);
+    session.stop().await;
+}
