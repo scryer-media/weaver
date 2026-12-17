@@ -69,8 +69,10 @@ impl<B: ByteBufT> I2pPex<B> {
         self.added
             .as_ref()
             .map_or(&[][..], |b| b.as_ref())
-            .chunks_exact(ENTRY_LEN)
-            .map(|entry| I2pHash(entry.try_into().expect("a whole entry")))
+            .as_chunks::<ENTRY_LEN>()
+            .0
+            .iter()
+            .map(|entry| I2pHash(*entry))
     }
 
     /// The length of its frame: the length prefix, the extended message id,

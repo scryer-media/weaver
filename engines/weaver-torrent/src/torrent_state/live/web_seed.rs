@@ -36,13 +36,15 @@ use crate::{
         lengths::{Lengths, ValidPieceIndex},
         magnet::Escaped,
         net::{
-            ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_idna, is_public,
+            ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
+            is_idna, is_public,
         },
         torrent_metainfo::{WebSeed, WebSeedKind, escape_path},
     },
     peer_connection::{PeerConnectionHandler, WriterRequest},
     peer_protocol::PartialBlock,
     peer_protocol::{Handshake, Message, Piece, Request},
+    session::Hosts,
     session_stats::web_seed::{WebSeedResult, WebSeedStats},
     stream_connect::ConnectionKind,
     torrent_state::TorrentMetadata,
@@ -392,9 +394,29 @@ impl WebSeeds {
         }
     }
 
-    /// Whether the torrent has no web seed.
-    pub fn is_empty(&self) -> bool {
-        self.inner.lock().seeds.is_empty()
+    /// Whether the torrent has no web seed on a host `hosts` reaches, none
+    /// at all among them.
+    pub fn none_reached(&self, hosts: Hosts) -> bool {
+        !self
+            .inner
+            .lock()
+            .seeds
+            .iter()
+            .any(|e| reached(hosts, &e.seed.url))
+    }
+
+    /// The torrent reaches only `hosts` from now: every connection open to
+    /// a seed on another host ends at once, and the connect loop is woken
+    /// to fill their places. What they delivered stays.
+    pub fn reach_only(&self, hosts: Hosts) {
+        for entry in self.inner.lock().seeds.iter() {
+            if let Some(c) = &entry.connection
+                && !reached(hosts, &entry.seed.url)
+            {
+                c.cancel();
+            }
+        }
+        self.changed.notify_one();
     }
 
     /// Returns once a seed may have become due.
@@ -405,7 +427,9 @@ impl WebSeeds {
     /// The seeds to connect to at `now`. At most MAX_WEB_SEED_CONNECTIONS
     /// seeds count, connected ones among them: those not disabled, not
     /// waiting to retry and with a piece to give, which `interesting` tells
-    /// from what a seed lacks. Of those, a seed whose URL can never be
+    /// from what a seed lacks. A seed on a host the torrent does not reach
+    /// (`hosts`, its row of the networks table) is passed over: it is not
+    /// disabled, counts no place, and stays listed. Of those, a seed whose URL can never be
     /// fetched is removed or disabled, as is one banned for bad data
     /// ([`Self::ban`]) (libtorrent
     /// `torrent::maybe_connect_web_seeds`, `connect_to_url_seed`,
@@ -415,6 +439,7 @@ impl WebSeeds {
         now: Instant,
         interesting: impl Fn(&Lacks) -> bool,
         allow_idna: bool,
+        hosts: Hosts,
     ) -> Vec<Due> {
         let mut g = self.inner.lock();
         let mut limit = MAX_WEB_SEED_CONNECTIONS;
@@ -427,7 +452,10 @@ impl WebSeeds {
         let mut at = 0;
         while at < g.seeds.len() && limit > 0 {
             let entry = &mut g.seeds[at];
-            if entry.disabled || entry.retry.is_some_and(|r| r > now) || !interesting(&entry.lacks)
+            if entry.disabled
+                || entry.retry.is_some_and(|r| r > now)
+                || !reached(hosts, &entry.seed.url)
+                || !interesting(&entry.lacks)
             {
                 at += 1;
                 continue;
@@ -557,6 +585,12 @@ impl WebSeeds {
             .find(|e| e.id == id)
             .map(f)
     }
+}
+
+// Whether a seed at `url` is on a host `hosts` reaches. A URL that does
+// not parse is left to `check_url`, which removes it.
+fn reached(hosts: Hosts, url: &str) -> bool {
+    Url::parse(url).map_or(true, |url| hosts.reaches(&url))
 }
 
 // A seed is its URL and kind, whoever named it.
@@ -1089,6 +1123,9 @@ pub(crate) struct WebSeedConnection<'a> {
     user_agent: &'a str,
     // Whether a host with an internationalized label may be asked.
     allow_idna: bool,
+    // The hosts the torrent reaches now, read on every hop: its row of the
+    // networks table moves onto I2P when the torrent is put there.
+    hosts: &'a (dyn Fn() -> Hosts + Send + Sync),
     // The session's web seed counts.
     counts: Arc<WebSeedStats>,
     // The clients built for this connection, by host, port and address, so
@@ -1097,6 +1134,11 @@ pub(crate) struct WebSeedConnection<'a> {
 }
 
 type PinnedClients = HashMap<(String, u16, Option<IpAddr>), reqwest::Client>;
+
+// The hosts of a torrent not on I2P.
+fn off_i2p() -> Hosts {
+    Hosts::Ip
+}
 
 impl<'a> WebSeedConnection<'a> {
     pub fn new(
@@ -1115,6 +1157,7 @@ impl<'a> WebSeedConnection<'a> {
             link,
             user_agent,
             allow_idna: false,
+            hosts: &off_i2p,
             counts: Arc::default(),
             pinned: Mutex::default(),
         }
@@ -1123,6 +1166,13 @@ impl<'a> WebSeedConnection<'a> {
     /// Counts the connection's requests in `counts`.
     pub fn counting(mut self, counts: Arc<WebSeedStats>) -> Self {
         self.counts = counts;
+        self
+    }
+
+    /// Reaches only the hosts `hosts` names at each hop; hosts off I2P
+    /// until it is given.
+    pub fn reaching(mut self, hosts: &'a (dyn Fn() -> Hosts + Send + Sync)) -> Self {
+        self.hosts = hosts;
         self
     }
 
@@ -1398,8 +1448,17 @@ impl<'a> WebSeedConnection<'a> {
     // client hands the name on.
     async fn reach(&self, target: &Target) -> anyhow::Result<Reached> {
         let url = &target.url;
-        // Checked on every hop, before the name is looked up: a seed's
-        // first URL is checked when it is due, a redirect only here.
+        // Checked on every hop, before the name is looked up: a host the
+        // torrent does not reach is never looked up, dialled or sent a
+        // byte. A redirect on or off I2P, one saved before the torrent was
+        // put on I2P among them, loses the seed the file it moved; the seed
+        // itself, left off when it is due, is only let go.
+        if !(self.hosts)().reaches(url) {
+            if let Some(file) = target.moved {
+                self.link.file_missing(file);
+            }
+            return Err(anyhow!("{}: a host the torrent does not reach", shown(url)));
+        }
         if !self.allow_idna && url.host_str().is_some_and(is_idna) {
             match target.moved {
                 Some(file) => self.link.file_missing(file),
@@ -1411,6 +1470,10 @@ impl<'a> WebSeedConnection<'a> {
         let (host, addrs) = match url.host() {
             Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(vec![IpAddr::V4(ip)])),
             Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(vec![IpAddr::V6(ip)])),
+            // A name on I2P is given to no resolver: the client hands it
+            // to the route's I2P, as a tracker's is (see
+            // `tracker_comms_http::addresses`).
+            Some(url::Host::Domain(name)) if is_i2p_name(name) => (name.to_owned(), None),
             Some(url::Host::Domain(name)) => {
                 let found = tokio::time::timeout(
                     URLSEED_TIMEOUT,

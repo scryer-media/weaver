@@ -63,7 +63,9 @@ impl TorrentStateLive {
     /// `maybe_connect_web_seeds`). A torrent with no web seed, or one that
     /// is finished with no stream wanting more, wants nothing of one: it
     /// waits without a timer for a web seed to change, a stream to open or
-    /// close, or the torrent to want pieces again.
+    /// close, or the torrent to want pieces again. One whose web seeds are
+    /// all on hosts it does not reach waits, as one with none does, for a
+    /// seed to change or the torrent to move onto I2P.
     pub(super) async fn task_web_seeds(self: Arc<Self>) -> crate::Result<()> {
         let mut tick = tokio::time::interval(WEB_SEED_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -74,7 +76,8 @@ impl TorrentStateLive {
             wanting.as_mut().enable();
             let mut streamed = std::pin::pin!(self.streams.changed.notified());
             streamed.as_mut().enable();
-            if self.shared.web_seeds.is_empty() {
+            let hosts = self.peers.networks().web_seeds();
+            if self.shared.web_seeds.none_reached(hosts) {
                 self.shared.web_seeds.changed().await;
             } else if self.is_finished_and_no_active_streams() {
                 tokio::select! {
@@ -119,6 +122,7 @@ impl TorrentStateLive {
             tokio::time::Instant::now(),
             |lacks| self.web_layout.bitfield(lacks).any(),
             session.allow_idna,
+            self.peers.networks().web_seeds(),
         );
         for due in due {
             // The IP filter: a seed it blocks is tried again later.
@@ -204,6 +208,7 @@ impl TorrentStateLive {
             .upgrade()
             .is_some_and(|session| session.allow_idna);
         let counts = &self.session_stats.web_seeds;
+        let hosts = || self.peers.networks().web_seeds();
         let connection = WebSeedConnection::new(
             clients,
             resolver,
@@ -213,6 +218,7 @@ impl TorrentStateLive {
             &self.shared.user_agent,
         )
         .allowing_idna(allow_idna)
+        .reaching(&hosts)
         .counting(counts.clone());
         let res = tokio::select! {
             r = handler.task_peer_chunk_requester() => r,

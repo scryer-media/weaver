@@ -1161,6 +1161,7 @@ impl TorrentService {
             sequential: false,
             first_last_piece_first: false,
             super_seeding: false,
+            i2p: false,
             save_path,
             content_layout: placement.layout,
             files_dir: None,
@@ -1196,6 +1197,9 @@ impl TorrentService {
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
         let trackers = once_a_tier(trackers);
+        // On I2P from its add when a tracker it is added with is, written
+        // with the rest of its row.
+        record.i2p |= super::on_i2p(&trackers);
         let rules = self.rules();
         let rule = rules.rule_for(trackers.iter().map(|tracker| tracker.url.as_str()));
         record.forced |= rule.is_some_and(|rule| rule.forced);
@@ -1730,6 +1734,10 @@ impl TorrentService {
         let mut trackers = taking.trackers;
         trackers.extend(parsed.trackers.iter().cloned());
         let trackers = tidy_trackers(trackers);
+        // A tracker on I2P its metainfo lists puts it on I2P, marked in the
+        // same save as its metainfo, once.
+        let marks = !took.record.i2p && super::on_i2p(&trackers);
+        took.record.i2p |= marks;
         let peers = taking.peers;
         let written = {
             let (v1, v2) = (took.record.infohash_v1, took.record.infohash_v2);
@@ -1757,6 +1765,12 @@ impl TorrentService {
                         peers.as_ref(),
                         &operator,
                     )
+                    .and_then(|stored| {
+                        if marks && stored {
+                            db.mark_torrents_i2p(&[job_id])?;
+                        }
+                        Ok(stored)
+                    })
                 })
                 .map(|_| trackers)
             })

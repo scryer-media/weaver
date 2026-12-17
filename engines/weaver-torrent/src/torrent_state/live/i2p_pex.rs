@@ -33,21 +33,12 @@ pub(crate) const MAX_I2P_PEX_ADDED: usize = 50;
 /// The torrent's I2P PEX message of the minute (libtorrent
 /// `i2p_pex_plugin`, src/i2p_pex.cpp:54-157), shared by every connection's
 /// sender.
+#[derive(Default)]
 pub(crate) struct I2pPexDiff {
     built: Mutex<Built>,
     // The torrent's minutes so far, and when the last was due.
     #[cfg(test)]
     pub(crate) ticks: tokio::sync::watch::Sender<(u32, Option<Instant>)>,
-}
-
-impl Default for I2pPexDiff {
-    fn default() -> Self {
-        Self {
-            built: Mutex::default(),
-            #[cfg(test)]
-            ticks: tokio::sync::watch::Sender::new((0, None)),
-        }
-    }
 }
 
 #[derive(Default)]

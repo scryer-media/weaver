@@ -14,8 +14,10 @@ impl TorrentStateLive {
     /// the run moves onto its row of the networks table. Its peers at IP
     /// addresses leave, connected ones as their connections close; it
     /// speaks no ut_pex; a public torrent speaks I2P peer exchange, as a
-    /// run begun on I2P does. Its DHT and local discovery end with the
-    /// mark. Moving again changes nothing.
+    /// run begun on I2P does. Its connections to web seeds off I2P end at
+    /// once, with no request after the mark, and a seed on I2P may take
+    /// their places. Its DHT and local discovery end with the mark. Moving
+    /// again changes nothing.
     pub(crate) fn moved_to_i2p(self: &Arc<Self>) {
         let networks = crate::session::Networks::of(self.metadata.info.info().private, true);
         let session_pex = self
@@ -37,5 +39,8 @@ impl TorrentStateLive {
             self.start_i2p_pex_ticks();
         }
         self.peers.move_to(networks);
+        // After the row moves: every hop a connection makes from here is
+        // checked against the new row.
+        self.shared.web_seeds.reach_only(networks.web_seeds());
     }
 }

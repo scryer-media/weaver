@@ -31,6 +31,7 @@ pub fn torrent(job_id: u64, v1: Option<[u8; 20]>, v2: Option<[u8; 32]>) -> Torre
         sequential: false,
         first_last_piece_first: false,
         super_seeding: false,
+        i2p: false,
         save_path: None,
         content_layout: None,
         files_dir: None,

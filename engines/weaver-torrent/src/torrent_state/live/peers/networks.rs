@@ -31,6 +31,11 @@ impl PeerStates {
         self.candidates_changed.notify_one();
     }
 
+    /// The row of the networks table the list is on.
+    pub(crate) fn networks(&self) -> Networks {
+        *self.networks.lock()
+    }
+
     /// The connection of the peer at `handle` closed: one of a kind the
     /// list no longer holds leaves it now.
     pub(crate) fn off_network_closed(&self, handle: PeerHandle) {

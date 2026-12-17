@@ -408,8 +408,8 @@ async fn one_live_link(live: &crate::torrent_state::TorrentStateLive) {
 // Two sessions that dial each other over I2P at once, both dials held until
 // both are in flight, end with one link between them, the same on both
 // sides: the dial of the side whose destination is the smaller, which
-// refuses the other's dial while its own is being set up. Run with the
-// destinations both ways round.
+// refuses the other's dial while its own settles, whichever is taken first.
+// Run with the destinations both ways round.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
     for (seed_a, seed_b) in [(1, 2), (2, 1)] {
@@ -441,10 +441,6 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         };
         end_a.hold_connects();
         end_b.hold_connects();
-        // The larger side takes the smaller's dial only once the smaller
-        // refused its own: else the smaller's dial could be answered and go
-        // live first, and the larger's dial, arriving after, replace it.
-        larger.hold_accepts();
 
         let torrent = TestTorrent::new("e2e_i2p_both_dial", 16 * 1024, 1024)
             .await
@@ -484,17 +480,6 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
                     &a,
                 )
             };
-        // The smaller refused the larger's dial, which ended.
-        loop {
-            let placed = live_large.places_changed.notified();
-            tokio::pin!(placed);
-            placed.as_mut().enable();
-            if live_large.connection_count() == 0 {
-                break;
-            }
-            placed.await;
-        }
-        larger.release_accepts();
         one_live_link(&live_small).await;
         one_live_link(&live_large).await;
 

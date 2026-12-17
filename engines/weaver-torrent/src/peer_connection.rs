@@ -511,18 +511,11 @@ impl PeerConnectionOptions {
         kind.capabilities().peer_timeout(self.read_write_timeout())
     }
 
-    /// A keepalive goes out once nothing has been sent for half the read
-    /// timeout, so a peer that times out a silent connection as we do
-    /// hears from us in time (libtorrent `peer_connection::keep_alive`:
-    /// `timeout() / 2`, the `settings_pack::peer_timeout`).
-    pub(crate) fn keep_alive_interval(&self) -> Duration {
-        self.keep_alive_interval
-            .unwrap_or_else(|| self.read_write_timeout() / 2)
-    }
-
-    /// [`Self::keep_alive_interval`] for a connection over `kind`: half its
-    /// stretched read timeout when none is configured (libtorrent's
-    /// `timeout()` is the quadrupled one for an I2P peer).
+    /// A keepalive goes out over `kind` once nothing has been sent for half
+    /// the kind's read timeout, so a peer that times out a silent connection
+    /// as we do hears from us in time (libtorrent
+    /// `peer_connection::keep_alive`: `timeout() / 2`, the
+    /// `settings_pack::peer_timeout`, quadrupled for an I2P peer).
     pub(crate) fn keep_alive_interval_over(&self, kind: ConnectionKind) -> Duration {
         self.keep_alive_interval
             .unwrap_or_else(|| self.read_write_timeout_over(kind) / 2)

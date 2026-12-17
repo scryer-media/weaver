@@ -72,9 +72,7 @@ async fn a_private_torrent_put_on_i2p_stays_private() {
     )
     .await
     .unwrap();
-    torrent.torrent = crate::tests::e2e_tracker_announces::made_private(&torrent.torrent)
-        .unwrap()
-        .into();
+    torrent.torrent = crate::tests::e2e_tracker_announces::made_private(&torrent.torrent).unwrap();
     let add = AddTorrentOptions {
         storage_factory: Some(MemoryStorageFactory::default().clone_box()),
         ..Default::default()

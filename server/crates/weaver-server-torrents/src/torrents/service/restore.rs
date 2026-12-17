@@ -165,9 +165,9 @@ pub(super) struct Joining {
     totals: TorrentTotals,
     pub(super) terms: PeerTerms,
     ssl: Option<TrackerCertificate>,
-    // Its file levels, sequential, first and last pieces first, and
-    // super-seeding.
-    picking: (Vec<FilePriority>, bool, bool, bool),
+    // Its file levels, sequential, first and last pieces first,
+    // super-seeding, and whether it is on I2P.
+    picking: (Vec<FilePriority>, bool, bool, bool, bool),
     saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
     verified: Option<Option<Vec<u8>>>,
@@ -1434,6 +1434,7 @@ impl TorrentService {
                     torrent.record.sequential,
                     torrent.record.first_last_piece_first,
                     torrent.record.super_seeding,
+                    torrent.record.i2p,
                 ),
                 // libtorrent `torrent::read_resume_data`: the saved peers
                 // are known from the start and the saved bans hold.
@@ -1593,6 +1594,8 @@ impl TorrentService {
             sequential: picking.1,
             first_last_piece_first: picking.2,
             super_seeding: picking.3,
+            // On I2P as it was saved, whatever trackers it lists now.
+            i2p: picking.4,
             web_seeds,
             ..Default::default()
         };
@@ -1928,6 +1931,22 @@ impl TorrentService {
             (true, true) => self.queue_resume_behind(torrent, now),
             (true, false) => self.queue_resume(torrent, now, true),
         };
+        // A move takes its I2P mark with it: the session it joins reads the
+        // mark from its row, saved here if its session marked it since.
+        if moving
+            && !torrent.record.i2p
+            && torrent
+                .attached
+                .as_ref()
+                .is_some_and(|attached| attached.handle.is_i2p())
+        {
+            match self.db(move |db| db.mark_torrents_i2p(&[job_id])).await {
+                Ok(()) => torrent.record.i2p = true,
+                Err(error) => {
+                    tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
+                }
+            }
+        }
         if let Some(attached) = torrent.attached.take() {
             if moving {
                 attached.handle.hand_over();

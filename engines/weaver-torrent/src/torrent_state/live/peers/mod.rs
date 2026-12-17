@@ -30,7 +30,7 @@ use tracing::warn;
 use crate::{
     mse::Encryption,
     peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
-    peer_connection::WriterRequest,
+    peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
     peer_protocol::{
         Message,
         extended::{ExtendedMessage, ut_pex::PEX_ENCRYPTION},
@@ -734,6 +734,16 @@ enum SecondLinks {
     Settled(Option<I2pHash>),
 }
 
+/// How long after it goes live a dial of ours to an I2P peer still settles
+/// against that peer's own ([`second_i2p_link`]): the time a link over I2P
+/// has to finish its handshake, within which one the peer opened before it
+/// took ours is handled or given up.
+pub(crate) fn i2p_dial_settles() -> std::time::Duration {
+    ConnectionKind::I2p
+        .capabilities()
+        .handshake_timeout(DEFAULT_HANDSHAKE_TIMEOUT)
+}
+
 /// The destinations a second link to an I2P peer is settled by: ours, and
 /// the peer's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -743,12 +753,14 @@ pub(crate) struct I2pEnds {
 }
 
 /// How a second link to an I2P peer settles against the link `held` the
-/// peer has: `new_ours` when we made the new one, and `ends` the two
-/// destinations when we know our own. The one place this rule is decided.
+/// peer has: `settling` when the held one is a dial of ours being set up,
+/// or that went live less than [`i2p_dial_settles`] ago, `new_ours` when we
+/// made the new one, and `ends` the two destinations when we know our own.
+/// The one place this rule is decided.
 ///
 /// A link in the same direction as the one held is refused. One in the
 /// other direction replaces the held link, but for an incoming link that
-/// meets our dial still being set up: that dial is kept, and the incoming
+/// meets our dial while it settles: that dial is kept, and the incoming
 /// link refused, when our destination's hash is the smaller of the two,
 /// its 32 bytes compared unsigned in order.
 ///
@@ -763,11 +775,18 @@ pub(crate) struct I2pEnds {
 ///
 /// Weaver breaks that tie by the two hashes, which both sides read alike,
 /// so the side with the smaller hash keeps its dial and the other takes it.
-/// Only a dial still being set up is affected; a live link is replaced as
-/// libtorrent replaces it. Against a peer that runs libtorrent's code and
-/// has the smaller hash, both links can still be lost, and both sides dial
-/// again.
-pub(crate) fn second_i2p_link(held: Held, new_ours: bool, ends: Option<I2pEnds>) -> SecondLink {
+/// The dial is kept for a time after it goes live too: the other side may
+/// have opened its link before it took ours and closed it since, and that
+/// link, handled late, would replace the one link left. A link older than
+/// that is replaced as libtorrent replaces it, so a peer that started again
+/// is taken back. Against a peer that runs libtorrent's code and has the
+/// smaller hash, both links can still be lost, and both sides dial again.
+pub(crate) fn second_i2p_link(
+    held: Held,
+    settling: bool,
+    new_ours: bool,
+    ends: Option<I2pEnds>,
+) -> SecondLink {
     let held_ours = match held {
         Held::Dialling | Held::Ours => true,
         Held::Theirs => false,
@@ -775,10 +794,8 @@ pub(crate) fn second_i2p_link(held: Held, new_ours: bool, ends: Option<I2pEnds>)
     if held_ours == new_ours {
         return SecondLink::Refused;
     }
-    match (held, ends) {
-        (Held::Dialling, Some(ends)) if !new_ours && ends.ours.0 < ends.theirs.0 => {
-            SecondLink::Refused
-        }
+    match ends {
+        Some(ends) if held_ours && settling && ends.ours.0 < ends.theirs.0 => SecondLink::Refused,
         _ => SecondLink::Replaces,
     }
 }
@@ -1668,10 +1685,11 @@ impl PeerStates {
             |peer| {
                 // The connection it has, read before the newcomer is tried.
                 let held = peer.held();
+                let settling = peer.dial_settling(i2p_dial_settles());
                 let counters = peer.stats.counters.clone();
                 if on_i2p
                     && held.is_some_and(|held| {
-                        second_i2p_link(held, false, ends) == SecondLink::Replaces
+                        second_i2p_link(held, settling, false, ends) == SecondLink::Replaces
                     })
                 {
                     let replaced =
@@ -1736,7 +1754,7 @@ impl PeerStates {
                 let held = peer.held();
                 let replaces = addr.network() == Some(Network::I2p)
                     && held.is_some_and(|held| {
-                        second_i2p_link(held, true, None) == SecondLink::Replaces
+                        second_i2p_link(held, false, true, None) == SecondLink::Replaces
                     });
                 if let Some(held) = held
                     && !replaces

@@ -292,8 +292,10 @@ impl I2pPeers {
     fn of_compact(bytes: &[u8]) -> Self {
         Self {
             hashes: bytes
-                .chunks_exact(I2P_HASH_LEN)
-                .map(|hash| crate::peer_book::I2pHash(hash.try_into().unwrap()))
+                .as_chunks::<I2P_HASH_LEN>()
+                .0
+                .iter()
+                .map(|hash| crate::peer_book::I2pHash(*hash))
                 .collect(),
             named: 0,
         }

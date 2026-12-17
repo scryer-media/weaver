@@ -40,9 +40,6 @@ pub(crate) struct FakeEndpoint {
     gate: watch::Sender<bool>,
     // The connects waiting at the gate.
     at_gate: watch::Sender<usize>,
-    // While it holds, a link that reached it waits before its accept
-    // takes it.
-    accept_gate: watch::Sender<bool>,
     /// Connects asked of it.
     pub connects: AtomicUsize,
     /// Links it accepted.
@@ -70,7 +67,6 @@ impl FakeI2p {
             failing: Mutex::new(0),
             gate: watch::Sender::new(false),
             at_gate: watch::Sender::new(0),
-            accept_gate: watch::Sender::new(false),
             connects: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
         });
@@ -133,17 +129,6 @@ impl FakeEndpoint {
     /// The connects held go on, and those after do not wait.
     pub fn release_connects(&self) {
         self.gate.send_replace(false);
-    }
-
-    /// Links that reach it wait before its accept takes them, until
-    /// [`Self::release_accepts`].
-    pub fn hold_accepts(&self) {
-        self.accept_gate.send_replace(true);
-    }
-
-    /// The links held are taken, and those after do not wait.
-    pub fn release_accepts(&self) {
-        self.accept_gate.send_replace(false);
     }
 
     /// Resolves once `n` connects wait at the gate.
@@ -211,7 +196,6 @@ impl I2pEndpoint for FakeEndpoint {
                 .recv()
                 .await
                 .ok_or_else(|| io::Error::other("closed"))?;
-            let _ = self.accept_gate.subscribe().wait_for(|held| !held).await;
             self.accepted.fetch_add(1, Ordering::Relaxed);
             Ok((crate::peer_info_reader::tests::halves(stream), from))
         })

@@ -426,7 +426,7 @@ impl Session {
             self.stats.incoming.already(kind, *already);
         }
         match added {
-            Ok(AddIncomingPeerResult::Added) => self.settle_over_limit(&live, addr.into()),
+            Ok(AddIncomingPeerResult::Added) => self.settle_over_limit(&live, addr),
             Ok(_) => {}
             Err(e) => {
                 warn!(

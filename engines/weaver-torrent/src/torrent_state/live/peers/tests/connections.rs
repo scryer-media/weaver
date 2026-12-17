@@ -77,7 +77,7 @@ async fn each_pex_message_from_the_shared_map_is_the_one_a_fresh_map_gives() {
                         } else {
                             ConnectionKind::Tcp
                         };
-                        peers.with_peer_mut(handle.into(), "test", |peer| {
+                        peers.with_peer_mut(handle, "test", |peer| {
                             peer.connecting_to_live(Id20::default(), &peers, kind);
                         });
                         keep.push((rx, tx));

@@ -128,29 +128,54 @@ async fn a_peer_at_an_address_refuses_a_second_link_either_way() {
     assert_eq!(h.connection_at(handle), first);
 }
 
-// A live link we made is replaced by the peer's incoming one, whichever
-// destination is the smaller: ours is closed, its place passes to the new
-// link, and the torrent's count of connections and permits stays at one.
+// A live link we made, once it has settled, is replaced by the peer's
+// incoming one, whichever destination is the smaller: ours is closed, its
+// place passes to the new link, and the torrent's count of connections and
+// permits stays at one. While it settles, the side whose destination is the
+// smaller keeps it and refuses the incoming one.
 #[tokio::test]
-async fn an_incoming_link_replaces_a_live_one_we_made_whatever_the_hashes() {
-    for ours in [1, 3] {
+async fn an_incoming_link_replaces_a_live_one_we_made_once_it_settled() {
+    for (ours, settled, replaced) in [
+        (1, true, true),
+        (3, true, true),
+        (1, false, false),
+        (3, false, true),
+    ] {
         let net = FakeI2p::default();
         let h = on_i2p("i2p_links_live_ours", &net.endpoint(ours), false, false).await;
+        tokio::time::pause();
         let (old, mut old_rx) = h.i2p_dialled(destination(2));
         let _old = h.hold(old.addr, &old.tx);
         assert_eq!(h.connections().0, 1);
+        let settles = peers::i2p_dial_settles();
+        tokio::time::advance(if settled { settles } else { settles / 2 }).await;
 
         let (checked, slot, _theirs) = h.i2p_incoming(destination(2));
         let added = h.live.add_incoming_peer(checked, slot, None).unwrap();
-        assert!(matches!(added, AddIncomingPeerResult::Added), "ours {ours}");
-        assert!(asked_to_close(&mut old_rx), "ours {ours}");
-        assert_ne!(h.connection_at(old.addr), old.connection);
+        let said = format!("ours {ours} settled {settled}");
+        assert_eq!(
+            matches!(added, AddIncomingPeerResult::Added),
+            replaced,
+            "{said}"
+        );
+        assert_eq!(asked_to_close(&mut old_rx), replaced, "{said}");
+        assert_eq!(
+            h.connection_at(old.addr) != old.connection,
+            replaced,
+            "{said}"
+        );
         assert_eq!(
             h.held_at(old.addr),
-            Some(crate::session_stats::incoming::Held::Theirs)
+            Some(if replaced {
+                crate::session_stats::incoming::Held::Theirs
+            } else {
+                crate::session_stats::incoming::Held::Ours
+            }),
+            "{said}"
         );
-        assert_eq!(h.connection_count(), 1);
-        assert_eq!(h.connections().0, 1, "one permit, the new link's");
+        assert_eq!(h.connection_count(), 1, "{said}");
+        assert_eq!(h.connections().0, 1, "one permit, the kept link's: {said}");
+        tokio::time::resume();
     }
 }
 
@@ -338,52 +363,54 @@ async fn our_dial_stays_and_goes_live_when_our_hash_is_smaller() {
 fn a_second_i2p_link_settles_by_direction_then_by_the_two_hashes() {
     use crate::session_stats::incoming::Held;
     use peers::{I2pEnds, SecondLink, second_i2p_link};
-    let smaller = Some(I2pEnds {
-        ours: I2pHash([1; 32]),
-        theirs: I2pHash([2; 32]),
-    });
-    let larger = Some(I2pEnds {
-        ours: I2pHash([2; 32]),
-        theirs: I2pHash([1; 32]),
-    });
+    let ends = |ours, theirs| {
+        Some(I2pEnds {
+            ours: I2pHash([ours; 32]),
+            theirs: I2pHash([theirs; 32]),
+        })
+    };
+    let (smaller, larger) = (ends(1, 2), ends(2, 1));
     for ends in [smaller, larger, None] {
+        for settling in [false, true] {
+            assert_eq!(
+                second_i2p_link(Held::Theirs, settling, false, ends),
+                SecondLink::Refused
+            );
+            assert_eq!(
+                second_i2p_link(Held::Ours, settling, true, ends),
+                SecondLink::Refused
+            );
+            assert_eq!(
+                second_i2p_link(Held::Theirs, settling, true, ends),
+                SecondLink::Replaces
+            );
+        }
         assert_eq!(
-            second_i2p_link(Held::Theirs, false, ends),
+            second_i2p_link(Held::Dialling, true, true, ends),
             SecondLink::Refused
         );
-        assert_eq!(second_i2p_link(Held::Ours, true, ends), SecondLink::Refused);
         assert_eq!(
-            second_i2p_link(Held::Dialling, true, ends),
-            SecondLink::Refused
-        );
-        assert_eq!(
-            second_i2p_link(Held::Ours, false, ends),
-            SecondLink::Replaces
-        );
-        assert_eq!(
-            second_i2p_link(Held::Theirs, true, ends),
+            second_i2p_link(Held::Ours, false, false, ends),
             SecondLink::Replaces
         );
     }
-    assert_eq!(
-        second_i2p_link(Held::Dialling, false, smaller),
-        SecondLink::Refused
-    );
-    assert_eq!(
-        second_i2p_link(Held::Dialling, false, larger),
-        SecondLink::Replaces
-    );
-    assert_eq!(
-        second_i2p_link(Held::Dialling, false, None),
-        SecondLink::Replaces
-    );
-    // Unsigned, byte by byte from the first.
-    let high_first = Some(I2pEnds {
-        ours: I2pHash([0x7f; 32]),
-        theirs: I2pHash([0x80; 32]),
-    });
-    assert_eq!(
-        second_i2p_link(Held::Dialling, false, high_first),
-        SecondLink::Refused
-    );
+    for held in [Held::Dialling, Held::Ours] {
+        assert_eq!(
+            second_i2p_link(held, true, false, smaller),
+            SecondLink::Refused
+        );
+        assert_eq!(
+            second_i2p_link(held, true, false, larger),
+            SecondLink::Replaces
+        );
+        assert_eq!(
+            second_i2p_link(held, true, false, None),
+            SecondLink::Replaces
+        );
+        // Unsigned, byte by byte from the first.
+        assert_eq!(
+            second_i2p_link(held, true, false, ends(0x7f, 0x80)),
+            SecondLink::Refused
+        );
+    }
 }

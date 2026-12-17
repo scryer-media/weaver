@@ -2530,3 +2530,20 @@ kind = "sql"
 file = "migrations/0163_new_upload_queue_index/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 164
+description = "whether a torrent is on I2P"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0164_torrent_i2p/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0164_torrent_i2p/postgres.sql"
+engine = "postgres"
+scope = "all"

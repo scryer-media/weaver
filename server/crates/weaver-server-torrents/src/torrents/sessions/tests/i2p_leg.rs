@@ -389,3 +389,160 @@ async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
     serving.abort();
     tracker.shutdown().await;
 }
+
+// A web server on I2P holding `body`: it answers each ranged GET, one per
+// connection, and counts them.
+fn serve_web_seed(
+    listener: Box<dyn weaver_tunnel::pipe::InboundListener>,
+    body: Arc<[u8]>,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(accepted) = listener.accept().await {
+            let weaver_tunnel::pipe::DialedStream::Tunnel(stream) = accepted.stream else {
+                panic!("an I2P stream is a tunnel's");
+            };
+            tokio::spawn(answer_range(stream, Arc::clone(&body), Arc::clone(&asked)));
+        }
+    })
+}
+
+async fn answer_range(
+    mut stream: Box<dyn weaver_tunnel::TunnelStream>,
+    body: Arc<[u8]>,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => head.extend_from_slice(&buf[..read]),
+        }
+    }
+    asked.fetch_add(1, Ordering::SeqCst);
+    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    let range = head.split("range: bytes=").nth(1).unwrap();
+    let (from, to) = range.lines().next().unwrap().split_once('-').unwrap();
+    let (from, to): (usize, usize) = (from.parse().unwrap(), to.trim().parse().unwrap());
+    let part = &body[from..=to];
+    let mut answer = format!(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n\
+         Content-Range: bytes {from}-{to}/{}\r\nConnection: close\r\n\r\n",
+        part.len(),
+        body.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(part);
+    let _ = stream.write_all(&answer).await;
+    let _ = stream.shutdown().await;
+}
+
+// A torrent on I2P with no peer downloads whole from its web seed on I2P,
+// over its route's I2P hop: the seed is named to the router as it is, and no
+// resolver is asked. Its web seed off I2P, listed first, is never reached.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_on_i2p_downloads_from_its_web_seed_on_i2p_alone() {
+    use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
+    use weaver_tunnel::TunnelProvider;
+
+    const PIECES: usize = 4;
+    let lookups = host_lookups();
+    let bridge = SamBridgeDouble::new();
+    let port = bridge.listen().await;
+    let site = I2pTunnelProvider::new(
+        SamBridge {
+            host: "127.0.0.1".into(),
+            port: 7656,
+        },
+        I2pSessionOptions::default(),
+        bridge.transport(),
+    );
+    site.prepare().await.unwrap();
+    bridge.add_name("files.i2p", site.local_destination().unwrap());
+
+    let content = tempfile::tempdir().unwrap();
+    let file = content.path().join("payload.bin");
+    let bytes: Vec<u8> = (0..(3 * 16 * 1024 + 777u32))
+        .map(|at| (at * 13 % 251) as u8)
+        .collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // The router refuses a stream no accept waits for, so as many wait as the
+    // file has pieces: every request the download makes at once is taken.
+    let mut serving = Vec::new();
+    for _ in 0..PIECES {
+        serving.push(serve_web_seed(
+            I2pLeg::listen(&site).await.unwrap(),
+            bytes.clone().into(),
+            Arc::clone(&asked),
+        ));
+    }
+    let at = site.local_hash().unwrap();
+    bridge
+        .wait_for(|state| state.waiting_accepts(at) == PIECES)
+        .await;
+    let off_i2p = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let off_i2p_url = format!(
+        "http://127.0.0.1:{}/payload.bin",
+        off_i2p.local_addr().unwrap().port()
+    );
+
+    let created = weaver_torrent::create_torrent(
+        weaver_torrent::SourceReads::InOrder,
+        &file,
+        CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
+            meta: weaver_torrent::TorrentMeta {
+                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
+                web_seeds: vec![off_i2p_url, "http://files.i2p/payload.bin".into()],
+                ..Default::default()
+            },
+            piece_length: Some(16 * 1024),
+            ..Default::default()
+        },
+        &weaver_torrent::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap();
+
+    let side = i2p_side(port.addr).await;
+    let fetched = tempfile::tempdir().unwrap();
+    let handle = side
+        .session
+        .add_torrent(
+            AddTorrent::from_bytes(created.torrent_bytes()),
+            Some(AddTorrentOptions {
+                output_folder: Some(fetched.path().display().to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_completed().await.unwrap();
+
+    assert_eq!(
+        std::fs::read(fetched.path().join("payload.bin")).unwrap(),
+        bytes
+    );
+    assert!(asked.load(Ordering::SeqCst) >= 1);
+    assert_eq!(handle.web_seeds().len(), 2);
+    assert_eq!(host_lookups(), lookups);
+    // A connection made to the address off I2P would be there to take.
+    let waiting = off_i2p.into_std().unwrap().accept();
+    assert_eq!(waiting.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    bridge.state(|state| {
+        assert!(state.commands().iter().any(|line| {
+            line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=files.i2p")
+        }));
+    });
+
+    side.sessions.stop_all().await;
+    side.network.shutdown().await;
+    for serving in serving {
+        serving.abort();
+    }
+    site.shutdown().await;
+}

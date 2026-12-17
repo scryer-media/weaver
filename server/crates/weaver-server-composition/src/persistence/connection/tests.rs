@@ -673,6 +673,7 @@ fn is_boolean_column(table: &str, column: &str) -> bool {
             | ("torrents", "sequential")
             | ("torrents", "first_last_piece_first")
             | ("torrents", "seed_mode")
+            | ("torrents", "i2p")
     )
 }
 
