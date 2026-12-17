@@ -62,3 +62,22 @@ export function prependOlder<T extends Keyed>(
     ...kept,
   ];
 }
+
+/**
+ * The `after` of each open page of a list read newest first: the first page
+ * has none, and each later one starts where the page before it ends now, as
+ * `nexts[i]` says page i last read. The pages stop at one whose page before
+ * has no next.
+ */
+export function chainedAfters(
+  pages: number,
+  nexts: readonly (number | null | undefined)[],
+): (number | null)[] {
+  const afters: (number | null)[] = [null];
+  for (let index = 1; index < pages; index++) {
+    const after = nexts[index - 1];
+    if (after === null || after === undefined) break;
+    afters.push(after);
+  }
+  return afters;
+}

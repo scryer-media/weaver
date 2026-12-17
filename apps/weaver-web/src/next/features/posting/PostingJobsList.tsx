@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -26,6 +27,7 @@ import { Cell, GridHeader, GridRow } from "../../components/rows";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { WV } from "../../data/palette";
 import { formatSize } from "../../data/format";
+import { chainedAfters } from "../../data/list-pages";
 import {
   POSTING_PAGE_SIZE,
   UPLOAD_FILTERS,
@@ -244,18 +246,24 @@ const STATUS_COLOR: Record<UploadJobStatus, string> = {
 
 /** One page of upload jobs: read when it opens, then whenever the list refreshes. */
 function PostingJobsPage({
+  index,
   after,
   status,
   last,
   onMore,
+  onNext,
   refresh,
   emptyAction,
 }: {
+  /** The page's place in the list, from 0. */
+  index: number;
   after: number | null;
   status: UploadFilter | null;
   /** The newest page loaded so far: it offers the next. */
   last: boolean;
-  onMore: (after: number) => void;
+  onMore: () => void;
+  /** Where the page after this one starts, each time this page is read. */
+  onNext: (index: number, after: number | null) => void;
   /** The list's one refresh; this page reads again each time it runs. */
   refresh: RefreshFanout;
   /** What the empty list offers to start one. */
@@ -279,6 +287,9 @@ function PostingJobsPage({
   );
   const items = data?.uploadJobs.items ?? [];
   const nextAfter = data?.uploadJobs.nextAfter ?? null;
+  useEffect(() => {
+    if (data) onNext(index, nextAfter);
+  }, [data, index, nextAfter, onNext]);
   if (error && !data) {
     return (
       <EmptyState
@@ -309,10 +320,7 @@ function PostingJobsPage({
       ))}
       {last && nextAfter !== null ? (
         <div className="flex justify-center px-4 py-4">
-          <SecondaryButton
-            onClick={() => onMore(nextAfter)}
-            testId={postingIds.loadMore}
-          >
+          <SecondaryButton onClick={onMore} testId={postingIds.loadMore}>
             {t("next.posting.loadMore")}
           </SecondaryButton>
         </div>
@@ -360,24 +368,49 @@ export function PostingJobsList({
 }) {
   const t = useTranslate();
   const touch = useTouchLayout();
-  // The `after` of each page loaded: the first page has none. A new filter
-  // starts again from the first page.
+  // How many pages are open, and where the page after each one starts as
+  // that page last read it. Each page starts where the one before it ends
+  // now, so a job added or removed above it moves it along and the list
+  // stays whole, each job once. A new filter starts again from the first page.
   const [loaded, setLoaded] = useState<{
     status: UploadFilter | null;
-    afters: (number | null)[];
-  }>({ status, afters: [null] });
-  const afters = loaded.status === status ? loaded.afters : [null];
+    pages: number;
+    nexts: (number | null)[];
+  }>({ status, pages: 1, nexts: [] });
+  const current =
+    loaded.status === status ? loaded : { status, pages: 1, nexts: [] };
+  const afters = chainedAfters(current.pages, current.nexts);
+  const onNext = useCallback(
+    (index: number, next: number | null) =>
+      setLoaded((was) => {
+        const open =
+          was.status === status ? was : { status, pages: 1, nexts: [] };
+        if (open === was && was.nexts[index] === next) return was;
+        const nexts = [...open.nexts];
+        nexts[index] = next;
+        return { ...open, nexts };
+      }),
+    [status],
+  );
   // One timer and one listener for the whole list. Each loaded page is its own
   // query (its own `after`), so a refresh reads each loaded page once.
   const refresh = useMemo(() => createRefreshFanout(), []);
   useUploadRefresh(refresh.run, POSTING_LIST_REFRESH_MS);
   const pages = afters.map((after, index) => (
     <PostingJobsPage
-      key={`${status ?? ""}:${after ?? "first"}`}
+      key={`${status ?? ""}:${index}`}
       after={after}
       status={status}
       last={index === afters.length - 1}
-      onMore={(next) => setLoaded({ status, afters: [...afters, next] })}
+      onMore={() =>
+        setLoaded({
+          status,
+          pages: afters.length + 1,
+          nexts: current.nexts,
+        })
+      }
+      index={index}
+      onNext={onNext}
       refresh={refresh}
       emptyAction={emptyAction}
     />

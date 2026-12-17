@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  chainedAfters,
   extendKept,
   LIST_PAGE_SIZE,
   prependOlder,
@@ -81,4 +82,20 @@ test("a snapshot that moved past the kept events leaves no hole", () => {
     ids(joined),
     Array.from({ length: 299 }, (_, index) => index + 1),
   );
+});
+
+// Upload jobs, newest first: a job added above the second page moves its
+// start along, so the job that slid off the first page is not lost.
+test("each open page starts where the page before it ends now", () => {
+  assert.deepEqual(chainedAfters(1, []), [null]);
+  // Pages 100 to 51 and 50 to 1: the second starts after 51.
+  assert.deepEqual(chainedAfters(2, [51, null]), [null, 51]);
+  // Job 101 arrives: the first page now ends at 52, and the second follows.
+  assert.deepEqual(chainedAfters(2, [52, 2]), [null, 52]);
+});
+
+test("pages past one that has no next are not shown", () => {
+  assert.deepEqual(chainedAfters(3, [51, null]), [null, 51]);
+  assert.deepEqual(chainedAfters(3, [null, 10]), [null]);
+  assert.deepEqual(chainedAfters(2, []), [null]);
 });
