@@ -76,11 +76,24 @@ pub trait Inbound: Send + Sync {
     async fn bind_datagrams(&self, port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError>;
 }
 
+/// Who an accepted connection came from, on a leg whose peers have no
+/// socket address. A peer that has one is `Dialed::peer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerIdentity {
+    /// The hash of the peer's I2P destination.
+    I2p(crate::i2p::DestinationHash),
+}
+
 #[async_trait::async_trait]
 pub trait InboundListener: Send + Sync {
     // The address peers reach inside the tunnel, now.
     fn local_addr(&self) -> SocketAddr;
     async fn accept(&self) -> Result<Dialed, TunnelError>;
+    // As `accept`, with the peer's identity where its leg names it other
+    // than by address. Every other leg names none.
+    async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
+        Ok((self.accept().await?, None))
+    }
     // What the gateway last said of the port it forwards, for a listener
     // whose gateway forwards one on request.
     fn mapping(&self) -> Option<watch::Receiver<PortMapping>> {
@@ -130,6 +143,11 @@ impl InboundListener for RungListener {
         let mut accepted = self.listener.accept().await?;
         accepted.path.rung = Some(self.rung);
         Ok(accepted)
+    }
+    async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
+        let (mut accepted, peer) = self.listener.accept_identified().await?;
+        accepted.path.rung = Some(self.rung);
+        Ok((accepted, peer))
     }
     fn mapping(&self) -> Option<watch::Receiver<PortMapping>> {
         self.listener.mapping()

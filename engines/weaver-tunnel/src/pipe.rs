@@ -29,7 +29,7 @@ mod sockets;
 mod socks5_udp;
 pub use buffers::{USENET_SEND_BYTES, set_usenet_receive_bytes, socket_buffers};
 pub use inbound::{
-    Inbound, InboundListener, LISTEN_BACKLOG, PortForwarding, PortMapping, gateway_of,
+    Inbound, InboundListener, LISTEN_BACKLOG, PeerIdentity, PortForwarding, PortMapping, gateway_of,
 };
 pub use sockets::{
     Demand, Refused, SIDE_CLASSES, SIDES, SessionSockets, SocketBudget, SocketClass, SocketDivider,

@@ -15,6 +15,7 @@ pub mod dns;
 pub mod egress;
 pub mod endpoint_names;
 pub mod fault;
+pub mod i2p;
 pub mod metrics;
 pub mod pipe;
 pub mod resolution;
@@ -39,6 +40,8 @@ mod fixtures;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     pub use crate::fixtures::*;
+    // A SAM bridge in process, for I2P legs.
+    pub use crate::i2p::fixture as sam;
     #[cfg(feature = "test-support")]
     #[path = "http_client.rs"]
     pub mod http_client;

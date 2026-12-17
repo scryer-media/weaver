@@ -1,0 +1,25 @@
+// An I2P leg for the routing layer: a client of an I2P router's SAM v3.1
+// bridge, seen through the crate's leg seams (`TunnelProvider` for
+// streams out, `Inbound` for streams in).
+//
+// The bridge is reached through the transport the leg is given, as an SSH
+// leg reaches its server. Only `.i2p` names are dialled, and they are looked
+// up at the router.
+mod codec;
+mod options;
+mod provider;
+mod sam;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
+
+#[cfg(test)]
+mod tests;
+
+pub use codec::{
+    Destination, DestinationError, DestinationHash, base32_decode_hash, base32_encode,
+    base64_decode, base64_encode, sha256,
+};
+pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
+pub use provider::{I2pTunnelProvider, MAX_NAME, NAME_CACHE, SamBridge};
+pub use sam::MAX_LINE;
