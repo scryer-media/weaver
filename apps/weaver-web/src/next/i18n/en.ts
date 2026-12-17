@@ -1244,6 +1244,31 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "External",
   "next.proxies.i2pModeBuiltIn": "Built-in",
+  "next.i2p.shared": "Shared I2P router",
+  "next.i2p.list": "I2P starter list",
+  "next.i2p.dnsHelp":
+    "Save the same custom DNS profile on the proxy and router before importing a list.",
+  "next.i2p.signers": "Trusted signers",
+  "next.i2p.names": "Local I2P names",
+  "next.i2p.trust":
+    "I verified this file independently. Replace all sources and signers and update the listed names.",
+  "next.i2p.invalid": "Choose a valid UTF-8 JSON list up to 1 MiB.",
+  "next.i2p.revoke": "Remove all sources and signers",
+  "next.i2p.routers": "Known routers",
+  "next.i2p.sockets": "Saved socket limit",
+  "next.i2p.addresses": "I2P addresses",
+  "next.i2p.reachability": "Reachability",
+  "next.i2p.published": "Published",
+  "next.i2p.firewalled": "Firewalled",
+  "next.i2p.endpoint": "Public IP and port",
+  "next.i2p.rebind": "Bind to the current route again",
+  "next.i2p.relay": "Relaying",
+  "next.i2p.risk":
+    "Relaying publishes your endpoint and carries other people’s traffic. It requires an inbound route.",
+  "next.i2p.drain": "Shutdown grace period",
+  "next.i2p.clearRouters": "Clear known routers",
+  "next.i2p.clearHistory": "Clear router history",
+  "next.i2p.resetIdentity": "Reset identity and port",
   "next.proxies.i2pTunnels": "I2P tunnels",
   "next.proxies.i2pInboundQuantity": "Inbound tunnels",
   "next.proxies.i2pOutboundQuantity": "Outbound tunnels",
@@ -2219,7 +2244,9 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "This Weaver has no built-in I2P router.",
+    "The built-in I2P router is unavailable on this route.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "All built-in I2P proxies must use the same egress, proxy chain and DNS profile for bootstrap.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "An I2P proxy takes no credentials.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3105,7 +3132,7 @@ export const nextEn: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "The I2P router's SAM bridge refused or ended the session.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "This Weaver has no built-in I2P router.",
+    "The built-in I2P router is unavailable on this route.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "The proxy is disabled or could not be set up.",
   "next.proxyFault.STREAM_FAILED":
@@ -3467,6 +3494,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Piece size",
   "next.posting.torrent.pieces": "Pieces",
   "next.posting.torrent.private": "Private",
+  "next.posting.torrent.i2p": "I2P torrent",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Web seeds",
   "next.posting.torrent.notUrl":

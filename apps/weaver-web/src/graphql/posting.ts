@@ -202,6 +202,23 @@ export const CREATE_POSTING_JOB_MUTATION = gql`
   }
 `;
 
+export const I2P_TORRENT_AVAILABLE_QUERY = gql`
+  query I2pTorrentAvailable {
+    i2pTorrentAvailable
+  }
+`;
+
+export const I2P_TORRENT_NAMES_QUERY = gql`
+  query I2pTorrentNames($after: String) {
+    i2pNames(after: $after, limit: 16) {
+      items {
+        name
+      }
+      more
+    }
+  }
+`;
+
 /** What a torrent job would make: its files listed and its pieces laid out. */
 export const TORRENT_CREATE_PLAN_QUERY = gql`
   query TorrentCreatePlan($input: TorrentJobInput!) {

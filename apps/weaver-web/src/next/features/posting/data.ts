@@ -659,6 +659,7 @@ export interface TorrentJobDraft {
   private: boolean;
   /** One URL per line; a blank line starts the next tier. */
   trackers: string;
+  i2pOnly?: boolean;
   /** One URL per line. */
   webSeeds: string;
   comment: string;
@@ -709,13 +710,25 @@ export function parseLines(text: string): string[] {
  * The lines, counted from 1 as shown, whose text is not a URL the server
  * takes. Blank lines are skipped, not counted out.
  */
-export function badUrlLines(text: string): number[] {
+export function badUrlLines(text: string, i2pOnly = false): number[] {
   const bad: number[] = [];
   text.split(/\r?\n/).forEach((line, at) => {
     const url = line.trim();
     if (url === "") return;
     try {
-      new URL(url);
+      const parsed = new URL(url);
+      if (
+        i2pOnly &&
+        (!/^https?:$/.test(parsed.protocol) ||
+          parsed.username ||
+          parsed.password ||
+          !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+i2p$/.test(
+            parsed.hostname,
+          ) ||
+          (/(^|\.)b32\.i2p$/.test(parsed.hostname) &&
+            !/^[a-z2-7]{51}[aq]\.b32\.i2p$/.test(parsed.hostname)))
+      )
+        bad.push(at + 1);
     } catch {
       bad.push(at + 1);
     }
@@ -726,7 +739,7 @@ export function badUrlLines(text: string): number[] {
 /** The torrent job input the plan and the create take: only what the draft sets. */
 export function torrentInput(draft: TorrentJobDraft) {
   const trackers = parseTrackerTiers(draft.trackers);
-  const webSeeds = parseLines(draft.webSeeds);
+  const webSeeds = draft.i2pOnly ? [] : parseLines(draft.webSeeds);
   const comment = draft.comment.trim();
   const source = draft.source.trim();
   return {
@@ -737,6 +750,7 @@ export function torrentInput(draft: TorrentJobDraft) {
     ignoreDotfiles: draft.ignoreDotfiles,
     startSeeding: draft.startSeeding,
     ...(trackers.length > 0 ? { trackers } : {}),
+    ...(draft.i2pOnly ? { i2pOnly: true } : {}),
     ...(webSeeds.length > 0 ? { webSeeds } : {}),
     ...(comment !== "" ? { comment } : {}),
     ...(source !== "" ? { source } : {}),

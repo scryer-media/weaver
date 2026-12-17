@@ -1230,6 +1230,31 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.i2pMode": "라우터",
   "next.proxies.i2pModeExternal": "외부",
   "next.proxies.i2pModeBuiltIn": "내장",
+  "next.i2p.shared": "공유 I2P 라우터",
+  "next.i2p.list": "I2P 시작 목록",
+  "next.i2p.dnsHelp":
+    "가져오기 전에 같은 사용자 지정 DNS 프로필을 프록시와 라우터에 저장하세요.",
+  "next.i2p.signers": "신뢰하는 서명자",
+  "next.i2p.names": "로컬 I2P 이름",
+  "next.i2p.trust":
+    "이 파일을 별도로 확인했습니다. 모든 출처와 서명자를 교체하고 목록의 이름을 업데이트합니다.",
+  "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",
+  "next.i2p.revoke": "모든 출처와 서명자 삭제",
+  "next.i2p.routers": "알려진 라우터",
+  "next.i2p.sockets": "저장된 소켓 한도",
+  "next.i2p.addresses": "I2P 주소",
+  "next.i2p.reachability": "접근 가능 여부",
+  "next.i2p.published": "공개",
+  "next.i2p.firewalled": "방화벽 내부",
+  "next.i2p.endpoint": "공인 IP와 포트",
+  "next.i2p.rebind": "현재 경로에 다시 연결",
+  "next.i2p.relay": "중계",
+  "next.i2p.risk":
+    "중계는 내 주소를 공개하고 다른 사용자의 트래픽을 전달합니다. 수신 경로가 필요합니다.",
+  "next.i2p.drain": "종료 유예 시간",
+  "next.i2p.clearRouters": "알려진 라우터 지우기",
+  "next.i2p.clearHistory": "라우터 기록 지우기",
+  "next.i2p.resetIdentity": "식별 정보와 포트 초기화",
   "next.proxies.i2pTunnels": "I2P 터널",
   "next.proxies.i2pInboundQuantity": "수신 터널 수",
   "next.proxies.i2pOutboundQuantity": "송신 터널 수",
@@ -2213,7 +2238,9 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
+    "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "내장 I2P를 사용하는 모든 프록시는 동일한 송신 인터페이스, 프록시 체인 및 시작용 DNS 프로필을 사용해야 합니다.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3102,7 +3129,7 @@ export const nextKo: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 라우터의 SAM 브리지가 세션을 거부하거나 종료했습니다.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
+    "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "프록시가 비활성화되었거나 설정할 수 없습니다.",
   "next.proxyFault.STREAM_FAILED": "프록시를 통한 연결이 열린 뒤 실패했습니다.",
@@ -3462,6 +3489,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "조각 크기",
   "next.posting.torrent.pieces": "조각",
   "next.posting.torrent.private": "비공개",
+  "next.posting.torrent.i2p": "I2P 토렌트",
   "next.posting.torrent.trackers": "트래커",
   "next.posting.torrent.webSeeds": "웹 시드",
   "next.posting.torrent.notUrl":

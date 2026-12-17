@@ -1253,6 +1253,32 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pMode": "ルーター",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内蔵",
+  "next.i2p.shared": "共有 I2P ルーター",
+  "next.i2p.list": "I2P 初期リスト",
+  "next.i2p.dnsHelp":
+    "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
+  "next.i2p.signers": "信頼する署名者",
+  "next.i2p.names": "ローカル I2P 名",
+  "next.i2p.trust":
+    "このファイルを独自に確認しました。すべての取得元と署名者を置き換え、記載された名前を更新します。",
+  "next.i2p.invalid":
+    "1 MiB 以下の有効な UTF-8 JSON リストを選択してください。",
+  "next.i2p.revoke": "取得元と署名者をすべて削除",
+  "next.i2p.routers": "既知のルーター",
+  "next.i2p.sockets": "保存済みソケット上限",
+  "next.i2p.addresses": "I2P アドレス",
+  "next.i2p.reachability": "到達性",
+  "next.i2p.published": "公開",
+  "next.i2p.firewalled": "ファイアウォール内",
+  "next.i2p.endpoint": "公開 IP とポート",
+  "next.i2p.rebind": "現在の経路に再度関連付ける",
+  "next.i2p.relay": "中継",
+  "next.i2p.risk":
+    "中継では接続先を公開し、他の利用者の通信を転送します。受信経路が必要です。",
+  "next.i2p.drain": "停止時の猶予時間",
+  "next.i2p.clearRouters": "既知のルーターを消去",
+  "next.i2p.clearHistory": "ルーター履歴を消去",
+  "next.i2p.resetIdentity": "識別情報とポートをリセット",
   "next.proxies.i2pTunnels": "I2P トンネル",
   "next.proxies.i2pInboundQuantity": "受信トンネル数",
   "next.proxies.i2pOutboundQuantity": "送信トンネル数",
@@ -2261,7 +2287,9 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3170,7 +3198,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":
@@ -3540,6 +3568,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "ピースサイズ",
   "next.posting.torrent.pieces": "ピース",
   "next.posting.torrent.private": "プライベート",
+  "next.posting.torrent.i2p": "I2P トレント",
   "next.posting.torrent.trackers": "トラッカー",
   "next.posting.torrent.webSeeds": "ウェブシード",
   "next.posting.torrent.notUrl":

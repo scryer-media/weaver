@@ -1293,6 +1293,31 @@ export const nextDe: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Integriert",
+  "next.i2p.shared": "Gemeinsamer I2P-Router",
+  "next.i2p.list": "I2P-Startliste",
+  "next.i2p.dnsHelp":
+    "Speichere vor dem Import dasselbe eigene DNS-Profil für Proxy und Router.",
+  "next.i2p.signers": "Vertrauenswürdige Unterzeichner",
+  "next.i2p.names": "Lokale I2P-Namen",
+  "next.i2p.trust":
+    "Ich habe diese Datei unabhängig geprüft. Alle Quellen und Unterzeichner ersetzen und die aufgeführten Namen aktualisieren.",
+  "next.i2p.invalid": "Wähle eine gültige UTF-8-JSON-Liste bis 1 MiB.",
+  "next.i2p.revoke": "Alle Quellen und Unterzeichner entfernen",
+  "next.i2p.routers": "Bekannte Router",
+  "next.i2p.sockets": "Gespeichertes Socket-Limit",
+  "next.i2p.addresses": "I2P-Adressen",
+  "next.i2p.reachability": "Erreichbarkeit",
+  "next.i2p.published": "Veröffentlicht",
+  "next.i2p.firewalled": "Hinter Firewall",
+  "next.i2p.endpoint": "Öffentliche IP und Port",
+  "next.i2p.rebind": "Erneut an aktuelle Route binden",
+  "next.i2p.relay": "Weiterleitung",
+  "next.i2p.risk":
+    "Die Weiterleitung veröffentlicht deinen Endpunkt und überträgt fremden Datenverkehr. Sie erfordert eine eingehende Route.",
+  "next.i2p.drain": "Wartezeit beim Beenden",
+  "next.i2p.clearRouters": "Bekannte Router löschen",
+  "next.i2p.clearHistory": "Routerverlauf löschen",
+  "next.i2p.resetIdentity": "Identität und Port zurücksetzen",
   "next.proxies.i2pTunnels": "I2P-Tunnel",
   "next.proxies.i2pInboundQuantity": "Eingehende Tunnel",
   "next.proxies.i2pOutboundQuantity": "Ausgehende Tunnel",
@@ -2321,7 +2346,9 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Eine Route, die I2P nutzt, kann nur I2P-Proxys nutzen, ohne direkten Weg.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Dieser Weaver hat keinen integrierten I2P-Router.",
+    "Der integrierte I2P-Router ist auf dieser Route nicht verfügbar.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Alle Proxys mit integriertem I2P müssen denselben Ausgang, dieselbe Proxykette und dasselbe DNS-Profil für den Start verwenden.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Ein I2P-Proxy nimmt keine Zugangsdaten.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3238,7 +3265,7 @@ export const nextDe: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Die SAM-Bridge des I2P-Routers hat die Sitzung abgelehnt oder beendet.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Dieser Weaver hat keinen integrierten I2P-Router.",
+    "Der integrierte I2P-Router ist auf dieser Route nicht verfügbar.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Der Proxy ist deaktiviert oder konnte nicht eingerichtet werden.",
   "next.proxyFault.STREAM_FAILED":
@@ -3614,6 +3641,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Größe der Teile",
   "next.posting.torrent.pieces": "Teile",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "I2P-Torrent",
   "next.posting.torrent.trackers": "Tracker",
   "next.posting.torrent.webSeeds": "Webseeds",
   "next.posting.torrent.notUrl":

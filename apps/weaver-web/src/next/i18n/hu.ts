@@ -1268,6 +1268,32 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Külső",
   "next.proxies.i2pModeBuiltIn": "Beépített",
+  "next.i2p.shared": "Közös I2P-útválasztó",
+  "next.i2p.list": "I2P-indítólista",
+  "next.i2p.dnsHelp":
+    "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
+  "next.i2p.signers": "Megbízható aláírók",
+  "next.i2p.names": "Helyi I2P-nevek",
+  "next.i2p.trust":
+    "A fájlt függetlenül ellenőriztem. Az összes forrás és aláíró cseréje és a felsorolt nevek frissítése.",
+  "next.i2p.invalid":
+    "Válasszon érvényes UTF-8 JSON-listát legfeljebb 1 MiB méretben.",
+  "next.i2p.revoke": "Összes forrás és aláíró törlése",
+  "next.i2p.routers": "Ismert útválasztók",
+  "next.i2p.sockets": "Mentett foglalatkorlát",
+  "next.i2p.addresses": "I2P-címek",
+  "next.i2p.reachability": "Elérhetőség",
+  "next.i2p.published": "Közzétett",
+  "next.i2p.firewalled": "Tűzfal mögött",
+  "next.i2p.endpoint": "Nyilvános IP és port",
+  "next.i2p.rebind": "Újbóli kötés az aktuális útvonalhoz",
+  "next.i2p.relay": "Továbbítás",
+  "next.i2p.risk":
+    "A továbbítás közzéteszi a végpontját, és mások forgalmát továbbítja. Bejövő útvonal szükséges.",
+  "next.i2p.drain": "Leállítási türelmi idő",
+  "next.i2p.clearRouters": "Ismert útválasztók törlése",
+  "next.i2p.clearHistory": "Útválasztó előzményeinek törlése",
+  "next.i2p.resetIdentity": "Azonosító és port alaphelyzetbe állítása",
   "next.proxies.i2pTunnels": "I2P-alagutak",
   "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
   "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
@@ -2278,7 +2304,9 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3188,7 +3216,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Az I2P-router SAM-hídja elutasította vagy lezárta a munkamenetet.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "A proxy le van tiltva, vagy nem sikerült beállítani.",
   "next.proxyFault.STREAM_FAILED":
@@ -3559,6 +3587,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Szeletméret",
   "next.posting.torrent.pieces": "Szeletek",
   "next.posting.torrent.private": "Privát",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Trackerek",
   "next.posting.torrent.webSeeds": "Webes seedek",
   "next.posting.torrent.notUrl":

@@ -1282,6 +1282,31 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pMode": "Рутер",
   "next.proxies.i2pModeExternal": "Спољни",
   "next.proxies.i2pModeBuiltIn": "Уграђени",
+  "next.i2p.shared": "Дељени I2P рутер",
+  "next.i2p.list": "Почетни I2P списак",
+  "next.i2p.dnsHelp":
+    "Пре увоза сачувајте исти прилагођени DNS профил за прокси и рутер.",
+  "next.i2p.signers": "Поуздани потписници",
+  "next.i2p.names": "Локална I2P имена",
+  "next.i2p.trust":
+    "Потврђујем независну проверу датотеке. Замени све изворе и потписнике и ажурирај наведена имена.",
+  "next.i2p.invalid": "Изаберите исправан JSON списак у UTF-8 до 1 MiB.",
+  "next.i2p.revoke": "Уклони све изворе и потписнике",
+  "next.i2p.routers": "Познати рутери",
+  "next.i2p.sockets": "Сачувано ограничење сокета",
+  "next.i2p.addresses": "I2P адресе",
+  "next.i2p.reachability": "Доступност",
+  "next.i2p.published": "Објављен",
+  "next.i2p.firewalled": "Иза заштитног зида",
+  "next.i2p.endpoint": "Јавна IP адреса и порт",
+  "next.i2p.rebind": "Поново вежи за тренутну руту",
+  "next.i2p.relay": "Прослеђивање",
+  "next.i2p.risk":
+    "Прослеђивање објављује вашу адресу и преноси туђи саобраћај. Потребна је долазна рута.",
+  "next.i2p.drain": "Време за гашење",
+  "next.i2p.clearRouters": "Обриши познате рутере",
+  "next.i2p.clearHistory": "Обриши историју рутера",
+  "next.i2p.resetIdentity": "Ресетуј идентитет и порт",
   "next.proxies.i2pTunnels": "I2P тунели",
   "next.proxies.i2pInboundQuantity": "Долазни тунели",
   "next.proxies.i2pOutboundQuantity": "Одлазни тунели",
@@ -2286,7 +2311,9 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Овај Weaver нема уграђени I2P рутер.",
+    "Уграђени I2P рутер није доступан на овој рути.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Сви проксији са уграђеним I2P морају користити исти излаз, ланац проксија и DNS профил за покретање.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3185,7 +3212,7 @@ export const nextSr: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "SAM мост I2P рутера је одбио или завршио сесију.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Овај Weaver нема уграђени I2P рутер.",
+    "Уграђени I2P рутер није доступан на овој рути.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси је искључен или није могао да се постави.",
   "next.proxyFault.STREAM_FAILED": "Веза кроз прокси је пала након отварања.",
@@ -3551,6 +3578,7 @@ export const nextSr: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Величина дела",
   "next.posting.torrent.pieces": "Делови",
   "next.posting.torrent.private": "Приватни",
+  "next.posting.torrent.i2p": "I2P торент",
   "next.posting.torrent.trackers": "Трекери",
   "next.posting.torrent.webSeeds": "Веб извори",
   "next.posting.torrent.notUrl":

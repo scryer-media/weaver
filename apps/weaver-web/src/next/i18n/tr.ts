@@ -1256,6 +1256,32 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pMode": "Yönlendirici",
   "next.proxies.i2pModeExternal": "Harici",
   "next.proxies.i2pModeBuiltIn": "Yerleşik",
+  "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
+  "next.i2p.list": "I2P başlangıç listesi",
+  "next.i2p.dnsHelp":
+    "İçe aktarmadan önce aynı özel DNS profilini hem vekil sunucuda hem de yönlendiricide kaydedin.",
+  "next.i2p.signers": "Güvenilir imzalayanlar",
+  "next.i2p.names": "Yerel I2P adları",
+  "next.i2p.trust":
+    "Bu dosyayı bağımsız olarak doğruladım. Tüm kaynakları ve imzalayanları değiştir ve listedeki adları güncelle.",
+  "next.i2p.invalid":
+    "En fazla 1 MiB boyutunda geçerli bir UTF-8 JSON listesi seçin.",
+  "next.i2p.revoke": "Tüm kaynakları ve imzalayanları kaldır",
+  "next.i2p.routers": "Bilinen yönlendiriciler",
+  "next.i2p.sockets": "Kayıtlı soket sınırı",
+  "next.i2p.addresses": "I2P adresleri",
+  "next.i2p.reachability": "Erişilebilirlik",
+  "next.i2p.published": "Yayımlanmış",
+  "next.i2p.firewalled": "Güvenlik duvarı arkasında",
+  "next.i2p.endpoint": "Genel IP ve bağlantı noktası",
+  "next.i2p.rebind": "Geçerli rotaya yeniden bağla",
+  "next.i2p.relay": "Aktarma",
+  "next.i2p.risk":
+    "Aktarma uç noktanızı yayımlar ve başkalarının trafiğini taşır. Gelen bağlantı rotası gerektirir.",
+  "next.i2p.drain": "Kapanış bekleme süresi",
+  "next.i2p.clearRouters": "Bilinen yönlendiricileri temizle",
+  "next.i2p.clearHistory": "Yönlendirici geçmişini temizle",
+  "next.i2p.resetIdentity": "Kimliği ve bağlantı noktasını sıfırla",
   "next.proxies.i2pTunnels": "I2P tünelleri",
   "next.proxies.i2pInboundQuantity": "Gelen tüneller",
   "next.proxies.i2pOutboundQuantity": "Giden tüneller",
@@ -2254,7 +2280,9 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
+    "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Yerleşik I2P kullanan tüm vekil sunucular aynı çıkışı, vekil sunucu zincirini ve başlangıç DNS profilini kullanmalıdır.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3146,7 +3174,7 @@ export const nextTr: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P yönlendiricisinin SAM köprüsü oturumu reddetti veya sonlandırdı.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
+    "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
   "next.proxyFault.PROXY_UNAVAILABLE": "Proksi devre dışı ya da kurulamadı.",
   "next.proxyFault.STREAM_FAILED":
     "Proksi üzerinden bağlantı açıldıktan sonra başarısız oldu.",
@@ -3512,6 +3540,7 @@ export const nextTr: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Parça boyutu",
   "next.posting.torrent.pieces": "Parçalar",
   "next.posting.torrent.private": "Özel",
+  "next.posting.torrent.i2p": "I2P torrenti",
   "next.posting.torrent.trackers": "İzleyiciler",
   "next.posting.torrent.webSeeds": "Web gönderimleri",
   "next.posting.torrent.notUrl":

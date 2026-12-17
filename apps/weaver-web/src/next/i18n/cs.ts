@@ -1276,6 +1276,31 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Externí",
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
+  "next.i2p.shared": "Sdílený směrovač I2P",
+  "next.i2p.list": "Počáteční seznam I2P",
+  "next.i2p.dnsHelp":
+    "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
+  "next.i2p.signers": "Důvěryhodní podepisující",
+  "next.i2p.names": "Místní názvy I2P",
+  "next.i2p.trust":
+    "Potvrzuji nezávislé ověření souboru. Nahradit všechny zdroje a podepisující a aktualizovat uvedené názvy.",
+  "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
+  "next.i2p.revoke": "Odstranit všechny zdroje a podepisující",
+  "next.i2p.routers": "Známé směrovače",
+  "next.i2p.sockets": "Uložený limit soketů",
+  "next.i2p.addresses": "Adresy I2P",
+  "next.i2p.reachability": "Dosažitelnost",
+  "next.i2p.published": "Zveřejněný",
+  "next.i2p.firewalled": "Za firewallem",
+  "next.i2p.endpoint": "Veřejná IP a port",
+  "next.i2p.rebind": "Znovu svázat s aktuální trasou",
+  "next.i2p.relay": "Předávání",
+  "next.i2p.risk":
+    "Předávání zveřejní vaši adresu a přenáší cizí provoz. Vyžaduje příchozí trasu.",
+  "next.i2p.drain": "Lhůta pro vypnutí",
+  "next.i2p.clearRouters": "Vymazat známé směrovače",
+  "next.i2p.clearHistory": "Vymazat historii směrovače",
+  "next.i2p.resetIdentity": "Obnovit identitu a port",
   "next.proxies.i2pTunnels": "Tunely I2P",
   "next.proxies.i2pInboundQuantity": "Příchozí tunely",
   "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
@@ -2281,7 +2306,9 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3181,7 +3208,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Most SAM routeru I2P relaci odmítl nebo ukončil.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy je vypnutá nebo ji nebylo možné nastavit.",
   "next.proxyFault.STREAM_FAILED": "Připojení přes proxy po otevření selhalo.",
@@ -3546,6 +3573,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Velikost části",
   "next.posting.torrent.pieces": "Části",
   "next.posting.torrent.private": "Soukromý",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Webové seedy",
   "next.posting.torrent.notUrl":

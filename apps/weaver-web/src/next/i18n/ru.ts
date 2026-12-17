@@ -1316,6 +1316,32 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.i2pMode": "Маршрутизатор",
   "next.proxies.i2pModeExternal": "Внешний",
   "next.proxies.i2pModeBuiltIn": "Встроенный",
+  "next.i2p.shared": "Общий маршрутизатор I2P",
+  "next.i2p.list": "Начальный список I2P",
+  "next.i2p.dnsHelp":
+    "Перед импортом сохраните одинаковый пользовательский профиль DNS для прокси и маршрутизатора.",
+  "next.i2p.signers": "Доверенные подписанты",
+  "next.i2p.names": "Локальные имена I2P",
+  "next.i2p.trust":
+    "Подтверждаю независимую проверку файла. Заменить все источники и подписантов и обновить указанные имена.",
+  "next.i2p.invalid":
+    "Выберите корректный список JSON в UTF-8 размером до 1 МиБ.",
+  "next.i2p.revoke": "Удалить все источники и подписантов",
+  "next.i2p.routers": "Известные маршрутизаторы",
+  "next.i2p.sockets": "Сохранённый лимит сокетов",
+  "next.i2p.addresses": "Адреса I2P",
+  "next.i2p.reachability": "Доступность",
+  "next.i2p.published": "Опубликован",
+  "next.i2p.firewalled": "За межсетевым экраном",
+  "next.i2p.endpoint": "Публичный IP и порт",
+  "next.i2p.rebind": "Заново привязать к текущему маршруту",
+  "next.i2p.relay": "Ретрансляция",
+  "next.i2p.risk":
+    "Ретрансляция публикует ваш адрес и передаёт чужой трафик. Нужен входящий маршрут.",
+  "next.i2p.drain": "Время на остановку",
+  "next.i2p.clearRouters": "Очистить список маршрутизаторов",
+  "next.i2p.clearHistory": "Очистить историю маршрутизатора",
+  "next.i2p.resetIdentity": "Сбросить идентификатор и порт",
   "next.proxies.i2pTunnels": "Туннели I2P",
   "next.proxies.i2pInboundQuantity": "Входящие туннели",
   "next.proxies.i2pOutboundQuantity": "Исходящие туннели",
@@ -2334,7 +2360,9 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут с I2P может использовать только прокси I2P, без прямого пути.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "В этом Weaver нет встроенного маршрутизатора I2P.",
+    "Встроенный маршрутизатор I2P недоступен на этом маршруте.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Все прокси со встроенным I2P должны использовать один и тот же выход, одну цепочку прокси и один профиль DNS для начальной загрузки.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Прокси I2P не принимает учётные данные.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3243,7 +3271,7 @@ export const nextRu: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Мост SAM маршрутизатора I2P отклонил или завершил сеанс.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "В этом Weaver нет встроенного маршрутизатора I2P.",
+    "Встроенный маршрутизатор I2P недоступен на этом маршруте.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси отключён или его не удалось настроить.",
   "next.proxyFault.STREAM_FAILED":
@@ -3614,6 +3642,7 @@ export const nextRu: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Размер части",
   "next.posting.torrent.pieces": "Части",
   "next.posting.torrent.private": "Частный",
+  "next.posting.torrent.i2p": "Торрент I2P",
   "next.posting.torrent.trackers": "Трекеры",
   "next.posting.torrent.webSeeds": "Веб-сиды",
   "next.posting.torrent.notUrl":

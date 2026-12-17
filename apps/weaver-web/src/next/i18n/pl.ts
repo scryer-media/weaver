@@ -1349,6 +1349,31 @@ export const nextPl: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Zewnętrzny",
   "next.proxies.i2pModeBuiltIn": "Wbudowany",
+  "next.i2p.shared": "Współdzielony router I2P",
+  "next.i2p.list": "Lista startowa I2P",
+  "next.i2p.dnsHelp":
+    "Przed importem zapisz ten sam własny profil DNS dla proxy i routera.",
+  "next.i2p.signers": "Zaufani podpisujący",
+  "next.i2p.names": "Lokalne nazwy I2P",
+  "next.i2p.trust":
+    "Potwierdzam niezależną weryfikację pliku. Zastąp wszystkie źródła i podpisujących oraz zaktualizuj wymienione nazwy.",
+  "next.i2p.invalid": "Wybierz poprawną listę JSON w UTF-8 do 1 MiB.",
+  "next.i2p.revoke": "Usuń wszystkie źródła i podpisujących",
+  "next.i2p.routers": "Znane routery",
+  "next.i2p.sockets": "Zapisany limit gniazd",
+  "next.i2p.addresses": "Adresy I2P",
+  "next.i2p.reachability": "Dostępność",
+  "next.i2p.published": "Opublikowany",
+  "next.i2p.firewalled": "Za zaporą",
+  "next.i2p.endpoint": "Publiczny IP i port",
+  "next.i2p.rebind": "Ponownie powiąż z bieżącą trasą",
+  "next.i2p.relay": "Przekazywanie",
+  "next.i2p.risk":
+    "Przekazywanie ujawnia Twój adres i przesyła ruch innych osób. Wymaga trasy przychodzącej.",
+  "next.i2p.drain": "Czas na zamknięcie",
+  "next.i2p.clearRouters": "Wyczyść znane routery",
+  "next.i2p.clearHistory": "Wyczyść historię routera",
+  "next.i2p.resetIdentity": "Zresetuj tożsamość i port",
   "next.proxies.i2pTunnels": "Tunele I2P",
   "next.proxies.i2pInboundQuantity": "Tunele przychodzące",
   "next.proxies.i2pOutboundQuantity": "Tunele wychodzące",
@@ -2384,7 +2409,9 @@ export const nextPl: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Ten Weaver nie ma wbudowanego routera I2P.",
+    "Wbudowany router I2P jest niedostępny na tej trasie.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Wszystkie proxy z wbudowanym I2P muszą używać tego samego wyjścia, łańcucha proxy i profilu DNS do rozruchu.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Serwer proxy I2P nie przyjmuje danych logowania.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3305,7 +3332,7 @@ export const nextPl: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Most SAM routera I2P odrzucił lub zakończył sesję.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Ten Weaver nie ma wbudowanego routera I2P.",
+    "Wbudowany router I2P jest niedostępny na tej trasie.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy jest wyłączone lub nie udało się go skonfigurować.",
   "next.proxyFault.STREAM_FAILED":
@@ -3673,6 +3700,7 @@ export const nextPl: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Rozmiar części",
   "next.posting.torrent.pieces": "Części",
   "next.posting.torrent.private": "Prywatny",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Seedy sieciowe",
   "next.posting.torrent.notUrl":

@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { useState } from "react";
+import { useClient, useMutation, useQuery } from "urql";
+import {
+  I2P_CLEAR_HISTORY_MUTATION,
+  I2P_CLEAR_ROUTERS_MUTATION,
+  I2P_RESET_MUTATION,
+  I2P_SAVE_MUTATION,
+  I2P_SETTINGS_QUERY,
+  I2P_STATUS_QUERY,
+} from "@/graphql/i2p";
+import { useTranslate } from "@/lib/context/translate-context";
+import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
+import {
+  compatibleDns,
+  settingsPatch,
+  type I2pSettings,
+  type I2pStatus,
+} from "@/lib/i2p";
+import type { ProxyProfile } from "@/lib/proxies";
+import { SectionHeader } from "@/next/components/chrome";
+import { ConfirmDialog } from "@/next/components/ConfirmDialog";
+import {
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+} from "@/next/components/controls";
+import { Dialog } from "@/next/components/Dialog";
+import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
+import { testIds } from "@/next/testids";
+import { FieldRows, type FieldSpec } from "../framework";
+import { I2pNames, I2pStarterList } from "./I2pStarterList";
+
+function RouterStatus({ status }: { status: I2pStatus }) {
+  const t = useTranslate();
+  const c = status.counters;
+  return (
+    <div className="min-w-0 text-[13px]">
+      <p className="font-medium break-words">
+        {[status.state, status.reason]
+          .filter(Boolean)
+          .join(" · ")
+          .replaceAll("_", " ")}
+      </p>
+      {c && (
+        <p className="mt-1 text-wv-muted tabular-nums">
+          {t("next.i2p.routers")} {c.knownRouters} · TCP {c.tcpLinks} · UDP{" "}
+          {c.udpLinks}
+          <br />
+          {t("next.proxies.i2pInboundQuantity")} {c.inboundTunnels} ·{" "}
+          {t("next.proxies.i2pOutboundQuantity")} {c.outboundTunnels} ·{" "}
+          {t("next.i2p.relay")} {c.relayedTunnels}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function I2pRouterSettings({
+  profiles,
+  onClose,
+}: {
+  profiles: ProxyProfile[];
+  onClose: () => void;
+}) {
+  const t = useTranslate();
+  const [read, reload] = useQuery<{ i2pRouterSettings: I2pSettings }>({
+    query: I2P_SETTINGS_QUERY,
+    requestPolicy: "network-only",
+  });
+  const [status, refresh] = useQuery<{ i2pRouterStatus: I2pStatus }>({
+    query: I2P_STATUS_QUERY,
+    requestPolicy: "network-only",
+  });
+  const refreshStatus = () => refresh({ requestPolicy: "network-only" });
+  return (
+    <Dialog
+      open
+      title={`I2P · ${t("next.proxies.i2pModeBuiltIn")}`}
+      width={620}
+      testId={testIds.dialog("i2p-router")}
+      onDismiss={onClose}
+      footer={
+        <SecondaryButton onClick={onClose}>
+          {t("next.networking.close")}
+        </SecondaryButton>
+      }
+    >
+      <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        {status.error ? (
+          t("next.networking.loadFailed")
+        ) : status.data ? (
+          <RouterStatus status={status.data.i2pRouterStatus} />
+        ) : (
+          t("next.common.loading")
+        )}
+        <SecondaryButton
+          size="compact"
+          onClick={refreshStatus}
+          disabled={status.fetching}
+        >
+          {t("action.refresh")}
+        </SecondaryButton>
+      </div>
+      {read.error ? (
+        <SecondaryButton
+          onClick={() => reload({ requestPolicy: "network-only" })}
+        >
+          {t("next.networking.retry")}
+        </SecondaryButton>
+      ) : read.fetching || !read.data ? (
+        <p className="px-4 py-3 sm:px-6">{t("next.settings.loadingBody")}</p>
+      ) : (
+        <RouterForm
+          profiles={profiles}
+          initial={read.data.i2pRouterSettings}
+          refreshStatus={refreshStatus}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+function RouterForm({
+  profiles,
+  initial,
+  refreshStatus,
+}: {
+  profiles: ProxyProfile[];
+  initial: I2pSettings;
+  refreshStatus: () => void;
+}) {
+  const t = useTranslate();
+  const dns = useProxyNameProfiles();
+  const [saved, setSaved] = useState(initial);
+  const [draft, setDraft] = useState(initial);
+  const [rebind, setRebind] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
+  const [showNames, setShowNames] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [{ fetching }, saveSettings] = useMutation(I2P_SAVE_MUTATION);
+  const edit = (value: Partial<I2pSettings>) => {
+    setDraft({ ...draft, ...value });
+    setSuccess(false);
+    setError(null);
+  };
+  const input = settingsPatch(saved, draft, rebind);
+  const choices = (dns ?? []).filter(
+    (profile) => profile.id !== SYSTEM_DNS_PROFILE_ID,
+  );
+  const selected = draft.dnsProfileId;
+  const unknown =
+    selected !== null && !choices.some(({ id }) => id === selected);
+  const mismatch =
+    !compatibleDns(profiles, selected) || (dns !== undefined && unknown);
+  const save = async () => {
+    const result = await saveSettings({ input });
+    if (result.error || !result.data?.saveI2pRouterSettings) {
+      setError(
+        result.error?.graphQLErrors[0]?.message ??
+          t("next.settings.saveFailed"),
+      );
+      return;
+    }
+    const next = {
+      ...draft,
+      publicEndpoint: draft.publicEndpoint?.trim() || null,
+      socketCeiling: draft.tcpMaxLinks + draft.udpMaxLinks + 4,
+    };
+    setDraft(next);
+    setSaved(next);
+    setRebind(false);
+    setError(null);
+    setSuccess(true);
+    refreshStatus();
+  };
+
+  const toggle = (
+    id: string,
+    label: string,
+    value: boolean,
+    onChange: (value: boolean) => void,
+  ): FieldSpec => ({ id, label, control: { kind: "toggle", value, onChange } });
+  const number = (
+    id: string,
+    label: string,
+    value: number,
+    min: number,
+    max: number,
+    onChange: (value: number) => void,
+    suffix?: string,
+  ): FieldSpec => ({
+    id,
+    label,
+    control: { kind: "number", value, min, max, onChange, suffix },
+  });
+  const rate = (
+    key: "inboundKib" | "outboundKib",
+    inherit: "inheritInbound" | "inheritOutbound",
+    label: string,
+  ): FieldSpec[] => {
+    const value = draft[key];
+    const mode = draft[inherit]
+      ? "inherit"
+      : value === null
+        ? "unlimited"
+        : "limit";
+    return [
+      {
+        id: inherit,
+        label,
+        control: {
+          kind: "select",
+          value: mode,
+          options: [
+            { value: "inherit", label: t("next.seeding.leafInherit") },
+            { value: "unlimited", label: t("next.networking.unlimited") },
+            { value: "limit", label: t("next.schedules.speedSet") },
+          ],
+          onChange: (next) =>
+            edit({
+              [inherit]: next === "inherit",
+              [key]:
+                next === "unlimited"
+                  ? null
+                  : next === "limit"
+                    ? (value ?? 1024)
+                    : value,
+            }),
+        },
+      },
+      ...(mode === "limit"
+        ? [
+            number(
+              key,
+              label,
+              value!,
+              5,
+              10000000,
+              (n) => edit({ [key]: n }),
+              "KiB/s",
+            ),
+          ]
+        : []),
+    ];
+  };
+  const r = draft.relay;
+  const fields: FieldSpec[] = [
+    ...rate("inboundKib", "inheritInbound", t("next.bandwidth.downloadLimit")),
+    ...rate("outboundKib", "inheritOutbound", t("next.bandwidth.uploadLimit")),
+    number(
+      "memoryMib",
+      t("next.system.memory"),
+      draft.memoryMib,
+      64,
+      4096,
+      (memoryMib) => edit({ memoryMib }),
+      "MiB",
+    ),
+    number("tcpMaxLinks", "TCP", draft.tcpMaxLinks, 8, 2000, (tcpMaxLinks) =>
+      edit({ tcpMaxLinks }),
+    ),
+    number("udpMaxLinks", "UDP", draft.udpMaxLinks, 8, 4000, (udpMaxLinks) =>
+      edit({ udpMaxLinks }),
+    ),
+    {
+      id: "socketCeiling",
+      label: t("next.i2p.sockets"),
+      control: { kind: "static", value: saved.socketCeiling },
+    },
+    number(
+      "maxAddresses",
+      t("next.i2p.addresses"),
+      draft.maxAddresses,
+      1,
+      64,
+      (maxAddresses) => edit({ maxAddresses }),
+    ),
+    toggle("ipv4", "IPv4", draft.ipv4, (ipv4) => edit({ ipv4 })),
+    toggle("ipv6", "IPv6", draft.ipv6, (ipv6) => edit({ ipv6 })),
+    toggle(
+      "autoPort",
+      `${t("next.proxies.port")} · ${t("next.posting.pieceSizeAuto")}`,
+      draft.listenPort === null,
+      (auto) => edit({ listenPort: auto ? null : (saved.listenPort ?? 7654) }),
+    ),
+    ...(draft.listenPort === null
+      ? []
+      : [
+          number(
+            "listenPort",
+            t("next.proxies.port"),
+            draft.listenPort,
+            1024,
+            65535,
+            (listenPort) => edit({ listenPort }),
+          ),
+        ]),
+    {
+      id: "reachability",
+      label: t("next.i2p.reachability"),
+      control: {
+        kind: "select",
+        value: draft.reachability,
+        options: [
+          { value: "AUTO", label: t("next.posting.pieceSizeAuto") },
+          { value: "PUBLISHED", label: t("next.i2p.published") },
+          { value: "FIREWALLED", label: t("next.i2p.firewalled") },
+        ],
+        onChange: (value) =>
+          edit({ reachability: value as I2pSettings["reachability"] }),
+      },
+    },
+    {
+      id: "publicEndpoint",
+      label: t("next.i2p.endpoint"),
+      control: {
+        kind: "text",
+        value: draft.publicEndpoint ?? "",
+        placeholder: "IP:port",
+        onChange: (publicEndpoint) => {
+          setRebind(false);
+          edit({ publicEndpoint });
+        },
+      },
+    },
+    ...(saved.publicEndpoint && saved.publicEndpoint === draft.publicEndpoint
+      ? [
+          toggle("rebind", t("next.i2p.rebind"), rebind, (next) => {
+            setRebind(next);
+            setSuccess(false);
+          }),
+        ]
+      : []),
+    toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
+      edit({
+        relay: enabled
+          ? (saved.relay ?? {
+              family: draft.ipv4 ? "IPV4" : "IPV6",
+              sharePercent: 80,
+              maxTunnels: 1000,
+              stopAfterMs: 600000,
+            })
+          : null,
+      }),
+    ),
+  ];
+  if (r)
+    fields.push(
+      {
+        id: "relayFamily",
+        label: "IP",
+        control: {
+          kind: "select",
+          options: [
+            { value: "IPV4", label: "IPv4" },
+            { value: "IPV6", label: "IPv6" },
+          ],
+          value: r.family,
+          onChange: (value) =>
+            edit({
+              relay: { ...r, family: value === "IPV6" ? "IPV6" : "IPV4" },
+            }),
+        },
+      },
+      number(
+        "sharePercent",
+        t("next.networking.speed.bandwidth"),
+        r.sharePercent,
+        10,
+        90,
+        (sharePercent) => edit({ relay: { ...r, sharePercent } }),
+        "%",
+      ),
+      number(
+        "maxTunnels",
+        t("next.proxies.i2pTunnels"),
+        r.maxTunnels,
+        0,
+        25000,
+        (maxTunnels) => edit({ relay: { ...r, maxTunnels } }),
+      ),
+      number(
+        "stopAfterMs",
+        t("next.i2p.drain"),
+        r.stopAfterMs,
+        0,
+        600000,
+        (stopAfterMs) => edit({ relay: { ...r, stopAfterMs } }),
+        "ms",
+      ),
+    );
+  return (
+    <>
+      <SectionHeader label={t("next.i2p.shared")} sticky={false} />
+      <fieldset disabled={fetching} className="min-w-0 flex-none">
+        <FieldRows
+          fields={[
+            {
+              id: "routerDns",
+              label: "DNS · HTTPS",
+              control: {
+                kind: "select",
+                value: String(draft.dnsProfileId ?? ""),
+                options: [
+                  { value: "", label: "—" },
+                  ...choices.map(({ id, name }) => ({
+                    value: String(id),
+                    label: name,
+                  })),
+                  ...(unknown
+                    ? [
+                        {
+                          value: String(selected),
+                          label: t("next.proxies.dnsProfileNumber", {
+                            id: selected,
+                          }),
+                        },
+                      ]
+                    : []),
+                ],
+                onChange: (value) =>
+                  edit({ dnsProfileId: value ? Number(value) : null }),
+              },
+            },
+          ]}
+        />
+        <p className="px-4 py-2 text-[12.5px] text-wv-muted sm:px-6">
+          <span
+            role={mismatch ? "alert" : undefined}
+            className={mismatch ? "text-wv-error-text" : undefined}
+          >
+            {t("next.i2p.dnsHelp")}
+          </span>
+          {dns && choices.length === 0 && (
+            <span className="block">
+              {t("next.dns.nameProfiles.title")} ·{" "}
+              {t("next.rail.noneConfigured")}
+            </span>
+          )}
+        </p>
+        <details>
+          <summary className="cursor-pointer px-4 py-2 text-[13px] sm:px-6">
+            {t("next.bandwidth.limits")} · IP · {t("next.i2p.relay")}
+          </summary>
+          <FieldRows fields={fields} />
+          <p className="px-4 py-2 text-[12.5px] text-wv-secondary sm:px-6">
+            {t("next.i2p.risk")}
+          </p>
+        </details>
+        <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-3 text-[13px] sm:px-6">
+          {error && (
+            <p role="alert" className="text-wv-error-text">
+              {error}
+            </p>
+          )}
+          {success && <p role="status">{t("next.settings.saved")}</p>}
+          <PrimaryButton
+            disabled={
+              fetching ||
+              mismatch ||
+              !Object.keys(input).length ||
+              (!draft.ipv4 && !draft.ipv6)
+            }
+            onClick={() => void save()}
+          >
+            {fetching ? t("settings.saving") : t("next.settings.saveChanges")}
+          </PrimaryButton>
+        </div>
+      </fieldset>
+      <SectionHeader label={t("next.i2p.list")} sticky={false} />
+      <I2pStarterList
+        dnsProfileId={
+          !unknown && !mismatch && saved.dnsProfileId === selected
+            ? selected
+            : null
+        }
+        onChanged={() => {
+          setRevision((n) => n + 1);
+          refreshStatus();
+        }}
+      />
+      <SectionHeader label={t("next.i2p.names")} sticky={false} />
+      <div className="px-4 py-3 sm:px-6">
+        <SecondaryButton
+          expanded={showNames}
+          onClick={() => setShowNames(!showNames)}
+        >
+          {showNames ? t("next.networking.close") : t("next.common.edit")}
+        </SecondaryButton>
+      </div>
+      {showNames && <I2pNames key={revision} onChanged={refreshStatus} />}
+      <Maintenance onChanged={refreshStatus} />
+    </>
+  );
+}
+
+function Maintenance({ onChanged }: { onChanged: () => void }) {
+  const t = useTranslate();
+  const client = useClient();
+  const [pending, setPending] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
+  const actions = [
+    { label: t("next.i2p.clearRouters"), mutation: I2P_CLEAR_ROUTERS_MUTATION },
+    { label: t("next.i2p.clearHistory"), mutation: I2P_CLEAR_HISTORY_MUTATION },
+    { label: t("next.i2p.resetIdentity"), mutation: I2P_RESET_MUTATION },
+  ];
+  const commit = async () => {
+    if (pending === null || busy) return;
+    setBusy(true);
+    const response = await client
+      .mutation(actions[pending].mutation, {})
+      .toPromise();
+    setBusy(false);
+    setPending(null);
+    if (response.error || !response.data) {
+      setResult(
+        response.error?.graphQLErrors[0]?.message ??
+          t("next.settings.saveFailed"),
+      );
+    } else {
+      setResult(t("next.settings.saved"));
+      onChanged();
+    }
+  };
+  return (
+    <div className="flex flex-wrap gap-2 border-t border-wv-hairline px-4 py-4 sm:px-6">
+      {actions.map(({ label }, index) => (
+        <DangerButton
+          key={label}
+          disabled={busy}
+          onClick={() => setPending(index)}
+        >
+          {label}
+        </DangerButton>
+      ))}
+      {result && (
+        <p role="status" className="text-[13px]">
+          {result}
+        </p>
+      )}
+      <ConfirmDialog
+        open={pending !== null}
+        busy={busy}
+        title={t("next.i2p.shared")}
+        body={pending === null ? "" : actions[pending].label}
+        confirmLabel={t("next.common.confirm")}
+        onConfirm={() => void commit()}
+        onDismiss={() => setPending(null)}
+      />
+    </div>
+  );
+}

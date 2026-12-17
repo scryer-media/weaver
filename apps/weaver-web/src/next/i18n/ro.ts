@@ -1319,6 +1319,31 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Integrat",
+  "next.i2p.shared": "Router I2P partajat",
+  "next.i2p.list": "Listă inițială I2P",
+  "next.i2p.dnsHelp":
+    "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
+  "next.i2p.signers": "Semnatari de încredere",
+  "next.i2p.names": "Nume I2P locale",
+  "next.i2p.trust":
+    "Am verificat independent fișierul. Înlocuiește toate sursele și semnatarii și actualizează numele listate.",
+  "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",
+  "next.i2p.revoke": "Elimină toate sursele și semnatarii",
+  "next.i2p.routers": "Routere cunoscute",
+  "next.i2p.sockets": "Limită de socketuri salvată",
+  "next.i2p.addresses": "Adrese I2P",
+  "next.i2p.reachability": "Accesibilitate",
+  "next.i2p.published": "Publicat",
+  "next.i2p.firewalled": "În spatele unui firewall",
+  "next.i2p.endpoint": "IP public și port",
+  "next.i2p.rebind": "Leagă din nou de ruta curentă",
+  "next.i2p.relay": "Retransmisie",
+  "next.i2p.risk":
+    "Retransmisia publică adresa ta și transportă traficul altor persoane. Necesită o rută de intrare.",
+  "next.i2p.drain": "Timp de oprire",
+  "next.i2p.clearRouters": "Șterge routerele cunoscute",
+  "next.i2p.clearHistory": "Șterge istoricul routerului",
+  "next.i2p.resetIdentity": "Resetează identitatea și portul",
   "next.proxies.i2pTunnels": "Tuneluri I2P",
   "next.proxies.i2pInboundQuantity": "Tuneluri de intrare",
   "next.proxies.i2pOutboundQuantity": "Tuneluri de ieșire",
@@ -2347,7 +2372,9 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3270,7 +3297,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":
@@ -3640,6 +3667,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Dimensiunea bucății",
   "next.posting.torrent.pieces": "Bucăți",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackere",
   "next.posting.torrent.webSeeds": "Surse web",
   "next.posting.torrent.notUrl":

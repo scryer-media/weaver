@@ -1177,6 +1177,29 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.i2pMode": "路由器",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内置",
+  "next.i2p.shared": "共享 I2P 路由器",
+  "next.i2p.list": "I2P 初始列表",
+  "next.i2p.dnsHelp": "导入前，请为代理和路由器保存同一个自定义 DNS 配置。",
+  "next.i2p.signers": "受信任的签名者",
+  "next.i2p.names": "本地 I2P 名称",
+  "next.i2p.trust":
+    "我已独立核实此文件。替换所有来源和签名者，并更新列出的名称。",
+  "next.i2p.invalid": "请选择不超过 1 MiB 的有效 UTF-8 JSON 列表。",
+  "next.i2p.revoke": "移除所有来源和签名者",
+  "next.i2p.routers": "已知路由器",
+  "next.i2p.sockets": "已保存的套接字上限",
+  "next.i2p.addresses": "I2P 地址",
+  "next.i2p.reachability": "可达性",
+  "next.i2p.published": "已发布",
+  "next.i2p.firewalled": "防火墙后",
+  "next.i2p.endpoint": "公网 IP 和端口",
+  "next.i2p.rebind": "重新绑定到当前路由",
+  "next.i2p.relay": "中继",
+  "next.i2p.risk": "中继会公开你的端点并转发他人的流量，需要入站路由。",
+  "next.i2p.drain": "关闭宽限期",
+  "next.i2p.clearRouters": "清空已知路由器",
+  "next.i2p.clearHistory": "清空路由器历史记录",
+  "next.i2p.resetIdentity": "重置身份和端口",
   "next.proxies.i2pTunnels": "I2P 隧道",
   "next.proxies.i2pInboundQuantity": "入站隧道数",
   "next.proxies.i2pOutboundQuantity": "出站隧道数",
@@ -2095,7 +2118,9 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直连。",
-  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此 Weaver 没有内置的 I2P 路由器。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此路由无法使用内置 I2P 路由器。",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "所有使用内置 I2P 的代理必须使用相同的出口、代理链和启动 DNS 配置。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受凭据。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
     "I2P 隧道数必须在 {{min}} 到 {{max}} 之间。",
@@ -2920,8 +2945,7 @@ export const nextZh: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立会话的隧道。",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 路由器的 SAM 桥接拒绝或结束了会话。",
-  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "此 Weaver 没有内置的 I2P 路由器。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE": "此路由无法使用内置 I2P 路由器。",
   "next.proxyFault.PROXY_UNAVAILABLE": "代理已停用或无法设置。",
   "next.proxyFault.STREAM_FAILED": "经由代理的连接在打开后失败。",
   "next.proxyFault.TEST_NEEDS_DNS":
@@ -3262,6 +3286,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "区块大小",
   "next.posting.torrent.pieces": "区块",
   "next.posting.torrent.private": "私有",
+  "next.posting.torrent.i2p": "I2P 种子",
   "next.posting.torrent.trackers": "Tracker",
   "next.posting.torrent.webSeeds": "Web 种子",
   "next.posting.torrent.notUrl": "第 {{lines}} 行不是 URL，例如 {{example}}",

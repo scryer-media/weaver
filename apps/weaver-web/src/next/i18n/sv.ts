@@ -1246,6 +1246,31 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Inbyggd",
+  "next.i2p.shared": "Delad I2P-router",
+  "next.i2p.list": "I2P-startlista",
+  "next.i2p.dnsHelp":
+    "Spara samma anpassade DNS-profil för proxyn och routern före import.",
+  "next.i2p.signers": "Betrodda undertecknare",
+  "next.i2p.names": "Lokala I2P-namn",
+  "next.i2p.trust":
+    "Jag har själv verifierat filen. Ersätt alla källor och undertecknare och uppdatera de angivna namnen.",
+  "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",
+  "next.i2p.revoke": "Ta bort alla källor och undertecknare",
+  "next.i2p.routers": "Kända routrar",
+  "next.i2p.sockets": "Sparad socketgräns",
+  "next.i2p.addresses": "I2P-adresser",
+  "next.i2p.reachability": "Nåbarhet",
+  "next.i2p.published": "Publicerad",
+  "next.i2p.firewalled": "Bakom brandvägg",
+  "next.i2p.endpoint": "Offentlig IP och port",
+  "next.i2p.rebind": "Bind till aktuell rutt igen",
+  "next.i2p.relay": "Vidarebefordran",
+  "next.i2p.risk":
+    "Vidarebefordran publicerar din ändpunkt och överför andras trafik. Det kräver en inkommande rutt.",
+  "next.i2p.drain": "Väntetid vid avstängning",
+  "next.i2p.clearRouters": "Rensa kända routrar",
+  "next.i2p.clearHistory": "Rensa routerhistorik",
+  "next.i2p.resetIdentity": "Återställ identitet och port",
   "next.proxies.i2pTunnels": "I2P-tunnlar",
   "next.proxies.i2pInboundQuantity": "Inkommande tunnlar",
   "next.proxies.i2pOutboundQuantity": "Utgående tunnlar",
@@ -2248,7 +2273,9 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Alla proxyservrar med inbyggd I2P måste använda samma utgång, proxykedja och DNS-profil för uppstart.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar inga inloggningsuppgifter.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3146,7 +3173,7 @@ export const nextSv: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-routerns SAM-brygga avvisade eller avslutade sessionen.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyn är inaktiverad eller kunde inte konfigureras.",
   "next.proxyFault.STREAM_FAILED":
@@ -3512,6 +3539,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Delstorlek",
   "next.posting.torrent.pieces": "Delar",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Spårare",
   "next.posting.torrent.webSeeds": "Webbdistributioner",
   "next.posting.torrent.notUrl":

@@ -269,6 +269,28 @@ test("cancel and remove say what goes and what stays", () => {
   assert.match(remove, /already posted stay on the servers/);
 });
 
+test("I2P creation keeps ordinary web seeds out and marks the request for server validation", () => {
+  const url = "http://" + "a".repeat(52) + ".b32.i2p/announce";
+  const trackers = "http://tracker.i2p/announce\n\n" + url;
+  assert.deepEqual(badUrlLines(trackers, true), []);
+  assert.deepEqual(
+    badUrlLines(
+      "http://tracker.i2p.example/\nhttp://tracker.i2p@example.org/\nhttp://bad.b32.i2p/\nudp://tracker.i2p/",
+      true,
+    ),
+    [1, 2, 3, 4],
+  );
+  const input = torrentInput({
+    ...EMPTY_TORRENT_DRAFT,
+    trackers,
+    i2pOnly: true,
+    webSeeds: "https://example.org/",
+  });
+  assert.equal(input.i2pOnly, true);
+  assert.equal(input.webSeeds, undefined);
+  assert.deepEqual(input.trackers, [["http://tracker.i2p/announce"], [url]]);
+});
+
 test("a tracker or web seed line that is not a URL is named by its line", () => {
   assert.deepEqual(badUrlLines(""), []);
   assert.deepEqual(
