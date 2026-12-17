@@ -531,6 +531,9 @@ impl Association {
                     }
                 }
             }
+            // Resetting our sole channel closes the byte stream. Drain
+            // outstanding writes before issuing its outgoing reset.
+            Action::Reset(sid) if self.channel.sid == Some(sid) => self.close(now),
             Action::Reset(sid) => self.start_reset(sid, now)?,
         }
         Ok(())

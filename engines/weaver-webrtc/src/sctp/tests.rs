@@ -117,6 +117,115 @@ fn pair(now: Instant, client: bool) -> (Association, Association) {
 }
 
 #[test]
+fn asymmetric_stream_counts() {
+    let now = Instant::now();
+    for (sends, receives) in [(3, 7), (7, 3), (2048, 4096)] {
+        let mut a = Association::new(config(true, true), now).unwrap();
+        let mut b = Association::new(config(false, false), now).unwrap();
+        let mut init = packet(&mut a, now);
+        put16(&mut init, 24, sends);
+        put16(&mut init, 26, receives);
+        let body = init.len() - 16;
+        a.header.finish(&mut init, INIT, 0, body);
+        b.receive(&mut init, now);
+        assert_eq!(packet(&mut b, now)[12], INIT);
+        let ack = packet(&mut b, now);
+        assert_eq!(ack[12], INIT_ACK);
+        assert_eq!(u16_at(&ack, 24), receives.min(1024));
+        assert_eq!(u16_at(&ack, 26), 1024);
+        // A bidirectional channel needs an identifier valid in both directions.
+        assert_eq!(b.streams, sends.min(receives).min(1024));
+    }
+}
+
+#[test]
+fn setup_expiry_rejects_late_cookie_echo() {
+    let now = Instant::now();
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    assert_eq!(transfer(&mut a, &mut b, now)[12], INIT);
+    assert_eq!(packet(&mut b, now)[12], INIT);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], INIT_ACK);
+    let mut echo = packet(&mut a, now);
+    assert_eq!(echo[12], COOKIE_ECHO);
+    let expired = now + Duration::from_secs(30);
+    b.timeout(expired);
+    b.receive(&mut echo, expired);
+    assert!(!b.established);
+    assert_eq!(packet(&mut b, expired)[12], ABORT);
+    assert_eq!(b.state(), State::Closed(Reason::Timeout));
+}
+
+#[test]
+fn singleton_chunk_bundling_rules() {
+    use crc_turbo::{CrcAlgorithm, checksum};
+
+    let now = Instant::now();
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    let init = transfer(&mut a, &mut b, now);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], INIT);
+    let ack = packet(&mut a, now);
+    let mut complete = vec![0; 16];
+    a.header.finish(&mut complete, SHUTDOWN_COMPLETE, 0, 0);
+    let mut heartbeat = vec![0; 20];
+    heartbeat[16..].copy_from_slice(&[0, 1, 0, 4]);
+    a.header.finish(&mut heartbeat, HEARTBEAT, 0, 4);
+    for (mut single, kind) in [
+        (init, INIT),
+        (ack, INIT_ACK),
+        (complete, SHUTDOWN_COMPLETE),
+        (heartbeat.clone(), HEARTBEAT),
+    ] {
+        assert_eq!(single[12], kind);
+        assert!(b.header.accepts(&mut single, b.tag, true));
+        for (first, second) in [(&single, &heartbeat), (&heartbeat, &single)] {
+            // Preserve the leading chunk's verification tag. Recompute CRC
+            // after concatenation so only the bundling restriction can fail.
+            let mut joined = [first.as_slice(), &second[12..]].concat();
+            joined[8..12].fill(0);
+            let crc = checksum(CrcAlgorithm::Crc32Iscsi, &joined) as u32;
+            joined[8..12].copy_from_slice(&crc.to_le_bytes());
+            assert_eq!(
+                b.header.accepts(&mut joined, b.tag, true),
+                kind == HEARTBEAT
+            );
+        }
+    }
+}
+
+#[test]
+fn reflected_abort_and_shutdown_complete_tags() {
+    let now = Instant::now();
+    for kind in [ABORT, SHUTDOWN_COMPLETE] {
+        let (a, mut b) = pair(now, true);
+        let mut control = [0; 20];
+        if kind == SHUTDOWN_COMPLETE {
+            put32(&mut control, 16, b.tx.last.0);
+            a.header.finish(&mut control, SHUTDOWN, 0, 4);
+            b.receive(&mut control, now);
+            assert_eq!(packet(&mut b, now)[12], SHUTDOWN_ACK);
+        }
+        let before = b.state();
+        assert_ne!(a.tag, b.tag);
+        for (tag, reflected) in [(b.tag, 1), (a.tag, 0), (a.tag, 1)] {
+            let h = Header { tag, ..a.header };
+            let n = h.finish(&mut control, kind, reflected, 0);
+            b.receive(&mut control[..n], now);
+            if tag != a.tag || reflected == 0 {
+                assert_eq!(b.state(), before);
+            }
+        }
+        let reason = if kind == ABORT {
+            Reason::PeerAbort
+        } else {
+            Reason::Shutdown
+        };
+        assert_eq!(b.state(), State::Closed(reason));
+    }
+}
+
+#[test]
 fn crossed_starts_and_cookies() {
     let now = Instant::now();
     pair(now, true);
@@ -523,6 +632,64 @@ fn unknown_chunks_before_data() {
         assert_eq!(b.read().is_some(), kind & 0x80 != 0);
         let report = next_packet(&mut b, now).is_some_and(|p| p[12] == ERROR);
         assert_eq!(report, kind & 0x40 != 0);
+    }
+}
+
+#[test]
+fn reliable_open_ignores_reliability_parameter() {
+    let mut channel = Channel::new(false, true);
+    let mut open = channel::OPEN.to_vec();
+    put32(&mut open, 4, u32::MAX);
+    let frame = Data {
+        sid: 1,
+        tsn: Tsn(0),
+        ssn: 0,
+        flags: BEGIN | END,
+        ppid: 50,
+        bytes: &open,
+    };
+    assert!(matches!(channel.receive(frame), Ok(Action::Accept)));
+    assert!(matches!(
+        channel.receive(Data {
+            tsn: Tsn(1),
+            ssn: 1,
+            ppid: 53,
+            bytes: b"payload",
+            ..frame
+        }),
+        Ok(Action::Deliver)
+    ));
+}
+
+#[test]
+fn duplicate_open_resets_the_channel_without_ack() {
+    let now = Instant::now();
+    for split in [false, true] {
+        let (mut a, mut b) = pair(now, true);
+        if split {
+            a.tx.channel(&channel::OPEN[..5]);
+            let mut first = packet(&mut a, now);
+            first[13] = BEGIN;
+            b.receive(&mut first, now);
+            assert_eq!(b.state(), State::Open);
+            a.tx.channel(&channel::OPEN[5..]);
+            let mut last = packet(&mut a, now);
+            last[13] = END;
+            put16(&mut last, 22, 1);
+            b.receive(&mut last, now);
+        } else {
+            a.tx.channel(channel::OPEN);
+            assert_eq!(transfer(&mut a, &mut b, now)[12], DATA);
+        }
+        let reset = packet(&mut b, now);
+        assert_eq!(reset[12], RE_CONFIG);
+        assert_eq!(u16_at(&reset, 16), 13);
+        assert_eq!(u16_at(&reset, 32), a.tx.sid);
+        assert_eq!(b.state(), State::Closing);
+        assert!(b.write(Bytes::from_static(b"late")).is_some());
+        while let Some(reply) = next_packet(&mut b, now) {
+            assert_eq!(reply[12], SACK);
+        }
     }
 }
 

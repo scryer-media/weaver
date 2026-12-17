@@ -119,12 +119,21 @@ impl Channel {
             self.ssn = self.ssn.wrapping_add(1);
         }
         match data.ppid {
-            DCEP if !self.open => {
+            DCEP => {
                 self.control.push(data.bytes)?;
                 if !end {
                     return Ok(Action::Wait);
                 }
                 let control = std::mem::take(&mut self.control);
+                if self.open {
+                    // RFC 8832 §6 closes a channel on a second OPEN. Never
+                    // treat it as another handshake or acknowledge it.
+                    return if control.open() {
+                        Ok(Action::Reset(data.sid))
+                    } else {
+                        Err(Reason::Channel)
+                    };
+                }
                 if self.offerer {
                     // Pion sends three zero padding bytes inside its ACK.
                     // Continue emitting the single octet specified by DCEP.
