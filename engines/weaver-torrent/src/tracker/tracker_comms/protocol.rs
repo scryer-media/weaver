@@ -159,7 +159,7 @@ impl AnnounceContributions {
 
     /// The arguments each adds to an HTTP announce to `tracker`, onto its
     /// `query`, written in `shape`.
-    pub(super) fn http_query(&self, tracker: &Url, shape: &AnnounceShape, query: &mut String) {
+    pub(crate) fn http_query(&self, tracker: &Url, shape: &AnnounceShape, query: &mut String) {
         for contribution in self.0.iter() {
             contribution.http_args(tracker, &mut AnnounceArgs { shape, query });
         }
@@ -184,7 +184,7 @@ impl TrackerProtocols {
     /// WebSocket tracker (`ws`, `wss`, WebTorrent's signalling) is a
     /// row here once one is spoken to; until then a tracker of either
     /// scheme has none, and is left out of the torrent's tiers and never
-    /// announced to (see [`crate::webtorrent`]).
+    /// announced to (see the crate's `webtorrent` module).
     pub fn new(net: TrackerNet) -> Self {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
         let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));

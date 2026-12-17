@@ -97,6 +97,7 @@ mod udp_options;
 pub mod upnp;
 mod v2_hashes;
 mod vectored_traits;
+mod webtorrent;
 
 pub use error::{DialErrors, Error, Result};
 

@@ -120,7 +120,12 @@ pub(crate) struct Tally<'a> {
     pub(super) expired: &'a AtomicBool,
 }
 
-impl Tally<'_> {
+impl<'a> Tally<'a> {
+    #[cfg(test)]
+    pub(crate) fn new(stat: &'a SingleStatAtomic, expired: &'a AtomicBool) -> Self {
+        Self { stat, expired }
+    }
+
     async fn count<R, E: Failed>(
         self,
         connect: impl Future<Output = std::result::Result<R, E>>,

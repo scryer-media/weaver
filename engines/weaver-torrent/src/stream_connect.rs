@@ -43,9 +43,10 @@ pub(crate) enum Guard<'a> {
 mod dial;
 mod kind;
 pub(crate) use dial::PeerTransport;
+pub(crate) use dial::Tally;
 pub(crate) use dial::TcpWants;
 pub(crate) use dial::UtpRebind;
-use dial::{DialPlan, Fresh, Noting, Tally, TcpDialer, UtpDialer};
+use dial::{DialPlan, Fresh, Noting, TcpDialer, UtpDialer};
 pub use kind::{ByKind, Capabilities, ConnectionKind, Names};
 
 /// An open connection to a peer, as its transport hands it over, dialed or

@@ -47,7 +47,7 @@ use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 mod peer;
 mod protocol;
 pub(crate) use peer::TrackerPeer;
-use protocol::AnnounceContributions;
+pub(crate) use protocol::{AnnounceArgs, AnnounceContribution, AnnounceContributions};
 use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 

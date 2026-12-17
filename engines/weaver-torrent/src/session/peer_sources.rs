@@ -204,7 +204,7 @@ impl Networks {
 }
 
 /// Where a torrent looks for peers beside its trackers, as its row of
-/// [`Networks`] and each of libtorrent's per-torrent flags leave it: the
+/// the networks table and each of libtorrent's per-torrent flags leave it: the
 /// DHT unless `torrent_flags::disable_dht` (`torrent::should_announce_dht`),
 /// the local network unless `disable_lsd` (`torrent::lsd_announce`). Each
 /// flag turns off its own source and nothing else; all of them off leaves
