@@ -160,6 +160,18 @@ impl AnnounceShape {
         }
     }
 
+    /// `&name=value` onto the query `s`, `value` escaped.
+    pub(crate) fn push_arg(&self, s: &mut String, name: &str, value: &[u8]) {
+        arg(s, name);
+        self.escape(value, s);
+    }
+
+    /// `&name=value` onto the query `s`, `value` as given.
+    pub(crate) fn push_raw(&self, s: &mut String, name: &str, value: &str) {
+        arg(s, name);
+        s.push_str(value);
+    }
+
     /// The query of `request`.
     pub(crate) fn query(&self, request: &TrackerRequest<'_>) -> String {
         let mut s = String::with_capacity(320);

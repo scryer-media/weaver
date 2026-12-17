@@ -47,7 +47,7 @@ fn check_once(session: &std::sync::Arc<Session>, addr: &str) -> Option<String> {
     session
         .clone()
         .check_incoming_connection(
-            addr.parse().unwrap(),
+            addr.parse::<std::net::SocketAddr>().unwrap().into(),
             ConnectionKind::Tcp,
             false,
             reader,
@@ -766,7 +766,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
         let addr: std::net::SocketAddr = addr.parse().unwrap();
         let checked = super::CheckedIncomingConnection {
             kind: crate::stream_connect::ConnectionKind::Tcp,
-            addr,
+            peer: crate::peer_handle::PeerHandle::from(addr),
             reader,
             writer: writer.into(),
             read_buf: crate::read_buf::ReadBuf::new(),
@@ -784,9 +784,15 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     let tracker = crate::type_aliases::PeerSourceFlag::Tracker;
 
     // A and each other torrent know the liar at one port before A bans it.
-    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     for b in &others {
-        b.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+        b.add_peer(
+            "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+            tracker,
+        );
     }
     a.ban_for_bad_data(
         "127.0.0.7:6881"
@@ -799,9 +805,15 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     // the peer is no connect candidate, a tracker naming it again at its
     // port or another adds no candidate, and its connection is refused.
     assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
-    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
-    a.add_peer("127.0.0.7:7000".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:7000".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     assert_eq!(state(&a, "127.0.0.7:7000"), None);
     let (added, _theirs) = connects(&a, "127.0.0.7:50000");
     assert!(
@@ -1074,11 +1086,18 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: ports.iter().copied().map(peer).collect(),
+                peers: ports.iter().copied().map(peer).map(Into::into).collect(),
                 warning: None,
             }),
         }),
         ..Default::default()
+    };
+    let answered_i2p = |ports: &[u16]| {
+        let mut table = answered(ports);
+        if let Some(Ok(ok)) = table.last.as_mut().map(|l| &mut l.result) {
+            ok.peers.push(crate::AnnouncedPeer::I2p);
+        }
+        table
     };
     let failed = || TrackerAnnounce {
         last: Some(LastAnnounce {
@@ -1135,6 +1154,9 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         ),
         // A peer found unable that no answer named settles nothing.
         (vec![unasked()], unable(&[1]), true, Trackers),
+        // An I2P peer named is never found unable: it keeps the fetch on its
+        // trackers.
+        (vec![answered_i2p(&[1])], unable(&[1]), false, Trackers),
     ] {
         assert_eq!(
             FetchPhase::of(&table, &unable, discovery),
@@ -1165,7 +1187,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: vec![peer],
+                peers: vec![peer.into()],
                 warning: None,
             }),
         }),
@@ -1191,7 +1213,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
             assert_eq!(reached, to);
         };
 
-        assert!(fetch.found_unable(peer));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
         reach(settled).await;
         assert!(fetch.found_able(peer));
         if discovery {
@@ -1201,7 +1223,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
             continue;
         }
         reach(Trackers).await;
-        assert!(fetch.found_unable(peer));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
         reach(Waiting).await;
         follow.abort();
     }
@@ -1228,7 +1250,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: vec![listen],
+                peers: vec![listen.into()],
                 warning: None,
             }),
         }),
@@ -1249,7 +1271,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
             None,
         ));
 
-        assert!(fetch.found_unable(listen));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(listen)));
         phase.wait_for(|now| *now == Waiting).await.unwrap();
         let standing = crate::peer_info_reader::tests::incoming_names_ut_metadata(
             &fetch,
@@ -1258,7 +1280,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
             later,
         );
         phase.wait_for(|now| *now == Trackers).await.unwrap();
-        assert!(!fetch.found_unable_by_failure(listen));
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
         let unable = fetch.unable.borrow().clone();
         assert!(unable.is_empty(), "later {later}");
         // With discovery to go on to, the fetch stays on its trackers too.
@@ -1280,7 +1302,7 @@ fn answered_naming(peers: Vec<std::net::SocketAddr>) -> Vec<crate::TrackerAnnoun
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers,
+                peers: peers.into_iter().map(Into::into).collect(),
                 warning: None,
             }),
         }),
@@ -1301,7 +1323,7 @@ fn dial_for(
         ..Default::default()
     };
     tokio::spawn(crate::peer_info_reader::read_metainfo_from_peer(
-        addr,
+        crate::peer_handle::PeerHandle::from(addr),
         Arc::new(crate::torrent_state::live::peers::PeerStates::founded_on(
             crate::torrent_state::live::peers::PeerList::default(),
             Default::default(),

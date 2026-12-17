@@ -391,7 +391,7 @@ async fn test_require_downloader_against_disabled_seeder_is_refused() -> anyhow:
             Guard::Mse(d.session.connector.encryption()),
             &info_hash,
             &hs[..len],
-            |_| unreachable!("encryption is required, so nothing is asked"),
+            |_, _| unreachable!("encryption is required, so nothing is asked"),
             Duration::MAX,
             Duration::MAX,
         )

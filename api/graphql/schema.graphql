@@ -8303,6 +8303,14 @@ enum TorrentPeerConnection {
 	uTP.
 	"""
 	UTP
+	"""
+	A stream of the I2P router's session.
+	"""
+	I2P
+	"""
+	A WebRTC data channel.
+	"""
+	RTC
 }
 
 """

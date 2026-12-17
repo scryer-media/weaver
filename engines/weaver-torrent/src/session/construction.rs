@@ -324,6 +324,17 @@ impl Session {
                 .await
                 .context("error initializing session persistence store")?;
 
+            let peer_book = Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            ));
+            // The route's I2P endpoint, when it has one: the session's I2P
+            // peers are reached through it alone.
+            let i2p = opts.socket_factory.i2p().map(|endpoint| {
+                Arc::new(crate::i2p::I2pTransport::new(
+                    endpoint,
+                    Arc::clone(&peer_book),
+                ))
+            });
             let stream_connector = Arc::new(
                 StreamConnector::new(StreamConnectorArgs {
                     enable_tcp,
@@ -332,6 +343,7 @@ impl Session {
                     ipv4_only: opts.ipv4_only,
                     socket_factory: opts.socket_factory.clone(),
                     encryption: opts.encryption,
+                    i2p: i2p.clone(),
                 })
                 .await
                 .context("error creating stream connector")?,
@@ -467,6 +479,7 @@ impl Session {
                 allow_multiple_connections_per_ip: Arc::new(AtomicBool::new(
                     opts.allow_multiple_connections_per_ip,
                 )),
+                peer_book,
                 allow_idna: opts.allow_idna,
                 ip_filter: RwLock::new(opts.ip_filter),
                 allowlist,
@@ -475,6 +488,20 @@ impl Session {
                 handed_out: Default::default(),
             });
 
+            // The links peers open to our I2P destination, whether or not
+            // the session listens over IP.
+            if let Some(i2p) = session.connector.i2p() {
+                let max = listen_result.as_ref().map_or(
+                    crate::listen::DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS,
+                    |listen| listen.max_pending_incoming_handshake_checks,
+                );
+                session.spawn_acceptor(
+                    Box::new(i2p.acceptor()),
+                    std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+                    false,
+                    max,
+                );
+            }
             if let Some(mut listen) = listen_result {
                 let requests = (listen.announce_port.is_some()
                     && listen.enable_upnp_port_forwarding)

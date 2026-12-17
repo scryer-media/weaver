@@ -59,6 +59,7 @@ pub(super) fn protocols(
         udp_client,
         http_announces,
         allow_idna,
+        contributions: Default::default(),
     })
 }
 
@@ -888,11 +889,29 @@ async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
     // A request that never ends: a tracker trickling bytes, each within
     // the receive timeout, or a UDP exchange retried without end.
     let start = tokio::time::Instant::now();
-    let e = super::within_completion_timeout(std::future::pending::<anyhow::Result<()>>())
-        .await
-        .unwrap_err();
+    let e = super::within_completion_timeout(
+        super::COMPLETION_TIMEOUT,
+        std::future::pending::<anyhow::Result<()>>(),
+    )
+    .await
+    .unwrap_err();
     assert!(format!("{e:#}").contains("did not answer"), "{e:#}");
     assert!(start.elapsed() >= super::COMPLETION_TIMEOUT);
+}
+
+// A tracker on I2P is given four times as long (libtorrent 2.0.15
+// src/http_connection.cpp:298-300); any other the timeout as it is.
+#[test]
+fn a_tracker_on_i2p_is_given_four_times_the_completion_timeout() {
+    let url = |s: &str| Url::parse(s).unwrap();
+    assert_eq!(
+        super::completion_timeout(&url("http://tracker.i2p/a")),
+        super::COMPLETION_TIMEOUT * 4
+    );
+    assert_eq!(
+        super::completion_timeout(&url("http://tracker.example.org/a")),
+        super::COMPLETION_TIMEOUT
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1337,7 +1356,7 @@ pub(super) fn the_peer() -> SocketAddr {
 /// Returns the announce's query string.
 pub(super) async fn answer_with_a_peer(
     listener: &tokio::net::TcpListener,
-    peers: &mut (impl futures::Stream<Item = SocketAddr> + Unpin),
+    peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     body: &str,
 ) -> String {
     let (conn, query) = tokio::select! {
@@ -1345,7 +1364,7 @@ pub(super) async fn answer_with_a_peer(
         r = read_announce(listener) => r,
     };
     respond(conn, body).await;
-    assert_eq!(peers.next().await, Some(the_peer()));
+    assert_eq!(peers.next().await, Some(the_peer().into()));
     query
 }
 
@@ -2293,7 +2312,12 @@ async fn an_answer_hands_on_every_peer_it_names_of_both_families() {
     assert!(query_param(&q, "key").is_some(), "{q}");
 
     let expected: Vec<SocketAddr> = v4.iter().chain(&v6).copied().collect();
-    let got: Vec<SocketAddr> = peers.by_ref().take(expected.len()).collect().await;
+    let got: Vec<SocketAddr> = peers
+        .by_ref()
+        .take(expected.len())
+        .map(|peer| peer.addr().unwrap())
+        .collect()
+        .await;
     assert_eq!(got, expected);
 
     let mut rx = status.subscribe();
@@ -2309,7 +2333,7 @@ async fn an_answer_hands_on_every_peer_it_names_of_both_families() {
             seeders: Some(7),
             leechers: Some(12),
             downloaded: None,
-            peers: expected,
+            peers: expected.iter().copied().map(Into::into).collect(),
             warning: None,
         })
     );
@@ -2530,7 +2554,7 @@ async fn test_announce_table_records_in_flight_success_and_error() {
 /// the request's query string.
 async fn answer(
     listener: &tokio::net::TcpListener,
-    peers: &mut (impl futures::Stream<Item = SocketAddr> + Unpin),
+    peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     body: impl AsRef<[u8]>,
 ) -> String {
     tokio::select! {
@@ -2713,7 +2737,10 @@ async fn each_announce_is_counted_under_its_event_and_how_it_ended() {
         assert_eq!(query_param(&q, "event"), Some("started"));
         respond(conn, b"d8:intervali1800e5:peers6:\x0a\x00\x00\x01\x1a\xe1e").await;
     });
-    assert_eq!(named, Some("10.0.0.1:6881".parse().unwrap()));
+    assert_eq!(
+        named.and_then(|peer| peer.addr()),
+        Some("10.0.0.1:6881".parse().unwrap())
+    );
     tokio::select! {
         _ = peers.next() => panic!("the tracker sent one peer"),
         r = rx.wait_for(|a| a[0].last.is_some() && !a[0].in_flight) => { r.unwrap(); }
@@ -2906,7 +2933,7 @@ impl TrackerProtocol for Recording {
             ask.tracker
         ));
         let announced = Announced {
-            peers: vec![the_peer()],
+            peers: vec![the_peer().into()],
             interval: Duration::from_secs(1800),
             min_interval: Duration::from_secs(60),
             seeders: Some(3),
@@ -2960,7 +2987,7 @@ async fn the_tracker_task_announces_through_the_scheme_table() {
         stopped: StoppedAnnounces::default(),
         counts: Default::default(),
     });
-    assert_eq!(peers.next().await, Some(the_peer()));
+    assert_eq!(peers.next().await, Some(the_peer().into()));
     let mut rx = status.subscribe();
     tokio::select! {
         _ = peers.next() => panic!("one tracker names one peer"),

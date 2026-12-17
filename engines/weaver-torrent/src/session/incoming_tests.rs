@@ -552,7 +552,7 @@ fn incoming(
     let addr: std::net::SocketAddr = addr.parse().unwrap();
     let checked = super::CheckedIncomingConnection {
         kind: crate::stream_connect::ConnectionKind::Tcp,
-        addr,
+        peer: crate::peer_handle::PeerHandle::from(addr),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -637,7 +637,7 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     assert!(slots.exceeds_limit(&slot));
     assert!(slots.try_accept().is_none());
     let (checked, _newcomer_end) = incoming("127.0.0.3:6881", other.info_hash());
-    let newcomer = checked.addr;
+    let newcomer = checked.peer;
     let added = other_live.add_incoming_peer(checked, slot, None).unwrap();
     assert!(matches!(added, AddIncomingPeerResult::Added));
     session.settle_over_limit(&other_live, newcomer.into());
@@ -1062,7 +1062,10 @@ async fn an_incoming_peer_that_sends_no_handshake_ends_at_the_handshake_timeout(
         let err = session
             .clone()
             .check_incoming_connection(
-                "127.0.0.1:6881".parse().unwrap(),
+                "127.0.0.1:6881"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
                 ConnectionKind::Tcp,
                 false,
                 reader,
@@ -3959,7 +3962,7 @@ async fn refused_dial_in(
     let checked = session
         .clone()
         .check_incoming_connection(
-            from,
+            from.into(),
             crate::stream_connect::ConnectionKind::Tcp,
             false,
             reader,
@@ -4328,7 +4331,7 @@ async fn a_peer_that_greets_a_magnet_by_the_hash_its_claim_grew_to_is_kept() {
             // Over uTP, from the port it listens on, so the torrent's list
             // has where to dial it.
             let checking = session.clone().check_incoming_connection(
-                from,
+                from.into(),
                 crate::stream_connect::ConnectionKind::Utp,
                 false,
                 reader,

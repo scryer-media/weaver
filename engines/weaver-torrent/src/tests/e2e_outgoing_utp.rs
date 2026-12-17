@@ -572,7 +572,9 @@ async fn kept_keepalives_over(name: &str, mode: ListenerMode) -> anyhow::Result<
         .context("expected a handle")?;
     anyhow::ensure!(handle.shared.fetch_connections.is_keeping());
     let written = loop {
-        let written = crate::peer_info_reader::keepalives_by_thread(seed);
+        let written = crate::peer_info_reader::keepalives_by_thread(
+            crate::peer_handle::PeerHandle::from(seed),
+        );
         if written.iter().sum::<usize>() > 0 {
             break written;
         }

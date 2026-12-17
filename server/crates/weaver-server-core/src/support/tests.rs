@@ -747,6 +747,8 @@ fn held_torrent(
         peer_kinds: PeerKinds {
             tcp: 2,
             utp: 1,
+            i2p: 0,
+            rtc: 0,
             outgoing: 3,
             incoming: 0,
             encrypted: 1,

@@ -19,7 +19,13 @@ fn from(addr: SocketAddr) -> SocketAddr {
 fn incoming(peers: &PeerStates, addr: SocketAddr) -> PeerRx {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(addr),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     rx
 }
@@ -93,7 +99,7 @@ fn a_named_listen_address_of_a_connected_peer_is_that_peer() {
     assert_eq!(
         peers
             .connect_next(t0 + MIN_RECONNECT_TIME)
-            .map(|(addr, ..)| addr),
+            .and_then(|(addr, ..)| addr.addr()),
         Some(listen)
     );
     assert!(peers.index.lock().listed_listening_at(listen).is_none());
@@ -143,8 +149,8 @@ fn a_peer_being_dialled_when_it_says_where_it_listens_stays() {
     peers
         .allow_multiple_connections_per_ip
         .store(true, Ordering::Relaxed);
-    let (dialled, _dialling, _) = peers.connect_next(t0).unwrap();
-    assert_eq!(dialled, listen);
+    let (dialled, _dialling, ..) = peers.connect_next(t0).unwrap();
+    assert_eq!(dialled, crate::peer_handle::PeerHandle::from(listen));
     peers
         .allow_multiple_connections_per_ip
         .store(false, Ordering::Relaxed);
@@ -383,7 +389,7 @@ fn a_pause_lists_a_peer_that_connected_to_us_where_it_listens() {
     );
     let mut dialled = Vec::new();
     while let Some((addr, ..)) = next.connect_next(t0) {
-        dialled.push(addr);
+        dialled.push(addr.addr().unwrap());
     }
     dialled.sort_unstable();
     assert_eq!(dialled, [listen, other]);
@@ -399,8 +405,8 @@ fn reached_both_ways(peers: &PeerStates, listen: SocketAddr, t0: Instant) -> (Pe
     peers
         .allow_multiple_connections_per_ip
         .store(true, Ordering::Relaxed);
-    let (dialled, dialling, _) = peers.connect_next(t0).unwrap();
-    assert_eq!(dialled, listen);
+    let (dialled, dialling, ..) = peers.connect_next(t0).unwrap();
+    assert_eq!(dialled, crate::peer_handle::PeerHandle::from(listen));
     peers
         .allow_multiple_connections_per_ip
         .store(false, Ordering::Relaxed);
@@ -520,7 +526,7 @@ fn a_private_torrents_incoming_peer_is_dialled_after_a_restart_and_its_found_pee
     peers.drop_untracked();
     let mut dialled = Vec::new();
     while let Some((addr, ..)) = peers.connect_next(t0) {
-        dialled.push(addr);
+        dialled.push(addr.addr().unwrap());
     }
     assert_eq!(dialled, [listen]);
     for found in [dht, lsd, pex] {

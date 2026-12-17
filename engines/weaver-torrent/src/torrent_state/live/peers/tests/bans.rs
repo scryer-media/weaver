@@ -71,7 +71,10 @@ fn with_multiple_connections_per_ip_a_ban_of_an_endpoint_leaves_the_other_port()
             .contains(PeerSourceFlag::Tracker)
     );
     let due = t0 + MIN_RECONNECT_TIME;
-    assert_eq!(peers.connect_next(due).map(|(addr, ..)| addr), Some(other));
+    assert_eq!(
+        peers.connect_next(due).and_then(|(addr, ..)| addr.addr()),
+        Some(other)
+    );
     assert!(peers.connect_next(due + MIN_RECONNECT_TIME * 10).is_none());
     assert_eq!(state_of(&peers, banned), Some("dead"));
 
@@ -120,7 +123,9 @@ fn a_flip_of_the_setting_reads_an_endpoint_ban_as_the_setting_says() {
     assert!(peers.is_banned(elsewhere));
     assert_eq!(state_of(&peers, listed), Some("queued"));
     assert_eq!(
-        peers.connect_next(Instant::now()).map(|(addr, ..)| addr),
+        peers
+            .connect_next(Instant::now())
+            .and_then(|(addr, ..)| addr.addr()),
         Some(listed)
     );
     assert_eq!(

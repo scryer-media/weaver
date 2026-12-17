@@ -44,7 +44,7 @@ pub enum ReadMetainfoResult<Rx> {
         /// Its connections still opening as the metadata came in, and
         /// their peers.
         opening: Openings,
-        opening_at: Vec<SocketAddr>,
+        opening_at: Vec<PeerHandle>,
         /// Where the connections peers open to the magnet still come,
         /// while the fetch is registered.
         incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
@@ -60,11 +60,11 @@ pub enum ReadMetainfoResult<Rx> {
 /// A connection of a fetch still opening as the fetch ended: the rest of
 /// it, which ends as its handshakes do (`Fetched::Opening`).
 pub(crate) type Opening =
-    futures::future::BoxFuture<'static, (SocketAddr, anyhow::Result<Fetched>)>;
+    futures::future::BoxFuture<'static, (PeerHandle, anyhow::Result<Fetched>)>;
 
 /// A connection of [`first_answer_with`] still opening, and the rest of it.
 type FetchOpening<T, P> = (
-    SocketAddr,
+    PeerHandle,
     futures::future::BoxFuture<'static, anyhow::Result<Fetched<T, P>>>,
 );
 
@@ -83,6 +83,12 @@ pub struct MetadataPeers<A> {
     pub stream: A,
     /// What the list orders its connect candidates by.
     pub(crate) order: ConnectOrder,
+    /// The networks the torrent is on: the list takes no peer of a kind its
+    /// row does not hold.
+    pub(crate) networks: crate::session::Networks,
+    /// The session's peer book, where the list holds its peers without an
+    /// address.
+    pub(crate) book: Arc<crate::peer_book::PeerBook>,
     /// The connections peers open to the magnet while its metadata is
     /// fetched, handed over by the session's listeners.
     pub(crate) incoming: Option<tokio::sync::mpsc::Receiver<IncomingForFetch>>,
@@ -93,7 +99,7 @@ pub struct MetadataPeers<A> {
 /// Ask `peers` for the metadata `fetch` gathers; the peers asked fill its
 /// one buffer between them, and those found unable go into its `unable`.
 pub(crate) async fn read_metainfo_from_peer_receiver<
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
 >(
     peer_id: Id20,
     fetch: Arc<MetadataFetch>,
@@ -106,7 +112,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
     let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_METADATA_CONNECTIONS));
 
     let slots = peers.slots.clone();
-    let read_info_guarded = |addr, peers: &Arc<PeerStates>| {
+    let read_info_guarded = |addr: PeerHandle, peers: &Arc<PeerStates>| {
         let semaphore = &semaphore;
         let slots = slots.clone();
         let peers = peers.clone();
@@ -165,7 +171,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
             our_port,
             stats,
         } = handed;
-        let (addr, kind) = (checked.addr, checked.kind);
+        let (addr, kind) = (checked.peer, checked.kind);
         // While the fetch holds as many connections as it may, the peer
         // joins once a connection that can give it closes to make room.
         let token = match semaphore.clone().try_acquire_owned() {
@@ -228,9 +234,14 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         Some((addr, answer))
     };
 
+    let (order, networks, book) = (peers.order, peers.networks, peers.book);
     match first_answer_with(
         peers.list,
-        peers.order,
+        |list: PeerStates| {
+            list.ordering_connects_by(order)
+                .on_networks(networks)
+                .in_book(book)
+        },
         peers.stream,
         &*unable,
         read_info_guarded,
@@ -267,7 +278,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
 // `read`, a connection a peer opened, run on the thread its uTP stream
 // runs on, if another; a connection kept goes on there.
 async fn on_home(
-    addr: SocketAddr,
+    addr: PeerHandle,
     home: Option<tokio::runtime::Handle>,
     read: impl Future<Output = anyhow::Result<Fetched>> + Send + 'static,
 ) -> anyhow::Result<Fetched> {
@@ -346,7 +357,7 @@ pub(crate) async fn keep_late_incoming(
                     continue;
                 };
                 let IncomingForFetch { checked, slot, home, our_port, stats } = handed;
-                let (addr, kind) = (checked.addr, checked.kind);
+                let (addr, kind) = (checked.peer, checked.kind);
                 if kept.len() + answering.len() + opening.len() >= MAX_METADATA_CONNECTIONS {
                     debug!(%addr, "the fetch holds as many connections as it may, refusing incoming peer");
                     stats.incoming.ended(kind, IncomingEnd::TorrentLimit);
@@ -426,20 +437,20 @@ async fn first_answer<A, T, P, F, Fut>(
     ask: F,
 ) -> (Option<(T, Vec<P>)>, A, HashSet<SocketAddr>, PeerList)
 where
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
-    F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
+    F: Fn(PeerHandle, &Arc<PeerStates>) -> Fut,
     Fut: Future<Output = anyhow::Result<Fetched<T, P>>>,
 {
     let (found, addrs, seen, list, _) = first_answer_with(
         list,
-        order,
+        |list: PeerStates| list.ordering_connects_by(order),
         addrs,
         unable,
         ask,
         None::<tokio::sync::mpsc::Receiver<()>>,
         |(), _: &Arc<PeerStates>| {
             None::<(
-                SocketAddr,
+                PeerHandle,
                 std::future::Pending<anyhow::Result<Fetched<T, P>>>,
             )>
         },
@@ -455,9 +466,10 @@ where
 
 /// [`first_answer`], with the connections peers open to us, from
 /// `incoming`, each joining as `take` lets it; `incoming` is given back.
+/// The peers of `list` are kept as `kept` sets them up.
 async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     list: PeerList,
-    order: ConnectOrder,
+    kept: impl FnOnce(PeerStates) -> PeerStates,
     mut addrs: A,
     unable: &impl Unable,
     ask: F,
@@ -471,27 +483,30 @@ async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     Option<tokio::sync::mpsc::Receiver<In>>,
 )
 where
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
-    F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
+    F: Fn(PeerHandle, &Arc<PeerStates>) -> Fut,
     Fut: Future<Output = anyhow::Result<Fetched<T, P>>>,
-    G: Fn(In, &Arc<PeerStates>) -> Option<(SocketAddr, InFut)>,
+    G: Fn(In, &Arc<PeerStates>) -> Option<(PeerHandle, InFut)>,
     InFut: Future<Output = anyhow::Result<Fetched<T, P>>>,
 {
     // No metadata yet, so no pieces to count availability over. Each answer
     // comes over a connection of its own, wherever its peer is.
-    let peers = Arc::new(
-        PeerStates::founded_on(list, Default::default(), 0)
-            .allowing_multiple_connections_per_ip(Arc::new(std::sync::atomic::AtomicBool::new(
-                true,
-            )))
-            .ordering_connects_by(order),
-    );
+    let peers = Arc::new(kept(
+        PeerStates::founded_on(list, Default::default(), 0).allowing_multiple_connections_per_ip(
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        ),
+    ));
     let mut seen = HashSet::<SocketAddr>::new();
-    let mut name = |addr, source| {
+    let mut name = |peer: PeerHandle, source| {
+        peers.add_peer(peer, source);
+        // A peer with no address takes no part in the fetch's bookkeeping,
+        // which is by address; the list did not take it.
+        let Some(addr) = peer.addr() else {
+            return;
+        };
         seen.insert(addr);
-        peers.add_peer(addr, source);
-        if peers.with_peer(addr.into(), |_| ()).is_none() {
-            unable.refused(addr);
+        if peers.with_peer(peer, |_| ()).is_none() {
+            unable.refused(peer);
         }
     };
 
@@ -501,7 +516,7 @@ where
     let mut kept = Vec::new();
     let mut opening = Vec::new();
     let found = loop {
-        while let Some((addr, _, _)) = peers.connect_next(Instant::now()) {
+        while let Some((addr, ..)) = peers.connect_next(Instant::now()) {
             let answer = ask(addr, &peers);
             asking.push(async move { (addr, answer.await) });
         }
@@ -548,7 +563,7 @@ where
             (addr, Ok(Fetched::Opening(rest))) => opening.push((addr, rest)),
             // Closed with no failure of the peer's: to make room, or let go.
             (addr, Ok(Fetched::Evicted | Fetched::LetGo)) => {
-                peers.close(addr.into(), Instant::now(), false);
+                peers.close(addr, Instant::now(), false);
             }
             (addr, Err(e)) => failed(&peers, addr, &e, unable),
         }
@@ -584,40 +599,40 @@ where
 
 // A connection that ended with `e`, counted against its peer as the
 // torrent's own connections are (`crate::Error::is_failure`).
-fn failed(peers: &PeerStates, addr: SocketAddr, e: &anyhow::Error, unable: &impl Unable) {
+fn failed(peers: &PeerStates, addr: PeerHandle, e: &anyhow::Error, unable: &impl Unable) {
     debug!("{e:#}");
     let failed = e
         .downcast_ref::<crate::Error>()
         .is_none_or(crate::Error::is_failure);
-    peers.close(addr.into(), Instant::now(), failed);
+    peers.close(addr, Instant::now(), failed);
     unable.failed(addr);
 }
 
 /// Where a fetch records the peers it finds unable to serve the metadata.
 pub(crate) trait Unable {
     /// The list did not take `addr`.
-    fn refused(&self, addr: SocketAddr) -> bool;
+    fn refused(&self, addr: PeerHandle) -> bool;
     /// A connection to `addr` ended without the metadata.
-    fn failed(&self, addr: SocketAddr) -> bool;
+    fn failed(&self, addr: PeerHandle) -> bool;
 }
 
 impl Unable for MetadataFetch {
-    fn refused(&self, addr: SocketAddr) -> bool {
+    fn refused(&self, addr: PeerHandle) -> bool {
         self.found_unable(addr)
     }
 
-    fn failed(&self, addr: SocketAddr) -> bool {
+    fn failed(&self, addr: PeerHandle) -> bool {
         self.found_unable_by_failure(addr)
     }
 }
 
 /// Nowhere: the metadata is in, and no peer is found unable.
 impl Unable for () {
-    fn refused(&self, _: SocketAddr) -> bool {
+    fn refused(&self, _: PeerHandle) -> bool {
         false
     }
 
-    fn failed(&self, _: SocketAddr) -> bool {
+    fn failed(&self, _: PeerHandle) -> bool {
         false
     }
 }
@@ -625,11 +640,12 @@ impl Unable for () {
 /// A bare record, with no connections to weigh a failure against.
 #[cfg(test)]
 impl Unable for tokio::sync::watch::Sender<HashSet<SocketAddr>> {
-    fn refused(&self, addr: SocketAddr) -> bool {
-        self.send_if_modified(|unable| unable.insert(addr))
+    fn refused(&self, addr: PeerHandle) -> bool {
+        addr.addr()
+            .is_some_and(|addr| self.send_if_modified(|unable| unable.insert(addr)))
     }
 
-    fn failed(&self, addr: SocketAddr) -> bool {
+    fn failed(&self, addr: PeerHandle) -> bool {
         self.refused(addr)
     }
 }
@@ -665,10 +681,11 @@ mod tests {
     /// What an asked peer answers at once.
     type Answer = std::future::Ready<anyhow::Result<Fetched<SocketAddr, ()>>>;
 
-    fn asker(fails: usize) -> (Asked, impl Fn(SocketAddr, &Arc<PeerStates>) -> Answer) {
+    fn asker(fails: usize) -> (Asked, impl Fn(PeerHandle, &Arc<PeerStates>) -> Answer) {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
-        let ask = move |addr, _: &Arc<PeerStates>| {
+        let ask = move |addr: PeerHandle, _: &Arc<PeerStates>| {
+            let addr = addr.addr().unwrap();
             let mut log = log.lock().unwrap();
             log.push((addr, Instant::now()));
             let times = log.iter().filter(|(a, _)| *a == addr).count();
@@ -721,7 +738,7 @@ mod tests {
         let unable = unable();
         let mut found_unable = unable.subscribe();
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        tx.unbounded_send((banned, PeerSourceFlag::Tracker))
+        tx.unbounded_send((PeerHandle::from(banned), PeerSourceFlag::Tracker))
             .unwrap();
         let list = PeerList::resumed([addr(1)], &[], [crate::Ban::Address(banned.ip())]);
         let (found, _, _, _) = first_answer(list, Default::default(), rx, &unable, ask).await;
@@ -749,14 +766,14 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let ask = {
             let (fetch, asked) = (fetch.clone(), asked.clone());
-            move |addr, _: &Arc<PeerStates>| {
+            move |addr: PeerHandle, _: &Arc<PeerStates>| {
                 let mut asked = asked.lock().unwrap();
-                asked.push(fetch.unable.borrow().contains(&addr));
+                asked.push(fetch.unable.borrow().contains(&addr.addr().unwrap()));
                 std::future::ready(if asked.len() == 1 {
                     Err(anyhow::anyhow!("{addr} closed"))
                 } else {
-                    names_ut_metadata(&fetch, addr);
-                    Ok(Fetched::<_, ()>::Metadata(addr, None))
+                    names_ut_metadata(&fetch, addr.addr().unwrap());
+                    Ok(Fetched::<_, ()>::Metadata(addr.addr().unwrap(), None))
                 })
             }
         };
@@ -790,7 +807,10 @@ mod tests {
         let mut found_unable = fetch.unable.subscribe();
 
         // Fail, then name.
-        assert!(Unable::failed(&*fetch, addr(1)));
+        assert!(Unable::failed(
+            &*fetch,
+            crate::peer_handle::PeerHandle::from(addr(1))
+        ));
         assert_eq!(*found_unable.borrow_and_update(), HashSet::from([addr(1)]));
         let named = names_ut_metadata(&fetch, addr(1));
         assert!(found_unable.has_changed().unwrap());
@@ -798,14 +818,23 @@ mod tests {
 
         // Name, then a stale failure: nothing marked, nothing sent. Another
         // address is marked as before.
-        assert!(!Unable::failed(&*fetch, addr(1)));
+        assert!(!Unable::failed(
+            &*fetch,
+            crate::peer_handle::PeerHandle::from(addr(1))
+        ));
         assert!(!found_unable.has_changed().unwrap());
-        assert!(Unable::failed(&*fetch, addr(2)));
+        assert!(Unable::failed(
+            &*fetch,
+            crate::peer_handle::PeerHandle::from(addr(2))
+        ));
         assert_eq!(*found_unable.borrow_and_update(), HashSet::from([addr(2)]));
 
         // The naming connection gone, a failure marks again.
         drop(named);
-        assert!(Unable::failed(&*fetch, addr(1)));
+        assert!(Unable::failed(
+            &*fetch,
+            crate::peer_handle::PeerHandle::from(addr(1))
+        ));
         assert_eq!(
             *found_unable.borrow_and_update(),
             HashSet::from([addr(1), addr(2)])
@@ -816,7 +845,8 @@ mod tests {
     async fn a_peer_named_while_another_failed_is_asked_at_once() {
         let (asked, ask) = asker(1);
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        tx.unbounded_send((addr(2), PeerSourceFlag::Dht)).unwrap();
+        tx.unbounded_send((PeerHandle::from(addr(2)), PeerSourceFlag::Dht))
+            .unwrap();
         let (found, _, seen, _) =
             first_answer(listing([addr(1)]), Default::default(), rx, &unable(), ask).await;
 
@@ -867,7 +897,8 @@ mod tests {
             SocketAddr::from(([10, 0, 0, 2], 1)),
         );
         let finished = tokio::sync::watch::Sender::new(false);
-        let ask = |peer, _: &Arc<PeerStates>| {
+        let ask = |peer: PeerHandle, _: &Arc<PeerStates>| {
+            let peer = peer.addr().unwrap();
             let mut finish = finished.subscribe();
             let finished = finished.clone();
             async move {
@@ -893,7 +924,7 @@ mod tests {
         let next = PeerStates::founded_on(list, Default::default(), 0);
         let now = Instant::now();
         let due = HashSet::from_iter(
-            std::iter::from_fn(|| next.connect_next(now)).map(|(peer, ..)| peer),
+            std::iter::from_fn(|| next.connect_next(now)).filter_map(|(peer, ..)| peer.addr()),
         );
         assert_eq!(due, HashSet::from([answers, asking]));
     }
@@ -913,7 +944,7 @@ mod tests {
 
         let peer_rx = dht
             .get_peers(info_hash, None)
-            .map(|addr| (addr, PeerSourceFlag::Dht));
+            .map(|addr| (PeerHandle::from(addr), PeerSourceFlag::Dht));
         let peer_id = generate_peer_id(b"-xx1234-");
         match read_metainfo_from_peer_receiver(
             peer_id,
@@ -928,6 +959,10 @@ mod tests {
                 list: PeerList::default(),
                 stream: peer_rx,
                 order: Default::default(),
+                networks: crate::session::Networks::PUBLIC,
+                book: Arc::new(crate::peer_book::PeerBook::new(
+                    crate::peer_book::PEER_BOOK_LIMIT,
+                )),
                 incoming: None,
                 slots: crate::test_support::slots(),
             },

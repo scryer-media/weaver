@@ -409,6 +409,37 @@ pub trait Resolver: Send + Sync + 'static {
     fn resolve<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Resolved>>;
 }
 
+/// Whether `host` is a name only I2P resolves: `i2p`, or a name under it.
+/// Case is ignored, and so is one trailing dot; libtorrent's `is_i2p_url`
+/// (src/string_util.cpp:446-454 at v2.0.15) takes a host that ends `.i2p`.
+pub(crate) fn is_i2p_name(host: &str) -> bool {
+    let host = host.trim_suffix('.');
+    host.rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
+}
+
+/// `host` looked up with `resolver`, every address found carrying `port`;
+/// a name only I2P resolves ([`is_i2p_name`]) is refused and never reaches
+/// a resolver, which would hand it to the host's DNS or a proxy's (libtorrent
+/// 2.0 refuses an I2P URL on a UDP tracker rather than leak the name to the
+/// regular resolver, src/udp_tracker_connection.cpp:98-108). Every name the
+/// session looks up goes through here: trackers, DHT bootstrap nodes and
+/// web seeds.
+pub(crate) async fn look_up(
+    resolver: &dyn Resolver,
+    host: &str,
+    port: u16,
+) -> io::Result<Resolved> {
+    if is_i2p_name(host) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "an I2P name is looked up on I2P alone",
+        ));
+    }
+    resolver.resolve(host, port).await
+}
+
 /// The resolver of a session given none: it looks no name up, so the
 /// session reaches only what is named by its address.
 #[derive(Clone, Copy, Debug, Default)]
@@ -733,6 +764,65 @@ mod tests {
             assert!(!is_local_name(public), "{public}");
             assert!(NamedBy::Torrent.may_ask_by_name(public), "{public}");
         }
+    }
+}
+
+#[cfg(test)]
+mod i2p_name_tests {
+    use super::{BoxFuture, Resolved, Resolver, is_i2p_name, look_up};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Counts the names it is asked, and finds each at one address.
+    #[derive(Default)]
+    struct Counting(AtomicUsize);
+
+    impl Resolver for Counting {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            port: u16,
+        ) -> BoxFuture<'a, std::io::Result<Resolved>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async move { Ok(Resolved::Addresses(vec![([192, 0, 2, 1], port).into()])) })
+        }
+    }
+
+    #[test]
+    fn i2p_names_are_told_apart() {
+        for i2p in [
+            "i2p",
+            "tracker.i2p",
+            "TRACKER.I2P",
+            "tracker.i2p.",
+            "a.b.I2p",
+        ] {
+            assert!(is_i2p_name(i2p), "{i2p}");
+        }
+        for not in [
+            "i2p.example.org",
+            "tracker.i2pp",
+            "tracker.xi2p",
+            "example.org",
+            "",
+        ] {
+            assert!(!is_i2p_name(not), "{not}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_i2p_name_never_reaches_a_resolver() {
+        let resolver = Counting::default();
+        for i2p in ["tracker.i2p", "TRACKER.I2P."] {
+            let refused = look_up(&resolver, i2p, 6969).await.unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+        }
+        assert_eq!(resolver.0.load(Ordering::Relaxed), 0);
+        assert!(
+            look_up(&resolver, "tracker.example.org", 6969)
+                .await
+                .is_ok()
+        );
+        assert_eq!(resolver.0.load(Ordering::Relaxed), 1);
     }
 }
 

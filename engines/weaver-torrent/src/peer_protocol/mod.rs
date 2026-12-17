@@ -559,6 +559,8 @@ pub enum SerializeError {
     NeedUploadOnly,
     #[error("the peer takes no lt_donthave")]
     NeedDontHave,
+    #[error("the peer takes no i2p_pex")]
+    NeedI2pPex,
     #[error("the frame is longer than its length prefix can state")]
     FrameTooLong,
 }
@@ -574,6 +576,7 @@ impl SerializeError {
                 | Self::NeedHolepunch
                 | Self::NeedUploadOnly
                 | Self::NeedDontHave
+                | Self::NeedI2pPex
         )
     }
 }

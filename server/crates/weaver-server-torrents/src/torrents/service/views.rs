@@ -450,6 +450,8 @@ pub struct TorrentLeg {
 pub struct PeerKinds {
     pub tcp: u32,
     pub utp: u32,
+    pub i2p: u32,
+    pub rtc: u32,
     pub outgoing: u32,
     pub incoming: u32,
     pub encrypted: u32,
@@ -462,6 +464,8 @@ impl PeerKinds {
             match peer.connection {
                 weaver_torrent::ConnectionKind::Tcp => kinds.tcp += 1,
                 weaver_torrent::ConnectionKind::Utp => kinds.utp += 1,
+                weaver_torrent::ConnectionKind::I2p => kinds.i2p += 1,
+                weaver_torrent::ConnectionKind::Rtc => kinds.rtc += 1,
             }
             if peer.outgoing {
                 kinds.outgoing += 1;

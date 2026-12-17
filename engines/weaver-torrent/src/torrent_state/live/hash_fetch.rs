@@ -701,7 +701,7 @@ impl PeerHandler {
         loop {
             let changed = waiter.notified();
             let pieces_changed = self.on_bitfield_notify.notified();
-            let Some(pick) = self.state.peers.with_live(self.addr, |live| {
+            let Some(pick) = self.live(|live| {
                 fetch.pick(
                     self.addr,
                     live.pieces_stamp,

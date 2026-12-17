@@ -87,7 +87,9 @@ async fn with_multiple_connections_per_ip_bad_data_bans_the_endpoint_of_its_entr
     assert_eq!(
         h.peers
             .add_incoming(
-                "127.0.0.1:50001".parse().unwrap(),
+                crate::peer_handle::PeerHandle::from(
+                    "127.0.0.1:50001".parse::<std::net::SocketAddr>().unwrap(),
+                ),
                 Id20::default(),
                 tx,
                 ConnectionKind::Tcp,
@@ -386,7 +388,7 @@ async fn a_block_cut_short_by_a_pause_counts_as_redundant_once() {
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -430,7 +432,7 @@ async fn the_end_of_a_run_waits_for_its_connections_to_count_the_block_they_were
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -481,7 +483,7 @@ async fn a_torrent_paused_mid_piece_announces_the_payload_it_received() {
     let (reader, writer, mut taken) = crate::peer_info_reader::tests::watched_halves(ours);
     let checked = CheckedIncomingConnection {
         kind: ConnectionKind::Tcp,
-        addr: sock("192.0.2.1:6881"),
+        peer: crate::peer_handle::PeerHandle::from(sock("192.0.2.1:6881")),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -1148,7 +1150,7 @@ async fn a_seed_let_go_in_upload_mode_is_dialled_at_once_when_it_ends() {
     assert!(candidate.as_mut().now_or_never().is_some());
     assert_eq!(tokio::time::Instant::now(), now);
     assert_eq!(
-        h.peers.connect_next(now).map(|(addr, ..)| addr),
+        h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
 }
@@ -1186,7 +1188,7 @@ async fn a_seed_let_go_in_upload_mode_and_closed_after_it_ends_is_dialled_at_onc
         None
     );
     assert_eq!(
-        h.peers.connect_next(now).map(|(addr, ..)| addr),
+        h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
 }

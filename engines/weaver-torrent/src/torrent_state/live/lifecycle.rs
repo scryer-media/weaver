@@ -63,6 +63,10 @@ impl TorrentStateLive {
         let (upload_turns, upload_turns_rx) = unbounded_channel::<PeerHandle>();
 
         let finished = paused.chunk_tracker.is_finished();
+        let networks = crate::session::Networks::of(
+            paused.metadata.info.info().private,
+            paused.shared.options.i2p,
+        );
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
         let state = Arc::new(TorrentStateLive {
@@ -76,7 +80,9 @@ impl TorrentStateLive {
             .allowing_multiple_connections_per_ip(Arc::clone(
                 &session.allow_multiple_connections_per_ip,
             ))
-            .ordering_connects_by(session.connect_order()),
+            .ordering_connects_by(session.connect_order())
+            .on_networks(networks)
+            .in_book(Arc::clone(&session.peer_book)),
             _locked: RwLock::new(TorrentStateLocked {
                 finished,
                 pieces: Some(pieces),
@@ -111,11 +117,10 @@ impl TorrentStateLive {
             streams: paused.streams,
             slots,
             upload_turns,
-            pex: crate::session::speaks_pex(
-                !session.disable_pex,
-                paused.metadata.info.info().private,
-                paused.shared.options.disable_pex,
-            ),
+            pex: networks.speaks_pex(!session.disable_pex, paused.shared.options.disable_pex),
+            i2p_pex: networks
+                .speaks_i2p_pex(!session.disable_pex, paused.shared.options.disable_pex)
+                .then(super::i2p_pex::I2pPexDiff::default),
             // What a handshake of this run's first connections says.
             told_upload_only: AtomicBool::new(finished_at_start && !super_seeding),
             last_seen_complete: Mutex::new(None),

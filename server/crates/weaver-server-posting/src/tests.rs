@@ -3107,6 +3107,80 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
     service.shutdown().await;
 }
 
+// A job that started before, whose checkpoint no longer decodes, fails as
+// unreadable with the staging its plan names deleted. A file the plan does
+// not name stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_checkpoint_fails_its_job_with_its_staging_deleted() {
+    use weaver_posting::CHECKPOINT_FORMAT_VERSION;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let id = service
+        .create(request(root.path(), &files))
+        .await
+        .unwrap()
+        .id;
+    wait_status(&service, id, UploadStatus::Held).await;
+    service.shutdown().await;
+
+    let staging = root.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let store = service.store().clone();
+    let folder = staging.clone();
+    let names = blocking(move || {
+        let names = crate::service::staged_names(store.load_state(id).unwrap().unwrap());
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Held], UploadStatus::Queued, None)
+                .unwrap()
+        );
+        let recorded = store.start(id, 0, folder.to_str().unwrap()).unwrap();
+        assert_eq!(recorded.as_deref(), folder.to_str());
+        assert!(
+            store
+                .set_status(id, &[UploadStatus::Preparing], UploadStatus::Queued, None)
+                .unwrap()
+        );
+        store
+            .save_progress(
+                id,
+                CHECKPOINT_FORMAT_VERSION,
+                vec![0xff; 16],
+                UploadCounters::default(),
+                None,
+            )
+            .unwrap();
+        names
+    })
+    .await;
+    assert!(!names.is_empty(), "the plan names no staged file");
+    for name in &names {
+        std::fs::write(staging.join(name), b"staged").unwrap();
+    }
+    std::fs::write(staging.join("kept.txt"), b"not the job's").unwrap();
+
+    let mut env = instance.env();
+    let client = server.client();
+    env.nntp = Arc::new(move || Some(client.clone()));
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let row = wait_for(&service, id, |row| row.status.settled()).await;
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(codes::POSTING_STATE_UNREADABLE)
+    );
+    for name in &names {
+        assert!(!staging.join(name).exists(), "{name} was left in staging");
+    }
+    assert!(staging.join("kept.txt").exists());
+    assert!(server.posted().is_empty());
+    service.shutdown().await;
+}
+
 // The posting runner reads usenet jobs only: a torrent job is never picked,
 // held for want of a server, or queued again by its recovery.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

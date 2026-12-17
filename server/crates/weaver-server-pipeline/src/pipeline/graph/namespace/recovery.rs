@@ -1200,6 +1200,13 @@ impl NamespaceWriter {
             returned.repaired.remove()?;
             return Ok(Tailed::Done(None));
         }
+        // Stopped because the job's working directory went, not by a
+        // shutdown or a stop: lent again it would stop again at once, so
+        // the job fails as its next write would.
+        if returned.gone() {
+            let _ = returned.repaired.remove();
+            return Err(self.gone().into());
+        }
         // A repair the shutdown stopped is not repaired: what it read was
         // cut short. It is rebuilt as it left, as one the loop moved under
         // is, and its set is due again, which the restored job rules.

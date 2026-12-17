@@ -1420,6 +1420,11 @@ pub enum PeerConnectionGql {
     Tcp,
     /// uTP.
     Utp,
+    /// A stream of the I2P router's session.
+    #[graphql(name = "I2P")]
+    I2p,
+    /// A WebRTC data channel.
+    Rtc,
 }
 
 impl From<ConnectionKind> for PeerConnectionGql {
@@ -1427,6 +1432,8 @@ impl From<ConnectionKind> for PeerConnectionGql {
         match kind {
             ConnectionKind::Tcp => Self::Tcp,
             ConnectionKind::Utp => Self::Utp,
+            ConnectionKind::I2p => Self::I2p,
+            ConnectionKind::Rtc => Self::Rtc,
         }
     }
 }
@@ -1709,10 +1716,10 @@ mod tests {
     }
 
     // Each connection kind reads in GraphQL as its key in the kinds' name
-    // table, upper case: TCP, UTP.
+    // table, upper case: TCP, UTP, I2P, RTC.
     #[test]
     fn a_connection_kind_reads_as_its_key_upper_case() {
-        for &kind in ConnectionKind::ALL {
+        for kind in ConnectionKind::EVERY {
             assert_eq!(
                 async_graphql::InputType::to_value(&PeerConnectionGql::from(kind)),
                 async_graphql::Value::Enum(async_graphql::Name::new(

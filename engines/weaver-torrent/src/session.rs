@@ -84,7 +84,7 @@ pub use options::{
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
-pub(crate) use peer_sources::{a_tracker_answered, speaks_pex};
+pub(crate) use peer_sources::{Networks, a_tracker_answered};
 
 use external_ip::ExternalIps;
 
@@ -852,6 +852,9 @@ pub struct Session {
     // Read by every torrent's peer list at each judgment; changed by
     // `set_allow_multiple_connections_per_ip`.
     pub(crate) allow_multiple_connections_per_ip: Arc<AtomicBool>,
+    // What every torrent's hostless peers are reached at; see
+    // [`crate::peer_book`].
+    pub(crate) peer_book: Arc<crate::peer_book::PeerBook>,
     // `SessionOptions::allow_idna`.
     pub(crate) allow_idna: bool,
     pub ratelimits: Limits,
@@ -953,7 +956,7 @@ pub fn read_local_file_including_stdin(filename: &str) -> anyhow::Result<Vec<u8>
 
 pub(crate) struct CheckedIncomingConnection {
     pub kind: ConnectionKind,
-    pub addr: SocketAddr,
+    pub peer: crate::peer_handle::PeerHandle,
     pub reader: BoxAsyncReadVectored,
     pub writer: crate::mse::Outbound,
     pub read_buf: ReadBuf,
@@ -1385,7 +1388,7 @@ pub(crate) struct ResolveMagnetResult {
     /// Its connections still opening as the metadata came in, and their
     /// peers.
     pub opening: crate::dht_utils::Openings,
-    pub opening_at: Vec<SocketAddr>,
+    pub opening_at: Vec<crate::peer_handle::PeerHandle>,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
 }

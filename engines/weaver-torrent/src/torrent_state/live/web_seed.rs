@@ -1412,24 +1412,24 @@ impl<'a> WebSeedConnection<'a> {
             Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(vec![IpAddr::V4(ip)])),
             Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(vec![IpAddr::V6(ip)])),
             Some(url::Host::Domain(name)) => {
-                let found =
-                    tokio::time::timeout(URLSEED_TIMEOUT, self.resolver.resolve(name, port))
-                        .await
-                        .map_err(|_| anyhow!("{}: the name lookup timed out", shown(url)))
-                        .and_then(|r| {
-                            r.with_context(|| format!("{}: the name lookup failed", shown(url)))
-                        })
-                        .and_then(|resolved| match resolved {
-                            Resolved::Addresses(found) => {
-                                anyhow::ensure!(
-                                    !found.is_empty(),
-                                    "{}: the name has no address",
-                                    shown(url)
-                                );
-                                Ok(Some(found.iter().map(SocketAddr::ip).collect()))
-                            }
-                            Resolved::AtExit => Ok(None),
-                        });
+                let found = tokio::time::timeout(
+                    URLSEED_TIMEOUT,
+                    crate::core::net::look_up(&*self.resolver, name, port),
+                )
+                .await
+                .map_err(|_| anyhow!("{}: the name lookup timed out", shown(url)))
+                .and_then(|r| r.with_context(|| format!("{}: the name lookup failed", shown(url))))
+                .and_then(|resolved| match resolved {
+                    Resolved::Addresses(found) => {
+                        anyhow::ensure!(
+                            !found.is_empty(),
+                            "{}: the name has no address",
+                            shown(url)
+                        );
+                        Ok(Some(found.iter().map(SocketAddr::ip).collect()))
+                    }
+                    Resolved::AtExit => Ok(None),
+                });
                 match found {
                     Ok(found) => (name.to_owned(), found),
                     Err(e) => {

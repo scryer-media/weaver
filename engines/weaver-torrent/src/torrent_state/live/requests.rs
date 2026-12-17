@@ -51,10 +51,7 @@ impl PeerHandler {
             .with_peer(self.addr, |peer| peer.trust().on_parole())
             .unwrap_or_default();
 
-        let result = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "acquire_next_piece", |live| {
+        let result = self.live_mut("acquire_next_piece", |live| {
                 let mut g = self.state.lock_write("acquire_next_piece");
 
                 // Nothing is asked in upload mode (libtorrent
@@ -209,9 +206,7 @@ impl PeerHandler {
     /// read, and its bitfield sized to the torrent.
     pub(super) async fn wait_for_bitfield(&self) {
         self.wait_for_any_notify(&self.on_bitfield_notify, || {
-            self.state
-                .peers
-                .with_live(self.addr, |live| !live.bitfield.is_empty())
+            self.live(|live| !live.bitfield.is_empty())
                 .unwrap_or_default()
         })
         .await;
@@ -290,10 +285,7 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some(timed_out) = self
-                .state
-                .peers
-                .with_live(self.addr, |live| live.timed_out(now, upload_only, full))
+            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full))
             else {
                 return Ok(());
             };
@@ -315,10 +307,7 @@ impl PeerHandler {
                 return Ok(());
             };
             let changed = notify.notified();
-            let Some(deadline) = self
-                .state
-                .peers
-                .with_live(self.addr, |live| live.request_deadline())
+            let Some(deadline) = self.live(|live| live.request_deadline())
             else {
                 return Ok(());
             };
@@ -354,10 +343,7 @@ impl PeerHandler {
             .peers
             .with_peer(self.addr, |peer| peer.trust().on_parole())
             .unwrap_or(false);
-        let released = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "snub", |live| {
+        let released = self.live_mut("snub", |live| {
                 live.snub();
                 if on_parole {
                     return Ok(None);
@@ -382,7 +368,6 @@ impl PeerHandler {
     }
 
     pub(super) async fn request_chunks(&self) -> crate::Result<()> {
-        let handle = self.addr;
         self.wait_for_bitfield().await;
 
         loop {
@@ -391,9 +376,7 @@ impl PeerHandler {
             let mut wants_changed = std::pin::pin!(self.wants_changed());
             let finished = self.state.is_finished_and_no_active_streams();
             let Some((interesting, redundant)) =
-                self.state
-                    .peers
-                    .with_live_mut(self.addr, "update_interest", |live| {
+                self.live_mut("update_interest", |live| {
                         let interesting = self.state.update_interest(live);
                         (interesting, live.is_redundant(finished))
                     })
@@ -516,10 +499,7 @@ impl PeerHandler {
                     break;
                 }
 
-                match self
-                    .state
-                    .peers
-                    .with_live_mut(handle, "add chunk request", |live| {
+                match self.live_mut("add chunk request", |live| {
                         // Only the piece's owner requests its chunks. The check
                         // and the request are one step under this peer's lock,
                         // so a steal either comes after and cancels the request,
@@ -565,9 +545,7 @@ impl PeerHandler {
     }
 
     pub(super) fn on_i_am_choked(&self) -> crate::Result<()> {
-        self.state
-            .peers
-            .with_live_mut(self.addr, "choked by the peer", |live| {
+        self.live_mut("choked by the peer", |live| {
                 live.choked_by_peer = true;
             });
         // A plain peer that chokes us drops every request we sent it (BEP 3).
@@ -597,9 +575,7 @@ impl PeerHandler {
         // `incoming_reject_request`).
         let choked = self.choked_by_peer();
         let Some(answer) =
-            self.state
-                .peers
-                .with_live_mut(self.addr, "reject_inflight_request", |live| {
+            self.live_mut("reject_inflight_request", |live| {
                     let offered = if choked {
                         &mut live.allowed_fast_from_peer
                     } else {
@@ -634,10 +610,7 @@ impl PeerHandler {
     /// request is checked and added: the requester either finds the piece gone
     /// or has its request taken here. Returns the requests taken.
     fn return_requests(&self) -> crate::Result<Vec<InflightRequest>> {
-        let returned = self
-            .state
-            .peers
-            .with_live_mut(self.addr, "return_requests", |live| {
+        let returned = self.live_mut("return_requests", |live| {
                 let released = self
                     .state
                     .lock_write("return_requests")
@@ -658,9 +631,7 @@ impl PeerHandler {
 
     pub(super) fn on_i_am_unchoked(&self) {
         trace!("we are unchoked");
-        self.state
-            .peers
-            .with_live_mut(self.addr, "unchoked by the peer", |live| {
+        self.live_mut("unchoked by the peer", |live| {
                 live.choked_by_peer = false;
             });
         self.notify_request_slots_changed();
@@ -668,9 +639,7 @@ impl PeerHandler {
 
     // Whether the peer chokes us; it does until it says otherwise.
     pub(super) fn choked_by_peer(&self) -> bool {
-        self.state
-            .peers
-            .with_live(self.addr, |live| live.choked_by_peer)
+        self.live(|live| live.choked_by_peer)
             .unwrap_or(true)
     }
 
@@ -680,9 +649,7 @@ impl PeerHandler {
     pub(super) fn can_send_request(&self) -> bool {
         let request_window = self.lock_flow_control("can_send_request").request_window;
 
-        self.state
-            .peers
-            .with_live(self.addr, |live| {
+        self.live(|live| {
                 (!live.choked_by_peer || !live.allowed_fast_from_peer.is_empty())
                     && live.can_hold_another_request(request_window)
             })
@@ -702,7 +669,7 @@ impl PeerHandler {
             };
             let notified = notify.notified();
             let request_window = self.lock_flow_control("wait_to_request").request_window;
-            let slot = self.state.peers.with_live(self.addr, |live| {
+            let slot = self.live(|live| {
                 (
                     !live.choked_by_peer || live.allowed_fast_from_peer.contains(&piece),
                     live.can_hold_another_request(request_window),
@@ -727,16 +694,14 @@ impl PeerHandler {
     }
 
     fn request_slots_changed(&self) -> Option<Arc<Notify>> {
-        self.state
-            .peers
-            .with_live(self.addr, |live| live.request_slots_changed())
+        self.live(|live| live.request_slots_changed())
     }
 
     /// What a pick reads of the peer's side of the requests: whether it
     /// chokes us, the pieces it lets us fetch while it does, and whether a
     /// request to it is outstanding, which keeps the end game from it.
     fn request_side(&self) -> Option<(bool, usize, bool)> {
-        self.state.peers.with_live(self.addr, |live| {
+        self.live(|live| {
             (
                 live.choked_by_peer,
                 live.allowed_fast_from_peer.len(),
