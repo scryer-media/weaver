@@ -147,6 +147,12 @@ impl Loan {
         self.access.withheld = members;
     }
 
+    // The members another set has ruled clean as they stand: the repair
+    // need not read them back to rule the same.
+    pub(super) fn vouch(&mut self, members: BTreeSet<MemberId>) {
+        self.access.vouched = members;
+    }
+
     // Run the repair, where it is not in anyone's way, within `budget`. A
     // repair given after `shutdown` started, or after the job's working
     // directory went, reads nothing, and one going when either happens
@@ -397,6 +403,8 @@ pub struct Lent {
     pub shutdown: Shutdown,
     // The members the disk has no room for the repair to rebuild.
     pub withheld: BTreeSet<MemberId>,
+    // The members another set ruled clean as they stand.
+    pub vouched: BTreeSet<MemberId>,
     // The volume of the job's working directory, where its scratch and
     // spill files lie, and the read turn the loan holds (`Reading`): every
     // read of a file is made in a turn of the file's volume.
@@ -870,6 +878,7 @@ impl NamespaceWriter {
             scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
+            vouched: BTreeSet::new(),
             working: self.working_volume(),
             reading: RefCell::default(),
             stop: Arc::default(),
@@ -1622,6 +1631,10 @@ impl MemberAccess for Lent {
 
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
+    }
+
+    fn vouched(&self, member: MemberId) -> bool {
+        self.vouched.contains(&member)
     }
 
     fn arrived(&self, member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {

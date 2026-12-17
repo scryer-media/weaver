@@ -343,6 +343,8 @@ pub(crate) struct Store {
     pub(crate) will_write: u64,
     // Members the namespace has no room to rebuild.
     pub(crate) withheld: BTreeSet<MemberId>,
+    // Members another set ruled clean as they stand.
+    pub(crate) vouched: BTreeSet<MemberId>,
     // Reads made, and bytes read, through the handles `shared` gave out.
     pub(crate) shared: Arc<(AtomicUsize, AtomicU64)>,
     // The ranges repairs said they proved bad and could not rebuild.
@@ -419,6 +421,10 @@ impl MemberAccess for Store {
 
     fn withheld(&self, member: MemberId) -> bool {
         self.withheld.contains(&member)
+    }
+
+    fn vouched(&self, member: MemberId) -> bool {
+        self.vouched.contains(&member)
     }
 
     fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool {

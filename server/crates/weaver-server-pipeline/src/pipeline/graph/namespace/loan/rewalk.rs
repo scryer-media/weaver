@@ -157,6 +157,7 @@ impl NamespaceWriter {
             scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
+            vouched: BTreeSet::new(),
             working: self.working_volume(),
             reading: RefCell::default(),
             stop: Arc::default(),

@@ -223,6 +223,7 @@ impl NamespaceWriter {
                 scratch: None,
                 shutdown: Shutdown::default(),
                 withheld: std::collections::BTreeSet::new(),
+                vouched: std::collections::BTreeSet::new(),
                 working: self.working_volume(),
                 reading: RefCell::default(),
                 stop: Arc::default(),

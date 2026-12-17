@@ -40,6 +40,7 @@ fn bare(dir: &std::path::Path) -> Lent {
         scratch: None,
         shutdown: Shutdown::default(),
         withheld: BTreeSet::new(),
+        vouched: BTreeSet::new(),
         working: None,
         reading: RefCell::default(),
         stop: Arc::default(),

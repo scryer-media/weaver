@@ -340,7 +340,7 @@ impl Tree {
     }
 
     // The set's `Recovery::precedence`, as it left when it is out.
-    fn precedence(&self, set: NodeId) -> u8 {
+    pub fn precedence(&self, set: NodeId) -> u8 {
         match self.recovery(set) {
             Some(recovery) => recovery.precedence(),
             None => self

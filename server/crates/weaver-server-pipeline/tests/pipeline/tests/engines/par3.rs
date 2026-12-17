@@ -474,6 +474,59 @@ async fn a_member_a_par2_and_a_par3_set_describe_is_repaired_once() {
     );
 }
 
+// `ember.bin` arrives clean under a PAR2 set and a PAR3 set. The PAR2 set
+// rules it clean from the articles' checksums, and the PAR3 set, which those
+// cannot vouch for, rules clean on its word: nothing is read back. Its own
+// ruling, with no PAR2 set beside it, reads the member back.
+#[tokio::test]
+async fn a_clean_member_a_par2_set_vouched_for_is_not_read_back_for_par3() {
+    let ember = payload(3 * ARTICLE, 69);
+    let mut posts = vec![Post::plain("ember.bin", ember.clone())];
+    posts.extend(par2_set("lantern", &[("ember.bin", &ember)], 2));
+    posts.extend(par3_set("beacon", &[("ember.bin", &ember)], 2));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &[("ember.bin", &ember)]);
+    assert_eq!(
+        graph.graph().outcomes,
+        vec![Some(RepairOutcome::Clean), Some(RepairOutcome::Clean)]
+    );
+    assert_eq!(graph.reads, 0, "the PAR3 set read the member back");
+
+    let alone = run(&Scenario::new(covered(&[("ember.bin", ember.clone())], 2))).await;
+    assert_eq!(alone.graph().outcomes, vec![Some(RepairOutcome::Clean)]);
+    assert_eq!(
+        alone.reads, 1,
+        "one read back for the PAR3 set's own ruling"
+    );
+}
+
+// A PAR3 set over two clean files, a PAR2 set over one of them: the PAR2
+// set vouches for that one only, so the PAR3 set reads both back to rule.
+#[tokio::test]
+async fn a_par3_set_par2_vouches_for_in_part_reads_every_member_back() {
+    let ember = payload(3 * ARTICLE, 69);
+    let flint = payload(2 * ARTICLE - 5, 71);
+    let mut posts = vec![
+        Post::plain("ember.bin", ember.clone()),
+        Post::plain("flint.bin", flint.clone()),
+    ];
+    posts.extend(par2_set("lantern", &[("ember.bin", &ember)], 2));
+    posts.extend(par3_set(
+        "beacon",
+        &[("ember.bin", &ember), ("flint.bin", &flint)],
+        2,
+    ));
+    let graph = run(&Scenario::new(posts)).await;
+    assert_fetched_once(&graph);
+    assert_delivers(&graph, &[("ember.bin", &ember), ("flint.bin", &flint)]);
+    assert_eq!(
+        graph.graph().outcomes,
+        vec![Some(RepairOutcome::Clean), Some(RepairOutcome::Clean)]
+    );
+    assert_eq!(graph.reads, 2, "one read back per member of the PAR3 set");
+}
+
 // `ember.bin` as a PAR2 set describes it, and the same name and length
 // with its second slice different, as a PAR3 set describes it.
 fn disagreeing() -> (Vec<u8>, Vec<u8>) {
@@ -514,10 +567,10 @@ fn assert_completes(graph: &Outcome) {
     );
 }
 
-// Posted as the PAR2 set describes it. The PAR3 set rewrites the slice it
-// disagrees on, the PAR2 set rewrites it back once, and the PAR3 set's
-// next repair loses to it: the member ends as the PAR2 set describes it,
-// whichever set is posted first.
+// Posted as the PAR2 set describes it. The PAR2 set rules first and finds
+// it clean from the articles' checksums, and the PAR3 set rules clean on its
+// word: nothing is rewritten, and the member ends as the PAR2 set describes
+// it, whichever set is posted first.
 #[tokio::test]
 async fn a_par3_set_disagreeing_with_a_posted_file_par2_holds_whole_loses_to_it() {
     let (par2, par3) = disagreeing();
@@ -528,7 +581,7 @@ async fn a_par3_set_disagreeing_with_a_posted_file_par2_holds_whole_loses_to_it(
         assert_completes(&graph);
         assert_eq!(
             repair_and_terminal_events(&graph),
-            ["RepairComplete 1", "RepairComplete 1", "JobCompleted"],
+            ["JobCompleted"],
             "PAR3 first: {par3_first}"
         );
         assert_delivers(&graph, &[("ember.bin", &par2)]);

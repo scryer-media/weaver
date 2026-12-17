@@ -68,10 +68,15 @@ struct Settled {
     blocks_reachable: u64,
     damaged_slices: u64,
     outcome: RepairOutcome,
+    // Ruled clean on another set's word that every bound member is clean,
+    // reading none back.
+    #[serde(default)]
+    vouched: bool,
 }
 
 impl Settled {
-    // A PAR3 ruling reads every bound member back.
+    // A PAR3 ruling reads every bound member back, unless another set
+    // vouched for them all.
     fn ruling(&self, id: &str) -> SetRuling {
         SetRuling {
             id: id.to_owned(),
@@ -79,7 +84,7 @@ impl Settled {
             blocks_reachable: self.blocks_reachable,
             damaged_slices: self.damaged_slices,
             outcome: Some(self.outcome),
-            read: true,
+            read: !self.vouched,
             name: None,
         }
     }
@@ -1705,6 +1710,7 @@ impl Par3 {
                 rebuild::SetRepair {
                     outcome: RepairOutcome::Waiting,
                     lost: 0,
+                    vouched: false,
                 }
             } else {
                 rebuild::repair_set(
@@ -1738,6 +1744,7 @@ impl Par3 {
                 blocks_reachable: usable.len() as u64,
                 damaged_slices: result.lost,
                 outcome: result.outcome,
+                vouched: result.vouched,
             };
             self.ruled.push(settled.ruling(&id));
             if matches!(

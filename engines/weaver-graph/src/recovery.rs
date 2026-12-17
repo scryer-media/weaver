@@ -173,6 +173,11 @@ pub trait MemberAccess {
     fn withheld(&self, _member: MemberId) -> bool {
         false
     }
+    // Whether another set over the member ruled it clean as it stands now:
+    // a set that can say no more of it need not read it back to agree.
+    fn vouched(&self, _member: MemberId) -> bool {
+        false
+    }
     // The runs of `range` of the member that arrived, in offset order, each
     // of which reads; the bytes between them never came.
     fn arrived(&self, _member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {
@@ -406,6 +411,14 @@ pub trait Recovery {
     // any other object answers with its own outcome.
     fn ruling_of(&self, _member: MemberId) -> Option<RepairOutcome> {
         self.outcome()
+    }
+
+    // Whether a set of the object ruled `member` clean as it stands now,
+    // having checked every byte of it: another set over the member may rule
+    // the same on its word, without reading it back. Only an object whose
+    // clean ruling is proof of the whole member says so.
+    fn vouches(&self, _member: MemberId) -> bool {
+        false
     }
 
     // The bytes of a covered member, `length` long, that a clean or repaired

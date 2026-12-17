@@ -1841,6 +1841,24 @@ impl Recovery for Par2 {
         ruled
     }
 
+    // A set whose last ruling stands clean and that protects the member: a
+    // file it only lists, outside its recovery set, it never checks.
+    fn vouches(&self, member: MemberId) -> bool {
+        self.covered.sets(member).into_iter().any(|key| {
+            let Some(state) = self.sets.get(key) else {
+                return false;
+            };
+            self.refused_short(key).is_none()
+                && state
+                    .last
+                    .is_some_and(|last| last.outcome == RepairOutcome::Clean)
+                && state
+                    .bound(member)
+                    .zip(state.usable())
+                    .is_some_and(|(file, index)| index.recovery_file_ids.contains(&file))
+        })
+    }
+
     // PAR2 ranks above every other format, for now: where a PAR2 set and
     // another set disagree on a member, the PAR2 set's bytes are kept.
     fn precedence(&self) -> u8 {

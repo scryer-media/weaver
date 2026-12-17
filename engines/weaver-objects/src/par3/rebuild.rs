@@ -51,6 +51,8 @@ pub(super) struct SetRepair {
     pub(super) outcome: RepairOutcome,
     // Lost input blocks found, for the recovery asked for while waiting.
     pub(super) lost: u64,
+    // Ruled clean on another set's word, with no member read back.
+    pub(super) vouched: bool,
 }
 
 // The one matrix a set's recovery blocks were computed with.
@@ -238,8 +240,26 @@ pub(super) fn repair_set(
                 reachable,
             },
             lost,
+            vouched: false,
         }
     };
+    // Every file bound, each to a member of the length the set describes
+    // that another set already ruled clean as it stands: the set rules the
+    // same without reading one back. A file unbound, or of another length,
+    // is the set's own to check, and it reads them all.
+    let vouched = !set.files().is_empty()
+        && set.files().iter().all(|file| {
+            bound.get(file.path()).is_some_and(|&member| {
+                access.vouched(member) && access.length(member) == Some(file.size())
+            })
+        });
+    if vouched {
+        return SetRepair {
+            outcome: RepairOutcome::Clean,
+            lost: 0,
+            vouched: true,
+        };
+    }
     let mut options = ExecutionOptions::default();
     options.workers = budget.threads();
     options.read_strategy = read_strategy(budget.storage);
@@ -349,6 +369,7 @@ pub(super) fn repair_set(
         return SetRepair {
             outcome: RepairOutcome::Clean,
             lost: 0,
+            vouched: false,
         };
     }
     let rebuilt = count + copied.len() as u64;
@@ -434,12 +455,14 @@ pub(super) fn repair_set(
                         break 'attempt Some(SetRepair {
                             outcome: RepairOutcome::Repaired { slices: rebuilt },
                             lost: count,
+                            vouched: false,
                         });
                     }
                     columns::Columns::Short(need) if !rebuilds && coming => {
                         break 'attempt Some(SetRepair {
                             outcome: RepairOutcome::Waiting,
                             lost: need.min(count),
+                            vouched: false,
                         });
                     }
                     columns::Columns::Failed if !rebuilds && !checked && payloads.unproven() => {
@@ -457,6 +480,7 @@ pub(super) fn repair_set(
                     break 'attempt Some(SetRepair {
                         outcome: RepairOutcome::Waiting,
                         lost: count,
+                        vouched: false,
                     });
                 }
                 break 'attempt Some(failed(count, available.len() as u64, &proven, access));
@@ -472,6 +496,7 @@ pub(super) fn repair_set(
                     reachable: available.len() as u64,
                 },
                 lost: count,
+                vouched: false,
             };
             let writes: BTreeSet<usize> = rewrite.difference(&withheld).copied().collect();
             if writes.is_empty() {
@@ -525,6 +550,7 @@ pub(super) fn repair_set(
             Some(SetRepair {
                 outcome: RepairOutcome::Repaired { slices: rebuilt },
                 lost: count,
+                vouched: false,
             })
         };
         payloads.note_passed(passed);
