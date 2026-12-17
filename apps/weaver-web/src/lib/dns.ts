@@ -922,6 +922,19 @@ export function legLookup(
 ): LegLookup {
   const exit = activeExit(leg);
   const none = { refused: null, fallback: false, validates: false, exit: null };
+  // An I2P router resolves every name itself, whatever the profile says.
+  if (
+    exit &&
+    proxies.find((candidate) => candidate.id === exit.proxyId)?.kind === "I2P"
+  ) {
+    return {
+      ...none,
+      at: "proxy",
+      asker: "PROXY",
+      exit,
+      destination: { kind: "proxy", ...exit },
+    };
+  }
   if (profile.who === "SYSTEM") {
     return { ...none, at: "leg", asker: "HOST", destination: { kind: "host" } };
   }

@@ -7,6 +7,7 @@ import {
   DEFAULT_PEER_SORT,
   PEER_PAGE_SIZE,
   nextPeerSort,
+  peerConnectionLabel,
   peerPage,
   peerPageCount,
   peerSortFor,
@@ -133,5 +134,12 @@ test("until a heading is clicked, a download shows its fastest senders and a see
   assert.deepEqual(
     addresses(sortPeers(peers, peerSortFor({ state: "SEEDING", progress: 1 }))),
     ["2.2.2.2:2", "1.1.1.1:1"],
+  );
+});
+
+test("each transport a peer connection runs over has its label", () => {
+  assert.deepEqual(
+    (["TCP", "UTP", "I2P", "RTC"] as const).map(peerConnectionLabel),
+    ["TCP", "uTP", "I2P", "WebRTC"],
   );
 });

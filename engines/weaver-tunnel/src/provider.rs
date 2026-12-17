@@ -17,11 +17,28 @@ pub trait TunnelProvider: Send + Sync {
         Ok(())
     }
     async fn retire(&self) {}
+    // Retires the session unless the leg still needs it, and says whether
+    // the session went. A leg whose own listeners or streams hold its
+    // session answers false and keeps it, and its hop then keeps what it
+    // holds for the session too.
+    async fn retire_unused(&self) -> bool {
+        self.retire().await;
+        true
+    }
     // The kind of tunnel this provider speaks, when it is one.
     fn kind(&self) -> Option<crate::metrics::TunnelKind> {
         None
     }
     fn source_address(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
+    // Why the session cannot carry a stream yet while it is still coming
+    // up, for a wait that ran out on it. None while it is not coming up.
+    fn unready(&self) -> Option<TunnelError> {
+        None
+    }
+    // The I2P leg this provider is, when it is one.
+    fn i2p(&self) -> Option<std::sync::Arc<dyn crate::i2p::I2pLeg>> {
         None
     }
     // Stop the owned session. Callers close their streams before awaiting this.

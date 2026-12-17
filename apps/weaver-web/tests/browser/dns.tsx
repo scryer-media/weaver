@@ -166,6 +166,7 @@ const proxy = (id: number, name: string, kind: string) => ({
   hostKeyFingerprint: null,
   natpmp: false,
   forwardedPort: null,
+  i2p: null,
   hasUsername: false,
   hasPassword: false,
   hasPrivateKey: kind === "WIRE_GUARD",

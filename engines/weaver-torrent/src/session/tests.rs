@@ -1599,7 +1599,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(private.is_private());
     assert_eq!(private.shared().tracker_tiers(), own_tiers());
     assert_eq!(
-        session.announce_tiers(private.shared().tracker_tiers(), true),
+        session.announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE),
         own_tiers()
     );
 
@@ -1611,7 +1611,7 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     let mut with_session = with_added.clone();
     with_session.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(public.shared().tracker_tiers(), public.is_private()),
+        session.announce_tiers(public.shared().tracker_tiers(), public.networks()),
         with_session
     );
 
@@ -1624,9 +1624,179 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(!all_off.is_private());
     assert_eq!(all_off.shared().tracker_tiers(), with_added);
     assert_eq!(
-        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.is_private()),
+        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.networks()),
         with_session
     );
+
+    session.stop().await;
+}
+
+// A torrent with a tracker on I2P is on I2P from its add, public or not
+// (libtorrent 2.0.15 src/torrent_info.cpp:1660-1661, src/magnet_uri.cpp:
+// 350-352): it holds I2P peers alone and announces to its trackers on I2P
+// alone, the session's included. A torrent not on I2P passes over the
+// session's trackers on I2P.
+#[tokio::test]
+async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            trackers: HashSet::from([
+                url("http://session.test/announce"),
+                url("http://session.i2p/announce"),
+            ]),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+
+    let add = |name: &'static str, bytes: Bytes, trackers: Option<Vec<String>>| {
+        let session = session.clone();
+        let output_folder = dir.path().join(name).to_str().unwrap().to_owned();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        output_folder: Some(output_folder),
+                        trackers,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap()
+        }
+    };
+    let on_i2p = || Some(vec!["http://added.i2p/announce".to_owned()]);
+
+    // Named by the operator at the add.
+    let public = add("public", torrent_bytes("public", false), on_i2p()).await;
+    assert_eq!(public.networks(), super::Networks::of(false, true));
+    let mut announced = operator("http://added.i2p/announce");
+    announced.push(Tracker::operator(url("http://session.i2p/announce")));
+    assert_eq!(
+        session
+            .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .concat(),
+        announced
+    );
+
+    // Named by the torrent file, beside one off I2P: a private torrent
+    // keeps its own trackers alone.
+    let own = "http://own.i2p/announce";
+    let off_i2p = "http://own.test/announce";
+    let private = format!(
+        "d8:announce{}13:announce-listll{}{}ee4:infod6:lengthi1e4:name{}12:piece lengthi16384e6:pieces{}7:privatei1eee",
+        bstr(own),
+        bstr(own),
+        bstr(off_i2p),
+        bstr("private"),
+        bstr(&"x".repeat(20)),
+    );
+    let private = add("private", private.into_bytes().into(), on_i2p()).await;
+    assert_eq!(private.networks(), super::Networks::of(true, true));
+    assert_eq!(
+        session
+            .announce_tiers(private.shared().tracker_tiers(), private.networks())
+            .concat(),
+        vec![Tracker::torrent(url(own))]
+    );
+
+    let off = add("off", torrent_bytes("off", false), None).await;
+    assert_eq!(off.networks(), super::Networks::PUBLIC);
+    let mut announced = own_tiers();
+    announced.push(operator("http://session.test/announce"));
+    assert_eq!(
+        session.announce_tiers(off.shared().tracker_tiers(), off.networks()),
+        announced
+    );
+
+    session.stop().await;
+}
+
+// A torrent is on I2P when its own file names a tracker on I2P, even where
+// the trackers given at the add take the place of the file's (libtorrent
+// 2.0.15 src/torrent_info.cpp:1661 and 1684 mark the file, src/torrent.cpp:
+// 314-315 the torrent); and when a restore says it was on I2P, with no
+// tracker on I2P left (src/read_resume_data.cpp:279).
+#[tokio::test]
+async fn a_torrent_is_on_i2p_from_its_own_file_and_from_its_restore() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let add = |name: &'static str, bytes: Bytes, opts: AddTorrentOptions| {
+        let session = session.clone();
+        let output_folder = dir.path().join(name).to_str().unwrap().to_owned();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        output_folder: Some(output_folder),
+                        ..opts
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap()
+        }
+    };
+
+    let own = "http://own.i2p/announce";
+    let file = format!(
+        "d8:announce{}4:infod6:lengthi1e4:name{}12:piece lengthi16384e6:pieces{}ee",
+        bstr(own),
+        bstr("own"),
+        bstr(&"x".repeat(20)),
+    );
+    let replaced = add(
+        "own",
+        file.into_bytes().into(),
+        AddTorrentOptions {
+            tracker_tiers: Some(vec![operator("http://given.test/announce")]),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(replaced.is_i2p());
+    assert_eq!(replaced.networks(), super::Networks::of(false, true));
+
+    let restored = add(
+        "restored",
+        torrent_bytes("restored", false),
+        AddTorrentOptions {
+            i2p: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(restored.is_i2p());
+    assert_eq!(restored.networks(), super::Networks::of(false, true));
+
+    let off = add(
+        "off",
+        torrent_bytes("off", false),
+        AddTorrentOptions::default(),
+    )
+    .await;
+    assert!(!off.is_i2p());
 
     session.stop().await;
 }
@@ -2258,4 +2428,32 @@ async fn a_finished_selection_short_of_a_seed_announces_what_the_torrent_lacks()
         Some(PIECE as u64)
     );
     session.stop().await;
+}
+
+// A torrent on I2P announces to its `.i2p` trackers alone, and to none of
+// the session's: a tier with none of them is dropped, and one with some
+// keeps them in their order.
+#[tokio::test]
+async fn a_torrent_on_i2p_announces_to_its_i2p_trackers_alone() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            trackers: HashSet::from([url("http://session.i2p/announce")]),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let own = tiers(&[
+        &["http://a.test/announce", "http://a.i2p/announce"],
+        &["udp://b.test:6969/announce"],
+        &["http://c.I2P./announce"],
+    ]);
+    assert_eq!(
+        session.announce_tiers(own, super::Networks::I2P),
+        tiers(&[&["http://a.i2p/announce"], &["http://c.I2P./announce"]])
+    );
 }

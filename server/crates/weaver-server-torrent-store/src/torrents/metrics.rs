@@ -526,6 +526,7 @@ pub struct SessionSeries {
 pub struct ConnectedPeers {
     pub tcp: u32,
     pub utp: u32,
+    pub i2p: u32,
     pub seeders: u32,
 }
 
@@ -586,6 +587,7 @@ impl SessionSeries {
             connected: ConnectedPeers {
                 tcp: peers.live_tcp,
                 utp: peers.live_utp,
+                i2p: peers.live_i2p,
                 seeders: peers.live_seeders,
             },
             piece_steals: peers.steals.into(),
@@ -613,8 +615,9 @@ impl SessionSeries {
     }
 }
 
-/// A session's outgoing connects, one row per transport and family, as
-/// `SessionSeries::connects` holds them.
+/// A session's outgoing connects, one row per transport over IP and family,
+/// as `SessionSeries::connects` holds them: a link of another kind has no
+/// family, and is not counted there.
 fn connects(stats: &SessionStatsSnapshot) -> Vec<(&'static str, &'static str, [u64; 6])> {
     let connections = &stats.connections;
     macro_rules! family {
@@ -632,6 +635,7 @@ fn connects(stats: &SessionStatsSnapshot) -> Vec<(&'static str, &'static str, [u
     connections
         .kinds
         .iter()
+        .filter(|(kind, _)| kind.capabilities().over_ip)
         .flat_map(|(kind, by_family)| {
             [
                 (kind.as_str(), "v4", family!(by_family.v4)),

@@ -1316,6 +1316,16 @@ export const nextRo: LocaleDictionary = {
     "Gol folosește {{seconds}} secunde; 0 îl dezactivează.",
   "next.proxies.natpmp": "Redirecționare de porturi NAT-PMP",
   "next.proxies.forwardedPort": "Port redirecționat",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Extern",
+  "next.proxies.i2pModeBuiltIn": "Integrat",
+  "next.proxies.i2pTunnels": "Tuneluri I2P",
+  "next.proxies.i2pInboundQuantity": "Tuneluri de intrare",
+  "next.proxies.i2pOutboundQuantity": "Tuneluri de ieșire",
+  "next.proxies.i2pInboundLength": "Salturi de intrare",
+  "next.proxies.i2pOutboundLength": "Salturi de ieșire",
+  "next.proxies.i2pInboundVariance": "Variația salturilor de intrare",
+  "next.proxies.i2pOutboundVariance": "Variația salturilor de ieșire",
   "next.proxies.username": "Nume de utilizator",
   "next.proxies.password": "Parolă",
   "next.proxies.sshKeyHelp": "Chei Ed25519 sau ML-DSA (ssh-mldsa44-ed25519).",
@@ -2330,6 +2340,22 @@ export const nextRo: LocaleDictionary = {
     "SSH are nevoie de o cheie privată Ed25519 sau ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH acceptă o cheie privată Ed25519 sau ML-DSA, nu o parolă.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Un proxy I2P poate fi doar ultimul proxy al unui lanț.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Doar o rută de torrente poate folosi un proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Acest Weaver nu are un router I2P integrat.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Un proxy I2P nu acceptă date de autentificare.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Numărul de tuneluri I2P trebuie să fie între {{min}} și {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Salturile I2P trebuie să fie între {{min}} și {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Variația salturilor I2P trebuie să fie între {{min}} și {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "O parolă SOCKS5 are nevoie de un nume de utilizator.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3237,6 +3263,14 @@ export const nextRo: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Handshake-ul QUIC a eșuat. Verificați portul și că proxy-ul servește HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 către proxy a eșuat: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Puntea SAM a routerului I2P nu poate fi accesată.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Routerul I2P încă construiește tunelurile sesiunii.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Acest Weaver nu are un router I2P integrat.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":

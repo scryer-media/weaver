@@ -55,6 +55,7 @@ mod disk;
 mod error;
 pub mod file_info;
 mod file_ops;
+mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
@@ -66,6 +67,11 @@ mod mse;
 pub mod natpmp;
 pub mod network;
 mod off_shard;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no transport holds a peer without an address yet")
+)]
+mod peer_book;
 mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;
@@ -92,12 +98,14 @@ mod udp_options;
 pub mod upnp;
 mod v2_hashes;
 mod vectored_traits;
+mod webtorrent;
 
 pub use error::{DialErrors, Error, Result};
 
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{
-    AnnounceError, AnnounceErrorKind, AnnounceOk, LastAnnounce, TrackerAnnounce, TrackerStatus,
+    AnnounceError, AnnounceErrorKind, AnnounceOk, AnnouncedPeer, LastAnnounce, TrackerAnnounce,
+    TrackerStatus,
 };
 // Tracker edits name trackers by URL.
 pub use api::Api;

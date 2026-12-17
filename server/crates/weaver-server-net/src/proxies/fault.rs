@@ -105,6 +105,8 @@ mod tests {
             revision: 1,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
+            i2p_mode: Default::default(),
             secrets: ProxySecrets {
                 private_key: Some(private.clone()),
                 preshared_key: Some(preshared.clone()),

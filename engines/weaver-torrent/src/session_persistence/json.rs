@@ -156,6 +156,7 @@ impl JsonSessionPersistenceStore {
             is_paused: torrent.is_paused(),
             output_folder: torrent.shared().options.output_folder.clone(),
             ratelimits: torrent.ratelimits(),
+            i2p: torrent.is_i2p(),
         };
 
         let torrent_bytes = torrent

@@ -73,12 +73,13 @@ impl Harness {
         let link = seeds.link(0).unwrap();
         let addr = link.handle();
         let (rx, tx) = self.peers.admit_web_seed(addr).unwrap();
-        let counters = self
+        let (counters, connection) = self
             .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
+            .with_peer(addr, |p| (p.stats.counters.clone(), p.connection()))
             .unwrap();
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -193,6 +194,7 @@ async fn the_web_seed_of_a_single_file_torrent_that_fails_a_piece_is_banned() {
         tokio::time::Instant::now(),
         |lacks| h.web_layout.bitfield(lacks).any(),
         false,
+        crate::session::Hosts::Ip,
     );
     assert!(due.is_empty());
 }
@@ -282,7 +284,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     let connectable: SocketAddr = "127.0.0.3:6881".parse().unwrap();
     let (tx, _rx) = unbounded_channel();
     h.peers
-        .add_incoming(connectable, Id20::default(), tx, ConnectionKind::Utp, 6881)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(connectable),
+            Id20::default(),
+            tx,
+            ConnectionKind::Utp,
+            6881,
+        )
         .unwrap();
     let banned: SocketAddr = "127.0.0.4:6881".parse().unwrap();
     h.peers.ban(banned.ip());
@@ -328,7 +336,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         .take(saved.peers.len())
         .collect()
         .await;
-    assert_eq!(named, [(connectable, PeerSourceFlag::ResumeData)]);
+    assert_eq!(
+        named,
+        [(
+            crate::peer_handle::PeerHandle::from(connectable),
+            PeerSourceFlag::ResumeData
+        )]
+    );
     // Saved again before it runs, the torrent keeps both.
     assert_eq!(handle.resume_peers().unwrap(), saved);
     let paused_list = handle.with_state(|s| match s {
@@ -636,17 +650,18 @@ impl Harness {
     fn dialling(&self, addr: &str) -> PeerHandler {
         let addr: SocketAddr = addr.parse().unwrap();
         self.peers.add_peer(addr, PeerSourceFlag::Tracker);
-        let (dialled, _rx, tx) = self
+        let (dialled, _rx, tx, connection) = self
             .peers
             .connect_next(tokio::time::Instant::now())
             .unwrap();
-        assert_eq!(dialled, addr);
+        assert_eq!(dialled, crate::peer_handle::PeerHandle::from(addr));
         let counters = self
             .peers
             .with_peer(addr.into(), |p| p.stats.counters.clone())
             .unwrap();
         PeerHandler {
             addr: addr.into(),
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -714,7 +729,7 @@ async fn a_dial_the_runs_end_cancels_is_dialled_at_once_by_the_next_run() {
     // alone.
     let now = tokio::time::Instant::now();
     assert_eq!(
-        next.connect_next(now).map(|(addr, ..)| addr),
+        next.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(next.connect_next(now).is_none());

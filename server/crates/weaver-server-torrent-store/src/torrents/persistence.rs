@@ -1210,6 +1210,7 @@ fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
                 .and_then(|end| end.cause)
                 .map(|cause| cause.as_str().to_owned()),
         ),
+        SqlArg::Bool(torrent.i2p),
     ])
 }
 
@@ -1327,6 +1328,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         on: bool,
     ) -> Result<bool, StateError>;
     fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError>;
+    fn mark_torrents_i2p(&self, job_ids: &[JobId]) -> Result<(), StateError>;
     fn set_torrent_files_dir(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn set_torrent_save_path(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn clear_torrent_seed_mode(&self, job_id: JobId) -> Result<bool, StateError>;
@@ -1906,6 +1908,46 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     fn set_torrent_super_seeding(&self, job_id: JobId, on: bool) -> Result<bool, StateError> {
         let args = vec![SqlArg::Bool(on), SqlArg::I64(stored(job_id.0)?)];
         self.set_torrent_column("super_seeding", args)
+    }
+
+    // The torrents are on I2P from now, for good: the mark is set where it
+    // is not, in bind-limit chunks in one transaction, and never cleared.
+    // Nothing is written for no torrents.
+    fn mark_torrents_i2p(&self, job_ids: &[JobId]) -> Result<(), StateError> {
+        use weaver_server_db::persistence::sql_runtime::max_rows_for_engine;
+
+        if job_ids.is_empty() {
+            return Ok(());
+        }
+        let datastore = self.borrow().datastore();
+        let rows = max_rows_for_engine(datastore.engine(), 1);
+        let mut statements: Vec<(String, Vec<SqlArg>)> = Vec::new();
+        for chunk in job_ids.chunks(rows) {
+            let placeholders = vec!["{}"; chunk.len()].join(", ");
+            let args = chunk
+                .iter()
+                .map(|job_id| Ok(SqlArg::I64(stored(job_id.0)?)))
+                .collect::<Result<Vec<_>, StateError>>()?;
+            statements.push((
+                format!(
+                    "UPDATE torrents SET i2p = TRUE WHERE job_id IN ({placeholders}) AND i2p = FALSE"
+                ),
+                args,
+            ));
+        }
+        let statements = std::sync::Arc::new(statements);
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "mark_torrents_i2p", |tx| {
+                let statements = std::sync::Arc::clone(&statements);
+                Box::pin(async move {
+                    for (sql, args) in statements.iter() {
+                        tx.execute(sql, args).await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
+        })
     }
 
     // Where the torrent's files sit when not in its storage directory,

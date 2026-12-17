@@ -15,6 +15,8 @@ pub enum Error {
     TcpConnect(#[source] std::io::Error),
     #[error("error connecting over uTP: {0:#}")]
     UtpConnect(#[source] weaver_utp::Error),
+    #[error("error connecting over I2P: {0:#}")]
+    I2pConnect(#[source] std::io::Error),
     #[error("can't connect, all connection methods disabled")]
     ConnectDisabled,
     #[error("error connecting: {0}")]
@@ -180,6 +182,7 @@ impl Error {
             self,
             Error::TcpConnect(_)
                 | Error::UtpConnect(_)
+                | Error::I2pConnect(_)
                 | Error::Connect { .. }
                 | Error::ConnectTimeout(_)
                 | Error::TlsConnect(_)

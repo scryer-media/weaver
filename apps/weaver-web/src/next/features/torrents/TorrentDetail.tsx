@@ -71,6 +71,7 @@ import {
 import {
   PEER_PAGE_SIZE,
   nextPeerSort,
+  peerConnectionLabel,
   peerPage,
   peerPageCount,
   peerSortFor,
@@ -384,7 +385,7 @@ function PeersBlock({
                   {peer.client}
                 </span>
                 <span className="hidden text-center font-wv-mono text-[12px] text-wv-muted sm:block">
-                  {peer.connection === "UTP" ? "uTP" : "TCP"}
+                  {peerConnectionLabel(peer.connection)}
                 </span>
                 <span className="text-center font-wv-mono text-[12px] text-wv-muted">{`${(peer.progress * 100).toFixed(1)}%`}</span>
                 <span className="hidden text-center font-wv-mono text-[12px] text-wv-muted sm:block">

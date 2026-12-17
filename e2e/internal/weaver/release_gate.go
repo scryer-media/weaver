@@ -121,6 +121,7 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
 	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
 	swarmPublicReleaseFlow(),
+	swarmI2PReleaseFlow(),
 	torrentUploadReleaseFlow(),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
@@ -610,7 +611,7 @@ func assignWeaverReleaseNetworkSubnets(
 			}
 		}
 		if isSwarmFlow(phase.Flow) {
-			if err := swarmFlowImagesHeld(); err != nil {
+			if err := swarmFlowImagesHeld(phase.Flow); err != nil {
 				return err
 			}
 			if err := writeSwarmFlowOverride(phase); err != nil {
@@ -1298,7 +1299,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, torrentUploadFlow:
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, swarmI2PFlowName, torrentUploadFlow:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1322,7 +1323,7 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 		if !envBool("E2E_KEEP_STACKS", false) {
 			teardown := dockerComposeDown
 			if isSwarmFlow(spec.Name) {
-				teardown = swarmFlowTeardown
+				teardown = func() error { return swarmFlowTeardown(spec.Services) }
 			}
 			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, teardown); downErr != nil {
 				err = errors.Join(err, downErr)

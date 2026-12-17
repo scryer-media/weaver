@@ -1277,6 +1277,16 @@ export const nextFr: LocaleDictionary = {
     "Vide utilise {{seconds}} secondes ; 0 le désactive.",
   "next.proxies.natpmp": "Redirection de port NAT-PMP",
   "next.proxies.forwardedPort": "Port redirigé",
+  "next.proxies.i2pMode": "Routeur",
+  "next.proxies.i2pModeExternal": "Externe",
+  "next.proxies.i2pModeBuiltIn": "Intégré",
+  "next.proxies.i2pTunnels": "Tunnels I2P",
+  "next.proxies.i2pInboundQuantity": "Tunnels entrants",
+  "next.proxies.i2pOutboundQuantity": "Tunnels sortants",
+  "next.proxies.i2pInboundLength": "Sauts entrants",
+  "next.proxies.i2pOutboundLength": "Sauts sortants",
+  "next.proxies.i2pInboundVariance": "Variation des sauts entrants",
+  "next.proxies.i2pOutboundVariance": "Variation des sauts sortants",
   "next.proxies.username": "Nom d'utilisateur",
   "next.proxies.password": "Mot de passe",
   "next.proxies.sshKeyHelp": "Clés Ed25519 ou ML-DSA (ssh-mldsa44-ed25519).",
@@ -2297,6 +2307,22 @@ export const nextFr: LocaleDictionary = {
     "SSH nécessite une clé privée Ed25519 ou ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH utilise une clé privée Ed25519 ou ML-DSA, pas un mot de passe.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Un proxy I2P ne peut être que le dernier proxy d'une chaîne.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Seule une route torrent peut utiliser un proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Une route qui utilise I2P ne peut utiliser que des proxys I2P, sans chemin direct.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Ce Weaver n'a pas de routeur I2P intégré.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Un proxy I2P ne prend aucun identifiant.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Le nombre de tunnels I2P doit être compris entre {{min}} et {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Les sauts I2P doivent être compris entre {{min}} et {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "La variation des sauts I2P doit être comprise entre {{min}} et {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Un mot de passe SOCKS5 nécessite un nom d'utilisateur.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3196,6 +3222,14 @@ export const nextFr: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "La négociation QUIC a échoué. Vérifiez le port et que le proxy sert HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 vers le proxy a échoué : {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Le pont SAM du routeur I2P est injoignable.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Le routeur I2P construit encore les tunnels de la session.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Le pont SAM du routeur I2P a refusé ou fermé la session.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Ce Weaver n'a pas de routeur I2P intégré.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Le proxy est désactivé ou n'a pas pu être configuré.",
   "next.proxyFault.STREAM_FAILED":

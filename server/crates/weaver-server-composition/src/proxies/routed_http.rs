@@ -44,6 +44,8 @@ pub fn outbound_only_through(kind: super::ProxyKind, port: u16) -> Arc<ProxyRunt
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: super::ProxySecrets::default(),
     })

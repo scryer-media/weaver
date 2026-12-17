@@ -15,13 +15,13 @@ use std::{
 use crate::core::{hash_id::InfoHashes, torrent_metainfo::TorrentMetaV1Owned};
 use crate::ssl::{SslHttpClients, SslTorrent};
 use crate::tracker::{
-    Reachable, Tracker, TrackerAnnounce, TrackerComms, TrackerNet, TrackerProtocols, TrackerSetup,
-    TrackerStatus, TrackerTask, Unreachable,
+    AnnounceContribution, AnnounceContributions, Reachable, Tracker, TrackerAnnounce, TrackerComms,
+    TrackerNet, TrackerProtocols, TrackerSetup, TrackerStatus, TrackerTask, Unreachable,
 };
 use crate::{
-    ManagedTorrent,
+    peer_handle::Network,
     torrent_state::{ManagedTorrentHandle, TorrentTotals},
-    type_aliases::{PeerSource, PeerStream},
+    type_aliases::PeerSource,
 };
 use futures::{FutureExt, future::BoxFuture};
 use tracing::{trace, warn};
@@ -68,13 +68,187 @@ pub(super) fn own_tracker_tiers(opts: &AddTorrentOptions) -> Option<Vec<Vec<Trac
     opts.tracker_tiers.clone()
 }
 
-/// Where a torrent looks for peers beside its trackers, as each of
-/// libtorrent's per-torrent flags leaves it: the DHT unless
-/// `torrent_flags::disable_dht` (`torrent::should_announce_dht`), the local
-/// network unless `disable_lsd` (`torrent::lsd_announce`). A private
-/// torrent looks at neither, whatever its flags say: both return on
-/// `priv()`. Each flag turns off its own source and nothing else; all of
-/// them off leaves a public torrent public.
+/// The networks a torrent is on: the kinds of peer it may hold, and where
+/// it may look for them. One row per kind of torrent; every rule of where a
+/// torrent finds peers is read from its row, and the peer list takes no
+/// peer of a kind its row does not hold, whoever named it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Networks {
+    /// It may hold peers at IP addresses.
+    ip: bool,
+    /// It may hold peers at I2P destinations.
+    i2p: bool,
+    /// It may hold peers over WebRTC data channels.
+    rtc: bool,
+    /// Which of its trackers it announces to.
+    trackers: Hosts,
+    /// Which of its web seeds it asks for data.
+    web_seeds: Hosts,
+    /// It announces to the trackers the operator named for every torrent,
+    /// beside its own.
+    session_trackers: bool,
+    /// It may look on the DHT, the local network, and in peer exchange.
+    dht: bool,
+    lsd: bool,
+    pex: bool,
+    /// It may exchange peers with its I2P peers (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
+    /// is not private).
+    i2p_pex: bool,
+}
+
+/// The hosts a torrent reaches by URL, its trackers' and its web seeds'.
+///
+/// Trackers: a torrent with a tracker on I2P is on I2P itself (see
+/// [`AddTorrentOptions::networks`]), so [`Self::Ip`] leaves out only the
+/// session's own trackers on I2P, and a torrent not on I2P never tells its
+/// destination to one. libtorrent 2.0 `torrent::announce_with_tracker`
+/// skips every tracker of an I2P torrent not on I2P (src/torrent.cpp:3246,
+/// through `i2p_compatible_tracker`, 2984-2988).
+///
+/// Web seeds: a torrent on I2P asks only those on I2P, and one not on I2P
+/// none on I2P, so an I2P torrent's download never leaves I2P. libtorrent
+/// 2.0.15 connects an I2P torrent to a web seed on any host
+/// (`torrent::connect_to_url_seed`, src/torrent.cpp:6427-6595, has no I2P
+/// check); I2PSnark uses web seeds on `.i2p` hosts alone (`WebPeer`'s
+/// constructor takes an http URL with a `.i2p` host, WebPeer.java:66-69;
+/// `TrackerClient.getWebPeers`, TrackerClient.java:774-806, skips every URL
+/// `getHostHash`, 1074-1108, finds no `.i2p` host in). Weaver does as
+/// I2PSnark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Hosts {
+    /// Those not on I2P.
+    #[default]
+    Ip,
+    /// Those on I2P alone, whose host is a `.i2p` name.
+    I2p,
+}
+
+impl Hosts {
+    /// Whether the host of `url` is reached: a `.i2p` name, or any other
+    /// host.
+    pub(crate) fn reaches(self, url: &url::Url) -> bool {
+        match self {
+            Self::Ip => !url.host_str().is_some_and(crate::core::net::is_i2p_name),
+            Self::I2p => url.host_str().is_some_and(crate::core::net::is_i2p_name),
+        }
+    }
+}
+
+impl Networks {
+    /// A public torrent: peers at IP addresses, from every source.
+    pub(crate) const PUBLIC: Self = Self {
+        ip: true,
+        i2p: false,
+        rtc: false,
+        trackers: Hosts::Ip,
+        web_seeds: Hosts::Ip,
+        session_trackers: true,
+        dht: true,
+        lsd: true,
+        pex: true,
+        i2p_pex: false,
+    };
+
+    /// A private torrent (BEP 27): peers at IP addresses, from its own
+    /// trackers alone. libtorrent's DHT and local discovery return on
+    /// `priv()` (`torrent::should_announce_dht`, `torrent::lsd_announce`),
+    /// and `create_ut_pex_plugin` adds no plugin to it.
+    pub(crate) const PRIVATE: Self = Self {
+        session_trackers: false,
+        dht: false,
+        lsd: false,
+        pex: false,
+        ..Self::PUBLIC
+    };
+
+    /// A torrent on I2P: peers at I2P destinations alone, from its `.i2p`
+    /// trackers alone. libtorrent 2.0 neither announces an I2P torrent on
+    /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
+    /// sends it to no local network (2810), and adds no peer exchange to it
+    /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
+    /// either (v2.1.2 src/i2p_pex.cpp:427-434); [`Self::of`] gives the
+    /// public one its I2P peer exchange.
+    pub(crate) const I2P: Self = Self {
+        ip: false,
+        i2p: true,
+        trackers: Hosts::I2p,
+        web_seeds: Hosts::I2p,
+        ..Self::PRIVATE
+    };
+
+    /// The row of a torrent `private` or not, on I2P or not. A private
+    /// torrent on I2P is on I2P, and announces to its own trackers alone.
+    pub(crate) const fn of(private: bool, i2p: bool) -> Self {
+        match (private, i2p) {
+            (false, false) => Self::PUBLIC,
+            (true, false) => Self::PRIVATE,
+            (false, true) => Self {
+                session_trackers: true,
+                i2p_pex: true,
+                ..Self::I2P
+            },
+            (true, true) => Self::I2P,
+        }
+    }
+
+    /// Whether it may hold a peer reached over `network`.
+    pub(crate) const fn holds(&self, network: Network) -> bool {
+        match network {
+            Network::Ip => self.ip,
+            Network::I2p => self.i2p,
+            Network::Rtc => self.rtc,
+        }
+    }
+
+    /// Which of its trackers it announces to.
+    pub(crate) const fn trackers(&self) -> Hosts {
+        self.trackers
+    }
+
+    /// Which of its web seeds it asks for data.
+    pub(crate) const fn web_seeds(&self) -> Hosts {
+        self.web_seeds
+    }
+
+    /// Whether it announces to the trackers the operator named for every
+    /// torrent.
+    pub(crate) const fn session_trackers(&self) -> bool {
+        self.session_trackers
+    }
+
+    /// Where it looks beside its trackers, its own flags turning off
+    /// sources its row allows.
+    pub(crate) const fn discovery(&self, disable_dht: bool, disable_lsd: bool) -> Discovery {
+        Discovery {
+            dht: self.dht && !disable_dht,
+            lsd: self.lsd && !disable_lsd,
+        }
+    }
+
+    /// Whether it speaks peer exchange: its row allows it, the session runs
+    /// it, and it was not added with `disable_pex`. libtorrent's
+    /// `ut_pex_plugin::tick` and `ut_pex_peer_plugin::on_extended` return
+    /// while `disable_pex` is set.
+    pub(crate) const fn speaks_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
+        self.pex && session_pex && !disable_pex
+    }
+
+    /// Whether it speaks I2P peer exchange: its row allows it, the session
+    /// runs peer exchange, and it was not added with `disable_pex`
+    /// (libtorrent v2.1.2 src/i2p_pex.cpp:88, 200, 299, 341 return while
+    /// `disable_pex` is set).
+    pub(crate) const fn speaks_i2p_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
+        self.i2p_pex && session_pex && !disable_pex
+    }
+}
+
+/// Where a torrent looks for peers beside its trackers, as its row of
+/// the networks table and each of libtorrent's per-torrent flags leave it: the
+/// DHT unless `torrent_flags::disable_dht` (`torrent::should_announce_dht`),
+/// the local network unless `disable_lsd` (`torrent::lsd_announce`). Each
+/// flag turns off its own source and nothing else; all of them off leaves
+/// a public torrent public.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Discovery {
     pub dht: bool,
@@ -82,26 +256,32 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    pub(crate) const fn of(private: bool, disable_dht: bool, disable_lsd: bool) -> Self {
-        Self {
-            dht: !private && !disable_dht,
-            lsd: !private && !disable_lsd,
-        }
-    }
-
-    /// Under `opts`, for a torrent `private` or not.
-    pub(crate) const fn added(private: bool, opts: &AddTorrentOptions) -> Self {
-        Self::of(private, opts.disable_dht, opts.disable_lsd)
+    /// Under `opts`, for a torrent on `networks`.
+    pub(crate) const fn added(networks: Networks, opts: &AddTorrentOptions) -> Self {
+        networks.discovery(opts.disable_dht, opts.disable_lsd)
     }
 }
 
-/// Whether a torrent speaks peer exchange: the session runs it, the torrent
-/// was not added with `disable_pex`, and it is not private. libtorrent's
-/// `create_ut_pex_plugin` adds no plugin to a private torrent, and
-/// `ut_pex_plugin::tick` and `ut_pex_peer_plugin::on_extended` return while
-/// `disable_pex` is set.
-pub(crate) const fn speaks_pex(session_pex: bool, private: bool, disable_pex: bool) -> bool {
-    session_pex && !private && !disable_pex
+impl AddTorrentOptions {
+    /// Whether a torrent added with the trackers `tiers` is on I2P: one with
+    /// a tracker whose host is on I2P is
+    /// (libtorrent 2.0.15 sets `torrent_flags::i2p_torrent` for such a
+    /// tracker of a magnet, src/magnet_uri.cpp:350-352, and of a torrent
+    /// file, src/torrent_info.cpp:1660-1661 and 1683-1684, which
+    /// src/load_torrent.cpp:54-55 carries into the add). The mark is
+    /// sticky: [`ManagedTorrentOptions::i2p`] keeps it whatever its route
+    /// and trackers become, and a tracker on I2P added later sets it.
+    ///
+    /// [`ManagedTorrentOptions::i2p`]: crate::torrent_state::ManagedTorrentOptions::i2p
+    pub fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
+        tiers.iter().flatten().any(|t| Hosts::I2p.reaches(&t.url))
+    }
+
+    /// The networks a torrent added is on, `private` or not, on I2P or not
+    /// ([`Self::on_i2p`]).
+    pub(crate) const fn networks(private: bool, i2p: bool) -> Networks {
+        Networks::of(private, i2p)
+    }
 }
 
 /// Where a magnet's metadata fetch asks for peers. Until its metadata says
@@ -141,7 +321,9 @@ impl FetchPhase {
         let may_serve = results()
             .filter_map(|r| r?.as_ref().ok())
             .flat_map(|ok| &ok.peers)
-            .any(|peer| !unable.contains(peer));
+            // A peer with no address is never found unable: one named keeps
+            // the fetch on its trackers.
+            .any(|peer| peer.addr().is_none_or(|addr| !unable.contains(&addr)));
         let done = results().any(|r| matches!(r, Some(Ok(_))))
             || results().all(|r| matches!(r, Some(Err(_))));
         match (done && !may_serve, discovery) {
@@ -234,11 +416,12 @@ pub(super) fn merge_tracker_tiers(
 }
 
 impl Session {
-    pub fn make_peer_rx_managed_torrent(
+    #[cfg(test)]
+    pub(crate) fn make_peer_rx_managed_torrent(
         self: &Arc<Self>,
-        t: &Arc<ManagedTorrent>,
+        t: &ManagedTorrentHandle,
         announce: bool,
-    ) -> Option<PeerStream> {
+    ) -> Option<crate::type_aliases::PeerStream> {
         self.peer_source_managed_torrent(t, announce)
             .map(|s| s.peers)
     }
@@ -265,7 +448,7 @@ impl Session {
                 );
                 task.take_over(
                     t.info_hashes(),
-                    self.announce_tiers(t.shared().tracker_tiers(), t.is_private()),
+                    self.announce_tiers(t.shared().tracker_tiers(), t.networks()),
                 )
             }),
             None => held,
@@ -278,12 +461,13 @@ impl Session {
                 announce,
                 dht_announce: t.shared().dht_announce.subscribe(),
                 initial_peers: t.shared().options.initial_peers.clone(),
+                i2p: Some(t.shared().options.i2p.subscribe()),
                 trackers: TrackerAsk {
                     identity: &t.shared().identity(),
                     naming: t.shared().naming.clone(),
                     tiers: t.shared().tracker_tiers(),
                     force_interval: t.shared().options.force_tracker_interval,
-                    private: t.is_private(),
+                    networks: t.networks(),
                     running,
                 },
             },
@@ -300,17 +484,28 @@ impl Session {
         }
     }
 
-    /// The tiers a torrent announces to: its own, then the session's trackers
-    /// unless it is private.
+    /// The tiers a torrent on `networks` announces to: its own, then the
+    /// session's trackers when its row takes them, each kept only when its
+    /// row announces to that tracker's host.
     pub(crate) fn announce_tiers(
         &self,
         tracker_tiers: Vec<Vec<Tracker>>,
-        private: bool,
+        networks: Networks,
     ) -> Vec<Vec<Tracker>> {
         if self.disable_trackers {
             return Vec::new();
         }
-        merge_tracker_tiers(tracker_tiers, self.trackers.iter().cloned(), private)
+        let mut tiers = merge_tracker_tiers(
+            tracker_tiers,
+            self.trackers.iter().cloned(),
+            !networks.session_trackers(),
+        );
+        let hosts = networks.trackers();
+        for tier in &mut tiers {
+            tier.retain(|t| hosts.reaches(&t.url));
+        }
+        tiers.retain(|tier| !tier.is_empty());
+        tiers
     }
 
     /// Whether the session may reach `ip`, whoever is there: a peer, a web
@@ -392,11 +587,18 @@ impl Session {
                 .with_resolver(naming.resolver.clone()),
             http_announces: self.http_announces.clone(),
             allow_idna: self.allow_idna,
+            contributions: AnnounceContributions::new(
+                self.connector
+                    .i2p()
+                    .map(|i2p| Arc::clone(i2p) as Arc<dyn AnnounceContribution>)
+                    .into_iter()
+                    .collect(),
+            ),
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes,
             identity: trackers.identity.clone(),
-            tiers: self.announce_tiers(std::mem::take(&mut trackers.tiers), trackers.private),
+            tiers: self.announce_tiers(std::mem::take(&mut trackers.tiers), trackers.networks),
             stats: Box::new(stats),
             force_interval: trackers.force_interval,
             listen_port: port.subscribe(),
@@ -585,5 +787,112 @@ fn tracker_stats(
                 .peer_opts
                 .encryption_under(session.connector.encryption())
         }),
+    }
+}
+
+#[cfg(test)]
+mod networks_tests {
+    use super::{Hosts, Networks};
+    use crate::peer_handle::Network;
+
+    // Each row of the networks table, read whole: what it holds, where it
+    // looks, and which trackers and web seeds it reaches.
+    #[test]
+    fn each_row_holds_and_looks_where_it_says() {
+        let rows = [
+            ("public", Networks::PUBLIC),
+            ("private", Networks::PRIVATE),
+            ("i2p", Networks::I2P),
+        ];
+        let read = |n: Networks| {
+            (
+                [Network::Ip, Network::I2p, Network::Rtc].map(|k| n.holds(k)),
+                n.trackers(),
+                n.web_seeds(),
+                n.session_trackers(),
+                n.discovery(false, false),
+                n.speaks_pex(true, false),
+            )
+        };
+        let found: Vec<_> = rows.iter().map(|(name, n)| (*name, read(*n))).collect();
+        let d = |dht, lsd| super::Discovery { dht, lsd };
+        assert_eq!(
+            found,
+            [
+                (
+                    "public",
+                    (
+                        [true, false, false],
+                        Hosts::Ip,
+                        Hosts::Ip,
+                        true,
+                        d(true, true),
+                        true
+                    )
+                ),
+                (
+                    "private",
+                    (
+                        [true, false, false],
+                        Hosts::Ip,
+                        Hosts::Ip,
+                        false,
+                        d(false, false),
+                        false
+                    )
+                ),
+                (
+                    "i2p",
+                    (
+                        [false, true, false],
+                        Hosts::I2p,
+                        Hosts::I2p,
+                        false,
+                        d(false, false),
+                        false
+                    )
+                ),
+            ]
+        );
+        assert_eq!(Networks::of(false, false), Networks::PUBLIC);
+        assert_eq!(Networks::of(true, false), Networks::PRIVATE);
+        assert_eq!(Networks::of(true, true), Networks::I2P);
+        let public_i2p = Networks::of(false, true);
+        assert_eq!(read(public_i2p).0, [false, true, false]);
+        assert!(public_i2p.session_trackers());
+        assert_eq!(public_i2p.trackers(), Hosts::I2p);
+        assert_eq!(public_i2p.web_seeds(), Hosts::I2p);
+        assert_eq!(public_i2p.discovery(false, false), d(false, false));
+        assert!(!public_i2p.speaks_pex(true, false));
+        // I2P peer exchange: the public I2P row alone, and only while peer
+        // exchange is on.
+        assert!(public_i2p.speaks_i2p_pex(true, false));
+        assert!(!public_i2p.speaks_i2p_pex(false, false));
+        assert!(!public_i2p.speaks_i2p_pex(true, true));
+        for row in [Networks::PUBLIC, Networks::PRIVATE, Networks::I2P] {
+            assert!(!row.speaks_i2p_pex(true, false), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn per_torrent_flags_turn_off_only_their_own_source() {
+        let p = Networks::PUBLIC;
+        let d = |dht, lsd| super::Discovery { dht, lsd };
+        assert_eq!(p.discovery(true, false), d(false, true));
+        assert_eq!(p.discovery(false, true), d(true, false));
+        assert!(!p.speaks_pex(false, false));
+        assert!(!p.speaks_pex(true, true));
+    }
+
+    #[test]
+    fn an_i2p_row_announces_to_i2p_trackers_alone() {
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        let i2p = Hosts::I2p;
+        assert!(i2p.reaches(&url("http://tracker.i2p/announce")));
+        assert!(i2p.reaches(&url("http://TRACKER.I2P./a")));
+        assert!(!i2p.reaches(&url("http://tracker.example.org/announce")));
+        assert!(!i2p.reaches(&url("http://192.0.2.1/announce")));
+        assert!(Hosts::Ip.reaches(&url("http://tracker.example.org/announce")));
+        assert!(!Hosts::Ip.reaches(&url("http://tracker.i2p/announce")));
     }
 }

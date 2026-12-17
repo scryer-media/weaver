@@ -469,6 +469,9 @@ pub struct TorrentRecord {
     // Whether the operator set it to super-seed; a check that ended short
     // of a seed turned it off.
     pub super_seeding: bool,
+    // Whether it is on I2P: a tracker on I2P put it there, and it stays
+    // there after that tracker is gone. Written true, never back.
+    pub i2p: bool,
     // The directory it was asked to put its files under, None for its
     // category's, and how they are laid out there, None for a folder of
     // its own.

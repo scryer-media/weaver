@@ -20,7 +20,13 @@ fn peer_having(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let addr = peer_addr(index);
     peers
-        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(addr),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     let mut bytes = vec![0u8; (PIECES / 8) as usize];
     for &piece in has {

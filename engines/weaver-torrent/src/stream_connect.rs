@@ -6,7 +6,6 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -26,6 +25,7 @@ use crate::{
     mse::{self, Encryption, EncryptionPolicy},
     network::{SocketFactory, UtpSocket},
     peer_connection::with_timeout,
+    peer_handle::{Network, PeerHandle},
     ssl::SslTorrent,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
@@ -41,19 +41,24 @@ pub(crate) enum Guard<'a> {
 
 mod dial;
 mod kind;
+pub(crate) use dial::PeerTransport;
+pub(crate) use dial::Tally;
 pub(crate) use dial::TcpWants;
 pub(crate) use dial::UtpRebind;
-use dial::{DialPlan, Fresh, Noting, PeerDialer, Tally, TcpDialer, UtpDialer};
+use dial::{DialPlan, Fresh, Noting, TcpDialer, UtpDialer};
 pub use kind::{ByKind, Capabilities, ConnectionKind, Names};
 
 /// An open connection to a peer, as its transport hands it over, dialed or
-/// accepted: the bytes each way, the remote end, what the connection
-/// guarantees, and the thread the transport runs on when it has one of its
-/// own. The writing half is `W`: the transport's own, then whatever the
-/// connection's guard made of it.
+/// accepted: the bytes each way, the peer at the remote end, what the
+/// connection guarantees, and the thread the transport runs on when it has
+/// one of its own. The writing half is `W`: the transport's own, then
+/// whatever the connection's guard made of it.
 pub(crate) struct Link<W = BoxAsyncWrite> {
     pub kind: ConnectionKind,
-    pub remote: SocketAddr,
+    /// The peer at the remote end: its address over TCP and uTP, and a peer
+    /// of the session's peer book over a transport whose peers have none.
+    /// Its address, when it has one, is `peer.addr()`.
+    pub peer: PeerHandle,
     pub read: BoxAsyncReadVectored,
     pub write: W,
     /// The thread the transport runs on, when it has one of its own (a uTP
@@ -64,17 +69,17 @@ pub(crate) struct Link<W = BoxAsyncWrite> {
 }
 
 impl Link {
-    /// A link over `kind` to `remote`, with its kind's capabilities.
+    /// A link over `kind` to `peer`, with its kind's capabilities.
     pub fn new(
         kind: ConnectionKind,
-        remote: SocketAddr,
+        peer: impl Into<PeerHandle>,
         read: BoxAsyncReadVectored,
         write: BoxAsyncWrite,
         home: Option<tokio::runtime::Handle>,
     ) -> Self {
         Self {
             kind,
-            remote,
+            peer: peer.into(),
             read,
             write,
             home,
@@ -240,6 +245,8 @@ pub(crate) struct StreamConnectorArgs {
     pub ipv4_only: bool,
     pub socket_factory: Arc<dyn SocketFactory>,
     pub encryption: EncryptionPolicy,
+    /// The session's I2P transport, when its route has an I2P endpoint.
+    pub i2p: Option<Arc<crate::i2p::I2pTransport>>,
 }
 
 #[cfg(test)]
@@ -254,6 +261,7 @@ impl StreamConnectorArgs {
             ipv4_only: false,
             socket_factory,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         }
     }
 }
@@ -273,7 +281,7 @@ gen_stats!(SingleStatAtomic SingleStatSnapshot, [
 ], []);
 
 // How a failed attempt ended, as its error says.
-enum Failure {
+pub(crate) enum Failure {
     Refused,
     TimedOut,
     Unreachable,
@@ -291,7 +299,7 @@ fn is_unreachable(error: &std::io::Error) -> bool {
     )
 }
 
-trait Failed {
+pub(crate) trait Failed {
     fn failure(&self) -> Failure;
 }
 
@@ -351,7 +359,8 @@ impl Drop for Unended<'_> {
         }
     }
 }
-/// Outgoing connections: attempts by kind and family, and handshakes.
+/// Outgoing connections: attempts by kind and family, and handshakes. Only
+/// a kind over IP has a family: a link of another kind counts in neither.
 #[derive(Debug, Default)]
 pub struct ConnectStatsAtomic {
     pub kinds: ByKind<PerFamilyAtomic>,
@@ -385,9 +394,13 @@ impl serde::Serialize for ConnectStatsSnapshot {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut out =
-            serializer.serialize_struct("ConnectStatsSnapshot", ConnectionKind::COUNT + 1)?;
-        for (kind, family) in self.kinds.iter() {
+        let over_ip = || {
+            self.kinds
+                .iter()
+                .filter(|(kind, _)| kind.capabilities().over_ip)
+        };
+        let mut out = serializer.serialize_struct("ConnectStatsSnapshot", over_ip().count() + 1)?;
+        for (kind, family) in over_ip() {
             out.serialize_field(kind.names().key, family)?;
         }
         out.serialize_field("encryption", &self.encryption)?;
@@ -399,6 +412,7 @@ impl serde::Serialize for ConnectStatsSnapshot {
 pub(crate) struct StreamConnector {
     tcp: TcpDialer,
     utp: UtpDialer,
+    i2p: Option<Arc<crate::i2p::I2pTransport>>,
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
     // The session's encryption, as `policy_code` writes it: a change of the
@@ -446,6 +460,7 @@ impl StreamConnector {
                 rebind: config.utp_rebind,
                 sockets: config.socket_factory,
             },
+            i2p: config.i2p,
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
             encryption: AtomicU8::new(policy_code(config.encryption)),
@@ -496,20 +511,22 @@ impl StreamConnector {
     /// tries what `encrypt` says then. The returned halves carry the peer's
     /// reply, the meter counts every byte they move, the encryption handshake
     /// and ours included, and the [`Encryption`] says how the handshake went.
-    /// The connection comes as the [`Link`] it is: with the peer's address
+    /// The connection comes as the [`Link`] it is: with the peer it reaches
     /// and the thread its transport runs on when it has one of its own, a
-    /// uTP stream's.
+    /// uTP stream's. `connect_timeout` and `handshake_timeout` are the
+    /// session's; the kind dialled and the kind that connects stretch them
+    /// as its [`Capabilities`] say.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn connect_link(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         guard: Guard<'_>,
         info_hash: &Id20,
         handshake: &[u8],
-        encrypt: impl FnOnce(bool) -> bool,
+        encrypt: impl FnOnce(bool, bool) -> bool,
         connect_timeout: Duration,
-        rw_timeout: Duration,
+        handshake_timeout: Duration,
         wants: Option<&TcpWants>,
         seen: &UtpSeen,
         order: Option<DialOrder>,
@@ -519,15 +536,16 @@ impl StreamConnector {
         // dropped. TCP behind a failed uTP connect starts the time again.
         let expired = AtomicBool::new(false);
         let started = tokio::sync::Notify::new();
+        let connect_timeout = dialled(to).capabilities().connect_timeout(connect_timeout);
         let Link {
             kind,
-            remote,
+            peer,
             read: r,
             write: w,
             home,
             caps,
         } = {
-            let dial = self.dial_noting(addr, transports, &expired, wants, seen, &started, order);
+            let dial = self.dial_noting(to, transports, &expired, wants, seen, &started, order);
             tokio::pin!(dial);
             let deadline = tokio::time::sleep(connect_timeout);
             tokio::pin!(deadline);
@@ -548,10 +566,11 @@ impl StreamConnector {
         if kind == ConnectionKind::Utp {
             seen.opened();
         }
+        let rw_timeout = caps.handshake_timeout(handshake_timeout);
         let (meter, r, mut w) = Meter::wrap(r, w);
         let link = |read, write| Link {
             kind,
-            remote,
+            peer,
             read,
             write,
             home,
@@ -567,7 +586,7 @@ impl StreamConnector {
                     .await
                     .map_err(|_| Error::ConnectTimeout("TLS handshake"))
                     .and_then(|tls| tls.map_err(Error::TlsConnect))
-                    .inspect_err(|e| debug!(?addr, "TLS handshake failed: {e:#}"))?;
+                    .inspect_err(|e| debug!(?to, "TLS handshake failed: {e:#}"))?;
                 with_timeout(
                     "writing",
                     rw_timeout,
@@ -584,8 +603,8 @@ impl StreamConnector {
         let encrypted = !caps.encrypted
             && match policy {
                 EncryptionPolicy::Disabled => false,
-                EncryptionPolicy::Allow => encrypt(false),
-                EncryptionPolicy::Prefer => encrypt(true),
+                EncryptionPolicy::Allow => encrypt(false, caps.plain_first),
+                EncryptionPolicy::Prefer => encrypt(!caps.plain_first, caps.plain_first),
                 EncryptionPolicy::Require => true,
             };
         if !encrypted {
@@ -609,7 +628,7 @@ impl StreamConnector {
         unended.0 = None;
         let established = established.inspect_err(|e| {
             stats.failures(1);
-            debug!(?addr, "encrypted handshake failed: {e:#}");
+            debug!(?to, "encrypted handshake failed: {e:#}");
         })?;
         let encryption = established.encryption;
         if encryption == Encryption::Rc4 {
@@ -638,21 +657,21 @@ impl StreamConnector {
         self.utp.rebound()
     }
 
-    // Open a link to the peer at `addr` over `transports`, the first step of
+    // Open a link to `to` over `transports`, the first step of
     // `connect_link`. An attempt dropped unfinished counts as timed out when
     // `expired` is set by then, and as failed otherwise. The torrent that
     // dials holds its TCP want in `wants`.
     #[cfg(test)]
     async fn dial(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
         wants: Option<&TcpWants>,
     ) -> Result<Link> {
         let started = tokio::sync::Notify::new();
         self.dial_noting(
-            addr,
+            to,
             transports,
             expired,
             wants,
@@ -669,7 +688,7 @@ impl StreamConnector {
     #[allow(clippy::too_many_arguments)]
     async fn dial_noting(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
         wants: Option<&TcpWants>,
@@ -677,6 +696,9 @@ impl StreamConnector {
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
     ) -> Result<Link> {
+        let Some(addr) = to.addr() else {
+            return self.dial_hostless(to, transports, expired).await;
+        };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
             return Err(Error::Anyhow(anyhow::anyhow!(
@@ -693,6 +715,7 @@ impl StreamConnector {
         }
 
         let is_v6 = addr.is_ipv6();
+        let to = PeerHandle::from(addr);
         let tally = |kind| Tally {
             stat: self.get_stat(kind, is_v6),
             expired,
@@ -702,8 +725,9 @@ impl StreamConnector {
             seen,
         };
         let noted = |kind| match kind {
-            ConnectionKind::Tcp => &self.tcp as &dyn PeerDialer,
+            ConnectionKind::Tcp => &self.tcp as &dyn PeerTransport,
             ConnectionKind::Utp => &utp,
+            ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
         };
         match plan_of(
             order.unwrap_or(self.dial_orders().downloading),
@@ -711,7 +735,7 @@ impl StreamConnector {
             self.tcp.enabled,
         ) {
             Plan::TcpFirst => {
-                dial::race(DialPlan::DEFAULT, noted, tally, addr, transports, wants).await
+                dial::race(DialPlan::DEFAULT, noted, tally, to, transports, wants).await
             }
             Plan::UtpFirst => {
                 let tcp = Fresh {
@@ -719,14 +743,67 @@ impl StreamConnector {
                     started,
                 };
                 let dialers = |kind| match kind {
-                    ConnectionKind::Tcp => &tcp as &dyn PeerDialer,
+                    ConnectionKind::Tcp => &tcp as &dyn PeerTransport,
                     ConnectionKind::Utp => &utp,
+                    ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
                 };
-                dial::race(DialPlan::UTP_FIRST, dialers, tally, addr, transports, wants).await
+                dial::race(DialPlan::UTP_FIRST, dialers, tally, to, transports, wants).await
             }
-            Plan::Tcp => dial::race(DialPlan::TCP, noted, tally, addr, transports, wants).await,
-            Plan::Utp => dial::race(DialPlan::UTP, noted, tally, addr, transports, wants).await,
+            Plan::Tcp => dial::race(DialPlan::TCP, noted, tally, to, transports, wants).await,
+            Plan::Utp => dial::race(DialPlan::UTP, noted, tally, to, transports, wants).await,
         }
+    }
+
+    // A dial to a peer with no address: over the one kind that reaches it,
+    // when the session has a transport of that kind. It has no address
+    // family, so it counts in none of the connect counts.
+    async fn dial_hostless(
+        &self,
+        to: PeerHandle,
+        transports: Transports,
+        expired: &AtomicBool,
+    ) -> Result<Link> {
+        let uncounted = SingleStatAtomic::default();
+        dial::race(
+            DialPlan::only(dialled(to)),
+            |kind| self.transport(kind),
+            |_| Tally {
+                stat: &uncounted,
+                expired,
+            },
+            to,
+            transports,
+            None,
+        )
+        .await
+    }
+
+    // The session's transport of `kind`; one it has none of reaches no one.
+    fn transport(&self, kind: ConnectionKind) -> &dyn PeerTransport {
+        match kind {
+            ConnectionKind::Tcp => &self.tcp,
+            ConnectionKind::Utp => &self.utp,
+            ConnectionKind::I2p => match &self.i2p {
+                Some(i2p) => &**i2p,
+                None => &dial::Absent,
+            },
+            ConnectionKind::Rtc => &dial::Absent,
+        }
+    }
+
+    /// The session's I2P transport, when its route has I2P.
+    pub fn i2p(&self) -> Option<&Arc<crate::i2p::I2pTransport>> {
+        self.i2p.as_ref()
+    }
+}
+
+// The kind a dial to `to` starts on: TCP for a peer at an address, whose
+// plan may go on to uTP, else the one kind that reaches its network.
+const fn dialled(to: PeerHandle) -> ConnectionKind {
+    match to.network() {
+        Some(Network::I2p) => ConnectionKind::I2p,
+        Some(Network::Rtc) => ConnectionKind::Rtc,
+        Some(Network::Ip) | None => ConnectionKind::Tcp,
     }
 }
 
@@ -762,7 +839,7 @@ mod mapped_endpoint_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use super::*;
     use crate::network::BoxFuture;
@@ -781,9 +858,14 @@ mod tests {
             addr: SocketAddr,
             transports: Transports,
         ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
-            self.dial(addr, transports, &AtomicBool::new(false), None)
-                .await
-                .map(|link| (link.kind, link.read, link.write))
+            self.dial(
+                crate::peer_handle::PeerHandle::from(addr),
+                transports,
+                &AtomicBool::new(false),
+                None,
+            )
+            .await
+            .map(|link| (link.kind, link.read, link.write))
         }
 
         /// [`StreamConnector::connect_link`], as the parts of the link.
@@ -795,7 +877,7 @@ mod tests {
             guard: Guard<'_>,
             info_hash: &Id20,
             handshake: &[u8],
-            encrypt: impl FnOnce(bool) -> bool,
+            encrypt: impl FnOnce(bool, bool) -> bool,
             connect_timeout: Duration,
             rw_timeout: Duration,
         ) -> Result<(
@@ -806,7 +888,7 @@ mod tests {
             Encryption,
         )> {
             self.connect_link(
-                addr,
+                crate::peer_handle::PeerHandle::from(addr),
                 transports,
                 guard,
                 info_hash,
@@ -859,6 +941,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: sockets,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         })
         .await
         .unwrap()
@@ -940,6 +1023,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: sockets,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         })
         .await
         .unwrap()
@@ -1372,7 +1456,15 @@ mod tests {
         );
         let (accepted, connected) = tokio::join!(
             theirs.accept(),
-            connector.dial_noting(addr, Transports::Any, &expired, None, &seen, &started, None)
+            connector.dial_noting(
+                crate::peer_handle::PeerHandle::from(addr),
+                Transports::Any,
+                &expired,
+                None,
+                &seen,
+                &started,
+                None
+            )
         );
         assert_eq!(seen.get(), None);
         accepted.unwrap();
@@ -1403,8 +1495,15 @@ mod tests {
             AtomicBool::new(false),
             tokio::sync::Notify::new(),
         );
-        let dial =
-            connector.dial_noting(addr, Transports::Any, &expired, None, &seen, &started, None);
+        let dial = connector.dial_noting(
+            crate::peer_handle::PeerHandle::from(addr),
+            Transports::Any,
+            &expired,
+            None,
+            &seen,
+            &started,
+            None,
+        );
         tokio::pin!(dial);
         let dialed = tokio::select! {
             dialed = made.recv() => dialed.unwrap(),
@@ -1467,7 +1566,7 @@ mod tests {
             );
             let error = connector
                 .dial_noting(
-                    addr,
+                    crate::peer_handle::PeerHandle::from(addr),
                     transports,
                     &expired,
                     None,
@@ -1549,7 +1648,7 @@ mod tests {
         let (accepted, dialed) = tokio::join!(
             listener.accept(),
             connector.dial_noting(
-                addr,
+                crate::peer_handle::PeerHandle::from(addr),
                 Transports::Any,
                 &expired,
                 None,
@@ -1620,12 +1719,49 @@ mod tests {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
         let addr: SocketAddr = (Ipv4Addr::LOCALHOST, 6881).into();
         let link = connector
-            .dial(addr, Transports::Any, &AtomicBool::new(false), None)
+            .dial(
+                crate::peer_handle::PeerHandle::from(addr),
+                Transports::Any,
+                &AtomicBool::new(false),
+                None,
+            )
             .await
             .unwrap();
-        assert_eq!((link.kind, link.remote), (ConnectionKind::Tcp, addr));
+        assert_eq!(
+            (link.kind, link.peer.addr()),
+            (ConnectionKind::Tcp, Some(addr))
+        );
         assert!(link.home.is_none());
         assert_eq!(dialed.recv().await.unwrap().0, addr);
+    }
+
+    // TCP and uTP reach peers by address alone: a peer without one is never
+    // theirs to dial, and a dial to it tries nothing and counts nothing.
+    #[tokio::test(start_paused = true)]
+    async fn tcp_and_utp_never_dial_a_peer_without_an_address() {
+        let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
+        let expired = AtomicBool::new(false);
+        for peer in [
+            PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0)),
+            PeerHandle::Rtc(crate::peer_handle::BookKey::new(0, 0)),
+        ] {
+            for transport in [&connector.tcp as &dyn PeerTransport, &connector.utp] {
+                assert!(!transport.may_dial(peer, Transports::Any));
+                let tally = Tally {
+                    stat: connector.get_stat(ConnectionKind::Tcp, false),
+                    expired: &expired,
+                };
+                assert!(transport.dial(peer, tally).await.unwrap().is_none());
+            }
+        }
+        assert!(dialed.try_recv().is_err());
+        assert_eq!(
+            connector
+                .get_stat(ConnectionKind::Tcp, false)
+                .snapshot()
+                .attempts,
+            0
+        );
     }
 
     const HANDSHAKE: &[u8] = b"\x13BitTorrent protocol, and the rest";
@@ -1646,6 +1782,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: Arc::new(Dialed(tx)),
             encryption,
+            i2p: None,
         })
         .await
         .unwrap();
@@ -1654,7 +1791,7 @@ mod tests {
 
     async fn send_handshake(
         connector: &StreamConnector,
-        encrypt: impl FnOnce(bool) -> bool,
+        encrypt: impl FnOnce(bool, bool) -> bool,
     ) -> Result<bool> {
         connector
             .connect_and_send_handshake(
@@ -1678,7 +1815,7 @@ mod tests {
     async fn an_allowing_connection_sends_the_handshake_it_is_told_to() {
         use tokio::io::AsyncReadExt;
         let (connector, mut dialed) = dialing(EncryptionPolicy::Allow).await;
-        let encrypted = send_handshake(&connector, |_| false).await.unwrap();
+        let encrypted = send_handshake(&connector, |_, _| false).await.unwrap();
         assert!(!encrypted);
         let (_, mut theirs) = dialed.recv().await.unwrap();
         let mut got = vec![0u8; HANDSHAKE.len()];
@@ -1699,7 +1836,7 @@ mod tests {
             let (_, theirs) = dialed.recv().await.unwrap();
             drop(theirs);
         };
-        let (sent, ()) = tokio::join!(send_handshake(&connector, |_| true), refuse);
+        let (sent, ()) = tokio::join!(send_handshake(&connector, |_, _| true), refuse);
         assert!(matches!(sent, Err(Error::Mse(_))), "{sent:?}");
         assert!(dialed.try_recv().is_err());
         assert_eq!(tcp_attempts(&connector), 1);
@@ -1726,7 +1863,7 @@ mod tests {
         };
         tokio::select! {
             biased;
-            sent = send_handshake(&connector, |_| true) => panic!("it ended: {sent:?}"),
+            sent = send_handshake(&connector, |_, _| true) => panic!("it ended: {sent:?}"),
             _theirs = began => {}
         }
         let stats = connector.stats().encryption.snapshot();
@@ -1763,7 +1900,7 @@ mod tests {
                 Guard::Mse(EncryptionPolicy::Allow),
                 &info_hash,
                 HANDSHAKE,
-                |_| true,
+                |_, _| true,
                 Duration::MAX,
                 rw_timeout,
             )
@@ -1822,7 +1959,8 @@ mod tests {
         ] {
             let (connector, _dialed) = dialing(policy).await;
             let mut told = None;
-            let sent = send_handshake(&connector, |starts| {
+            let sent = send_handshake(&connector, |starts, plain_first| {
+                assert!(!plain_first);
                 told = Some(starts);
                 false
             })
@@ -1837,7 +1975,7 @@ mod tests {
     // and `pe_disabled` the plaintext one, whatever the peer showed.
     #[tokio::test(start_paused = true)]
     async fn require_and_disabled_never_ask_which_handshake() {
-        let asked = |_| panic!("asked which handshake");
+        let asked = |_, _| panic!("asked which handshake");
         let (connector, mut dialed) = dialing(EncryptionPolicy::Require).await;
         let refuse = async {
             let (_, theirs) = dialed.recv().await.unwrap();
@@ -1858,7 +1996,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_next_connection_is_made_under_the_encryption_set_last() {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
-        assert!(!send_handshake(&connector, |_| false).await.unwrap());
+        assert!(!send_handshake(&connector, |_, _| false).await.unwrap());
         let _plain = dialed.recv().await.unwrap();
 
         connector.set_encryption(EncryptionPolicy::Require);
@@ -1867,7 +2005,7 @@ mod tests {
             let (_, theirs) = dialed.recv().await.unwrap();
             drop(theirs);
         };
-        let asked = |_| panic!("asked which handshake");
+        let asked = |_, _| panic!("asked which handshake");
         let (sent, ()) = tokio::join!(send_handshake(&connector, asked), refuse);
         assert!(matches!(sent, Err(Error::Mse(_))), "{sent:?}");
         let stats = connector.stats().encryption.snapshot();
@@ -1880,7 +2018,7 @@ mod tests {
     async fn a_peer_never_reached_is_never_asked() {
         let (connector, dialed) = dialing(EncryptionPolicy::Allow).await;
         drop(dialed);
-        let sent = send_handshake(&connector, |_| panic!("asked which handshake")).await;
+        let sent = send_handshake(&connector, |_, _| panic!("asked which handshake")).await;
         assert!(matches!(sent, Err(Error::TcpConnect(_))), "{sent:?}");
     }
 
@@ -1967,7 +2105,7 @@ mod tests {
                 Guard::Mse(EncryptionPolicy::Disabled),
                 &Id20::new([7; 20]),
                 HANDSHAKE,
-                |_| false,
+                |_, _| false,
                 Duration::from_secs(60),
                 Duration::MAX,
             )

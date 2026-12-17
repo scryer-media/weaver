@@ -225,6 +225,9 @@ impl DnsProfile {
     ) -> Option<super::ResolvedBy> {
         use super::{ProxyKind, ResolvedBy};
         Some(match (self.who, self.transit, proxy) {
+            // An I2P router resolves every name dialled through it, and
+            // nothing else is asked: it lists no servers of its own.
+            (.., Some(ProxyKind::I2p)) => ResolvedBy::Proxy,
             (DnsWho::System, ..) => ResolvedBy::Host,
             (DnsWho::Proxy, _, None) if self.system_fallback => ResolvedBy::Host,
             (DnsWho::Proxy, _, None) => return None,

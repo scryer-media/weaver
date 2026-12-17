@@ -20,7 +20,16 @@ import {
   type VpnProxyLink,
 } from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import { proxyLabels, type ProxyKind, type ProxyProfile } from "@/lib/proxies";
+import {
+  I2P_BOUNDS,
+  I2P_DEFAULT_TUNNELS,
+  I2P_SAM_PORT,
+  proxyLabels,
+  type I2pMode,
+  type I2pTunnels,
+  type ProxyKind,
+  type ProxyProfile,
+} from "@/lib/proxies";
 import {
   MAX_DNS_SERVERS,
   SYSTEM_DNS_PROFILE_ID,
@@ -106,6 +115,10 @@ interface ProxyForm {
   natpmp: boolean;
   forwardedPort: string;
   timeoutSeconds: number;
+  /** I2P: the tunnels the router builds. */
+  i2p: I2pTunnels;
+  /** I2P: which router the proxy uses. */
+  i2pMode: I2pMode;
   /** A string replaces the stored secret, `null` clears it, absent keeps it. */
   secrets: Partial<Record<SecretKey, string | null>>;
 }
@@ -117,6 +130,7 @@ const KINDS: { value: string; label: string }[] = (
     "HTTP_CONNECT",
     "HTTP3_CONNECT",
     "SSH",
+    "I2P",
   ] as ProxyKind[]
 ).map((kind) => ({ value: kind, label: proxyLabels[kind] }));
 
@@ -126,6 +140,7 @@ const DEFAULT_PORTS: Record<ProxyKind, number> = {
   SOCKS5: 1080,
   SSH: 22,
   WIRE_GUARD: 51820,
+  I2P: I2P_SAM_PORT,
 };
 
 const MTU_DEFAULT = 1280;
@@ -161,6 +176,8 @@ const NEW_PROXY: ProxyForm = {
   natpmp: false,
   forwardedPort: "",
   timeoutSeconds: 30,
+  i2p: I2P_DEFAULT_TUNNELS,
+  i2pMode: "EXTERNAL",
   secrets: {},
 };
 
@@ -208,6 +225,8 @@ function formFor(profile: ProxyProfile): ProxyForm {
     forwardedPort:
       profile.forwardedPort == null ? "" : String(profile.forwardedPort),
     timeoutSeconds: profile.timeoutSeconds,
+    i2p: profile.i2p ?? I2P_DEFAULT_TUNNELS,
+    i2pMode: profile.i2pMode ?? "EXTERNAL",
     secrets: {},
   };
 }
@@ -313,7 +332,10 @@ function OriginLine({ t, origin }: { t: Translate; origin: ProxyOrigin }) {
 }
 
 function proxyInput(form: ProxyForm) {
-  const secrets = { ...form.secrets };
+  // An I2P proxy takes no credentials: anything typed under another type stays unsent.
+  const secrets = form.kind === "I2P" ? {} : { ...form.secrets };
+  // A built-in router has no host or port.
+  const builtIn = form.kind === "I2P" && form.i2pMode === "BUILT_IN";
   if (form.kind === "SSH") {
     // Typed while the profile was still another type; SSH takes none.
     delete secrets.password;
@@ -322,8 +344,8 @@ function proxyInput(form: ProxyForm) {
     name: form.name.trim(),
     kind: form.kind,
     enabled: form.enabled,
-    host: form.host.trim(),
-    port: form.port,
+    host: builtIn ? "" : form.host.trim(),
+    port: builtIn ? 0 : form.port,
     dnsServers: form.kind === "WIRE_GUARD" ? splitList(form.dnsServers) : [],
     dnsProfileId: form.dnsProfileId,
     tunnelAddresses: splitList(form.addresses),
@@ -336,6 +358,7 @@ function proxyInput(form: ProxyForm) {
         ? Number(form.forwardedPort)
         : null,
     timeoutSeconds: form.timeoutSeconds,
+    ...(form.kind === "I2P" ? { i2p: form.i2p, i2pMode: form.i2pMode } : {}),
     ...secrets,
   };
 }
@@ -873,7 +896,7 @@ export function ProxyEditor({
       setError(t("next.proxies.nameRequired"));
       return;
     }
-    if (!clean.host.trim()) {
+    if (!builtIn && !clean.host.trim()) {
       setError(t("next.proxies.hostRequired"));
       return;
     }
@@ -902,6 +925,8 @@ export function ProxyEditor({
 
   const isWireguard = form.kind === "WIRE_GUARD";
   const isSsh = form.kind === "SSH";
+  const isI2p = form.kind === "I2P";
+  const builtIn = isI2p && form.i2pMode === "BUILT_IN";
   /** A WireGuard profile's details stay shut until it is known where they come from. */
   const detailsOpen = !isWireguard || start === "manual";
 
@@ -987,8 +1012,32 @@ export function ProxyEditor({
           },
         ]
       : []),
-    // A WireGuard endpoint is one of the details its configuration carries, so it sits with them.
-    ...(isWireguard ? [] : endpointFields),
+    ...(isI2p
+      ? [
+          {
+            id: "i2pMode",
+            label: t("next.proxies.i2pMode"),
+            control: {
+              kind: "select" as const,
+              value: form.i2pMode,
+              options: [
+                {
+                  value: "EXTERNAL",
+                  label: t("next.proxies.i2pModeExternal"),
+                },
+                {
+                  value: "BUILT_IN",
+                  label: t("next.proxies.i2pModeBuiltIn"),
+                },
+              ],
+              onChange: (next: string) => patch({ i2pMode: next as I2pMode }),
+            },
+          },
+        ]
+      : []),
+    // A WireGuard endpoint is one of the details its configuration carries,
+    // so it sits with them; a built-in I2P router has none.
+    ...(isWireguard || builtIn ? [] : endpointFields),
     {
       id: "timeoutSeconds",
       label: t("next.proxies.timeout"),
@@ -1206,6 +1255,58 @@ export function ProxyEditor({
           : []),
       ];
 
+  const i2pField = (
+    key: keyof I2pTunnels,
+    label: string,
+    bounds: { min: number; max: number },
+  ): FieldSpec => ({
+    id: key,
+    label,
+    control: {
+      kind: "number",
+      value: form.i2p[key],
+      min: bounds.min,
+      max: bounds.max,
+      onChange: (next) =>
+        setForm((current) => ({
+          ...current,
+          i2p: { ...current.i2p, [key]: next },
+        })),
+    },
+  });
+  const i2pFields: FieldSpec[] = [
+    i2pField(
+      "inboundQuantity",
+      t("next.proxies.i2pInboundQuantity"),
+      I2P_BOUNDS.quantity,
+    ),
+    i2pField(
+      "outboundQuantity",
+      t("next.proxies.i2pOutboundQuantity"),
+      I2P_BOUNDS.quantity,
+    ),
+    i2pField(
+      "inboundLength",
+      t("next.proxies.i2pInboundLength"),
+      I2P_BOUNDS.length,
+    ),
+    i2pField(
+      "outboundLength",
+      t("next.proxies.i2pOutboundLength"),
+      I2P_BOUNDS.length,
+    ),
+    i2pField(
+      "inboundLengthVariance",
+      t("next.proxies.i2pInboundVariance"),
+      I2P_BOUNDS.variance,
+    ),
+    i2pField(
+      "outboundLengthVariance",
+      t("next.proxies.i2pOutboundVariance"),
+      I2P_BOUNDS.variance,
+    ),
+  ];
+
   const problemList = (problems: readonly string[]) =>
     problems.length === 0 ? null : (
       <ul
@@ -1376,19 +1477,27 @@ export function ProxyEditor({
           },
         ]
       : []),
-    ...(detailsOpen
+    ...(isI2p
       ? [
           {
-            id: "credentials",
-            title: isWireguard
-              ? t("next.proxies.tunnel")
-              : t("next.proxies.credentials"),
-            noteIsHelp: true,
-            note: t("next.proxies.secretsNote"),
-            fields: credentialFields,
+            id: "i2pTunnels",
+            title: t("next.proxies.i2pTunnels"),
+            fields: i2pFields,
           },
         ]
-      : []),
+      : detailsOpen
+        ? [
+            {
+              id: "credentials",
+              title: isWireguard
+                ? t("next.proxies.tunnel")
+                : t("next.proxies.credentials"),
+              noteIsHelp: true,
+              note: t("next.proxies.secretsNote"),
+              fields: credentialFields,
+            },
+          ]
+        : []),
   ];
 
   return (

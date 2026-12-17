@@ -1227,6 +1227,16 @@ export const nextKo: LocaleDictionary = {
     "비워 두면 {{seconds}}초를 사용하며, 0이면 끕니다.",
   "next.proxies.natpmp": "NAT-PMP 포트 포워딩",
   "next.proxies.forwardedPort": "포워딩된 포트",
+  "next.proxies.i2pMode": "라우터",
+  "next.proxies.i2pModeExternal": "외부",
+  "next.proxies.i2pModeBuiltIn": "내장",
+  "next.proxies.i2pTunnels": "I2P 터널",
+  "next.proxies.i2pInboundQuantity": "수신 터널 수",
+  "next.proxies.i2pOutboundQuantity": "송신 터널 수",
+  "next.proxies.i2pInboundLength": "수신 홉 수",
+  "next.proxies.i2pOutboundLength": "송신 홉 수",
+  "next.proxies.i2pInboundVariance": "수신 홉 수 편차",
+  "next.proxies.i2pOutboundVariance": "송신 홉 수 편차",
   "next.proxies.username": "사용자 이름",
   "next.proxies.password": "비밀번호",
   "next.proxies.sshKeyHelp": "Ed25519 또는 ML-DSA(ssh-mldsa44-ed25519) 키.",
@@ -2196,6 +2206,22 @@ export const nextKo: LocaleDictionary = {
     "SSH에는 Ed25519 또는 ML-DSA 개인 키가 필요합니다.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH는 비밀번호가 아니라 Ed25519 또는 ML-DSA 개인 키를 사용합니다.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "I2P 프록시는 체인의 마지막 프록시로만 쓸 수 있습니다.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "I2P 프록시는 자격 증명을 받지 않습니다.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P 터널 수는 {{min}}에서 {{max}} 사이여야 합니다.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P 홉 수는 {{min}}에서 {{max}} 사이여야 합니다.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P 홉 수 편차는 {{min}}에서 {{max}} 사이여야 합니다.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 비밀번호에는 사용자 이름이 필요합니다.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3069,6 +3095,14 @@ export const nextKo: LocaleDictionary = {
     "QUIC 핸드셰이크에 실패했습니다. 포트와 프록시가 HTTP/3을 제공하는지 확인하세요.",
   "next.proxyFault.HTTP3_FAILED":
     "프록시로의 HTTP/3에 실패했습니다: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P 라우터의 SAM 브리지에 연결할 수 없습니다.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P 라우터가 아직 세션의 터널을 구축하고 있습니다.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P 라우터의 SAM 브리지가 세션을 거부하거나 종료했습니다.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "프록시가 비활성화되었거나 설정할 수 없습니다.",
   "next.proxyFault.STREAM_FAILED": "프록시를 통한 연결이 열린 뒤 실패했습니다.",

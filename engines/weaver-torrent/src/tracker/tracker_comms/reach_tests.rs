@@ -52,7 +52,7 @@ impl Resolver for FixedResolver {
 /// The error the announce table records for `url`, once it has one.
 async fn refusal_of(
     status: &super::TrackerStatus,
-    peers: &mut (impl futures::Stream<Item = SocketAddr> + Unpin),
+    peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     url: &Url,
 ) -> String {
     let mut rx = status.subscribe();
@@ -458,7 +458,7 @@ async fn a_tracker_both_families_route_to_is_announced_to_once_in_each() {
     let other_peer: SocketAddr = (Ipv4Addr::LOCALHOST, 0x1a42).into();
     let mut got = vec![peers.next().await.unwrap(), peers.next().await.unwrap()];
     got.sort();
-    assert_eq!(got, [the_peer(), other_peer]);
+    assert_eq!(got, [the_peer().into(), other_peer.into()]);
     let mut built = clients.built.lock().clone();
     built.sort();
     assert_eq!(built, addrs);
@@ -1467,7 +1467,7 @@ mod golden {
             heads = both_families(&listener, port, [NAMES_A_PEER, NO_PEERS]) => heads,
         };
         // The answer is taken in: the tracker is owed `stopped`.
-        assert_eq!(peers.next().await, Some(the_peer()));
+        assert_eq!(peers.next().await, Some(the_peer().into()));
         drop(peers);
         let stopped_heads = both_families(&listener, port, [NO_PEERS, NO_PEERS]).await;
         stopped.wait_idle().await;
@@ -1537,7 +1537,7 @@ mod golden {
                 [NAMES_A_PEER_AND_AN_ID, NAMES_AN_ID],
             ) => heads,
         };
-        assert_eq!(peers.next().await, Some(the_peer()));
+        assert_eq!(peers.next().await, Some(the_peer().into()));
 
         *stats.stats.lock() = private(12000, 0, true);
         stats.completed.send_replace(true);
@@ -1549,7 +1549,7 @@ mod golden {
             peers.next()
         );
         let other: SocketAddr = (Ipv4Addr::LOCALHOST, 0x1a42).into();
-        assert_eq!(peer, Some(other));
+        assert_eq!(peer, Some(other.into()));
 
         drop(peers);
         let stopped_heads = both_families(&listener, port, [NO_PEERS, NO_PEERS]).await;

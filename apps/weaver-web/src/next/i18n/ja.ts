@@ -1250,6 +1250,16 @@ export const nextJa: LocaleDictionary = {
     "空欄なら {{seconds}} 秒を使います。0 でオフになります。",
   "next.proxies.natpmp": "NAT-PMP ポート転送",
   "next.proxies.forwardedPort": "転送ポート",
+  "next.proxies.i2pMode": "ルーター",
+  "next.proxies.i2pModeExternal": "外部",
+  "next.proxies.i2pModeBuiltIn": "内蔵",
+  "next.proxies.i2pTunnels": "I2P トンネル",
+  "next.proxies.i2pInboundQuantity": "受信トンネル数",
+  "next.proxies.i2pOutboundQuantity": "送信トンネル数",
+  "next.proxies.i2pInboundLength": "受信ホップ数",
+  "next.proxies.i2pOutboundLength": "送信ホップ数",
+  "next.proxies.i2pInboundVariance": "受信ホップ数のばらつき",
+  "next.proxies.i2pOutboundVariance": "送信ホップ数のばらつき",
   "next.proxies.username": "ユーザー名",
   "next.proxies.password": "パスワード",
   "next.proxies.sshKeyHelp": "Ed25519 または ML-DSA (ssh-mldsa44-ed25519) 鍵。",
@@ -2244,6 +2254,22 @@ export const nextJa: LocaleDictionary = {
     "SSH には Ed25519 または ML-DSA 秘密鍵が必要です。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH はパスワードではなく Ed25519 または ML-DSA 秘密鍵を使います。",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "I2P プロキシはチェーンの最後のプロキシにしかできません。",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "I2P プロキシを使えるのは Torrent 経路だけです。",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "この Weaver には内蔵の I2P ルーターがありません。",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "I2P プロキシは認証情報を受け付けません。",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P トンネル数は {{min}} から {{max}} の範囲にしてください。",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P ホップ数は {{min}} から {{max}} の範囲にしてください。",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P ホップ数のばらつきは {{min}} から {{max}} の範囲にしてください。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 のパスワードにはユーザー名が必要です。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3137,6 +3163,14 @@ export const nextJa: LocaleDictionary = {
     "QUIC ハンドシェイクに失敗しました。ポートと、プロキシが HTTP/3 を提供していることを確認してください。",
   "next.proxyFault.HTTP3_FAILED":
     "プロキシへの HTTP/3 に失敗しました: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P ルーターの SAM ブリッジに接続できませんでした。",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P ルーターはセッションのトンネルをまだ構築中です。",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "この Weaver には内蔵の I2P ルーターがありません。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":

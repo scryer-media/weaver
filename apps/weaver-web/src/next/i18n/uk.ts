@@ -1340,6 +1340,16 @@ export const nextUk: LocaleDictionary = {
     "Якщо порожньо, використовується {{seconds}} с; 0 вимикає.",
   "next.proxies.natpmp": "Переадресація портів NAT-PMP",
   "next.proxies.forwardedPort": "Переадресований порт",
+  "next.proxies.i2pMode": "Маршрутизатор",
+  "next.proxies.i2pModeExternal": "Зовнішній",
+  "next.proxies.i2pModeBuiltIn": "Вбудований",
+  "next.proxies.i2pTunnels": "Тунелі I2P",
+  "next.proxies.i2pInboundQuantity": "Вхідні тунелі",
+  "next.proxies.i2pOutboundQuantity": "Вихідні тунелі",
+  "next.proxies.i2pInboundLength": "Вхідні переходи",
+  "next.proxies.i2pOutboundLength": "Вихідні переходи",
+  "next.proxies.i2pInboundVariance": "Розкид вхідних переходів",
+  "next.proxies.i2pOutboundVariance": "Розкид вихідних переходів",
   "next.proxies.username": "Ім'я користувача",
   "next.proxies.password": "Пароль",
   "next.proxies.sshKeyHelp": "Ключі Ed25519 або ML-DSA (ssh-mldsa44-ed25519).",
@@ -2358,6 +2368,22 @@ export const nextUk: LocaleDictionary = {
     "SSH потребує приватного ключа Ed25519 або ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH приймає приватний ключ Ed25519 або ML-DSA, а не пароль.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Проксі I2P може бути лише останнім проксі ланцюжка.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Проксі I2P може використовувати лише торрент-маршрут.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Проксі I2P не приймає облікових даних.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Кількість тунелів I2P має бути від {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Кількість переходів I2P має бути від {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Розкид переходів I2P має бути від {{min}} до {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Пароль SOCKS5 потребує імені користувача.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3255,6 +3281,14 @@ export const nextUk: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Рукостискання QUIC не вдалося. Перевірте порт і те, що проксі обслуговує HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 до проксі не вдався: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Не вдалося під'єднатися до мосту SAM маршрутизатора I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Маршрутизатор I2P ще будує тунелі сеансу.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Міст SAM маршрутизатора I2P відхилив або завершив сеанс.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Проксі вимкнено або не вдалося налаштувати.",
   "next.proxyFault.STREAM_FAILED":

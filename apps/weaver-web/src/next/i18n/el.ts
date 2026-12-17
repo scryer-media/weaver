@@ -1289,6 +1289,16 @@ export const nextEl: LocaleDictionary = {
     "Αν μείνει κενό, χρησιμοποιούνται {{seconds}} δευτερόλεπτα· το 0 το απενεργοποιεί.",
   "next.proxies.natpmp": "Προώθηση θύρας NAT-PMP",
   "next.proxies.forwardedPort": "Προωθημένη θύρα",
+  "next.proxies.i2pMode": "Δρομολογητής",
+  "next.proxies.i2pModeExternal": "Εξωτερικός",
+  "next.proxies.i2pModeBuiltIn": "Ενσωματωμένος",
+  "next.proxies.i2pTunnels": "Σήραγγες I2P",
+  "next.proxies.i2pInboundQuantity": "Εισερχόμενες σήραγγες",
+  "next.proxies.i2pOutboundQuantity": "Εξερχόμενες σήραγγες",
+  "next.proxies.i2pInboundLength": "Εισερχόμενα άλματα",
+  "next.proxies.i2pOutboundLength": "Εξερχόμενα άλματα",
+  "next.proxies.i2pInboundVariance": "Διακύμανση εισερχόμενων αλμάτων",
+  "next.proxies.i2pOutboundVariance": "Διακύμανση εξερχόμενων αλμάτων",
   "next.proxies.username": "Όνομα χρήστη",
   "next.proxies.password": "Κωδικός πρόσβασης",
   "next.proxies.sshKeyHelp": "Κλειδιά Ed25519 ή ML-DSA (ssh-mldsa44-ed25519).",
@@ -2312,6 +2322,22 @@ export const nextEl: LocaleDictionary = {
     "Το SSH χρειάζεται ιδιωτικό κλειδί Ed25519 ή ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "Το SSH δέχεται ιδιωτικό κλειδί Ed25519 ή ML-DSA, όχι κωδικό πρόσβασης.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Ένα proxy I2P μπορεί να είναι μόνο το τελευταίο proxy μιας αλυσίδας.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Αυτό το Weaver δεν έχει ενσωματωμένο δρομολογητή I2P.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Ένα proxy I2P δεν δέχεται διαπιστευτήρια.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Ο αριθμός σηράγγων I2P πρέπει να είναι από {{min}} έως {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Τα άλματα I2P πρέπει να είναι από {{min}} έως {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Η διακύμανση αλμάτων I2P πρέπει να είναι από {{min}} έως {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Ένας κωδικός SOCKS5 χρειάζεται όνομα χρήστη.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3222,6 +3248,14 @@ export const nextEl: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Η χειραψία QUIC απέτυχε. Ελέγξτε τη θύρα και ότι το proxy εξυπηρετεί HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "Το HTTP/3 προς το proxy απέτυχε: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Η γέφυρα SAM του δρομολογητή I2P δεν είναι προσβάσιμη.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Ο δρομολογητής I2P δημιουργεί ακόμη τις σήραγγες της συνεδρίας.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Η γέφυρα SAM του δρομολογητή I2P απέρριψε ή τερμάτισε τη συνεδρία.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Αυτό το Weaver δεν έχει ενσωματωμένο δρομολογητή I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Το proxy είναι απενεργοποιημένο ή δεν ήταν δυνατό να ρυθμιστεί.",
   "next.proxyFault.STREAM_FAILED":

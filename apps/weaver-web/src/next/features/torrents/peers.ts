@@ -1,7 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { TorrentPeerData, TorrentState } from "@/lib/torrents";
+import type {
+  TorrentPeerConnection,
+  TorrentPeerData,
+  TorrentState,
+} from "@/lib/torrents";
+
+/** What the peer list calls each transport. */
+export function peerConnectionLabel(connection: TorrentPeerConnection): string {
+  switch (connection) {
+    case "TCP":
+      return "TCP";
+    case "UTP":
+      return "uTP";
+    case "I2P":
+      return "I2P";
+    case "RTC":
+      return "WebRTC";
+  }
+}
 
 /** How many peers a page of the list holds. */
 export const PEER_PAGE_SIZE = 25;

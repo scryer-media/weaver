@@ -59,6 +59,13 @@ pub enum NetworkRefusal {
     RoutingProxyRepeated,
     RoutingProxyCount,
     RouteChainTransport,
+    // An I2P proxy is the last hop of its chain: nothing is carried on it.
+    RouteI2pLastHop,
+    // Only a torrent route reaches an I2P proxy; this one reaches one.
+    RouteI2pTorrentOnly(Consumer),
+    // A route that reaches I2P reaches nothing else: no clearnet rung, no
+    // direct leg or fallback.
+    RouteI2pNotMixed,
     RouteHasAdvancedLegs,
     RouteConsumerGone,
     TorrentRouteExit(TorrentRouteFault),
@@ -97,6 +104,12 @@ pub enum NetworkRefusal {
     ProxySocks5CredentialLength,
     ProxyHttpUsernameColon,
     ProxyHttp3PasswordNeedsUsername,
+    ProxyI2pCredentialUnsupported,
+    ProxyI2pQuantityRange,
+    ProxyI2pLengthRange,
+    ProxyI2pVarianceRange,
+    // An I2P proxy in Built-in mode: this Weaver has no router of its own.
+    ProxyI2pBuiltinUnavailable,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
     ProxyTunnel(String),
@@ -290,6 +303,9 @@ impl NetworkRefusal {
             Self::RouteProxyRepeated | Self::RoutingProxyRepeated => "ROUTE_PROXY_REPEATED",
             Self::RoutingProxyCount => "ROUTE_PROXY_COUNT",
             Self::RouteChainTransport => "ROUTE_CHAIN_TRANSPORT",
+            Self::RouteI2pLastHop => "ROUTE_I2P_LAST_HOP",
+            Self::RouteI2pTorrentOnly(_) => "ROUTE_I2P_TORRENT_ONLY",
+            Self::RouteI2pNotMixed => "ROUTE_I2P_NOT_MIXED",
             Self::RouteHasAdvancedLegs => "ROUTE_HAS_ADVANCED_LEGS",
             Self::RouteConsumerGone => "ROUTE_CONSUMER_NOT_FOUND",
             Self::TorrentRouteExit(fault) => fault.code(),
@@ -317,6 +333,11 @@ impl NetworkRefusal {
             Self::ProxySocks5CredentialLength => "PROXY_SOCKS5_CREDENTIAL_LENGTH",
             Self::ProxyHttpUsernameColon => "PROXY_HTTP_USERNAME_COLON",
             Self::ProxyHttp3PasswordNeedsUsername => "PROXY_HTTP3_PASSWORD_NEEDS_USERNAME",
+            Self::ProxyI2pCredentialUnsupported => "PROXY_I2P_CREDENTIAL_UNSUPPORTED",
+            Self::ProxyI2pQuantityRange => "PROXY_I2P_QUANTITY_RANGE",
+            Self::ProxyI2pLengthRange => "PROXY_I2P_LENGTH_RANGE",
+            Self::ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
+            Self::ProxyI2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
             Self::ProxyTunnel(_) => "PROXY_TUNNEL_CONFIGURATION",
             Self::ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
             Self::ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",
@@ -394,7 +415,20 @@ impl NetworkRefusal {
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
-            | Self::ProxyInUse(holder) => serde_json::json!({ "consumer": holder.key() }),
+            | Self::ProxyInUse(holder)
+            | Self::RouteI2pTorrentOnly(holder) => serde_json::json!({ "consumer": holder.key() }),
+            Self::ProxyI2pQuantityRange => serde_json::json!({
+                "min": super::I2pTunnels::QUANTITY.start(),
+                "max": super::I2pTunnels::QUANTITY.end(),
+            }),
+            Self::ProxyI2pLengthRange => serde_json::json!({
+                "min": super::I2pTunnels::LENGTH.start(),
+                "max": super::I2pTunnels::LENGTH.end(),
+            }),
+            Self::ProxyI2pVarianceRange => serde_json::json!({
+                "min": super::I2pTunnels::VARIANCE.start(),
+                "max": super::I2pTunnels::VARIANCE.end(),
+            }),
             Self::ProxyInPool { pool } => serde_json::json!({ "poolId": pool }),
             Self::DnsListInUse { profiles } => serde_json::json!({ "profiles": profiles }),
             Self::DnsProfileInUse { routes, proxies } => {
@@ -492,6 +526,17 @@ impl std::fmt::Display for NetworkRefusal {
             Self::RouteChainTransport => {
                 "WireGuard and HTTP/3 must be the first proxy in a chain, directly above the egress; WireGuard may also sit directly on another WireGuard proxy"
             }
+            Self::RouteI2pLastHop => "an I2P proxy is the last hop of a chain",
+            Self::RouteI2pNotMixed => {
+                "a route that reaches I2P reaches nothing else: every rung ends in I2P and nothing goes direct"
+            }
+            Self::RouteI2pTorrentOnly(holder) => {
+                return write!(
+                    f,
+                    "only a torrent route may reach an I2P proxy, and {} is not one",
+                    RouteHolder(*holder)
+                );
+            }
             Self::RouteHasAdvancedLegs => {
                 "this route has advanced legs; edit it in Networking instead of replacing its legacy projection"
             }
@@ -566,6 +611,11 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxySocks5CredentialLength => "SOCKS5 credentials must fit in 255 bytes",
             Self::ProxyHttpUsernameColon => "HTTP proxy username cannot contain a colon",
             Self::ProxyHttp3PasswordNeedsUsername => "HTTP/3 proxy password requires a username",
+            Self::ProxyI2pCredentialUnsupported => "an I2P proxy takes no credentials",
+            Self::ProxyI2pQuantityRange => "I2P tunnel quantity must be between 1 and 16",
+            Self::ProxyI2pLengthRange => "I2P tunnel length must be between 0 and 7",
+            Self::ProxyI2pVarianceRange => "I2P tunnel length variance must be between -7 and 7",
+            Self::ProxyI2pBuiltinUnavailable => "this Weaver has no built-in I2P router",
             Self::ProxyTunnel(detail) => detail,
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {

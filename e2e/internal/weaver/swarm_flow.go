@@ -77,7 +77,7 @@ func swarmPublicReleaseFlow() weaverReleaseFlowSpec {
 	}
 }
 
-func isSwarmFlow(name string) bool { return name == swarmFlowName }
+func isSwarmFlow(name string) bool { return name == swarmFlowName || name == swarmI2PFlowName }
 
 // swarmFlowRunDir is the phase's swarm directory.
 func swarmFlowRunDir(phaseRunDir string) string { return filepath.Join(phaseRunDir, "swarm") }
@@ -104,17 +104,19 @@ func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	for _, name := range torrentDHTBootstrapNames {
 		fmt.Fprintf(&hosts, "      - \"%s:127.0.0.1\"\n", name)
 	}
-	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`  swarm:
-    driver_opts:
-      com.docker.network.bridge.name: %q
-  swarm-web:
-    driver_opts:
-      com.docker.network.bridge.name: %q
-
+	bridges := []struct{ network, name string }{{"swarm", swarmBridgeName(phase.Project)}}
+	if phase.Flow != swarmI2PFlowName {
+		bridges = append(bridges, struct{ network, name string }{"swarm-web", swarmBridgeName(phase.Project + "/web")})
+	}
+	var networks strings.Builder
+	for _, bridge := range bridges {
+		fmt.Fprintf(&networks, "  %s:\n    driver_opts:\n      com.docker.network.bridge.name: %q\n", bridge.network, bridge.name)
+	}
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`%s
 services:
   weaver:
     extra_hosts:
-%s`, swarmBridgeName(phase.Project), swarmBridgeName(phase.Project+"/web"), hosts.String()))
+%s`, networks.String(), hosts.String()))
 }
 
 // swarmBridgePrefix starts every swarm bridge name. Podman names its own
@@ -132,8 +134,8 @@ func swarmBridgeName(project string) string {
 // swarmFlowTeardown removes the services that join another's network
 // namespace before compose down removes the rest: the engine refuses to
 // remove a namespace owner while one still joins it.
-func swarmFlowTeardown() error {
-	dependents, _ := splitNamespaceDependents(swarmFlowServices)
+func swarmFlowTeardown(services []string) error {
+	dependents, _ := splitNamespaceDependents(services)
 	var rmErr error
 	if len(dependents) > 0 {
 		cmd := containerengine.Command(dockerComposeArgs(append([]string{"rm", "--force", "--stop"}, dependents...)...)...)
@@ -206,9 +208,13 @@ func (swarmHost) HostPort(service, containerPort string) (int, error) {
 // engine lacks, and fails, naming them, when an image is still missing. The
 // gate asks before it starts the flow's stack, so a missing image is named,
 // not met as a compose error.
-func swarmFlowImagesHeld() error {
+func swarmFlowImagesHeld(flow string) error {
+	images := swarmFlowLocalImages
+	if flow == swarmI2PFlowName {
+		images = swarmI2PFlowLocalImages
+	}
 	var missing []string
-	for _, image := range swarmFlowLocalImages {
+	for _, image := range images {
 		name := image.fallback
 		if image.env != "" {
 			if value := strings.TrimSpace(os.Getenv(image.env)); value != "" {
@@ -226,7 +232,7 @@ func swarmFlowImagesHeld() error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the %s flow needs local images the engine does not hold: %s", swarmFlowName, strings.Join(missing, ", "))
+		return fmt.Errorf("the %s flow needs local images the engine does not hold: %s", flow, strings.Join(missing, ", "))
 	}
 	return nil
 }
@@ -236,7 +242,7 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 	if runDir == "" {
 		return errors.New("E2E_RUN_DIR is required for the swarm flow")
 	}
-	if err := swarmFlowImagesHeld(); err != nil {
+	if err := swarmFlowImagesHeld(spec.Name); err != nil {
 		return err
 	}
 	if err := ensureLocalWeaverPlaywrightImage(); err != nil {
@@ -246,7 +252,11 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 		return err
 	}
 	swarmDir := swarmFlowRunDir(absolutePath(runDir))
-	if err := swarmrig.Prepare(swarmDir); err != nil {
+	prepare, run := swarmrig.Prepare, swarmrig.Run
+	if spec.Name == swarmI2PFlowName {
+		prepare, run = swarmrig.PrepareI2P, swarmrig.RunI2P
+	}
+	if err := prepare(swarmDir); err != nil {
 		return fmt.Errorf("prepare the swarm directory: %w", err)
 	}
 	// The stack-up's readiness wait is the host's check that Weaver's
@@ -282,6 +292,6 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 	}
 	log.Printf("swarm flow: checks under %s", filepath.Join(artifactsDir, "swarm"))
 	return timeWeaverReleaseStage("swarm-checks", weaverReleaseStageLifecycle, func() error {
-		return swarmrig.Run(ctx, cfg)
+		return run(ctx, cfg)
 	})
 }

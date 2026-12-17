@@ -342,6 +342,13 @@ impl NetworkRuntime {
         };
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
+        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // a route that reaches I2P reaches nothing else.
+        Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
+            route,
+            &config.profiles,
+            &config.pools,
+        )?;
         let dns = config.dns_choice(dns_profile);
         let dns_server = match &dns {
             DnsChoice::Weaver {
@@ -363,6 +370,10 @@ impl NetworkRuntime {
                 // The proxy under test tops the path's chain.
                 if carriers.len() >= 3 {
                     return Err(NetworkRefusal::RouteChainLength);
+                }
+                // Nothing is carried on an I2P router.
+                if carriers.last().and_then(kind_of) == Some(ProxyKind::I2p) {
+                    return Err(NetworkRefusal::RouteI2pLastHop);
                 }
                 if !kind_of(id).is_some_and(|kind| carried(kind, carriers.last().and_then(kind_of)))
                 {
@@ -461,14 +472,7 @@ impl NetworkRuntime {
                         .map(|id| {
                             self.hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
                                 .map(|hop| (*id, hop))
-                                .map_err(|error| {
-                                    (
-                                        ProxyFault::Other {
-                                            detail: error.to_string(),
-                                        },
-                                        Some(*id),
-                                    )
-                                })
+                                .map_err(|error| (hop_fault(error), Some(*id)))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let top: Arc<dyn Dialer> = PoolStage::new(pool, members, self.handle.clone());
@@ -503,14 +507,7 @@ impl NetworkRuntime {
                     Some(id) => self
                         .hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
                         .map(|top| (stage, Some(top)))
-                        .map_err(|error| {
-                            (
-                                ProxyFault::Other {
-                                    detail: error.to_string(),
-                                },
-                                Some(*id),
-                            )
-                        }),
+                        .map_err(|error| (hop_fault(error), Some(*id))),
                 });
                 let ids: Vec<u32> = carriers.iter().copied().chain(*subject).collect();
                 let (kind, down, names) = torrent_leg(match ids.as_slice() {
@@ -558,16 +555,22 @@ impl NetworkRuntime {
             }
             stage = self
                 .hop(config, *id, stage, bottom.clone(), &carriers[..index])
-                .map_err(|error| {
-                    (
-                        ProxyFault::Other {
-                            detail: error.to_string(),
-                        },
-                        Some(*id),
-                    )
-                })?;
+                .map_err(|error| (hop_fault(error), Some(*id)))?;
         }
         Ok(stage)
+    }
+}
+
+// Why a hop of a tested path could not be built. A refusal that names a
+// fault of its own gives that fault; anything else is told in its words.
+fn hop_fault(error: RouteError) -> ProxyFault {
+    match error {
+        RouteError::Refused(NetworkRefusal::ProxyI2pBuiltinUnavailable) => {
+            ProxyFault::I2pBuiltinUnavailable
+        }
+        error => ProxyFault::Other {
+            detail: error.to_string(),
+        },
     }
 }
 
@@ -693,6 +696,13 @@ impl NetworkRuntime {
     ) -> Result<Result<Arc<dyn Dialer>, ProxyFault>, NetworkRefusal> {
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
+        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // a route that reaches I2P reaches nothing else.
+        Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
+            route,
+            &config.profiles,
+            &config.pools,
+        )?;
         // Only a route profile, as a route's save requires.
         let profile = config.route_profile(dns_profile)?;
         let Some((_, egress_id, carriers)) = paths(route, &config.pools).into_iter().next() else {
@@ -942,7 +952,7 @@ impl Last<'_> {
 
 // How far one path goes. The route alone reaches the target, and a pool
 // carries it there. A proxy reaches the target when one is given; otherwise
-// an SSH or WireGuard tunnel comes up, and a stream proxy carries a
+// an SSH or WireGuard tunnel or an I2P session comes up, and a stream proxy carries a
 // connection to a DNS server it resolves with or, with none, answers at its
 // endpoint.
 fn last<'a>(
@@ -986,7 +996,10 @@ fn last<'a>(
             ProxyTestPass::Forwarded,
         ));
     }
-    if matches!(profile.kind, ProxyKind::Ssh | ProxyKind::WireGuard) {
+    if matches!(
+        profile.kind,
+        ProxyKind::Ssh | ProxyKind::WireGuard | ProxyKind::I2p
+    ) {
         return Ok(Last::Prepare {
             stage: top,
             endpoint: (profile.host.clone(), profile.port),

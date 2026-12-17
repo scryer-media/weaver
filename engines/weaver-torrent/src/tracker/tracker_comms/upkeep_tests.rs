@@ -5,7 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 
 use futures::StreamExt;
 
@@ -333,7 +333,7 @@ fn a_force_while_an_announce_waits_is_overwritten_by_its_answer() {
 /// Waits, driving `peers`, until the table says `done`.
 pub(super) async fn table_once(
     status: &super::TrackerStatus,
-    peers: &mut (impl futures::Stream<Item = SocketAddr> + Unpin),
+    peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     done: impl Fn(&[TrackerAnnounce]) -> bool,
 ) -> Vec<TrackerAnnounce> {
     let mut rx = status.subscribe();

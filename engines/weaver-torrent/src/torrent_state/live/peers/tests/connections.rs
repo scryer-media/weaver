@@ -71,13 +71,13 @@ async fn each_pex_message_from_the_shared_map_is_the_one_a_fresh_map_gives() {
                 }
                 1 => {
                     peers.add_peer(a, PeerSourceFlag::Tracker);
-                    if let Some((handle, rx, tx)) = peers.connect_next(now) {
+                    if let Some((handle, rx, tx, _)) = peers.connect_next(now) {
                         let kind = if r & 16 != 0 {
                             ConnectionKind::Utp
                         } else {
                             ConnectionKind::Tcp
                         };
-                        peers.with_peer_mut(handle.into(), "test", |peer| {
+                        peers.with_peer_mut(handle, "test", |peer| {
                             peer.connecting_to_live(Id20::default(), &peers, kind);
                         });
                         keep.push((rx, tx));
@@ -224,7 +224,7 @@ fn a_connected_peer_is_never_forgotten() {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         peers
             .add_incoming(
-                peer_addr(i),
+                crate::peer_handle::PeerHandle::from(peer_addr(i)),
                 Id20::default(),
                 tx,
                 ConnectionKind::Tcp,
@@ -240,7 +240,13 @@ fn a_connected_peer_is_never_forgotten() {
     let first = peer_addr(MAX_PEERLIST_SIZE);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(first, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(first),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     assert_eq!(state_of(&peers, candidate), None);
     assert_eq!(state_of(&peers, first), Some("live"));
@@ -250,7 +256,13 @@ fn a_connected_peer_is_never_forgotten() {
     let second = peer_addr(MAX_PEERLIST_SIZE + 1);
     assert_eq!(
         peers
-            .add_incoming(second, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(second),
+                Id20::default(),
+                tx,
+                ConnectionKind::Tcp,
+                OUR_PORT
+            )
             .unwrap_err(),
         IncomingRefused::ListFull
     );
@@ -388,7 +400,7 @@ fn the_next_run_is_founded_on_the_list_a_pause_leaves() {
     let connecting = peer_addr(3);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
     assert_eq!(
-        peers.connect_next(t0).map(|(addr, ..)| addr),
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
         Some(connecting)
     );
 
@@ -462,7 +474,7 @@ async fn a_pause_starts_no_reconnect_wait_for_the_peers_it_disconnects() {
     let connecting = peer_addr(2);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
     assert_eq!(
-        peers.connect_next(t0).map(|(addr, ..)| addr),
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
         Some(connecting)
     );
     let live = peer_addr(3);
@@ -729,7 +741,10 @@ fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
     peers.add_peer(both, PeerSourceFlag::Dht);
     peers.add_peer(both, PeerSourceFlag::Tracker);
     let incoming = peer_addr(8);
-    peers.add_refused_incoming(incoming, ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(incoming),
+        ConnectionKind::Utp,
+    );
 
     let saved = peers.resume_peers();
     let sorted = |mut v: Vec<SocketAddr>| {
@@ -771,7 +786,10 @@ fn a_save_marks_the_peers_found_elsewhere_and_a_restart_keeps_the_mark() {
         Default::default(),
         u32::try_from(TOTAL_PIECES).unwrap(),
     );
-    peers.add_refused_incoming(incoming, ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(incoming),
+        ConnectionKind::Utp,
+    );
     let saved = peers.resume_peers();
     assert_eq!(sorted(saved.found), vec![resumed_found, tracker_named]);
     peers.add_peer(tracker_named, PeerSourceFlag::Tracker);
@@ -942,7 +960,10 @@ fn a_banned_address_is_disconnected_and_never_admitted_again_on_any_port() {
     // Named again or connecting from any port, the address is turned away.
     peers.add_peer(banned, PeerSourceFlag::Tracker);
     peers.add_peer(at_port(banned, 6882), PeerSourceFlag::Tracker);
-    peers.add_refused_incoming(at_port(banned, 6883), ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(at_port(banned, 6883)),
+        ConnectionKind::Utp,
+    );
     assert_eq!(state_of(&peers, banned), Some("dead"));
     assert_eq!(state_of(&peers, at_port(banned, 6882)), None);
     assert_eq!(state_of(&peers, at_port(banned, 6883)), None);
@@ -950,7 +971,13 @@ fn a_banned_address_is_disconnected_and_never_admitted_again_on_any_port() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         assert_eq!(
             peers
-                .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+                .add_incoming(
+                    crate::peer_handle::PeerHandle::from(addr),
+                    Id20::default(),
+                    tx,
+                    ConnectionKind::Tcp,
+                    OUR_PORT
+                )
                 .unwrap_err(),
             IncomingRefused::Banned
         );
@@ -958,7 +985,9 @@ fn a_banned_address_is_disconnected_and_never_admitted_again_on_any_port() {
     peers.requeue_not_needed();
     let much_later = t0 + Duration::from_secs(365 * 24 * 3600);
     assert_eq!(
-        peers.connect_next(much_later).map(|(addr, ..)| addr),
+        peers
+            .connect_next(much_later)
+            .and_then(|(addr, ..)| addr.addr()),
         Some(other)
     );
     assert!(peers.connect_next(much_later).is_none());
@@ -972,7 +1001,10 @@ fn an_incoming_peer_refused_a_slot_is_kept() {
     // A uTP peer connects from where it listens: it is queued to be
     // connected back.
     let utp = peer_addr(1);
-    peers.add_refused_incoming(utp, ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(utp),
+        ConnectionKind::Utp,
+    );
     assert_eq!(state_of(&peers, utp), Some("queued"));
     assert_eq!(peers.next_candidate(t0), NextCandidate::Due);
     let incoming = peers.with_peer(utp.into(), |peer| {
@@ -989,13 +1021,19 @@ fn an_incoming_peer_refused_a_slot_is_kept() {
     peers.add_peer(known, PeerSourceFlag::Tracker);
     fail_out(&peers, known, t0);
     assert_eq!(state_of(&peers, known), Some("dead"));
-    peers.add_refused_incoming(known, ConnectionKind::Tcp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(known),
+        ConnectionKind::Tcp,
+    );
     assert_eq!(state_of(&peers, known), Some("dead"));
 
     // An unknown TCP peer connects from an ephemeral port: there is no
     // address to connect back to.
     let tcp = peer_addr(3);
-    peers.add_refused_incoming(tcp, ConnectionKind::Tcp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(tcp),
+        ConnectionKind::Tcp,
+    );
     assert_eq!(state_of(&peers, tcp), None);
 }
 
@@ -1019,7 +1057,7 @@ fn a_holepunched_peer_is_connected_to_next_whatever_its_failures() {
     assert_eq!(state_of(&peers, failed), Some("queued"));
     assert_eq!(peers.next_candidate(last), NextCandidate::Due);
     assert_eq!(
-        peers.connect_next(last).map(|(addr, ..)| addr),
+        peers.connect_next(last).and_then(|(addr, ..)| addr.addr()),
         Some(failed)
     );
     assert_eq!(state_of(&peers, failed), Some("connecting"));
@@ -1042,7 +1080,7 @@ fn a_holepunched_peer_is_connected_to_next_whatever_its_failures() {
     peers.holepunch(unknown);
     assert_eq!(state_of(&peers, unknown), Some("queued"));
     assert_eq!(
-        peers.connect_next(last).map(|(addr, ..)| addr),
+        peers.connect_next(last).and_then(|(addr, ..)| addr.addr()),
         Some(unknown)
     );
 
@@ -1170,7 +1208,13 @@ fn incoming(
 ) -> Result<PeerRx, IncomingRefused> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, our_port)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(addr),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            our_port,
+        )
         .map(|_| rx)
 }
 
@@ -1186,7 +1230,7 @@ fn a_connection_from_a_peer_we_dial_is_settled_by_listen_port() {
     let peers = make_peer_states();
     let dialed = peer_addr(1);
     peers.add_peer(dialed, PeerSourceFlag::Tracker);
-    let (_, mut dialing, _) = peers.connect_next(Instant::now()).unwrap();
+    let (_, mut dialing, ..) = peers.connect_next(Instant::now()).unwrap();
 
     // Our port is the lower: our connection stays, theirs is refused.
     let from = at_port(dialed, 50000);
@@ -1213,7 +1257,7 @@ fn a_connection_from_the_address_we_dial_is_refused_and_says_what_stood() {
     let peers = make_peer_states();
     let dialed = peer_addr(1);
     peers.add_peer(dialed, PeerSourceFlag::Tracker);
-    let (_, mut dialing, _) = peers.connect_next(Instant::now()).unwrap();
+    let (_, mut dialing, ..) = peers.connect_next(Instant::now()).unwrap();
 
     for (our_port, ports) in [
         (dialed.port() - 1, PortOrder::OursLower),
@@ -1264,7 +1308,7 @@ fn a_peer_at_a_connected_address_is_dialed_once_the_connection_closes() {
     let _rx = incoming(&peers, from, OUR_PORT).unwrap();
     assert_eq!(peers.connect_candidates(), 1);
     assert_eq!(
-        peers.connect_next(t0).map(|(addr, ..)| addr),
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
         Some(peer_addr(2))
     );
     assert!(peers.connect_next(t0).is_none());
@@ -1278,7 +1322,7 @@ fn a_peer_at_a_connected_address_is_dialed_once_the_connection_closes() {
         .unwrap();
     assert_eq!(peers.connect_candidates(), 1);
     assert_eq!(
-        peers.connect_next(t0).map(|(addr, ..)| addr),
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
         Some(listening)
     );
 }
@@ -1299,7 +1343,10 @@ fn turning_multiple_connections_per_ip_on_dials_the_held_peer_at_once() {
     peers.add_peer(a, PeerSourceFlag::Tracker);
     peers.add_peer(held, PeerSourceFlag::Tracker);
     let (first, ..) = peers.connect_next(t0).unwrap();
-    assert!(first == a || first == held);
+    assert!(
+        first == crate::peer_handle::PeerHandle::from(a)
+            || first == crate::peer_handle::PeerHandle::from(held)
+    );
     assert!(peers.connect_next(t0).is_none());
     // Drain the wake the dial left.
     let _ = peers.candidates_changed().now_or_never();
@@ -1309,7 +1356,7 @@ fn turning_multiple_connections_per_ip_on_dials_the_held_peer_at_once() {
     assert!(peers.candidates_changed().now_or_never().is_some());
     let (second, ..) = peers.connect_next(t0).unwrap();
     assert_ne!(second, first);
-    assert_eq!(second.ip(), a.ip());
+    assert_eq!(second.ip(), Some(a.ip()));
 }
 
 // libtorrent `allow_multiple_connections_per_ip`: when it is on, peers
@@ -1390,7 +1437,13 @@ fn a_give_back_closes_the_tcp_peers_worth_least() {
         let addr: SocketAddr = format!("10.0.0.{i}:6881").parse().unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         peers
-            .add_incoming(addr, Id20::default(), tx, ConnectionKind::Utp, OUR_PORT)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                Id20::default(),
+                tx,
+                ConnectionKind::Utp,
+                OUR_PORT,
+            )
             .unwrap();
         utp.push(rx);
     }
@@ -1512,7 +1565,7 @@ fn attempt_under(
     peers
         .with_peer_mut(addr.into(), "test", |peer| {
             peer.connect_if_due(at, peers).expect("a due candidate");
-            let encrypted = peer.encrypt_outgoing(untried);
+            let encrypted = peer.encrypt_outgoing(untried, false);
             if let Ends::Completed = ends {
                 // As `PeerConnection` tells it: an encryption handshake once
                 // it is done, a plain one once the peer answered.
@@ -1569,6 +1622,38 @@ async fn a_failed_encrypted_handshake_is_followed_at_once_by_a_plaintext_one() {
     ));
 }
 
+// Over a link that tries the plain handshake first (an I2P stream), the
+// fallback is reversed: a plain handshake that fails is followed at once by
+// an encrypted one, and an encrypted one that fails waits as any failure
+// does. libtorrent tries encryption first by `pe_support` over every link
+// but SSL (`bt_peer_connection::on_connected`).
+#[tokio::test(start_paused = true)]
+async fn over_a_plain_first_link_a_failed_plain_handshake_is_followed_at_once_by_an_encrypted_one()
+{
+    let peers = make_peer_states();
+    let a = peer_addr(1);
+    peers.add_peer(a, PeerSourceFlag::Tracker);
+    let t0 = Instant::now();
+    let failed = |at| {
+        peers
+            .with_peer_mut(a.into(), "test", |peer| {
+                peer.connect_if_due(at, &peers).expect("a due candidate");
+                let encrypted = peer.encrypt_outgoing(false, true);
+                peers.connection_closed(peer, at, true, false);
+                encrypted
+            })
+            .unwrap()
+    };
+
+    assert!(!failed(t0));
+    assert_eq!(peers.next_candidate(t0), NextCandidate::Due);
+    assert!(failed(t0));
+    assert_eq!(
+        peers.next_candidate(t0),
+        NextCandidate::At(t0 + reconnect_wait(2))
+    );
+}
+
 // libtorrent `peer_list::compare_peer` puts the fewest failures first,
 // then the connection that closed longest ago, a peer never connected
 // to first of all. An encrypted handshake the peer closes counts no
@@ -1601,7 +1686,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
         peers
             .with_peer_mut(addr, "test", |peer| {
                 peer.connect_if_due(t0, &peers).expect("a due candidate");
-                assert!(peer.encrypt_outgoing(false));
+                assert!(peer.encrypt_outgoing(false, false));
                 peers.connection_closed(peer, t0, error.is_failure(), false);
             })
             .unwrap()
@@ -1623,8 +1708,8 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
     );
 
     let mut order = Vec::new();
-    while let Some((addr, _, _)) = peers.connect_next(t0) {
-        order.push(addr);
+    while let Some((addr, ..)) = peers.connect_next(t0) {
+        order.push(addr.addr().unwrap());
     }
     let expected: Vec<_> = by_peer_rank(&peers, fresh)
         .into_iter()
@@ -1636,7 +1721,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
 
     peers
         .with_peer_mut(closed.into(), "test", |peer| {
-            assert!(!peer.encrypt_outgoing(false));
+            assert!(!peer.encrypt_outgoing(false, false));
             peer.connecting_to_live(Id20::default(), &peers, ConnectionKind::Tcp);
             peer.handshake_encryption(Encryption::None, &peers);
         })
@@ -1646,7 +1731,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
 
 // Every candidate due at `at`, in the order the list hands them out.
 fn connect_order_at(peers: &PeerStates, at: Instant) -> Vec<SocketAddr> {
-    std::iter::from_fn(|| peers.connect_next(at).map(|(addr, ..)| addr)).collect()
+    std::iter::from_fn(|| peers.connect_next(at).and_then(|(addr, ..)| addr.addr())).collect()
 }
 
 // `addrs` as candidates that tie on failures, locality, last close and
@@ -1917,7 +2002,7 @@ async fn an_encryption_handshake_that_completed_points_the_peer_back_at_it() {
     peers
         .with_peer_mut(a.into(), "test", |peer| {
             peer.connect_if_due(t0, &peers).expect("a due candidate");
-            assert!(peer.encrypt_outgoing(false));
+            assert!(peer.encrypt_outgoing(false, false));
             peer.outgoing_method_worked(true);
             peers.connection_closed(peer, t0, true, false);
         })
@@ -1964,7 +2049,7 @@ async fn a_connection_that_asks_nothing_toggles_nothing() {
         peers.next_candidate(t0 + reconnect_wait(1)),
         NextCandidate::At(t0 + reconnect_wait(1) + reconnect_wait(2))
     );
-    let tried = peers.with_peer_mut(a.into(), "test", |peer| peer.encrypt_outgoing(false));
+    let tried = peers.with_peer_mut(a.into(), "test", |peer| peer.encrypt_outgoing(false, false));
     assert_eq!(tried, Some(false), "still plain first, as a new peer");
 }
 
@@ -2059,7 +2144,7 @@ async fn a_handshake_the_peer_opened_leaves_which_one_ours_try_alone() {
         peers.with_peer_mut(addr.into(), "test", |peer| {
             peers.connection_closed(peer, Instant::now(), false, false)
         });
-        assert!(!peers.encrypt_outgoing(addr.into(), false), "{addr}");
+        assert!(!peers.encrypt_outgoing(addr.into(), false, false), "{addr}");
     }
 }
 
@@ -2073,7 +2158,7 @@ fn the_saved_peers_are_the_connectable_trusted_ones_those_connected_to_first() {
     let t0 = Instant::now();
     let connecting = peer_addr(1);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
-    let (_, _connecting_rx, _connecting_tx) = peers.connect_next(t0).unwrap();
+    let (_, _connecting_rx, _connecting_tx, _) = peers.connect_next(t0).unwrap();
     let never = peer_addr(2);
     peers.add_peer(never, PeerSourceFlag::Tracker);
     let failed = peer_addr(3);
@@ -2112,7 +2197,7 @@ fn peers_never_connected_to_fill_the_saved_list_to_a_hundred() {
     let peers = make_peer_states();
     let connecting = peer_addr(0);
     peers.add_peer(connecting, PeerSourceFlag::Tracker);
-    let (_, _rx, _tx) = peers.connect_next(Instant::now()).unwrap();
+    let (_, _rx, _tx, _) = peers.connect_next(Instant::now()).unwrap();
     for i in 1..=150 {
         peers.add_peer(peer_addr(i), PeerSourceFlag::Tracker);
     }
@@ -2185,7 +2270,7 @@ fn a_saved_ban_refuses_the_peer() {
     assert_eq!(
         peers
             .add_incoming(
-                at_port(banned, 50000),
+                crate::peer_handle::PeerHandle::from(at_port(banned, 50000)),
                 Id20::default(),
                 tx,
                 ConnectionKind::Tcp,
@@ -2214,8 +2299,8 @@ fn a_dial_that_ends_wakes_the_connect_loop_and_a_web_seed_is_no_dial() {
 
     let addr = peer_addr(1);
     peers.add_peer(addr, PeerSourceFlag::Tracker);
-    let (dialled, _rx, _tx) = peers.connect_next(Instant::now()).unwrap();
-    assert_eq!(dialled, addr);
+    let (dialled, _rx, _tx, _) = peers.connect_next(Instant::now()).unwrap();
+    assert_eq!(dialled, crate::peer_handle::PeerHandle::from(addr));
     assert_eq!(peers.dialling(), 1);
     // What woke the loop before the dial ended is taken first.
     let _ = peers.candidates_changed().now_or_never();

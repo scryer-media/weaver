@@ -10,7 +10,8 @@ use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
     endpoint::DatagramTransport,
-    pipe::{Dialed, Inbound, InboundListener, Purpose, Resolution},
+    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    pipe::{Dialed, Inbound, InboundListener, PeerIdentity, Purpose, Resolution},
 };
 
 /// A torrent session's leg: a leg of its consumer's live route. The stage
@@ -43,6 +44,10 @@ impl TorrentLeg {
             counted: self.counted.clone(),
             route: self.route.clone(),
         })
+    }
+    /// The I2P leg the leg's dials end at, when its exit is one.
+    pub fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        self.dialer().i2p()
     }
     // The bridge onto the leg's stage its trackers and metainfo ride, started
     // the first time it is asked for. Their dials take the tunnel's reserve.
@@ -282,6 +287,12 @@ impl Dialer for PinnedMember {
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
         self.current().ok()?.inbound()
     }
+    // The I2P leg of the member held now: each open finds the member held
+    // then, as a dial does.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        let leg = self.current().ok()?.i2p()?;
+        Some(Arc::new(PinnedMemberI2p { member: self, leg }))
+    }
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
@@ -360,6 +371,12 @@ impl Dialer for Carried {
             carried: self,
         }))
     }
+    // The stage's I2P leg, what it opens and accepts counted as the
+    // route's, as what the leg dials is.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        let leg = Arc::clone(&self.stage).i2p()?;
+        Some(Arc::new(CarriedI2p { leg, carried: self }))
+    }
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
@@ -424,6 +441,74 @@ impl InboundListener for CarriedListener {
         let mut accepted = self.listener.accept().await?;
         self.carried.count(&mut accepted);
         Ok(accepted)
+    }
+    async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
+        let (mut accepted, peer) = self.listener.accept_identified().await?;
+        self.carried.count(&mut accepted);
+        Ok((accepted, peer))
+    }
+}
+struct CarriedI2p {
+    leg: Arc<dyn I2pLeg>,
+    carried: Arc<Carried>,
+}
+impl CarriedI2p {
+    fn counted(&self, opened: Result<Dialed, DialError>) -> Result<Dialed, DialError> {
+        let mut opened = opened?;
+        self.carried.count(&mut opened);
+        Ok(opened)
+    }
+}
+#[async_trait::async_trait]
+impl I2pLeg for CarriedI2p {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
+        self.counted(self.leg.connect(destination).await)
+    }
+    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+        self.counted(self.leg.connect_hash(hash).await)
+    }
+    async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
+        Ok(Box::new(CarriedListener {
+            listener: self.leg.listen().await?,
+            carried: Arc::clone(&self.carried),
+        }))
+    }
+}
+// A pool leg's I2P leg: each open goes through the member held at that
+// moment, and fails as a dial does once there is none.
+struct PinnedMemberI2p {
+    member: Arc<PinnedMember>,
+    // The leg the session's state is read from: the member's proxy, which
+    // a member moved to another pool keeps.
+    leg: Arc<dyn I2pLeg>,
+}
+impl PinnedMemberI2p {
+    fn current(&self) -> Result<Arc<dyn I2pLeg>, DialError> {
+        self.member
+            .dialing()?
+            .i2p()
+            .ok_or_else(|| DialError::Skipped("the member held is not an I2P leg".into()))
+    }
+}
+#[async_trait::async_trait]
+impl I2pLeg for PinnedMemberI2p {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
+        self.current()?.connect(destination).await
+    }
+    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+        self.current()?.connect_hash(hash).await
+    }
+    async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
+        self.current()
+            .map_err(|error| TunnelError::Engine(error.to_string()))?
+            .listen()
+            .await
     }
 }
 // The leg under a torrent bridge, what its dials are for, and the addresses

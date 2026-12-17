@@ -1243,6 +1243,16 @@ export const nextSv: LocaleDictionary = {
     "Tomt använder {{seconds}} sekunder; 0 stänger av den.",
   "next.proxies.natpmp": "NAT-PMP-portvidarebefordran",
   "next.proxies.forwardedPort": "Vidarebefordrad port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Extern",
+  "next.proxies.i2pModeBuiltIn": "Inbyggd",
+  "next.proxies.i2pTunnels": "I2P-tunnlar",
+  "next.proxies.i2pInboundQuantity": "Inkommande tunnlar",
+  "next.proxies.i2pOutboundQuantity": "Utgående tunnlar",
+  "next.proxies.i2pInboundLength": "Inkommande hopp",
+  "next.proxies.i2pOutboundLength": "Utgående hopp",
+  "next.proxies.i2pInboundVariance": "Variation för inkommande hopp",
+  "next.proxies.i2pOutboundVariance": "Variation för utgående hopp",
   "next.proxies.username": "Användarnamn",
   "next.proxies.password": "Lösenord",
   "next.proxies.sshKeyHelp":
@@ -2231,6 +2241,22 @@ export const nextSv: LocaleDictionary = {
     "SSH behöver en privat Ed25519- eller ML-DSA-nyckel.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH tar en privat Ed25519- eller ML-DSA-nyckel, inte ett lösenord.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "En I2P-proxy kan bara vara den sista proxyn i en kedja.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Bara en torrentrutt kan använda en I2P-proxy.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Den här Weaver har ingen inbyggd I2P-router.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "En I2P-proxy tar inga inloggningsuppgifter.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Antalet I2P-tunnlar måste vara mellan {{min}} och {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P-hoppen måste vara mellan {{min}} och {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Variationen för I2P-hopp måste vara mellan {{min}} och {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Ett SOCKS5-lösenord kräver ett användarnamn.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3113,6 +3139,14 @@ export const nextSv: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC-handskakningen misslyckades. Kontrollera porten och att proxyn har stöd för HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 mot proxyn misslyckades: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P-routerns SAM-brygga gick inte att nå.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P-routern bygger fortfarande sessionens tunnlar.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P-routerns SAM-brygga avvisade eller avslutade sessionen.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Den här Weaver har ingen inbyggd I2P-router.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyn är inaktiverad eller kunde inte konfigureras.",
   "next.proxyFault.STREAM_FAILED":

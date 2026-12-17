@@ -26,6 +26,8 @@ fn proxy() -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }
@@ -2247,6 +2249,9 @@ fn a_held_share_on_an_out_of_quota_leg_leaves_no_leg_in_quota() {
 
 #[path = "network_test_via_tests.rs"]
 mod via;
+
+#[path = "network_i2p_tests.rs"]
+mod i2p;
 
 // Torrent scopes whose routes resolve to one leg share its session, so they
 // share its stage: it outlives the removal of one scope and goes with the

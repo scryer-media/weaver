@@ -209,6 +209,14 @@ pub struct AddTorrentOptions {
     /// `torrent_flags::disable_pex`). Off by default.
     #[serde(default)]
     pub disable_pex: bool,
+    /// The torrent is on I2P whatever its trackers: a restore of a torrent
+    /// that was on I2P (`ManagedTorrent::is_i2p`), which stays on it after
+    /// its trackers on I2P are gone (libtorrent's resume data keeps `i2p`,
+    /// src/write_resume_data.cpp:112, v2.0.15). Off by default, when a
+    /// tracker on I2P, among the trackers given here, the torrent's own or
+    /// a magnet link's, puts it on I2P.
+    #[serde(default)]
+    pub i2p: bool,
     /// Seed the files where the storage has them without checking them
     /// first: every piece is taken as had, whatever [`Self::checkpoint`]
     /// says, and each is checked the first time a peer asks for it. A piece
@@ -384,6 +392,7 @@ impl Default for AddTorrentOptions {
             disable_dht: false,
             disable_lsd: false,
             disable_pex: false,
+            i2p: false,
             seed_mode: false,
             seed_verified: None,
             owner_wakes_full_disk: false,

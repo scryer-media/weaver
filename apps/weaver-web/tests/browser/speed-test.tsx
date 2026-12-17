@@ -85,6 +85,7 @@ const profile = (id: number, name: string, kind: ProxyKind): ProxyProfile => ({
   hostKeyFingerprint: null,
   natpmp: false,
   forwardedPort: null,
+  i2p: null,
   hasUsername: false,
   hasPassword: false,
   hasPrivateKey: true,

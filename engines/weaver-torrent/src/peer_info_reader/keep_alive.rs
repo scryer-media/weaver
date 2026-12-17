@@ -31,6 +31,7 @@ use tokio::{
 use tracing::debug;
 
 use super::KeptConnection;
+use crate::peer_handle::PeerHandle;
 use crate::{
     peer_connection::{HandedOver, KEEPALIVE, PeerConnectionOptions},
     peer_protocol::{Message, extended::ExtendedMessage},
@@ -121,42 +122,46 @@ pub(crate) enum NotKept {
     Already,
 }
 
+// The peers held, and how many at each host. A peer with no host of its
+// own is one peer at its handle.
 #[derive(Default)]
 struct Members {
-    addrs: HashSet<SocketAddr>,
+    addrs: HashSet<PeerHandle>,
     ips: HashMap<IpAddr, usize>,
 }
 
 impl Members {
-    fn insert(&mut self, addr: SocketAddr) {
-        if self.addrs.insert(addr) {
-            *self.ips.entry(addr.ip()).or_default() += 1;
+    fn insert(&mut self, addr: PeerHandle) {
+        if self.addrs.insert(addr)
+            && let Some(ip) = addr.ip()
+        {
+            *self.ips.entry(ip).or_default() += 1;
         }
     }
 
-    fn remove(&mut self, addr: SocketAddr) {
+    fn remove(&mut self, addr: PeerHandle) {
         if self.addrs.remove(&addr)
-            && let Some(count) = self.ips.get_mut(&addr.ip())
+            && let Some(ip) = addr.ip()
+            && let Some(count) = self.ips.get_mut(&ip)
         {
             *count -= 1;
             if *count == 0 {
-                self.ips.remove(&addr.ip());
+                self.ips.remove(&ip);
             }
         }
     }
 
-    fn holds(&self, addr: SocketAddr, many_per_ip: bool) -> bool {
-        if many_per_ip {
-            self.addrs.contains(&addr)
-        } else {
-            self.ips.contains_key(&addr.ip())
+    fn holds(&self, addr: PeerHandle, many_per_ip: bool) -> bool {
+        match addr.ip() {
+            Some(ip) if !many_per_ip => self.ips.contains_key(&ip),
+            _ => self.addrs.contains(&addr),
         }
     }
 
     fn of(kept: &[KeptConnection]) -> Self {
         let mut members = Self::default();
         for kept in kept {
-            members.insert(kept.handed.checked.addr);
+            members.insert(kept.handed.checked.peer);
         }
         members
     }
@@ -244,10 +249,7 @@ impl KeptWhileChecking {
         let (join, joining) = mpsc::unbounded_channel();
         let task = tokio::spawn(keep_alive(
             kept,
-            Rounds {
-                interval: opts.keep_alive_interval(),
-                timeout: opts.read_write_timeout(),
-            },
+            *opts,
             stopped,
             joining,
             Arc::clone(&self.members),
@@ -260,14 +262,14 @@ impl KeptWhileChecking {
     /// `kept` joins the connections held.
     pub(crate) fn add(&self, kept: KeptConnection) {
         let mut state = self.state.lock();
-        self.members.lock().insert(kept.handed.checked.addr);
+        self.members.lock().insert(kept.handed.checked.peer);
         match &mut state.keeping {
             Keeping::Held(held) | Keeping::Stopping(held) | Keeping::Stopped(held) => {
                 held.push(kept);
             }
             Keeping::Kept { join, .. } => {
                 if let Err(refused) = join.send(kept) {
-                    self.members.lock().remove(refused.0.handed.checked.addr);
+                    self.members.lock().remove(refused.0.handed.checked.peer);
                 }
             }
         }
@@ -298,7 +300,7 @@ impl KeptWhileChecking {
         }
         {
             let mut members = self.members.lock();
-            let addr = kept.handed.checked.addr;
+            let addr = kept.handed.checked.peer;
             if members.holds(addr, many_per_ip) {
                 return Err(NotKept::Already);
             }
@@ -315,12 +317,12 @@ impl KeptWhileChecking {
                     unreachable!("a task was just spawned");
                 };
                 if let Err(refused) = join.send(kept) {
-                    self.members.lock().remove(refused.0.handed.checked.addr);
+                    self.members.lock().remove(refused.0.handed.checked.peer);
                 }
             }
             Keeping::Kept { join, .. } => {
                 if let Err(refused) = join.send(kept) {
-                    self.members.lock().remove(refused.0.handed.checked.addr);
+                    self.members.lock().remove(refused.0.handed.checked.peer);
                 }
             }
             Keeping::Stopping(held) | Keeping::Stopped(held) => held.push(kept),
@@ -413,13 +415,29 @@ struct Rounds {
     timeout: Duration,
 }
 
+impl Rounds {
+    /// Those of a connection over `kind`, under `opts`: on I2P, the read
+    /// timeout and so the keepalive interval are four times those on the
+    /// clearnet, as on a connection the torrent runs (libtorrent 2.0.15
+    /// `peer_connection::keep_alive` writes one once nothing was sent for
+    /// `timeout() / 2`, src/peer_connection.cpp:6820-6828, and `timeout()`
+    /// is quadrupled for an I2P peer, src/peer_connection.cpp:257-268).
+    fn over(opts: &PeerConnectionOptions, kind: crate::stream_connect::ConnectionKind) -> Self {
+        Self {
+            interval: opts.keep_alive_interval_over(kind),
+            timeout: opts.read_write_timeout_over(kind),
+        }
+    }
+}
+
 /// Each connection of the set read and written keepalives, neither waiting
 /// on the other, until `stop` is sent or dropped.
 ///
 /// Each connection is read and written on the thread its stream runs on.
-/// Each `rounds.interval`, one keepalive written through each connection's
-/// own writing half, under its encryption, all on one schedule, each within
-/// `rounds.timeout`. A connection from `joining` joins the set at once, and is
+/// Each keepalive interval of its kind ([`Rounds::over`]), one keepalive
+/// written through each connection's own writing half, under its
+/// encryption, the connections of one kind on one schedule, each within
+/// the write timeout of its kind. A connection from `joining` joins the set at once, and is
 /// written at the next round.
 ///
 /// Each connection is read as its peer sends, under its encryption, with no
@@ -446,7 +464,7 @@ struct Rounds {
 /// fails does, with no failure counted.
 async fn keep_alive(
     kept: Vec<KeptConnection>,
-    rounds: Rounds,
+    opts: PeerConnectionOptions,
     mut stop: oneshot::Receiver<()>,
     mut joining: mpsc::UnboundedReceiver<KeptConnection>,
     members: Arc<Mutex<Members>>,
@@ -454,9 +472,8 @@ async fn keep_alive(
     unasked: Arc<AtomicU64>,
 ) -> Vec<KeptConnection> {
     let start = Instant::now();
-    let interval = rounds.interval;
-    // The first round after `now`.
-    let due = |now: Instant| {
+    // The first round of `interval` after `now`.
+    let due = |now: Instant, interval: Duration| {
         let rounds =
             now.saturating_duration_since(start).as_nanos() / interval.as_nanos().max(1) + 1;
         start + interval.saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
@@ -466,11 +483,12 @@ async fn keep_alive(
     // connection's on its uTP thread. One whose task there panics, or whose
     // runtime ends, is lost alone, and leaves the set.
     let held = |kept: KeptConnection, now| {
-        let addr = kept.handed.checked.addr;
+        let addr = kept.handed.checked.peer;
         let home = kept.home.clone();
+        let rounds = Rounds::over(&opts, kept.kind());
         let holding = hold(
             kept,
-            due(now),
+            due(now, rounds.interval),
             rounds,
             stopped_rx.clone(),
             Arc::clone(&listening),
@@ -511,7 +529,7 @@ enum Held {
     Closed(KeptConnection),
     /// Gone with the task that held it on its stream's thread, which
     /// panicked or whose runtime ended: the connection's address.
-    Lost(SocketAddr),
+    Lost(PeerHandle),
 }
 
 impl Held {
@@ -521,7 +539,7 @@ impl Held {
         match self {
             Self::Kept(kept) => Some(kept),
             Self::Closed(closed) => {
-                members.lock().remove(closed.handed.checked.addr);
+                members.lock().remove(closed.handed.checked.peer);
                 None
             }
             Self::Lost(addr) => {
@@ -571,7 +589,7 @@ async fn read_and_keep_alive(
         closing,
         ..
     } = kept;
-    let addr = checked.addr;
+    let addr = checked.peer;
     let opened_by_peer = resumed.opened_by_peer;
     let transport = closing.transport();
     let swarm = &closing.swarm;
@@ -628,8 +646,11 @@ async fn read_and_keep_alive(
                 if read_buf.kept_frames_full() {
                     return Ended::RecordFull;
                 }
-                if let Some(port) = listen {
-                    Listening::said(listening, addr, SocketAddr::new(addr.ip(), port));
+                // A peer with no host of its own has no address to listen
+                // at; it is dialled where it is listed once it says so on
+                // the torrent's own connection.
+                if let (Some(port), Some(from)) = (listen, addr.addr()) {
+                    Listening::said(listening, from, SocketAddr::new(from.ip(), port));
                 }
             }
         };
@@ -682,12 +703,12 @@ async fn read_and_keep_alive(
 /// The keepalives written to kept connections so far, by the connection's
 /// address: off the uTP threads, and on one.
 #[cfg(test)]
-static KEEPALIVES_BY_THREAD: Mutex<std::collections::BTreeMap<SocketAddr, [usize; 2]>> =
+static KEEPALIVES_BY_THREAD: Mutex<std::collections::BTreeMap<PeerHandle, [usize; 2]>> =
     Mutex::new(std::collections::BTreeMap::new());
 
 /// The keepalives [`KEEPALIVES_BY_THREAD`] counted for `addr`.
 #[cfg(test)]
-pub(crate) fn keepalives_by_thread(addr: SocketAddr) -> [usize; 2] {
+pub(crate) fn keepalives_by_thread(addr: PeerHandle) -> [usize; 2] {
     KEEPALIVES_BY_THREAD
         .lock()
         .get(&addr)
@@ -696,7 +717,7 @@ pub(crate) fn keepalives_by_thread(addr: SocketAddr) -> [usize; 2] {
 }
 
 #[cfg(test)]
-fn count_keepalive(addr: SocketAddr) {
+fn count_keepalive(addr: PeerHandle) {
     KEEPALIVES_BY_THREAD.lock().entry(addr).or_default()
         [usize::from(weaver_utp::on_shard_thread())] += 1;
 }
@@ -710,4 +731,47 @@ fn stopped(
         kept.push(late);
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::Rounds;
+    use crate::peer_connection::PeerConnectionOptions;
+    use crate::stream_connect::ConnectionKind;
+
+    // A connection held while its torrent checks is kept alive on the
+    // schedule of its kind, as a live one is: an I2P link each four
+    // minutes, within its four-minute write timeout, a TCP or uTP one each
+    // minute (libtorrent 2.0.15 src/peer_connection.cpp:257-268 and
+    // 6820-6828). An interval set by the session is kept for every kind.
+    #[test]
+    fn a_held_i2p_connection_is_kept_alive_on_the_i2p_schedule() {
+        let opts = PeerConnectionOptions::default();
+        let of = |kind| {
+            let rounds = Rounds::over(&opts, kind);
+            (rounds.interval, rounds.timeout)
+        };
+        let clearnet = (Duration::from_secs(60), Duration::from_secs(120));
+        assert_eq!(of(ConnectionKind::Tcp), clearnet);
+        assert_eq!(of(ConnectionKind::Utp), clearnet);
+        assert_eq!(
+            of(ConnectionKind::I2p),
+            (Duration::from_secs(240), Duration::from_secs(480))
+        );
+        assert_eq!(
+            of(ConnectionKind::I2p).0,
+            opts.keep_alive_interval_over(ConnectionKind::I2p)
+        );
+
+        let set = PeerConnectionOptions {
+            keep_alive_interval: Some(Duration::from_secs(30)),
+            ..opts
+        };
+        assert_eq!(
+            Rounds::over(&set, ConnectionKind::I2p).interval,
+            Duration::from_secs(30)
+        );
+    }
 }

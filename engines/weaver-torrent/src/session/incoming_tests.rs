@@ -552,7 +552,7 @@ fn incoming(
     let addr: std::net::SocketAddr = addr.parse().unwrap();
     let checked = super::CheckedIncomingConnection {
         kind: crate::stream_connect::ConnectionKind::Tcp,
-        addr,
+        peer: crate::peer_handle::PeerHandle::from(addr),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -637,14 +637,14 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     assert!(slots.exceeds_limit(&slot));
     assert!(slots.try_accept().is_none());
     let (checked, _newcomer_end) = incoming("127.0.0.3:6881", other.info_hash());
-    let newcomer = checked.addr;
+    let newcomer = checked.peer;
     let added = other_live.add_incoming_peer(checked, slot, None).unwrap();
     assert!(matches!(added, AddIncomingPeerResult::Added));
-    session.settle_over_limit(&other_live, newcomer.into());
+    session.settle_over_limit(&other_live, newcomer);
 
     // It holds a place under the cap, the fullest torrent one connection
     // fewer, and the slack's place is free again.
-    assert!(!other_live.exceeds_limit(newcomer.into(), slots));
+    assert!(!other_live.exceeds_limit(newcomer, slots));
     assert_eq!(fullest_live.connections().0, 1);
     assert_eq!(slots.in_use(), 2);
     assert!(slots.exceeds_limit(&slots.try_accept().unwrap()));
@@ -1062,7 +1062,10 @@ async fn an_incoming_peer_that_sends_no_handshake_ends_at_the_handshake_timeout(
         let err = session
             .clone()
             .check_incoming_connection(
-                "127.0.0.1:6881".parse().unwrap(),
+                "127.0.0.1:6881"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
                 ConnectionKind::Tcp,
                 false,
                 reader,
@@ -2314,7 +2317,8 @@ async fn a_kept_fetch_connection_is_kept_alive_while_its_torrent_checks() {
     let handle = added.unwrap().into_handle().unwrap();
     assert!(handle.shared.fetch_connections.is_keeping());
 
-    let interval = PeerConnectionOptions::default().keep_alive_interval();
+    let interval = PeerConnectionOptions::default()
+        .keep_alive_interval_over(crate::stream_connect::ConnectionKind::Tcp);
     let keepalive = |msg: &Message| matches!(msg, Message::KeepAlive);
     let mut at = Vec::new();
     for _ in 0..3 {
@@ -3959,7 +3963,7 @@ async fn refused_dial_in(
     let checked = session
         .clone()
         .check_incoming_connection(
-            from,
+            from.into(),
             crate::stream_connect::ConnectionKind::Tcp,
             false,
             reader,
@@ -4328,7 +4332,7 @@ async fn a_peer_that_greets_a_magnet_by_the_hash_its_claim_grew_to_is_kept() {
             // Over uTP, from the port it listens on, so the torrent's list
             // has where to dial it.
             let checking = session.clone().check_incoming_connection(
-                from,
+                from.into(),
                 crate::stream_connect::ConnectionKind::Utp,
                 false,
                 reader,

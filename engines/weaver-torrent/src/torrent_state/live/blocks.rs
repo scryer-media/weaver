@@ -83,28 +83,26 @@ impl PeerHandler {
         // `peer_connection::start_receive_piece` queues an unrequested
         // block as not wanted, and `incoming_piece` writes it unless the
         // picker holds it, then counting it redundant).
-        self.state
-            .peers
-            .with_live_mut(self.addr, "inflight_requests.remove", |h| {
-                match h.remove_inflight_request(&chunk_info) {
-                    RemoveInflightRequestResult::Expected => {
-                        self.swarm().block(swarm::BlockArrival::Requested);
-                    }
-                    RemoveInflightRequestResult::LateCanceled => {
-                        self.swarm().block(swarm::BlockArrival::Cancelled);
-                        trace!(?chunk_info, "peer sent a block after we cancelled it");
-                    }
-                    RemoveInflightRequestResult::Unexpected => {
-                        self.swarm().block(swarm::BlockArrival::Unrequested);
-                        debug!(
-                            ?chunk_info,
-                            inflight = ?h.inflight_requests_debug(),
-                            "peer sent a block we did not ask for"
-                        );
-                    }
+        self.live_mut("inflight_requests.remove", |h| {
+            match h.remove_inflight_request(&chunk_info) {
+                RemoveInflightRequestResult::Expected => {
+                    self.swarm().block(swarm::BlockArrival::Requested);
                 }
-            })
-            .context("peer not found")?;
+                RemoveInflightRequestResult::LateCanceled => {
+                    self.swarm().block(swarm::BlockArrival::Cancelled);
+                    trace!(?chunk_info, "peer sent a block after we cancelled it");
+                }
+                RemoveInflightRequestResult::Unexpected => {
+                    self.swarm().block(swarm::BlockArrival::Unrequested);
+                    debug!(
+                        ?chunk_info,
+                        inflight = ?h.inflight_requests_debug(),
+                        "peer sent a block we did not ask for"
+                    );
+                }
+            }
+        })
+        .context("peer not found")?;
 
         // This one is used to calculate download speed.
         self.state
@@ -163,24 +161,30 @@ impl PeerHandler {
     // a piece holds no room, so it is kept: given back, the blocks the
     // connection holds or the disk threads have queued would be neither
     // asked, being written nor received, and asked of the peer again.
+    //
+    // The pieces are given back under the connection's own hold of its
+    // peer, so a link that replaced this one keeps its pieces.
     fn wait_for_room(&self, waiting: bool) {
-        self.state
-            .peers
-            .with_live_mut(self.addr, "room", |live| live.set_waiting_for_room(waiting));
+        let gives_back = waiting && self.state.files.writes_to_memory();
+        let released = self.live_mut("room", |live| {
+            live.set_waiting_for_room(waiting);
+            if !gives_back {
+                return 0;
+            }
+            self.state
+                .lock_write("room_wait")
+                .get_pieces_mut()
+                .map_or(0, |pieces| {
+                    pieces.release_started_pieces_owned_by(self.addr)
+                })
+        });
         if !waiting {
             return;
         }
         self.swarm().request_event(swarm::RequestEvent::RoomWait);
-        if !self.state.files.writes_to_memory() {
+        let Some(released) = released.filter(|_| gives_back) else {
             return;
-        }
-        let released = self
-            .state
-            .lock_write("room_wait")
-            .get_pieces_mut()
-            .map_or(0, |pieces| {
-                pieces.release_started_pieces_owned_by(self.addr)
-            });
+        };
         debug!(released, "waiting for room");
         if released > 0 {
             self.state.spill_requeued();

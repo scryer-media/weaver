@@ -1184,6 +1184,16 @@ export const nextZhHk: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "留空則使用 {{seconds}} 秒；0 表示關閉。",
   "next.proxies.natpmp": "NAT-PMP 連接埠轉發",
   "next.proxies.forwardedPort": "已轉發的連接埠",
+  "next.proxies.i2pMode": "路由器",
+  "next.proxies.i2pModeExternal": "外部",
+  "next.proxies.i2pModeBuiltIn": "內置",
+  "next.proxies.i2pTunnels": "I2P 隧道",
+  "next.proxies.i2pInboundQuantity": "入站隧道數",
+  "next.proxies.i2pOutboundQuantity": "出站隧道數",
+  "next.proxies.i2pInboundLength": "入站跳數",
+  "next.proxies.i2pOutboundLength": "出站跳數",
+  "next.proxies.i2pInboundVariance": "入站跳數浮動",
+  "next.proxies.i2pOutboundVariance": "出站跳數浮動",
   "next.proxies.username": "用戶名稱",
   "next.proxies.password": "密碼",
   "next.proxies.sshKeyHelp": "Ed25519 或 ML-DSA（ssh-mldsa44-ed25519）密鑰。",
@@ -2091,6 +2101,18 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH 需要 Ed25519 或 ML-DSA 私鑰。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH 使用 Ed25519 或 ML-DSA 私鑰，而不是密碼。",
+  "next.refusal.ROUTE_I2P_LAST_HOP": "I2P 代理只能是代理鏈中的最後一個代理。",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此 Weaver 沒有內置的 I2P 路由器。",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受憑證。",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P 隧道數必須在 {{min}} 至 {{max}} 之間。",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P 跳數必須在 {{min}} 至 {{max}} 之間。",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P 跳數浮動必須在 {{min}} 至 {{max}} 之間。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 密碼需要配合用戶名稱。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -2912,6 +2934,12 @@ export const nextZhHk: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC 交握失敗。請檢查連接埠，以及代理是否提供 HTTP/3。",
   "next.proxyFault.HTTP3_FAILED": "連到代理的 HTTP/3 失敗：{{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE": "無法連接 I2P 路由器的 SAM 橋接。",
+  "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立工作階段的隧道。",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P 路由器的 SAM 橋接拒絕或結束了工作階段。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "此 Weaver 沒有內置的 I2P 路由器。",
   "next.proxyFault.PROXY_UNAVAILABLE": "此代理已停用或無法設定。",
   "next.proxyFault.STREAM_FAILED": "經代理的連線在開啟後失敗。",
   "next.proxyFault.TEST_NEEDS_DNS":

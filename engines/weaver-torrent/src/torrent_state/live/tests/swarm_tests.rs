@@ -102,7 +102,10 @@ async fn what_a_connection_does_is_counted_under_what_it_was() {
         PeerSourceFlag::Pex,
         PeerSourceFlag::Dht,
     ] {
-        h.add_peer("127.0.0.9:6881".parse().unwrap(), source);
+        h.add_peer(
+            "127.0.0.9:6881".parse::<std::net::SocketAddr>().unwrap(),
+            source,
+        );
     }
     let mut named = [0; PeerSource::COUNT];
     named[PeerSource::Pex as usize] = 2;

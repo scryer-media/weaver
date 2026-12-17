@@ -720,8 +720,8 @@ mod tests {
             leechers: Some(5),
             downloaded: Some(8),
             peers: vec![
-                std::net::SocketAddr::from(([10, 0, 0, 1], 6881)),
-                std::net::SocketAddr::from(([10, 0, 0, 2], 6881)),
+                std::net::SocketAddr::from(([10, 0, 0, 1], 6881)).into(),
+                weaver_torrent::AnnouncedPeer::I2p,
             ],
             warning: None,
         }

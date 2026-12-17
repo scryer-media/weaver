@@ -1346,6 +1346,16 @@ export const nextPl: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "Puste oznacza {{seconds}} s; 0 wyłącza.",
   "next.proxies.natpmp": "Przekierowanie portów NAT-PMP",
   "next.proxies.forwardedPort": "Przekierowany port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Zewnętrzny",
+  "next.proxies.i2pModeBuiltIn": "Wbudowany",
+  "next.proxies.i2pTunnels": "Tunele I2P",
+  "next.proxies.i2pInboundQuantity": "Tunele przychodzące",
+  "next.proxies.i2pOutboundQuantity": "Tunele wychodzące",
+  "next.proxies.i2pInboundLength": "Przeskoki przychodzące",
+  "next.proxies.i2pOutboundLength": "Przeskoki wychodzące",
+  "next.proxies.i2pInboundVariance": "Zmienność przeskoków przychodzących",
+  "next.proxies.i2pOutboundVariance": "Zmienność przeskoków wychodzących",
   "next.proxies.username": "Nazwa użytkownika",
   "next.proxies.password": "Hasło",
   "next.proxies.sshKeyHelp": "Klucze Ed25519 lub ML-DSA (ssh-mldsa44-ed25519).",
@@ -2367,6 +2377,22 @@ export const nextPl: LocaleDictionary = {
     "SSH wymaga klucza prywatnego Ed25519 lub ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH przyjmuje klucz prywatny Ed25519 lub ML-DSA, a nie hasło.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Serwer proxy I2P może być tylko ostatnim serwerem proxy łańcucha.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Tylko trasa torrentów może używać serwera proxy I2P.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Ten Weaver nie ma wbudowanego routera I2P.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Serwer proxy I2P nie przyjmuje danych logowania.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Liczba tuneli I2P musi wynosić od {{min}} do {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Przeskoki I2P muszą wynosić od {{min}} do {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Zmienność przeskoków I2P musi wynosić od {{min}} do {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Hasło SOCKS5 wymaga nazwy użytkownika.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3272,6 +3298,14 @@ export const nextPl: LocaleDictionary = {
     "Uzgadnianie QUIC nie powiodło się. Sprawdź port i czy proxy obsługuje HTTP/3.",
   "next.proxyFault.HTTP3_FAILED":
     "Połączenie HTTP/3 z proxy nie powiodło się: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Nie udało się połączyć z mostem SAM routera I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Router I2P wciąż buduje tunele sesji.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Most SAM routera I2P odrzucił lub zakończył sesję.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Ten Weaver nie ma wbudowanego routera I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy jest wyłączone lub nie udało się go skonfigurować.",
   "next.proxyFault.STREAM_FAILED":

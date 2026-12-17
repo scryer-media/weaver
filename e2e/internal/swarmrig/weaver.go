@@ -33,6 +33,8 @@ const (
 	opResume   = `mutation($id: Int!) { resumeQueueItem(id: $id) { success message } }`
 	opRates    = `mutation($id: Int!, $uploadBps: Int, $downloadBps: Int) { setTorrentRateLimits(id: $id, uploadBps: $uploadBps, downloadBps: $downloadBps) { id } }`
 	opUpload   = `query($id: Int!) { uploadJob(id: $id) { id status errorCode errorText torrent { format infoHashV1 infoHashV2 seedJobId } } }`
+	opI2PProxy = `mutation($input: ProxyProfileInput!) { saveProxyProfile(input: $input) { id } }`
+	opI2PRoute = `mutation($input: RouteInput!) { saveNetworkRoute(kind: TORRENT_DEFAULT, id: 0, input: $input) { __typename } }`
 )
 
 const torrentSel = `id name infohashV1 infohashV2 state stateReason stateDetail progress totalBytes haveBytes uploadedBytes downloadedBytes superSeeding storageDir`
@@ -44,6 +46,7 @@ func Operations() map[string]string {
 		"remove": opRemove, "recheck": opRecheck, "superSeed": opSuper, "dhtAnnounce": opDHTAnn,
 		"bandwidth": opBand, "rule": opRule, "createTorrentJob": opCreate, "uploadJob": opUpload,
 		"filePriorities": opPrio, "resume": opResume, "rates": opRates,
+		"i2pProxy": opI2PProxy, "i2pRoute": opI2PRoute,
 	}
 }
 

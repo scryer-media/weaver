@@ -1376,6 +1376,60 @@ test("a leg's names are looked up where its route's profile says, through the pr
   });
 });
 
+test("an I2P exit's names are resolved by its router, whatever the route's profile says", () => {
+  const leg: LegFlow = {
+    consumer: "torrent:default",
+    position: 0,
+    egressId: 0,
+    weight: 100,
+    target: 1,
+    open: 0,
+    opening: 0,
+    state: "ACTIVE",
+    reason: null,
+    pinnedAddress: null,
+    path: {
+      kind: "LADDER",
+      directFallback: false,
+      rungs: [{ kind: "CHAIN", proxyId: null, poolId: null, chainIds: [6, 8] }],
+    },
+  };
+  const proxies = [
+    { id: 6, kind: "SOCKS5" as const, dnsServers: [] },
+    { id: 8, kind: "I2P" as const, dnsServers: [] },
+  ];
+  const exit = { proxyId: 8, poolId: null };
+  for (const who of ["SYSTEM", "PROXY", "WEAVER"] as const) {
+    for (const trust of ["AS_SENT", "VALIDATE"] as const) {
+      assert.deepEqual(
+        legLookup(
+          leg,
+          {
+            id: 1,
+            name: "P",
+            who,
+            transit: who === "WEAVER" ? "PROXY" : null,
+            trust,
+            serverListId: 4,
+            systemFallback: false,
+          },
+          proxies,
+        ),
+        {
+          refused: null,
+          fallback: false,
+          validates: false,
+          at: "proxy",
+          asker: "PROXY",
+          exit,
+          destination: { kind: "proxy", ...exit },
+        },
+        `${who} ${trust}`,
+      );
+    }
+  }
+});
+
 test("a server's pill names its address, or a DoH server's host", () => {
   const server = (wire: "PLAIN" | "TLS" | "HTTPS") => ({
     wire,

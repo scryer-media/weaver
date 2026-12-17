@@ -107,12 +107,13 @@ impl RungStateLabel {
     }
 }
 
-pub const PROXY_KINDS: [ProxyKind; 5] = [
+pub const PROXY_KINDS: [ProxyKind; 6] = [
     ProxyKind::HttpConnect,
     ProxyKind::Http3Connect,
     ProxyKind::Socks5,
     ProxyKind::Ssh,
     ProxyKind::WireGuard,
+    ProxyKind::I2p,
 ];
 
 pub fn proxy_kind_label(kind: ProxyKind) -> &'static str {
@@ -122,6 +123,7 @@ pub fn proxy_kind_label(kind: ProxyKind) -> &'static str {
         ProxyKind::Socks5 => "socks5",
         ProxyKind::Ssh => "ssh",
         ProxyKind::WireGuard => "wireguard",
+        ProxyKind::I2p => "i2p",
     }
 }
 

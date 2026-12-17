@@ -1943,6 +1943,45 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
+"""
+I2P: which router a proxy uses.
+"""
+enum I2pMode {
+	"""
+	A router the operator runs, at the proxy's host and port.
+	"""
+	EXTERNAL
+	"""
+	Weaver's own router, with no host or port. Refused with
+	I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+	"""
+	BUILT_IN
+}
+
+"""
+I2P: the tunnels the router builds for the leg's session.
+"""
+type I2pTunnels {
+	inboundQuantity: Int!
+	outboundQuantity: Int!
+	inboundLength: Int!
+	outboundLength: Int!
+	inboundLengthVariance: Int!
+	outboundLengthVariance: Int!
+}
+
+"""
+I2P: the tunnels the router builds. Out-of-range values are refused.
+"""
+input I2pTunnelsInput {
+	inboundQuantity: Int! = 3
+	outboundQuantity: Int! = 3
+	inboundLength: Int! = 3
+	outboundLength: Int! = 3
+	inboundLengthVariance: Int! = 0
+	outboundLengthVariance: Int! = 0
+}
+
 type IntegrityHistory {
 	"""
 	This host's local date, `YYYY-MM-DD`.
@@ -2740,6 +2779,13 @@ type MutationRoot {
 	Update an existing NNTP server by ID.
 	"""
 	updateServer(id: Int!, input: ServerInput!): Server!
+	"""
+	Allows or refuses posting to one server, and changes nothing else of
+	it: no connection test, and its routes, login and limits stay as they
+	are. Posting still needs the posting switch on. Unknown id:
+	`NOT_FOUND`.
+	"""
+	setServerPostingAllowed(id: Int!, allowed: Boolean!): Server!
 	"""
 	Remove an NNTP server by ID.
 	"""
@@ -3856,6 +3902,7 @@ type PostingJobSettings {
 	resends: Int
 	busyRetryMs: Int
 	recovery: PostingRecovery
+	recoveryPercent: Int
 	laneCount: Int
 	packaging: PostingPackaging
 	compress: Boolean
@@ -3900,6 +3947,11 @@ input PostingJobSettingsInput {
 	resends: Int
 	busyRetryMs: Int
 	recovery: PostingRecovery
+	"""
+	The recovery blocks of each set, as a percentage of its input
+	blocks: 1 to 100.
+	"""
+	recoveryPercent: Int
 	"""
 	The most connections the job posts on at once.
 	"""
@@ -4379,6 +4431,7 @@ enum ProxyKind {
 	SOCKS5
 	SSH
 	WIRE_GUARD
+	I2P
 }
 
 type ProxyPool {
@@ -4423,6 +4476,14 @@ type ProxyProfile {
 	WireGuard: the port the provider forwards, always the same one.
 	"""
 	forwardedPort: Int
+	"""
+	I2P: the tunnels the router builds. Null for every other kind.
+	"""
+	i2p: I2pTunnels
+	"""
+	I2P: which router the proxy uses. Null for every other kind.
+	"""
+	i2pMode: I2pMode
 	hasUsername: Boolean!
 	hasPassword: Boolean!
 	hasPrivateKey: Boolean!
@@ -4453,6 +4514,17 @@ input ProxyProfileInput {
 	timeoutSeconds: Int! = 30
 	natpmp: Boolean! = false
 	forwardedPort: Int
+	"""
+	I2P only: the tunnels the router builds. Omitted keeps the saved
+	ones; a new proxy starts with the defaults.
+	"""
+	i2p: I2pTunnelsInput
+	"""
+	I2P only: which router the proxy uses. Omitted keeps the saved mode;
+	a new proxy is EXTERNAL. BUILT_IN is refused with
+	I2P_BUILTIN_UNAVAILABLE.
+	"""
+	i2pMode: I2pMode
 	username: String
 	password: String
 	privateKey: String
@@ -4916,14 +4988,15 @@ type QueryRoot {
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
 	"""
-	Upload jobs, newest first, or those of one status: the `first`
+	Upload jobs, newest first, or those of one status, one kind, or
+	both: the `first`
 	(50 when not given, at most 200) with an id below `after`, and the
 	`after` of the next page, null on the last. One job past the page is
 	read to know whether there is a next; nothing is counted. Jobs left
 	while posting is off are listed. A selected `progress` or
 	`postingServers` is read for the whole page at once.
 	"""
-	uploadJobs(first: Int, after: Int, status: UploadJobStatus): UploadJobPage!
+	uploadJobs(first: Int, after: Int, status: UploadJobStatus, kind: UploadKind): UploadJobPage!
 	"""
 	One upload job by its id, while posting is on or off; null when
 	there is none.
@@ -4937,6 +5010,12 @@ type QueryRoot {
 	The saved posting defaults; null while posting is off.
 	"""
 	postingDefaults: PostingJobSettings
+	"""
+	Weaver's own posting values: what a setting no layer sets resolves
+	to. From and the domain are null: each job derives its own. The lane
+	count is null: by default every connection is used.
+	"""
+	postingBuiltIn: PostingJobSettings!
 	"""
 	What a torrent job would make: its files listed and its pieces laid
 	out, nothing hashed or saved. Refused as `createTorrentJob` would
@@ -8001,9 +8080,21 @@ enum TorrentDisableMode {
 }
 
 enum TorrentEncryption {
-	PREFER
+	"""
+	Each peer is tried with the handshake it last completed, plain first.
+	"""
+	ALLOWED
+	"""
+	Each peer is tried with the handshake it last completed, encrypted
+	first, and the payload is encrypted wherever the peer allows it.
+	"""
+	PREFERRED
 	REQUIRE
 	DISABLED
+	"""
+	Read as `ALLOWED`; never returned.
+	"""
+	PREFER @deprecated(reason: "Use ALLOWED.")
 }
 
 """
@@ -8303,6 +8394,14 @@ enum TorrentPeerConnection {
 	uTP.
 	"""
 	UTP
+	"""
+	A stream of the I2P router's session.
+	"""
+	I2P
+	"""
+	A WebRTC data channel.
+	"""
+	RTC
 }
 
 """
@@ -9859,9 +9958,15 @@ enum UploadOutcome {
 }
 
 """
-Whether posting is on, and the upload jobs there are.
+Whether the server has uploads, whether posting is on, and the upload jobs
+there are.
 """
 type UploadPresence {
+	"""
+	This server has uploads: it can post to Usenet and make torrents. The
+	Android app has none, and refuses them with `UPLOADS_UNAVAILABLE`.
+	"""
+	available: Boolean!
 	"""
 	The settings turn posting on. While false nothing of posting runs.
 	"""

@@ -18,6 +18,7 @@ use weaver_tunnel::endpoint_names::EndpointNames;
 use weaver_tunnel::{
     Http3TunnelProvider, SshTunnelProvider, TunnelProvider, WireGuardTunnelProvider,
     egress::SocketEgress,
+    i2p::{I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape},
     pipe::{
         DialError, DialPath, Dialed, Dialer, DnsChoice, Egress, Fallback, InnerTransport, Names,
         NamesSlot, Naming, Revocable, SessionHop, SessionSockets, SocketBudget, Target,
@@ -1341,6 +1342,33 @@ impl NetworkRuntime {
                                 .with_transport(input),
                         )
                     }
+                    // The router's SAM bridge is reached through the hops
+                    // beneath, as an SSH server is.
+                    ProxyKind::I2p => {
+                        match profile.i2p_mode {
+                            I2pMode::External => {}
+                            I2pMode::BuiltIn => {
+                                return Err(RouteError::Refused(
+                                    NetworkRefusal::ProxyI2pBuiltinUnavailable,
+                                ));
+                            }
+                        }
+                        let input = Arc::new(InnerTransport {
+                            inner: inner.clone(),
+                            proxy: id,
+                            connected: Mutex::new(None),
+                            names: names.clone(),
+                        });
+                        transport = Some(input.clone());
+                        Arc::new(I2pTunnelProvider::new(
+                            SamBridge {
+                                host: profile.host.clone(),
+                                port: profile.port,
+                            },
+                            i2p_session_options(profile.i2p_tunnels().unwrap_or_default())?,
+                            input,
+                        ))
+                    }
                     ProxyKind::WireGuard => {
                         // The carrier's capacity stays at its configured MTU.
                         // The provider sizes a carried tunnel to fit after
@@ -1470,7 +1498,13 @@ impl NetworkRuntime {
                         .ok()
                         .map(|ip| std::net::SocketAddr::new(ip, profile.port)),
                     timeout: profile.timeout(),
-                    naming: Naming::Refused(UNSCOPED_NAMES.into()),
+                    // An I2P router is handed every name it is asked for,
+                    // and only I2P names.
+                    naming: if profile.kind == ProxyKind::I2p {
+                        Naming::ProxyOnly { suffix: ".i2p" }
+                    } else {
+                        Naming::Refused(UNSCOPED_NAMES.into())
+                    },
                     tunnel_dns: profile.tunnel_dns(),
                     resolver,
                     forwarding: profile.port_forwarding(),
@@ -2250,6 +2284,26 @@ impl NetworkRuntime {
         assert!(self.sessions.lock().unwrap().is_empty());
         self.fixture_providers.lock().unwrap().insert(id, provider);
     }
+}
+
+// The tunnels an I2P proxy's session asks its router for.
+fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteError> {
+    let shape = |quantity: u8, length: u8, variance: i8| {
+        TunnelShape::new(quantity.into(), length.into(), variance.into())
+            .map_err(|error| RouteError::Invalid(error.to_string()))
+    };
+    Ok(I2pSessionOptions {
+        inbound: shape(
+            tunnels.inbound_quantity,
+            tunnels.inbound_length,
+            tunnels.inbound_length_variance,
+        )?,
+        outbound: shape(
+            tunnels.outbound_quantity,
+            tunnels.outbound_length,
+            tunnels.outbound_length_variance,
+        )?,
+    })
 }
 
 struct Unavailable(String);

@@ -1647,6 +1647,36 @@ fn a_torrent_keeps_whether_it_super_seeds() {
     assert!(super_seeding(2));
 }
 
+// The I2P mark is kept as inserted and only ever set: marking a torrent
+// already marked, or none, leaves every row as it was.
+#[test]
+fn a_torrent_keeps_whether_it_is_on_i2p() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    db.insert_torrent(
+        &TorrentRecord {
+            i2p: true,
+            ..torrent(2, Some([2; 20]), None)
+        },
+        &[],
+    )
+    .unwrap();
+    let i2p = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().i2p;
+    assert!(!i2p(1));
+    assert!(i2p(2));
+
+    db.mark_torrents_i2p(&[]).unwrap();
+    assert!(!i2p(1));
+    db.mark_torrents_i2p(&[JobId(1), JobId(2), JobId(3)])
+        .unwrap();
+    assert!(i2p(1));
+    assert!(i2p(2));
+    let all = db.list_torrents().unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|torrent| torrent.i2p));
+}
+
 // The intents of more torrents than one statement can bind are written in
 // one call, each named torrent's and no other's.
 #[test]

@@ -12,7 +12,7 @@ use crate::servers::ServerDownloadQuotaPeriod;
 use crate::servers::record::{parse_quota_weekday, quota_weekday_str};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
 
 // A storage fault: a row that cannot be read back, or an id that cannot be
@@ -251,7 +251,21 @@ pub(super) async fn validate_stored_network(
         .map(pool_row)
         .map(|r| r.map(|pool| (pool.id, pool)))
         .collect::<Result<HashMap<_, _>, _>>()?;
-    let egresses = tx
+    let routes = checked_routes(&mut tx.conn(), &profiles, &pools).await?;
+    super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
+    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+}
+
+// Every stored route, each checked as its save checks it, and the WireGuard
+// paths they take together. A restore checks its routes here too. The
+// WireGuard instance budget is left to the caller: it follows this host's
+// memory, not the network's settings.
+pub(super) async fn checked_routes(
+    conn: &mut SqlConn<'_>,
+    profiles: &HashMap<u32, ProxyProfile>,
+    pools: &HashMap<u32, ProxyPool>,
+) -> Result<Vec<Route>, StateError> {
+    let egresses = conn
         .fetch_all(select_egresses!(), &[])
         .await?
         .into_iter()
@@ -265,11 +279,17 @@ pub(super) async fn validate_stored_network(
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
     let mut routes = Vec::new();
-    for row in tx
+    for row in conn
         .fetch_all("SELECT consumer, policy FROM proxy_routes", &[])
         .await?
     {
         let route = stored_route(&row.text("policy")?)?;
+        // A pool or proxy edit may bring an I2P proxy into a route that is no
+        // torrent route, or beside a clearnet exit.
+        let key = row.text("consumer")?;
+        if let Some(holder) = Consumer::from_key(&key) {
+            holder.validate_route_proxies(&route, profiles, pools)?;
+        }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
         let mut restored_egresses = egresses.clone();
@@ -289,13 +309,12 @@ pub(super) async fn validate_stored_network(
                 });
         }
         if route.legacy_policy().is_none() {
-            route.validate_references(&restored_egresses, &profiles, &pools)?;
+            route.validate_references(&restored_egresses, profiles, pools)?;
         }
         routes.push(route);
     }
-    super::validate_wireguard_paths(&routes, &profiles, &pools)?;
-    super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
-    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+    super::validate_wireguard_paths(&routes, profiles, pools)?;
+    Ok(routes)
 }
 
 pub trait ProxiesNetworkPersistenceQueries {

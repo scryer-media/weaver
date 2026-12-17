@@ -1273,6 +1273,16 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "Prázdné použije {{seconds}} s; 0 ho vypne.",
   "next.proxies.natpmp": "Přesměrování portu NAT-PMP",
   "next.proxies.forwardedPort": "Přesměrovaný port",
+  "next.proxies.i2pMode": "Router",
+  "next.proxies.i2pModeExternal": "Externí",
+  "next.proxies.i2pModeBuiltIn": "Vestavěný",
+  "next.proxies.i2pTunnels": "Tunely I2P",
+  "next.proxies.i2pInboundQuantity": "Příchozí tunely",
+  "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
+  "next.proxies.i2pInboundLength": "Příchozí skoky",
+  "next.proxies.i2pOutboundLength": "Odchozí skoky",
+  "next.proxies.i2pInboundVariance": "Rozptyl příchozích skoků",
+  "next.proxies.i2pOutboundVariance": "Rozptyl odchozích skoků",
   "next.proxies.username": "Uživatelské jméno",
   "next.proxies.password": "Heslo",
   "next.proxies.sshKeyHelp": "Klíče Ed25519 nebo ML-DSA (ssh-mldsa44-ed25519).",
@@ -2264,6 +2274,22 @@ export const nextCs: LocaleDictionary = {
     "SSH potřebuje soukromý klíč Ed25519 nebo ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH přijímá soukromý klíč Ed25519 nebo ML-DSA, ne heslo.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Proxy I2P může být jen poslední proxy řetězce.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Proxy I2P může používat jen torrentová trasa.",
+  "next.refusal.ROUTE_I2P_NOT_MIXED":
+    "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE":
+    "Tento Weaver nemá vestavěný router I2P.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Proxy I2P nepřijímá přihlašovací údaje.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Počet tunelů I2P musí být mezi {{min}} a {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Skoky I2P musí být mezi {{min}} a {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Rozptyl skoků I2P musí být mezi {{min}} a {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Heslo SOCKS5 vyžaduje uživatelské jméno.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
@@ -3148,6 +3174,14 @@ export const nextCs: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Handshake QUIC selhal. Zkontrolujte port a to, že proxy obsluhuje HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 k proxy selhalo: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Most SAM routeru I2P není dosažitelný.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Router I2P ještě sestavuje tunely relace.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Most SAM routeru I2P relaci odmítl nebo ukončil.",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
+    "Tento Weaver nemá vestavěný router I2P.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy je vypnutá nebo ji nebylo možné nastavit.",
   "next.proxyFault.STREAM_FAILED": "Připojení přes proxy po otevření selhalo.",

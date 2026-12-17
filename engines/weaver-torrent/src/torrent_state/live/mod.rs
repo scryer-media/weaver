@@ -57,7 +57,9 @@ mod admission;
 mod blocks;
 mod disk_jobs;
 mod handler;
+mod i2p_pex;
 mod lifecycle;
+mod on_i2p;
 mod peer_events;
 mod pex;
 mod pieces;
@@ -114,7 +116,10 @@ use crate::{
 };
 
 use self::{
-    peer::{PeerTx, UploadLedger, stats::atomic::PeerCountersAtomic as AtomicPeerCounters},
+    peer::{
+        LivePeerState, PeerTx, UploadLedger,
+        stats::atomic::PeerCountersAtomic as AtomicPeerCounters,
+    },
     peers::{
         PeerIdClaim, PeerStates,
         stats::{AggregatePeerStats, AggregatePeerStatsAtomic},
@@ -288,6 +293,9 @@ pub struct TorrentStateLive {
     // no longer counts, as libtorrent drops a disconnecting connection from
     // `torrent::m_connections` at once. Taken before `peers`.
     places: Mutex<HashMap<PeerHandle, Place>>,
+    // Rings after `places` changed, while its lock is held: the count of
+    // the torrent's connections may have moved.
+    pub(crate) places_changed: Notify,
     // The torrent's want for a TCP socket its route held for others, while
     // it still has peers to dial: the route counts it pressing for as long.
     pub(crate) tcp_wants: crate::stream_connect::TcpWants,
@@ -336,8 +344,16 @@ pub struct TorrentStateLive {
     // it. Not on a torrent that takes peers from its trackers alone, nor on
     // one added without it, nor in a session without it (libtorrent
     // `ut_pex_plugin::new_connection`, `torrent_flags::disable_pex`,
-    // `session::add_extension`).
-    pex: bool,
+    // `session::add_extension`). Cleared for good as the torrent moves onto
+    // I2P ([`Self::moved_to_i2p`]).
+    pex: AtomicBool,
+
+    // While the torrent speaks I2P peer exchange, the message its I2P peers
+    // are sent each minute (libtorrent v2.1.2 src/i2p_pex.cpp:427-434,
+    // `create_i2p_pex_plugin`): on a public torrent on I2P, while peer
+    // exchange is on for the session and the torrent. Set once, as the run
+    // starts or as the torrent moves onto I2P.
+    i2p_pex: std::sync::OnceLock<i2p_pex::I2pPexDiff>,
 
     // Whether the peers were last told we only upload (libtorrent tells
     // them on each change, `torrent::send_upload_only`).
@@ -421,6 +437,7 @@ impl Drop for Held {
             .is_some_and(|place| place.tx.same_channel(&self.tx))
         {
             places.remove(&self.addr);
+            self.state.places_changed.notify_waiters();
         }
     }
 }
@@ -578,12 +595,17 @@ impl TorrentStateLive {
     fn set_peer_live(
         &self,
         handle: PeerHandle,
+        connection: peer::ConnectionNo,
         h: Handshake,
         connection_kind: ConnectionKind,
         upload: &std::sync::OnceLock<Arc<UploadLedger>>,
         requests: &std::sync::OnceLock<Arc<AtomicBool>>,
     ) -> bool {
         let claim = self.peers.with_peer_mut(handle, "set_peer_live", |p| {
+            // A link another replaced closes: the peer is the other's.
+            if p.connection() != connection {
+                return Err(());
+            }
             p.connecting_to_live(h.peer_id, &self.peers, connection_kind);
             // An incoming connection is live before its handshake gets here.
             if let Some(live) = p.get_live_mut() {
@@ -592,7 +614,7 @@ impl TorrentStateLive {
                 requests.get_or_init(|| live.requests_outstanding());
             }
             let outgoing = p.connected_out() == Some(true);
-            match p.get_live() {
+            Ok(match p.get_live() {
                 Some(live) if handle.sends_peer_id() => Some(self.peers.claim_peer_id(
                     handle,
                     live.peer_id(),
@@ -600,19 +622,23 @@ impl TorrentStateLive {
                     self.shared.peer_id,
                 )),
                 _ => None,
-            }
+            })
         });
-        match claim.flatten() {
-            Some(PeerIdClaim::TakenFrom(other)) => {
+        match claim.unwrap_or(Ok(None)) {
+            Err(()) => {
+                debug!("closing: another link to the peer replaced this one");
+                false
+            }
+            Ok(Some(PeerIdClaim::TakenFrom(other))) => {
                 debug!(%other, "closing the connection that sent the same peer id");
                 self.peers.with_peer(other, peer::Peer::disconnect);
                 true
             }
-            Some(PeerIdClaim::Refused) => {
+            Ok(Some(PeerIdClaim::Refused)) => {
                 debug!("closing: another connection sent the same peer id");
                 false
             }
-            Some(PeerIdClaim::Held) | None => true,
+            Ok(Some(PeerIdClaim::Held) | None) => true,
         }
     }
 
@@ -623,15 +649,21 @@ impl TorrentStateLive {
             .map(|c| *c.get_hns())
     }
 
-    /// `source` named `addr` (libtorrent `torrent::add_peer`). A mapped
+    /// `source` named `peer` (libtorrent `torrent::add_peer`). A mapped
     /// address names its IPv4 peer, so one peer has one entry.
-    pub(crate) fn add_peer(&self, addr: SocketAddr, source: PeerSourceFlag) {
-        let addr = crate::network::canonical_socket_addr(addr);
+    pub(crate) fn add_peer(&self, peer: impl Into<PeerHandle>, source: PeerSourceFlag) {
+        let peer = peer.into();
         self.session_stats
             .swarm
             .peer_named(swarm::PeerSource::of(source));
-        if self.may_connect_to(addr) {
-            self.peers.add_peer(addr, source);
+        match peer.addr() {
+            Some(addr) => {
+                let addr = crate::network::canonical_socket_addr(addr);
+                if self.may_connect_to(addr) {
+                    self.peers.add_peer(addr, source);
+                }
+            }
+            None => self.peers.add_peer(peer, source),
         }
     }
 
@@ -781,11 +813,15 @@ struct PeerHandler {
     // after upload mode was left since is due again at once.
     let_go_in_upload_mode: AtomicU64,
 
-    // The connection's PEX sender is started (BEP 11): once, at the first
-    // extended handshake that names ut_pex.
+    // The connection's PEX sender is started (BEP 11), or its I2P PEX
+    // sender: once, at the first extended handshake that names the one the
+    // connection speaks.
     pex_started: AtomicBool,
 
     addr: PeerHandle,
+    // The connection's number: what it does to the peer's state it does
+    // only while the peer's entry holds this connection.
+    connection: peer::ConnectionNo,
     incoming: bool,
     tx: PeerTx,
     // The answers to the peer's requests that wait for the writer.
@@ -800,6 +836,38 @@ struct PeerHandler {
     cancel_token: CancellationToken,
 
     client_name_and_version: String,
+}
+
+impl PeerHandler {
+    /// `f` on the live state of this connection; None once the peer's
+    /// entry holds no live state of it, as after another link replaced it.
+    fn live<R>(&self, f: impl FnOnce(&LivePeerState) -> R) -> Option<R> {
+        self.state
+            .peers
+            .with_peer(self.addr, |peer| {
+                peer.get_live()
+                    .filter(|_| peer.holds(self.connection))
+                    .map(f)
+            })
+            .flatten()
+    }
+
+    /// [`Self::live`], with the live state to change.
+    fn live_mut<R>(
+        &self,
+        reason: &'static str,
+        f: impl FnOnce(&mut LivePeerState) -> R,
+    ) -> Option<R> {
+        self.state
+            .peers
+            .with_peer_mut(self.addr, reason, |peer| {
+                if !peer.holds(self.connection) {
+                    return None;
+                }
+                peer.get_live_mut().map(f)
+            })
+            .flatten()
+    }
 }
 
 // A connection leaves the live set even when cancellation drops its task

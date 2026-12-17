@@ -9,19 +9,19 @@
 //! is fetched and after, until the run that follows takes it over or the
 //! holder lets go of it, which sends `stopped`.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Poll;
 
 use futures::StreamExt;
 use parking_lot::Mutex;
 
+use crate::peer_handle::PeerHandle;
 use crate::tracker::{TrackerStatus, TrackerTask};
 
 struct Held {
     task: Mutex<Option<TrackerTask>>,
     // The peers the trackers gave the fetch, in the order given.
-    found: Mutex<Vec<SocketAddr>>,
+    found: Mutex<Vec<PeerHandle>>,
 }
 
 /// A magnet's tracker task, held from its metadata fetch for the run that

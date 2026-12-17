@@ -997,6 +997,68 @@ async fn idle_retirement_preserves_channels_shared_by_other_consumers() {
 }
 
 #[tokio::test]
+async fn a_leg_that_keeps_its_session_keeps_the_hops_permit() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    // A leg whose own listener holds its session past the hop's activity.
+    #[derive(Default)]
+    struct Provider {
+        kept: AtomicBool,
+        retired: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl TunnelProvider for Provider {
+        async fn retire_unused(&self) -> bool {
+            if self.kept.load(Ordering::SeqCst) {
+                return false;
+            }
+            self.retired.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+            Ok(Box::new(tokio::io::duplex(64).0))
+        }
+        fn describe(&self) -> String {
+            "keeping fixture".into()
+        }
+    }
+    let provider = Arc::new(Provider::default());
+    let budget = Arc::new(tokio::sync::Semaphore::new(1));
+    let hop = SessionHop {
+        sockets: Default::default(),
+        capacity: SessionCapacity::new(budget.clone()),
+        activity: Default::default(),
+        id: 3,
+        provider: provider.clone(),
+        inner: bottom(),
+        transport: None,
+        path: DialPath::default(),
+        endpoint: Some("127.0.0.1:22".parse().unwrap()),
+        timeout: Duration::from_secs(30),
+        naming: Naming::Proxy,
+        tunnel_dns: Vec::new(),
+        resolver: None,
+        forwarding: Default::default(),
+        failure: Default::default(),
+    };
+    drop(hop.dial(&target(hop.endpoint.unwrap())).await.unwrap());
+    assert_eq!(budget.available_permits(), 0);
+
+    // The hop is idle but the leg keeps its session: the permit stays.
+    provider.kept.store(true, Ordering::SeqCst);
+    assert!(!hop.retire_idle().await);
+    assert_eq!(budget.available_permits(), 0);
+    assert_eq!(provider.retired.load(Ordering::SeqCst), 0);
+    // The next dial reuses the permit the session still holds.
+    drop(hop.dial(&target(hop.endpoint.unwrap())).await.unwrap());
+
+    // Once the leg lets the session go, so does the hop.
+    provider.kept.store(false, Ordering::SeqCst);
+    assert!(hop.retire_idle().await);
+    assert_eq!(budget.available_permits(), 1);
+    assert_eq!(provider.retired.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn only_a_path_failure_retires_an_idle_session() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     #[derive(Default)]

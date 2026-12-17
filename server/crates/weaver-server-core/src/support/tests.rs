@@ -745,8 +745,10 @@ fn held_torrent(
         },
         peers: (3, 1, 2),
         peer_kinds: PeerKinds {
-            tcp: 2,
+            tcp: 1,
             utp: 1,
+            i2p: 1,
+            rtc: 0,
             outgoing: 3,
             incoming: 0,
             encrypted: 1,
@@ -877,6 +879,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(job["pieces"]["hash_failures"], 1);
     assert_eq!(job["pieces"]["have"], 1);
     assert_eq!(job["peers"]["utp"], 1);
+    assert_eq!(job["peers"]["i2p"], 1);
     assert_eq!(job["trackers"][0]["status"], "tracker_error");
     assert_eq!(job["trackers"][0]["message"], "authorization");
     assert_eq!(job["trackers"][0]["last_answer_age_secs"], 30);

@@ -1,0 +1,595 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use weaver_tunnel::{
+    i2p::{
+        I2pSessionOptions, I2pTunnelProvider, SamBridge,
+        fixture::{SamBridgeDouble, SamListening},
+    },
+    pipe::{Inbound, OutsideNaming, PeerIdentity},
+    resolution::record::Recording,
+    test_support::proxy::ProxyServerDouble,
+};
+
+const I2P: u32 = 5;
+const SOCKS: u32 = 1;
+const LISTED_DNS: u32 = 3;
+const SCOPE: TorrentScope = TorrentScope::Category(1);
+const WAIT: Duration = Duration::from_secs(300);
+
+fn i2p_at(port: u16) -> ProxyProfile {
+    ProxyProfile {
+        id: I2P,
+        name: "i2p".into(),
+        kind: ProxyKind::I2p,
+        host: "127.0.0.1".into(),
+        port,
+        // Hop timeouts are not under test here.
+        timeout_seconds: 300,
+        ..proxy()
+    }
+}
+
+// A torrent route on the System egress through `rung` alone, naming with
+// listed servers asked from the egress.
+fn torrent_route(rung: Rung) -> RoutingPolicy {
+    RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![rung],
+                direct_fallback: false,
+            },
+        }],
+        dns_profile_id: Some(LISTED_DNS),
+        ..Default::default()
+    }
+}
+
+// DNS profile `LISTED_DNS`: Weaver asks the server at `server` from the
+// egress.
+fn listed_dns(server: std::net::SocketAddr) -> crate::proxies::StoredDns {
+    use crate::proxies::{
+        DnsProfile, DnsProfileKind, DnsServerList, DnsTransit, DnsTrust, DnsWho, ListedServer,
+        ListedWire, StoredDns,
+    };
+    StoredDns {
+        lists: HashMap::from([(
+            LISTED_DNS,
+            DnsServerList {
+                id: LISTED_DNS,
+                name: "Listed".into(),
+                servers: vec![ListedServer {
+                    address: server,
+                    wire: ListedWire::Plain,
+                }],
+            },
+        )]),
+        profiles: HashMap::from([(
+            LISTED_DNS,
+            DnsProfile {
+                kind: DnsProfileKind::Route,
+                id: LISTED_DNS,
+                name: "Listed".into(),
+                who: DnsWho::Weaver,
+                transit: Some(DnsTransit::Egress),
+                trust: DnsTrust::AsSent,
+                server_list_id: Some(LISTED_DNS),
+                system_fallback: false,
+            },
+        )]),
+        ..Default::default()
+    }
+}
+
+struct Fixture {
+    runtime: Arc<NetworkRuntime>,
+    bridge: SamBridgeDouble,
+    listening: SamListening,
+    // The listed DNS server the route names with: a socket nothing
+    // answers on, where a query would wait.
+    dns: std::net::UdpSocket,
+}
+
+// A runtime whose torrent route runs through `rung` to the I2P proxy, the
+// bridge double on a loopback port and a DNS server double the route names
+// with. `profiles` adds the proxies beneath.
+async fn fixture(rung: Rung, profiles: Vec<ProxyProfile>) -> Fixture {
+    let bridge = SamBridgeDouble::new();
+    let listening = bridge.listen().await;
+    let dns = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    dns.set_nonblocking(true).unwrap();
+    let runtime = NetworkRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let mut config = runtime.configuration.read().unwrap().clone();
+    config.dns = Arc::new(listed_dns(dns.local_addr().unwrap()));
+    for profile in profiles.into_iter().chain([i2p_at(listening.addr.port())]) {
+        config.profiles.insert(profile.id, profile);
+    }
+    let torrent = Consumer::Torrent(SCOPE);
+    config.consumers.insert(torrent.key());
+    config.policies.insert(torrent.key(), torrent_route(rung));
+    runtime.apply_configuration(config).unwrap();
+    Fixture {
+        runtime,
+        bridge,
+        listening,
+        dns,
+    }
+}
+
+// Whether nothing was asked of the listed server. A dial that asked it
+// would have waited on its answer, so a query sent is there by now.
+fn nothing_asked(dns: &std::net::UdpSocket) -> bool {
+    matches!(
+        dns.recv(&mut [0; 512]),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    )
+}
+
+fn target(host: &str) -> Target {
+    Target {
+        host: host.into(),
+        port: 80,
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    }
+}
+
+fn commands_like(bridge: &SamBridgeDouble, prefix: &str) -> Vec<String> {
+    bridge.state(|state| {
+        state
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .cloned()
+            .collect()
+    })
+}
+
+// A destination on the bridge, listening, at `name`.
+async fn peer_at(
+    bridge: &SamBridgeDouble,
+    name: &str,
+) -> (
+    I2pTunnelProvider,
+    Box<dyn weaver_tunnel::pipe::InboundListener>,
+) {
+    let peer = I2pTunnelProvider::new(
+        SamBridge {
+            host: "bridge.invalid".into(),
+            port: 7656,
+        },
+        I2pSessionOptions::default(),
+        bridge.transport(),
+    );
+    weaver_tunnel::TunnelProvider::prepare(&peer).await.unwrap();
+    let destination = peer.local_destination().unwrap();
+    bridge.add_name(name, destination.clone());
+    let listening = peer.listen(0, false).await.unwrap();
+    bridge
+        .wait_for(|state| state.waiting_accepts(destination.hash()) == 1)
+        .await;
+    (peer, listening)
+}
+
+// A torrent route over I2P comes up, and a name reaches the router as a
+// STREAM CONNECT: no lookup at the bridge, none at the route's servers,
+// none at this machine's.
+#[tokio::test]
+async fn a_torrent_route_over_i2p_hands_the_router_its_names() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    assert!(leg.i2p().is_some());
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+
+    let recording = Arc::new(Recording::default());
+    let dialed = recording
+        .scope(leg.dialer().dial(&target("site.i2p")))
+        .await
+        .unwrap();
+    let accepted = listening.accept().await.unwrap();
+    let resolution = recording.finish("site.i2p", 80, None).unwrap();
+    assert_eq!(resolution.by, ResolvedBy::Proxy);
+    assert_eq!(resolution.proxy, Some(I2P));
+    assert!(resolution.servers.is_empty());
+    assert!(resolution.addresses.is_empty());
+    assert_eq!(resolution.connected, None);
+
+    let connects = commands_like(&fixture.bridge, "STREAM CONNECT");
+    assert_eq!(connects.len(), 1);
+    assert!(connects[0].contains("DESTINATION=site.i2p"), "{connects:?}");
+    assert!(commands_like(&fixture.bridge, "NAMING LOOKUP NAME=site").is_empty());
+    assert!(nothing_asked(&fixture.dns));
+    drop((dialed, accepted));
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// An address, a pinned address and a name outside I2P are refused before
+// anything reaches the bridge or a resolver.
+#[tokio::test]
+async fn an_address_or_a_name_outside_i2p_is_refused_with_nothing_sent() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let dialer = leg.dialer();
+    let pinned = Target {
+        addresses: vec!["192.0.2.1".parse().unwrap()],
+        ..target("site.i2p")
+    };
+    for refused in [
+        target("192.0.2.1"),
+        target("2001:db8::1"),
+        target("example.com"),
+        pinned,
+    ] {
+        let Err(error) = dialer.dial(&refused).await else {
+            panic!("{} was dialled", refused.host);
+        };
+        assert!(
+            matches!(&error, DialError::Destination(source)
+                if source.get_ref().is_some_and(|inner| inner.is::<OutsideNaming>())),
+            "{error}"
+        );
+    }
+    // A lookup is refused alike.
+    assert!(dialer.resolve("example.com").await.is_err());
+    fixture.bridge.state(|state| {
+        assert!(state.connects().is_empty());
+        assert!(state.commands().is_empty());
+    });
+    assert!(nothing_asked(&fixture.dns));
+    fixture.runtime.shutdown().await;
+}
+
+// With its bridge out of reach the route fails closed, and the leg says
+// the bridge could not be reached.
+#[tokio::test]
+async fn a_route_whose_bridge_is_down_fails_closed_and_says_so() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let Fixture {
+        runtime,
+        bridge,
+        listening,
+        dns,
+    } = fixture;
+    listening.close().await;
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let Err(error) = leg.dialer().dial(&target("site.i2p")).await else {
+        panic!("a route whose bridge is down dialled");
+    };
+    assert_eq!(
+        error.fault(WAIT),
+        ProxyFault::I2pBridgeUnreachable,
+        "{error}"
+    );
+    let failing = leg.stage.failing_hop().unwrap();
+    assert_eq!(failing.proxy, I2P);
+    assert_eq!(failing.fault, ProxyFault::I2pBridgeUnreachable);
+    assert!(bridge.state(|state| state.commands().is_empty()));
+    assert!(nothing_asked(&dns));
+    runtime.shutdown().await;
+}
+
+// A SOCKS proxy beneath carries the leg to the bridge: the bridge is
+// reached only through it.
+#[tokio::test]
+async fn a_socks_proxy_beneath_carries_the_leg_to_its_bridge() {
+    let bridge = SamBridgeDouble::new();
+    let listening = bridge.listen().await;
+    let socks = ProxyServerDouble::start(
+        weaver_tunnel::transport::TransportKind::Socks5,
+        None,
+        HashMap::from([(
+            ("127.0.0.1".to_owned(), listening.addr.port()),
+            listening.addr,
+        )]),
+    )
+    .await;
+    // The fixture's own bridge is not used: the I2P proxy names the one the
+    // SOCKS double carries to.
+    let fixture = fixture(
+        Rung::Chain {
+            ids: vec![SOCKS, I2P],
+        },
+        vec![ProxyProfile {
+            id: SOCKS,
+            name: "socks".into(),
+            host: "127.0.0.1".into(),
+            port: socks.addr.port(),
+            timeout_seconds: 300,
+            ..proxy()
+        }],
+    )
+    .await;
+    let mut config = fixture.runtime.configuration.read().unwrap().clone();
+    config.profiles.insert(
+        I2P,
+        ProxyProfile {
+            revision: 2,
+            ..i2p_at(listening.addr.port())
+        },
+    );
+    fixture.runtime.apply_configuration(config).unwrap();
+
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let (peer, accepting) = peer_at(&bridge, "site.i2p").await;
+    let dialed = leg.dialer().dial(&target("site.i2p")).await.unwrap();
+    let accepted = accepting.accept().await.unwrap();
+    assert!(
+        socks
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(host, port)| host == "127.0.0.1" && *port == listening.addr.port())
+    );
+    assert!(!socks.targets.lock().unwrap().is_empty());
+    assert_eq!(commands_like(&bridge, "STREAM CONNECT").len(), 1);
+    assert!(fixture.bridge.state(|state| state.connects().is_empty()));
+    drop((dialed, accepted));
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// An I2P leg carries no datagrams: none are offered, and its listener
+// binds none. It listens at its session's destination.
+#[tokio::test]
+async fn an_i2p_leg_carries_no_datagrams_and_listens_at_its_destination() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let dialer = leg.dialer();
+    assert!(Arc::clone(&dialer).datagrams().is_none());
+    assert!(Arc::clone(&dialer).carrier_datagrams().is_none());
+    let inbound = Arc::clone(&dialer).inbound().unwrap();
+    assert!(inbound.bind_datagrams(6881).await.is_err());
+    let _listener = inbound.listen(6881, false).await.unwrap();
+    fixture
+        .bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("STREAM ACCEPT"))
+        })
+        .await;
+    assert_eq!(commands_like(&fixture.bridge, "SESSION CREATE").len(), 1);
+    fixture.runtime.shutdown().await;
+}
+
+// A test of an I2P proxy brings its session up and reaches nothing past
+// the bridge; a test whose bridge is down says so.
+#[tokio::test]
+async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let route = Route {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        failover: Failover::default(),
+    };
+    let tests = fixture
+        .runtime
+        .test_via(&route, SYSTEM_DNS_PROFILE_ID, TestSubject::Proxy(I2P), None)
+        .await
+        .unwrap();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0].outcome, Ok(ProxyTestPass::Connected));
+    assert_eq!(commands_like(&fixture.bridge, "SESSION CREATE").len(), 1);
+    assert!(commands_like(&fixture.bridge, "STREAM").is_empty());
+
+    let Fixture {
+        runtime, listening, ..
+    } = fixture;
+    listening.close().await;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let profile = config.profiles.get_mut(&I2P).unwrap();
+    profile.revision += 1;
+    runtime.apply_configuration(config).unwrap();
+    let tests = runtime
+        .test_via(&route, SYSTEM_DNS_PROFILE_ID, TestSubject::Proxy(I2P), None)
+        .await
+        .unwrap();
+    assert_eq!(tests[0].outcome, Err(ProxyFault::I2pBridgeUnreachable));
+    assert_eq!(tests[0].failing_proxy, Some(I2P));
+    runtime.shutdown().await;
+}
+
+// A stored I2P proxy in Built-in mode resolves to nothing: a test of it is
+// refused, a test of its route fails with the fault of the same code, its
+// route's leg is refused, and the bridge is never asked.
+#[tokio::test]
+async fn a_built_in_i2p_proxy_is_refused_where_it_resolves() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let Fixture {
+        runtime, bridge, ..
+    } = fixture;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let profile = config.profiles.get_mut(&I2P).unwrap();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    runtime.apply_configuration(config).unwrap();
+
+    let direct = Route {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        failover: Failover::default(),
+    };
+    assert_eq!(
+        runtime
+            .test_via(
+                &direct,
+                SYSTEM_DNS_PROFILE_ID,
+                TestSubject::Proxy(I2P),
+                None
+            )
+            .await
+            .err(),
+        Some(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    let through = Route {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id: I2P }],
+                direct_fallback: false,
+            },
+        }],
+        failover: Failover::default(),
+    };
+    let tests = runtime
+        .test_via(
+            &through,
+            SYSTEM_DNS_PROFILE_ID,
+            TestSubject::Route,
+            Some(("tracker.i2p".into(), 80)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0].outcome, Err(ProxyFault::I2pBuiltinUnavailable));
+    assert_eq!(tests[0].failing_proxy, Some(I2P));
+    assert_eq!(
+        ProxyFault::I2pBuiltinUnavailable.code(),
+        NetworkRefusal::ProxyI2pBuiltinUnavailable.code()
+    );
+
+    let refused = runtime.torrent_leg(SCOPE, 0, 1, WAIT).err().unwrap();
+    assert!(
+        refused.contains(&NetworkRefusal::ProxyI2pBuiltinUnavailable.to_string()),
+        "{refused}"
+    );
+    assert!(bridge.state(|state| state.commands().is_empty()));
+    runtime.shutdown().await;
+}
+
+// Reads `stream` until it ends: what is read before it ends, then how.
+async fn ended(stream: weaver_tunnel::pipe::DialedStream) -> std::io::Result<usize> {
+    use tokio::io::AsyncReadExt;
+    stream.into_tunnel().read(&mut [0; 16]).await
+}
+
+// The leg's handle reaches a peer by its hash and by its whole destination:
+// each is handed to the router as it is, with no lookup at the bridge, the
+// route's servers or this machine's. What it opens is the route's, and ends
+// when the route lets the leg go.
+#[tokio::test]
+async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+    let destination = peer.local_destination().unwrap();
+
+    let by_hash = handle.connect_hash(destination.hash()).await.unwrap();
+    let _hashed = listening.accept().await.unwrap();
+    let by_destination = handle.connect(&destination).await.unwrap();
+    let _whole = listening.accept().await.unwrap();
+
+    let connects = commands_like(&fixture.bridge, "STREAM CONNECT");
+    assert_eq!(connects.len(), 2, "{connects:?}");
+    assert!(connects[0].contains(&format!("DESTINATION={}", destination.hash().b32_host())));
+    assert!(connects[1].contains(&format!("DESTINATION={}", destination.as_base64())));
+    assert!(
+        commands_like(&fixture.bridge, "NAMING LOOKUP")
+            .iter()
+            .all(|line| line.contains("NAME=ME")),
+    );
+    assert!(nothing_asked(&fixture.dns));
+    for dialed in [&by_hash, &by_destination] {
+        assert_eq!(dialed.path.proxies, [I2P]);
+    }
+
+    leg.stage.revoke();
+    for dialed in [by_hash, by_destination] {
+        assert!(!matches!(ended(dialed.stream).await, Ok(read) if read > 0));
+    }
+    let Err(error) = handle.connect_hash(destination.hash()).await else {
+        panic!("a revoked leg's handle opened a stream");
+    };
+    assert!(matches!(error, DialError::Skipped(_)), "{error}");
+    assert_eq!(commands_like(&fixture.bridge, "STREAM CONNECT").len(), 2);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// An edit to the route's I2P proxy lets the leg go, and what the leg's
+// handle opened ends with it.
+#[tokio::test]
+async fn a_route_edit_ends_what_the_legs_handle_opened() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+    let dialed = handle
+        .connect_hash(peer.local_hash().unwrap())
+        .await
+        .unwrap();
+    let _accepted = listening.accept().await.unwrap();
+
+    let mut config = fixture.runtime.configuration.read().unwrap().clone();
+    config.profiles.get_mut(&I2P).unwrap().revision += 1;
+    fixture.runtime.apply_configuration(config).unwrap();
+
+    assert!(leg.stage.is_revoked());
+    assert!(!matches!(ended(dialed.stream).await, Ok(read) if read > 0));
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// A peer that reaches the leg's destination is named by its hash, through
+// the leg's handle and through the leg's inbound side alike.
+#[tokio::test]
+async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, _peer_listening) = peer_at(&fixture.bridge, "peer.i2p").await;
+    let by_handle = handle.listen().await.unwrap();
+    let weaver_tunnel::i2p::SessionState::Up(session) = handle.session_state().borrow().clone()
+    else {
+        panic!("a listening leg has its session up");
+    };
+    let me = session.destination.hash();
+    let named = |listener: Box<dyn weaver_tunnel::pipe::InboundListener>| {
+        let (bridge, peer) = (&fixture.bridge, &peer);
+        async move {
+            bridge
+                .wait_for(|state| state.waiting_accepts(me) == 1)
+                .await;
+            let _dialed = peer.connect_hash(me).await.unwrap();
+            let (_accepted, named) = listener.accept_identified().await.unwrap();
+            drop(listener);
+            // The listener's next accept goes with it.
+            bridge
+                .wait_for(|state| state.waiting_accepts(me) == 0)
+                .await;
+            named
+        }
+    };
+    let expected = Some(PeerIdentity::I2p(peer.local_hash().unwrap()));
+    assert_eq!(named(by_handle).await, expected);
+    let by_inbound = leg
+        .dialer()
+        .inbound()
+        .unwrap()
+        .listen(0, false)
+        .await
+        .unwrap();
+    assert_eq!(named(by_inbound).await, expected);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}

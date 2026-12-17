@@ -19,7 +19,8 @@ use weaver_nntp::{
     candidate_plan::{Attempt, CandidatePlan, PlanSnapshot},
 };
 use weaver_tunnel::{
-    pipe::{DialError, Dialed, Dialer, Names, Resolution, SetupHandle, Target},
+    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    pipe::{DialError, Dialed, Dialer, InboundListener, Names, Resolution, SetupHandle, Target},
     resolution::record::Recording,
 };
 
@@ -207,6 +208,18 @@ impl Member {
         result
     }
     async fn dial(self: &Arc<Self>, target: &Target) -> Result<(Dialed, Duration), DialError> {
+        self.open(|| self.streams.dial(target)).await
+    }
+    // A connection `open` opens on the member, counted and timed as the
+    // member's: a member being removed or blocked opens none, and one that
+    // fails for good blocks it.
+    async fn open<F>(
+        self: &Arc<Self>,
+        open: impl FnOnce() -> F,
+    ) -> Result<(Dialed, Duration), DialError>
+    where
+        F: std::future::Future<Output = Result<Dialed, DialError>>,
+    {
         if self.retiring.load(Ordering::Acquire) {
             return Err(DialError::Skipped("pool member removed".into()));
         }
@@ -216,14 +229,11 @@ impl Member {
         let guard = MemberOpening::new(self.clone());
         self.warm().await?;
         let started = Instant::now();
-        let result = tokio::time::timeout(
-            self.dialer.budget().min(ADDRESS_ATTEMPT_LIMIT),
-            self.streams.dial(target),
-        )
-        .await
-        .map_err(|_| DialError::Timeout {
-            stage: format!("pool member {}", self.id),
-        })?;
+        let result = tokio::time::timeout(self.dialer.budget().min(ADDRESS_ATTEMPT_LIMIT), open())
+            .await
+            .map_err(|_| DialError::Timeout {
+                stage: format!("pool member {}", self.id),
+            })?;
         if let Err(DialError::Fatal(error)) = &result {
             self.block(error);
         }
@@ -400,10 +410,16 @@ impl PoolState {
         member: &Arc<Member>,
         target: &Target,
     ) -> Result<Dialed, DialError> {
-        let (dialed, elapsed) = member
-            .dial(target)
-            .await
-            .map_err(|error| self.pool_error(error))?;
+        self.open_member(member, member.dial(target)).await
+    }
+    // What `opening` on `member` comes to, recorded in the pool's plan and
+    // carried as the member's, as a dial on it is.
+    async fn open_member(
+        self: &Arc<Self>,
+        member: &Arc<Member>,
+        opening: impl std::future::Future<Output = Result<(Dialed, Duration), DialError>>,
+    ) -> Result<Dialed, DialError> {
+        let (dialed, elapsed) = opening.await.map_err(|error| self.pool_error(error))?;
         if !self.record(member, |plan| {
             plan.connected(member.id, elapsed, Instant::now().into_std())
         }) {
@@ -1160,6 +1176,12 @@ impl Dialer for MemberPin {
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::pipe::Inbound>> {
         Arc::clone(&self.member.dialer).inbound()
     }
+    // The member's I2P leg, what it opens and accepts held and counted as
+    // the member's, as what the pin dials is.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        let leg = self.member.streams.i2p_leg()?;
+        Some(Arc::new(PinnedI2p { pin: self, leg }))
+    }
     fn bind_local_udp(
         &self,
         local: std::net::SocketAddr,
@@ -1180,6 +1202,35 @@ impl Dialer for MemberPin {
     }
     fn describe(&self) -> String {
         format!("pool {} member {}", self.state.id, self.member.id)
+    }
+}
+struct PinnedI2p {
+    pin: Arc<MemberPin>,
+    leg: Arc<dyn I2pLeg>,
+}
+impl PinnedI2p {
+    async fn open<F>(&self, open: impl FnOnce() -> F) -> Result<Dialed, DialError>
+    where
+        F: std::future::Future<Output = Result<Dialed, DialError>>,
+    {
+        let (member, state) = (&self.pin.member, &self.pin.state);
+        state.current(member)?;
+        state.open_member(member, member.open(open)).await
+    }
+}
+#[async_trait::async_trait]
+impl I2pLeg for PinnedI2p {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
+        self.open(|| self.leg.connect(destination)).await
+    }
+    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
+        self.open(|| self.leg.connect_hash(hash)).await
+    }
+    async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {
+        self.leg.listen().await
     }
 }
 impl Drop for PoolStage {

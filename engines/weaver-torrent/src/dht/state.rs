@@ -2716,7 +2716,7 @@ impl DhtWorker {
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid socket address")
             })?;
-        match self.resolver.resolve(host, port).await? {
+        match crate::core::net::look_up(&*self.resolver, host, port).await? {
             Resolved::Addresses(found) => Ok(found),
             Resolved::AtExit => Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,

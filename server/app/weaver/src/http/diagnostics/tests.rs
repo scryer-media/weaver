@@ -1531,6 +1531,8 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             revision: 1,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
+            i2p_mode: Default::default(),
             dns_profile_id: 0,
             secrets: ProxySecrets {
                 username: Some("olaf-proxy-user".into()),
