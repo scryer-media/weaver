@@ -5,8 +5,6 @@ package weaver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -82,20 +80,11 @@ func isSwarmFlow(name string) bool { return name == swarmFlowName }
 // swarmFlowRunDir is the phase's swarm directory.
 func swarmFlowRunDir(phaseRunDir string) string { return filepath.Join(phaseRunDir, "swarm") }
 
-// writeSwarmFlowOverride gives the swarm network a bridge of its own and
-// points Weaver's built-in DHT bootstrap names at its own loopback, as the
-// torrent lane does, so nothing it resolves before the flow's settings name
-// the in-swarm nodes leaves the host.
-//
-// Podman's netavark writes a sysctl file that turns forwarding off for an
-// internal network's bridge and leaves it behind when the network goes. Its
-// bridges are named podmanN, lowest free first, so the next network to take
-// that name would come up with forwarding off and its published ports would
-// not answer from the host. A bridge name no automatically named network
-// can take keeps that file away from every other network.
-//
-// The file is rewritten whole: the swarm network sits in the same top-level
-// networks map as the phase's default network.
+// writeSwarmFlowOverride points Weaver's built-in DHT bootstrap names at its
+// own loopback, as the torrent lane does, so nothing it resolves before the
+// flow's settings name the in-swarm nodes leaves the host. The engine names
+// the swarm networks' bridges, as every network's
+// (containerengine.BridgeName).
 func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	if err := composeutil.WriteNetworkOverride(phase.ComposeOverride, phase.NetworkSubnet); err != nil {
 		return err
@@ -104,29 +93,11 @@ func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	for _, name := range torrentDHTBootstrapNames {
 		fmt.Fprintf(&hosts, "      - \"%s:127.0.0.1\"\n", name)
 	}
-	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`  swarm:
-    driver_opts:
-      com.docker.network.bridge.name: %q
-  swarm-web:
-    driver_opts:
-      com.docker.network.bridge.name: %q
-
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`
 services:
   weaver:
     extra_hosts:
-%s`, swarmBridgeName(phase.Project), swarmBridgeName(phase.Project+"/web"), hosts.String()))
-}
-
-// swarmBridgePrefix starts every swarm bridge name. Podman names its own
-// bridges podmanN and Docker br-<id>; neither starts this way.
-const swarmBridgePrefix = "wsw"
-
-// swarmBridgeName is the swarm network's Linux bridge name for a compose
-// project: the prefix and 12 hex digits of the project name's SHA-256, 15
-// characters, the most an interface name may hold.
-func swarmBridgeName(project string) string {
-	sum := sha256.Sum256([]byte(project))
-	return swarmBridgePrefix + hex.EncodeToString(sum[:])[:12]
+%s`, hosts.String()))
 }
 
 // swarmFlowTeardown removes the services that join another's network

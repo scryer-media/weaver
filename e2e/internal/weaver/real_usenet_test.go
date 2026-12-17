@@ -40,7 +40,16 @@ func TestRealUsenetComposeDoesNotInheritUnrelatedHarnessServices(t *testing.T) {
 		source.SetComposeFiles("ordinary.yml", "ordinary-overlay.yml")
 		isolated := realUsenetComposeEngine(source)
 		args := []string{"compose", "-p", "fixture", "-f", "private.json", "up", "--wait", "routed"}
-		if !reflect.DeepEqual(isolated.Args(args...), args) {
+		got := isolated.Args(args...)
+		if kind == containerengine.Podman {
+			// Podman also gets the generated file naming each of the
+			// stack's networks' bridges, and nothing else.
+			if len(got) != len(args)+2 || got[5] != "-f" || !strings.HasPrefix(filepath.Base(got[6]), "bridges-") {
+				t.Fatalf("private stack args = %v", got)
+			}
+			got = append(got[:5:5], got[7:]...)
+		}
+		if !reflect.DeepEqual(got, args) {
 			t.Fatal("private stack inherited ordinary harness services")
 		}
 		if kind == containerengine.Podman && source.ComposeOverlay() != "ordinary-overlay.yml" {
