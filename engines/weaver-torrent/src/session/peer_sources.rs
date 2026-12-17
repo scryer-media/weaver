@@ -324,7 +324,12 @@ impl FetchPhase {
         unable: &HashSet<SocketAddr>,
         discovery: bool,
     ) -> Self {
-        let results = || table.iter().map(|t| t.last.as_ref().map(|l| &l.result));
+        let results = || {
+            table
+                .iter()
+                .filter(|t| t.not_used.is_none())
+                .map(|t| t.last.as_ref().map(|l| &l.result))
+        };
         let may_serve = results()
             .filter_map(|r| r?.as_ref().ok())
             .flat_map(|ok| &ok.peers)
@@ -510,7 +515,9 @@ impl Session {
         );
         let hosts = networks.trackers();
         for tier in &mut tiers {
-            tier.retain(|t| hosts.reaches(&t.url));
+            // Preserve an I2P torrent's WebSocket rows to show why the
+            // protocol is unavailable. They never enter the announce walk.
+            tier.retain(|t| hosts.reaches(&t.url) || (hosts == Hosts::I2p && t.is_websocket()));
         }
         tiers.retain(|tier| !tier.is_empty());
         tiers

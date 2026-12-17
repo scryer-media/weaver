@@ -742,6 +742,7 @@ fn rows_replaced_keep_the_first_row_of_each_kept_tracker() {
     let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let row = |name: &str, fails: u8, in_flight: bool| TrackerAnnounce {
         url: http(name).url().to_string(),
+        not_used: None,
         in_flight,
         last: Some(super::LastAnnounce {
             at,

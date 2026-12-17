@@ -182,8 +182,10 @@ impl Default for AnnounceContributions {
 }
 
 impl AnnounceContributions {
+    const DEFAULT_RTC: crate::rtc::Access = Err(crate::rtc::Unavailable::Disabled);
+
     pub fn new(contributions: Vec<Arc<dyn AnnounceContribution>>) -> Self {
-        Self(contributions.into(), Err(crate::rtc::Unavailable::Disabled))
+        Self(contributions.into(), Self::DEFAULT_RTC)
     }
 
     pub(crate) fn with_rtc(mut self, endpoint: crate::rtc::Access) -> Self {
@@ -243,9 +245,24 @@ const SCHEMES: [(&str, Spoken); 5] = [
     ("wss", Spoken::WebSocket),
 ];
 
-/// Whether the session announces to a tracker of `scheme`.
+pub(super) fn websocket(scheme: &str) -> bool {
+    SCHEMES
+        .iter()
+        .any(|(name, spoken)| *name == scheme && matches!(spoken, Spoken::WebSocket))
+}
+
+impl crate::tracker::Tracker {
+    pub(crate) fn is_websocket(&self) -> bool {
+        websocket(self.url.scheme())
+    }
+}
+
+/// Analysis without a live route uses the default transport setting.
 pub(crate) fn announces_over(scheme: &str) -> bool {
-    SCHEMES.iter().any(|(named, _)| *named == scheme)
+    SCHEMES.iter().any(|(named, spoken)| {
+        *named == scheme
+            && (!matches!(spoken, Spoken::WebSocket) || AnnounceContributions::DEFAULT_RTC.is_ok())
+    })
 }
 
 /// The protocols a torrent's trackers are spoken to over, by URL scheme.
@@ -323,6 +340,18 @@ impl TrackerProtocols {
         self.contributions.1.as_deref().ok()
     }
 
+    /// Keep the row, with its reason, without making it a candidate.
+    /// A route temporarily without UDP still has an endpoint and can wake.
+    pub(super) fn not_used(&self, url: &Url) -> Option<crate::rtc::Unavailable> {
+        if !websocket(url.scheme()) {
+            return None;
+        }
+        if on_i2p(url) {
+            return Some(crate::rtc::Unavailable::I2p);
+        }
+        self.contributions.1.as_ref().err().copied()
+    }
+
     /// Its HTTP trackers are asked over `clients` from the next request on.
     pub(super) fn switch_http_clients(&self, clients: Arc<dyn HttpClients>) {
         if let Some(slot) = &self.http_clients {
@@ -337,7 +366,7 @@ impl TrackerProtocols {
     /// src/udp_tracker_connection.cpp:98-108).
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
-        if on_i2p(tracker) && scheme != "http" {
+        if on_i2p(tracker) && scheme != "http" && !websocket(scheme) {
             return None;
         }
         self.rows

@@ -1446,15 +1446,22 @@ impl ManagedTorrent {
             return;
         }
         debug!("a tracker on I2P put the torrent on I2P");
+        if let Some(status) = self.tracker_status() {
+            status.end_rtc_for_i2p();
+        }
         if let Some(session) = self.shared.session.upgrade() {
             session.end_rtc(self.shared.info_hashes);
         }
         self.shared.fetch_connections.clear();
-        if let Some(session) = self.shared.session.upgrade()
-            && let Some(held) = self.shared.held_trackers.lock().as_ref()
-        {
-            held.status
-                .replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
+        let held = self
+            .shared
+            .held_trackers
+            .lock()
+            .as_ref()
+            .map(|task| task.status.clone());
+        if let (Some(session), Some(status)) = (self.shared.session.upgrade(), held) {
+            status.end_rtc_for_i2p();
+            status.replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
         }
         if let Some(live) = self.live() {
             live.moved_to_i2p();

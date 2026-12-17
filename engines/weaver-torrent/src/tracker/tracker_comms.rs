@@ -320,6 +320,7 @@ struct SupportedTracker {
     url: Url,
     protocol: Arc<dyn TrackerProtocol>,
     named_by: NamedBy,
+    not_used: Option<crate::rtc::Unavailable>,
 }
 
 impl PartialEq for SupportedTracker {
@@ -353,6 +354,7 @@ impl SupportedTracker {
         };
         Some(Self {
             protocol: protocol.clone(),
+            not_used: protocols.not_used(&url),
             url,
             named_by,
         })
@@ -638,7 +640,7 @@ impl Entry {
         // WebSocket announces carry no listen port. A TCP port change
         // must not bypass this tracker's minimum interval or backoff.
         let changed = self.port != port && self.tracker.protocol.kind() != TrackerKind::WebSocket;
-        (due || changed) && !self.waits()
+        self.tracker.not_used.is_none() && (due || changed) && !self.waits()
     }
 
     /// Waiting for an answer: to its own announce, or to what an earlier
@@ -791,7 +793,7 @@ impl TrackerList {
         for entry in self
             .entries
             .iter_mut()
-            .filter(|e| tracker.is_none_or(|t| &e.tracker == t))
+            .filter(|e| e.tracker.not_used.is_none() && tracker.is_none_or(|t| &e.tracker == t))
         {
             entry.next_announce = if ignore_min_interval {
                 entry.min_announce = at;
@@ -822,7 +824,7 @@ impl TrackerList {
         for entry in self
             .entries
             .iter_mut()
-            .filter(|e| named.contains(&e.tracker))
+            .filter(|e| e.tracker.not_used.is_none() && named.contains(&e.tracker))
         {
             entry.next_announce = if ignore_min_interval {
                 entry.min_announce = at;
@@ -898,7 +900,10 @@ impl TrackerList {
             .collect();
         drop(at);
         let mut seen: HashSet<usize> = picked.iter().copied().collect();
-        for i in self.walk(|_| true, |e| e.can_announce(now, seed, port)) {
+        for i in self.walk(
+            |e| e.tracker.not_used.is_none(),
+            |e| e.can_announce(now, seed, port),
+        ) {
             if seen.insert(i) {
                 picked.push(i);
             }
@@ -966,7 +971,7 @@ impl TrackerList {
         let mut next: Option<Instant> = None;
         let mut settled = None;
         for entry in &self.entries {
-            if settled == Some(entry.tier) {
+            if entry.tracker.not_used.is_some() || settled == Some(entry.tier) {
                 continue;
             }
             if !entry.waits() {
@@ -1046,8 +1051,9 @@ impl TrackerList {
     /// being `at` on the wall clock.
     fn row_value(&self, entry: &Entry, now: Instant, at: SystemTime) -> (u8, Option<SystemTime>) {
         let asked = entry.start_sent.any() || entry.fails > 0;
-        let next = (self.announcing && asked && !entry.waiting_udp)
-            .then(|| wall(entry.next_announce.max(entry.min_announce), now, at));
+        let next =
+            (self.announcing && asked && !entry.waiting_udp && entry.tracker.not_used.is_none())
+                .then(|| wall(entry.next_announce.max(entry.min_announce), now, at));
         (entry.fails, next)
     }
 
@@ -1475,6 +1481,9 @@ pub struct LastAnnounce {
 /// One tracker of a torrent and how announcing to it is going.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrackerAnnounce {
+    /// Why this tracker is listed but not used by this run. No request or
+    /// failed announce is recorded merely because a transport is disabled.
+    pub not_used: Option<String>,
     /// The announce URL.
     pub url: String,
     /// An announce to this tracker is waiting for its answer.
@@ -1565,13 +1574,15 @@ fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec
         .iter()
         .map(|t| {
             let url = t.url().as_str();
-            match index.at.get(url) {
+            let mut row = match index.at.get(url) {
                 Some(&i) => rows[i].clone(),
                 None => TrackerAnnounce {
                     url: url.to_owned(),
                     ..Default::default()
                 },
-            }
+            };
+            row.not_used = t.not_used.map(|reason| reason.to_string());
+            row
         })
         .collect()
 }
@@ -1600,9 +1611,59 @@ impl std::fmt::Debug for TrackerStatus {
 
 impl TrackerStatus {
     pub(crate) fn end_rtc_for_ssl(&self) {
-        self.0
-            .signalling
-            .end(&self.runs(), crate::rtc::Unavailable::Ssl);
+        self.end_rtc(&self.runs(), crate::rtc::Unavailable::Ssl);
+    }
+
+    pub(crate) fn end_rtc_for_i2p(&self) {
+        self.end_rtc(&self.runs(), crate::rtc::Unavailable::I2p);
+    }
+
+    // The hub owns the departure of existing registrations. Keep the
+    // accepted legs intact for a handover, but stop scheduling this route.
+    fn end_rtc(&self, runs: &[Arc<TrackerComms>], reason: crate::rtc::Unavailable) {
+        self.0.signalling.end(runs, reason);
+        let reason = self.0.signalling.disabled().unwrap_or(reason);
+        for run in runs {
+            let mut list = run.list.lock();
+            for entry in &mut list.entries {
+                if entry.tracker.protocol.kind() == TrackerKind::WebSocket {
+                    entry.tracker.not_used = Some(reason);
+                    entry.waiting_udp = false;
+                }
+            }
+            drop(list);
+            run.poke.notify_one();
+        }
+        self.0.announces.send_if_modified(|rows| {
+            let mut changed = false;
+            for row in rows {
+                if row
+                    .url
+                    .split_once(':')
+                    .is_some_and(|(scheme, _)| protocol::websocket(scheme))
+                {
+                    let message = reason.to_string();
+                    if row.not_used.as_ref() != Some(&message) {
+                        row.not_used = Some(message);
+                        row.next_announce = None;
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        });
+    }
+
+    fn tiers(&self, tiers: Vec<Vec<Tracker>>) -> Vec<Vec<SupportedTracker>> {
+        let mut tiers = supported_tiers(tiers, &self.0.protocols);
+        if let Some(reason) = self.0.signalling.disabled() {
+            for tracker in tiers.iter_mut().flatten() {
+                if tracker.protocol.kind() == TrackerKind::WebSocket {
+                    tracker.not_used = Some(reason);
+                }
+            }
+        }
+        tiers
     }
 
     fn new<'a>(
@@ -1613,6 +1674,7 @@ impl TrackerStatus {
         let announces: Vec<TrackerAnnounce> = unique(trackers)
             .iter()
             .map(|t| TrackerAnnounce {
+                not_used: t.not_used.map(|reason| reason.to_string()),
                 url: t.url().to_string(),
                 ..Default::default()
             })
@@ -1665,9 +1727,7 @@ impl TrackerStatus {
             }
         }
         if announcing {
-            self.0
-                .signalling
-                .end(&runs, crate::rtc::Unavailable::Disabled);
+            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
         }
         announcing.then_some(started)
     }
@@ -1693,7 +1753,7 @@ impl TrackerStatus {
     /// running task announces to them from now on. An announce waiting on a
     /// tracker that is gone is abandoned.
     pub fn replace(&self, tiers: Vec<Vec<Tracker>>) {
-        self.replace_tiers(&supported_tiers(tiers, &self.0.protocols));
+        self.replace_tiers(&self.tiers(tiers));
     }
 
     /// [`Self::replace`], made only when `tiers` name other trackers than
@@ -1702,7 +1762,7 @@ impl TrackerStatus {
     /// with the trackers as they stood when its task was made, which an edit
     /// since may have changed.
     pub(crate) fn catch_up(&self, tiers: Vec<Vec<Tracker>>) {
-        let tiers = supported_tiers(tiers, &self.0.protocols);
+        let tiers = self.tiers(tiers);
         let mut wanted = HashMap::new();
         for (tier, trackers) in tiers.iter().enumerate() {
             for tracker in trackers {
@@ -1757,6 +1817,7 @@ impl TrackerStatus {
             .announces
             .borrow()
             .iter()
+            .filter(|a| a.not_used.is_none())
             .map(|a| a.url.clone())
             .collect();
         let trackers: Vec<SupportedTracker> = trackers
@@ -1803,7 +1864,11 @@ impl TrackerStatus {
         };
         let known = tracker.as_ref().is_none_or(|t| {
             let url = t.url().as_str();
-            self.0.announces.borrow().iter().any(|a| a.url == url)
+            self.0
+                .announces
+                .borrow()
+                .iter()
+                .any(|a| a.url == url && a.not_used.is_none())
         });
         if known {
             for comms in self.runs() {
@@ -1824,15 +1889,18 @@ impl TrackerStatus {
     /// of its own. A resumed torrent's
     /// trackers read as they last answered while `started` is on its way.
     pub(crate) fn follow(&self, before: &TrackerStatus) {
-        let announces = before.announces();
+        let mut previous: HashMap<_, _> = before
+            .announces()
+            .into_iter()
+            .filter_map(|row| Some((row.url, row.last?)))
+            .collect();
         self.0.announces.send_if_modified(|rows| {
             let mut modified = false;
-            for row in rows.iter_mut().filter(|row| row.last.is_none()) {
-                if let Some(last) = announces
-                    .iter()
-                    .find(|kept| kept.url == row.url)
-                    .and_then(|kept| kept.last.clone())
-                {
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.last.is_none() && row.not_used.is_none())
+            {
+                if let Some(last) = previous.remove(&row.url) {
                     row.last = Some(last);
                     modified = true;
                 }
@@ -1944,7 +2012,7 @@ impl TrackerTask {
         {
             return None;
         }
-        let tiers = supported_tiers(tiers, &self.status.0.protocols);
+        let tiers = self.status.tiers(tiers);
         for (comms, gone) in self.status.replace_tiers(&tiers) {
             comms.send_stopped(
                 Stopping {
@@ -3701,6 +3769,8 @@ fn write_rows<'a, E>(
     modified
 }
 
+#[cfg(test)]
+mod availability_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]

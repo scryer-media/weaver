@@ -435,7 +435,7 @@ fn trackers_weaver_cannot_reach_are_flagged() {
     assert!(
         report
             .red_flags
-            .contains(&RedFlag::UnusableTrackers { trackers: 1 })
+            .contains(&RedFlag::UnusableTrackers { trackers: 2 })
     );
     assert!(
         report

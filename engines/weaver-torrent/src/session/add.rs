@@ -771,6 +771,9 @@ impl Session {
                         on_i2p |= AddTorrentOptions::on_i2p(&tracker_tiers);
                         let moved_onto_i2p = fetched_off_i2p && on_i2p;
                         if moved_onto_i2p {
+                            if let Some(task) = &handover {
+                                task.status().end_rtc_for_i2p();
+                            }
                             self.end_rtc(metadata.info_hashes);
                             // No further connection on the old networks
                             // can be handed over, including a pending offer.
