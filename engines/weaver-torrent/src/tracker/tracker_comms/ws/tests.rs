@@ -752,6 +752,19 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
         );
         replies.push(rx);
     }
+    let mut ordinary_waiters = Vec::new();
+    for i in 1..members {
+        let (tx, rx) = oneshot::channel();
+        first
+            .normal
+            .try_send(request(i, TrackerRequestEvent::Completed, tx))
+            .unwrap();
+        ordinary_waiters.push(rx);
+    }
+    assert_eq!(first.normal.capacity(), 0);
+    assert_eq!(first.stops.capacity(), 0);
+    assert!(first.normal.try_reserve().is_err());
+    assert!(first.stops.try_reserve().is_err());
     assert!(hub.pools.lock()[&key].available.is_empty());
     let mut stream = handshake(&listener).await;
     for i in 0..members {
@@ -765,6 +778,9 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
         assert!(rx.await.unwrap().is_ok())
     }
     first.normal.closed().await;
+    for rx in ordinary_waiters {
+        assert!(rx.await.is_err());
+    }
     assert!(matches!(
         ordinary.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
@@ -792,6 +808,101 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
     hub.cancel.cancel();
     shared.closed.cancelled().await;
     resumed.closed.cancelled().await;
+    token.cancel();
+}
+
+#[tokio::test]
+#[ignore = "uses a reference tracker listening on the specified loopback port"]
+async fn local_reference_tracker_lifecycle() {
+    let port: u16 = std::env::var("WEAVER_TEST_WS_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let url: Url = format!("ws://127.0.0.1:{port}/announce").parse().unwrap();
+    let token = CancellationToken::new();
+    let udp = UdpTrackerClient::new_with_socket(
+        token.clone(),
+        crate::test_support::loopback_udp().await,
+        None,
+    );
+    let route = || {
+        TrackerProtocols::new(TrackerNet {
+            http_clients: crate::test_support::loopback(),
+            reachable: reach_all(),
+            udp_client: udp.clone(),
+            http_announces: Default::default(),
+            allow_idna: false,
+            contributions: AnnounceContributions::default()
+                .with_rtc(Ok(Arc::new(TestEndpoint(Default::default())))),
+        })
+    };
+    let stopped = StoppedAnnounces::default();
+    let start = |protocols, hash, id: &Identity| {
+        let stats = Arc::new(ManualStats {
+            stats: Mutex::new(live(8, 34, false)),
+            completed: tokio::sync::watch::channel(false).0,
+        });
+        let task = TrackerComms::start_with_tiers(TrackerSetup {
+            info_hashes: InfoHashes {
+                v1: Some(Id20::new([hash; 20])),
+                v2: None,
+            },
+            identity: id.clone(),
+            tiers: op(vec![vec![url.clone()]]),
+            stats: Box::new(stats.clone()),
+            force_interval: None,
+            listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
+            vote: no_vote(),
+            protocols,
+            stopped: stopped.clone(),
+            counts: Default::default(),
+        });
+        (task, stats)
+    };
+    async fn accepted(task: &mut TrackerTask) -> Arc<Socket> {
+        let rows = table_once(&task.status, &mut task.peers, |r| r[0].last.is_some()).await;
+        rows[0].last.as_ref().unwrap().result.as_ref().unwrap();
+        task.status
+            .0
+            .signalling
+            .active
+            .lock()
+            .sockets
+            .values()
+            .next()
+            .unwrap()
+            .upgrade()
+            .unwrap()
+    }
+    let id = identity();
+    let old = route();
+    let (mut moving, _) = start(old.clone(), 65, &id);
+    let shared = accepted(&mut moving).await;
+    let (mut sibling, sibling_stats) = start(old, 66, &identity());
+    assert!(Arc::ptr_eq(&shared, &accepted(&mut sibling).await));
+    let handed = moving.status.hand_over().unwrap();
+    id.announcing.hand_over(Default::default(), handed);
+    drop(moving);
+    let (mut moved, stats) = start(route(), 65, &id);
+    let new = accepted(&mut moved).await;
+    assert!(!Arc::ptr_eq(&shared, &new));
+    assert!(!shared.closed.is_cancelled());
+    new.cancel.cancel();
+    new.closed.cancelled().await;
+    async fn complete(task: &mut TrackerTask, stats: &ManualStats) {
+        *stats.stats.lock() = live(42, 0, true);
+        stats.completed.send_replace(true);
+        let rows = table_once(&task.status, &mut task.peers, |r| {
+            r[0].fails != 0 || task.status.runs()[0].identity.completion.is_sent()
+        })
+        .await;
+        rows[0].last.as_ref().unwrap().result.as_ref().unwrap();
+    }
+    complete(&mut moved, &stats).await;
+    complete(&mut sibling, &sibling_stats).await;
+    assert!(!shared.closed.is_cancelled());
+    drop((moved, sibling));
+    stopped.wait_idle().await;
     token.cancel();
 }
 

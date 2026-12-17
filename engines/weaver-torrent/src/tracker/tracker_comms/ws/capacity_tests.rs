@@ -252,6 +252,34 @@ async fn full_budget_reaches_the_row() {
 }
 
 #[tokio::test]
+async fn valid_tracker_messages_reset_the_bad_message_count() {
+    let token = CancellationToken::new();
+    let (listener, TrackerTask { mut peers, status }) =
+        start(Endpoint::new(Some(0)), downloading(), &token).await;
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let first = message(&mut stream).await;
+    for _ in 0..2 {
+        for _ in 0..9 {
+            stream.send(Message::Text("{".into())).await.unwrap();
+        }
+        stream
+            .send(Message::Text(r#"{"failure reason":"missing hash"}"#.into()))
+            .await
+            .unwrap();
+    }
+    stream.send(answer(&first)).await.unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    assert_eq!(status.counted().unassigned_refusals, 2);
+    assert_eq!(status.announces()[0].fails, 0);
+    drop(peers);
+    assert_eq!(message(&mut stream).await["event"], "stopped");
+    token.cancel();
+}
+
+#[tokio::test]
 async fn unanswered_ping_retires_the_silent_socket() {
     use tokio::io::AsyncReadExt;
     let token = CancellationToken::new();
