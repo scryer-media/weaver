@@ -20,7 +20,7 @@ pub use settings::{
     MAX_SETTINGS_BYTES, ObfuscationSetting, POSTING_DEFAULTS_KEY, PackagingSetting,
     PostingSettings, RecoverySetting, ResolveError, Resolved, ResolvedSettings, SETTINGS_VERSION,
     ServerChoiceError, SettingsDecodeError, check_layer, check_profile_name, check_servers,
-    decode_profile, decode_settings, encode_profile, encode_settings, resolve,
+    built_in, decode_profile, decode_settings, encode_profile, encode_settings, resolve,
 };
 pub use store::{
     MAX_JOB_TAGS, MAX_TAG_BYTES, MAX_TORRENT_TASKS, PostingProfile, PostingStore, StoreError,

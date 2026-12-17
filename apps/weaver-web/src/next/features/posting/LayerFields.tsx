@@ -3,6 +3,8 @@
 
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { useEffect, useState } from "react";
+import { useQuery } from "urql";
+import { POSTING_BUILT_IN_QUERY } from "@/graphql/posting";
 import type { Translate } from "@/lib/context/translate-context";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SecondaryButton } from "../../components/controls";
@@ -18,6 +20,7 @@ import {
   compressOn,
   fieldLayer,
   inheritedValue,
+  layerOf,
   parseGroups,
   numberText,
   offersReset,
@@ -75,9 +78,10 @@ const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
 /**
  * The rows of one layer of posting settings: each field with the layer its
  * value comes from under it and a reset that takes the field back to the
- * layer beneath. `profile` and `defaults` are the layers under the edited
- * one, null where there is none; `resolved` is what a plan resolved, which
- * names the built-in values.
+ * layer beneath, and under it the layer the value comes from with the value
+ * it gives. `profile` and `defaults` are the layers under the edited one,
+ * null where there is none; `resolved` is what a plan resolved. Under them
+ * all are Weaver's own values, read once from the server.
  *
  * A numeric field keeps its text as typed; text that is not a whole number
  * inside the server's bounds is refused under the field, leaves the layer as
@@ -100,6 +104,12 @@ export function LayerFields({
 }) {
   const t = useTranslate();
   const touch = useTouchLayout();
+  const [builtInRead] = useQuery<{
+    postingBuiltIn: Partial<PostingSettingsLayer>;
+  }>({ query: POSTING_BUILT_IN_QUERY });
+  const builtIn = builtInRead.data
+    ? layerOf(builtInRead.data.postingBuiltIn)
+    : null;
   // Numeric text as typed, by field; a field not here shows its value.
   const [typed, setTyped] = useState<
     Partial<Record<PostingNumberField, string>>
@@ -125,10 +135,18 @@ export function LayerFields({
 
   const fields: FieldSpec[] = POSTING_FIELDS.map((field) => {
     const layer = fieldLayer(field, value, profile, defaults);
+    // What the field gives while this layer leaves it unset.
     const below =
       shown(t, field, inheritedValue(field, profile, defaults)) ??
       shown(t, field, resolved?.[field]) ??
-      t("next.posting.layer.BUILT_IN");
+      shown(t, field, builtIn?.[field]) ??
+      (field === "laneCount" && builtIn
+        ? t("next.posting.everyConnection")
+        : t("next.posting.notSet"));
+    const layerName = t(`next.posting.layer.${layer}`);
+    // Under the field: where its value comes from, and the value when it is
+    // not the one typed or chosen here.
+    const source = layer === "JOB" ? layerName : `${layerName} · ${below}`;
     const label = t(`next.posting.field.${field}`);
     let inner: FieldSpec;
     let chosen: string | undefined;
@@ -241,11 +259,8 @@ export function LayerFields({
       help: isNumberField(field)
         ? `${help} ${t("next.posting.allowed", { range: rangeText(t, field) })}`
         : help,
-      // A touch row that already reads the layer's name does not repeat it.
-      under:
-        touch && summary === t(`next.posting.layer.${layer}`)
-          ? undefined
-          : t(`next.posting.layer.${layer}`),
+      // A touch row that already reads the value does not repeat it.
+      under: touch && layer !== "JOB" ? layerName : source,
       control: {
         kind: "custom",
         summary,

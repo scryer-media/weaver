@@ -159,6 +159,14 @@ impl PostingQuery {
         ))
     }
 
+    /// Weaver's own posting values: what a setting no layer sets resolves
+    /// to. Newsgroups, From, the domain and the lane count are null: the
+    /// first three have none, and by default every connection is used.
+    #[graphql(guard = "ReadGuard")]
+    async fn posting_built_in(&self) -> PostingSettingsGql {
+        weaver_server_core::posting::store::built_in().into()
+    }
+
     /// What a torrent job would make: its files listed and its pieces laid
     /// out, nothing hashed or saved. Refused as `createTorrentJob` would
     /// refuse it, and with `TORRENTS_DISABLED` while torrents are off.

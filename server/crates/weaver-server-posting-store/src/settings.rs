@@ -369,6 +369,42 @@ pub fn resolve(
     })
 }
 
+// Weaver's own value for every setting that has one, as `resolve` gives it
+// under empty layers. Newsgroups, From and the domain have none, and the lane
+// count has none to show: every connection is used.
+pub fn built_in() -> PostingSettings {
+    let named = PostingSettings {
+        groups: Some(Vec::new()),
+        from: Some(String::new()),
+        ..PostingSettings::default()
+    };
+    let empty = PostingSettings::default();
+    let Ok(resolved) = resolve(&named, &empty, &empty) else {
+        return empty;
+    };
+    PostingSettings {
+        groups: None,
+        from: None,
+        domain: None,
+        obfuscation: Some(resolved.obfuscation.value),
+        article_bytes: Some(resolved.article_bytes.value),
+        line_length: Some(resolved.line_length.value),
+        check: Some(resolved.check.value),
+        check_delay_ms: Some(resolved.check_delay_ms.value),
+        rejected_retries: Some(resolved.rejected_retries.value),
+        rejected_reposts: Some(resolved.rejected_reposts.value),
+        check_tries: Some(resolved.check_tries.value),
+        recheck_delay_ms: Some(resolved.recheck_delay_ms.value),
+        missing_reposts: Some(resolved.missing_reposts.value),
+        resends: Some(resolved.resends.value),
+        busy_retry_ms: Some(resolved.busy_retry_ms.value),
+        recovery: Some(resolved.recovery.value),
+        lane_count: None,
+        packaging: Some(resolved.packaging.value),
+        compress: Some(resolved.compress.value),
+    }
+}
+
 impl ResolvedSettings {
     // The engine's settings: these values with `seed` and the job's date.
     pub fn job_settings(&self, seed: JobSeed, date_unix: u64) -> JobSettings {
@@ -591,5 +627,34 @@ mod tests {
                 format!(r#"{{"version":1,"recovery":"{stored}"}}"#)
             );
         }
+    }
+
+    // The built-in values are what a job that sets nothing but its
+    // newsgroups and From resolves to.
+    #[test]
+    fn built_in_values_are_what_empty_layers_resolve_to() {
+        let named = PostingSettings {
+            groups: Some(vec!["alt.binaries.test".into()]),
+            from: Some("poster@example.com".into()),
+            ..PostingSettings::default()
+        };
+        let empty = PostingSettings::default();
+        let resolved = resolve(&named, &empty, &empty).unwrap();
+        let built_in = built_in();
+        assert_eq!(built_in.groups, None);
+        assert_eq!(built_in.from, None);
+        assert_eq!(built_in.domain, None);
+        assert_eq!(built_in.lane_count, None);
+        assert_eq!(built_in.article_bytes, Some(resolved.article_bytes.value));
+        assert_eq!(built_in.check, Some(resolved.check.value));
+        assert_eq!(built_in.recovery, Some(resolved.recovery.value));
+        assert_eq!(built_in.packaging, Some(resolved.packaging.value));
+        // Under that layer the job still resolves to the same values.
+        let mut job = built_in.clone();
+        job.groups = named.groups.clone();
+        job.from = named.from.clone();
+        let over = resolve(&job, &empty, &empty).unwrap();
+        assert_eq!(over.article_bytes.value, resolved.article_bytes.value);
+        assert_eq!(over.busy_retry_ms.value, resolved.busy_retry_ms.value);
     }
 }

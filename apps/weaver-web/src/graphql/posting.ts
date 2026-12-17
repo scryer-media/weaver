@@ -268,6 +268,16 @@ export const REMOVE_UPLOAD_JOB_MUTATION = gql`
   }
 `;
 
+/** Weaver's own posting values, for what a field no layer sets resolves to. */
+export const POSTING_BUILT_IN_QUERY = gql`
+  query PostingBuiltIn {
+    postingBuiltIn {
+      ...PostingSettingsLayerFields
+    }
+  }
+  ${POSTING_SETTINGS_FIELDS}
+`;
+
 /** The saved defaults and profiles a new job's settings are taken from. */
 export const POSTING_LAYERS_QUERY = gql`
   query PostingLayers {
