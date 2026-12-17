@@ -2065,6 +2065,29 @@ async fn cancel_deletes_the_recorded_staging_after_the_setting_changes() {
     service.shutdown().await;
 }
 
+// An output write cut short leaves no temporary file: the job records no
+// path for it, so nothing else would delete it.
+#[test]
+fn a_failed_output_write_leaves_no_part_file() {
+    let data = temp();
+    let path = crate::files::nzb_path(data.path(), 1);
+    let failed = crate::files::write_atomic_by(data.path(), &path, b"<nzb/>", |file, nzb| {
+        std::io::Write::write_all(file, &nzb[..2])?;
+        Err(std::io::Error::other("disk full"))
+    });
+    assert!(failed.is_err());
+    let parent = path.parent().unwrap();
+    let left: Vec<_> = std::fs::read_dir(parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    let (written, len, _) = crate::write_atomic(data.path(), &path, b"<nzb/>").unwrap();
+    assert_eq!((written.as_str(), len), (path.to_str().unwrap(), 6));
+    assert_eq!(std::fs::read(&path).unwrap(), b"<nzb/>");
+}
+
 // A job's staging cleanup, on settle, remove and restart, removes its PAR3
 // work folder whole and its PAR2 stage files, and nothing in staging the job
 // does not own.

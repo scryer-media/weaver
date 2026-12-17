@@ -56,17 +56,28 @@ pub fn write_atomic(
     path: &Path,
     nzb: &[u8],
 ) -> std::io::Result<(String, u64, [u8; 32])> {
+    write_atomic_by(data_dir, path, nzb, |file, nzb| file.write_all(nzb))
+}
+
+// `write_atomic`, with `write` putting the bytes in the temporary file.
+pub(crate) fn write_atomic_by(
+    data_dir: &Path,
+    path: &Path,
+    nzb: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<(String, u64, [u8; 32])> {
     let parent = path.parent().unwrap_or(data_dir);
     std::fs::create_dir_all(parent)?;
     let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
     temp_name.push(".part");
     let temp = parent.join(temp_name);
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(nzb)?;
-        file.sync_all()?;
-    }
-    if let Err(error) = std::fs::rename(&temp, path) {
+    // A write cut short leaves no temporary file behind: the job records
+    // no path for it, so nothing else would delete it.
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        write(&mut file, nzb)?;
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temp, path)) {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
