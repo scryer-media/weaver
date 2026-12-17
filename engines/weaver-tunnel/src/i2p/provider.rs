@@ -13,7 +13,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{
         Arc, Mutex as SyncMutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -21,7 +21,7 @@ use tokio::{
     io::AsyncBufReadExt,
     sync::{Mutex, mpsc, oneshot, watch},
     task::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -54,6 +54,20 @@ pub const FULL_DESTINATION: usize = 516;
 // Lookups waiting their turn on the control connection.
 const LOOKUP_QUEUE: usize = 64;
 
+/// The wait before a session is asked for again after one failed to come
+/// up. It doubles with each failure in a row, to ten times this, and starts
+/// over once a session is up.
+pub const SESSION_RETRY_FIRST: Duration = Duration::from_secs(5);
+
+/// The session a leg holds: its destination, and which of the leg's
+/// sessions it is. Each new session has a new destination and a higher
+/// generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalSession {
+    pub generation: u64,
+    pub destination: Destination,
+}
+
 /// Where an I2P router's SAM bridge listens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SamBridge {
@@ -77,7 +91,8 @@ struct Shared {
     establishing: Mutex<Backoff>,
     names: SyncMutex<NameCache>,
     // The destination of the session up, `None` while none is.
-    published: watch::Sender<Option<Destination>>,
+    published: watch::Sender<Option<LocalSession>>,
+    generations: AtomicU64,
     shut: AtomicBool,
 }
 
@@ -88,6 +103,7 @@ struct Backoff {
 }
 
 struct Session {
+    generation: u64,
     id: String,
     me: Destination,
     lookups: mpsc::Sender<Lookup>,
@@ -214,6 +230,7 @@ impl I2pTunnelProvider {
                 establishing: Mutex::new(Backoff::default()),
                 names: SyncMutex::new(NameCache::default()),
                 published: watch::Sender::new(None),
+                generations: AtomicU64::new(0),
                 shut: AtomicBool::new(false),
             }),
         }
@@ -229,10 +246,10 @@ impl I2pTunnelProvider {
         self.local_destination().map(|me| me.hash())
     }
 
-    /// The session's destination as it changes: a new one each time a
-    /// session comes up (every session has a new destination), `None` when
-    /// it ends. What is announced for the leg follows this.
-    pub fn destination_changes(&self) -> watch::Receiver<Option<Destination>> {
+    /// The session as it changes: a new one, with a new destination, each
+    /// time a session comes up, and `None` when it ends. What is announced
+    /// for the leg follows this.
+    pub fn destination_changes(&self) -> watch::Receiver<Option<LocalSession>> {
         self.shared.published.subscribe()
     }
 
@@ -352,14 +369,20 @@ impl Shared {
                     destination = ?session.me.hash(),
                     "I2P session up"
                 );
-                let me = session.me.clone();
+                let up = LocalSession {
+                    generation: session.generation,
+                    destination: session.me.clone(),
+                };
                 *lock(&self.current) = Some(session);
-                self.published.send_replace(Some(me));
+                self.published.send_replace(Some(up));
                 Ok(())
             }
             Err(error) => {
                 backoff.failures = backoff.failures.saturating_add(1);
-                backoff.retry_at = Some(Instant::now() + crate::pipe::cooldown(backoff.failures));
+                backoff.retry_at = Some(
+                    Instant::now()
+                        + crate::pipe::cooldown_from(SESSION_RETRY_FIRST, backoff.failures),
+                );
                 tracing::debug!(bridge = %self.describe(), %error, "I2P session did not come up");
                 Err(error)
             }
@@ -369,7 +392,11 @@ impl Shared {
     // HELLO, SESSION CREATE, then NAMING LOOKUP NAME=ME for the session's
     // own destination, all on the control connection, as libtorrent's
     // `i2p_connection::open` and `on_sam_connect` do.
+    //
+    // A failure drops the connection, which closes it: a bridge that
+    // refused a command and kept its end open holds nothing of the leg.
     async fn establish(&self) -> Result<Arc<Session>, TunnelError> {
+        let generation = self.generations.fetch_add(1, Ordering::AcqRel) + 1;
         let mut conn = self.open().await?;
         // libtorrent's session id: 20 random bytes in hex.
         let id: String = random_bytes::<20>()
@@ -392,11 +419,13 @@ impl Shared {
         let (lookups, requests) = mpsc::channel(LOOKUP_QUEUE);
         let ended = Ended {
             published: self.published.clone(),
-            me: me.clone(),
+            generation,
+            me: me.hash(),
         };
         let control =
             tokio::spawn(control(conn, requests, alive, ended, self.describe())).abort_handle();
         Ok(Arc::new(Session {
+            generation,
             id,
             me,
             lookups,
@@ -410,7 +439,7 @@ impl Shared {
     fn close(&self) {
         if let Some(session) = lock(&self.current).take() {
             session.control.abort();
-            self.published.send_replace(None);
+            unpublish(&self.published, session.generation);
         }
     }
 
@@ -515,22 +544,31 @@ async fn lookup_on(conn: &mut Connection, name: &str) -> Result<Destination, Sam
     }
 }
 
-// Takes a session's destination down from what is published when its
-// control connection ends, however it ends; a later session's stays.
+// Takes session `generation` down from what is published. A later
+// session's stays: a late end of an old session never touches it.
+fn unpublish(published: &watch::Sender<Option<LocalSession>>, generation: u64) {
+    published.send_if_modified(|published| {
+        let mine = published
+            .as_ref()
+            .is_some_and(|up| up.generation == generation);
+        if mine {
+            *published = None;
+        }
+        mine
+    });
+}
+
+// Unpublishes its session when the control connection ends, however it
+// ends.
 struct Ended {
-    published: watch::Sender<Option<Destination>>,
-    me: Destination,
+    published: watch::Sender<Option<LocalSession>>,
+    generation: u64,
+    me: DestinationHash,
 }
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        self.published.send_if_modified(|published| {
-            let mine = published.as_ref() == Some(&self.me);
-            if mine {
-                *published = None;
-            }
-            mine
-        });
+        unpublish(&self.published, self.generation);
     }
 }
 
@@ -546,7 +584,7 @@ async fn control(
     ended: Ended,
     bridge: String,
 ) {
-    let me = ended.me.hash();
+    let me = ended.me;
     loop {
         tokio::select! {
             request = requests.recv() => {

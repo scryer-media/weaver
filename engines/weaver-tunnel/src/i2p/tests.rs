@@ -27,6 +27,10 @@ fn leg_with(bridge: &SamBridgeDouble, options: I2pSessionOptions) -> I2pTunnelPr
     )
 }
 
+fn retry(failures: u32) -> std::time::Duration {
+    crate::pipe::cooldown_from(SESSION_RETRY_FIRST, failures)
+}
+
 fn connects(bridge: &SamBridgeDouble) -> usize {
     bridge.state(|state| state.connects().len())
 }
@@ -456,14 +460,18 @@ async fn a_failed_session_backs_off_before_trying_again() {
     let error = leg.prepare().await.unwrap_err();
     assert!(error.to_string().contains("I2P_ERROR"), "{error}");
     assert_eq!(connects(&bridge), 1);
+    // The bridge kept its end open; the leg closed its own.
+    bridge
+        .wait_for(|state| state.closed_after_refusal() == 1)
+        .await;
 
     // Within the cooldown, prepare fails at once and sends nothing.
     assert!(leg.prepare().await.is_err());
-    tokio::time::advance(crate::pipe::cooldown(1) / 2).await;
+    tokio::time::advance(retry(1) / 2).await;
     assert!(leg.prepare().await.is_err());
     assert_eq!(connects(&bridge), 1);
 
-    tokio::time::advance(crate::pipe::cooldown(1)).await;
+    tokio::time::advance(retry(1)).await;
     leg.prepare().await.unwrap();
     assert_eq!(connects(&bridge), 2);
     leg.shutdown().await;
@@ -475,17 +483,28 @@ async fn backoff_grows_with_each_failure() {
     bridge.set_reachable(false);
     let leg = leg(&bridge);
     assert!(leg.prepare().await.is_err());
-    tokio::time::advance(crate::pipe::cooldown(1)).await;
+    tokio::time::advance(retry(1)).await;
     assert!(leg.prepare().await.is_err());
     assert_eq!(connects(&bridge), 2);
     // The second failure waits longer than the first.
-    tokio::time::advance(crate::pipe::cooldown(1)).await;
+    tokio::time::advance(retry(1)).await;
     assert!(leg.prepare().await.is_err());
     assert_eq!(connects(&bridge), 2);
     bridge.set_reachable(true);
-    tokio::time::advance(crate::pipe::cooldown(2) - crate::pipe::cooldown(1)).await;
+    tokio::time::advance(retry(2) - retry(1)).await;
     leg.prepare().await.unwrap();
     assert_eq!(connects(&bridge), 3);
+    assert_eq!(retry(1), SESSION_RETRY_FIRST);
+    assert_eq!(retry(30), SESSION_RETRY_FIRST * 10);
+
+    // A session that came up starts the ladder over.
+    bridge.set_reachable(false);
+    bridge.drop_sessions();
+    leg.session_ended().await;
+    assert!(leg.prepare().await.is_err());
+    bridge.set_reachable(true);
+    tokio::time::advance(retry(1)).await;
+    leg.prepare().await.unwrap();
     leg.shutdown().await;
 }
 
@@ -759,7 +778,7 @@ async fn a_new_session_publishes_its_new_destination() {
         .unwrap()
         .clone()
         .unwrap();
-    assert_eq!(Some(first.clone()), leg.local_destination());
+    assert_eq!(Some(first.destination.clone()), leg.local_destination());
 
     bridge.drop_sessions();
     changes.wait_for(Option::is_none).await.unwrap();
@@ -771,10 +790,210 @@ async fn a_new_session_publishes_its_new_destination() {
         .unwrap()
         .clone()
         .unwrap();
-    assert_ne!(first, second);
-    assert_eq!(Some(second), leg.local_destination());
+    assert_ne!(first.destination, second.destination);
+    assert!(second.generation > first.generation);
+    assert_eq!(Some(second.destination), leg.local_destination());
 
     leg.retire().await;
     changes.wait_for(Option::is_none).await.unwrap();
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn quoted_replies_are_read() {
+    let bridge = SamBridgeDouble::new();
+    bridge.set_quoted(true);
+    let tracker = destination(8);
+    bridge.add_name("tracker.i2p", tracker.clone());
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    assert_eq!(leg.local_hash(), Some(destination(1).hash()));
+    assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), tracker);
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lookup_answer_without_a_value_is_never_the_name() {
+    for reply in [
+        "NAMING REPLY RESULT=OK NAME=tracker.i2p",
+        "NAMING REPLY RESULT=OK NAME=tracker.i2p VALUE=",
+        "NAMING REPLY RESULT=OK NAME=tracker.i2p VALUE=\"\"",
+    ] {
+        let bridge = SamBridgeDouble::new();
+        let leg = leg(&bridge);
+        leg.prepare().await.unwrap();
+        bridge.script(SamCommand::NamingLookup, Scripted::Line(reply.into()));
+        assert!(leg.lookup("tracker.i2p").await.is_err(), "{reply}");
+        // Nothing was cached for it.
+        bridge.add_name("tracker.i2p", destination(9));
+        leg.session_ended().await;
+        leg.prepare().await.unwrap();
+        assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), destination(9));
+        leg.shutdown().await;
+    }
+    // Nor is the session's own destination taken from one.
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    bridge.script(
+        SamCommand::NamingLookup,
+        Scripted::Line("NAMING REPLY RESULT=OK NAME=ME".into()),
+    );
+    assert!(leg.prepare().await.is_err());
+    assert!(leg.local_destination().is_none());
+}
+
+#[tokio::test]
+async fn a_lookup_answer_that_is_not_a_destination_fails_that_lookup() {
+    let bridge = SamBridgeDouble::new();
+    bridge.add_name("good.i2p", destination(60));
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    let short = base64_encode(&[7u8; 386]);
+    let long_cert = {
+        let mut bytes = base64_decode(destination(61).as_base64()).unwrap();
+        bytes.push(0);
+        base64_encode(&bytes)
+    };
+    for value in ["not+i2p/base64", short.as_str(), long_cert.as_str()] {
+        bridge.script(
+            SamCommand::NamingLookup,
+            Scripted::Line(format!("NAMING REPLY RESULT=OK NAME=bad.i2p VALUE={value}")),
+        );
+        assert!(leg.lookup("bad.i2p").await.is_err(), "{value}");
+    }
+    // The session is still up and answers the next.
+    assert_eq!(leg.lookup("good.i2p").await.unwrap(), destination(60));
+    assert_eq!(connects(&bridge), 1);
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_hello_leaves_nothing_behind() {
+    let bridge = SamBridgeDouble::new();
+    bridge.script(SamCommand::Hello, Scripted::Result("I2P_ERROR".into()));
+    let leg = leg(&bridge);
+    assert!(leg.prepare().await.is_err());
+    bridge
+        .wait_for(|state| state.closed_after_refusal() == 1)
+        .await;
+    // No session: a lookup fails at once, unsent.
+    assert!(leg.lookup("tracker.i2p").await.is_err());
+    assert!(commands_like(&bridge, "NAMING LOOKUP").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_hello_does_not_block_the_next_session() {
+    let bridge = SamBridgeDouble::new();
+    bridge.script(SamCommand::Hello, Scripted::Result("I2P_ERROR".into()));
+    let leg = leg(&bridge);
+    assert!(leg.prepare().await.is_err());
+    tokio::time::advance(retry(1)).await;
+    leg.prepare().await.unwrap();
+    assert!(leg.local_destination().is_some());
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn queued_lookups_fail_when_the_control_connection_ends() {
+    let bridge = SamBridgeDouble::new();
+    for name in ["a.i2p", "b.i2p", "c.i2p"] {
+        bridge.add_name(name, destination(70));
+    }
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    // The first lookup is answered by the bridge closing the connection.
+    bridge.script(SamCommand::NamingLookup, Scripted::Raw(Vec::new()));
+    let (a, b, c) = tokio::join!(
+        leg.lookup("a.i2p"),
+        leg.lookup("b.i2p"),
+        leg.lookup("c.i2p")
+    );
+    assert!(a.is_err() && b.is_err() && c.is_err(), "{a:?} {b:?} {c:?}");
+    leg.session_ended().await;
+    assert!(leg.local_destination().is_none());
+    // With no session, a lookup fails at once.
+    assert!(leg.lookup("a.i2p").await.is_err());
+}
+
+#[tokio::test]
+async fn a_held_lookup_fails_when_the_session_is_dropped() {
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
+    let held = tokio::spawn({
+        let leg = leg.clone();
+        async move { leg.lookup("slow.i2p").await }
+    });
+    let queued = tokio::spawn({
+        let leg = leg.clone();
+        async move {
+            // Behind the held one on the control connection.
+            leg.lookup("other.i2p").await
+        }
+    });
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
+        })
+        .await;
+    bridge.drop_sessions();
+    assert!(held.await.unwrap().is_err());
+    assert!(queued.await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn a_late_end_of_a_replaced_session_leaves_the_new_one_alone() {
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    let old = bridge.state(|state| state.session_ids());
+    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
+    let held = tokio::spawn({
+        let leg = leg.clone();
+        async move { leg.lookup("slow.i2p").await }
+    });
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
+        })
+        .await;
+    // Replacing the session closes the old control connection.
+    leg.retire().await;
+    bridge
+        .wait_for(|state| state.session_ids().iter().all(|id| !old.contains(id)))
+        .await;
+    leg.prepare().await.unwrap();
+    let new = leg.destination_changes().borrow().clone().unwrap();
+    // The old session's lookup ends, and nothing of it reaches the new one.
+    assert!(held.await.unwrap().is_err());
+    assert_eq!(
+        leg.destination_changes().borrow().clone(),
+        Some(new.clone())
+    );
+    assert_eq!(leg.local_destination(), Some(new.destination.clone()));
+    bridge.add_name("next.i2p", destination(80));
+    assert_eq!(leg.lookup("next.i2p").await.unwrap(), destination(80));
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_over_long_lookup_fails_alone() {
+    let bridge = SamBridgeDouble::new();
+    bridge.add_name("bar.i2p", destination(90));
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    let long = format!("{}.i2p", "a".repeat(2000));
+    let (long, bar) = tokio::join!(leg.lookup(&long), leg.lookup("bar.i2p"));
+    assert!(matches!(long, Err(TunnelError::Dial { .. })));
+    assert_eq!(bar.unwrap(), destination(90));
+    assert!(commands_like(&bridge, "NAMING LOOKUP NAME=aaaa").is_empty());
+    assert!(leg.local_destination().is_some());
     leg.shutdown().await;
 }

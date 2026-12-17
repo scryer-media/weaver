@@ -13,7 +13,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream},
     sync::watch,
 };
 
@@ -22,6 +22,18 @@ use crate::{
     TunnelError,
     endpoint::{EndpointStream, EndpointTransport},
 };
+
+// `K=V K2=V2` as `K="V" K2="V2"`.
+fn quote(fields: &str) -> String {
+    fields
+        .split(' ')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, value)) => format!("{name}=\"{value}\""),
+            None => pair.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 // The in-memory pipe each bridge connection rides.
 const PIPE: usize = 64 * 1024;
@@ -56,11 +68,17 @@ pub enum SamCommand {
 /// A reply a test puts in place of the bridge's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scripted {
-    /// The command's reply line with `RESULT=` this. The connection then
-    /// closes.
+    /// The command's reply line with `RESULT=` this. The bridge then keeps
+    /// the connection open and reads on until the client closes it, as a
+    /// router does after an error reply.
     Result(String),
     /// These bytes, as they are. The connection then closes.
     Raw(Vec<u8>),
+    /// This line, with its `\n` added, in place of the reply. The
+    /// connection then carries on as after its own reply.
+    Line(String),
+    /// No reply. The connection carries on, the command unanswered.
+    Hold,
 }
 
 /// What the bridge has seen and holds.
@@ -72,6 +90,8 @@ pub struct BridgeState {
     names: HashMap<String, Destination>,
     scripted: Vec<(SamCommand, Scripted)>,
     unreachable: bool,
+    quoted: bool,
+    closed_after_refusal: usize,
     next_seed: u32,
 }
 
@@ -90,6 +110,10 @@ impl BridgeState {
     /// Every command line the bridge read, in order, without its `\n`.
     pub fn commands(&self) -> &[String] {
         &self.commands
+    }
+    /// Connections the client closed after a scripted `Result` refusal.
+    pub fn closed_after_refusal(&self) -> usize {
+        self.closed_after_refusal
     }
     /// The ids of the sessions the bridge holds.
     pub fn session_ids(&self) -> Vec<String> {
@@ -191,6 +215,12 @@ impl SamBridgeDouble {
             .send_modify(|state| state.scripted.push((command, reply)));
     }
 
+    /// Sends every value of its own replies double-quoted while true, as
+    /// a bridge may.
+    pub fn set_quoted(&self, quoted: bool) {
+        self.state.send_modify(|state| state.quoted = quoted);
+    }
+
     /// Refuses new connections while false.
     pub fn set_reachable(&self, reachable: bool) {
         self.state
@@ -280,11 +310,23 @@ impl SamBridgeDouble {
             script.is_some()
         });
         let (bytes, open) = match script {
+            None if self.state(|state| state.quoted) => {
+                (format!("{words} {}\n", quote(fields)).into_bytes(), true)
+            }
             None => (format!("{words} {fields}\n").into_bytes(), true),
             Some(Scripted::Result(result)) => {
-                (format!("{words} RESULT={result}\n").into_bytes(), false)
+                let line = format!("{words} RESULT={result}\n");
+                if conn.get_mut().write_all(line.as_bytes()).await.is_ok() {
+                    let mut rest = Vec::new();
+                    let _ = conn.read_to_end(&mut rest).await;
+                    self.state
+                        .send_modify(|state| state.closed_after_refusal += 1);
+                }
+                return false;
             }
             Some(Scripted::Raw(bytes)) => (bytes, false),
+            Some(Scripted::Line(line)) => (format!("{line}\n").into_bytes(), true),
+            Some(Scripted::Hold) => return true,
         };
         let written = conn.get_mut().write_all(&bytes).await.is_ok();
         written && open
