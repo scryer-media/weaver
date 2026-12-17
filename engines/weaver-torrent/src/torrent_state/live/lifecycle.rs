@@ -100,6 +100,7 @@ impl TorrentStateLive {
             peer_semaphore: Arc::new(Semaphore::new(peer_limit)),
             peer_limit,
             places: Mutex::new(HashMap::new()),
+            places_changed: Notify::new(),
             tcp_wants: Default::default(),
             new_pieces_notify: Notify::new(),
             room_notify: Arc::new(Notify::new()),
@@ -224,6 +225,15 @@ impl TorrentStateLive {
             format!("[{}]upload_scheduler", state.shared.id),
             state.clone().task_upload_scheduler(upload_turns_rx),
         );
+
+        // The torrent's I2P PEX message is built each minute of the run.
+        if state.i2p_pex.is_some() {
+            state.spawn(
+                debug_span!(parent: state.shared.span.clone(), "i2p_pex_tick"),
+                format!("[{}]i2p_pex_tick", state.shared.id),
+                Self::task_tick_i2p_pex(Arc::downgrade(&state)),
+            );
+        }
 
         state.spawn(
             debug_span!(parent: state.shared.span.clone(), "web_seeds"),

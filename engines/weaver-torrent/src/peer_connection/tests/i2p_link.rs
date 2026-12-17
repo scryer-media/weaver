@@ -12,7 +12,9 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::{HASH, Quiet, Unanswered, connection};
+use crate::buffers::ByteBuf;
 use crate::core::hash_id::{Id20, InfoHashes};
+use crate::core::lengths::ChunkInfo;
 use crate::i2p::I2pTransport;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::mse::EncryptionPolicy;
@@ -21,8 +23,13 @@ use crate::peer_book::{PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_connection::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_READ_WRITE_TIMEOUT, PeerConnection,
 };
+use crate::peer_connection::{PeerConnectionHandler, WriterRequest};
 use crate::peer_protocol::Handshake;
+use crate::peer_protocol::Message;
+use crate::peer_protocol::extended::handshake::ExtendedHandshake;
+use crate::peer_protocol::extended::i2p_pex::I2pPex;
 use crate::spawn_utils::BlockingSpawner;
+use crate::stream_connect::ConnectionKind;
 use crate::stream_connect::{StreamConnector, StreamConnectorArgs};
 use crate::{Error, peer_connection::PeerConnectionOptions};
 
@@ -33,6 +40,16 @@ async fn over_i2p(
     theirs: &Arc<FakeEndpoint>,
     encryption: EncryptionPolicy,
 ) -> PeerConnection<Quiet> {
+    over_i2p_to(ours, theirs, encryption, Quiet).await
+}
+
+/// [`over_i2p`], its messages handed to `handler`.
+async fn over_i2p_to<H: PeerConnectionHandler + Send>(
+    ours: &Arc<FakeEndpoint>,
+    theirs: &Arc<FakeEndpoint>,
+    encryption: EncryptionPolicy,
+    handler: H,
+) -> PeerConnection<H> {
     let i2p = Arc::new(I2pTransport::new(
         Arc::clone(ours) as Arc<dyn I2pEndpoint>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
@@ -53,7 +70,7 @@ async fn over_i2p(
             v2: None,
         },
         Id20::new([1; 20]),
-        Quiet,
+        handler,
         Some(PeerConnectionOptions::default()),
         BlockingSpawner::new(1),
         Arc::new(connector),
@@ -258,4 +275,95 @@ async fn an_i2p_link_tries_the_plain_handshake_first() {
         tcp.abort();
         assert_eq!(first.starts_with(PLAIN), plain, "{policy:?}");
     }
+}
+
+/// A handler that rings `named` as the peer's extension handshake is taken:
+/// the ids it names are ours to address from then on.
+struct Named(Arc<tokio::sync::Notify>);
+
+impl PeerConnectionHandler for Named {
+    fn should_send_bitfield(&self) -> bool {
+        false
+    }
+    fn serialize_bitfield_message_to_buf(&self, _: &mut [u8]) -> anyhow::Result<usize> {
+        Ok(0)
+    }
+    fn on_handshake(&self, _: Handshake, _: ConnectionKind, _: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn on_extended_handshake(&self, _: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
+        self.0.notify_one();
+        Ok(())
+    }
+    async fn on_received_message(&self, _: Message<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn on_uploaded_bytes(&self, _: u32) {}
+    fn read_chunk(&self, _: &ChunkInfo, _: &mut [u8]) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// The next frame `read` carries that starts with `prefix`, past any other.
+async fn frame_starting(read: &mut BoxAsyncReadVectored, prefix: &[u8]) -> Vec<u8> {
+    loop {
+        let len = read.read_u32().await.unwrap() as usize;
+        let mut frame = vec![0; len];
+        read.read_exact(&mut frame).await.unwrap();
+        if frame.starts_with(prefix) {
+            return frame;
+        }
+    }
+}
+
+// libtorrent v2.1.2 src/i2p_pex.cpp:297-316 sends an I2P PEX message of any
+// length. One longer than the writer's buffer goes out whole, as its frame
+// says, and the messages behind it follow.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
+    let (a, b) = FakeI2p::pair();
+    let named = Arc::new(tokio::sync::Notify::new());
+    let connection = over_i2p_to(
+        &a,
+        &b,
+        EncryptionPolicy::Disabled,
+        Named(Arc::clone(&named)),
+    )
+    .await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move { connection.manage_peer_outgoing(rx).await });
+    let (mut read, mut write) = taken(&b).await;
+    let mut first = vec![0; 68];
+    read.read_exact(&mut first).await.unwrap();
+    let mut ours = [0; 68];
+    let len =
+        Handshake::new(Id20::new(HASH), Id20::new([2; 20])).serialize_unchecked_len(&mut ours);
+    write.write_all(&ours[..len]).await.unwrap();
+    extension_handshake(&mut read).await;
+    // The peer names i2p_pex as 7.
+    let theirs = b"d1:md7:i2p_pexi7eee";
+    write.write_u32(theirs.len() as u32 + 2).await.unwrap();
+    write.write_all(&[20, 0]).await.unwrap();
+    write.write_all(theirs).await.unwrap();
+    named.notified().await;
+
+    let peer = |n: u32| crate::peer_book::I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap());
+    let long = I2pPex::new((0..50).map(peer), (1000..3000).map(peer));
+    assert!(
+        long.frame_len()
+            > crate::peer_protocol::max_frame_len(None)
+                + crate::peer_protocol::PIECE_MESSAGE_DEFAULT_LEN
+    );
+    let short = I2pPex::new([peer(1)], []);
+    for msg in [&long, &short] {
+        tx.send(WriterRequest::I2pPex(msg.clone())).unwrap();
+    }
+    for msg in [&long, &short] {
+        let frame = frame_starting(&mut read, &[20, 7]).await;
+        let mut body = Vec::new();
+        crate::bencode::bencode_serialize_to_writer(msg.as_borrowed(), &mut body).unwrap();
+        assert_eq!(frame.len() + 4, msg.frame_len());
+        assert_eq!(frame[2..], body[..]);
+    }
+    task.abort();
 }

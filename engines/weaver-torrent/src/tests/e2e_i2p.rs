@@ -270,3 +270,140 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
     leecher.stop().await;
     tracker_task.abort();
 }
+
+/// Resolves once `live` holds exactly one connection, live.
+async fn one_live_link(live: &crate::torrent_state::TorrentStateLive) {
+    let peers = live.peer_states();
+    loop {
+        let changed = peers.live_changed.notified();
+        let placed = live.places_changed.notified();
+        tokio::pin!(changed, placed);
+        changed.as_mut().enable();
+        placed.as_mut().enable();
+        if peers.stats().live_i2p == 1 && live.connection_count() == 1 {
+            return;
+        }
+        tokio::select! {
+            () = changed => {}
+            () = placed => {}
+        }
+    }
+}
+
+// Two sessions that dial each other over I2P at once, both dials held until
+// both are in flight, end with one link between them, the same on both
+// sides: the dial of the side whose destination is the smaller, which
+// refuses the other's dial while its own is being set up. Run with the
+// destinations both ways round.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
+    for (seed_a, seed_b) in [(1, 2), (2, 1)] {
+        let net = FakeI2p::default();
+        let (end_a, end_b) = (net.endpoint(seed_a), net.endpoint(seed_b));
+        let (hash_a, hash_b) = (end_a.hash().unwrap(), end_b.hash().unwrap());
+        let route = |endpoint: &Arc<FakeEndpoint>| {
+            Arc::new(I2pRoute {
+                endpoint: Arc::clone(endpoint),
+                connect_tcp: AtomicUsize::new(0),
+            })
+        };
+        // Each side's tracker names the other side.
+        let (tracker_a, task_a) = tracker(hash_b).await;
+        let (tracker_b, task_b) = tracker(hash_a).await;
+        let clients = |tracker| {
+            Arc::new(ToTracker {
+                tracker,
+                asked: Mutex::default(),
+            })
+        };
+        let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let a = session(&dir_a, &route(&end_a), &clients(tracker_a)).await;
+        let b = session(&dir_b, &route(&end_b), &clients(tracker_b)).await;
+        let (smaller, larger) = if hash_a.0 < hash_b.0 {
+            (&end_a, &end_b)
+        } else {
+            (&end_b, &end_a)
+        };
+        end_a.hold_connects();
+        end_b.hold_connects();
+        // The larger side takes the smaller's dial only once the smaller
+        // refused its own: else the smaller's dial could be answered and go
+        // live first, and the larger's dial, arriving after, replace it.
+        larger.hold_accepts();
+
+        let torrent = TestTorrent::new("e2e_i2p_both_dial", 16 * 1024, 1024)
+            .await
+            .unwrap();
+        let options = || AddTorrentOptions {
+            trackers: Some(vec![TRACKER.to_owned()]),
+            ..Default::default()
+        };
+        let (storage_a, storage_b) = (
+            MemoryStorageFactory::default(),
+            MemoryStorageFactory::default(),
+        );
+        let on_a = add(&a, &torrent, &storage_a, options()).await;
+        let on_b = add(&b, &torrent, &storage_b, options()).await;
+        end_a.connects_held(1).await;
+        end_b.connects_held(1).await;
+        end_a.release_connects();
+        end_b.release_connects();
+
+        let (live_small, live_large, small_hash, large_hash, small_session, large_session) =
+            if smaller.hash() == Some(hash_a) {
+                (
+                    on_a.live().unwrap(),
+                    on_b.live().unwrap(),
+                    hash_a,
+                    hash_b,
+                    &a,
+                    &b,
+                )
+            } else {
+                (
+                    on_b.live().unwrap(),
+                    on_a.live().unwrap(),
+                    hash_b,
+                    hash_a,
+                    &b,
+                    &a,
+                )
+            };
+        // The smaller refused the larger's dial, which ended.
+        loop {
+            let placed = live_large.places_changed.notified();
+            tokio::pin!(placed);
+            placed.as_mut().enable();
+            if live_large.connection_count() == 0 {
+                break;
+            }
+            placed.await;
+        }
+        larger.release_accepts();
+        one_live_link(&live_small).await;
+        one_live_link(&live_large).await;
+
+        let held = |live: &crate::torrent_state::TorrentStateLive, other: I2pHash| {
+            let handle = live.shared.connector.i2p().unwrap().intern(other).unwrap();
+            live.peer_states().with_peer(handle, |p| p.held()).flatten()
+        };
+        use crate::session_stats::incoming::Held;
+        assert_eq!(
+            held(&live_small, large_hash),
+            Some(Held::Ours),
+            "{seed_a} {seed_b}"
+        );
+        assert_eq!(
+            held(&live_large, small_hash),
+            Some(Held::Theirs),
+            "{seed_a} {seed_b}"
+        );
+        assert_eq!(smaller.connects.load(Ordering::SeqCst), 1);
+        assert_eq!(larger.accepted.load(Ordering::SeqCst), 1);
+
+        small_session.stop().await;
+        large_session.stop().await;
+        task_a.abort();
+        task_b.abort();
+    }
+}

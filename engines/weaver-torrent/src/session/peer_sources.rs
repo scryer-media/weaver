@@ -89,7 +89,7 @@ pub(crate) struct Networks {
     dht: bool,
     lsd: bool,
     pex: bool,
-    /// It may exchange peers with its I2P peers (libtorrent RC_2_1
+    /// It may exchange peers with its I2P peers (libtorrent v2.1.2
     /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
     /// is not private).
     i2p_pex: bool,
@@ -152,7 +152,7 @@ impl Networks {
     /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
     /// sends it to no local network (2810), and adds no peer exchange to it
     /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
-    /// either (src/i2p_pex.cpp:427-434, RC_2_1); [`Self::of`] gives the
+    /// either (v2.1.2 src/i2p_pex.cpp:427-434); [`Self::of`] gives the
     /// public one its I2P peer exchange.
     pub(crate) const I2P: Self = Self {
         ip: false,
@@ -215,7 +215,7 @@ impl Networks {
 
     /// Whether it speaks I2P peer exchange: its row allows it, the session
     /// runs peer exchange, and it was not added with `disable_pex`
-    /// (libtorrent RC_2_1 src/i2p_pex.cpp:88, 202, 293, 341 return while
+    /// (libtorrent v2.1.2 src/i2p_pex.cpp:88, 200, 299, 341 return while
     /// `disable_pex` is set).
     pub(crate) const fn speaks_i2p_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
         self.i2p_pex && session_pex && !disable_pex

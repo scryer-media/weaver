@@ -1502,6 +1502,10 @@ pub(crate) struct LivePeerState {
     // Whether we made the connection (libtorrent
     // `peer_connection::is_outgoing`).
     outgoing: bool,
+    // Whether the peer named its listen port on this connection, in its
+    // extended handshake (libtorrent `peer_connection::received_listen_port`,
+    // set in v2.0.15 src/bt_peer_connection.cpp:2046-2053).
+    told_listen_port: bool,
 
     // The pieces the peer has. Empty until its first message, which makes
     // them known: sized to the torrent from then on (libtorrent
@@ -1683,6 +1687,20 @@ pub(crate) enum Refused {
 }
 
 impl LivePeerState {
+    /// The peer named its listen port on this connection. Returns whether
+    /// that is news.
+    pub(crate) fn told_listen_port(&mut self) -> bool {
+        !std::mem::replace(&mut self.told_listen_port, true)
+    }
+
+    /// Whether an I2P PEX message may name the peer of this connection: we
+    /// made it, or the peer named its listen port on it (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:40-52, `include_peer`). A live connection is past
+    /// its handshake.
+    pub(crate) fn i2p_pex_lists(&self) -> bool {
+        self.outgoing || self.told_listen_port
+    }
+
     /// A connection that just went live, to a peer with `counters`; we made
     /// it when `outgoing`.
     pub fn new(
@@ -1711,6 +1729,7 @@ impl LivePeerState {
             at_live: transfer,
             ever_interested: false,
             outgoing,
+            told_listen_port: false,
             bitfield: BF::default(),
             seeder: false,
             pieces_stamp: next_pieces_stamp(),

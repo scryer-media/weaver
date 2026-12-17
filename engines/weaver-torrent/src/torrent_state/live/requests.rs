@@ -51,7 +51,8 @@ impl PeerHandler {
             .with_peer(self.addr, |peer| peer.trust().on_parole())
             .unwrap_or_default();
 
-        let result = self.live_mut("acquire_next_piece", |live| {
+        let result = self
+            .live_mut("acquire_next_piece", |live| {
                 let mut g = self.state.lock_write("acquire_next_piece");
 
                 // Nothing is asked in upload mode (libtorrent
@@ -285,8 +286,7 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full))
-            else {
+            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full)) else {
                 return Ok(());
             };
             if let Some(why) = timed_out {
@@ -307,8 +307,7 @@ impl PeerHandler {
                 return Ok(());
             };
             let changed = notify.notified();
-            let Some(deadline) = self.live(|live| live.request_deadline())
-            else {
+            let Some(deadline) = self.live(|live| live.request_deadline()) else {
                 return Ok(());
             };
             let Some(deadline) = deadline else {
@@ -343,7 +342,8 @@ impl PeerHandler {
             .peers
             .with_peer(self.addr, |peer| peer.trust().on_parole())
             .unwrap_or(false);
-        let released = self.live_mut("snub", |live| {
+        let released = self
+            .live_mut("snub", |live| {
                 live.snub();
                 if on_parole {
                     return Ok(None);
@@ -375,12 +375,10 @@ impl PeerHandler {
             // is missed.
             let mut wants_changed = std::pin::pin!(self.wants_changed());
             let finished = self.state.is_finished_and_no_active_streams();
-            let Some((interesting, redundant)) =
-                self.live_mut("update_interest", |live| {
-                        let interesting = self.state.update_interest(live);
-                        (interesting, live.is_redundant(finished))
-                    })
-            else {
+            let Some((interesting, redundant)) = self.live_mut("update_interest", |live| {
+                let interesting = self.state.update_interest(live);
+                (interesting, live.is_redundant(finished))
+            }) else {
                 return Ok(());
             };
             // The peer only uploads, and we only upload or want nothing it
@@ -500,17 +498,17 @@ impl PeerHandler {
                 }
 
                 match self.live_mut("add chunk request", |live| {
-                        // Only the piece's owner requests its chunks. The check
-                        // and the request are one step under this peer's lock,
-                        // so a steal either comes after and cancels the request,
-                        // or comes first and this peer stops requesting.
-                        let owned = self
-                            .state
-                            .lock_read("add chunk request")
-                            .get_pieces()
-                            .is_ok_and(|pieces| pieces.may_request(next, self.addr));
-                        owned.then(|| live.add_inflight_request(chunk))
-                    }) {
+                    // Only the piece's owner requests its chunks. The check
+                    // and the request are one step under this peer's lock,
+                    // so a steal either comes after and cancels the request,
+                    // or comes first and this peer stops requesting.
+                    let owned = self
+                        .state
+                        .lock_read("add chunk request")
+                        .get_pieces()
+                        .is_ok_and(|pieces| pieces.may_request(next, self.addr));
+                    owned.then(|| live.add_inflight_request(chunk))
+                }) {
                     Some(Some(true)) => {}
                     // Stolen or released: the piece is no longer ours to request.
                     Some(None) => break,
@@ -546,8 +544,8 @@ impl PeerHandler {
 
     pub(super) fn on_i_am_choked(&self) -> crate::Result<()> {
         self.live_mut("choked by the peer", |live| {
-                live.choked_by_peer = true;
-            });
+            live.choked_by_peer = true;
+        });
         // A plain peer that chokes us drops every request we sent it (BEP 3).
         // A fast one answers each with its block or a Reject (BEP 6), so the
         // requests stay until it does (libtorrent
@@ -574,17 +572,15 @@ impl PeerHandler {
         // it chokes us, or, unchoked, one it suggests (libtorrent
         // `incoming_reject_request`).
         let choked = self.choked_by_peer();
-        let Some(answer) =
-            self.live_mut("reject_inflight_request", |live| {
-                    let offered = if choked {
-                        &mut live.allowed_fast_from_peer
-                    } else {
-                        &mut live.suggested
-                    };
-                    offered.retain(|p| *p != chunk.piece_index);
-                    live.reject_inflight_request(&chunk)
-                })
-        else {
+        let Some(answer) = self.live_mut("reject_inflight_request", |live| {
+            let offered = if choked {
+                &mut live.allowed_fast_from_peer
+            } else {
+                &mut live.suggested
+            };
+            offered.retain(|p| *p != chunk.piece_index);
+            live.reject_inflight_request(&chunk)
+        }) else {
             return Ok(());
         };
         match answer {
@@ -610,7 +606,8 @@ impl PeerHandler {
     /// request is checked and added: the requester either finds the piece gone
     /// or has its request taken here. Returns the requests taken.
     fn return_requests(&self) -> crate::Result<Vec<InflightRequest>> {
-        let returned = self.live_mut("return_requests", |live| {
+        let returned = self
+            .live_mut("return_requests", |live| {
                 let released = self
                     .state
                     .lock_write("return_requests")
@@ -632,15 +629,14 @@ impl PeerHandler {
     pub(super) fn on_i_am_unchoked(&self) {
         trace!("we are unchoked");
         self.live_mut("unchoked by the peer", |live| {
-                live.choked_by_peer = false;
-            });
+            live.choked_by_peer = false;
+        });
         self.notify_request_slots_changed();
     }
 
     // Whether the peer chokes us; it does until it says otherwise.
     pub(super) fn choked_by_peer(&self) -> bool {
-        self.live(|live| live.choked_by_peer)
-            .unwrap_or(true)
+        self.live(|live| live.choked_by_peer).unwrap_or(true)
     }
 
     /// Whether we may send the peer another request: it has room for one,
@@ -650,10 +646,10 @@ impl PeerHandler {
         let request_window = self.lock_flow_control("can_send_request").request_window;
 
         self.live(|live| {
-                (!live.choked_by_peer || !live.allowed_fast_from_peer.is_empty())
-                    && live.can_hold_another_request(request_window)
-            })
-            .unwrap_or(false)
+            (!live.choked_by_peer || !live.allowed_fast_from_peer.is_empty())
+                && live.can_hold_another_request(request_window)
+        })
+        .unwrap_or(false)
     }
 
     /// Waits until the peer has room for a request for a block of `piece`.

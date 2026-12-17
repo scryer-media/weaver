@@ -8,6 +8,7 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod i2p_links;
 mod i2p_pex;
 mod lifecycle;
 mod mapped_endpoint_tests;
@@ -280,27 +281,33 @@ impl Harness {
         kind: ConnectionKind,
     ) -> (PeerHandler, PeerRx) {
         let (tx, rx) = unbounded_channel();
-        let counters = self
-            .live
+        self.live
             .peers
             .add_incoming(addr, peer_id, tx.clone(), kind, 6881)
             .unwrap();
-        // The connection is live: its send buffer is bound, as the
-        // handshake binds it.
-        let upload = self
+        (self.handler_of(addr, tx, true), rx)
+    }
+
+    /// The handler of the connection the peer at `addr` holds now, whose
+    /// writer queue is `tx`, which the peer opened when `incoming` holds.
+    fn handler_of(&self, addr: PeerHandle, tx: PeerTx, incoming: bool) -> PeerHandler {
+        // A live connection's send buffer is bound, as the handshake binds
+        // it.
+        let (counters, connection, upload) = self
             .live
             .peers
-            .with_live(addr, peer::LivePeerState::upload_ledger)
+            .with_peer(addr, |peer| {
+                (
+                    peer.stats.counters.clone(),
+                    peer.connection(),
+                    peer.get_live().map(peer::LivePeerState::upload_ledger),
+                )
+            })
             .unwrap();
-        let connection = self
-            .live
-            .peers
-            .with_peer(addr, peer::Peer::connection)
-            .unwrap();
-        let handler = PeerHandler {
+        PeerHandler {
             addr,
             connection,
-            incoming: true,
+            incoming,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
             sent_dht_port: AtomicBool::new(false),
@@ -314,12 +321,11 @@ impl Harness {
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             disk: Default::default(),
-            upload: upload.into(),
+            upload: upload.map_or_else(Default::default, Into::into),
             requests: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
-        };
-        (handler, rx)
+        }
     }
 
     fn piece(&self, index: u32) -> ValidPieceIndex {

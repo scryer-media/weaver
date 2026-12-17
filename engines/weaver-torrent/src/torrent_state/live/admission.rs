@@ -27,10 +27,11 @@ use crate::{
         AnswerBacklog, DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions, Resumed,
         WriterRequest,
     },
+    peer_handle::Network,
     peer_info_reader::KeptConnection,
     session::CheckedIncomingConnection,
-    torrent_state::utils::atomic_inc,
     session_stats::swarm,
+    torrent_state::utils::atomic_inc,
     type_aliases::PeerHandle,
 };
 
@@ -101,6 +102,12 @@ impl TorrentStateLive {
             return Ok(AddIncomingPeerResult::NotWanted);
         }
         let handle = checked_peer.peer;
+        // Our destination now, which settles a second link to an I2P peer;
+        // read before any lock is taken.
+        let our_i2p = (handle.network() == Some(Network::I2p))
+            .then(|| self.shared.connector.i2p()?.local())
+            .flatten()
+            .map(|local| local.hash);
         let (tx, rx) = unbounded_channel();
         // Held until the newcomer holds its place, so the connection it
         // displaces keeps its own until then.
@@ -135,6 +142,7 @@ impl TorrentStateLive {
                 tx.clone(),
                 checked_peer.kind,
                 our_port,
+                our_i2p,
             )
         } else {
             self.peers.add_handed_outgoing(handle, tx.clone())
@@ -252,8 +260,11 @@ impl TorrentStateLive {
             self.shared.connector.clone(),
         );
         let requester = handler.task_peer_chunk_requester();
+        let replaced = self.link_replaced(handler.addr, handler.connection);
 
         let res = tokio::select! {
+            biased;
+            () = replaced => Ok(()),
             r = requester => {r}
             r = peer_connection.manage_peer_resumed(rx, checked_peer, resumed) => {r.map(drop)}
         };
@@ -271,7 +282,7 @@ impl TorrentStateLive {
         Ok(())
     }
 
-    async fn task_manage_outgoing_peer(
+    pub(super) async fn task_manage_outgoing_peer(
         self: Arc<Self>,
         addr: PeerHandle,
         connection: ConnectionNo,
@@ -329,6 +340,11 @@ impl TorrentStateLive {
             .outgoing_connection_attempts
             .fetch_add(1, Ordering::Relaxed);
         let mut rx = Some(rx);
+        // Another link to the peer replaced this one: it ends at once,
+        // while it still dials too, so a dial writes no handshake once
+        // replaced.
+        let replaced = state.link_replaced(addr, connection);
+        tokio::pin!(replaced);
         let ran = {
             let peer_connection = state.outgoing_connection(addr, &handler, options, transports);
             let requester = aframe!(
@@ -343,6 +359,8 @@ impl TorrentStateLive {
                     .instrument(debug_span!("peer_connection"))
             );
             tokio::select! {
+                biased;
+                () = &mut replaced => Ran::Ended(Ok(())),
                 r = &mut requester => Ran::Ended(r),
                 r = connecting => match r {
                     // A uTP stream runs on a thread of its own: the
@@ -360,6 +378,8 @@ impl TorrentStateLive {
                                 .instrument(debug_span!("peer_connection"))
                         );
                         Ran::Ended(tokio::select! {
+                            biased;
+                            () = &mut replaced => Ok(()),
                             r = &mut requester => r,
                             r = managed => r,
                         })
@@ -382,9 +402,11 @@ impl TorrentStateLive {
             .expect("a moving connection has a home");
         let rx = rx.take().expect("the connection's queue is taken once");
         let run = state.clone();
+        drop(replaced);
         let moved = async move {
             let _token_guard = token_guard;
             let _held = _held;
+            let replaced = run.link_replaced(addr, connection);
             let peer_connection = run.outgoing_connection(addr, &handler, options, transports);
             let requester = aframe!(
                 handler
@@ -397,6 +419,8 @@ impl TorrentStateLive {
                     .instrument(debug_span!("peer_connection"))
             );
             let res = tokio::select! {
+                biased;
+                () = replaced => Ok(()),
                 r = requester => r,
                 r = managed => r,
             };
@@ -410,6 +434,17 @@ impl TorrentStateLive {
             moved,
         );
         Ok(())
+    }
+
+    /// Resolves once another link to the I2P peer at `handle` replaced its
+    /// connection `connection` ([`peers::second_i2p_link`]); never for a
+    /// peer off I2P, whose link nothing replaces.
+    async fn link_replaced(&self, handle: PeerHandle, connection: ConnectionNo) {
+        if handle.network() != Some(Network::I2p) {
+            return std::future::pending().await;
+        }
+        self.peers.replaced(handle, connection).await;
+        debug!(addr = %handle, "closing: another link to the peer replaced this one");
     }
 
     /// The connection to `addr` an outgoing peer's task runs.
@@ -642,7 +677,12 @@ impl TorrentStateLive {
     /// upload slot to the choker. The link that replaced it starts with
     /// none of it, and the old link's own close, when it comes, clears
     /// nothing (`PeerHandler::on_peer_died`).
-    fn replaced(&self, handle: PeerHandle, old: PeerState, counters: &PeerCountersAtomic) {
+    pub(super) fn replaced(
+        &self,
+        handle: PeerHandle,
+        old: PeerState,
+        counters: &PeerCountersAtomic,
+    ) {
         let swarm = &self.session_stats.swarm;
         let reason = swarm::CloseReason::Closed;
         let live = match old {
@@ -683,6 +723,12 @@ impl TorrentStateLive {
 
     /// The connections the torrent holds, open or opening (libtorrent
     /// `torrent::num_peers`), and the most it may.
+    /// The torrent's connections, open or opening, less those asked to
+    /// close for another (libtorrent `torrent::num_peers`).
+    pub(crate) fn connection_count(&self) -> usize {
+        self.places.lock().len()
+    }
+
     pub(crate) fn connections(&self) -> (usize, usize) {
         let held = self
             .peer_limit
@@ -741,6 +787,7 @@ impl TorrentStateLive {
             slot,
         };
         places.insert(addr, place);
+        self.places_changed.notify_waiters();
         Held {
             state: self.clone(),
             addr,
@@ -818,7 +865,9 @@ impl TorrentStateLive {
         let mut places = self.places.lock();
         let (_, lowest) = self.lowest_ranked(&places, tokio::time::Instant::now())?;
         debug!(%lowest, "closed for a connection past the session's cap");
-        Some(Self::give_up_place(&mut places, lowest)?.slot)
+        let place = Self::give_up_place(&mut places, lowest)?;
+        self.places_changed.notify_waiters();
+        Some(place.slot)
     }
 
     /// Whether the connection at `addr` holds a place past the session's
@@ -842,7 +891,9 @@ impl TorrentStateLive {
             }
             None => {
                 debug!(%addr, "no place under the session's cap, closing incoming connection");
-                Self::give_up_place(&mut places, addr);
+                if Self::give_up_place(&mut places, addr).is_some() {
+                    self.places_changed.notify_waiters();
+                }
             }
         }
     }

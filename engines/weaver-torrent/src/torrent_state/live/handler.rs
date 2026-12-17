@@ -165,7 +165,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 self.on_hash_request(request).context("on_hash_request")?
             }
             Message::NotInterested => {
-                if let Some(session) = self.state.shared.session.upgrade() {
+                // A link another replaced leaves the choker to the other.
+                if self.live(|_| ()).is_some()
+                    && let Some(session) = self.state.shared.session.upgrade()
+                {
                     session.choker.peer_not_interested(&self.state, self.addr);
                 }
             }
@@ -218,8 +221,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // has not may only say it is a seed (libtorrent
         // `peer_connection::incoming_have` and `on_receive_data`).
         if self.counters.fetched_bytes.load(Ordering::Relaxed) > 0
-            && self.live(|live| live.seeder)
-                .unwrap_or(false)
+            && self.live(|live| live.seeder).unwrap_or(false)
         {
             self.state.seen_complete(tokio::time::Instant::now());
         }
@@ -264,17 +266,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // failure (libtorrent disconnects with `duplicate_peer_id` at normal
         // severity).
         let supports_dht = handshake.supports_dht();
-        if !self
-            .state
-            .set_peer_live(
-                self.addr,
-                self.connection,
-                handshake,
-                ckind,
-                &self.upload,
-                &self.requests,
-            )
-        {
+        if !self.state.set_peer_live(
+            self.addr,
+            self.connection,
+            handshake,
+            ckind,
+            &self.upload,
+            &self.requests,
+        ) {
             return Err(crate::Error::Disconnect.into());
         }
         if supports_dht {
@@ -293,8 +292,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // snubs and times out only a peer it reads, `bw_network`).
         let gate = |waiting: bool| {
             self.live_mut("download quota", |live| {
-                    live.set_waiting_for_download_quota(waiting)
-                })
+                live.set_waiting_for_download_quota(waiting)
+            })
         };
         if channel == Channel::Download {
             gate(true);
@@ -352,8 +351,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn download_wanted(&self) -> u64 {
-        self.live(LivePeerState::download_wanted)
-            .unwrap_or(0)
+        self.live(LivePeerState::download_wanted).unwrap_or(0)
     }
 
     fn on_uploaded_bytes(&self, bytes: u32) {
@@ -470,17 +468,17 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         );
         if let Some(client_name) = hs.v.as_ref().and_then(format_peer_client_name) {
             self.live_mut("update peer client name", |live| {
-                    live.client_name = Some(client_name);
-                });
+                live.client_name = Some(client_name);
+            });
         }
         self.live_mut("update peer holepunch support", |live| {
-                let holepunch = hs.m.ut_holepunch.is_some();
-                if live.supports_holepunch != holepunch {
-                    live.supports_holepunch = holepunch;
-                    self.state.peers.pex_changed();
-                }
-                live.supports_upload_only = hs.m.upload_only.is_some();
-            });
+            let holepunch = hs.m.ut_holepunch.is_some();
+            if live.supports_holepunch != holepunch {
+                live.supports_holepunch = holepunch;
+                self.state.peers.pex_changed();
+            }
+            live.supports_upload_only = hs.m.upload_only.is_some();
+        });
         // A nonzero `upload_only` says the peer only uploads; zero or none
         // says nothing (libtorrent `bt_peer_connection::on_extended_handshake`).
         if hs.upload_only.is_some_and(|upload_only| upload_only != 0) {
@@ -494,9 +492,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if let Some(ago) = hs.complete_ago.and_then(|ago| u64::try_from(ago).ok())
             && let Some(at) = tokio::time::Instant::now().checked_sub(Duration::from_secs(ago))
         {
-            self.live_mut("complete_ago", |live| {
-                    live.last_seen_complete = Some(at)
-                });
+            self.live_mut("complete_ago", |live| live.last_seen_complete = Some(at));
         }
 
         // The peer holds at most its `reqq` requests (libtorrent
@@ -542,7 +538,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             );
         }
         // The same for i2p_pex, which only an I2P link names to the peer
-        // (src/i2p_pex.cpp:182-193: a peer that names no id is sent none).
+        // (libtorrent v2.1.2 src/i2p_pex.cpp:182-193: a peer that names no id is
+        // sent none).
         if self.state.i2p_pex.is_some()
             && hs.m.i2p_pex.is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p)
@@ -585,6 +582,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // into `peer_list::update_peer_port`).
         // A peer with no host of its own is dialled where it is listed once
         // it says it accepts connections (libtorrent `torrent_peer::connectable`).
+        if hs.port().is_some_and(|port| port != 0) {
+            self.state
+                .peers
+                .told_listen_port(self.addr, self.connection);
+        }
         if self.incoming
             && let Some(port) = hs.port().filter(|&port| port != 0)
         {
@@ -620,7 +622,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         handshake.m.ut_metadata = handshake.m.ut_metadata.filter(|_| shared.is_some());
         handshake.m.ut_pex = handshake.m.ut_pex.filter(|_| self.state.pex);
         // I2P peer exchange on an I2P link alone, of a torrent that speaks
-        // it (libtorrent RC_2_1 src/i2p_pex.cpp:176-180, 413-422).
+        // it (libtorrent v2.1.2 src/i2p_pex.cpp:176-180, 413-422).
         handshake.m.i2p_pex = (self.state.i2p_pex.is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p))
         .then_some(MY_EXTENDED_I2P_PEX);

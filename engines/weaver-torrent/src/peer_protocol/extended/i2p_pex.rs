@@ -6,12 +6,12 @@ use serde_derive::{Deserialize, Serialize};
 use crate::buffers::{ByteBuf, ByteBufOwned, ByteBufT};
 use crate::peer_book::I2pHash;
 
-/// An I2P peer exchange message (libtorrent RC_2_1 src/i2p_pex.cpp): the
+/// An I2P peer exchange message (libtorrent v2.1.2 src/i2p_pex.cpp): the
 /// destination hashes, 32 bytes each, of the peers the sender added and
 /// dropped since its last message, and a flags byte per added peer, always
 /// 0. Every message we send has all three keys. Of one we read, only
 /// `added` is taken, and only when it is a string; `added.f` and `dropped`
-/// are ignored, as libtorrent ignores them (src/i2p_pex.cpp:234-238).
+/// are ignored, as libtorrent ignores them (src/i2p_pex.cpp:231-234).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "B: serde::Deserialize<'de>"))]
 pub struct I2pPex<B: ByteBufT> {
@@ -64,13 +64,33 @@ impl I2pPex<ByteBufOwned> {
 
 impl<B: ByteBufT> I2pPex<B> {
     /// The peers it adds: its whole entries, a trailing part of one left
-    /// out (libtorrent RC_2_1 src/i2p_pex.cpp:248-258).
+    /// out (libtorrent v2.1.2 src/i2p_pex.cpp:242-259).
     pub fn added(&self) -> impl Iterator<Item = I2pHash> + '_ {
         self.added
             .as_ref()
             .map_or(&[][..], |b| b.as_ref())
             .chunks_exact(ENTRY_LEN)
             .map(|entry| I2pHash(entry.try_into().expect("a whole entry")))
+    }
+
+    /// The length of its frame: the length prefix, the extended message id,
+    /// the peer's id for it, and its dictionary. A message has no bound but
+    /// the peers it names.
+    pub fn frame_len(&self) -> usize {
+        // A bencoded string of `len` bytes: its length in digits, a colon,
+        // and the bytes.
+        fn string(len: usize) -> usize {
+            len.checked_ilog10().map_or(1, |digits| digits as usize + 1) + 1 + len
+        }
+        let entry = |key: &str, value: &Option<B>| {
+            value
+                .as_ref()
+                .map_or(0, |value| string(key.len()) + string(value.as_ref().len()))
+        };
+        6 + 2
+            + entry("added", &self.added)
+            + entry("added.f", &self.added_f)
+            + entry("dropped", &self.dropped)
     }
 
     /// How many peers it adds and drops.
@@ -96,7 +116,7 @@ mod tests {
     }
 
     // Its bytes are libtorrent's: the three keys in order, `added.f` a zero
-    // per added peer (src/i2p_pex.cpp:108-110, 127-131).
+    // per added peer (src/i2p_pex.cpp:102, 126-128).
     #[test]
     fn a_message_is_written_as_libtorrent_writes_it() {
         let msg = I2pPex::new([hash(1), hash(2)], [hash(3)]);
@@ -113,9 +133,40 @@ mod tests {
         assert_eq!(to_vec(&empty), b"d5:added0:7:added.f0:7:dropped0:e");
     }
 
+    // A message's frame is as long as its frame says, whatever the peers it
+    // names.
+    #[test]
+    fn a_frame_is_as_long_as_it_says() {
+        use crate::peer_protocol::{Message, extended::ExtendedMessage};
+        let ids = || crate::peer_protocol::extended::PeerExtendedMessageIds {
+            i2p_pex: Some(9),
+            ..Default::default()
+        };
+        for (added, dropped) in [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (3, 4),
+            (50, 0),
+            (50, 400),
+            (50, 2000),
+        ] {
+            let msg = I2pPex::new(
+                (0..added).map(|n: u32| I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap())),
+                (0..dropped)
+                    .map(|n: u32| I2pHash((!n).to_be_bytes().repeat(8).try_into().unwrap())),
+            );
+            let mut out = vec![0; msg.frame_len() + 16];
+            let len = Message::Extended(ExtendedMessage::I2pPex(msg.as_borrowed()))
+                .serialize(&mut out, &ids)
+                .unwrap();
+            assert_eq!(len, msg.frame_len(), "{added} added, {dropped} dropped");
+        }
+    }
+
     // `added` alone is read, in whole entries; `dropped` and `added.f` are
     // not, and an `added` that is not a string names no peer
-    // (src/i2p_pex.cpp:234-258).
+    // (src/i2p_pex.cpp:231-259).
     #[test]
     fn only_whole_added_entries_are_read() {
         let mut body = b"d5:added33:".to_vec();
