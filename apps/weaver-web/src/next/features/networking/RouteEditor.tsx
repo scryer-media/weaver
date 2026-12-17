@@ -24,7 +24,7 @@ import {
   chainHopProfiles,
   ladderEnd,
   mixesI2p,
-  proxyLabels,
+  proxyLabel,
   routeOffers,
   withChainHop,
   type ChainLimits,
@@ -611,7 +611,7 @@ export function RouteEditor({
                                         ),
                                       ).map((profile) => ({
                                         value: String(profile.id),
-                                        label: `${profile.name} · ${proxyLabels[profile.kind]}`,
+                                        label: `${profile.name} · ${proxyLabel(t, profile)}`,
                                       })),
                                     ]}
                                   />

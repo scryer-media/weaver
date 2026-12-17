@@ -21,6 +21,18 @@ export const proxyLabels: Record<ProxyKind, string> = {
 };
 /** Which router an I2P proxy uses: one the operator runs, or Weaver's own. */
 export type I2pMode = "EXTERNAL" | "BUILT_IN";
+const I2P_MODE_KEYS: Record<I2pMode, string> = {
+  EXTERNAL: "next.proxies.i2pModeExternal",
+  BUILT_IN: "next.proxies.i2pModeBuiltIn",
+};
+/** What a proxy is, as a route or a list shows it: its kind, and an I2P proxy's router with it. */
+export function proxyLabel(
+  t: (key: string) => string,
+  proxy: { kind: ProxyKind; i2pMode?: I2pMode | null },
+): string {
+  const kind = proxyLabels[proxy.kind];
+  return proxy.i2pMode ? `${kind} · ${t(I2P_MODE_KEYS[proxy.i2pMode])}` : kind;
+}
 
 /** The tunnels an I2P router builds for the proxy, as the daemon bounds them. */
 export type I2pTunnels = {

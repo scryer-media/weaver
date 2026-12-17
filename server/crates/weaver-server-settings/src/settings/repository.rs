@@ -250,6 +250,96 @@ async fn write_hosts(tx: &mut SqlTx<'_>, id: u32, patterns: &[String]) -> Result
     Ok(())
 }
 
+// Insert a rule of `args` (`tracker_rule_args`) and `patterns` under the next
+// free id, which it returns.
+async fn insert_rule(
+    tx: &mut SqlTx<'_>,
+    args: Vec<SqlArg>,
+    patterns: &[String],
+    now_ms: i64,
+) -> Result<u32, StateError> {
+    let max = tx
+        .fetch_optional("SELECT MAX(id) AS id FROM tracker_rules", &[])
+        .await?
+        .map(|row| row.opt_i64("id"))
+        .transpose()?
+        .flatten()
+        .unwrap_or(0);
+    let id = u32::try_from(max + 1)
+        .map_err(|_| StateError::Database("no tracker rule id is left".to_string()))?;
+    let mut values = vec![SqlArg::I64(i64::from(id))];
+    values.extend(args);
+    values.extend([SqlArg::I64(now_ms), SqlArg::I64(now_ms)]);
+    tx.execute(
+        &format!(
+            "INSERT INTO tracker_rules ({TRACKER_RULE_COLUMNS}, created_at_ms, updated_at_ms)
+             VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
+        ),
+        &values,
+    )
+    .await?;
+    write_hosts(tx, id, patterns).await?;
+    Ok(id)
+}
+
+// Stored once I2P has been enabled for the first time.
+const I2P_RULE_OFFERED_KEY: &str = "torrent.i2p_rule_offered";
+const I2P_PATTERN: &str = "*.i2p";
+
+// The first time an I2P proxy is enabled: add a tracker rule that routes
+// every torrent with a tracker on I2P itself, and return its id, for the
+// caller to save its route. None when that was done before, so a rule the
+// operator changed or deleted is never put back, and when a rule of theirs
+// names `*.i2p` already.
+pub async fn offer_i2p_tracker_rule(
+    tx: &mut SqlTx<'_>,
+    now_ms: i64,
+) -> Result<Option<u32>, StateError> {
+    let first = tx
+        .execute(
+            "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
+            &[
+                SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
+                SqlArg::Text("true".into()),
+            ],
+        )
+        .await?;
+    if first == 0 {
+        return Ok(None);
+    }
+    let held = tx
+        .fetch_optional(
+            "SELECT rule_id FROM tracker_rule_hosts WHERE pattern = {}",
+            &[SqlArg::Text(I2P_PATTERN.into())],
+        )
+        .await?;
+    if held.is_some() {
+        return Ok(None);
+    }
+    let names = tx
+        .fetch_all("SELECT name FROM tracker_rules", &[])
+        .await?
+        .iter()
+        .map(|row| Ok(TrackerRule::name_key(&row.text("name")?)))
+        .collect::<Result<std::collections::HashSet<_>, StateError>>()?;
+    let mut name = "I2P".to_owned();
+    let mut next = 2;
+    while names.contains(&TrackerRule::name_key(&name)) {
+        name = format!("I2P {next}");
+        next += 1;
+    }
+    let rule = TrackerRule {
+        name,
+        host_patterns: vec![I2P_PATTERN.into()],
+        torrent_route: true,
+        ..Default::default()
+    };
+    let args = tracker_rule_args(&rule, None)?;
+    insert_rule(tx, args, &rule.host_patterns, now_ms)
+        .await
+        .map(Some)
+}
+
 // Why a tracker rule was not saved, by kind. Each kind words itself as a
 // plain sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,28 +467,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
                 let args = args.clone();
                 let mut rule = rule.clone();
                 Box::pin(async move {
-                    let max = tx
-                        .fetch_optional("SELECT MAX(id) AS id FROM tracker_rules", &[])
-                        .await?
-                        .map(|row| row.opt_i64("id"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or(0);
-                    rule.id = u32::try_from(max + 1).map_err(|_| {
-                        StateError::Database("no tracker rule id is left".to_string())
-                    })?;
-                    let mut values = vec![SqlArg::I64(i64::from(rule.id))];
-                    values.extend(args);
-                    values.extend([SqlArg::I64(now_ms), SqlArg::I64(now_ms)]);
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO tracker_rules ({TRACKER_RULE_COLUMNS}, created_at_ms, updated_at_ms)
-                             VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
-                        ),
-                        &values,
-                    )
-                    .await?;
-                    write_hosts(tx, rule.id, &rule.host_patterns).await?;
+                    rule.id = insert_rule(tx, args, &rule.host_patterns, now_ms).await?;
                     Ok(rule)
                 })
             })
