@@ -1235,6 +1235,16 @@ impl Peer {
         }
     }
 
+    /// Whether the peer's connection is a dial of ours being set up, or one
+    /// that went live less than `settles` ago.
+    pub(crate) fn dial_settling(&self, settles: Duration) -> bool {
+        match &self.state {
+            PeerState::Connecting(_) => true,
+            PeerState::Live(live) => live.outgoing && live.live_since.elapsed() < settles,
+            PeerState::Queued | PeerState::Dead | PeerState::NotNeeded => false,
+        }
+    }
+
     /// Whether we made the peer's connection, open or opening; None when it
     /// has none.
     pub(crate) fn connected_out(&self) -> Option<bool> {
