@@ -1938,8 +1938,8 @@ mod pair_tests {
         data[0] = 1; // uTP DATA, version 1
         let ping = b"d1:ad2:id20:01234567890123456789e1:q4:ping1:t2:aa1:y1:qe";
         for (name, packet, dht) in [("uTP", &data[..], false), ("DHT", &ping[..], true)] {
-            let mut samples = [[0u128; ROUNDS]; 2];
-            for round in 0..ROUNDS {
+            let mut samples = [[0u128; 2]; ROUNDS];
+            for (round, sample) in samples.iter_mut().enumerate() {
                 // Alternate the first measurement. Both paths have a DHT
                 // consumer, and every DHT message crosses the bounded inbox.
                 for enabled in [round % 2 == 0, round % 2 != 0] {
@@ -1956,11 +1956,12 @@ mod pair_tests {
                             black_box(rx.try_recv().unwrap());
                         }
                     }
-                    samples[usize::from(enabled)][round] = start.elapsed().as_nanos();
+                    sample[usize::from(enabled)] = start.elapsed().as_nanos();
                     assert!(rx.is_empty());
                 }
             }
-            let [off, on] = samples.map(|mut times| {
+            let [off, on] = [0, 1].map(|i| {
+                let mut times = samples.map(|pair| pair[i]);
                 times.sort_unstable();
                 times[ROUNDS / 2] as f64 / PACKETS as f64
             });

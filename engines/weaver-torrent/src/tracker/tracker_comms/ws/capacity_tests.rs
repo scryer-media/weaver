@@ -25,8 +25,11 @@ struct Endpoint {
 
 impl Endpoint {
     fn new(room: Option<usize>) -> Arc<Self> {
+        // Exhausting this fixture's grant must not starve other socket tests.
+        let mut signalling = Signalling::default();
+        signalling.budget = Arc::new(Budget::default());
         Arc::new(Self {
-            signalling: Default::default(),
+            signalling,
             room: watch::channel(room).0,
         })
     }

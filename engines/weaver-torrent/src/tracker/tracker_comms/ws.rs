@@ -744,11 +744,11 @@ impl Actor {
         {
             return Ok((stop || !self.rows.contains_key(&hash)) && self.remove(hash));
         }
-        if let Some(row) = self.rows.get_mut(&hash) {
-            if row.peer != req.peer || (!stop && row.pending.is_some()) {
-                // An ambiguous request cannot take down unrelated members.
-                return Ok(false);
-            }
+        if let Some(row) = self.rows.get(&hash)
+            && (row.peer != req.peer || (!stop && row.pending.is_some()))
+        {
+            // An ambiguous request cannot take down unrelated members.
+            return Ok(false);
         }
         let Ok(text) = self.announce_text(&req) else {
             // Nothing went on the wire. Keep an existing registration so
