@@ -31,8 +31,9 @@ use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
-    ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters,
-    UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags, resolve,
+    RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError,
+    UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags,
+    resolve,
 };
 
 use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
@@ -1014,7 +1015,7 @@ impl PostingService {
 
     // Save the defaults, refused when a value they set cannot post.
     pub async fn save_defaults(&self, settings: PostingSettings) -> Result<(), PostingError> {
-        check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        check_settings(&settings)?;
         let inner = Arc::clone(&self.inner);
         blocking(move || Ok(inner.store.save_defaults(&settings)?)).await
     }
@@ -1033,7 +1034,7 @@ impl PostingService {
         settings: PostingSettings,
         servers: Vec<u32>,
     ) -> Result<PostingProfile, PostingError> {
-        check_layer(&settings).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+        check_settings(&settings)?;
         check_servers(&servers)?;
         let inner = Arc::clone(&self.inner);
         blocking(move || {
@@ -1076,8 +1077,7 @@ struct Chosen {
 // A list that names a server twice, or one that does not exist, is refused;
 // one that exists but may not post now is kept.
 fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingError> {
-    check_layer(&request.overrides)
-        .map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+    check_settings(&request.overrides)?;
     if let Some(servers) = &request.servers {
         check_servers(servers)?;
     }
@@ -1095,10 +1095,28 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingErr
     check_servers(&servers)?;
     check_known(inner, &servers)?;
     let defaults = inner.store.defaults()?;
-    Ok(Chosen {
-        settings: resolve(&request.overrides, &profile, &defaults),
-        servers,
-    })
+    let settings = resolve(&request.overrides, &profile, &defaults);
+    // A profile or defaults saved before PAR3 alone was refused still
+    // resolve to it: the job is refused all the same.
+    check_recovery(settings.recovery.value)?;
+    Ok(Chosen { settings, servers })
+}
+
+// Refuse a layer whose values cannot post, or that asks for PAR3 alone.
+fn check_settings(layer: &PostingSettings) -> Result<(), PostingError> {
+    check_layer(layer).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
+    layer.recovery.map_or(Ok(()), check_recovery)
+}
+
+// PAR3 is posted only beside PAR2: a downloader repairs from the PAR2 set,
+// and the PAR3 set is a second chance, not the only one.
+fn check_recovery(recovery: RecoverySetting) -> Result<(), PostingError> {
+    match recovery {
+        RecoverySetting::Par3 => Err(PostingError::SettingsInvalid(
+            "PAR3 is posted only beside PAR2: choose PAR2, or PAR2 and PAR3".to_owned(),
+        )),
+        RecoverySetting::None | RecoverySetting::Par2 | RecoverySetting::Par2AndPar3 => Ok(()),
+    }
 }
 
 // Refuse the first of `servers` that does not exist.

@@ -69,7 +69,7 @@ const SWITCH_FIELDS = new Set<PostingField>(["check", "compress"]);
 const CHOICES: Partial<Record<PostingField, readonly string[]>> = {
   obfuscation: ["NONE", "NAMES", "FULL"],
   check: ["true", "false"],
-  recovery: ["NONE", "PAR_2", "PAR_3", "PAR_2_AND_PAR_3"],
+  recovery: ["NONE", "PAR_2", "PAR_2_AND_PAR_3"],
   packaging: ["DIRECT", "SEVEN_Z"],
   compress: ["true", "false"],
 };
@@ -185,12 +185,19 @@ export function LayerFields({
               ? layerName
               : t("next.posting.inherit", { value: below }),
         },
-        ...choices.map((choice) => ({
-          value: choice,
-          label: SWITCH_FIELDS.has(field)
-            ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
-            : t(`next.posting.${field}.${choice}`),
-        })),
+        // A value saved before it stopped being offered stays shown, so it
+        // can be seen and changed.
+        ...(current !== null && !choices.includes(String(current))
+          ? [String(current)]
+          : []
+        )
+          .concat(choices)
+          .map((choice) => ({
+            value: choice,
+            label: SWITCH_FIELDS.has(field)
+              ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
+              : t(`next.posting.${field}.${choice}`),
+          })),
       ];
       const selected = current === null ? "" : String(current);
       if (selected !== "") {

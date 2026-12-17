@@ -155,7 +155,6 @@ func roundtripCases() []Case {
 		c("rt-folder-tree", "A folder of nested files posts under bare names and rebuilds byte for byte.", rtSpec(treeSet, nil)),
 		c("rt-7z", "A 7z job posts one archive that every downloader unpacks to the inputs.", rtSpec(treeSet, sevenZ)),
 		c("rt-par2", "A PAR2 job posts its set beside the files and rebuilds byte for byte.", rtSpec(treeSet, map[string]any{"recovery": "PAR_2"})),
-		c("rt-par3", "A PAR3 job posts its set beside the files and rebuilds byte for byte.", rtSpec(treeSet, map[string]any{"recovery": "PAR_3"})),
 		c("rt-par2-par3", "A PAR2 and PAR3 job posts both sets and rebuilds byte for byte.", rtSpec(treeSet, map[string]any{"recovery": "PAR_2_AND_PAR_3"})),
 		c("rt-obfuscation-none", "Obfuscation NONE posts real names and rebuilds byte for byte.", rtSpec(treeSet, map[string]any{"obfuscation": "NONE", "recovery": "PAR_2"})),
 		c("rt-obfuscation-names", "Obfuscation NAMES hides file names, leaks nothing private, and rebuilds byte for byte.", rtSpec(treeSet, map[string]any{"obfuscation": "NAMES", "recovery": "PAR_2"})),
@@ -167,7 +166,7 @@ func roundtripCases() []Case {
 		c("rt-empty-file", "An empty file and folder are packed in the 7z archive and come back from it.", empty),
 		c("rt-two-parents-par2", "The same bare name in two folders posts as two files, listed as SAME_NAME_IN_ANOTHER_FOLDER, and rebuilds with PAR2.", parents),
 		c("rt-par2-within", "Articles deleted within the PAR2 amount still give hash-equal output from every downloader.", recovery("PAR_2", "within", "", allDownloaders)),
-		c("rt-par3-within", "Articles deleted within the PAR3 amount still give hash-equal output from Weaver.", recovery("PAR_3", "within", "", weaverOnly)),
+		c("rt-par2-par3-within", "Articles deleted within the recovery amount of a PAR2 and PAR3 job still give hash-equal output from Weaver.", recovery("PAR_2_AND_PAR_3", "within", "", weaverOnly)),
 		c("rt-par2-beyond", "A whole file deleted beyond the PAR2 amount leaves Weaver's download Partial: the other files are usable.", recovery("PAR_2", "beyond", "PARTIAL", nil)),
 		c("rt-7z-beyond", "A 7z job damaged beyond its PAR2 amount leaves Weaver's download Failed: nothing usable.", beyond7z),
 	}

@@ -721,7 +721,7 @@ async fn a_par3_set_past_the_recovery_memory_is_refused_at_plan() {
     let service = PostingService::start(instance.db.clone(), env, true).await;
     let request = CreateRequest {
         overrides: PostingSettings {
-            recovery: Some(RecoverySetting::Par3),
+            recovery: Some(RecoverySetting::Par2AndPar3),
             ..PostingSettings::default()
         },
         ..request(root.path(), &files)
@@ -873,8 +873,8 @@ fn nzb_text(nzb: &[u8]) -> String {
 }
 
 // With PAR3 on and no 7z, a name PAR3 does not take is cleaned in the PAR3
-// set, and listed; it posts under its name as read. With PAR2 beside PAR3
-// the PAR2 set records the same cleaned name. With no recovery set, or PAR2
+// set, and listed; it posts under its name as read, and the PAR2 set beside
+// it records the same cleaned name. With no recovery set, or PAR2
 // alone, nothing is cleaned: PAR2 takes the name. The names PAR3 does not
 // take are those Windows does not either, so no file there has one.
 #[cfg(not(windows))]
@@ -889,7 +889,10 @@ async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
     let inputs = [PathBuf::from("show")];
     let with = |recovery| with_recovery(root.path(), &inputs, recovery);
 
-    let preview = service.plan(with(RecoverySetting::Par3)).await.unwrap();
+    let preview = service
+        .plan(with(RecoverySetting::Par2AndPar3))
+        .await
+        .unwrap();
     assert_eq!(preview.renames.count, 1);
     // The set names it cleaned; it posts under the name as read.
     assert_eq!(preview.renames.listed[0].from, "what?.bin");
@@ -900,18 +903,12 @@ async fn a_name_par3_does_not_take_is_cleaned_with_par3_on() {
             .reasons
             .contains(RenameReason::NotAllowedInPar3)
     );
-    let both = service
-        .plan(with(RecoverySetting::Par2AndPar3))
-        .await
-        .unwrap();
-    assert_eq!(both.renames, preview.renames);
     for recovery in [RecoverySetting::Par2, RecoverySetting::None] {
         let kept = service.plan(with(recovery)).await.unwrap();
         assert_eq!(kept.renames.count, 0);
     }
 
     for (recovery, posted) in [
-        (RecoverySetting::Par3, "what?.bin"),
         (RecoverySetting::Par2AndPar3, "what?.bin"),
         (RecoverySetting::None, "what?.bin"),
     ] {
@@ -4231,5 +4228,58 @@ async fn a_chosen_server_barred_mid_job_holds_the_job_until_allowed() {
     assert!(a.posted().is_empty());
     no_repeats(&b.posted());
     assert_eq!(b.posted().len(), segments(&reference));
+    service.shutdown().await;
+}
+
+// PAR3 is posted only beside PAR2: PAR3 alone is refused in a job's own
+// settings, in the defaults and in a profile, and a profile saved with it
+// before is refused at plan and at create; no job is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn par3_alone_is_refused() {
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let par3 = PostingSettings {
+        recovery: Some(RecoverySetting::Par3),
+        ..PostingSettings::default()
+    };
+    let saved = par3.clone();
+    blocking(move || {
+        let store = PostingStore::new(db);
+        store.save_defaults(&defaults()).unwrap();
+        store.save_profile("old", &saved, &[]).unwrap();
+    })
+    .await;
+    let service = instance.start(true).await;
+    let refused = |error: crate::service::PostingError| {
+        assert_eq!(error.code(), Some(codes::POSTING_SETTINGS_INVALID));
+        assert!(error.to_string().contains("only beside PAR2"), "{error}");
+    };
+    let own = CreateRequest {
+        overrides: par3.clone(),
+        ..request(root.path(), &files)
+    };
+    refused(service.plan(own.clone()).await.unwrap_err());
+    refused(service.create(own).await.unwrap_err());
+    refused(service.save_defaults(par3.clone()).await.unwrap_err());
+    refused(
+        service
+            .save_profile("new".into(), par3, Vec::new())
+            .await
+            .unwrap_err(),
+    );
+    let profiled = CreateRequest {
+        profile: Some("old".into()),
+        ..request(root.path(), &files)
+    };
+    refused(service.plan(profiled.clone()).await.unwrap_err());
+    refused(service.create(profiled).await.unwrap_err());
+    let jobs = service.clone();
+    assert!(
+        blocking(move || jobs.store().list(None, None, 10).unwrap())
+            .await
+            .is_empty()
+    );
     service.shutdown().await;
 }

@@ -1487,6 +1487,23 @@ async fn an_unknown_or_repeated_server_is_refused_by_code_and_reason() {
     );
 }
 
+// PAR3 is posted only beside PAR2: a plan and a job that ask for PAR3
+// alone are refused with `POSTING_SETTINGS_INVALID`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn par3_alone_is_refused() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    let overrides = r#", overrides: { groups: ["alt.binaries.test"], from: "p <p@example.invalid>", recovery: PAR_3 }"#;
+    let plan = format!(
+        r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"]{overrides} }}) {{ renamedFiles {{ count }} }} }}"#,
+        base = base.to_str().unwrap(),
+    );
+    let response = harness.execute(&plan).await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_SETTINGS_INVALID"));
+    let response = harness.execute(&create_mutation(&base, overrides)).await;
+    assert_eq!(code(&response).as_deref(), Some("POSTING_SETTINGS_INVALID"));
+}
+
 // Names PAR3 does not take are cleaned in the PAR3 set and posted as they
 // are: the plan lists the first 20 with their reasons and counts all of
 // them, and so does the job made, read on its own; a page of jobs reads no
@@ -1500,7 +1517,7 @@ async fn renamed_files_are_listed_and_counted() {
     for at in 0..23 {
         std::fs::write(base.join(format!("show/q?{at:02}.bin")), b"x").unwrap();
     }
-    let overrides = r#", overrides: { groups: ["alt.binaries.test"], from: "p <p@example.invalid>", recovery: PAR_3 }"#;
+    let overrides = r#", overrides: { groups: ["alt.binaries.test"], from: "p <p@example.invalid>", recovery: PAR_2_AND_PAR_3 }"#;
     let expected: Vec<Value> = (0..20)
         .map(|at| {
             serde_json::json!({
