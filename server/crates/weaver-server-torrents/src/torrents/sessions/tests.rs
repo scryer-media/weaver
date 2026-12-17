@@ -4,6 +4,7 @@
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+mod i2p_leg;
 mod outgoing_utp;
 mod pool_members;
 mod system_utp;
