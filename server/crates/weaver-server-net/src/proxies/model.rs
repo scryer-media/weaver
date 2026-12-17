@@ -567,8 +567,11 @@ impl Consumer {
     }
 
     // Only a torrent route reaches an I2P proxy: an I2P router reaches only
-    // I2P, where nothing but torrents is fetched. A pool's members are the
-    // pool's kind; a missing proxy or pool is refused by the route's own
+    // I2P, where nothing but torrents is fetched. A route that reaches one
+    // reaches nothing else: every rung ends in I2P, and nothing goes direct,
+    // so no peer is reached both inside I2P and from a clearnet address. A
+    // pool is I2P by its kind and its members, and a pool holding both is
+    // mixed itself. A missing proxy or pool is refused by the route's own
     // reference check.
     pub fn validate_route_proxies(
         self,
@@ -576,27 +579,52 @@ impl Consumer {
         profiles: &std::collections::HashMap<u32, ProxyProfile>,
         pools: &std::collections::HashMap<u32, super::ProxyPool>,
     ) -> Result<(), super::NetworkRefusal> {
-        use super::{LegPath, Rung};
-        if matches!(self, Self::Torrent(_)) {
+        use super::{LegPath, NetworkRefusal, Rung};
+        let kind = |id: &u32| profiles.get(id).map(|profile| profile.kind);
+        let i2p = |id: &u32| kind(id) == Some(ProxyKind::I2p);
+        let other = |id: &u32| kind(id).is_some_and(|kind| kind != ProxyKind::I2p);
+        // Whether anything on the route reaches I2P, whether a rung ends in
+        // it, and whether anything leaves elsewhere: a direct leg or fallback,
+        // or a rung that does not end in I2P. A chain with I2P below its top
+        // is refused for that by the route's own reference check.
+        let (mut reaches, mut ends, mut elsewhere) = (false, false, false);
+        for leg in &route.legs {
+            let LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            } = &leg.path
+            else {
+                elsewhere = true;
+                continue;
+            };
+            elsewhere |= *direct_fallback;
+            for rung in rungs {
+                let (ends_in_i2p, ends_elsewhere) = match rung {
+                    Rung::Proxy { id } => (i2p(id), other(id)),
+                    Rung::Chain { ids } => {
+                        reaches |= ids.iter().any(i2p);
+                        (ids.last().is_some_and(i2p), ids.last().is_some_and(other))
+                    }
+                    Rung::Pool { id } => pools.get(id).map_or((false, false), |pool| {
+                        (
+                            pool.kind == ProxyKind::I2p || pool.member_ids.iter().any(i2p),
+                            pool.kind != ProxyKind::I2p || pool.member_ids.iter().any(other),
+                        )
+                    }),
+                };
+                reaches |= ends_in_i2p;
+                ends |= ends_in_i2p;
+                elsewhere |= ends_elsewhere;
+            }
+        }
+        if !reaches {
             return Ok(());
         }
-        let i2p = |id: &u32| {
-            profiles
-                .get(id)
-                .is_some_and(|profile| profile.kind == ProxyKind::I2p)
-        };
-        let reaches = route.legs.iter().any(|leg| match &leg.path {
-            LegPath::Direct => false,
-            LegPath::Ladder { rungs, .. } => rungs.iter().any(|rung| match rung {
-                Rung::Proxy { id } => i2p(id),
-                Rung::Chain { ids } => ids.iter().any(i2p),
-                Rung::Pool { id } => pools.get(id).is_some_and(|pool| {
-                    pool.kind == ProxyKind::I2p || pool.member_ids.iter().any(i2p)
-                }),
-            }),
-        });
-        if reaches {
-            return Err(super::NetworkRefusal::RouteI2pTorrentOnly(self));
+        if !matches!(self, Self::Torrent(_)) {
+            return Err(NetworkRefusal::RouteI2pTorrentOnly(self));
+        }
+        if ends && elsewhere {
+            return Err(NetworkRefusal::RouteI2pNotMixed);
         }
         Ok(())
     }

@@ -342,6 +342,13 @@ impl NetworkRuntime {
         };
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
+        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // a route that reaches I2P reaches nothing else.
+        Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
+            route,
+            &config.profiles,
+            &config.pools,
+        )?;
         let dns = config.dns_choice(dns_profile);
         let dns_server = match &dns {
             DnsChoice::Weaver {
@@ -697,6 +704,13 @@ impl NetworkRuntime {
     ) -> Result<Result<Arc<dyn Dialer>, ProxyFault>, NetworkRefusal> {
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
+        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // a route that reaches I2P reaches nothing else.
+        Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
+            route,
+            &config.profiles,
+            &config.pools,
+        )?;
         // Only a route profile, as a route's save requires.
         let profile = config.route_profile(dns_profile)?;
         let Some((_, egress_id, carriers)) = paths(route, &config.pools).into_iter().next() else {

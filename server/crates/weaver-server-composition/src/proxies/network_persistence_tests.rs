@@ -1022,3 +1022,85 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
         "ROUTE_I2P_TORRENT_ONLY"
     );
 }
+
+fn ladder_policy(rungs: Vec<Rung>, direct_fallback: bool) -> RoutingPolicy {
+    RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+// A torrent route that reaches I2P is saved only when it reaches nothing
+// else, and a pool edit that would put I2P beside a clearnet exit is refused
+// the same way.
+#[test]
+fn a_torrent_route_does_not_mix_i2p_with_anything_else() {
+    let db = Database::open_in_memory().unwrap();
+    db.save_proxy_profile(&profile(1)).unwrap();
+    db.save_proxy_profile(&i2p_profile(2)).unwrap();
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    db.save_proxy_profile(&profile(4)).unwrap();
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    for policy in [
+        ladder_policy(vec![Rung::Proxy { id: 2 }], true),
+        ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 1 }], false),
+        ladder_policy(vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 2 }], false),
+    ] {
+        assert_eq!(
+            refused(db.save_proxy_routing_policy(torrent, &policy)),
+            "ROUTE_I2P_NOT_MIXED",
+            "{policy:?}"
+        );
+    }
+    db.save_proxy_routing_policy(
+        torrent,
+        &ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 3 }], false),
+    )
+    .unwrap();
+
+    let mut pool = db
+        .create_proxy_pool(&ProxyPool {
+            id: 0,
+            name: "Region".into(),
+            kind: ProxyKind::Socks5,
+            member_ids: vec![1],
+            enabled: true,
+        })
+        .unwrap();
+    let category = Consumer::Torrent(TorrentScope::Category(4));
+    assert_eq!(
+        refused(db.save_proxy_routing_policy(
+            category,
+            &ladder_policy(
+                vec![Rung::Pool { id: pool.id }, Rung::Chain { ids: vec![4, 3] }],
+                false,
+            ),
+        )),
+        "ROUTE_I2P_NOT_MIXED"
+    );
+    db.save_proxy_routing_policy(
+        category,
+        &ladder_policy(vec![Rung::Pool { id: pool.id }], false),
+    )
+    .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::Category(5)),
+        &ladder_policy(
+            vec![Rung::Proxy { id: 4 }, Rung::Pool { id: pool.id }],
+            false,
+        ),
+    )
+    .unwrap();
+    // Now an I2P pool beside the SOCKS5 rung of category 5's route.
+    pool.kind = ProxyKind::I2p;
+    pool.member_ids = vec![3];
+    assert_eq!(refused(db.update_proxy_pool(&pool)), "ROUTE_I2P_NOT_MIXED");
+}
+

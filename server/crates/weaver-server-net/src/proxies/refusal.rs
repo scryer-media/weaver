@@ -63,6 +63,9 @@ pub enum NetworkRefusal {
     RouteI2pLastHop,
     // Only a torrent route reaches an I2P proxy; this one reaches one.
     RouteI2pTorrentOnly(Consumer),
+    // A route that reaches I2P reaches nothing else: no clearnet rung, no
+    // direct leg or fallback.
+    RouteI2pNotMixed,
     RouteHasAdvancedLegs,
     RouteConsumerGone,
     TorrentRouteExit(TorrentRouteFault),
@@ -300,6 +303,7 @@ impl NetworkRefusal {
             Self::RouteChainTransport => "ROUTE_CHAIN_TRANSPORT",
             Self::RouteI2pLastHop => "ROUTE_I2P_LAST_HOP",
             Self::RouteI2pTorrentOnly(_) => "ROUTE_I2P_TORRENT_ONLY",
+            Self::RouteI2pNotMixed => "ROUTE_I2P_NOT_MIXED",
             Self::RouteHasAdvancedLegs => "ROUTE_HAS_ADVANCED_LEGS",
             Self::RouteConsumerGone => "ROUTE_CONSUMER_NOT_FOUND",
             Self::TorrentRouteExit(fault) => fault.code(),
@@ -520,6 +524,9 @@ impl std::fmt::Display for NetworkRefusal {
                 "WireGuard and HTTP/3 must be the first proxy in a chain, directly above the egress; WireGuard may also sit directly on another WireGuard proxy"
             }
             Self::RouteI2pLastHop => "an I2P proxy is the last hop of a chain",
+            Self::RouteI2pNotMixed => {
+                "a route that reaches I2P reaches nothing else: every rung ends in I2P and nothing goes direct"
+            }
             Self::RouteI2pTorrentOnly(holder) => {
                 return write!(
                     f,

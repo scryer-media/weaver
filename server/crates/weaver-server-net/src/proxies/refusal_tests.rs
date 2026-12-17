@@ -592,6 +592,11 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "only a torrent route may reach an I2P proxy, and server 3 is not one",
         ),
         (
+            R::RouteI2pNotMixed,
+            "ROUTE_I2P_NOT_MIXED",
+            "a route that reaches I2P reaches nothing else: every rung ends in I2P and nothing goes direct",
+        ),
+        (
             R::ProxyI2pCredentialUnsupported,
             "PROXY_I2P_CREDENTIAL_UNSUPPORTED",
             "an I2P proxy takes no credentials",
@@ -736,9 +741,10 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pQuantityRange => 115,
         R::ProxyI2pLengthRange => 116,
         R::ProxyI2pVarianceRange => 117,
+        R::RouteI2pNotMixed => 118,
     }
 }
-const SLOTS: usize = 118;
+const SLOTS: usize = 119;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {

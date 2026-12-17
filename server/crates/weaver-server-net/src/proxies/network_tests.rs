@@ -938,3 +938,94 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
         Ok(())
     );
 }
+
+// A torrent route that reaches I2P reaches nothing else: every rung ends in
+// I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
+// one.
+#[test]
+fn a_route_that_reaches_i2p_reaches_nothing_else() {
+    let profiles = HashMap::from([
+        (1, profile(1, ProxyKind::I2p)),
+        (2, profile(2, ProxyKind::Socks5)),
+        (3, profile(3, ProxyKind::I2p)),
+    ]);
+    let pool = |id, kind, member_ids| ProxyPool {
+        id,
+        name: format!("pool-{id}"),
+        kind,
+        member_ids,
+        enabled: true,
+    };
+    let pools = HashMap::from([
+        (7, pool(7, ProxyKind::I2p, vec![1, 3])),
+        (8, pool(8, ProxyKind::Socks5, vec![2])),
+        // Stored before its members were checked against its kind.
+        (9, pool(9, ProxyKind::I2p, vec![3, 2])),
+    ]);
+    let ladder = |rungs: Vec<Rung>, direct_fallback| Route {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        failover: Failover::Redistribute,
+    };
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    let check = |route: &Route| torrent.validate_route_proxies(route, &profiles, &pools);
+    for route in [
+        ladder(vec![Rung::Proxy { id: 1 }, Rung::Pool { id: 7 }], false),
+        ladder(
+            vec![Rung::Chain { ids: vec![2, 1] }, Rung::Proxy { id: 3 }],
+            false,
+        ),
+        // Clearnet only is no concern of this rule.
+        ladder(vec![Rung::Proxy { id: 2 }, Rung::Pool { id: 8 }], true),
+    ] {
+        assert_eq!(check(&route), Ok(()), "{route:?}");
+    }
+    for route in [
+        ladder(vec![Rung::Proxy { id: 1 }], true),
+        ladder(vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 2 }], false),
+        ladder(vec![Rung::Pool { id: 7 }, Rung::Pool { id: 8 }], false),
+        ladder(
+            vec![
+                Rung::Chain { ids: vec![2, 1] },
+                Rung::Chain { ids: vec![3, 2] },
+            ],
+            false,
+        ),
+        ladder(vec![Rung::Pool { id: 9 }], false),
+        Route {
+            legs: vec![
+                RouteLeg {
+                    egress_id: 0,
+                    weight: 50,
+                    path: LegPath::Ladder {
+                        rungs: vec![Rung::Proxy { id: 1 }],
+                        direct_fallback: false,
+                    },
+                },
+                RouteLeg {
+                    egress_id: 0,
+                    weight: 50,
+                    path: LegPath::Direct,
+                },
+            ],
+            failover: Failover::Redistribute,
+        },
+    ] {
+        assert_eq!(
+            check(&route),
+            Err(NetworkRefusal::RouteI2pNotMixed),
+            "{route:?}"
+        );
+        // Another consumer is refused for reaching I2P at all.
+        assert_eq!(
+            Consumer::Outbound.validate_route_proxies(&route, &profiles, &pools),
+            Err(NetworkRefusal::RouteI2pTorrentOnly(Consumer::Outbound)),
+        );
+    }
+}
