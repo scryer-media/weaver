@@ -1653,7 +1653,13 @@ async fn a_walk_passes_over_started_jobs_a_full_disk_already_refused() {
     let service = PostingService::start(instance.db.clone(), serverless, true).await;
     let mut ids = Vec::new();
     for _ in 0..JOBS {
-        ids.push(service.create(request(root.path(), &files)).await.unwrap().id);
+        ids.push(
+            service
+                .create(request(root.path(), &files))
+                .await
+                .unwrap()
+                .id,
+        );
     }
     service.shutdown().await;
     let store = PostingStore::new(instance.db.clone());
@@ -2342,11 +2348,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
             .unwrap()
     };
     assert!(queue(small));
-    let started = |after| {
-        store
-            .started_queued(UploadKind::Usenet, after, 10)
-            .unwrap()
-    };
+    let started = |after| store.started_queued(UploadKind::Usenet, after, 10).unwrap();
     assert_eq!(
         started(0),
         vec![StartedQueued {

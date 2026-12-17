@@ -60,6 +60,24 @@ pub(crate) async fn read_announce_query(
     listener: &TcpListener,
 ) -> anyhow::Result<(TcpStream, String)> {
     let (mut conn, _) = listener.accept().await?;
+    let query = read_query(&mut conn).await?;
+    Ok((conn, query))
+}
+
+/// The next announce a tracker that serves until its listener fails hears:
+/// a connection that closes, or sends no announce, before its query is read
+/// is passed over. Only an error accepting a connection ends it.
+pub(crate) async fn next_announce(listener: &TcpListener) -> std::io::Result<(TcpStream, String)> {
+    loop {
+        let (mut conn, _) = listener.accept().await?;
+        if let Ok(query) = read_query(&mut conn).await {
+            return Ok((conn, query));
+        }
+    }
+}
+
+/// The query string of the HTTP request `conn` sends.
+async fn read_query(conn: &mut TcpStream) -> anyhow::Result<String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     while !buf.array_windows::<4>().any(|w| w == b"\r\n\r\n") {
@@ -69,8 +87,7 @@ pub(crate) async fn read_announce_query(
     }
     let request = String::from_utf8(buf)?;
     let path = request.split(' ').nth(1).context("no request path")?;
-    let query = path.split_once('?').context("no query")?.1.to_owned();
-    Ok((conn, query))
+    Ok(path.split_once('?').context("no query")?.1.to_owned())
 }
 
 pub(crate) async fn respond(conn: TcpStream, body: &str) -> anyhow::Result<()> {
@@ -1355,7 +1372,7 @@ async fn forwarding_tracker() -> anyhow::Result<(String, Forwarded, tokio::task:
     let url = format!("http://{}/announce", listener.local_addr()?);
     let (heard_tx, heard) = tokio::sync::mpsc::unbounded_channel();
     let tracker = tokio::spawn(async move {
-        while let Ok(announce) = read_announce_query(&listener).await {
+        while let Ok(announce) = next_announce(&listener).await {
             if heard_tx.send(announce).is_err() {
                 return;
             }
@@ -1732,14 +1749,16 @@ fn noting_tracker(
 ) -> tokio::sync::mpsc::UnboundedReceiver<String> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        while let Ok((conn, query)) = read_announce_query(&listener).await {
+        while let Ok((conn, query)) = next_announce(&listener).await {
             let body = match param(&query, "event") {
                 Some("started") => started.clone(),
                 _ => ANSWER.as_bytes().to_vec(),
             };
-            if tx.send(query).is_err() || respond_bytes(conn, &body).await.is_err() {
+            if tx.send(query).is_err() {
                 return;
             }
+            // An announce dropped before its answer leaves the others theirs.
+            let _ = respond_bytes(conn, &body).await;
         }
     });
     rx
@@ -1924,6 +1943,53 @@ fn is_duplicate(result: &anyhow::Result<crate::AddTorrentResponse>) -> bool {
 /// own peer id and key. Its run announces under the v1 hash too, as one
 /// more hash of the torrent, as a hybrid named by one hash does.
 async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result<()> {
+    let mut live = hybrid_v2_add_live(name, v2_first, noting_tracker).await?;
+    live.session.pause(&live.handle).await?;
+
+    let queries = all_heard_once_stopped(&live.session, &mut live.heard).await;
+    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
+    let b_peer = "b".repeat(20);
+    let first = queries
+        .iter()
+        .find(|query| param(query, "peer_id") == Some(b_peer.as_str()))
+        .context("the v2 add announced")?;
+    let under_v2 = param(first, "info_hash").context("an info hash")?;
+    assert_eq!(
+        events_of(&queries, b'b', Some(under_v2)),
+        ["started", "stopped"],
+        "{queries:?}"
+    );
+    let key = param(first, "key").context("a key")?;
+    for query in queries
+        .iter()
+        .filter(|query| param(query, "peer_id") == Some(b_peer.as_str()))
+    {
+        assert_eq!(param(query, "key"), Some(key), "{query}");
+    }
+    Ok(())
+}
+
+/// The v2 add of [`hybrid_added_by_each_hash`], live, and what its
+/// tracker heard.
+struct HybridLive {
+    session: std::sync::Arc<Session>,
+    handle: crate::torrent_state::ManagedTorrentHandle,
+    heard: tokio::sync::mpsc::UnboundedReceiver<String>,
+    _gates: (
+        tokio::sync::watch::Sender<bool>,
+        tokio::sync::watch::Sender<bool>,
+    ),
+    _out: TempDir,
+}
+
+/// [`hybrid_added_by_each_hash`] up to the v2 add's run going live, its
+/// tracker served by `serve` from its listener and the answer it gives a
+/// `started`.
+async fn hybrid_v2_add_live(
+    name: &str,
+    v2_first: bool,
+    serve: impl FnOnce(TcpListener, Vec<u8>) -> tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> anyhow::Result<HybridLive> {
     setup_test_logging();
     let (hashes, info) = hybrid_info()?;
     let (v1_only, v2_only) = halves(hashes);
@@ -1934,7 +2000,7 @@ async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result
     let (peer, mut greeted) = hybrid_peer(info, vec![(v1, v1_gate), (v2, v2_gate)]).await?;
     let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let url = format!("http://{}/announce", tracker.local_addr()?);
-    let mut heard = noting_tracker(tracker, answer_with_peer(peer)?);
+    let heard = serve(tracker, answer_with_peer(peer)?);
     let out = TempDir::with_prefix(format!("{name}_out"))?;
     let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
 
@@ -1970,28 +2036,139 @@ async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result
         assert_eq!(found.map(|t| t.id()), Some(handle.id()));
     }
     handle.wait_until_initialized().await?;
-    session.pause(&handle).await?;
+    Ok(HybridLive {
+        session,
+        handle,
+        heard,
+        _gates: (open_v1, open_v2),
+        _out: out,
+    })
+}
 
-    let queries = all_heard_once_stopped(&session, &mut heard).await;
-    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
+/// A tracker on `listener` that hands on each announce's query, then
+/// answers it as [`noting_tracker`] does, except an announce `hold` picks:
+/// that one it keeps unanswered, its connection open.
+fn holding_tracker(
+    listener: TcpListener,
+    started: Vec<u8>,
+    mut hold: impl FnMut(&str) -> bool + Send + 'static,
+) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((conn, query)) = next_announce(&listener).await {
+            let body = match param(&query, "event") {
+                Some("started") => started.clone(),
+                _ => ANSWER.as_bytes().to_vec(),
+            };
+            let holds = hold(&query);
+            if tx.send(query).is_err() {
+                return;
+            }
+            if holds {
+                held.push(conn);
+            } else {
+                let _ = respond_bytes(conn, &body).await;
+            }
+        }
+    });
+    rx
+}
+
+// The v2 add of a hybrid added by each hash goes live, and its run's
+// `started` under the v1 hash waits for its answer as the torrent is paused
+// and the session stops. The v2 hash, whose `started` the fetch had answered,
+// hears `stopped`. The v1 hash answered no `started`, so it is owed none: the
+// shutdown drops its announce in flight and it hears nothing more
+// (`TrackerList::stop`, `TrackerComms::send_stopped`).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hybrids_run_paused_with_its_v1_started_unanswered_stops_only_its_v2_hash()
+-> anyhow::Result<()> {
     let b_peer = "b".repeat(20);
-    let first = queries
-        .iter()
-        .find(|query| param(query, "peer_id") == Some(b_peer.as_str()))
-        .context("the v2 add announced")?;
-    let under_v2 = param(first, "info_hash").context("an info hash")?;
+    let hold = {
+        let b_peer = b_peer.clone();
+        let mut fetched_under = None::<String>;
+        move |query: &str| {
+            if param(query, "peer_id") != Some(b_peer.as_str()) {
+                return false;
+            }
+            let hash = param(query, "info_hash").map(str::to_owned);
+            match &fetched_under {
+                None => {
+                    fetched_under = hash;
+                    false
+                }
+                Some(fetched) => {
+                    hash.as_ref() != Some(fetched) && param(query, "event") == Some("started")
+                }
+            }
+        }
+    };
+    let mut live = hybrid_v2_add_live("test_hybrid_v1_started_held", true, |listener, started| {
+        holding_tracker(listener, started, hold)
+    })
+    .await?;
+
+    // The run's `started` under the v1 hash has reached the tracker, which
+    // holds it.
+    let mut queries = Vec::new();
+    let under_v2 = loop {
+        let query = live.heard.recv().await.context("the tracker stopped")?;
+        queries.push(query.clone());
+        if param(&query, "peer_id") != Some(b_peer.as_str()) {
+            continue;
+        }
+        let firsts: Vec<&String> = queries
+            .iter()
+            .filter(|q| param(q, "peer_id") == Some(b_peer.as_str()))
+            .collect();
+        if firsts.len() == 2 {
+            assert_eq!(param(&query, "event"), Some("started"), "{queries:?}");
+            break param(firsts[0], "info_hash")
+                .context("an info hash")?
+                .to_owned();
+        }
+    };
+    live.session.pause(&live.handle).await?;
+
+    queries.extend(all_heard_once_stopped(&live.session, &mut live.heard).await);
+    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
     assert_eq!(
-        events_of(&queries, b'b', Some(under_v2)),
+        events_of(&queries, b'b', Some(&under_v2)),
         ["started", "stopped"],
         "{queries:?}"
     );
-    let key = param(first, "key").context("a key")?;
-    for query in queries
+    let under_v1: Vec<&String> = queries
         .iter()
-        .filter(|query| param(query, "peer_id") == Some(b_peer.as_str()))
-    {
-        assert_eq!(param(query, "key"), Some(key), "{query}");
-    }
+        .filter(|q| {
+            param(q, "peer_id") == Some(b_peer.as_str())
+                && param(q, "info_hash") != Some(under_v2.as_str())
+        })
+        .collect();
+    assert_eq!(under_v1.len(), 1, "{queries:?}");
+    assert_eq!(param(under_v1[0], "event"), Some("started"));
+    Ok(())
+}
+
+// A tracker test fixture passes over a connection that closes before its
+// announce, and hears the next announce.
+#[tokio::test]
+async fn test_a_noting_tracker_hears_an_announce_after_a_connection_that_sent_none()
+-> anyhow::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = listener.local_addr()?;
+    let mut heard = noting_tracker(listener, ANSWER.as_bytes().to_vec());
+
+    drop(crate::test_support::tcp(addr).await?);
+    let (mut read, mut write) = crate::test_support::tcp(addr).await?;
+    write
+        .write_all(b"GET /announce?info_hash=x&event=stopped HTTP/1.1\r\n\r\n")
+        .await?;
+    let mut answer = Vec::new();
+    read.read_to_end(&mut answer).await?;
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK"));
+    let query = heard.recv().await.context("the tracker stopped")?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
     Ok(())
 }
 
@@ -4608,7 +4785,7 @@ fn hear(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let serve = tokio::spawn(async move {
         loop {
-            let (conn, query) = read_announce_query(&listener).await?;
+            let (conn, query) = next_announce(&listener).await?;
             let started = param(&query, "event") == Some("started");
             tx.send(query)?;
             let body = if started && refuse_started {
@@ -4616,7 +4793,8 @@ fn hear(
             } else {
                 ANSWER
             };
-            respond(conn, body).await?;
+            // An announce dropped before its answer leaves the others theirs.
+            let _ = respond(conn, body).await;
         }
     });
     (serve, rx)
@@ -5319,7 +5497,7 @@ async fn recording_tracker(
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let gate = gate.clone();
     let serving = tokio::spawn(async move {
-        while let Ok((conn, query)) = read_announce_query(&listener).await {
+        while let Ok((conn, query)) = next_announce(&listener).await {
             let during_check = gate.is_held();
             if tx
                 .send(Heard {
@@ -5778,12 +5956,17 @@ pub(crate) fn answering_tracker(
 ) -> tokio::sync::mpsc::UnboundedReceiver<String> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        while let Ok((conn, query)) = read_announce_query(&listener).await {
+        while let Ok((conn, query)) = next_announce(&listener).await {
             let body = match param(&query, "event") {
                 Some("started") => started.as_slice(),
                 _ => ANSWER.as_bytes(),
             };
-            if respond_bytes(conn, body).await.is_err() || tx.send(query).is_err() {
+            // An announce dropped before its answer is passed over, and
+            // leaves the others theirs.
+            if respond_bytes(conn, body).await.is_err() {
+                continue;
+            }
+            if tx.send(query).is_err() {
                 return;
             }
         }
