@@ -1247,6 +1247,13 @@ export const nextDa: LocaleDictionary = {
     "Tom bruger {{seconds}} sekunder; 0 slår det fra.",
   "next.proxies.natpmp": "Portvideresendelse med NAT-PMP",
   "next.proxies.forwardedPort": "Videresendt port",
+  "next.proxies.i2pTunnels": "I2P-tunneler",
+  "next.proxies.i2pInboundQuantity": "Indgående tunneler",
+  "next.proxies.i2pOutboundQuantity": "Udgående tunneler",
+  "next.proxies.i2pInboundLength": "Indgående hop",
+  "next.proxies.i2pOutboundLength": "Udgående hop",
+  "next.proxies.i2pInboundVariance": "Variation for indgående hop",
+  "next.proxies.i2pOutboundVariance": "Variation for udgående hop",
   "next.proxies.username": "Brugernavn",
   "next.proxies.password": "Adgangskode",
   "next.proxies.sshKeyHelp":
@@ -2223,6 +2230,18 @@ export const nextDa: LocaleDictionary = {
     "SSH kræver en privat Ed25519- eller ML-DSA-nøgle.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH bruger en privat Ed25519- eller ML-DSA-nøgle, ikke en adgangskode.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "En I2P-proxy kan kun være den sidste proxy i en kæde.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Kun en torrentrute kan bruge en I2P-proxy.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "En I2P-proxy tager ingen loginoplysninger.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Antallet af I2P-tunneler skal være mellem {{min}} og {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P-hop skal være mellem {{min}} og {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Variationen for I2P-hop skal være mellem {{min}} og {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "En SOCKS5-adgangskode kræver et brugernavn.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

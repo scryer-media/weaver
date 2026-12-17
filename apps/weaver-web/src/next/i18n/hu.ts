@@ -1265,6 +1265,13 @@ export const nextHu: LocaleDictionary = {
     "Üresen {{seconds}} másodperc; a 0 kikapcsolja.",
   "next.proxies.natpmp": "NAT-PMP-porttovábbítás",
   "next.proxies.forwardedPort": "Továbbított port",
+  "next.proxies.i2pTunnels": "I2P-alagutak",
+  "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
+  "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
+  "next.proxies.i2pInboundLength": "Bejövő ugrások",
+  "next.proxies.i2pOutboundLength": "Kimenő ugrások",
+  "next.proxies.i2pInboundVariance": "Bejövő ugrások szórása",
+  "next.proxies.i2pOutboundVariance": "Kimenő ugrások szórása",
   "next.proxies.username": "Felhasználónév",
   "next.proxies.password": "Jelszó",
   "next.proxies.sshKeyHelp":
@@ -2261,6 +2268,18 @@ export const nextHu: LocaleDictionary = {
     "Az SSH-hoz Ed25519 vagy ML-DSA privát kulcs kell.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "Az SSH Ed25519 vagy ML-DSA privát kulcsot fogad, jelszót nem.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Egy I2P-proxy csak a lánc utolsó proxyja lehet.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "I2P-proxyt csak torrentútvonal használhat.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Az I2P-proxy nem fogad hitelesítő adatokat.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Az I2P-alagutak száma {{min}} és {{max}} között lehet.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Az I2P-ugrások száma {{min}} és {{max}} között lehet.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Az I2P-ugrások szórása {{min}} és {{max}} között lehet.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "A SOCKS5-jelszóhoz felhasználónév is kell.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

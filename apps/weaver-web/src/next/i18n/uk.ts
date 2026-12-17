@@ -1340,6 +1340,13 @@ export const nextUk: LocaleDictionary = {
     "Якщо порожньо, використовується {{seconds}} с; 0 вимикає.",
   "next.proxies.natpmp": "Переадресація портів NAT-PMP",
   "next.proxies.forwardedPort": "Переадресований порт",
+  "next.proxies.i2pTunnels": "Тунелі I2P",
+  "next.proxies.i2pInboundQuantity": "Вхідні тунелі",
+  "next.proxies.i2pOutboundQuantity": "Вихідні тунелі",
+  "next.proxies.i2pInboundLength": "Вхідні переходи",
+  "next.proxies.i2pOutboundLength": "Вихідні переходи",
+  "next.proxies.i2pInboundVariance": "Розкид вхідних переходів",
+  "next.proxies.i2pOutboundVariance": "Розкид вихідних переходів",
   "next.proxies.username": "Ім'я користувача",
   "next.proxies.password": "Пароль",
   "next.proxies.sshKeyHelp": "Ключі Ed25519 або ML-DSA (ssh-mldsa44-ed25519).",
@@ -2358,6 +2365,18 @@ export const nextUk: LocaleDictionary = {
     "SSH потребує приватного ключа Ed25519 або ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH приймає приватний ключ Ed25519 або ML-DSA, а не пароль.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Проксі I2P може бути лише останнім проксі ланцюжка.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Проксі I2P може використовувати лише торрент-маршрут.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Проксі I2P не приймає облікових даних.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Кількість тунелів I2P має бути від {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Кількість переходів I2P має бути від {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Розкид переходів I2P має бути від {{min}} до {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Пароль SOCKS5 потребує імені користувача.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

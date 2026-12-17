@@ -75,6 +75,7 @@ const stored = (
   hostKeyFingerprint: null,
   natpmp: false,
   forwardedPort: null,
+  i2p: null,
   secrets: {},
   ...extra,
 });

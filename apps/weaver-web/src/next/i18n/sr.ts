@@ -1279,6 +1279,13 @@ export const nextSr: LocaleDictionary = {
     "Празно користи {{seconds}} с; 0 искључује keepalive.",
   "next.proxies.natpmp": "NAT-PMP прослеђивање порта",
   "next.proxies.forwardedPort": "Прослеђени порт",
+  "next.proxies.i2pTunnels": "I2P тунели",
+  "next.proxies.i2pInboundQuantity": "Долазни тунели",
+  "next.proxies.i2pOutboundQuantity": "Одлазни тунели",
+  "next.proxies.i2pInboundLength": "Долазни скокови",
+  "next.proxies.i2pOutboundLength": "Одлазни скокови",
+  "next.proxies.i2pInboundVariance": "Варијација долазних скокова",
+  "next.proxies.i2pOutboundVariance": "Варијација одлазних скокова",
   "next.proxies.username": "Корисничко име",
   "next.proxies.password": "Лозинка",
   "next.proxies.sshKeyHelp":
@@ -2269,6 +2276,18 @@ export const nextSr: LocaleDictionary = {
     "SSH-у је потребан Ed25519 или ML-DSA приватни кључ.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH прима Ed25519 или ML-DSA приватни кључ, а не лозинку.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "I2P прокси може бити само последњи прокси ланца.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Само торент рута може да користи I2P прокси.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "I2P прокси не прима акредитиве.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Број I2P тунела мора бити од {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P скокови морају бити од {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Варијација I2P скокова мора бити од {{min}} до {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 лозинки је потребно корисничко име.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

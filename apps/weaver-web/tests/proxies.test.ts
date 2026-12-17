@@ -9,6 +9,7 @@ import {
   moveProxy,
   directRouting,
   proxyLabels,
+  routeOffers,
   withChainHop,
 } from "../src/lib/proxies.ts";
 
@@ -45,6 +46,7 @@ test("every API profile type has its settings label", () => {
     SOCKS5: "SOCKS5",
     SSH: "SSH",
     WIRE_GUARD: "WireGuard",
+    I2P: "I2P",
   });
 });
 test("a later chain hop offers WireGuard only on a WireGuard hop and never HTTP/3", () => {
@@ -105,4 +107,33 @@ test("changing a chain hop keeps the hops above it only while they can still fol
   assert.deepEqual(withChainHop(profiles, [1, 3, 5], 1, null), [1, 5]);
   assert.deepEqual(withChainHop(profiles, [5, 3, 1], 0, null), [3]);
   assert.deepEqual(withChainHop(profiles, [1, 3], 1, null), [1]);
+});
+test("an I2P proxy ends a chain: it may follow any hop, and nothing follows it", () => {
+  const profiles = [
+    { id: 1, kind: "WIRE_GUARD" as const },
+    { id: 3, kind: "SOCKS5" as const },
+    { id: 5, kind: "SSH" as const },
+    { id: 8, kind: "I2P" as const },
+    { id: 9, kind: "I2P" as const },
+  ];
+  const ids = (list: { id: number }[]) => list.map((profile) => profile.id);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [], 0)), [1, 3, 5, 8, 9]);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [1], 1)), [3, 5, 8, 9]);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [5], 1)), [3, 8, 9]);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [3, 5], 2)), [8, 9]);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [8], 1)), []);
+  assert.deepEqual(ids(chainHopProfiles(profiles, [3, 8], 2)), []);
+  // Putting I2P under a hop cuts the chain there.
+  assert.deepEqual(withChainHop(profiles, [3, 5], 0, 8), [8]);
+  assert.deepEqual(withChainHop(profiles, [1, 3, 8], 1, 5), [1, 5, 8]);
+});
+test("only a torrent route is offered an I2P proxy or pool", () => {
+  const items = [
+    { id: 1, kind: "SOCKS5" as const },
+    { id: 8, kind: "I2P" as const },
+    { id: 3, kind: "WIRE_GUARD" as const },
+  ];
+  const ids = (list: { id: number }[]) => list.map((item) => item.id);
+  assert.deepEqual(ids(routeOffers(items, true)), [1, 8, 3]);
+  assert.deepEqual(ids(routeOffers(items, false)), [1, 3]);
 });

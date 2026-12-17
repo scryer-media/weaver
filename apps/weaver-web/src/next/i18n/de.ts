@@ -1290,6 +1290,13 @@ export const nextDe: LocaleDictionary = {
     "Leer nutzt {{seconds}} Sekunden; 0 schaltet es ab.",
   "next.proxies.natpmp": "Portweiterleitung per NAT-PMP",
   "next.proxies.forwardedPort": "Weitergeleiteter Port",
+  "next.proxies.i2pTunnels": "I2P-Tunnel",
+  "next.proxies.i2pInboundQuantity": "Eingehende Tunnel",
+  "next.proxies.i2pOutboundQuantity": "Ausgehende Tunnel",
+  "next.proxies.i2pInboundLength": "Eingehende Hops",
+  "next.proxies.i2pOutboundLength": "Ausgehende Hops",
+  "next.proxies.i2pInboundVariance": "Streuung eingehender Hops",
+  "next.proxies.i2pOutboundVariance": "Streuung ausgehender Hops",
   "next.proxies.username": "Benutzername",
   "next.proxies.password": "Passwort",
   "next.proxies.sshKeyHelp":
@@ -2304,6 +2311,18 @@ export const nextDe: LocaleDictionary = {
     "SSH braucht einen privaten Ed25519- oder ML-DSA-Schlüssel.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH nimmt einen privaten Ed25519- oder ML-DSA-Schlüssel, kein Passwort.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Ein I2P-Proxy kann nur der letzte Proxy einer Kette sein.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Nur eine Torrent-Route kann einen I2P-Proxy nutzen.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Ein I2P-Proxy nimmt keine Zugangsdaten.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Die Zahl der I2P-Tunnel muss zwischen {{min}} und {{max}} liegen.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Die I2P-Hops müssen zwischen {{min}} und {{max}} liegen.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Die Streuung der I2P-Hops muss zwischen {{min}} und {{max}} liegen.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Ein SOCKS5-Passwort braucht einen Benutzernamen.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

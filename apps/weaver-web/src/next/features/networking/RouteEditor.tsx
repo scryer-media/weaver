@@ -23,6 +23,7 @@ import {
 import {
   chainHopProfiles,
   proxyLabels,
+  routeOffers,
   withChainHop,
   type ChainLimits,
   type ProxyProfile,
@@ -109,8 +110,8 @@ export function RouteEditor({
   value,
   onChange,
   egresses,
-  profiles,
-  pools,
+  profiles: allProfiles,
+  pools: allPools,
   cap = 1,
   kind = "SERVER",
   status = [],
@@ -132,6 +133,8 @@ export function RouteEditor({
   // Only a server's connections, downloading or posting, are shared out across legs by weight.
   const split = kind === "SERVER" || kind === "SERVER_POSTING";
   const torrent = isTorrentConsumer(kind);
+  const profiles = routeOffers(allProfiles, torrent);
+  const pools = routeOffers(allPools, torrent);
   // A lone leg is the whole route, so it is not boxed and numbered as one of several.
   const framed = value.legs.length > 1;
   const Frame = framed ? "fieldset" : "div";

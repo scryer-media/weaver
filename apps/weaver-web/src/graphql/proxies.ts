@@ -22,6 +22,14 @@ export const PROXY_PROFILES_QUERY = gql`
       hostKeyFingerprint
       natpmp
       forwardedPort
+      i2p {
+        inboundQuantity
+        outboundQuantity
+        inboundLength
+        outboundLength
+        inboundLengthVariance
+        outboundLengthVariance
+      }
       hasUsername
       hasPassword
       hasPrivateKey

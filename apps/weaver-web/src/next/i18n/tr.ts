@@ -1253,6 +1253,13 @@ export const nextTr: LocaleDictionary = {
     "Boş bırakılırsa {{seconds}} saniye kullanılır; 0 kapatır.",
   "next.proxies.natpmp": "NAT-PMP bağlantı noktası yönlendirme",
   "next.proxies.forwardedPort": "Yönlendirilen bağlantı noktası",
+  "next.proxies.i2pTunnels": "I2P tünelleri",
+  "next.proxies.i2pInboundQuantity": "Gelen tüneller",
+  "next.proxies.i2pOutboundQuantity": "Giden tüneller",
+  "next.proxies.i2pInboundLength": "Gelen atlamalar",
+  "next.proxies.i2pOutboundLength": "Giden atlamalar",
+  "next.proxies.i2pInboundVariance": "Gelen atlama sapması",
+  "next.proxies.i2pOutboundVariance": "Giden atlama sapması",
   "next.proxies.username": "Kullanıcı adı",
   "next.proxies.password": "Parola",
   "next.proxies.sshKeyHelp":
@@ -2237,6 +2244,18 @@ export const nextTr: LocaleDictionary = {
     "SSH bir Ed25519 veya ML-DSA özel anahtarı gerektirir.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH parola değil, Ed25519 veya ML-DSA özel anahtarı alır.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Bir I2P proksi yalnızca zincirin son proksisi olabilir.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Bir I2P proksi kimlik bilgisi almaz.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P tünel sayısı {{min}} ile {{max}} arasında olmalıdır.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P atlamaları {{min}} ile {{max}} arasında olmalıdır.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P atlama sapması {{min}} ile {{max}} arasında olmalıdır.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 parolası bir kullanıcı adı gerektirir.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

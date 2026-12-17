@@ -1266,6 +1266,13 @@ export const nextFi: LocaleDictionary = {
     "Tyhjänä käytetään {{seconds}} sekuntia; 0 poistaa sen käytöstä.",
   "next.proxies.natpmp": "NAT-PMP-portinohjaus",
   "next.proxies.forwardedPort": "Ohjattu portti",
+  "next.proxies.i2pTunnels": "I2P-tunnelit",
+  "next.proxies.i2pInboundQuantity": "Saapuvat tunnelit",
+  "next.proxies.i2pOutboundQuantity": "Lähtevät tunnelit",
+  "next.proxies.i2pInboundLength": "Saapuvat hypyt",
+  "next.proxies.i2pOutboundLength": "Lähtevät hypyt",
+  "next.proxies.i2pInboundVariance": "Saapuvien hyppyjen vaihtelu",
+  "next.proxies.i2pOutboundVariance": "Lähtevien hyppyjen vaihtelu",
   "next.proxies.username": "Käyttäjänimi",
   "next.proxies.password": "Salasana",
   "next.proxies.sshKeyHelp":
@@ -2261,6 +2268,18 @@ export const nextFi: LocaleDictionary = {
     "SSH tarvitsee Ed25519- tai ML-DSA-yksityisavaimen.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH käyttää Ed25519- tai ML-DSA-yksityisavainta, ei salasanaa.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "I2P-välityspalvelin voi olla vain ketjun viimeinen välityspalvelin.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "I2P-välityspalvelin ei ota tunnistetietoja.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P-tunnelien määrän on oltava {{min}}–{{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P-hyppyjen on oltava {{min}}–{{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P-hyppyjen vaihtelun on oltava {{min}}–{{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5-salasana tarvitsee käyttäjänimen.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

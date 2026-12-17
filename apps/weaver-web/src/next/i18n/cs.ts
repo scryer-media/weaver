@@ -1273,6 +1273,13 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "Prázdné použije {{seconds}} s; 0 ho vypne.",
   "next.proxies.natpmp": "Přesměrování portu NAT-PMP",
   "next.proxies.forwardedPort": "Přesměrovaný port",
+  "next.proxies.i2pTunnels": "Tunely I2P",
+  "next.proxies.i2pInboundQuantity": "Příchozí tunely",
+  "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
+  "next.proxies.i2pInboundLength": "Příchozí skoky",
+  "next.proxies.i2pOutboundLength": "Odchozí skoky",
+  "next.proxies.i2pInboundVariance": "Rozptyl příchozích skoků",
+  "next.proxies.i2pOutboundVariance": "Rozptyl odchozích skoků",
   "next.proxies.username": "Uživatelské jméno",
   "next.proxies.password": "Heslo",
   "next.proxies.sshKeyHelp": "Klíče Ed25519 nebo ML-DSA (ssh-mldsa44-ed25519).",
@@ -2264,6 +2271,18 @@ export const nextCs: LocaleDictionary = {
     "SSH potřebuje soukromý klíč Ed25519 nebo ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH přijímá soukromý klíč Ed25519 nebo ML-DSA, ne heslo.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Proxy I2P může být jen poslední proxy řetězce.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Proxy I2P může používat jen torrentová trasa.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Proxy I2P nepřijímá přihlašovací údaje.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Počet tunelů I2P musí být mezi {{min}} a {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Skoky I2P musí být mezi {{min}} a {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Rozptyl skoků I2P musí být mezi {{min}} a {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Heslo SOCKS5 vyžaduje uživatelské jméno.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

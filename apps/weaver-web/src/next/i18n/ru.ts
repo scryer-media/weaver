@@ -1313,6 +1313,13 @@ export const nextRu: LocaleDictionary = {
     "Если пусто, используется {{seconds}} с; 0 отключает.",
   "next.proxies.natpmp": "Проброс портов NAT-PMP",
   "next.proxies.forwardedPort": "Проброшенный порт",
+  "next.proxies.i2pTunnels": "Туннели I2P",
+  "next.proxies.i2pInboundQuantity": "Входящие туннели",
+  "next.proxies.i2pOutboundQuantity": "Исходящие туннели",
+  "next.proxies.i2pInboundLength": "Входящие переходы",
+  "next.proxies.i2pOutboundLength": "Исходящие переходы",
+  "next.proxies.i2pInboundVariance": "Разброс входящих переходов",
+  "next.proxies.i2pOutboundVariance": "Разброс исходящих переходов",
   "next.proxies.username": "Имя пользователя",
   "next.proxies.password": "Пароль",
   "next.proxies.sshKeyHelp": "Ключи Ed25519 или ML-DSA (ssh-mldsa44-ed25519).",
@@ -2317,6 +2324,18 @@ export const nextRu: LocaleDictionary = {
     "Для SSH нужен закрытый ключ Ed25519 или ML-DSA.",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH принимает закрытый ключ Ed25519 или ML-DSA, а не пароль.",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "Прокси I2P может быть только последним прокси цепочки.",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "Прокси I2P может использовать только торрент-маршрут.",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "Прокси I2P не принимает учётные данные.",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "Число туннелей I2P должно быть от {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "Число переходов I2P должно быть от {{min}} до {{max}}.",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "Разброс переходов I2P должен быть от {{min}} до {{max}}.",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "Для пароля SOCKS5 нужно имя пользователя.",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

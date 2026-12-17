@@ -1184,6 +1184,13 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "留空則使用 {{seconds}} 秒；0 表示關閉。",
   "next.proxies.natpmp": "NAT-PMP 連接埠轉送",
   "next.proxies.forwardedPort": "已轉送的連接埠",
+  "next.proxies.i2pTunnels": "I2P 通道",
+  "next.proxies.i2pInboundQuantity": "入站通道數",
+  "next.proxies.i2pOutboundQuantity": "出站通道數",
+  "next.proxies.i2pInboundLength": "入站跳數",
+  "next.proxies.i2pOutboundLength": "出站跳數",
+  "next.proxies.i2pInboundVariance": "入站跳數浮動",
+  "next.proxies.i2pOutboundVariance": "出站跳數浮動",
   "next.proxies.username": "使用者名稱",
   "next.proxies.password": "密碼",
   "next.proxies.sshKeyHelp":
@@ -2104,6 +2111,18 @@ export const nextZhTw: LocaleDictionary = {
     "SSH 需要 Ed25519 或 ML-DSA 私密金鑰。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH 使用 Ed25519 或 ML-DSA 私密金鑰，而不是密碼。",
+  "next.refusal.ROUTE_I2P_LAST_HOP":
+    "I2P 代理伺服器只能是串接中的最後一個代理伺服器。",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "只有 Torrent 路由可以使用 I2P 代理伺服器。",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
+    "I2P 代理伺服器不接受認證資訊。",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P 通道數必須介於 {{min}} 到 {{max}} 之間。",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P 跳數必須介於 {{min}} 到 {{max}} 之間。",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P 跳數浮動必須介於 {{min}} 到 {{max}} 之間。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 密碼需要搭配使用者名稱。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":

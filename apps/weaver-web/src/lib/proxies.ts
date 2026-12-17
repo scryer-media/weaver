@@ -8,14 +8,48 @@ import {
   type NetworkRoute,
 } from "./networking.ts";
 export type ProxyKind =
-  "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD";
+  "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
 export const proxyLabels: Record<ProxyKind, string> = {
   HTTP_CONNECT: "HTTP CONNECT",
   HTTP3_CONNECT: "HTTP/3 CONNECT",
   SOCKS5: "SOCKS5",
   SSH: "SSH",
   WIRE_GUARD: "WireGuard",
+  I2P: "I2P",
 };
+/** The tunnels an I2P router builds for the proxy, as the daemon bounds them. */
+export type I2pTunnels = {
+  inboundQuantity: number;
+  outboundQuantity: number;
+  inboundLength: number;
+  outboundLength: number;
+  inboundLengthVariance: number;
+  outboundLengthVariance: number;
+};
+export const I2P_SAM_PORT = 7656;
+export const I2P_DEFAULT_TUNNELS: I2pTunnels = {
+  inboundQuantity: 3,
+  outboundQuantity: 3,
+  inboundLength: 3,
+  outboundLength: 3,
+  inboundLengthVariance: 0,
+  outboundLengthVariance: 0,
+};
+export const I2P_BOUNDS = {
+  quantity: { min: 1, max: 16 },
+  length: { min: 0, max: 7 },
+  variance: { min: -7, max: 7 },
+} as const;
+/**
+ * The proxies a route may use: only a torrent route reaches an I2P proxy,
+ * alone, in a pool or at the end of a chain.
+ */
+export function routeOffers<T extends { kind: ProxyKind }>(
+  items: readonly T[],
+  torrent: boolean,
+): T[] {
+  return torrent ? [...items] : items.filter((item) => item.kind !== "I2P");
+}
 export type RoutingPolicy = {
   proxyIds: number[];
   allowDirect: boolean;
@@ -119,6 +153,8 @@ export type ProxyProfile = {
   hostKeyFingerprint: string | null;
   natpmp: boolean;
   forwardedPort: number | null;
+  /** An I2P proxy's tunnels; null for every other kind. */
+  i2p: I2pTunnels | null;
   hasUsername: boolean;
   hasPassword: boolean;
   hasPrivateKey: boolean;
@@ -135,7 +171,7 @@ export type ChainLimits = {
  * Whether `profile` can sit on the hops in `beneath`, as the daemon rules it.
  * A ladder uses a proxy once. WireGuard and HTTP/3 need UDP, which only the
  * egress or a WireGuard hop beneath them carries, and only WireGuard can ride
- * a WireGuard hop.
+ * a WireGuard hop. An I2P proxy ends the chain: nothing sits on it.
  */
 function chainHopAllows<T extends ChainProfile>(
   profiles: T[],
@@ -145,14 +181,13 @@ function chainHopAllows<T extends ChainProfile>(
 ): boolean {
   if (beneath.includes(profile.id) || limits.taken?.has(profile.id))
     return false;
-  if (
-    beneath.length === 0 ||
-    (profile.kind !== "WIRE_GUARD" && profile.kind !== "HTTP3_CONNECT")
-  )
-    return true;
+  if (beneath.length === 0) return true;
   const carrier = profiles.find(
     (candidate) => candidate.id === beneath.at(-1),
   )?.kind;
+  if (carrier === "I2P") return false;
+  if (profile.kind !== "WIRE_GUARD" && profile.kind !== "HTTP3_CONNECT")
+    return true;
   return profile.kind === "WIRE_GUARD" && carrier === "WIRE_GUARD";
 }
 /**

@@ -1174,6 +1174,13 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.keepaliveHelp": "留空则使用 {{seconds}} 秒;0 表示关闭。",
   "next.proxies.natpmp": "NAT-PMP 端口转发",
   "next.proxies.forwardedPort": "转发端口",
+  "next.proxies.i2pTunnels": "I2P 隧道",
+  "next.proxies.i2pInboundQuantity": "入站隧道数",
+  "next.proxies.i2pOutboundQuantity": "出站隧道数",
+  "next.proxies.i2pInboundLength": "入站跳数",
+  "next.proxies.i2pOutboundLength": "出站跳数",
+  "next.proxies.i2pInboundVariance": "入站跳数浮动",
+  "next.proxies.i2pOutboundVariance": "出站跳数浮动",
   "next.proxies.username": "用户名",
   "next.proxies.password": "密码",
   "next.proxies.sshKeyHelp":
@@ -2081,6 +2088,15 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.PROXY_SSH_KEY_REQUIRED": "SSH 需要 Ed25519 或 ML-DSA 私钥。",
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH 使用 Ed25519 或 ML-DSA 私钥，而不是密码。",
+  "next.refusal.ROUTE_I2P_LAST_HOP": "I2P 代理只能是链中的最后一个代理。",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
+  "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED": "I2P 代理不接受凭据。",
+  "next.refusal.PROXY_I2P_QUANTITY_RANGE":
+    "I2P 隧道数必须在 {{min}} 到 {{max}} 之间。",
+  "next.refusal.PROXY_I2P_LENGTH_RANGE":
+    "I2P 跳数必须在 {{min}} 到 {{max}} 之间。",
+  "next.refusal.PROXY_I2P_VARIANCE_RANGE":
+    "I2P 跳数浮动必须在 {{min}} 到 {{max}} 之间。",
   "next.refusal.PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME":
     "SOCKS5 密码需要用户名。",
   "next.refusal.PROXY_SOCKS5_CREDENTIAL_LENGTH":
