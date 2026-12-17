@@ -21,5 +21,5 @@ pub use codec::{
     base64_decode, base64_encode, sha256,
 };
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
-pub use provider::{I2pTunnelProvider, MAX_NAME, NAME_CACHE, SamBridge};
-pub use sam::MAX_LINE;
+pub use provider::{FULL_DESTINATION, I2pTunnelProvider, MAX_NAME, NAME_CACHE, SamBridge};
+pub use sam::{MAX_COMMAND, MAX_LINE, SamResult};

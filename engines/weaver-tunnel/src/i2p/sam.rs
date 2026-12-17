@@ -3,7 +3,8 @@
 // back, every line ending in `\n`.
 //
 // Everything the bridge sends is read under `MAX_LINE`: a longer line fails
-// its connection before more of it is held.
+// its connection before more of it is held. Every command sent is under
+// `MAX_COMMAND`.
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::codec::{Destination, DestinationError};
@@ -19,6 +20,17 @@ use crate::TunnelStream;
 /// characters. 8 KiB clears the largest by four times.
 pub const MAX_LINE: usize = 8 * 1024;
 
+/// The longest command sent to a bridge, newline included.
+///
+/// libtorrent refuses a command past 1,024 bytes (`format_command`). The
+/// longest command is `STREAM CONNECT`: 42 bytes, a 40-character session id
+/// and the destination. 1,024 bytes would leave room for a destination of
+/// about 940 base64 characters, which a destination with a larger key
+/// certificate (RSA, 1,036 characters) passes. 4 KiB holds a destination of
+/// over 4,000 characters, which clears every certificate in use by four
+/// times, and stays under `MAX_LINE`, the bound on what a bridge sends back.
+pub const MAX_COMMAND: usize = 4 * 1024;
+
 // The read buffer a bridge connection keeps. A stream keeps it for its
 // life, holding what the bridge sent past the reply line.
 const READ_BUFFER: usize = 2 * 1024;
@@ -29,7 +41,46 @@ pub(crate) fn connection(stream: Box<dyn TunnelStream>) -> Connection {
     BufReader::with_capacity(READ_BUFFER, stream)
 }
 
-// How a bridge exchange failed.
+/// A RESULT other than OK, as libtorrent's `i2p_error` names them.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SamResult {
+    #[error("CANT_REACH_PEER")]
+    CantReachPeer,
+    #[error("I2P_ERROR")]
+    I2pError,
+    #[error("INVALID_KEY")]
+    InvalidKey,
+    #[error("INVALID_ID")]
+    InvalidId,
+    #[error("TIMEOUT")]
+    Timeout,
+    #[error("KEY_NOT_FOUND")]
+    KeyNotFound,
+    #[error("DUPLICATED_ID")]
+    DuplicatedId,
+    /// Any other RESULT.
+    #[error("an unknown result")]
+    Unknown,
+}
+
+impl SamResult {
+    fn of(result: &str) -> Option<Self> {
+        Some(match result {
+            "OK" => return None,
+            "CANT_REACH_PEER" => Self::CantReachPeer,
+            "I2P_ERROR" => Self::I2pError,
+            "INVALID_KEY" => Self::InvalidKey,
+            "INVALID_ID" => Self::InvalidId,
+            "TIMEOUT" => Self::Timeout,
+            "KEY_NOT_FOUND" => Self::KeyNotFound,
+            "DUPLICATED_ID" => Self::DuplicatedId,
+            _ => Self::Unknown,
+        })
+    }
+}
+
+// How a bridge exchange failed. No variant carries a reply line: the
+// `SESSION STATUS` line holds the session's private keys.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SamError {
     #[error("the SAM bridge closed the connection")]
@@ -40,29 +91,35 @@ pub(crate) enum SamError {
     TooLong,
     #[error("the SAM bridge sent a malformed reply")]
     Malformed,
-    // The bridge answered with a RESULT other than OK.
-    #[error("the SAM bridge answered {result}{}", message.as_ref().map(|m| format!(": {m}")).unwrap_or_default())]
-    Refused {
-        result: String,
-        message: Option<String>,
-    },
+    #[error("the SAM command would be longer than {MAX_COMMAND} bytes")]
+    CommandTooLong,
+    #[error("the SAM bridge answered {0}")]
+    Refused(SamResult),
     #[error("the SAM bridge named a peer that is not an I2P destination: {0}")]
     Destination(#[from] DestinationError),
 }
 
 impl SamError {
-    // Whether the bridge refused only the request, leaving the connection
-    // in step: anything else leaves it unusable.
+    // Whether only the request failed, leaving the connection in step:
+    // anything else leaves it unusable.
     pub(crate) fn is_refusal(&self) -> bool {
-        matches!(self, Self::Refused { .. } | Self::Destination(_))
+        matches!(
+            self,
+            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong
+        )
     }
     // Whether the bridge could not reach the peer or name asked for, which
     // is the destination's fault and not the bridge's.
     pub(crate) fn is_unreachable(&self) -> bool {
-        matches!(self, Self::Refused { result, .. } if matches!(
-            result.as_str(),
-            "CANT_REACH_PEER" | "TIMEOUT" | "INVALID_KEY" | "KEY_NOT_FOUND" | "PEER_NOT_FOUND"
-        ))
+        matches!(
+            self,
+            Self::Refused(
+                SamResult::CantReachPeer
+                    | SamResult::Timeout
+                    | SamResult::InvalidKey
+                    | SamResult::KeyNotFound
+            )
+        )
     }
 }
 
@@ -91,6 +148,9 @@ pub(crate) async fn read_line(conn: &mut Connection) -> Result<String, SamError>
 }
 
 pub(crate) async fn send(conn: &mut Connection, command: &str) -> Result<(), SamError> {
+    if command.len() > MAX_COMMAND {
+        return Err(SamError::CommandTooLong);
+    }
     let stream = conn.get_mut();
     stream.write_all(command.as_bytes()).await?;
     stream.flush().await?;
@@ -107,15 +167,18 @@ pub(crate) async fn exchange(
     Reply::parse(&read_line(conn).await?, expect)
 }
 
-// A reply line: its two words, then `KEY=value` pairs, a value quoted when
-// it holds spaces, as libtorrent's `read_line` splits them.
+// What libtorrent's `read_line` reads of a reply: its RESULT and VALUE.
+// The session's private keys (`DESTINATION=` of `SESSION STATUS`) and every
+// other key are passed over, never held.
 pub(crate) struct Reply {
-    pairs: Vec<(String, String)>,
+    value: Option<String>,
 }
 
 impl Reply {
-    // Parses `line`, which must open with `expect`'s two words and carry
-    // `RESULT=OK`; any other RESULT is the bridge's refusal.
+    // Parses `line`, which must open with `expect`'s two words: then
+    // `KEY=value` pairs split on spaces, a value double-quoted when it holds
+    // spaces. A RESULT other than OK is the bridge's refusal; a reply with
+    // none succeeds, as libtorrent's does.
     pub(crate) fn parse(line: &str, expect: (&str, &str)) -> Result<Self, SamError> {
         let mut rest = line;
         for word in [expect.0, expect.1] {
@@ -125,34 +188,31 @@ impl Reply {
             }
             rest = tail;
         }
-        let mut pairs = Vec::new();
+        let mut result = None;
+        let mut value = None;
         loop {
-            let (name, tail) = split(rest, '=');
+            let (name, tail) = split(rest.trim_start_matches(' '), '=');
             if name.is_empty() {
                 break;
             }
-            let (value, tail) = match tail.strip_prefix('"') {
+            let (text, tail) = match tail.strip_prefix('"') {
                 Some(quoted) => split(quoted, '"'),
                 None => split(tail, ' '),
             };
-            pairs.push((name.trim_start().to_owned(), value.to_owned()));
-            rest = tail.trim_start_matches(' ');
+            match name {
+                "RESULT" => result = SamResult::of(text),
+                "VALUE" => value = Some(text.to_owned()),
+                _ => {}
+            }
+            rest = tail;
         }
-        let reply = Self { pairs };
-        match reply.get("RESULT") {
-            Some("OK") => Ok(reply),
-            Some(result) => Err(SamError::Refused {
-                result: result.to_owned(),
-                message: reply.get("MESSAGE").map(str::to_owned),
-            }),
-            None => Err(SamError::Malformed),
+        match result {
+            Some(refused) => Err(SamError::Refused(refused)),
+            None => Ok(Self { value }),
         }
     }
-    pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        self.pairs
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
+    pub(crate) fn value(&self) -> Option<&str> {
+        self.value.as_deref()
     }
 }
 
@@ -191,8 +251,10 @@ pub(crate) fn naming_lookup(name: &str) -> String {
     format!("NAMING LOOKUP NAME={name}\n")
 }
 
-// The peer an accepted stream's first line names: under SAM 3.1 the line is
-// the destination alone, as libtorrent reads it.
+// The peer an accepted stream's first line names: its first word. SAM 3.1
+// sends the destination alone; a later bridge appends `FROM_PORT=` and
+// `TO_PORT=`, which are not part of it.
 pub(crate) fn accepted_peer(line: &str) -> Result<Destination, SamError> {
-    Ok(Destination::from_base64(line)?)
+    let (destination, _) = split(line, ' ');
+    Ok(Destination::from_base64(destination)?)
 }

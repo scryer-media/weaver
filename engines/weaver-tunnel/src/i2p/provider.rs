@@ -45,6 +45,12 @@ pub const NAME_CACHE: usize = 1024;
 /// The longest `.i2p` name looked up.
 pub const MAX_NAME: usize = 255;
 
+/// A host of this many characters or more is a whole destination in I2P
+/// base64, reached as it is; a shorter one is a name, looked up at the
+/// router first. 516 is the base64 of the smallest destination (387
+/// bytes), the length libtorrent's `http_connection` and `torrent` test.
+pub const FULL_DESTINATION: usize = 516;
+
 // Lookups waiting their turn on the control connection.
 const LOOKUP_QUEUE: usize = 64;
 
@@ -70,6 +76,8 @@ struct Shared {
     // next attempt may be made after one failed.
     establishing: Mutex<Backoff>,
     names: SyncMutex<NameCache>,
+    // The destination of the session up, `None` while none is.
+    published: watch::Sender<Option<Destination>>,
     shut: AtomicBool,
 }
 
@@ -163,6 +171,32 @@ fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
     Ok(host.to_ascii_lowercase())
 }
 
+// What a dial reaches.
+enum Target {
+    Destination(Destination),
+    Name(String),
+}
+
+// A whole destination, bare or with `.i2p` after it, is reached as it is;
+// anything shorter must be a checked name. Nothing else is dialled.
+fn target(host: &str, port: u16) -> Result<Target, TunnelError> {
+    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
+    if bare.len() < FULL_DESTINATION {
+        return checked_name(host, port).map(Target::Name);
+    }
+    let refused = |detail: String| TunnelError::Dial {
+        host: host.into(),
+        port,
+        detail,
+    };
+    if bare.len() > sam::MAX_COMMAND {
+        return Err(refused("not an I2P destination".into()));
+    }
+    Destination::from_base64(bare)
+        .map(Target::Destination)
+        .map_err(|error| refused(error.to_string()))
+}
+
 impl I2pTunnelProvider {
     /// A leg that reaches `bridge` through `transport`: the hop beneath it,
     /// or the direct egress. Nothing is opened until `prepare`.
@@ -179,6 +213,7 @@ impl I2pTunnelProvider {
                 current: SyncMutex::new(None),
                 establishing: Mutex::new(Backoff::default()),
                 names: SyncMutex::new(NameCache::default()),
+                published: watch::Sender::new(None),
                 shut: AtomicBool::new(false),
             }),
         }
@@ -192,6 +227,13 @@ impl I2pTunnelProvider {
     /// The hash of the session's own destination, while it is up.
     pub fn local_hash(&self) -> Option<DestinationHash> {
         self.local_destination().map(|me| me.hash())
+    }
+
+    /// The session's destination as it changes: a new one each time a
+    /// session comes up (every session has a new destination), `None` when
+    /// it ends. What is announced for the leg follows this.
+    pub fn destination_changes(&self) -> watch::Receiver<Option<Destination>> {
+        self.shared.published.subscribe()
     }
 
     /// Until the session up now ends; at once when none is up. A caller
@@ -310,7 +352,9 @@ impl Shared {
                     destination = ?session.me.hash(),
                     "I2P session up"
                 );
+                let me = session.me.clone();
                 *lock(&self.current) = Some(session);
+                self.published.send_replace(Some(me));
                 Ok(())
             }
             Err(error) => {
@@ -346,8 +390,12 @@ impl Shared {
             .map_err(|error| self.bridge_error(error))?;
         let (alive, gone) = watch::channel(());
         let (lookups, requests) = mpsc::channel(LOOKUP_QUEUE);
+        let ended = Ended {
+            published: self.published.clone(),
+            me: me.clone(),
+        };
         let control =
-            tokio::spawn(control(conn, requests, alive, me.hash(), self.describe())).abort_handle();
+            tokio::spawn(control(conn, requests, alive, ended, self.describe())).abort_handle();
         Ok(Arc::new(Session {
             id,
             me,
@@ -362,6 +410,7 @@ impl Shared {
     fn close(&self) {
         if let Some(session) = lock(&self.current).take() {
             session.control.abort();
+            self.published.send_replace(None);
         }
     }
 
@@ -402,15 +451,21 @@ impl Shared {
         destination: &Destination,
     ) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let session = self.live()?;
+        let host = destination.hash().b32_host();
+        // A command past the cap is refused before a connection is opened.
+        let command = sam::stream_connect(&session.id, destination);
+        if command.len() > sam::MAX_COMMAND {
+            return Err(TunnelError::Dial {
+                host,
+                port: 0,
+                detail: SamError::CommandTooLong.to_string(),
+            });
+        }
         let opened = async {
             let mut conn = self.open().await?;
-            sam::exchange(
-                &mut conn,
-                &sam::stream_connect(&session.id, destination),
-                ("STREAM", "STATUS"),
-            )
-            .await
-            .map_err(|error| self.stream_error(&destination.hash().b32_host(), 0, error))?;
+            sam::exchange(&mut conn, &command, ("STREAM", "STATUS"))
+                .await
+                .map_err(|error| self.stream_error(&host, 0, error))?;
             Ok::<_, TunnelError>(conn)
         };
         tokio::select! {
@@ -454,9 +509,28 @@ enum AcceptFailure {
 
 async fn lookup_on(conn: &mut Connection, name: &str) -> Result<Destination, SamError> {
     let reply = sam::exchange(conn, &sam::naming_lookup(name), ("NAMING", "REPLY")).await?;
-    match reply.get("VALUE") {
+    match reply.value() {
         Some(value) if !value.is_empty() => Ok(Destination::from_base64(value)?),
         _ => Err(SamError::Malformed),
+    }
+}
+
+// Takes a session's destination down from what is published when its
+// control connection ends, however it ends; a later session's stays.
+struct Ended {
+    published: watch::Sender<Option<Destination>>,
+    me: Destination,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.published.send_if_modified(|published| {
+            let mine = published.as_ref() == Some(&self.me);
+            if mine {
+                *published = None;
+            }
+            mine
+        });
     }
 }
 
@@ -469,9 +543,10 @@ async fn control(
     mut conn: Connection,
     mut requests: mpsc::Receiver<Lookup>,
     _alive: watch::Sender<()>,
-    me: DestinationHash,
+    ended: Ended,
     bridge: String,
 ) {
+    let me = ended.me.hash();
     loop {
         tokio::select! {
             request = requests.recv() => {
@@ -508,13 +583,17 @@ impl TunnelProvider for I2pTunnelProvider {
         self.shared.shut.store(true, Ordering::Release);
         self.shared.close();
     }
-    // `host` must be a `.i2p` or `.b32.i2p` name; it is looked up at the
-    // router, never by a resolver. SAM 3.1 streams carry no port, so `port`
+    // `host` is a whole destination in base64 (with or without `.i2p`
+    // after it), reached as it is, or a `.i2p` or `.b32.i2p` name, looked up
+    // at the router, never by a resolver, as libtorrent's `torrent` and
+    // `http_connection` tell the two apart. SAM 3.1 streams carry no port, so `port`
     // is not sent, as libtorrent's `i2p_stream::async_connect` ignores its
     // endpoint.
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let name = checked_name(host, port)?;
-        let destination = self.shared.lookup(&name, port).await?;
+        let destination = match target(host, port)? {
+            Target::Destination(destination) => destination,
+            Target::Name(name) => self.shared.lookup(&name, port).await?,
+        };
         self.shared.connect(&destination).await
     }
     fn describe(&self) -> String {

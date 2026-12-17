@@ -77,6 +77,7 @@ pub struct BridgeState {
 
 struct FakeSession {
     destination: Destination,
+    private_keys: String,
     accepts: VecDeque<BufReader<DuplexStream>>,
     ended: watch::Sender<bool>,
 }
@@ -99,6 +100,12 @@ impl BridgeState {
         self.sessions
             .get(id)
             .map(|session| session.destination.clone())
+    }
+    /// The private keys session `id` was handed in its SESSION STATUS reply.
+    pub fn session_private_keys(&self, id: &str) -> Option<String> {
+        self.sessions
+            .get(id)
+            .map(|session| session.private_keys.clone())
     }
     /// STREAM ACCEPTs waiting on the session whose destination is `hash`.
     pub fn waiting_accepts(&self, hash: DestinationHash) -> usize {
@@ -304,7 +311,8 @@ impl SamBridgeDouble {
         // followed by an encryption key (256 bytes) and a signing key (32).
         let mut private = destination_bytes(seed);
         private.extend_from_slice(&[0x5a; 256 + 32]);
-        let fields = format!("RESULT=OK DESTINATION={}", base64_encode(&private));
+        let private_keys = base64_encode(&private);
+        let fields = format!("RESULT=OK DESTINATION={private_keys}");
         if !self
             .answer(
                 &mut conn,
@@ -322,6 +330,7 @@ impl SamBridgeDouble {
                 id.to_owned(),
                 FakeSession {
                     destination: me.clone(),
+                    private_keys,
                     accepts: VecDeque::new(),
                     ended: ending,
                 },
