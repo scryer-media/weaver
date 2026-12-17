@@ -635,3 +635,45 @@ fn a_par2_set_made_but_not_listed_is_written_again() {
 fn a_par2_set_listed_in_part_is_written_again() {
     resume_over_an_unsaved_set(1);
 }
+
+// Saves that keep failing stop the run, and the job is paused to resume
+// from its last saved state: what it staged is kept for that when the job
+// keeps its staging, and deleted when it does not.
+#[test]
+fn a_run_stopped_by_failed_saves_keeps_its_staging_for_the_resume() {
+    for keep_staging in [true, false] {
+        let root = dir("tree");
+        make_set(&root.0);
+        let mut job_settings = settings(Obfuscation::None);
+        job_settings.keep_staging = keep_staging;
+        let plan = plan_job("set", &root.0, &[PathBuf::from("set")], job_settings).unwrap();
+        let staging = dir("staging");
+        let harness = Harness::new(Script::default(), 3);
+        let mut run_options = options(&staging.0);
+        // Saves go through until the recovery set is staged, then fail;
+        // a failed save is tried again at once.
+        run_options.resume_sink = Some(Arc::new(|checkpoint: &PostCheckpoint| {
+            if checkpoint.staging.is_empty() {
+                Ok(())
+            } else {
+                Err("the disk is full".to_owned())
+            }
+        }));
+        run_options.checkpoint_window = 1;
+        run_options.checkpoint_interval = Duration::ZERO;
+        match run(&harness, &plan, &run_options).outcome {
+            Err(JobError::Post(PostJobError::StateSaveFailed(error))) => {
+                assert_eq!(error, "the disk is full");
+            }
+            other => panic!("the run stops on failed saves: {other:?}"),
+        }
+        let staged = std::fs::read_dir(&staging.0)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        if keep_staging {
+            assert!(staged > 0, "the staging is kept");
+        } else {
+            assert_eq!(staged, 0, "the staging is deleted");
+        }
+    }
+}

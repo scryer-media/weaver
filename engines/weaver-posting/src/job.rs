@@ -718,10 +718,13 @@ fn run<L: PostingLanes, C: Clock>(
             staging.keep();
             Err(JobError::Cancelled)
         }
-        // Held until a server takes it: resumed, it posts what it staged.
-        Err(error @ JobError::Post(PostJobError::ServersRefused { .. }))
-            if plan.settings.keep_staging =>
-        {
+        // Held until a server takes it, or paused because its state could
+        // not be saved: resumed, it posts what it staged.
+        Err(
+            error @ JobError::Post(
+                PostJobError::ServersRefused { .. } | PostJobError::StateSaveFailed(_),
+            ),
+        ) if plan.settings.keep_staging => {
             staging.keep();
             Err(error)
         }
