@@ -544,7 +544,44 @@ var testRustSteps = map[string][]string{
 	"dns_profiles_from_proxies_v125":     nil,
 	"fill_torrent_private_v126":          nil,
 	"move_torrent_metainfo_outputs_v140": nil,
+	"move_torrent_saved_peers_v156":      nil,
+	// The tests hold no torrents, so only the queued jobs' lists move.
+	"move_job_attributes_v157": {
+		movePairs("active_jobs", "job_id", "metadata", "job_attributes (job_id, position, key, value)", "") + ` AND json_extract(e.value, '$[0]') <> 'weaver.full_file_names'`,
+		`INSERT INTO job_full_file_names (job_id, position, name, full_name) SELECT o.job_id, CAST(f.key AS INTEGER), json_extract(f.value, '$.name'), json_extract(f.value, '$.full_name') FROM active_jobs AS o, json_each(o.metadata) AS e, json_each(json_extract(e.value, '$[1]')) AS f WHERE json_extract(e.value, '$[0]') = 'weaver.full_file_names'`,
+	},
+	"move_rss_attributes_v158": {
+		movePairs("rss_feeds", "id", "default_metadata", "rss_feed_attributes (feed_id, position, key, value)", ""),
+		movePairs("rss_rules", "id", "metadata", "rss_rule_attributes (rule_id, position, key, value)", ""),
+	},
+	// The step judges a pair public by its key; here Weaver's own keys are
+	// the private ones.
+	"move_history_attributes_v159": {
+		movePairs("job_history", "job_id", "metadata", "job_history_attributes_next (job_id, position, key, value, public, completed_at)",
+			`, substr(json_extract(e.value, '$[0]'), 1, 9) <> '__weaver_', o.completed_at`),
+	},
+	"move_candidate_attributes_v160": {
+		movePairs("semantic_duplicate_candidates", "job_id", "source_metadata_json", "semantic_duplicate_candidate_attributes (job_id, position, key, value)", ""),
+	},
 }
+
+// movePairs is the statement that writes each pair of the JSON list in a
+// column to rows, at its index, with the extra columns given.
+func movePairs(table, key, column, rows, extra string) string {
+	return fmt.Sprintf(`INSERT INTO %s SELECT o.%s, CAST(e.key AS INTEGER), json_extract(e.value, '$[0]'), json_extract(e.value, '$[1]')%s FROM %s AS o, json_each(o.%s) AS e WHERE o.%s IS NOT NULL`,
+		rows, key, extra, table, column, column)
+}
+
+// Lists from before migration 157 that the rewind puts back. The queued
+// job's record of full file names comes back as its list's last pair.
+const (
+	queuedListBefore157    = `[["category","tv"],["weaver.full_file_names","[{\"name\":\"a.mkv\",\"full_name\":\"a long.mkv\"}]"],["__weaver_existing_dir","x"]]`
+	queuedListRewound157   = `[["category","tv"],["__weaver_existing_dir","x"],["weaver.full_file_names","[{\"name\":\"a.mkv\",\"full_name\":\"a long.mkv\"}]"]]`
+	historyListBefore159   = `[["category","tv"],["__weaver_existing_dir","x"],["category","tv"]]`
+	feedListBefore158      = `[["category","feed"]]`
+	ruleListBefore158      = `[["category","rule"],["tag","a"]]`
+	candidateListBefore160 = `[["category","dup"]]`
+)
 
 func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 	t.Setenv(weaverDatastoreEnv, string(weaverDatastoreSQLite))
@@ -594,6 +631,20 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		`CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, success BOOLEAN NOT NULL)`,
 		`INSERT INTO _sqlx_migrations VALUES ` + strings.Join(ledger, ", "),
 		`CREATE TABLE active_jobs (job_id INTEGER PRIMARY KEY, output_dir TEXT, metadata TEXT, password TEXT, password_candidates TEXT, nzb_zstd BLOB)`,
+		// Migration 30's public history pairs, and migration 21's feeds and
+		// rules and 33's duplicate candidates, whose lists migrations 157 to
+		// 160 move.
+		`CREATE TABLE job_history_attributes (job_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY (job_id, key, value))`,
+		`CREATE INDEX idx_job_history_attributes_key_value_completed_job ON job_history_attributes (key, value, completed_at DESC, job_id DESC)`,
+		`CREATE INDEX idx_job_history_attributes_key_completed_job ON job_history_attributes (key, completed_at DESC, job_id DESC)`,
+		`CREATE TABLE rss_feeds (id INTEGER PRIMARY KEY NOT NULL, default_metadata TEXT)`,
+		`CREATE TABLE rss_rules (id INTEGER PRIMARY KEY NOT NULL, metadata TEXT)`,
+		`CREATE TABLE semantic_duplicate_candidates (job_id INTEGER PRIMARY KEY NOT NULL, source_metadata_json TEXT)`,
+		// Migration 33's duplicate snapshots, which migration 161 indexes.
+		`CREATE TABLE duplicate_job_snapshots (job_id INTEGER PRIMARY KEY NOT NULL, reservation_expires_at INTEGER)`,
+		`INSERT INTO rss_feeds (id, default_metadata) VALUES (1, '` + feedListBefore158 + `'), (2, NULL)`,
+		`INSERT INTO rss_rules (id, metadata) VALUES (1, '` + ruleListBefore158 + `')`,
+		`INSERT INTO semantic_duplicate_candidates (job_id, source_metadata_json) VALUES (9, '` + candidateListBefore160 + `')`,
 		`CREATE TABLE job_history (job_id INTEGER PRIMARY KEY, name TEXT, status TEXT, category TEXT, total_bytes INTEGER, health INTEGER, completed_at INTEGER, output_dir TEXT, metadata TEXT, nzb_zstd BLOB)`,
 		`CREATE TABLE async_operation_targets (operation_id INTEGER, job_id INTEGER)`,
 		`CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)`,
@@ -623,8 +674,9 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		`CREATE TABLE script_event_queue (id INTEGER PRIMARY KEY NOT NULL)`,
 		`CREATE TABLE browser_sessions (id TEXT PRIMARY KEY NOT NULL)`,
 		`CREATE TABLE browser_session_verifications (session_id TEXT NOT NULL)`,
-		`INSERT INTO active_jobs (job_id, nzb_zstd) VALUES (7, x'0107'), (8, NULL)`,
-		`INSERT INTO job_history (job_id, name, status, nzb_zstd) VALUES (3, 'done', 'complete', x'0203')`,
+		`INSERT INTO active_jobs (job_id, nzb_zstd, metadata) VALUES (7, x'0107', '` + queuedListBefore157 + `'), (8, NULL, NULL)`,
+		`INSERT INTO job_history (job_id, name, status, nzb_zstd, completed_at, metadata) VALUES (3, 'done', 'complete', x'0203', 50, '` + historyListBefore159 + `')`,
+		`INSERT INTO job_history_attributes (job_id, key, value, completed_at) VALUES (3, 'category', 'tv', 50)`,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +718,9 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 			}
 		}
 		var indexes int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_job_history_%'`).Scan(&indexes); err != nil {
+		// Migration 30's two indexes on the public pairs are back; no later
+		// history index is.
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_job_history_%' AND name NOT IN ('idx_job_history_attributes_key_value_completed_job', 'idx_job_history_attributes_key_completed_job')`).Scan(&indexes); err != nil {
 			return err
 		}
 		if indexes != 0 {
@@ -700,6 +754,29 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		}
 		if speed != 0 || enabled || limit != 0 {
 			t.Fatalf("rewound second egress = %d %v %d, want 0 false 0", speed, enabled, limit)
+		}
+		// Migrations 157 to 160's lists are back on their rows, and the
+		// public history pairs in migration 30's table.
+		for query, want := range map[string]string{
+			`SELECT COALESCE(group_concat(job_id || '=' || COALESCE(metadata, ''), ' '), '') FROM (SELECT job_id, metadata FROM active_jobs ORDER BY job_id)`: "7=" + queuedListRewound157 + " 8=",
+			`SELECT metadata FROM job_history WHERE job_id = 3`: historyListBefore159,
+			`SELECT COALESCE(group_concat(id || '=' || COALESCE(default_metadata, ''), ' '), '') FROM (SELECT id, default_metadata FROM rss_feeds ORDER BY id)`: "1=" + feedListBefore158 + " 2=",
+			`SELECT metadata FROM rss_rules WHERE id = 1`:                                                                       ruleListBefore158,
+			`SELECT source_metadata_json FROM semantic_duplicate_candidates WHERE job_id = 9`:                                   candidateListBefore160,
+			`SELECT group_concat(job_id || ':' || key || '=' || value || '@' || completed_at, ' ') FROM job_history_attributes`: "3:category=tv@50",
+		} {
+			var got string
+			if err := db.QueryRow(query).Scan(&got); err != nil {
+				return fmt.Errorf("%s: %w", query, err)
+			}
+			if got != want {
+				t.Fatalf("%s = %s, want %s", query, got, want)
+			}
+		}
+		for _, table := range []string{"job_attributes", "job_full_file_names", "rss_feed_attributes", "rss_rule_attributes", "semantic_duplicate_candidate_attributes", "job_history_attributes_next"} {
+			if tables[table] {
+				t.Fatalf("rewound database keeps %s", table)
+			}
 		}
 		return nil
 	})

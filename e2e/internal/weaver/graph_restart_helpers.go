@@ -510,12 +510,17 @@ type schemaRewind struct {
 // planned and names a state the reverse cannot undo, so the rewind stops
 // there instead of leaving the step's work in place. Rewrite, when set, reads
 // the values the step changed and gives the statements that write them back;
-// they run after every refusal and before the plan.
+// they run after every refusal and before the plan. Restore, when set, gives
+// the statements that put back what the step's migration dropped from the
+// older schema; they run after the rest of the plan, and Remakes names the
+// tables, indexes and columns they make that the migration makes again.
 type rustStepReverse struct {
 	Tables  []string
 	Plan    func(shape schemaShape) []string
 	Refuse  func(db *stateConn) error
 	Rewrite func(db *stateConn) ([]string, error)
+	Restore func(shape schemaShape) []string
+	Remakes []string
 }
 
 // rustStepReverses is every Rust migration step a rewind can undo, by hook.
@@ -587,6 +592,42 @@ var rustStepReverses = map[string]rustStepReverse{
 	// no graph tables. The migration has no Rust step: this names the
 	// reverse of that statement.
 	"drop_graph_recovery_v147": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 154's SQL renames the torrent encryption setting's `prefer`
+	// to `allowed`. Torrents came with migration 93, so a database from
+	// before it never held the key, and an older build reads no torrent
+	// setting. The migration has no Rust step: this names the reverse of
+	// that statement.
+	"allowed_torrent_encryption_v154": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 156 moves each torrent's saved peers and bans from
+	// torrent_counters into two tables its own SQL step makes. All three
+	// were made after the graph-engine migration, and the rewind drops them.
+	"move_torrent_saved_peers_v156": {Plan: func(schemaShape) []string { return nil }},
+	// Migrations 157 to 160 move the JSON lists of attributes on queued
+	// jobs, feeds, rules, finished jobs and duplicate candidates to rows of
+	// their own, then drop the lists. Each reverse puts the list back on its
+	// row from those rows, before the rewind drops them. A torrent's list
+	// goes with the torrents table.
+	"move_job_attributes_v157": {
+		Tables: []string{"active_jobs"},
+		Plan:   attributeMovesV157.reverse,
+	},
+	"move_rss_attributes_v158": {
+		Tables: []string{"rss_feeds", "rss_rules"},
+		Plan:   attributeMovesV158.reverse,
+	},
+	"move_history_attributes_v159": {
+		Tables:  []string{"job_history", "job_history_attributes"},
+		Plan:    reverseHistoryAttributesV159,
+		Restore: restoreHistoryAttributesV159,
+		Remakes: []string{
+			"index idx_job_history_attributes_key_value_completed_job",
+			"index idx_job_history_attributes_key_completed_job",
+		},
+	},
+	"move_candidate_attributes_v160": {
+		Tables: []string{"semantic_duplicate_candidates"},
+		Plan:   attributeMovesV160.reverse,
+	},
 }
 
 // migrationStatement is one SQL statement of one migration, its whitespace
@@ -614,6 +655,13 @@ var sqlStepReverses = map[migrationStatement]string{
 	{135, "DELETE FROM settings WHERE key = 'auth.jwt_signing_secret'"}:                                                                                                                   "forget_signing_secret_v135",
 	{135, "DELETE FROM browser_session_verifications"}:                                                                                                                                    "forget_signing_secret_v135",
 	{135, "DELETE FROM browser_sessions"}:                                                                                                                                                 "forget_signing_secret_v135",
+	{154, "UPDATE settings SET value = 'allowed' WHERE key = 'torrent.encryption' AND value = 'prefer'"}:                                                                                  "allowed_torrent_encryption_v154",
+	{157, "ALTER TABLE active_jobs DROP COLUMN metadata"}:                                                                                                                                 "move_job_attributes_v157",
+	{158, "ALTER TABLE rss_feeds DROP COLUMN default_metadata"}:                                                                                                                           "move_rss_attributes_v158",
+	{158, "ALTER TABLE rss_rules DROP COLUMN metadata"}:                                                                                                                                   "move_rss_attributes_v158",
+	{159, "DROP TABLE IF EXISTS job_history_attributes"}:                                                                                                                                  "move_history_attributes_v159",
+	{159, "ALTER TABLE job_history DROP COLUMN metadata"}:                                                                                                                                 "move_history_attributes_v159",
+	{160, "ALTER TABLE semantic_duplicate_candidates DROP COLUMN source_metadata_json"}:                                                                                                   "move_candidate_attributes_v160",
 	{147, "DROP TABLE graph_recovery"}:                                                                                                                                                    "drop_graph_recovery_v147",
 }
 
@@ -896,6 +944,145 @@ func reverseNzbMoveV85(shape schemaShape) []string {
 	return statements
 }
 
+// attributeMove is one list of attributes a migration from 157 to 160 moved
+// from a JSON column on a row to rows of their own: the owner table, its key
+// and the column the list was in, and the rows' table and owner column.
+// Names, when set, is the table a queued job's record of full file names
+// moved to; it goes back into the list as one more pair.
+type attributeMove struct {
+	Table, Key, Column string
+	Rows, RowKey       string
+	Names              string
+}
+
+// attributeMoves is the moves of one migration.
+type attributeMoves []attributeMove
+
+var (
+	attributeMovesV157 = attributeMoves{{Table: "active_jobs", Key: "job_id", Column: "metadata", Rows: "job_attributes", RowKey: "job_id", Names: "job_full_file_names"}}
+	attributeMovesV158 = attributeMoves{
+		{Table: "rss_feeds", Key: "id", Column: "default_metadata", Rows: "rss_feed_attributes", RowKey: "feed_id"},
+		{Table: "rss_rules", Key: "id", Column: "metadata", Rows: "rss_rule_attributes", RowKey: "rule_id"},
+	}
+	attributeMovesV159 = attributeMoves{{Table: "job_history", Key: "job_id", Column: "metadata", Rows: "job_history_attributes", RowKey: "job_id"}}
+	attributeMovesV160 = attributeMoves{{Table: "semantic_duplicate_candidates", Key: "job_id", Column: "source_metadata_json", Rows: "semantic_duplicate_candidate_attributes", RowKey: "job_id"}}
+)
+
+// fullFileNamesKey is the key a queued job's record of full file names had
+// in its list.
+const fullFileNamesKey = "weaver.full_file_names"
+
+// reverse puts each list back: the column is added where it is missing,
+// and each owner with rows gets the list they make, the pairs in position
+// order and the record of full file names last. Each JSON string is written
+// as the server wrote it, so the record reads back as one.
+func (moves attributeMoves) reverse(shape schemaShape) []string {
+	var statements []string
+	for _, move := range moves {
+		if !shape.Tables[move.Table] {
+			continue
+		}
+		if !shape.Columns[move.Table][move.Column] {
+			statements = append(statements, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s TEXT`, move.Table, move.Column))
+		}
+		if !shape.Tables[move.Rows] {
+			continue
+		}
+		quote := func(expr string) string { return jsonString(shape.Datastore, expr) }
+		owner := fmt.Sprintf("%s.%s", move.Table, move.Key)
+		items := fmt.Sprintf(`SELECT position AS p, '[' || %s || ',' || %s || ']' AS item FROM %s AS a WHERE a.%s = %s`,
+			quote("key"), quote("value"), move.Rows, move.RowKey, owner)
+		held := fmt.Sprintf(`EXISTS (SELECT 1 FROM %s AS a WHERE a.%s = %s)`, move.Rows, move.RowKey, owner)
+		if move.Names != "" && shape.Tables[move.Names] {
+			record := joinedJSON(shape.Datastore,
+				fmt.Sprintf(`'{"name":' || %s || ',"full_name":' || %s || '}'`, quote("name"), quote("full_name")),
+				"position", fmt.Sprintf(`%s AS n WHERE n.job_id = %s`, move.Names, owner))
+			named := fmt.Sprintf(`EXISTS (SELECT 1 FROM %s AS n WHERE n.job_id = %s)`, move.Names, owner)
+			items += fmt.Sprintf(` UNION ALL SELECT 2147483647 AS p, '[' || %s || ',' || %s || ']' AS item WHERE %s`,
+				quote("'"+fullFileNamesKey+"'"), quote(record), named)
+			held = fmt.Sprintf(`(%s OR %s)`, held, named)
+		}
+		statements = append(statements, fmt.Sprintf(`UPDATE %s SET %s = %s WHERE %s IS NULL AND %s`,
+			move.Table, move.Column, joinedJSON(shape.Datastore, "item", "p", "("+items+") AS l"), move.Column, held))
+	}
+	return statements
+}
+
+// jsonString is the SQL for expr as a JSON string, escaped as the server's
+// encoder escapes it.
+func jsonString(datastore weaverDatastore, expr string) string {
+	if datastore == weaverDatastorePostgres {
+		return fmt.Sprintf(`to_json(CAST(%s AS TEXT))::text`, expr)
+	}
+	return fmt.Sprintf(`json_quote(%s)`, expr)
+}
+
+// joinedJSON is the SQL for the JSON array of each item from, in order, or
+// NULL when from yields nothing.
+func joinedJSON(datastore weaverDatastore, item, order, from string) string {
+	join := "group_concat"
+	if datastore == weaverDatastorePostgres {
+		join = "string_agg"
+	}
+	return fmt.Sprintf(`(SELECT '[' || %s(%s, ',' ORDER BY %s) || ']' FROM %s)`, join, item, order, from)
+}
+
+// historyPairsV159 holds, while the rewind runs, the public pairs of the
+// table migration 159 replaced, read from the table it made.
+const historyPairsV159 = "e2e_history_pairs_v159"
+
+// jobHistoryAttributesV30 is the table migration 159 replaced, as
+// migration 30 made it: each public pair of a finished job once.
+var jobHistoryAttributesV30 = tableDDL{"job_history_attributes", `CREATE TABLE IF NOT EXISTS job_history_attributes (job_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY (job_id, key, value), FOREIGN KEY (job_id) REFERENCES job_history(job_id) ON DELETE CASCADE)`}
+
+// reverseHistoryAttributesV159 undoes migration 159's move: each finished
+// job's list goes back on its row, and the public pairs are kept aside for
+// the older table, which the restore makes once the rewind has dropped the
+// one the migration made under its name.
+func reverseHistoryAttributesV159(shape schemaShape) []string {
+	if shape.Tables["job_history_attributes"] && !shape.Columns["job_history_attributes"]["position"] {
+		// The older table is still there: the migration has not run.
+		return nil
+	}
+	statements := attributeMovesV159.reverse(shape)
+	if shape.Tables["job_history_attributes"] {
+		statements = append(statements,
+			fmt.Sprintf(`DROP TABLE IF EXISTS %s`, historyPairsV159),
+			fmt.Sprintf(`CREATE TABLE %s AS SELECT DISTINCT job_id, key, value, completed_at FROM job_history_attributes WHERE public = 1`, historyPairsV159))
+	}
+	return statements
+}
+
+// restoreHistoryAttributesV159 makes the older table again, with its
+// indexes, and fills it with the pairs the reverse kept aside.
+func restoreHistoryAttributesV159(shape schemaShape) []string {
+	if !shape.Tables["job_history"] {
+		return nil
+	}
+	statements := []string{
+		jobHistoryAttributesV30.in(shape.Datastore),
+		`CREATE INDEX IF NOT EXISTS idx_job_history_attributes_key_value_completed_job ON job_history_attributes (key, value, completed_at DESC, job_id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_job_history_attributes_key_completed_job ON job_history_attributes (key, completed_at DESC, job_id DESC)`,
+	}
+	if shape.Tables["job_history_attributes"] && shape.Columns["job_history_attributes"]["position"] {
+		statements = append(statements,
+			fmt.Sprintf(`INSERT INTO job_history_attributes (job_id, key, value, completed_at) SELECT job_id, key, value, completed_at FROM %s`, historyPairsV159),
+			fmt.Sprintf(`DROP TABLE %s`, historyPairsV159))
+	}
+	return statements
+}
+
+// remadeByReverse says whether a reverse of one of the migration's Rust
+// steps puts back what the migration makes again.
+func remadeByReverse(entry migrationEntry, made string) bool {
+	for _, step := range entry.Steps {
+		if step.Kind == "rust" && slices.Contains(rustStepReverses[step.HookID].Remakes, made) {
+			return true
+		}
+	}
+	return false
+}
+
 // plan is the statements that rewind a database of the given shape. Only what
 // is there is dropped and only what is missing is put back, so the same rewind
 // serves whether or not a later migration has already run.
@@ -940,6 +1127,11 @@ func (rewind schemaRewind) plan(shape schemaShape) []string {
 	for _, add := range rewind.AddColumns {
 		if !shape.Columns[add.Table][add.Column] {
 			statements = append(statements, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, add.Table, add.Column, add.Definition))
+		}
+	}
+	for _, hook := range rewind.Reverses {
+		if restore := rustStepReverses[hook].Restore; restore != nil {
+			statements = append(statements, restore(shape)...)
 		}
 	}
 	statements = append(statements, fmt.Sprintf(`DELETE FROM _sqlx_migrations WHERE version >= %d`, rewind.LedgerFrom))
@@ -1443,7 +1635,7 @@ func earlierObjectRemade(dir string, entry migrationEntry, earlier map[string]bo
 			return "", false, err
 		}
 		for _, statement := range statements {
-			if made := createdObject(statement); made != "" && earlier[made] {
+			if made := createdObject(statement); made != "" && earlier[made] && !remadeByReverse(entry, made) {
 				return made, true, nil
 			}
 		}
