@@ -270,6 +270,12 @@ pub(super) async fn validate_stored_network(
         .await?
     {
         let route = stored_route(&row.text("policy")?)?;
+        // A pool or proxy edit may bring an I2P proxy into a route that is no
+        // torrent route.
+        let key = row.text("consumer")?;
+        if let Some(holder) = Consumer::from_key(&key) {
+            holder.validate_route_proxies(&route, &profiles, &pools)?;
+        }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
         let mut restored_egresses = egresses.clone();

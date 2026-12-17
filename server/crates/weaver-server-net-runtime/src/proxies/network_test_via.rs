@@ -364,6 +364,10 @@ impl NetworkRuntime {
                 if carriers.len() >= 3 {
                     return Err(NetworkRefusal::RouteChainLength);
                 }
+                // Nothing is carried on an I2P router.
+                if carriers.last().and_then(kind_of) == Some(ProxyKind::I2p) {
+                    return Err(NetworkRefusal::RouteI2pLastHop);
+                }
                 if !kind_of(id).is_some_and(|kind| carried(kind, carriers.last().and_then(kind_of)))
                 {
                     return Err(NetworkRefusal::RouteChainTransport);

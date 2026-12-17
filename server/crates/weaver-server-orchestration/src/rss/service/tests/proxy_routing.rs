@@ -63,6 +63,7 @@ impl Fixture {
             host_key_fingerprint: None,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             revision: 1,
             secrets: ProxySecrets::default(),
         };
@@ -113,6 +114,7 @@ impl Fixture {
                     Some(weaver_tunnel::test_support::CLIENT_ED25519_PEM.into());
                 ssh = Some(proxy);
             }
+            ProxyKind::I2p => unreachable!("only a torrent route reaches an I2P proxy"),
             ProxyKind::WireGuard => {
                 let proxy = WireGuardTestPeer::start_for_downloads(
                     WireGuardTestPeerOptions {

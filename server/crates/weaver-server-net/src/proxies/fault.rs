@@ -105,6 +105,7 @@ mod tests {
             revision: 1,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             secrets: ProxySecrets {
                 private_key: Some(private.clone()),
                 preshared_key: Some(preshared.clone()),

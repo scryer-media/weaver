@@ -1669,3 +1669,156 @@ async fn dns_profiles_of_one_kind_are_system_then_that_kind() {
     assert_eq!(ids("names"), ids_of("PROXY_NAME"));
     assert_eq!(ids("routes"), ids_of("ROUTE"));
 }
+
+// An I2P proxy names an I2P router's SAM bridge and the tunnels the router
+// builds. It takes the defaults when none are given, refuses values out of
+// range and any credential, ends every chain it is in, and serves torrent
+// routes only.
+#[tokio::test]
+async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
+    let h = harness().await;
+    let code = |result: &async_graphql::Response| {
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let error = serde_json::to_value(&result.errors[0]).unwrap();
+        error["extensions"]["code"].as_str().unwrap().to_owned()
+    };
+    const TUNNELS: &str = "i2p { inboundQuantity outboundQuantity inboundLength outboundLength inboundLengthVariance outboundLengthVariance }";
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ saveProxyProfile(input: {{
+        name: "router", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656
+    }}) {{ id kind host port {TUNNELS} }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    let saved = &response_data(&result)["saveProxyProfile"];
+    assert_eq!(saved["kind"], "I2P");
+    assert_eq!(saved["port"], 7656);
+    assert_eq!(
+        saved["i2p"],
+        serde_json::json!({
+            "inboundQuantity": 3, "outboundQuantity": 3,
+            "inboundLength": 3, "outboundLength": 3,
+            "inboundLengthVariance": 0, "outboundLengthVariance": 0,
+        })
+    );
+    let i2p = saved["id"].as_u64().unwrap();
+
+    // Tunnels given are kept, and an update that leaves them out keeps them.
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ saveProxyProfile(id: {i2p}, input: {{
+        name: "router", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656,
+        i2p: {{ inboundQuantity: 16, outboundQuantity: 1, inboundLength: 0, outboundLength: 7,
+                inboundLengthVariance: -7, outboundLengthVariance: 7 }}
+    }}) {{ id }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    let result = h
+        .execute(&format!(
+            r#"mutation {{ saveProxyProfile(id: {i2p}, input: {{
+        name: "renamed", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656
+    }}) {{ {TUNNELS} }} }}"#
+        ))
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["saveProxyProfile"]["i2p"],
+        serde_json::json!({
+            "inboundQuantity": 16, "outboundQuantity": 1,
+            "inboundLength": 0, "outboundLength": 7,
+            "inboundLengthVariance": -7, "outboundLengthVariance": 7,
+        })
+    );
+    let result = h
+        .execute(&format!("{{ proxyProfiles {{ id kind {TUNNELS} }} }}"))
+        .await;
+    assert_no_errors(&result);
+    assert_eq!(
+        response_data(&result)["proxyProfiles"][0]["i2p"]["inboundQuantity"],
+        16
+    );
+
+    // Out of range, and credentials, are refused by their codes.
+    for (tunnels, refused) in [
+        ("inboundQuantity: 0", "PROXY_I2P_QUANTITY_RANGE"),
+        ("outboundQuantity: 17", "PROXY_I2P_QUANTITY_RANGE"),
+        ("inboundLength: 8", "PROXY_I2P_LENGTH_RANGE"),
+        ("outboundLengthVariance: -8", "PROXY_I2P_VARIANCE_RANGE"),
+    ] {
+        let result = h
+            .execute(&format!(
+                r#"mutation {{ saveProxyProfile(id: {i2p}, input: {{
+        name: "router", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656,
+        i2p: {{ {tunnels} }}
+    }}) {{ id }} }}"#
+            ))
+            .await;
+        assert_eq!(code(&result), refused, "{tunnels}");
+    }
+    let result = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: {
+        name: "keyed", kind: I2P, enabled: true, host: "127.0.0.1", port: 7656,
+        username: "someone"
+    }) { id } }"#,
+        )
+        .await;
+    assert_eq!(code(&result), "PROXY_I2P_CREDENTIAL_UNSUPPORTED");
+
+    let result = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: {
+        name: "gateway", kind: SOCKS5, enabled: true, host: "127.0.0.1", port: 1080
+    }) { id } }"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    let socks = response_data(&result)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    let route = |rung: String| {
+        format!(
+            "{{ legs: [{{ egressId: 0, weight: 100, path: {{ ladder: {{ rungs: [{rung}], directFallback: false }} }} }}] }}"
+        )
+    };
+    let save = |kind: &str, rung: String| {
+        format!(
+            "mutation {{ saveNetworkRoute(kind: {kind}, id: 0, input: {}) {{ consumer }} }}",
+            route(rung)
+        )
+    };
+
+    // Only a torrent route reaches it.
+    assert_eq!(
+        code(
+            &h.execute(&save("OUTBOUND", format!("{{ proxy: {i2p} }}")))
+                .await
+        ),
+        "ROUTE_I2P_TORRENT_ONLY"
+    );
+    assert_no_errors(
+        &h.execute(&save("TORRENT_DEFAULT", format!("{{ proxy: {i2p} }}")))
+            .await,
+    );
+    // It may sit above another proxy, and nothing sits above it.
+    assert_eq!(
+        code(
+            &h.execute(&save(
+                "TORRENT_DEFAULT",
+                format!("{{ chain: [{i2p}, {socks}] }}")
+            ))
+            .await
+        ),
+        "ROUTE_I2P_LAST_HOP"
+    );
+    assert_no_errors(
+        &h.execute(&save(
+            "TORRENT_DEFAULT",
+            format!("{{ chain: [{socks}, {i2p}] }}"),
+        ))
+        .await,
+    );
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}

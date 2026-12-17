@@ -568,6 +568,7 @@ pub fn loopback_proxy(port: u16) -> crate::proxies::ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
         revision: 1,
         secrets: crate::proxies::ProxySecrets::default(),
     }

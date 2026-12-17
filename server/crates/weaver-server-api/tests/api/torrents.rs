@@ -2879,6 +2879,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
             host_key_fingerprint: None,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             revision: 1,
             secrets: ProxySecrets::default(),
             dns_profile_id: 0,

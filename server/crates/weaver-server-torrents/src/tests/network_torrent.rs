@@ -352,6 +352,7 @@ fn ladder_runtime(who: crate::proxies::DnsWho) -> (Arc<NetworkRuntime>, Configur
             host_key_fingerprint: None,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             revision: 1,
             secrets: Default::default(),
         },

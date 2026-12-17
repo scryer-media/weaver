@@ -2467,6 +2467,7 @@ mod logical_reader_tests {
             revision: 0,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             secrets: ProxySecrets {
                 private_key: Some(key(1)),
                 ..Default::default()

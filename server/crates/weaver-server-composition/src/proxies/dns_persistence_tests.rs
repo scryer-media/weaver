@@ -30,6 +30,7 @@ fn socks(db: &Database) -> u32 {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
         revision: 1,
         secrets: ProxySecrets::default(),
     })
@@ -248,6 +249,7 @@ fn wireguard(db: &Database, host: &str, dns_servers: &[&str]) -> u32 {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
         revision: 1,
         secrets: ProxySecrets {
             private_key: Some(key(1)),

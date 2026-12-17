@@ -581,6 +581,36 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "TEST_PATH_COUNT",
             "a test tries every path through the route, and at most 64; draft a smaller route",
         ),
+        (
+            R::RouteI2pLastHop,
+            "ROUTE_I2P_LAST_HOP",
+            "an I2P proxy is the last hop of a chain",
+        ),
+        (
+            R::RouteI2pTorrentOnly(Consumer::Server(3)),
+            "ROUTE_I2P_TORRENT_ONLY",
+            "only a torrent route may reach an I2P proxy, and server 3 is not one",
+        ),
+        (
+            R::ProxyI2pCredentialUnsupported,
+            "PROXY_I2P_CREDENTIAL_UNSUPPORTED",
+            "an I2P proxy takes no credentials",
+        ),
+        (
+            R::ProxyI2pQuantityRange,
+            "PROXY_I2P_QUANTITY_RANGE",
+            "I2P tunnel quantity must be between 1 and 16",
+        ),
+        (
+            R::ProxyI2pLengthRange,
+            "PROXY_I2P_LENGTH_RANGE",
+            "I2P tunnel length must be between 0 and 7",
+        ),
+        (
+            R::ProxyI2pVarianceRange,
+            "PROXY_I2P_VARIANCE_RANGE",
+            "I2P tunnel length variance must be between -7 and 7",
+        ),
     ]
 }
 
@@ -700,9 +730,15 @@ fn slot(refusal: &R) -> usize {
         R::DnsProfileProxyNameInvalid => 109,
         R::DnsProfileKindImmutable => 110,
         R::DnsProfileKindRequired => 111,
+        R::RouteI2pLastHop => 112,
+        R::RouteI2pTorrentOnly(_) => 113,
+        R::ProxyI2pCredentialUnsupported => 114,
+        R::ProxyI2pQuantityRange => 115,
+        R::ProxyI2pLengthRange => 116,
+        R::ProxyI2pVarianceRange => 117,
     }
 }
-const SLOTS: usize = 112;
+const SLOTS: usize = 118;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
@@ -830,6 +866,18 @@ fn only_the_sentences_that_name_values_carry_them() {
                 params,
                 serde_json::json!({ "proxies": [3, 4], "routes": ["server:1"] })
             ),
+            "ROUTE_I2P_TORRENT_ONLY" => {
+                assert_eq!(params, serde_json::json!({ "consumer": "server:3" }))
+            }
+            "PROXY_I2P_QUANTITY_RANGE" => {
+                assert_eq!(params, serde_json::json!({ "min": 1, "max": 16 }))
+            }
+            "PROXY_I2P_LENGTH_RANGE" => {
+                assert_eq!(params, serde_json::json!({ "min": 0, "max": 7 }))
+            }
+            "PROXY_I2P_VARIANCE_RANGE" => {
+                assert_eq!(params, serde_json::json!({ "min": -7, "max": 7 }))
+            }
             _ => assert_eq!(params, serde_json::json!({}), "{code}"),
         }
     }

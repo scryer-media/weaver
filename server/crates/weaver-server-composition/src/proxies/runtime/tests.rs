@@ -31,6 +31,7 @@ fn profile(id: u32) -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
         revision: 1,
         secrets: ProxySecrets::default(),
     }

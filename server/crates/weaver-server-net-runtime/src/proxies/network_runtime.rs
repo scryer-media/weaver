@@ -1326,6 +1326,15 @@ impl NetworkRuntime {
                 names.clone(),
                 failure(),
             )),
+            // I2P-JOIN: the SAM leg to the router's bridge, reached through
+            // `inner`, is built here. Until it is, the leg cannot be brought
+            // up and its consumer stalls; nothing falls back to another path.
+            ProxyKind::I2p => {
+                return Ok(Arc::new(Unavailable(format!(
+                    "proxy {id}: the I2P bridge at {} cannot be reached",
+                    bridge_address(&profile.host, profile.port)
+                ))));
+            }
             _ => {
                 let provider: Arc<dyn TunnelProvider> = match profile.kind {
                     ProxyKind::Ssh => {
@@ -2249,6 +2258,16 @@ impl NetworkRuntime {
     pub fn install_fixture(&self, id: u32, provider: Arc<dyn TunnelProvider>) {
         assert!(self.sessions.lock().unwrap().is_empty());
         self.fixture_providers.lock().unwrap().insert(id, provider);
+    }
+}
+
+// An I2P router's SAM bridge as health and description name it: host and
+// port only.
+fn bridge_address(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 

@@ -3278,6 +3278,7 @@ mod json_log_spellings {
             revision: 1,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
             secrets: ProxySecrets {
                 private_key: Some(private_key),
                 preshared_key: Some(STANDARD.encode([5u8; 32])),
@@ -3346,6 +3347,41 @@ mod json_log_spellings {
         assert_eq!(
             table.sanitize_str(listening),
             "INFO DHT listening on <ip>:54180"
+        );
+    }
+
+    // An I2P proxy is named in a line by its bridge's host and port, and its
+    // name. The package holds the proxy's stand-in for both; the port and
+    // tunnel settings say nothing of the operator and stay.
+    #[test]
+    fn an_i2p_bridge_line_names_no_host_or_proxy_name() {
+        use weaver_server_core::proxies::{I2pTunnels, ProxyKind, ProxySecrets};
+        let proxy = ProxyProfile {
+            name: "Home router".into(),
+            kind: ProxyKind::I2p,
+            host: "i2p.home.example".into(),
+            port: 7656,
+            dns_servers: vec![],
+            tunnel_addresses: vec![],
+            peer_public_key: None,
+            i2p: Some(I2pTunnels::default()),
+            secrets: ProxySecrets::default(),
+            ..wireguard_proxy(String::new())
+        };
+        let stored = StoredNames {
+            proxies: vec![proxy],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let line =
+            "WARN Home router: proxy 1: the I2P bridge at i2p.home.example:7656 cannot be reached";
+        let text = table.sanitize_str(line);
+        for value in ["i2p.home.example", "Home router"] {
+            assert!(!text.contains(value), "{value} in {text}");
+        }
+        assert!(
+            text.contains("the I2P bridge at proxy-1:7656 cannot be reached"),
+            "{text}"
         );
     }
 
