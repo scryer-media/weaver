@@ -236,6 +236,11 @@ struct InternalAddResult {
     metadata: Option<TorrentMetadata>,
     tracker_tiers: Vec<Vec<Tracker>>,
     name: Option<String>,
+    /// The torrent's own trackers, its file's or its magnet link's, put it
+    /// on I2P, whatever trackers the caller gave in their place
+    /// (libtorrent 2.0.15 src/torrent.cpp:314-315 reads its file's,
+    /// src/magnet_uri.cpp:350-352 its link's).
+    own_on_i2p: bool,
 }
 
 impl Session {
@@ -273,7 +278,16 @@ impl Session {
                         }
                     }
 
+                    let own_on_i2p = AddTorrentOptions::on_i2p(
+                        &magnet
+                            .trackers
+                            .iter()
+                            .filter_map(|t| url::Url::parse(t).ok())
+                            .map(|t| vec![Tracker::torrent(t)])
+                            .collect::<Vec<_>>(),
+                    );
                     InternalAddResult {
+                        own_on_i2p,
                         info_hashes: magnet.info_hashes(),
                         // Each tracker of a magnet link is a tier of its own.
                         tracker_tiers: merge_tracker_tiers(
@@ -316,9 +330,10 @@ impl Session {
                         }
                     };
 
+                    let own_tiers = metainfo_tracker_tiers(&torrent.meta);
+                    let own_on_i2p = AddTorrentOptions::on_i2p(&own_tiers);
                     let tracker_tiers = merge_tracker_tiers(
-                        own_tracker_tiers(&opts)
-                            .unwrap_or_else(|| metainfo_tracker_tiers(&torrent.meta)),
+                        own_tracker_tiers(&opts).unwrap_or(own_tiers),
                         opts.trackers
                             .iter()
                             .flatten()
@@ -334,6 +349,7 @@ impl Session {
                         )?),
                         tracker_tiers,
                         name: None,
+                        own_on_i2p,
                     }
                 }
             };
@@ -397,10 +413,12 @@ impl Session {
             metadata,
             mut tracker_tiers,
             name,
+            own_on_i2p,
         } = add_res;
-        // Read once, from the trackers it was added with: what is learned
-        // later does not move it on or off I2P.
-        let on_i2p = AddTorrentOptions::on_i2p(&tracker_tiers);
+        // On I2P when a restore says so, or any tracker it comes with is;
+        // trackers a metadata hook gives put it on I2P too, and a tracker
+        // added later puts it there while it runs. Nothing takes it off.
+        let mut on_i2p = opts.i2p || own_on_i2p || AddTorrentOptions::on_i2p(&tracker_tiers);
         let identity = opts
             .identity
             .take()
@@ -422,6 +440,7 @@ impl Session {
                     announce: !opts.paused && !opts.list_only,
                     dht_announce: dht_announce.subscribe(),
                     initial_peers: own_peers(&opts.initial_peers, &opts.found_peers, private),
+                    i2p: None,
                     trackers: TrackerAsk {
                         identity,
                         naming: naming.clone(),
@@ -507,6 +526,9 @@ impl Session {
         // The tracker task of this torrent's metadata fetch, for the run
         // that follows.
         let mut handover = None;
+        // A metadata hook's trackers put on I2P a torrent whose fetch was
+        // not.
+        let mut moved_onto_i2p = false;
         let (metadata, peer_list) = match metadata {
             // A private torrent saved while its list still owed its
             // untracked peers (a magnet's whose trackers had not answered)
@@ -653,7 +675,7 @@ impl Session {
                 // private torrent, stricter than libtorrent:
                 // `torrent::attach_peer` checks no peer source, and refuses
                 // a peer while the torrent checks its files
-                // (`torrent_not_ready`, src/torrent.cpp:8576-8580, RC_2_1).
+                // (`torrent_not_ready`, src/torrent.cpp:8126-8130, libtorrent 2.0.15).
                 let metadata = resolved_magnet.metadata;
                 // The metadata's hashes the link did not name, a hybrid's
                 // other one, are claimed before the torrent goes on under
@@ -723,6 +745,12 @@ impl Session {
                         unless_ended(ending.as_deref(), hook(learned))
                             .await?
                             .apply(&mut opts, &mut tracker_tiers);
+                        // Trackers on I2P the hook gave put the torrent on
+                        // I2P: what its fetch reached off I2P goes, as a
+                        // torrent added on I2P never reached it.
+                        let fetched_off_i2p = !on_i2p;
+                        on_i2p |= AddTorrentOptions::on_i2p(&tracker_tiers);
+                        moved_onto_i2p = fetched_off_i2p && on_i2p;
                         let (fetch_registration, kept, list) =
                             unless_ended(ending.as_deref(), async {
                                 Ok(held.before_build().await)
@@ -738,6 +766,9 @@ impl Session {
                                 .is_some_and(|h| a_tracker_answered(&h.status().announces())),
                         );
                         fetch_connections = kept;
+                        if moved_onto_i2p {
+                            fetch_connections.clear();
+                        }
                         // The announce table, read again as the fetch lets
                         // go, after an SSL torrent took the task.
                         held_fetch = Some((held, handover.as_ref().map(|h| h.status().clone())));
@@ -755,7 +786,7 @@ impl Session {
         // are checked, and its first run takes it over as it goes live: a
         // removal or a pause meanwhile drops it, which sends `stopped` at
         // once (libtorrent `torrent::abort` calls `stop_announcing`,
-        // src/torrent.cpp:5412, RC_2_1). Its trackers hear it as the
+        // src/torrent.cpp:5022, libtorrent 2.0.15). Its trackers hear it as the
         // torrent its metadata fetch announced: that fetch's task carries
         // on, starting from the peers it found. A plain torrent's goes on
         // under its hashes and tiers from here; an SSL torrent's as it goes
@@ -981,7 +1012,9 @@ impl Session {
                     disable_dht: opts.disable_dht,
                     disable_lsd: opts.disable_lsd,
                     disable_pex: opts.disable_pex,
-                    i2p: networks.holds(crate::peer_handle::Network::I2p),
+                    i2p: crate::torrent_state::i2p_mark::I2pMark::new(
+                        networks.holds(crate::peer_handle::Network::I2p),
+                    ),
                     owner_wakes_full_disk: opts.owner_wakes_full_disk,
                     seed: if opts.seed_mode {
                         SeedMode::over(
@@ -1085,8 +1118,12 @@ impl Session {
         // were; the torrent has not started, so its list is the one its
         // first run is founded on.
         if let Some((held, status)) = held_fetch.take() {
-            let (late, opening, list) = held.finish().await;
+            let (mut late, opening, list) = held.finish().await;
             fetch_opening = opening;
+            if moved_onto_i2p {
+                late.clear();
+                fetch_opening = crate::dht_utils::Openings::default();
+            }
             let (late, list) = carried_over(
                 late,
                 list,
@@ -1283,7 +1320,7 @@ impl Session {
 /// That filter on a peer's source is Weaver's own rule for a private
 /// torrent, stricter than libtorrent: `torrent::attach_peer` checks no peer
 /// source, and refuses a peer while the torrent checks its files
-/// (`torrent_not_ready`, src/torrent.cpp:8576-8580, RC_2_1). An SSL
+/// (`torrent_not_ready`, src/torrent.cpp:8126-8130, libtorrent 2.0.15). An SSL
 /// torrent's connections are made under its identity,
 /// which the fetch's were not: none goes on.
 fn carried_over(

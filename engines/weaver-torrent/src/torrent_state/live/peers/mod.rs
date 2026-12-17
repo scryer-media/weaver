@@ -63,6 +63,7 @@ mod bans;
 pub(crate) mod connect_order;
 pub(crate) mod holepunch;
 pub(crate) mod index;
+mod networks;
 pub mod stats;
 mod super_seed;
 
@@ -214,8 +215,8 @@ pub(crate) struct PeerStates {
     // see [`Self::connect_next`].
     connect_order: ConnectOrder,
     // The torrent's row of the networks table: [`Self::admit`] takes no
-    // peer of a kind it does not hold.
-    networks: Networks,
+    // peer of a kind it does not hold. Moved only onto I2P (`networks.rs`).
+    networks: Mutex<Networks>,
     // The session's book, which a hostless peer is held in while the list
     // has it; None takes no hostless peer.
     book: Option<Arc<PeerBook>>,
@@ -792,7 +793,7 @@ impl PeerStates {
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
             connect_order,
-            networks: Networks::PUBLIC,
+            networks: Mutex::new(Networks::PUBLIC),
             book: None,
             resume_picks: list.resume_picks,
         };
@@ -815,7 +816,7 @@ impl PeerStates {
     /// The list of a torrent on `networks`: it takes no peer of a kind the
     /// row does not hold, whoever names it.
     pub(crate) fn on_networks(mut self, networks: Networks) -> Self {
-        self.networks = networks;
+        *self.networks.get_mut() = networks;
         // A paused list carried into the run keeps only the kinds the row
         // holds.
         let off: Vec<PeerHandle> = self
@@ -1696,7 +1697,7 @@ impl PeerStates {
         // any source and in either direction.
         if handle
             .network()
-            .is_some_and(|network| !self.networks.holds(network))
+            .is_some_and(|network| !self.networks.lock().holds(network))
         {
             return Admitted::Refused;
         }
@@ -2183,6 +2184,9 @@ impl PeerStates {
         self.erase_to(Displace::EraseCandidates, PEERLIST_LOW_WATERMARK);
         loop {
             let addr = self.connect_pick(now)?;
+            if self.left_off_network(addr) {
+                continue;
+            }
             // The index is let go before the entry is taken. A peer it holds
             // that is not due after all, or is gone, is filed again from
             // what it is, so the next pick does not choose it again.

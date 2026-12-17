@@ -417,8 +417,10 @@ fn has_tracker_query(query: &str) -> bool {
 /// Why a GET of `url`, whose host resolved to `addrs`, may not be sent: a
 /// tracker at a loopback address is asked only at a path that starts
 /// `/announce` and has no `/`, `\` or `%` after it, as `/announce` and
-/// `/announce.php` (libtorrent `http_tracker_connection::on_filter`,
-/// src/http_tracker_connection.cpp:337-338 on RC_2_1). A path that could
+/// `/announce.php` (libtorrent `http_tracker_connection::on_filter`:
+/// 2.0.15 src/http_tracker_connection.cpp:347 checks the `/announce`
+/// prefix alone, and the 2.1 branch, src/http_tracker_connection.cpp:
+/// 337-338, the separators after it too). A path that could
 /// reach another resource once the server decodes it, as
 /// `/announce%2F..%2Fx`, is refused, and so is a passkey path,
 /// `/<passkey>/announce` or `/announce/<passkey>`. The URL judged is the one

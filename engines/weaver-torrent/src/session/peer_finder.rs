@@ -37,6 +37,9 @@ pub(super) struct PeerAsk<'a> {
     pub initial_peers: Vec<SocketAddr>,
     /// What its trackers are asked with.
     pub trackers: TrackerAsk<'a>,
+    /// Its I2P mark, for a torrent that may be put on I2P while it runs:
+    /// the DHT and local discovery end once it is set.
+    pub i2p: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl<'a> PeerAsk<'a> {
@@ -56,6 +59,7 @@ impl<'a> PeerAsk<'a> {
             announce: false,
             dht_announce,
             initial_peers: Vec::new(),
+            i2p: None,
             trackers: TrackerAsk {
                 identity,
                 naming: session.naming(),
@@ -261,7 +265,7 @@ impl PeerFinder for DhtFinder {
 
     fn peers(&self, session: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
         let dht = session.dht.as_ref()?;
-        Some(Found::peers(
+        Some(Found::peers(off_i2p(
             futures::stream::select_all(ask.info_hashes.ids20().map(|info_hash| {
                 dht_peers(
                     dht.clone(),
@@ -276,7 +280,23 @@ impl PeerFinder for DhtFinder {
             }))
             .map(PeerHandle::from)
             .boxed(),
-        ))
+            ask.i2p.clone(),
+        )))
+    }
+}
+
+/// `peers`, a source a torrent on I2P never uses, until `mark` is set: the
+/// stream then ends, and dropped with it, its announces stop (a torrent a
+/// tracker put on I2P goes on as one added on I2P, which never began them).
+fn off_i2p(
+    peers: BoxStream<'static, PeerHandle>,
+    mark: Option<tokio::sync::watch::Receiver<bool>>,
+) -> BoxStream<'static, PeerHandle> {
+    match mark {
+        Some(mark) => peers
+            .take_until(crate::torrent_state::i2p_mark::set(mark))
+            .boxed(),
+        None => peers,
     }
 }
 
@@ -311,7 +331,7 @@ impl PeerFinder for LsdFinder {
             let port: crate::lsd::AnnouncedPort = Arc::new(move || port.external(false));
             port
         });
-        Some(Found::peers(
+        Some(Found::peers(off_i2p(
             futures::stream::select_all(ask.info_hashes.ids20().map(|info_hash| {
                 let lsd = lsd.clone();
                 let port = port.clone();
@@ -321,7 +341,8 @@ impl PeerFinder for LsdFinder {
             }))
             .map(PeerHandle::from)
             .boxed(),
-        ))
+            ask.i2p.clone(),
+        )))
     }
 }
 
@@ -330,7 +351,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::{Arc, Mutex};
 
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt};
 
     use super::{AFTER_TRACKERS, FINDERS, Found, PeerAsk, PeerFinder, run_over};
     use crate::session::{AddTorrentOptions, Discovery, Session};
@@ -583,5 +604,31 @@ mod tests {
             rules(crate::session::Networks::of(false, false).discovery(false, true)),
             vec![Tracker, ResumeData, Dht]
         );
+    }
+
+    // A torrent a tracker puts on I2P while it runs ends its DHT and local
+    // discovery there (libtorrent 2.0.15 src/torrent.cpp:2810 and 2952: a
+    // torrent on I2P announces on neither). The source ends once the mark
+    // is set, and is dropped with its announces; one asked with no mark to
+    // watch runs on.
+    #[tokio::test]
+    async fn a_source_off_i2p_ends_once_the_torrent_is_on_i2p() {
+        let mark = crate::torrent_state::i2p_mark::I2pMark::new(false);
+        let peer = crate::peer_handle::PeerHandle::from(addr(1));
+        let source = || {
+            futures::stream::iter([peer])
+                .chain(futures::stream::pending())
+                .boxed()
+        };
+        let mut watched = super::off_i2p(source(), Some(mark.subscribe()));
+        let mut unwatched = super::off_i2p(source(), None);
+        assert_eq!(watched.next().await, Some(peer));
+        assert_eq!(unwatched.next().await, Some(peer));
+        assert!(mark.set());
+        assert_eq!(watched.next().await, None);
+        assert!(unwatched.next().now_or_never().is_none());
+        // Set already: nothing is found at all.
+        let mut late = super::off_i2p(source(), Some(mark.subscribe()));
+        assert_eq!(late.next().await, None);
     }
 }

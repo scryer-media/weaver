@@ -65,7 +65,7 @@ impl TorrentStateLive {
         let finished = paused.chunk_tracker.is_finished();
         let networks = crate::session::Networks::of(
             paused.metadata.info.info().private,
-            paused.shared.options.i2p,
+            paused.shared.options.i2p.is_set(),
         );
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
@@ -117,10 +117,13 @@ impl TorrentStateLive {
             streams: paused.streams,
             slots,
             upload_turns,
-            pex: networks.speaks_pex(!session.disable_pex, paused.shared.options.disable_pex),
+            pex: AtomicBool::new(
+                networks.speaks_pex(!session.disable_pex, paused.shared.options.disable_pex),
+            ),
             i2p_pex: networks
                 .speaks_i2p_pex(!session.disable_pex, paused.shared.options.disable_pex)
-                .then(super::i2p_pex::I2pPexDiff::default),
+                .then(super::i2p_pex::I2pPexDiff::default)
+                .map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
             // What a handshake of this run's first connections says.
             told_upload_only: AtomicBool::new(finished_at_start && !super_seeding),
             last_seen_complete: Mutex::new(None),

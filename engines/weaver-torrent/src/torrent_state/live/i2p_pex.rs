@@ -124,7 +124,7 @@ impl TorrentStateLive {
         self: Arc<Self>,
         tx: PeerTx,
     ) -> anyhow::Result<()> {
-        let Some(diff) = &self.i2p_pex else {
+        let Some(diff) = self.i2p_pex.get() else {
             return Ok(());
         };
         let mut last: Option<Instant> = None;

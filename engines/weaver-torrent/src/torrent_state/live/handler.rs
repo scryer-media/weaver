@@ -190,7 +190,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             // Read only on a connection we advertised it on: an I2P one of
             // a torrent that speaks it.
             Message::Extended(ExtendedMessage::I2pPex(pex)) => {
-                if self.state.i2p_pex.is_some() {
+                if self.state.i2p_pex.get().is_some() {
                     self.on_i2p_pex_message(&pex)?;
                 } else {
                     trace!(
@@ -200,7 +200,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 }
             }
             Message::Extended(ExtendedMessage::UtPex(pex)) => {
-                if self.state.pex {
+                if self.state.pex.load(Ordering::Relaxed) {
                     self.on_pex_message(pex)?;
                 } else {
                     trace!(
@@ -520,7 +520,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // A later handshake that names ut_pex again starts no second sender;
         // once one names it 0, the writer drops what the sender queues
         // (libtorrent `ut_pex_peer_plugin`, one per connection).
-        if self.state.pex
+        if self.state.pex.load(Ordering::Relaxed)
             && hs.m.ut_pex.is_some()
             && let Some(at) = self.addr.addr()
             && !self.pex_started.swap(true, Ordering::Relaxed)
@@ -543,7 +543,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         }
         // The same for i2p_pex, which only an I2P link names to the peer
         // (src/i2p_pex.cpp:182-193: a peer that names no id is sent none).
-        if self.state.i2p_pex.is_some()
+        if self.state.i2p_pex.get().is_some()
             && hs.m.i2p_pex.is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p)
             && !self.pex_started.swap(true, Ordering::Relaxed)
@@ -618,10 +618,13 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         let shared = self.shared_metadata();
         handshake.metadata_size = shared.and_then(|info| info.len().try_into().ok());
         handshake.m.ut_metadata = handshake.m.ut_metadata.filter(|_| shared.is_some());
-        handshake.m.ut_pex = handshake.m.ut_pex.filter(|_| self.state.pex);
+        handshake.m.ut_pex = handshake
+            .m
+            .ut_pex
+            .filter(|_| self.state.pex.load(Ordering::Relaxed));
         // I2P peer exchange on an I2P link alone, of a torrent that speaks
-        // it (libtorrent RC_2_1 src/i2p_pex.cpp:176-180, 413-422).
-        handshake.m.i2p_pex = (self.state.i2p_pex.is_some()
+        // it (libtorrent 2.1.2 src/i2p_pex.cpp:176-180, 413-422).
+        handshake.m.i2p_pex = (self.state.i2p_pex.get().is_some()
             && self.addr.network() == Some(crate::peer_handle::Network::I2p))
         .then_some(MY_EXTENDED_I2P_PEX);
         // The most blocks the peer may have asked us for and not been sent

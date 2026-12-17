@@ -163,7 +163,7 @@ async fn i2p_pex_is_advertised_on_an_i2p_link_of_a_public_torrent_on_i2p_alone()
         ("i2p_pex_disabled", false, true),
     ] {
         let h = on_i2p(name, &net.endpoint(3), private, disable_pex).await;
-        assert!(h.live.i2p_pex.is_none(), "{name}");
+        assert!(h.live.i2p_pex.get().is_none(), "{name}");
         let (peer, _rx) = h.i2p_peer(hash(2), true);
         assert_eq!(h.advertised(&peer).i2p_pex, None, "{name}");
     }
