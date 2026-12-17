@@ -2972,6 +2972,190 @@ async fn postgres_runtime_smoke_when_configured() {
     admin_pool.close().await;
 }
 
+// A database of its own on the server WEAVER_TEST_POSTGRES_URL names, with
+// pg_trgm installed in schema `trgm_home` and an empty schema `app`, as
+// (admin pool on the server, database name, admin pool on the database, URL
+// of the database); none when the variable names no server. pg_trgm exists
+// once per database, so a test that places it needs a database of its own.
+async fn create_postgres_trgm_database(
+    test_name: &str,
+) -> Option<(sqlx::PgPool, String, sqlx::PgPool, String)> {
+    let Ok(base_url) = std::env::var("WEAVER_TEST_POSTGRES_URL") else {
+        eprintln!("skipping {test_name}; WEAVER_TEST_POSTGRES_URL is not set");
+        return None;
+    };
+    if base_url.trim().is_empty() {
+        eprintln!("skipping {test_name}; WEAVER_TEST_POSTGRES_URL is empty");
+        return None;
+    }
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let database = format!("weaver_test_{test_name}_{}_{suffix}", std::process::id());
+    let server = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&base_url)
+        .await
+        .unwrap();
+    execute_schema_ddl(&server, format!("CREATE DATABASE {database}")).await;
+
+    let (head, query) = match base_url.split_once('?') {
+        Some((head, query)) => (head, Some(query)),
+        None => (base_url.as_str(), None),
+    };
+    let authority = head.find("://").map_or(0, |at| at + 3);
+    let path = head[authority..]
+        .find('/')
+        .map_or(head.len(), |at| authority + at);
+    let mut url = format!("{}/{database}", &head[..path]);
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(query);
+    }
+    let admin = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    for ddl in [
+        "CREATE SCHEMA trgm_home",
+        "CREATE EXTENSION pg_trgm SCHEMA trgm_home",
+        "CREATE SCHEMA app",
+    ] {
+        execute_schema_ddl(&admin, ddl.to_string()).await;
+    }
+    Some((server, database, admin, url))
+}
+
+// Drops the database `create_postgres_trgm_database` made, then `role`.
+async fn drop_postgres_trgm_database(
+    server: sqlx::PgPool,
+    database: String,
+    admin: sqlx::PgPool,
+    role: Option<&str>,
+) {
+    admin.close().await;
+    execute_schema_ddl(&server, format!("DROP DATABASE {database} WITH (FORCE)")).await;
+    if let Some(role) = role {
+        execute_schema_ddl(&server, format!("DROP ROLE {role}")).await;
+    }
+    server.close().await;
+}
+
+// `url` with the session options `options`, each `-c name=value`.
+fn postgres_url_with_options(url: &str, options: &[(&str, &str)]) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let options = options
+        .iter()
+        .map(|(name, value)| format!("-c{name}%3D{value}"))
+        .collect::<Vec<_>>()
+        .join("%20");
+    format!("{url}{separator}options={options}")
+}
+
+// History rows searched for `search`, by name.
+fn history_search_names(db: &Database, search: &str) -> Vec<String> {
+    db.list_job_history(&crate::history::model::HistoryFilter {
+        name_contains: Some(search.to_string()),
+        ..Default::default()
+    })
+    .unwrap()
+    .into_iter()
+    .map(|row| row.name)
+    .collect()
+}
+
+fn insert_searchable_history(db: &Database) {
+    let mut row = postgres_sample_history(weaver_server_base::jobs::ids::JobId(1));
+    row.name = "The.Expanse.S01E01.1080p".to_string();
+    db.insert_job_history(&row).unwrap();
+}
+
+// pg_trgm installed in a schema off the connection's search path: the
+// database opens, the trigram match and index are made through that schema,
+// and the History search finds a close spelling.
+#[tokio::test]
+async fn postgres_history_search_uses_pg_trgm_off_the_search_path_when_configured() {
+    let Some((server, database, admin, url)) = create_postgres_trgm_database("trgm_off_path").await
+    else {
+        return;
+    };
+    let url = postgres_url_with_options(&url, &[("search_path", "app")]);
+    let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+    insert_searchable_history(&db);
+
+    assert_eq!(
+        history_search_names(&db, "expanse"),
+        vec!["The.Expanse.S01E01.1080p".to_string()]
+    );
+    assert_eq!(
+        history_search_names(&db, "the expanze"),
+        vec!["The.Expanse.S01E01.1080p".to_string()],
+        "a close spelling is found through pg_trgm"
+    );
+    assert!(history_search_names(&db, "firefly").is_empty());
+    assert_eq!(
+        fetch_text(
+            &db,
+            "SELECT indexdef AS value FROM pg_indexes
+              WHERE schemaname = 'app' AND indexname = 'idx_job_history_search_key_trgm'",
+            vec![],
+        ),
+        "CREATE INDEX idx_job_history_search_key_trgm ON app.job_history \
+         USING gin (search_key trgm_home.gin_trgm_ops)"
+    );
+
+    drop(db);
+    drop_postgres_trgm_database(server, database, admin, None).await;
+}
+
+// pg_trgm installed in a schema the database role cannot use: the database
+// opens and the History search matches exact text only.
+#[tokio::test]
+async fn postgres_history_search_without_pg_trgm_access_matches_exact_text_when_configured() {
+    let Some((server, database, admin, url)) = create_postgres_trgm_database("trgm_no_usage").await
+    else {
+        return;
+    };
+    let role = format!("{database}_role");
+    for ddl in [
+        format!("CREATE ROLE {role} NOLOGIN"),
+        format!("ALTER SCHEMA app OWNER TO {role}"),
+        "REVOKE ALL ON SCHEMA trgm_home FROM PUBLIC".to_string(),
+    ] {
+        execute_schema_ddl(&admin, ddl).await;
+    }
+    let url = postgres_url_with_options(&url, &[("role", &role), ("search_path", "app")]);
+    let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+    assert_eq!(
+        fetch_text(&db, "SELECT current_user AS value", vec![]),
+        role
+    );
+    insert_searchable_history(&db);
+
+    assert_eq!(
+        history_search_names(&db, "expanse"),
+        vec!["The.Expanse.S01E01.1080p".to_string()]
+    );
+    assert!(
+        history_search_names(&db, "the expanze").is_empty(),
+        "without pg_trgm the search matches exact text only"
+    );
+    assert_eq!(
+        fetch_i64(
+            &db,
+            "SELECT COUNT(*) AS value FROM pg_indexes
+              WHERE indexname = 'idx_job_history_search_key_trgm'",
+            vec![],
+        ),
+        0
+    );
+
+    drop(db);
+    drop_postgres_trgm_database(server, database, admin, Some(&role)).await;
+}
+
 #[tokio::test]
 async fn postgres_reserve_next_job_id_is_unique_under_concurrency_when_configured() {
     let Some((admin_pool, schema, target_url)) =
