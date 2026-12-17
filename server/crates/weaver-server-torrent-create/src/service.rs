@@ -32,6 +32,7 @@ use weaver_server_posting_store::{
 };
 use weaver_server_torrent_store::torrents::metainfo;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
+use weaver_server_torrent_store::torrents::sealed;
 use weaver_server_torrents::torrents::service::{
     AddError, AddRequest, AddSource, Placement, TorrentService,
 };
@@ -791,7 +792,7 @@ impl TorrentCreateService {
                 .torrent_row(id)?
                 .made
                 .ok_or_else(|| inner.refused(id, "downloaded"))?;
-            let bytes = read_made(id, &made)?;
+            let bytes = read_made(&inner, id, &made)?;
             Ok((format!("{}.torrent", row.name), bytes))
         })
         .await
@@ -825,7 +826,7 @@ impl TorrentCreateService {
                 (UploadStatus::Created, Some(made)) => made.clone(),
                 _ => return Err(inner.refused(id, "given a tracker's copy")),
             };
-            let ours = read_made(id, &made)?;
+            let ours = read_made(&inner, id, &made)?;
             let tiers = tiers_of(&metainfo::parse(&copy).map_err(TorrentCreateError::CopyInvalid)?);
             let web_seeds = url_seeds_of(&copy);
             let copy = Bytes::from(copy);
@@ -1066,19 +1067,42 @@ fn job_tags(inner: &Inner, id: u64) -> Vec<String> {
         })
 }
 
-// The .torrent `made` records, read and checked against its length and
-// hash.
-fn read_made(id: u64, made: &MadeTorrent) -> Result<Bytes, TorrentCreateError> {
+// What sealing adds to a .torrent: its prefix, a 12-byte nonce and a
+// 16-byte tag.
+const SEALED_EXTRA: u64 =
+    weaver_server_db::persistence::encryption::ENCRYPTED_BYTES_PREFIX.len() as u64 + 12 + 16;
+
+// The .torrent a job made, as it is kept: sealed with the instance key, as
+// its tracker and web seed URLs may carry a passkey. Without a kept key
+// one that lists no such URL holds no secret and is kept as made; one that
+// lists any is not kept.
+fn seal_made(inner: &Inner, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    let key = inner.store.database().encryption_key();
+    let carries_urls = || {
+        metainfo::parse(bytes).map_or(true, |parsed| !tiers_of(&parsed).is_empty())
+            || !url_seeds_of(bytes).is_empty()
+    };
+    if sealed::kept_key(key).is_err() && !carries_urls() {
+        return Ok(bytes.to_vec());
+    }
+    sealed::seal_metainfo(key, bytes).map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+// The .torrent `made` records, read, checked against its length and hash,
+// and opened.
+fn read_made(inner: &Inner, id: u64, made: &MadeTorrent) -> Result<Bytes, TorrentCreateError> {
     let unreadable = |text: String| TorrentCreateError::FileUnreadable(id, text);
-    if made.len > MAX_TORRENT_FILE_BYTES as u64 {
+    if made.len > MAX_TORRENT_FILE_BYTES as u64 + SEALED_EXTRA {
         return Err(unreadable(
             "its recorded length is over the bound".to_owned(),
         ));
     }
-    let bytes = std::fs::read(&made.path).map_err(|error| unreadable(error.to_string()))?;
-    if bytes.len() as u64 != made.len || *blake3::hash(&bytes).as_bytes() != made.blake3 {
+    let stored = std::fs::read(&made.path).map_err(|error| unreadable(error.to_string()))?;
+    if stored.len() as u64 != made.len || *blake3::hash(&stored).as_bytes() != made.blake3 {
         return Err(unreadable("it changed since it was made".to_owned()));
     }
+    let bytes = sealed::open_metainfo(inner.store.database().encryption_key(), stored)
+        .map_err(unreadable)?;
     Ok(Bytes::from(bytes))
 }
 
@@ -1470,8 +1494,9 @@ fn write_end(
         }
     };
     let path = torrent_path(&(inner.env.data_dir)(), id);
-    let written = std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).and_then(|()| {
-        weaver_server_posting::write_atomic(&(inner.env.data_dir)(), &path, &made.bytes)
+    let written = seal_made(inner, &made.bytes).and_then(|stored| {
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        weaver_server_posting::write_atomic(&(inner.env.data_dir)(), &path, &stored)
     });
     let (path, len, blake3) = match written {
         Ok(written) => written,

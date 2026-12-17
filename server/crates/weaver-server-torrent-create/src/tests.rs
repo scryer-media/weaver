@@ -19,6 +19,7 @@ use weaver_server_posting_store::{
 use weaver_server_settings::settings::model::TorrentConfig;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
 use weaver_server_torrent_store::torrents::queries::TorrentsQueries;
+use weaver_server_torrent_store::torrents::{metainfo, sealed};
 use weaver_server_torrents::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_torrents::torrents::sessions::fakes::{FakeRoutes, env};
 use weaver_server_torrents::torrents::sessions::{Routes, Sessions};
@@ -325,7 +326,7 @@ async fn a_job_is_made_and_seeded_where_its_source_lies() {
     assert!(made.info_hash_v1.is_some() && made.info_hash_v2.is_some());
     let (name, bytes) = rig.service.torrent_file(job.id).await.unwrap();
     assert_eq!(name, "Show.S01.torrent");
-    assert_eq!(bytes.len() as u64, made.len);
+    assert!(metainfo::parse(&bytes).is_ok());
 
     // Seeded in seed mode, in place: the files as the torrent lists them,
     // under the source's folder.
@@ -360,6 +361,46 @@ async fn a_job_that_does_not_seed_is_created_alone() {
     let torrent = rig.service.store().torrent(job.id).unwrap().unwrap();
     assert!(torrent.made.is_some());
     assert_eq!(torrent.seed_job_id, None);
+}
+
+#[tokio::test]
+async fn a_made_torrent_is_kept_sealed_and_downloads_as_made() {
+    let rig = rig(true).await;
+    let source = rig.source("Sealed");
+    let tracker = "https://tracker.invalid/announce/passkey-0123456789abcdef";
+    let seed = "https://seed.invalid/files/token-fedcba9876543210/";
+    let job = rig
+        .service
+        .create(TorrentRequest {
+            start_seeding: false,
+            trackers: vec![vec![tracker.into()]],
+            web_seeds: vec![seed.into()],
+            ..request(&source)
+        })
+        .await
+        .unwrap();
+    assert_eq!(rig.settled(job.id).await.status, UploadStatus::Created);
+    let made = rig
+        .service
+        .store()
+        .torrent(job.id)
+        .unwrap()
+        .unwrap()
+        .made
+        .unwrap();
+
+    let kept = std::fs::read(&made.path).unwrap();
+    assert!(sealed::is_sealed(&kept));
+    let contains = |needle: &str| kept.windows(needle.len()).any(|at| at == needle.as_bytes());
+    assert!(!contains("passkey-0123456789abcdef") && !contains("token-fedcba9876543210"));
+
+    let (_, bytes) = rig.service.torrent_file(job.id).await.unwrap();
+    let parsed = metainfo::parse(&bytes).unwrap();
+    assert_eq!(
+        parsed.trackers.first().map(|t| t.url.as_str()),
+        Some(tracker)
+    );
+    assert!(bytes.windows(seed.len()).any(|at| at == seed.as_bytes()));
 }
 
 #[tokio::test]
