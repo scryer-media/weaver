@@ -10,19 +10,19 @@ use std::time::Duration;
 
 use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
-use tokio_util::sync::CancellationToken;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::tests::{
-    ManualStats, identity, live, next_announce, no_vote, op, query_param, reach_all,
-    read_announce, respond, v1_hash,
-};
 use super::protocol::{AnnounceAsk, TrackerProtocol};
+use super::tests::{
+    ManualStats, identity, live, next_announce, no_vote, op, query_param, reach_all, read_announce,
+    respond, v1_hash,
+};
 use super::{
-    AnnounceContribution, AnnounceContributions, AnnounceErrorKind, Announced, HttpAnnounces, StoppedAnnounces, ToldPorts,
-    TrackerAnnounce, TrackerComms, TrackerCommsStats, TrackerCommsStatsState, TrackerNet,
-    TrackerKind, TrackerProtocols, TrackerSetup, TrackerStatus,
+    AnnounceContribution, AnnounceContributions, AnnounceErrorKind, Announced, HttpAnnounces,
+    StoppedAnnounces, ToldPorts, TrackerAnnounce, TrackerComms, TrackerCommsStats,
+    TrackerCommsStatsState, TrackerKind, TrackerNet, TrackerProtocols, TrackerSetup, TrackerStatus,
 };
 use crate::core::net::{BoxFuture, ClientShape, HttpClients, HttpTarget, Resolved, Resolver};
 use crate::i2p::I2pTransport;
@@ -59,14 +59,12 @@ impl HttpClients for I2pRoute {
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none()),
         )?;
-        Ok(
-            weaver_tunnel::test_support::http_client::pinned_client_at(
-                builder,
-                target.host,
-                target.port,
-                self.tracker,
-            )?,
-        )
+        Ok(weaver_tunnel::test_support::http_client::pinned_client_at(
+            builder,
+            target.host,
+            target.port,
+            self.tracker,
+        )?)
     }
 }
 
@@ -247,7 +245,10 @@ async fn an_i2p_tracker_hears_our_destination_and_port_one_at_every_event() {
     assert!(status.reannounce(Duration::ZERO, None, true));
     let (conn, q) = read_announce(&listener).await;
     respond(conn, compact(&[hash(6)], 0)).await;
-    assert_eq!(i2p.book_endpoint(peers.next().await), Some(Endpoint::I2p(hash(6))));
+    assert_eq!(
+        i2p.book_endpoint(peers.next().await),
+        Some(Endpoint::I2p(hash(6)))
+    );
     assert_eq!(
         q,
         format!(
@@ -424,7 +425,10 @@ impl TrackerProtocol for Scripted {
         TrackerKind::Http
     }
 
-    fn announce<'a>(&'a self, ask: AnnounceAsk<'a>) -> futures::future::BoxFuture<'a, anyhow::Result<Announced>> {
+    fn announce<'a>(
+        &'a self,
+        ask: AnnounceAsk<'a>,
+    ) -> futures::future::BoxFuture<'a, anyhow::Result<Announced>> {
         self.asked.send_modify(|asked| asked.push(Instant::now()));
         let failing = {
             let mut failures = self.failures.lock();
@@ -538,9 +542,9 @@ async fn a_new_destination_waits_for_the_trackers_own_next_announce() {
 #[test]
 fn an_i2p_trackers_peers_are_whole_hashes_alone() {
     let read = |body: &[u8]| {
-        crate::bencode::from_bytes::<crate::tracker::tracker_comms_http::TrackerResponse<'_, I2pPeers>>(
-            body,
-        )
+        crate::bencode::from_bytes::<
+            crate::tracker::tracker_comms_http::TrackerResponse<'_, I2pPeers>,
+        >(body)
         .unwrap()
         .peers
     };

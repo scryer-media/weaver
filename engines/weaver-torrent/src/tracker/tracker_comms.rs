@@ -993,7 +993,6 @@ impl TrackerList {
         Some(end_of_tier)
     }
 
-
     /// The torrent became a seed: every tracker not yet told is due at once
     /// (libtorrent `tracker_list::completed`).
     fn completed(&mut self, now: Instant) {
@@ -2807,14 +2806,14 @@ impl TrackerComms {
         let result = within_completion_timeout(
             completion_timeout(tracker.url()),
             protocol.announce(AnnounceAsk {
-            tracker,
-            info_hash: self.info_hash,
-            identity: &self.identity,
-            events,
-            stats,
-            ports: &ports,
-            started_at: &self.started_at,
-        }),
+                tracker,
+                info_hash: self.info_hash,
+                identity: &self.identity,
+                events,
+                stats,
+                ports: &ports,
+                started_at: &self.started_at,
+            }),
         )
         .await;
         self.counts.announced(
@@ -3032,7 +3031,14 @@ fn read_http_announce(
         let response = read_answer(&answer.body)?;
         let peers = response.iter_peers().map(TrackerPeer::Addr).collect();
         let seen_as = response.external_ip().zip(answer.from);
-        return Ok(announced(identity, tracker_url, answer, &response, peers, seen_as));
+        return Ok(announced(
+            identity,
+            tracker_url,
+            answer,
+            &response,
+            peers,
+            seen_as,
+        ));
     }
     let response = read_answer_as::<tracker_comms_http::I2pPeers>(&answer.body)?;
     if response.peers.named != 0 {
@@ -3041,8 +3047,21 @@ fn read_http_announce(
             "an I2P tracker named peers by destination name, which are not taken"
         );
     }
-    let peers = response.peers.hashes.iter().copied().map(TrackerPeer::I2p).collect();
-    Ok(announced(identity, tracker_url, answer, &response, peers, None))
+    let peers = response
+        .peers
+        .hashes
+        .iter()
+        .copied()
+        .map(TrackerPeer::I2p)
+        .collect();
+    Ok(announced(
+        identity,
+        tracker_url,
+        answer,
+        &response,
+        peers,
+        None,
+    ))
 }
 
 /// An accepted `response` to `answer`, naming `peers`; its tracker id is

@@ -890,8 +890,7 @@ impl Peer {
     pub(crate) fn encrypt_outgoing(&mut self, untried: bool, plain_first: bool) -> bool {
         let encrypt = self.encrypt.unwrap_or(untried);
         self.encrypt = Some(!encrypt);
-        self.fast_reconnect =
-            encrypt != plain_first && self.fast_reconnects < MAX_FAST_RECONNECTS;
+        self.fast_reconnect = encrypt != plain_first && self.fast_reconnects < MAX_FAST_RECONNECTS;
         encrypt
     }
 

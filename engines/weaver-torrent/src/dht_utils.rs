@@ -960,7 +960,9 @@ mod tests {
                 stream: peer_rx,
                 order: Default::default(),
                 networks: crate::session::Networks::PUBLIC,
-                book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
+                book: Arc::new(crate::peer_book::PeerBook::new(
+                    crate::peer_book::PEER_BOOK_LIMIT,
+                )),
                 incoming: None,
                 slots: crate::test_support::slots(),
             },

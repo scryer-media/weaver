@@ -256,7 +256,8 @@ pub trait I2pEndpoint: Send + Sync + 'static {
     ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>>;
 
     /// The next stream a peer opened, with the hash of its destination.
-    fn accept(&self) -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
+    fn accept(&self)
+    -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
 }
 
 impl std::fmt::Debug for dyn SocketFactory {

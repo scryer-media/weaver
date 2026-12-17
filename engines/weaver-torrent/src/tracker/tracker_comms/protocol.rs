@@ -23,8 +23,8 @@ use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 use super::{
-    TrackerPeer, Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
-    TrackerCommsStats, UdpTracker,
+    Announced, Events, HttpAnnounces, HttpTracker, Leg, ListenPort, Reachable, SupportedTracker,
+    TrackerCommsStats, TrackerPeer, UdpTracker,
 };
 
 /// A turn an announce holds while it is out, handed on once dropped.

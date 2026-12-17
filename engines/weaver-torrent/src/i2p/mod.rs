@@ -26,9 +26,9 @@ use std::task::{Context, Poll};
 
 use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, ReadBuf};
-use url::Url;
 use tokio::sync::watch;
 use tracing::debug;
+use url::Url;
 
 use crate::Error;
 use crate::network::{I2pEndpoint, I2pHash, I2pLocal};

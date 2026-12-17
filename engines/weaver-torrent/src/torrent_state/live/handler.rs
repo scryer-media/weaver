@@ -45,7 +45,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn encrypt_outgoing(&self, untried: bool, plain_first: bool) -> bool {
-        self.state.peers.encrypt_outgoing(self.addr, untried, plain_first)
+        self.state
+            .peers
+            .encrypt_outgoing(self.addr, untried, plain_first)
     }
 
     fn seeding(&self) -> bool {

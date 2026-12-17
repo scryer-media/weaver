@@ -1170,7 +1170,9 @@ async fn two_peers_send_the_metadata_between_them() {
             stream: futures::stream::pending(),
             order: Default::default(),
             networks: crate::session::Networks::PUBLIC,
-            book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
+            book: Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            )),
             incoming: None,
             slots: crate::test_support::slots(),
         },
@@ -1223,7 +1225,9 @@ async fn a_plaintext_only_peer_sends_the_metadata_over_the_first_connection() {
             stream: futures::stream::pending(),
             order: Default::default(),
             networks: crate::session::Networks::PUBLIC,
-            book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
+            book: Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            )),
             incoming: None,
             slots: crate::test_support::slots(),
         },
@@ -2022,7 +2026,9 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
             stream: named,
             order: Default::default(),
             networks: crate::session::Networks::PUBLIC,
-            book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
+            book: Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            )),
             incoming: None,
             slots: crate::test_support::slots(),
         },
@@ -2110,7 +2116,9 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
             stream: named,
             order: Default::default(),
             networks: crate::session::Networks::PUBLIC,
-            book: Arc::new(crate::peer_book::PeerBook::new(crate::peer_book::PEER_BOOK_LIMIT)),
+            book: Arc::new(crate::peer_book::PeerBook::new(
+                crate::peer_book::PEER_BOOK_LIMIT,
+            )),
             incoming: None,
             slots: crate::test_support::slots(),
         },

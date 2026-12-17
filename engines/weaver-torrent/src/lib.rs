@@ -55,6 +55,7 @@ mod disk;
 mod error;
 pub mod file_info;
 mod file_ops;
+mod i2p;
 mod identity;
 mod ip_ranges;
 pub mod limits;
@@ -71,7 +72,6 @@ mod off_shard;
     expect(dead_code, reason = "no transport holds a peer without an address yet")
 )]
 mod peer_book;
-mod i2p;
 mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;

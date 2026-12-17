@@ -15,8 +15,8 @@ use std::{
 use crate::core::{hash_id::InfoHashes, torrent_metainfo::TorrentMetaV1Owned};
 use crate::ssl::{SslHttpClients, SslTorrent};
 use crate::tracker::{
-    AnnounceContribution, AnnounceContributions, Reachable, Tracker, TrackerAnnounce, TrackerComms, TrackerNet, TrackerProtocols, TrackerSetup,
-    TrackerStatus, TrackerTask, Unreachable,
+    AnnounceContribution, AnnounceContributions, Reachable, Tracker, TrackerAnnounce, TrackerComms,
+    TrackerNet, TrackerProtocols, TrackerSetup, TrackerStatus, TrackerTask, Unreachable,
 };
 use crate::{
     peer_handle::Network,

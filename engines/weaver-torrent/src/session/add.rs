@@ -11,6 +11,7 @@ use super::options::AddTorrentOptions;
 use super::options::AddTorrentResponse;
 use super::options::{FetchedMetadata, ListOnlyResponse};
 use super::peer_finder::{self, PeerAsk, TrackerAsk};
+use super::peer_sources::Discovery;
 use super::peer_sources::FetchPhase;
 use super::peer_sources::MetadataFetch;
 use super::peer_sources::a_tracker_answered;
@@ -18,7 +19,6 @@ use super::peer_sources::follow_fetch;
 use super::peer_sources::merge_tracker_tiers;
 use super::peer_sources::metainfo_tracker_tiers;
 use super::peer_sources::own_tracker_tiers;
-use super::peer_sources::Discovery;
 use std::{
     collections::HashSet,
     net::SocketAddr,

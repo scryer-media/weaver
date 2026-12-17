@@ -321,11 +321,17 @@ impl<'de> serde::de::Deserialize<'de> for I2pPeers {
                 Ok(I2pPeers::of_compact(v))
             }
 
-            fn visit_borrowed_bytes<E: serde::de::Error>(self, v: &'de [u8]) -> Result<I2pPeers, E> {
+            fn visit_borrowed_bytes<E: serde::de::Error>(
+                self,
+                v: &'de [u8],
+            ) -> Result<I2pPeers, E> {
                 Ok(I2pPeers::of_compact(v))
             }
 
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<I2pPeers, A::Error> {
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<I2pPeers, A::Error> {
                 let mut named = 0;
                 while let Some(peer) = seq.next_element::<Named<'de>>()? {
                     let on_i2p = peer.ip.is_some_and(|ip| {

@@ -19,8 +19,7 @@ use crate::mse::EncryptionPolicy;
 use crate::network::{BoxAsyncReadVectored, BoxAsyncWrite, I2pEndpoint};
 use crate::peer_book::{PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_connection::{
-    DEFAULT_CONNECT_TIMEOUT, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_READ_WRITE_TIMEOUT,
-    PeerConnection,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_READ_WRITE_TIMEOUT, PeerConnection,
 };
 use crate::peer_protocol::Handshake;
 use crate::spawn_utils::BlockingSpawner;
@@ -86,7 +85,11 @@ async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() 
             matches!(result, Err(Error::Timeout(s)) if s == step),
             "{encryption:?}: {result:?}"
         );
-        assert_eq!(start.elapsed(), DEFAULT_HANDSHAKE_TIMEOUT * 4, "{encryption:?}");
+        assert_eq!(
+            start.elapsed(),
+            DEFAULT_HANDSHAKE_TIMEOUT * 4,
+            "{encryption:?}"
+        );
     }
 }
 
@@ -191,7 +194,10 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     let (first, extended) = first_bytes(plain, &b, true).await;
     assert!(first.starts_with(PLAIN));
     let extended = extended.unwrap();
-    assert!(!extended.windows(8).any(|w| w == b"6:yourip"), "{extended:?}");
+    assert!(
+        !extended.windows(8).any(|w| w == b"6:yourip"),
+        "{extended:?}"
+    );
 
     let (a, b) = FakeI2p::pair();
     let required = over_i2p(&a, &b, EncryptionPolicy::Require).await;
@@ -212,7 +218,10 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     let extended = extension_handshake(&mut read).await;
     tcp.abort();
     assert!(first.starts_with(PLAIN));
-    assert!(extended.windows(8).any(|w| w == b"6:yourip"), "{extended:?}");
+    assert!(
+        extended.windows(8).any(|w| w == b"6:yourip"),
+        "{extended:?}"
+    );
 }
 
 // Where the policy lets either handshake go first, an I2P link to a peer

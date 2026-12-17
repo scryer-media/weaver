@@ -1628,7 +1628,8 @@ async fn a_failed_encrypted_handshake_is_followed_at_once_by_a_plaintext_one() {
 // does. libtorrent tries encryption first by `pe_support` over every link
 // but SSL (`bt_peer_connection::on_connected`).
 #[tokio::test(start_paused = true)]
-async fn over_a_plain_first_link_a_failed_plain_handshake_is_followed_at_once_by_an_encrypted_one() {
+async fn over_a_plain_first_link_a_failed_plain_handshake_is_followed_at_once_by_an_encrypted_one()
+{
     let peers = make_peer_states();
     let a = peer_addr(1);
     peers.add_peer(a, PeerSourceFlag::Tracker);

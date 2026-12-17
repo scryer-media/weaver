@@ -38,7 +38,10 @@ async fn a_dial_reaches_the_destination_the_book_names() {
 
     let mut taken = theirs.acceptor().accept().await.unwrap();
     assert_eq!(taken.kind, ConnectionKind::I2p);
-    assert_eq!(theirs.book.endpoint(taken.peer), Some(Endpoint::I2p(a.hash().unwrap())));
+    assert_eq!(
+        theirs.book.endpoint(taken.peer),
+        Some(Endpoint::I2p(a.hash().unwrap()))
+    );
     link.write.write_all(b"hello").await.unwrap();
     let mut got = [0; 5];
     taken.read.read_exact(&mut got).await.unwrap();
