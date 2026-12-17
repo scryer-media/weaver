@@ -1034,7 +1034,7 @@ func TestFullPhaseJobsCountsTheGateSlot(t *testing.T) {
 			if got := cap(slots.general); got != tt.wantGeneral {
 				t.Fatalf("general slots = %d, want %d", got, tt.wantGeneral)
 			}
-			if got, want := cap(slots.gate), 1+len(fullOwnRowReleaseFlows); got != want {
+			if got, want := cap(slots.gate), 1; got != want {
 				t.Fatalf("gate slots = %d, want %d", got, want)
 			}
 		})
@@ -1072,14 +1072,19 @@ func TestFullPhaseSlotsRunTheGateBesideThreeSuites(t *testing.T) {
 	if got := len(slots.general); got != 3 {
 		t.Fatalf("general slots held = %d after the gate started, want 3", got)
 	}
-	// Each torrent flow's gate starts beside it; no gate past those does.
-	for range fullOwnRowReleaseFlows {
-		if !tryTake(gate) {
-			t.Fatal("a torrent flow's gate waited behind the Product Behavior Gate")
+	// A torrent flow with a row of its own waits for a general slot like
+	// any other suite, not beside the gate.
+	for _, name := range fullOwnRowReleaseFlows {
+		flow := &fullPhaseContext{Name: name, Command: "release-gate", Args: []string{name}}
+		if slots.slotFor(flow) != slots.general {
+			t.Fatalf("torrent flow %s does not wait on the general slots", name)
+		}
+		if tryTake(flow) {
+			t.Fatalf("torrent flow %s started while three suites held the general slots", name)
 		}
 	}
 	if tryTake(gate) {
-		t.Fatal("the gates' slots admitted a gate past the full run's")
+		t.Fatal("the gate's slot admitted a second gate")
 	}
 
 	// The first suite finishes and frees its slot; the fourth takes it.

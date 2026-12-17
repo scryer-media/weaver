@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1247,8 +1248,9 @@ func fullPhaseJobs(phaseCount int) int {
 
 // fullPhaseSlots paces a full run's phases. The Product Behavior Gate runs its
 // own concurrent release flows, so it holds a dedicated slot and never waits
-// behind the other suites; every other phase takes one of the general slots,
-// which number one fewer than fullPhaseJobs and never fewer than one.
+// behind the other suites; every other phase, the torrent flows with rows of
+// their own included, takes one of the general slots, which number one fewer
+// than fullPhaseJobs and never fewer than one.
 type fullPhaseSlots struct {
 	general chan struct{}
 	gate    chan struct{}
@@ -1257,14 +1259,20 @@ type fullPhaseSlots struct {
 func newFullPhaseSlots(phaseCount int) fullPhaseSlots {
 	return fullPhaseSlots{
 		general: make(chan struct{}, fullGeneralPhaseJobs(phaseCount)),
-		gate:    make(chan struct{}, 1+len(fullOwnRowReleaseFlows)),
+		gate:    make(chan struct{}, 1),
 	}
+}
+
+// fullOwnRowFlow reports whether phase is a release gate flow a full run
+// gives a row of its own.
+func fullOwnRowFlow(phase *fullPhaseContext) bool {
+	return phase.Command == "release-gate" && len(phase.Args) == 1 &&
+		slices.Contains(fullOwnRowReleaseFlows, phase.Args[0])
 }
 
 // fullRunReleaseGateJobsFor is a release gate phase's flow jobs: a flow
 // split out of the Product Behavior Gate runs its datastores at once, and
-// the gate keeps fullRunReleaseGateJobs less those, so a full run runs as
-// many flows at once as before the split.
+// the gate keeps fullRunReleaseGateJobs less those.
 func fullRunReleaseGateJobsFor(phase *fullPhaseContext) int {
 	split := 0
 	for _, name := range fullOwnRowReleaseFlows {
@@ -1293,7 +1301,7 @@ func fullGeneralPhaseJobs(phaseCount int) int {
 
 // slotFor is the slot channel a phase waits on before it starts.
 func (s fullPhaseSlots) slotFor(phase *fullPhaseContext) chan struct{} {
-	if phase.Command == "release-gate" {
+	if phase.Command == "release-gate" && !fullOwnRowFlow(phase) {
 		return s.gate
 	}
 	return s.general
