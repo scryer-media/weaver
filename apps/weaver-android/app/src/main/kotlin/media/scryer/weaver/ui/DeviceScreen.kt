@@ -36,7 +36,6 @@ data class DeviceFacts(
     val webViewOutdated: Boolean,
     /** The page kept crashing; the person may retry with "Open Weaver". */
     val rendererFailed: Boolean,
-    val showSetupCode: Boolean,
     val firstRunDone: Boolean,
     /** The server has started once, so its folders are set and the picker no longer applies. */
     val foldersSeeded: Boolean,
@@ -48,7 +47,6 @@ interface DeviceActions {
     fun stop()
     fun openWeaver()
     fun shareLog()
-    fun toggleSetupCode()
     fun pickStorage(option: StorageOption)
     fun openFolderSettings()
     fun setWifiOnly(enabled: Boolean)
@@ -182,16 +180,6 @@ object DeviceScreen {
                     setPadding(kit.inset, kit.dp(14), kit.inset, kit.dp(14))
                     setLineSpacing(0f, 1.35f)
                 })
-            }
-            if (state.setupCode != null) {
-                addView(kit.row(
-                    context.getString(R.string.setup_code),
-                    if (facts.showSetupCode) state.setupCode else context.getString(R.string.setup_code_hidden),
-                    kit.secondaryButton(context.getString(if (facts.showSetupCode) R.string.action_hide else R.string.action_show)) {
-                        actions.toggleSetupCode()
-                    }.key("code"),
-                    valueColor = if (facts.showSetupCode) p.fg else p.muted,
-                ))
             }
             state.origin?.let { addView(kit.row(context.getString(R.string.address), it)) }
             addView(kit.row(

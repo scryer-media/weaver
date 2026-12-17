@@ -45,8 +45,6 @@
     <string name="action_start_weaver">Start Weaver</string>
     <string name="action_stop">Stop</string>
     <string name="action_device">Device settings</string>
-    <string name="action_show">Show</string>
-    <string name="action_hide">Hide</string>
     <string name="action_share_log">Share log</string>
     <string name="action_change">Change</string>
     <string name="action_allow">Allow</string>
@@ -59,8 +57,6 @@
     <string name="section_background">Background</string>
     <string name="section_about">About</string>
     <string name="address">Address</string>
-    <string name="setup_code">Setup code</string>
-    <string name="setup_code_hidden">••••••••</string>
     <string name="server_log">Server log</string>
     <string name="storage_note">Folder for downloads</string>
     <string name="storage_reading">Reading storage</string>

@@ -140,7 +140,7 @@ export default function SetupPage({
         </div>
       ) : null}
 
-      {form.codeRequired ? (
+      {form.codeFieldShown ? (
         <FormField
           label="One-time setup code"
           htmlFor="setup-code"

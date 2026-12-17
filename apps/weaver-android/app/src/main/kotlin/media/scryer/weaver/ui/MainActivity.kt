@@ -78,7 +78,6 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private var loadedOrigin: String? = null
     private var loadedCode: String? = null
     private var rendererLosses = 0
-    private var showSetupCode = false
     private var storage: List<StorageOption>? = null
     private var factsRequest = 0
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -217,7 +216,6 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private fun render() {
         val state = model.state
         setSecure(state.setupCode != null)
-        if (state.setupCode == null) showSetupCode = false
         val target = when {
             state.ready && !webUnusable && !rendererGaveUp && !deviceRequested -> Screen.WEB
             !app.settings.firstRunDone && !state.running -> Screen.FIRST_RUN
@@ -315,7 +313,6 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             webViewMissing = webMissing || WebViewCompat.getCurrentWebViewPackage(this) == null,
             webViewOutdated = WebComponent.isOutdated(webViewVersion),
             rendererFailed = rendererGaveUp,
-            showSetupCode = showSetupCode,
             firstRunDone = app.settings.firstRunDone,
             foldersSeeded = app.settings.foldersSeeded,
         )
@@ -420,11 +417,6 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 }
             }
         }
-    }
-
-    override fun toggleSetupCode() {
-        showSetupCode = !showSetupCode
-        renderNative(force = false)
     }
 
     override fun pickStorage(option: StorageOption) {
