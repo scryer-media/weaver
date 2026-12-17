@@ -249,11 +249,7 @@ pub(crate) const HELLO: &str = "HELLO VERSION MIN=3.1 MAX=3.1\n";
 pub(crate) const HYBRID_ENCRYPTION: &str = "6,4,0";
 pub(crate) const CLASSIC_ENCRYPTION: &str = "4,0";
 
-pub(crate) fn session_create(
-    id: &str,
-    options: &super::I2pSessionOptions,
-    hybrid: bool,
-) -> String {
+pub(crate) fn session_create(id: &str, options: &super::I2pSessionOptions, hybrid: bool) -> String {
     let encryption = if hybrid {
         HYBRID_ENCRYPTION
     } else {

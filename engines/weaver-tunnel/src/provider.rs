@@ -38,7 +38,7 @@ pub trait TunnelProvider: Send + Sync {
         None
     }
     // The I2P leg this provider is, when it is one.
-    fn i2p(&self) -> Option<std::sync::Arc<crate::i2p::I2pTunnelProvider>> {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn crate::i2p::I2pLeg>> {
         None
     }
     // Stop the owned session. Callers close their streams before awaiting this.

@@ -211,9 +211,15 @@ fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
     Ok(host.to_ascii_lowercase())
 }
 
+// What an I2P leg answers a caller asking it for datagrams: SAM streams
+// are all it carries.
+pub(crate) fn no_datagrams() -> TunnelError {
+    TunnelError::Configuration("an I2P leg carries no datagrams".into())
+}
+
 // `host` as an error names it: a whole destination by what it is, never by
 // its base64.
-fn shown(host: &str) -> String {
+pub(crate) fn shown(host: &str) -> String {
     let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
     if bare.len() < FULL_DESTINATION {
         host.into()
@@ -848,11 +854,10 @@ impl TunnelProvider for I2pTunnelProvider {
         Some(crate::metrics::TunnelKind::I2p)
     }
     fn unready(&self) -> Option<TunnelError> {
-        (*self.shared.state.borrow() == SessionState::Creating).then(|| {
-            TunnelError::Engine(format!("{}: {SESSION_CREATING}", self.shared.describe()))
-        })
+        (*self.shared.state.borrow() == SessionState::Creating)
+            .then(|| TunnelError::Engine(format!("{}: {SESSION_CREATING}", self.shared.describe())))
     }
-    fn i2p(&self) -> Option<Arc<I2pTunnelProvider>> {
+    fn i2p(&self) -> Option<Arc<dyn super::I2pLeg>> {
         Some(Arc::new(self.clone()))
     }
     fn describe(&self) -> String {
@@ -886,9 +891,7 @@ impl Inbound for I2pTunnelProvider {
         PortForwarding::None
     }
     async fn bind_datagrams(&self, _port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
-        Err(TunnelError::Configuration(
-            "an I2P leg carries no datagrams".into(),
-        ))
+        Err(no_datagrams())
     }
 }
 

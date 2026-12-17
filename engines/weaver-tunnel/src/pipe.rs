@@ -189,7 +189,9 @@ pub enum Naming {
     // The proxy is handed every name, whatever the names of the route
     // dialling it say, and only names ending in `suffix`. An address, or any
     // other name, is refused before anything is sent or asked.
-    ProxyOnly { suffix: &'static str },
+    ProxyOnly {
+        suffix: &'static str,
+    },
 }
 
 impl Naming {
@@ -1002,7 +1004,7 @@ pub trait Dialer: Send + Sync {
     }
     // The I2P leg a dial through this stage ends at, when it ends at one:
     // the hop at the top of its path, as `inbound` finds it.
-    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
         None
     }
     // A datagram socket a direct leg's consumer sends from itself, bound on
@@ -1957,78 +1959,41 @@ impl SessionHop {
     }
 }
 
-#[async_trait::async_trait]
-impl Dialer for SessionHop {
-    async fn prepare(&self) -> Result<(), DialError> {
-        self.prepare_carrier().await?;
-        if let Some(lent) = identity::claim(self).await {
-            // The lender's tunnel is up or comes up under its own claim.
-            return lent
-                .provider
-                .prepare()
-                .await
-                .map_err(|e| DialError::hop(self.id, e));
-        }
-        let activity = self.activity.read().await;
-        let capacity = self.capacity.acquire()?;
-        let result = self
-            .provider
-            .prepare()
-            .await
-            .map_err(|e| DialError::hop(self.id, e));
-        drop(capacity);
-        drop(activity);
-        if let Some(kind) = self.provider.kind() {
-            crate::metrics::record_session_prepare(kind, result.is_ok());
-        }
-        match &result {
-            Ok(()) => self.failure.clear(),
-            Err(error) => self.failure.note(error, self.timeout),
-        }
-        if result.is_err() {
-            self.retire_idle().await;
-        }
-        result
-    }
-    async fn retire(&self) {
-        // Another pool or direct rung can share this session. An idle member
-        // may retire it only when every channel on the canonical path is idle.
-        self.retire_idle().await;
-    }
-    // False when the session is busy, or its leg keeps it.
-    //
-    // What the session keeps open for later is not activity: a kept
-    // connection lets the session's activity go while it is kept, so it never
-    // holds up a session that would otherwise retire. It is closed only when
-    // the session does retire, under the write, so a busy session keeps it.
-    async fn retire_idle(&self) -> bool {
-        if let Ok(_activity) = self.activity.try_write() {
-            self.sockets.keeper().cut();
-            // A leg that keeps its session keeps it on this hop: the hop's
-            // identity and capacity stay with it.
-            if !self.provider.retire_unused().await {
-                return false;
-            }
-            if let Some(kind) = self.provider.kind() {
-                crate::metrics::record_session_retirement(kind);
-            }
-            identity::release(self);
-            self.capacity.release();
-            true
-        } else {
-            false
-        }
-    }
-    async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+impl SessionHop {
+    // A dial of a whole destination or a hash through an I2P leg's hop.
+    // Either names only I2P, so it is not checked against the hop's naming
+    // and resolves nowhere: the router is handed it as it is. It is held,
+    // counted and timed as any dial through the hop.
+    pub(super) async fn dial_i2p(&self, host: String) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
-        self.naming.admit(target)?;
         self.prepare_carrier().await?;
-        // Resolving through the proxy dials it, so the name is resolved
-        // before this dial holds the session. The lookup has a window of its
-        // own in `budget`, so a slow one does not shorten the connect.
-        let resolving = tokio::time::Instant::now();
-        let destinations = hop_destinations(self, target).await?;
-        let resolved = resolving.elapsed();
+        let target = Target {
+            host: host.clone(),
+            port: 0,
+            purpose: Purpose::Torrent,
+            addresses: Vec::new(),
+        };
+        self.dial_to(&target, vec![host], started, Duration::ZERO)
+            .await
+    }
+    // `destination` as an error through this hop names it: an I2P leg's
+    // whole destination by what it is, never by its base64.
+    fn shown(&self, destination: &str) -> String {
+        match self.naming {
+            Naming::ProxyOnly { .. } => crate::i2p::shown(destination),
+            _ => destination.to_owned(),
+        }
+    }
+    // Connects `target` at the first of `destinations` that answers, within
+    // what is left of the hop's budget since `started`, `resolved` of which
+    // went on its lookup.
+    async fn dial_to(
+        &self,
+        target: &Target,
+        destinations: Vec<String>,
+        started: tokio::time::Instant,
+        resolved: Duration,
+    ) -> Result<Dialed, DialError> {
         // A probe lent another session's tunnel dials through it, and holds
         // that session busy, not its own; the lender's budget already counts
         // the tunnel.
@@ -2120,7 +2085,7 @@ impl Dialer for SessionHop {
             }
             Err(error) => {
                 let error = if waited {
-                    unanswered(target, tried, self.id)
+                    unanswered(target, &self.shown(tried), self.id)
                 } else {
                     self.failure.note(&error, self.timeout);
                     error
@@ -2177,6 +2142,82 @@ impl Dialer for SessionHop {
             source,
             setup: None,
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl Dialer for SessionHop {
+    async fn prepare(&self) -> Result<(), DialError> {
+        self.prepare_carrier().await?;
+        if let Some(lent) = identity::claim(self).await {
+            // The lender's tunnel is up or comes up under its own claim.
+            return lent
+                .provider
+                .prepare()
+                .await
+                .map_err(|e| DialError::hop(self.id, e));
+        }
+        let activity = self.activity.read().await;
+        let capacity = self.capacity.acquire()?;
+        let result = self
+            .provider
+            .prepare()
+            .await
+            .map_err(|e| DialError::hop(self.id, e));
+        drop(capacity);
+        drop(activity);
+        if let Some(kind) = self.provider.kind() {
+            crate::metrics::record_session_prepare(kind, result.is_ok());
+        }
+        match &result {
+            Ok(()) => self.failure.clear(),
+            Err(error) => self.failure.note(error, self.timeout),
+        }
+        if result.is_err() {
+            self.retire_idle().await;
+        }
+        result
+    }
+    async fn retire(&self) {
+        // Another pool or direct rung can share this session. An idle member
+        // may retire it only when every channel on the canonical path is idle.
+        self.retire_idle().await;
+    }
+    // False when the session is busy, or its leg keeps it.
+    //
+    // What the session keeps open for later is not activity: a kept
+    // connection lets the session's activity go while it is kept, so it never
+    // holds up a session that would otherwise retire. It is closed only when
+    // the session does retire, under the write, so a busy session keeps it.
+    async fn retire_idle(&self) -> bool {
+        if let Ok(_activity) = self.activity.try_write() {
+            self.sockets.keeper().cut();
+            // A leg that keeps its session keeps it on this hop: the hop's
+            // identity and capacity stay with it.
+            if !self.provider.retire_unused().await {
+                return false;
+            }
+            if let Some(kind) = self.provider.kind() {
+                crate::metrics::record_session_retirement(kind);
+            }
+            identity::release(self);
+            self.capacity.release();
+            true
+        } else {
+            false
+        }
+    }
+    async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+        let started = tokio::time::Instant::now();
+        self.naming.admit(target)?;
+        self.prepare_carrier().await?;
+        // Resolving through the proxy dials it, so the name is resolved
+        // before this dial holds the session. The lookup has a window of its
+        // own in `budget`, so a slow one does not shorten the connect.
+        let resolving = tokio::time::Instant::now();
+        let destinations = hop_destinations(self, target).await?;
+        let resolved = resolving.elapsed();
+        self.dial_to(target, destinations, started, resolved).await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         // A WireGuard tunnel asks its DNS servers from inside the tunnel. It
@@ -2329,11 +2370,14 @@ impl Dialer for SessionHop {
         if self.resolver.is_some() {
             return Some(Arc::new(inbound::SessionInbound::new(self)));
         }
-        let inbound = self.provider.i2p()?;
-        Some(Arc::new(inbound::PreparedInbound { hop: self, inbound }))
+        let leg = self.provider.i2p()?;
+        Some(Arc::new(inbound::HopI2p { hop: self, leg }))
     }
-    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
-        self.provider.i2p()
+    // The hop's own handle on its I2P leg: what it opens goes through the
+    // hop, as a dial does.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        let leg = self.provider.i2p()?;
+        Some(Arc::new(inbound::HopI2p { hop: self, leg }))
     }
     fn budget(&self) -> Duration {
         self.inner
@@ -2685,10 +2729,16 @@ impl Dialer for Fallback {
             rung: index,
         }))
     }
-    // The I2P leg of the first rung a dial would try.
-    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
+    // The I2P leg of the first rung a dial would try, what it opens and
+    // accepts numbered as that rung's, as its dialled ones are.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
         let index = (0..self.rungs.len()).find(|index| self.allows_rung(*index, false))?;
-        Arc::clone(&self.rungs[index]).i2p()
+        let leg = Arc::clone(&self.rungs[index]).i2p()?;
+        Some(Arc::new(inbound::RungI2p {
+            ladder: self,
+            leg,
+            rung: index,
+        }))
     }
     // The failing hop of the first rung a dial would try, else of the first
     // rung that has one.

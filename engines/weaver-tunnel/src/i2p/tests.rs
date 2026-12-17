@@ -234,7 +234,7 @@ async fn a_stream_carries_bytes_both_ways_and_the_acceptor_learns_the_hash() {
     listener.prepare().await.unwrap();
     let (me, them) = (dialer.local_hash().unwrap(), listener.local_hash().unwrap());
     assert_eq!(listener.forwarding(), PortForwarding::None);
-    let listening = listener.listen(6881, true).await.unwrap();
+    let listening = Inbound::listen(&listener, 6881, true).await.unwrap();
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
@@ -393,7 +393,7 @@ async fn an_accepted_peer_that_is_not_a_destination_is_dropped() {
         SamCommand::StreamAccept,
         Scripted::Raw(b"STREAM STATUS RESULT=OK\nnot-a-destination\n".to_vec()),
     );
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let accepted = tokio::spawn(async move {
         let accepted = listening.accept_identified().await.map(|(_, peer)| peer);
         (listening, accepted)
@@ -420,7 +420,7 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
     listener.prepare().await.unwrap();
     let them = listener.local_hash().unwrap();
     bridge.add_name("site.i2p", listener.local_destination().unwrap());
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
@@ -435,7 +435,7 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
     let before = connects(&bridge);
     assert!(dialer.local_destination().is_none());
     assert!(dialer.lookup("other.i2p").await.is_err());
-    assert!(listener.listen(0, false).await.is_err());
+    assert!(Inbound::listen(&listener, 0, false).await.is_err());
     assert_eq!(connects(&bridge), before);
     // The listener outlives the session: its accept waits for the next
     // one, asking nothing until then.
@@ -756,7 +756,7 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
     dialer.prepare().await.unwrap();
     listener.prepare().await.unwrap();
     let them = listener.local_destination().unwrap();
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     assert!(them.as_base64().len() >= FULL_DESTINATION);
     for host in [
         them.as_base64().to_owned(),
@@ -834,7 +834,7 @@ async fn an_accepted_peer_line_may_carry_ports() {
             .into_bytes(),
         ),
     );
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let (_, identity) = listening.accept_identified().await.unwrap();
     assert_eq!(identity, Some(PeerIdentity::I2p(peer.hash())));
     listener.shutdown().await;
@@ -1153,7 +1153,7 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
 
     // Three accepts wait, and three dials go at once, each on its own
     // connection, none behind the held lookup.
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let mut accepted = Vec::new();
     let accepting = tokio::spawn(async move {
         for _ in 0..3 {
@@ -1235,7 +1235,7 @@ async fn accepts_failing_after_their_ok_back_off() {
     let them = listener.local_hash().unwrap();
     bridge.set_fail_accepts(true);
     let started = tokio::time::Instant::now();
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let accepting = tokio::spawn(async move {
         let accepted = listening.accept_identified().await.map(|(_, peer)| peer);
         (listening, accepted)
@@ -1342,7 +1342,7 @@ async fn a_listener_or_an_open_stream_keeps_the_session_through_retire() {
     dialer.prepare().await.unwrap();
     listener.prepare().await.unwrap();
     let them = listener.local_hash().unwrap();
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
@@ -1381,7 +1381,7 @@ async fn bytes_after_the_reply_stay_in_the_stream() {
     dialer.prepare().await.unwrap();
     listener.prepare().await.unwrap();
     let them = listener.local_hash().unwrap();
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
@@ -1409,7 +1409,7 @@ async fn bytes_after_the_reply_stay_in_the_stream() {
     let mut reply = format!("STREAM STATUS RESULT=OK\n{}\n", peer.as_base64()).into_bytes();
     reply.extend_from_slice(b"first bytes");
     bridge.script(SamCommand::StreamAccept, Scripted::Raw(reply));
-    let listening = listener.listen(0, false).await.unwrap();
+    let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let (mut accepted, identity) = listening.accept_identified().await.unwrap();
     assert_eq!(identity, Some(PeerIdentity::I2p(peer.hash())));
     let mut bytes = Vec::new();

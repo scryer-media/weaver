@@ -383,7 +383,11 @@ fn a_naming_that_hands_its_proxy_only_its_own_names_refuses_the_rest() {
             panic!("{} was let through", refused.host);
         };
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert!(error.get_ref().is_some_and(|inner| inner.is::<OutsideNaming>()));
+        assert!(
+            error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<OutsideNaming>())
+        );
     }
     // Every other naming admits what it is handed.
     assert!(

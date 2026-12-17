@@ -70,6 +70,23 @@ impl LegHeld {
         outcomes.push(Arc::downgrade(&dialed.outcome));
         Ok(dialed)
     }
+    // A stream `open` opens, as the leg's own: refused on a revoked leg,
+    // given up when the leg is revoked while it opens, and held once open.
+    async fn open(
+        &self,
+        open: impl std::future::Future<Output = Result<Dialed, DialError>>,
+    ) -> Result<Dialed, DialError> {
+        let _pending = self
+            .streams
+            .begin_dial()
+            .map_err(|e| DialError::Skipped(e.to_string()))?;
+        let dialed = tokio::select! {
+            biased;
+            _ = self.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
+            result = open => result?,
+        };
+        self.hold(dialed)
+    }
     fn revoke(&self) {
         if !self.is_revoked() {
             crate::metrics::record_revocation();
@@ -135,17 +152,21 @@ impl Revocable {
         inner: &dyn Dialer,
         target: &Target,
     ) -> Result<Dialed, DialError> {
-        let _pending = self
-            .held
-            .streams
-            .begin_dial()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
-        let dialed = tokio::select! {
-            biased;
-            _ = self.held.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
-            result = Names::scope(self.names(), inner.dial(target)) => result?,
-        };
-        self.held.hold(dialed)
+        self.held
+            .open(Names::scope(self.names(), inner.dial(target)))
+            .await
+    }
+    // The leg's I2P leg, while it is not revoked. What the handle opens and
+    // accepts is the leg's, and ends with it, as what it dials does.
+    pub fn i2p_leg(&self) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        if self.is_revoked() {
+            return None;
+        }
+        let leg = Arc::clone(&self.inner).i2p()?;
+        Some(Arc::new(RevocableI2p {
+            leg,
+            held: Arc::clone(&self.held),
+        }))
     }
     pub fn revoke(&self) {
         self.held.revoke();
@@ -202,13 +223,8 @@ impl Dialer for Revocable {
             held: Arc::clone(&self.held),
         }))
     }
-    // The leg's I2P leg, while it is not revoked. What the handle opens is
-    // not the leg's: it does not end when the leg is revoked.
-    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
-        if self.is_revoked() {
-            return None;
-        }
-        Arc::clone(&self.inner).i2p()
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        self.i2p_leg()
     }
     // The leg's own datagram socket, while it is not revoked. It stops
     // sending and receiving when the leg is revoked.
@@ -303,6 +319,35 @@ impl LocalUdp {
 fn revoked_socket() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the leg was revoked")
 }
+// A leg's I2P leg: what it opens and accepts is the leg's, and ends when
+// the leg is revoked.
+struct RevocableI2p {
+    leg: Arc<dyn crate::i2p::I2pLeg>,
+    held: Arc<LegHeld>,
+}
+
+#[async_trait::async_trait]
+impl crate::i2p::I2pLeg for RevocableI2p {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<crate::i2p::SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
+        self.held.open(self.leg.connect(destination)).await
+    }
+    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+        self.held.open(self.leg.connect_hash(hash)).await
+    }
+    async fn listen(&self) -> Result<Box<dyn super::InboundListener>, TunnelError> {
+        if self.held.is_revoked() {
+            return Err(revoked_open());
+        }
+        Ok(Box::new(RevocableListener {
+            inner: self.leg.listen().await?,
+            held: Arc::clone(&self.held),
+        }))
+    }
+}
+
 fn revoked_open() -> TunnelError {
     TunnelError::Engine("the leg was revoked".into())
 }
@@ -515,17 +560,22 @@ impl super::InboundListener for RevocableListener {
         self.inner.local_addr()
     }
     async fn accept(&self) -> Result<Dialed, TunnelError> {
+        self.accept_identified().await.map(|(accepted, _)| accepted)
+    }
+    async fn accept_identified(
+        &self,
+    ) -> Result<(Dialed, Option<super::PeerIdentity>), TunnelError> {
         loop {
             if self.held.streams.is_revoked() {
                 return Err(revoked_open());
             }
-            let accepted = tokio::select! {
+            let (accepted, peer) = tokio::select! {
                 biased;
                 () = self.held.streams.cancelled() => return Err(revoked_open()),
-                accepted = self.inner.accept() => accepted?,
+                accepted = self.inner.accept_identified() => accepted?,
             };
             match self.held.hold(accepted) {
-                Ok(accepted) => return Ok(accepted),
+                Ok(accepted) => return Ok((accepted, peer)),
                 Err(_) if self.held.is_revoked() => return Err(revoked_open()),
                 // One past the leg's stream limit is dropped, closing it, and
                 // the listener takes the next.

@@ -7,7 +7,7 @@ use weaver_tunnel::{
         I2pSessionOptions, I2pTunnelProvider, SamBridge,
         fixture::{SamBridgeDouble, SamListening},
     },
-    pipe::{Inbound, OutsideNaming},
+    pipe::{Inbound, OutsideNaming, PeerIdentity},
     resolution::record::Recording,
     test_support::proxy::ProxyServerDouble,
 };
@@ -108,10 +108,7 @@ async fn fixture(rung: Rung, profiles: Vec<ProxyProfile>) -> Fixture {
     .unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
     config.dns = Arc::new(listed_dns(dns.local_addr().unwrap()));
-    for profile in profiles
-        .into_iter()
-        .chain([i2p_at(listening.addr.port())])
-    {
+    for profile in profiles.into_iter().chain([i2p_at(listening.addr.port())]) {
         config.profiles.insert(profile.id, profile);
     }
     let torrent = Consumer::Torrent(SCOPE);
@@ -156,7 +153,13 @@ fn commands_like(bridge: &SamBridgeDouble, prefix: &str) -> Vec<String> {
 }
 
 // A destination on the bridge, listening, at `name`.
-async fn peer_at(bridge: &SamBridgeDouble, name: &str) -> (I2pTunnelProvider, Box<dyn weaver_tunnel::pipe::InboundListener>) {
+async fn peer_at(
+    bridge: &SamBridgeDouble,
+    name: &str,
+) -> (
+    I2pTunnelProvider,
+    Box<dyn weaver_tunnel::pipe::InboundListener>,
+) {
     let peer = I2pTunnelProvider::new(
         SamBridge {
             host: "bridge.invalid".into(),
@@ -260,7 +263,11 @@ async fn a_route_whose_bridge_is_down_fails_closed_and_says_so() {
     let Err(error) = leg.dialer().dial(&target("site.i2p")).await else {
         panic!("a route whose bridge is down dialled");
     };
-    assert_eq!(error.fault(WAIT), ProxyFault::I2pBridgeUnreachable, "{error}");
+    assert_eq!(
+        error.fault(WAIT),
+        ProxyFault::I2pBridgeUnreachable,
+        "{error}"
+    );
     let failing = leg.stage.failing_hop().unwrap();
     assert_eq!(failing.proxy, I2P);
     assert_eq!(failing.fault, ProxyFault::I2pBridgeUnreachable);
@@ -393,4 +400,122 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     assert_eq!(tests[0].outcome, Err(ProxyFault::I2pBridgeUnreachable));
     assert_eq!(tests[0].failing_proxy, Some(I2P));
     runtime.shutdown().await;
+}
+
+// Reads `stream` until it ends: what is read before it ends, then how.
+async fn ended(stream: weaver_tunnel::pipe::DialedStream) -> std::io::Result<usize> {
+    use tokio::io::AsyncReadExt;
+    stream.into_tunnel().read(&mut [0; 16]).await
+}
+
+// The leg's handle reaches a peer by its hash and by its whole destination:
+// each is handed to the router as it is, with no lookup at the bridge, the
+// route's servers or this machine's. What it opens is the route's, and ends
+// when the route lets the leg go.
+#[tokio::test]
+async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+    let destination = peer.local_destination().unwrap();
+
+    let by_hash = handle.connect_hash(destination.hash()).await.unwrap();
+    let _hashed = listening.accept().await.unwrap();
+    let by_destination = handle.connect(&destination).await.unwrap();
+    let _whole = listening.accept().await.unwrap();
+
+    let connects = commands_like(&fixture.bridge, "STREAM CONNECT");
+    assert_eq!(connects.len(), 2, "{connects:?}");
+    assert!(connects[0].contains(&format!("DESTINATION={}", destination.hash().b32_host())));
+    assert!(connects[1].contains(&format!("DESTINATION={}", destination.as_base64())));
+    assert!(
+        commands_like(&fixture.bridge, "NAMING LOOKUP")
+            .iter()
+            .all(|line| line.contains("NAME=ME")),
+    );
+    assert!(nothing_asked(&fixture.dns));
+    for dialed in [&by_hash, &by_destination] {
+        assert_eq!(dialed.path.proxies, [I2P]);
+    }
+
+    leg.stage.revoke();
+    for dialed in [by_hash, by_destination] {
+        assert!(!matches!(ended(dialed.stream).await, Ok(read) if read > 0));
+    }
+    let Err(error) = handle.connect_hash(destination.hash()).await else {
+        panic!("a revoked leg's handle opened a stream");
+    };
+    assert!(matches!(error, DialError::Skipped(_)), "{error}");
+    assert_eq!(commands_like(&fixture.bridge, "STREAM CONNECT").len(), 2);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// An edit to the route's I2P proxy lets the leg go, and what the leg's
+// handle opened ends with it.
+#[tokio::test]
+async fn a_route_edit_ends_what_the_legs_handle_opened() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+    let dialed = handle
+        .connect_hash(peer.local_hash().unwrap())
+        .await
+        .unwrap();
+    let _accepted = listening.accept().await.unwrap();
+
+    let mut config = fixture.runtime.configuration.read().unwrap().clone();
+    config.profiles.get_mut(&I2P).unwrap().revision += 1;
+    fixture.runtime.apply_configuration(config).unwrap();
+
+    assert!(leg.stage.is_revoked());
+    assert!(!matches!(ended(dialed.stream).await, Ok(read) if read > 0));
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+// A peer that reaches the leg's destination is named by its hash, through
+// the leg's handle and through the leg's inbound side alike.
+#[tokio::test]
+async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let leg = fixture.runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    let (peer, _peer_listening) = peer_at(&fixture.bridge, "peer.i2p").await;
+    let by_handle = handle.listen().await.unwrap();
+    let weaver_tunnel::i2p::SessionState::Up(session) = handle.session_state().borrow().clone()
+    else {
+        panic!("a listening leg has its session up");
+    };
+    let me = session.destination.hash();
+    let named = |listener: Box<dyn weaver_tunnel::pipe::InboundListener>| {
+        let (bridge, peer) = (&fixture.bridge, &peer);
+        async move {
+            bridge
+                .wait_for(|state| state.waiting_accepts(me) == 1)
+                .await;
+            let _dialed = peer.connect_hash(me).await.unwrap();
+            let (_accepted, named) = listener.accept_identified().await.unwrap();
+            drop(listener);
+            // The listener's next accept goes with it.
+            bridge
+                .wait_for(|state| state.waiting_accepts(me) == 0)
+                .await;
+            named
+        }
+    };
+    let expected = Some(PeerIdentity::I2p(peer.local_hash().unwrap()));
+    assert_eq!(named(by_handle).await, expected);
+    let by_inbound = leg
+        .dialer()
+        .inbound()
+        .unwrap()
+        .listen(0, false)
+        .await
+        .unwrap();
+    assert_eq!(named(by_inbound).await, expected);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
 }
