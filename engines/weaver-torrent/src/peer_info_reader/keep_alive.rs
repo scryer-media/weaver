@@ -249,10 +249,7 @@ impl KeptWhileChecking {
         let (join, joining) = mpsc::unbounded_channel();
         let task = tokio::spawn(keep_alive(
             kept,
-            Rounds {
-                interval: opts.keep_alive_interval(),
-                timeout: opts.read_write_timeout(),
-            },
+            *opts,
             stopped,
             joining,
             Arc::clone(&self.members),
@@ -418,13 +415,29 @@ struct Rounds {
     timeout: Duration,
 }
 
+impl Rounds {
+    /// Those of a connection over `kind`, under `opts`: on I2P, the read
+    /// timeout and so the keepalive interval are four times those on the
+    /// clearnet, as on a connection the torrent runs (libtorrent 2.0.15
+    /// `peer_connection::keep_alive` writes one once nothing was sent for
+    /// `timeout() / 2`, src/peer_connection.cpp:6820-6828, and `timeout()`
+    /// is quadrupled for an I2P peer, src/peer_connection.cpp:257-268).
+    fn over(opts: &PeerConnectionOptions, kind: crate::stream_connect::ConnectionKind) -> Self {
+        Self {
+            interval: opts.keep_alive_interval_over(kind),
+            timeout: opts.read_write_timeout_over(kind),
+        }
+    }
+}
+
 /// Each connection of the set read and written keepalives, neither waiting
 /// on the other, until `stop` is sent or dropped.
 ///
 /// Each connection is read and written on the thread its stream runs on.
-/// Each `rounds.interval`, one keepalive written through each connection's
-/// own writing half, under its encryption, all on one schedule, each within
-/// `rounds.timeout`. A connection from `joining` joins the set at once, and is
+/// Each keepalive interval of its kind ([`Rounds::over`]), one keepalive
+/// written through each connection's own writing half, under its
+/// encryption, the connections of one kind on one schedule, each within
+/// the write timeout of its kind. A connection from `joining` joins the set at once, and is
 /// written at the next round.
 ///
 /// Each connection is read as its peer sends, under its encryption, with no
@@ -451,7 +464,7 @@ struct Rounds {
 /// fails does, with no failure counted.
 async fn keep_alive(
     kept: Vec<KeptConnection>,
-    rounds: Rounds,
+    opts: PeerConnectionOptions,
     mut stop: oneshot::Receiver<()>,
     mut joining: mpsc::UnboundedReceiver<KeptConnection>,
     members: Arc<Mutex<Members>>,
@@ -459,9 +472,8 @@ async fn keep_alive(
     unasked: Arc<AtomicU64>,
 ) -> Vec<KeptConnection> {
     let start = Instant::now();
-    let interval = rounds.interval;
-    // The first round after `now`.
-    let due = |now: Instant| {
+    // The first round of `interval` after `now`.
+    let due = |now: Instant, interval: Duration| {
         let rounds =
             now.saturating_duration_since(start).as_nanos() / interval.as_nanos().max(1) + 1;
         start + interval.saturating_mul(u32::try_from(rounds).unwrap_or(u32::MAX))
@@ -473,9 +485,10 @@ async fn keep_alive(
     let held = |kept: KeptConnection, now| {
         let addr = kept.handed.checked.peer;
         let home = kept.home.clone();
+        let rounds = Rounds::over(&opts, kept.kind());
         let holding = hold(
             kept,
-            due(now),
+            due(now, rounds.interval),
             rounds,
             stopped_rx.clone(),
             Arc::clone(&listening),
@@ -718,4 +731,47 @@ fn stopped(
         kept.push(late);
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::Rounds;
+    use crate::peer_connection::PeerConnectionOptions;
+    use crate::stream_connect::ConnectionKind;
+
+    // A connection held while its torrent checks is kept alive on the
+    // schedule of its kind, as a live one is: an I2P link each four
+    // minutes, within its four-minute write timeout, a TCP or uTP one each
+    // minute (libtorrent 2.0.15 src/peer_connection.cpp:257-268 and
+    // 6820-6828). An interval set by the session is kept for every kind.
+    #[test]
+    fn a_held_i2p_connection_is_kept_alive_on_the_i2p_schedule() {
+        let opts = PeerConnectionOptions::default();
+        let of = |kind| {
+            let rounds = Rounds::over(&opts, kind);
+            (rounds.interval, rounds.timeout)
+        };
+        let clearnet = (Duration::from_secs(60), Duration::from_secs(120));
+        assert_eq!(of(ConnectionKind::Tcp), clearnet);
+        assert_eq!(of(ConnectionKind::Utp), clearnet);
+        assert_eq!(
+            of(ConnectionKind::I2p),
+            (Duration::from_secs(240), Duration::from_secs(480))
+        );
+        assert_eq!(
+            of(ConnectionKind::I2p).0,
+            opts.keep_alive_interval_over(ConnectionKind::I2p)
+        );
+
+        let set = PeerConnectionOptions {
+            keep_alive_interval: Some(Duration::from_secs(30)),
+            ..opts
+        };
+        assert_eq!(
+            Rounds::over(&set, ConnectionKind::I2p).interval,
+            Duration::from_secs(30)
+        );
+    }
 }

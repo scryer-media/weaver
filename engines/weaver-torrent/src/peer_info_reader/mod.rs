@@ -234,6 +234,18 @@ pub(crate) struct KeptConnection {
 }
 
 impl KeptConnection {
+    /// What carries the connection: as its handshake said, else the kind
+    /// its peer's address is reached over.
+    pub(crate) fn kind(&self) -> crate::stream_connect::ConnectionKind {
+        use crate::stream_connect::ConnectionKind;
+        self.closing
+            .transport()
+            .unwrap_or(match self.handed.checked.peer.network() {
+                Some(crate::peer_handle::Network::I2p) => ConnectionKind::I2p,
+                _ => ConnectionKind::Tcp,
+            })
+    }
+
     /// The connection, and what counts its end.
     pub(crate) fn into_parts(
         self,
