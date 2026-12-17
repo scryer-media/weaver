@@ -1,0 +1,113 @@
+# I2P torrent swarm gate (the release gate's swarm-i2p flow).
+#
+# Layered onto docker-compose.yml in the flow's compose project. The flow
+# exports SWARM_RUN_DIR, a directory of this run that internal/swarmrig
+# prepares before the stack starts.
+#
+# `swarm` is an internal network with no route out. On it are five i2pd
+# routers that form a closed I2P network of their own (services/i2pd), Weaver,
+# a qBittorrent, a tracker with an I2P address (services/i2p-tracker) and a
+# tracker without one that nothing on I2P may ask. Weaver, qBittorrent and the
+# tracker each reach I2P through the SAM bridge of a router of their own.
+# The harness reaches the control APIs through swarm-api, with one
+# engine-assigned port on 127.0.0.1 per API.
+#
+# swarm-capture runs in Weaver's network namespace and records every flow
+# Weaver opens.
+
+networks:
+  swarm:
+    internal: true
+
+x-i2pd: &i2pd
+  image: ${E2E_I2PD_IMAGE:?name the i2pd image}
+  pull_policy: never
+  networks: [swarm]
+  entrypoint: ["/bin/sh", "/i2p/start.sh"]
+  volumes:
+    - ./services/i2pd/start.sh:/i2p/start.sh:ro
+    - ${SWARM_RUN_DIR:?run through the swarm-i2p flow}/mesh:/mesh
+
+services:
+  weaver:
+    networks: [default, swarm]
+    environment:
+      # The tracker off I2P sits on a private address under a one-label name:
+      # allowed, so it is the torrent being on I2P that keeps Weaver off it.
+      WEAVER_E2E_LOCAL_TRACKERS: "1"
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-i2p flow}/weaver-src:/data/complete/swarm-src
+
+  swarm-capture:
+    image: ptr-tools:local
+    pull_policy: never
+    build: ./services/ptr-tools
+    network_mode: "service:weaver"
+    depends_on: [weaver]
+    cap_add: [NET_RAW, NET_ADMIN]
+    command: ["sniff", "-swarm", "-out", "/capture/weaver.jsonl", "-http-ports", "8080,80"]
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-i2p flow}/capture:/capture
+
+  swarm-i2pd-weaver:
+    <<: *i2pd
+    environment: { I2PD_NAME: weaver, I2PD_ROUTERS: "5" }
+  swarm-i2pd-qbt:
+    <<: *i2pd
+    environment: { I2PD_NAME: qbt, I2PD_ROUTERS: "5" }
+  swarm-i2pd-tracker:
+    <<: *i2pd
+    environment: { I2PD_NAME: tracker, I2PD_ROUTERS: "5" }
+  swarm-i2pd-4:
+    <<: *i2pd
+    environment: { I2PD_NAME: four, I2PD_ROUTERS: "5" }
+  swarm-i2pd-5:
+    <<: *i2pd
+    environment: { I2PD_NAME: five, I2PD_ROUTERS: "5" }
+
+  # Its I2P settings are made through its WebUI once the I2P network is up.
+  # The build must be on libtorrent 2: qBittorrent has no I2P on 1.2.
+  swarm-qbt:
+    image: ${E2E_I2P_QBITTORRENT_IMAGE:?name a qBittorrent image built with libtorrent 2}
+    pull_policy: never
+    entrypoint: ["/bin/sh", "/qbit-entrypoint.sh"]
+    networks: [swarm]
+    environment:
+      QBITTORRENT_LISTEN_PORT: "6881"
+      QBITTORRENT_ENCRYPTION: "allow"
+      QBITTORRENT_RESOLVE_PEER_COUNTRIES: "false"
+      QBITTORRENT_WEBUI_HOST_HEADER_VALIDATION: "false"
+    volumes:
+      - ${SWARM_RUN_DIR:?run through the swarm-i2p flow}/qbt:/qbittorrent-downloads
+      - ./services/ptr-qbittorrent/entrypoint.sh:/qbit-entrypoint.sh:ro
+
+  swarm-i2p-tracker:
+    image: ${E2E_WEAVER_PLAYWRIGHT_IMAGE:-weaver-e2e-playwright:local}
+    pull_policy: never
+    command: ["node", "/i2p/tracker.mjs"]
+    networks: [swarm]
+    environment:
+      SAM_HOST: swarm-i2pd-tracker
+    volumes:
+      - ./services/i2p-tracker/tracker.mjs:/i2p/tracker.mjs:ro
+
+  # A tracker, and a web seed, off I2P: every torrent of the gate lists it.
+  swarm-clear:
+    image: ${E2E_WEAVER_PLAYWRIGHT_IMAGE:-weaver-e2e-playwright:local}
+    pull_policy: never
+    command: ["node", "tests/support/torrent-tracker-server.mjs"]
+    networks: [swarm]
+    volumes:
+      - ./playwright-weaver/tests:/work/tests:ro
+
+  swarm-api:
+    image: docker.io/library/nginx:1.31-alpine@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
+    pull_policy: never
+    networks: [default, swarm]
+    depends_on: [swarm-qbt, swarm-i2p-tracker, swarm-clear]
+    ports:
+      - "127.0.0.1::8081"
+      - "127.0.0.1::8082"
+      - "127.0.0.1::8083"
+    volumes:
+      - ./services/swarm-i2p-api/default.conf:/etc/nginx/conf.d/default.conf:ro
