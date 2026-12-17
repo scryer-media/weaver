@@ -5,8 +5,6 @@ package weaver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -82,20 +80,11 @@ func isSwarmFlow(name string) bool { return name == swarmFlowName || name == swa
 // swarmFlowRunDir is the phase's swarm directory.
 func swarmFlowRunDir(phaseRunDir string) string { return filepath.Join(phaseRunDir, "swarm") }
 
-// writeSwarmFlowOverride gives the swarm network a bridge of its own and
-// points Weaver's built-in DHT bootstrap names at its own loopback, as the
-// torrent lane does, so nothing it resolves before the flow's settings name
-// the in-swarm nodes leaves the host.
-//
-// Podman's netavark writes a sysctl file that turns forwarding off for an
-// internal network's bridge and leaves it behind when the network goes. Its
-// bridges are named podmanN, lowest free first, so the next network to take
-// that name would come up with forwarding off and its published ports would
-// not answer from the host. A bridge name no automatically named network
-// can take keeps that file away from every other network.
-//
-// The file is rewritten whole: the swarm network sits in the same top-level
-// networks map as the phase's default network.
+// writeSwarmFlowOverride points Weaver's built-in DHT bootstrap names at its
+// own loopback, as the torrent lane does, so nothing it resolves before the
+// flow's settings name the in-swarm nodes leaves the host. The engine names
+// the swarm networks' bridges, as every network's
+// (containerengine.BridgeName).
 func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	if err := composeutil.WriteNetworkOverride(phase.ComposeOverride, phase.NetworkSubnet); err != nil {
 		return err
@@ -104,31 +93,11 @@ func writeSwarmFlowOverride(phase *weaverReleasePhase) error {
 	for _, name := range torrentDHTBootstrapNames {
 		fmt.Fprintf(&hosts, "      - \"%s:127.0.0.1\"\n", name)
 	}
-	bridges := []struct{ network, name string }{{"swarm", swarmBridgeName(phase.Project)}}
-	if phase.Flow != swarmI2PFlowName {
-		bridges = append(bridges, struct{ network, name string }{"swarm-web", swarmBridgeName(phase.Project + "/web")})
-	}
-	var networks strings.Builder
-	for _, bridge := range bridges {
-		fmt.Fprintf(&networks, "  %s:\n    driver_opts:\n      com.docker.network.bridge.name: %q\n", bridge.network, bridge.name)
-	}
-	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`%s
+	return appendComposeOverride(phase.ComposeOverride, fmt.Sprintf(`
 services:
   weaver:
     extra_hosts:
-%s`, networks.String(), hosts.String()))
-}
-
-// swarmBridgePrefix starts every swarm bridge name. Podman names its own
-// bridges podmanN and Docker br-<id>; neither starts this way.
-const swarmBridgePrefix = "wsw"
-
-// swarmBridgeName is the swarm network's Linux bridge name for a compose
-// project: the prefix and 12 hex digits of the project name's SHA-256, 15
-// characters, the most an interface name may hold.
-func swarmBridgeName(project string) string {
-	sum := sha256.Sum256([]byte(project))
-	return swarmBridgePrefix + hex.EncodeToString(sum[:])[:12]
+%s`, hosts.String()))
 }
 
 // swarmFlowTeardown removes the services that join another's network
@@ -143,54 +112,6 @@ func swarmFlowTeardown(services []string) error {
 		rmErr = runExternalCommand(cmd, "docker compose rm namespace dependents")
 	}
 	return errors.Join(rmErr, dockerComposeDown())
-}
-
-// swarmStackUpError explains a stack-up failure in which Weaver's published
-// port never answered from the host although the container came up: it
-// names the bridge of each network Weaver is on. Any other error is
-// returned as it is.
-func swarmStackUpError(err error, project string, bridge func(network string) (string, error)) error {
-	var waitErr *httpWaitError
-	if !errors.As(err, &waitErr) || waitErr.Answered {
-		return err
-	}
-	var networks []string
-	for _, key := range []string{"default", "swarm"} {
-		network := project + "_" + key
-		name, bridgeErr := bridge(network)
-		if bridgeErr != nil {
-			name = fmt.Sprintf("unknown (%v)", bridgeErr)
-		}
-		networks = append(networks, fmt.Sprintf("%s on bridge %s", network, name))
-	}
-	return fmt.Errorf("a published port did not answer from the host: Weaver at %s gave no HTTP answer within %s after its container reported ready (last: %s); Weaver's networks: %s; on Podman, a forwarding = 0 line in /run/sysctl.d/10-netavark-<bridge>.conf in the engine's VM stops a bridge's published ports",
-		waitErr.URL, waitErr.Timeout, waitErr.Last, strings.Join(networks, ", "))
-}
-
-// composeNetworkBridge is the Linux bridge the engine made for a network.
-func composeNetworkBridge(network string) (string, error) {
-	format := `{{.NetworkInterface}}`
-	if containerengine.Current().Kind != containerengine.Podman {
-		format = `{{index .Options "com.docker.network.bridge.name"}} {{.Id}}`
-	}
-	cmd := containerengine.Command("network", "inspect", "--format", format, network)
-	cmd.Dir = e2eDir()
-	output, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("inspect network %s: %w", network, err)
-	}
-	fields := strings.Fields(string(output))
-	switch {
-	case len(fields) == 0:
-		return "", fmt.Errorf("network %s names no bridge", network)
-	case len(fields) == 1 && containerengine.Current().Kind == containerengine.Podman:
-		return fields[0], nil
-	case len(fields) == 1:
-		// Docker without the option names the bridge br-<first 12 of the id>.
-		return "br-" + fields[0][:min(12, len(fields[0]))], nil
-	default:
-		return fields[0], nil
-	}
 }
 
 // swarmHost is the flow's compose project as the rig sees it.
@@ -262,7 +183,7 @@ func runWeaverSwarmReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, 
 	// The stack-up's readiness wait is the host's check that Weaver's
 	// published port answers; it runs before the first check.
 	if err := startWeaverReleaseStack(spec, datastore); err != nil {
-		return swarmStackUpError(err, composeProject(), composeNetworkBridge)
+		return err
 	}
 	base := defaultWeaverURL()
 	client := weaverHTTPClient(base, 60*time.Second)

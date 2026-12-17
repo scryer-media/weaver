@@ -204,7 +204,9 @@ func cmdContainerRestartTest() {
 	}
 
 	weaverURL := strings.TrimRight(defaultWeaverURL(), "/") + "/"
-	waitForHTTP(weaverURL, 2*time.Minute)
+	if err := waitForWeaverHTTP(weaverURL, 2*time.Minute); err != nil {
+		log.Fatal(err)
+	}
 	containerID, err := dockerComposeServiceContainerID("weaver")
 	if err != nil {
 		log.Fatalf("resolve fresh Weaver container: %v", err)
@@ -228,7 +230,9 @@ func cmdContainerRestartTest() {
 	if err := dockerComposeRestart("weaver"); err != nil {
 		log.Fatalf("restart Docker Weaver service: %v", err)
 	}
-	waitForHTTP(weaverURL, 2*time.Minute)
+	if err := waitForWeaverHTTP(weaverURL, 2*time.Minute); err != nil {
+		log.Fatal(err)
+	}
 
 	restartedContainerID, err := dockerComposeServiceContainerID("weaver")
 	if err != nil {

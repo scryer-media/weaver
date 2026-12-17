@@ -307,32 +307,106 @@ func TestFullSuitePreparesOneSharedWeaverImage(t *testing.T) {
 		{Command: "test-all"},
 	}
 	calls := 0
-	await := prepareFullSuiteWeaverImageWith(phases, func() error {
+	images := startFullRunImages(phases, func() error {
 		calls++
 		return nil
-	})
-	if await == nil {
+	}, nil)
+	if images == nil {
 		t.Fatal("container-backed phases did not start shared image preparation")
 	}
-	if err := await(); err != nil {
-		t.Fatalf("first image waiter: %v", err)
-	}
-	if err := await(); err != nil {
-		t.Fatalf("second image waiter: %v", err)
+	for _, phase := range phases {
+		if err := images.await(phase); err != nil {
+			t.Fatalf("%s image waiter: %v", phase.Command, err)
+		}
 	}
 	if calls != 1 {
 		t.Fatalf("prepared local Weaver image %d times, want 1", calls)
 	}
 
 	calls = 0
-	if await := prepareFullSuiteWeaverImageWith(
+	if images := startFullRunImages(
 		[]*fullPhaseContext{{Command: "test-all"}},
 		func() error { calls++; return nil },
-	); await != nil {
+		nil,
+	); images != nil {
 		t.Fatal("native-only phase selection unexpectedly prepared a Docker image")
 	}
 	if calls != 0 {
 		t.Fatalf("native-only phase selection prepared local Weaver image %d times", calls)
+	}
+	// Nothing to prepare: no phase waits.
+	var none *fullRunImages
+	if err := none.await(&fullPhaseContext{Command: "test-all"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every phase, whether it uses the images or not, waits until the shared
+// preparation has ended before it starts its stack.
+func TestEveryFullPhaseWaitsForTheSharedImages(t *testing.T) {
+	phases := []*fullPhaseContext{{Command: "release-gate"}, {Command: "test-all"}, {Command: "filesystem"}}
+	release := make(chan struct{})
+	images := startFullRunImages(phases, func() error {
+		<-release
+		return nil
+	}, nil)
+	waited := make(chan *fullPhaseContext, len(phases))
+	for _, phase := range phases {
+		go func() {
+			if err := images.await(phase); err != nil {
+				t.Errorf("%s: %v", phase.Command, err)
+			}
+			waited <- phase
+		}()
+	}
+	select {
+	case phase := <-waited:
+		t.Fatalf("%s went on while the images were still being prepared", phase.Command)
+	default:
+	}
+	close(release)
+	for range phases {
+		<-waited
+	}
+}
+
+// A failed preparation fails only the phases that use what failed; the
+// others run.
+func TestFailedImagePreparationFailsOnlyThePhasesThatUseIt(t *testing.T) {
+	weaverPhase := &fullPhaseContext{Command: "container-restart"}
+	rigPhase := &fullPhaseContext{Command: "release-gate", Args: []string{"tracker-unit3d"}}
+	plainGate := &fullPhaseContext{Command: "release-gate", Args: []string{"torrents"}}
+	native := &fullPhaseContext{Command: "test-all"}
+	phases := []*fullPhaseContext{weaverPhase, rigPhase, plainGate, native}
+
+	images := startFullRunImages(phases, func() error { return errors.New("buildkit failed") }, func() error { return nil })
+	for _, phase := range []*fullPhaseContext{weaverPhase, rigPhase, plainGate} {
+		if err := images.await(phase); err == nil || !strings.Contains(err.Error(), "prepare local Weaver image: buildkit failed") {
+			t.Fatalf("%v: %v", phase.Args, err)
+		}
+	}
+	if err := images.await(native); err != nil {
+		t.Fatalf("a native phase failed with the image: %v", err)
+	}
+
+	images = startFullRunImages(phases, func() error { return nil }, func() error { return errors.New("no clone") })
+	if err := images.await(rigPhase); err == nil || !strings.Contains(err.Error(), "prepare tracker rig images: no clone") {
+		t.Fatalf("rig phase: %v", err)
+	}
+	for _, phase := range []*fullPhaseContext{weaverPhase, plainGate, native} {
+		if err := images.await(phase); err != nil {
+			t.Fatalf("%s %v failed with the rig images: %v", phase.Command, phase.Args, err)
+		}
+	}
+
+	// Rig images alone, with no phase needing the Weaver image, still gate.
+	built := false
+	images = startFullRunImages([]*fullPhaseContext{native}, func() error { t.Fatal("prepared the Weaver image"); return nil }, func() error { built = true; return nil })
+	if images == nil {
+		t.Fatal("rig images to build started no preparation")
+	}
+	if err := images.await(native); err != nil || !built {
+		t.Fatalf("await %v, built %v", err, built)
 	}
 }
 

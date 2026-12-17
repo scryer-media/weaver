@@ -1443,7 +1443,9 @@ func runWeaverUIPersistenceReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_UI_STAGE", "after-restart")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "after-restart")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1474,7 +1476,9 @@ func runWeaverRateLimitsReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_RATE_LIMIT_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1505,7 +1509,9 @@ func runWeaverBandwidthAndServerQuotasReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_QUOTA_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1577,7 +1583,9 @@ func runWeaverRuntimeObservabilityReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second)
+	if err := waitForWeaverHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second); err != nil {
+		return err
+	}
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
 		return fmt.Errorf("verify non-root runtime behavior: %w", err)
 	}
@@ -1620,7 +1628,7 @@ func startWeaverReleaseStack(spec weaverReleaseFlowSpec, datastore weaverDatasto
 	}
 	// An error, not an exit: the flow's deferred evidence capture and
 	// teardown must still run.
-	return waitForHTTPErr(defaultWeaverURL(), 90*time.Second)
+	return waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second)
 }
 
 // releaseServiceHostPorts names the variables that publish each service's
