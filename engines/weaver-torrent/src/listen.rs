@@ -541,6 +541,127 @@ mod tests {
             "too many open files"
         )));
     }
+    // Use the normal shared listener, DHT responder, and uTP stream. Report
+    // timing only after validating the replies and every transferred byte.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "bench: loopback DHT ping and uTP transfer on a shared socket"]
+    async fn rtc_shared_socket_bench() {
+        use crate::{
+            bencode::ByteBufOwned,
+            dht::{
+                DhtConfig, DhtState,
+                bprotocol::{MessageKind, deserialize_message},
+            },
+            network::DatagramTap,
+        };
+        use std::time::Instant;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct Unexpected;
+        impl DatagramTap for Unexpected {
+            fn take(&self, _: &[u8], _: &[u8], _: SocketAddr) {
+                panic!("RTC consumed traffic from another protocol");
+            }
+        }
+
+        const ROUNDS: usize = 9;
+        // One source, below the DHT's 50-query limit per instance.
+        const QUERIES: u16 = 32;
+        const MIB: usize = 4;
+        let payload: Vec<_> = (0..MIB << 20).map(|i| (i % 251) as u8).collect();
+        let mut received = vec![0; payload.len()];
+        let factory = crate::test_support::socket_factory();
+        let addr = (Ipv4Addr::LOCALHOST, 0).into();
+        let mut samples = [[[0.; 2]; 2]; ROUNDS];
+        for (round, sample) in samples.iter_mut().enumerate() {
+            for enabled in [round % 2 == 0, round % 2 != 0] {
+                let (listener, share) = bind_shared_utp(
+                    factory.as_ref(),
+                    addr,
+                    Default::default(),
+                    crate::udp_options::STREAM_WINDOW,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+                let share = share.unwrap();
+                if enabled {
+                    assert!(share.tap.rtc.set(Arc::new(Unexpected)).is_ok());
+                }
+                let dht = DhtState::with_config(DhtConfig {
+                    bootstrap_addrs: Some(vec![]),
+                    socket: Some(share.dht_socket()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let to = listener.bind_addr();
+                assert_eq!(to, dht.listen_addr());
+                assert!(to.ip().is_loopback());
+                let peer = crate::test_support::loopback_udp().await;
+                let mut query = *b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+                let tid = query.len() - b"aa1:y1:qe".len();
+                let mut buf = [0; 1024];
+                let started = Instant::now();
+                for id in 0..QUERIES {
+                    query[tid..tid + 2].copy_from_slice(&id.to_be_bytes());
+                    peer.send_to(&query, to).await.unwrap();
+                    // Learning the client's address can also cause a query
+                    // in the other direction. Only count the ping response.
+                    loop {
+                        let (n, from) = peer.recv_from(&mut buf).await.unwrap();
+                        assert_eq!(from, to);
+                        let msg = deserialize_message::<ByteBufOwned>(&buf[..n]).unwrap();
+                        match msg.kind {
+                            MessageKind::PingRequest(_)
+                            | MessageKind::FindNodeRequest(_)
+                            | MessageKind::GetPeersRequest(_) => {
+                                continue;
+                            }
+                            MessageKind::Response(_) => {
+                                assert_eq!(msg.get_our_transaction_id(), Some(id));
+                                break;
+                            }
+                            other => panic!("unexpected DHT packet {other:?}"),
+                        }
+                    }
+                }
+                let ping = started.elapsed().as_secs_f64() * 1e6 / f64::from(QUERIES);
+
+                let sender = bind_utp(
+                    factory.as_ref(),
+                    addr,
+                    Default::default(),
+                    crate::udp_options::STREAM_WINDOW,
+                    None,
+                )
+                .await
+                .unwrap();
+                let (mut send, mut recv) =
+                    tokio::try_join!(sender.connect(to), listener.accept()).unwrap();
+                received.fill(0);
+                let started = Instant::now();
+                tokio::try_join!(send.write_all(&payload), recv.read_exact(&mut received)).unwrap();
+                let rate = MIB as f64 / started.elapsed().as_secs_f64();
+                assert_eq!(received.as_slice(), payload.as_slice());
+                sample[usize::from(enabled)] = [ping, rate];
+                drop((send, recv));
+                dht.cancellation_token().cancel();
+                sender.shutdown().await.unwrap();
+                listener.shutdown().await.unwrap();
+            }
+        }
+        for (idx, name) in ["DHT us/round trip", "uTP MiB/s"].into_iter().enumerate() {
+            let [off, on] = [0, 1].map(|i| {
+                let mut values = samples.map(|pair| pair[i][idx]);
+                values.sort_unstable_by(f64::total_cmp);
+                values[ROUNDS / 2]
+            });
+            println!("{name}, median of {ROUNDS}: RTC off {off:.2}, on {on:.2}");
+        }
+    }
+
     // The DHT sharing a uTP socket's datagram socket still sends on it after
     // the uTP socket has shut down and gone: the uTP thread the socket's I/O
     // is registered on runs while the DHT holds the socket.
