@@ -3651,7 +3651,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Teljes",
   "next.posting.recovery.NONE": "Nincs",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 és PAR3",
   "next.posting.packaging.DIRECT": "Közvetlen",
   "next.posting.packaging.SEVEN_Z": "7z-archívum",

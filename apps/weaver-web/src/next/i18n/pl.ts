@@ -3768,7 +3768,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Pełne",
   "next.posting.recovery.NONE": "Brak",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 i PAR3",
   "next.posting.packaging.DIRECT": "Bezpośrednio",
   "next.posting.packaging.SEVEN_Z": "Archiwum 7z",

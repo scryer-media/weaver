@@ -3370,7 +3370,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "完全",
   "next.posting.recovery.NONE": "无",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 和 PAR3",
   "next.posting.packaging.DIRECT": "直接",
   "next.posting.packaging.SEVEN_Z": "7z 压缩包",

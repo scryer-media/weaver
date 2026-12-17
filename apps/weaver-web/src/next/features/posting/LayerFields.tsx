@@ -185,19 +185,12 @@ export function LayerFields({
               ? layerName
               : t("next.posting.inherit", { value: below }),
         },
-        // A value saved before it stopped being offered stays shown, so it
-        // can be seen and changed.
-        ...(current !== null && !choices.includes(String(current))
-          ? [String(current)]
-          : []
-        )
-          .concat(choices)
-          .map((choice) => ({
-            value: choice,
-            label: SWITCH_FIELDS.has(field)
-              ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
-              : t(`next.posting.${field}.${choice}`),
-          })),
+        ...choices.map((choice) => ({
+          value: choice,
+          label: SWITCH_FIELDS.has(field)
+            ? t(choice === "true" ? "next.posting.on" : "next.posting.off")
+            : t(`next.posting.${field}.${choice}`),
+        })),
       ];
       const selected = current === null ? "" : String(current);
       if (selected !== "") {

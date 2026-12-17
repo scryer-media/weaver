@@ -3725,7 +3725,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Πλήρης",
   "next.posting.recovery.NONE": "Καμία",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 και PAR3",
   "next.posting.packaging.DIRECT": "Απευθείας",
   "next.posting.packaging.SEVEN_Z": "Αρχειοθήκη 7z",

@@ -3706,7 +3706,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Полная",
   "next.posting.recovery.NONE": "Нет",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 и PAR3",
   "next.posting.packaging.DIRECT": "Напрямую",
   "next.posting.packaging.SEVEN_Z": "Архив 7z",

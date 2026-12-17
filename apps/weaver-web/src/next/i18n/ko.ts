@@ -3570,7 +3570,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "전체",
   "next.posting.recovery.NONE": "없음",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 및 PAR3",
   "next.posting.packaging.DIRECT": "그대로",
   "next.posting.packaging.SEVEN_Z": "7z 압축 파일",

@@ -3598,7 +3598,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Full",
   "next.posting.recovery.NONE": "Ingen",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 og PAR3",
   "next.posting.packaging.DIRECT": "Direkte",
   "next.posting.packaging.SEVEN_Z": "7z-arkiv",

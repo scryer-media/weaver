@@ -3752,7 +3752,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Повна",
   "next.posting.recovery.NONE": "Немає",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 і PAR3",
   "next.posting.packaging.DIRECT": "Напряму",
   "next.posting.packaging.SEVEN_Z": "Архів 7z",

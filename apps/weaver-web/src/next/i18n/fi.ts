@@ -3648,7 +3648,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Täysi",
   "next.posting.recovery.NONE": "Ei mitään",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 ja PAR3",
   "next.posting.packaging.DIRECT": "Suora",
   "next.posting.packaging.SEVEN_Z": "7z-arkisto",

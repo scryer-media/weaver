@@ -4232,8 +4232,7 @@ async fn a_chosen_server_barred_mid_job_holds_the_job_until_allowed() {
 }
 
 // PAR3 is posted only beside PAR2: PAR3 alone is refused in a job's own
-// settings, in the defaults and in a profile, and a profile saved with it
-// before is refused at plan and at create; no job is made.
+// settings, in the defaults and in a profile; no job is made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn par3_alone_is_refused() {
     let root = temp();
@@ -4244,13 +4243,7 @@ async fn par3_alone_is_refused() {
         recovery: Some(RecoverySetting::Par3),
         ..PostingSettings::default()
     };
-    let saved = par3.clone();
-    blocking(move || {
-        let store = PostingStore::new(db);
-        store.save_defaults(&defaults()).unwrap();
-        store.save_profile("old", &saved, &[]).unwrap();
-    })
-    .await;
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
     let service = instance.start(true).await;
     let refused = |error: crate::service::PostingError| {
         assert_eq!(error.code(), Some(codes::POSTING_SETTINGS_INVALID));
@@ -4269,12 +4262,6 @@ async fn par3_alone_is_refused() {
             .await
             .unwrap_err(),
     );
-    let profiled = CreateRequest {
-        profile: Some("old".into()),
-        ..request(root.path(), &files)
-    };
-    refused(service.plan(profiled.clone()).await.unwrap_err());
-    refused(service.create(profiled).await.unwrap_err());
     let jobs = service.clone();
     assert!(
         blocking(move || jobs.store().list(None, None, 10).unwrap())

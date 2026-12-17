@@ -3735,7 +3735,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.obfuscation.FULL": "Completă",
   "next.posting.recovery.NONE": "Niciuna",
   "next.posting.recovery.PAR_2": "PAR2",
-  "next.posting.recovery.PAR_3": "PAR3",
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 și PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "Arhivă 7z",

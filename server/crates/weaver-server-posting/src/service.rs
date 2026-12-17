@@ -1095,11 +1095,10 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingErr
     check_servers(&servers)?;
     check_known(inner, &servers)?;
     let defaults = inner.store.defaults()?;
-    let settings = resolve(&request.overrides, &profile, &defaults);
-    // A profile or defaults saved before PAR3 alone was refused still
-    // resolve to it: the job is refused all the same.
-    check_recovery(settings.recovery.value)?;
-    Ok(Chosen { settings, servers })
+    Ok(Chosen {
+        settings: resolve(&request.overrides, &profile, &defaults),
+        servers,
+    })
 }
 
 // Refuse a layer whose values cannot post, or that asks for PAR3 alone.

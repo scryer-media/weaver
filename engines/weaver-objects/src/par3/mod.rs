@@ -70,7 +70,6 @@ struct Settled {
     outcome: RepairOutcome,
     // Ruled clean on another set's word that every bound member is clean,
     // reading none back.
-    #[serde(default)]
     vouched: bool,
 }
 
