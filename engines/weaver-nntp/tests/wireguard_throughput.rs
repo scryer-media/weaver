@@ -41,16 +41,18 @@ async fn wireguard_download_throughput() {
         .map(|s| s.parse().unwrap())
         .collect();
     let cert = rcgen::generate_simple_self_signed(vec!["provider.invalid".into()]).unwrap();
-    let config = tokio_rustls::rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.cert.der().clone()],
-            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
-                cert.signing_key.serialize_der(),
-            )
+    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.cert.der().clone()],
+        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())
             .into(),
-        )
-        .unwrap();
+    )
+    .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let ca = CertificateFile(std::env::temp_dir().join(format!(
             "weaver-throughput-ca-{}-{}.pem",

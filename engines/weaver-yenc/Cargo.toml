@@ -27,7 +27,7 @@ libloading = "0.9"
 # refuses to build without a named crypto backend, so this names the same one
 # the workspace does. Its version follows the workspace entry so the graph
 # holds one par2-rs.
-par2-rs = { version = "0.15.0", default-features = false, features = ["crypto-aws-lc"] }
+par2-rs = { version = "0.15.3", default-features = false, features = ["crypto-aws-lc"] }
 
 [[bench]]
 name = "decode_simd"

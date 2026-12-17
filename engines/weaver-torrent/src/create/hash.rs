@@ -152,7 +152,8 @@ pub fn hash(listing: &Listing, plan: &Plan, run: &HashRun<'_>) -> Result<Hashes,
     };
     for file in &listing.files {
         let now = std::fs::metadata(&file.disk).map_err(|e| CreateError::io(&file.disk, e))?;
-        let rewritten = file.modified_ms.is_some() && modified_ms(&now) != file.modified_ms;
+        let rewritten =
+            file.modified_ms.is_some() && modified_ms(now.modified()) != file.modified_ms;
         if now.len() != file.length || rewritten {
             return Err(CreateError::SourceChanged);
         }

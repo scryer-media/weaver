@@ -10,7 +10,7 @@ repository.workspace = true
 test-support = []
 
 [dependencies]
-if-addrs = "0.15.0"
+if-addrs = "0.16.0"
 serde_json = { workspace = true }
 hex = { workspace = true }
 sha1 = { workspace = true }
