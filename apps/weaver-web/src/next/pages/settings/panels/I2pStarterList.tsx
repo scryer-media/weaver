@@ -30,6 +30,7 @@ import {
   TextArea,
   TextField,
 } from "@/next/components/controls";
+import { testIds } from "@/next/testids";
 
 // List contents are untrusted. Display inert text and isolate each value
 // from surrounding labels, including when the text direction changes.
@@ -162,11 +163,15 @@ export function I2pStarterList({
         </SecondaryButton>
       ) : current && current.sources.length > 0 ? (
         <details>
-          <summary className="cursor-pointer">
+          <summary
+            data-testid={testIds.tableAction("i2p-sources")}
+            className="cursor-pointer"
+          >
             {t("next.settings.saved")} · HTTPS × {current.sources.length}
           </summary>
           <Sources list={current} />
           <DangerButton
+            testId={testIds.tableAction("i2p-revoke")}
             className="mt-2"
             disabled={busy}
             onClick={() => setConfirm(true)}
@@ -175,10 +180,13 @@ export function I2pStarterList({
           </DangerButton>
         </details>
       ) : current ? (
-        <p>{t("next.rail.noneConfigured")}</p>
+        <p data-testid={testIds.tableEmpty("i2p-sources")}>
+          {t("next.rail.noneConfigured")}
+        </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
         <input
+          data-testid={testIds.field("i2p-list")}
           className="hidden"
           ref={fileInput}
           type="file"
@@ -202,12 +210,17 @@ export function I2pStarterList({
       {reading && <p role="status">{t("next.common.loading")}</p>}
       {review && (
         <>
-          <p className="font-mono text-[12px] break-all" dir="ltr">
+          <p
+            data-testid={testIds.field("i2p-digest")}
+            className="font-mono text-[12px] break-all"
+            dir="ltr"
+          >
             v{review.preview.version} · SHA-256 · {review.preview.sha256}
           </p>
           <Sources list={review.preview} />
           <div className="flex items-start gap-2">
             <CheckBox
+              testId={testIds.field("i2p-trust")}
               label={t("next.i2p.trust")}
               checked={trusted === review.preview.sha256}
               disabled={busy}
@@ -229,6 +242,7 @@ export function I2pStarterList({
               {t("action.cancel")}
             </SecondaryButton>
             <PrimaryButton
+              testId={testIds.tableAction("i2p-accept")}
               disabled={!input || busy || !!read.error}
               onClick={() => void commit(false)}
             >
@@ -244,6 +258,7 @@ export function I2pStarterList({
       )}
       {saved && <p role="status">{t("next.settings.saved")}</p>}
       <ConfirmDialog
+        testId={testIds.dialog("i2p-revoke")}
         open={confirm}
         title={t("next.i2p.list")}
         body={t("next.i2p.revoke")}

@@ -20,6 +20,7 @@ import {
   TextField,
 } from "../../components/controls";
 import { formatCount, formatSize } from "../../data/format";
+import { postingIds, testIds } from "../../testids";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
 import {
@@ -138,6 +139,7 @@ export function NewTorrentJob() {
         control: (
           <div className="flex flex-col gap-2">
             <TextField
+              testId={testIds.field("torrent-source-path")}
               value={draft.sourcePath}
               onChange={(sourcePath) => change({ sourcePath })}
               label={t("next.posting.torrent.source")}
@@ -234,6 +236,7 @@ export function NewTorrentJob() {
                       <SecondaryButton
                         size="compact"
                         key={name}
+                        testId={testIds.row("i2p-trackers", name)}
                         disabled={draft.trackers.split(/\r?\n/).includes(url)}
                         onClick={() =>
                           change({
@@ -384,6 +387,7 @@ export function NewTorrentJob() {
       ) : null}
       <div className="flex flex-wrap justify-end gap-2 px-4 py-4 sm:px-[22px]">
         <SecondaryButton
+          testId={postingIds.preview}
           icon="inspectFile"
           disabled={!canPlan}
           onClick={() => void preview()}
@@ -391,6 +395,7 @@ export function NewTorrentJob() {
           {t("next.posting.preview")}
         </SecondaryButton>
         <PrimaryButton
+          testId={postingIds.start}
           icon="go"
           disabled={!canPlan}
           onClick={() => void start()}

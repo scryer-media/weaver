@@ -552,7 +552,11 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
             {t("next.i2p.list")} · {t("next.bandwidth.limits")} ·{" "}
             {t("next.i2p.relay")}
           </span>
-          <SecondaryButton icon="edit" onClick={() => setRouterOpen(true)}>
+          <SecondaryButton
+            testId={testIds.tableAction("i2p-router")}
+            icon="edit"
+            onClick={() => setRouterOpen(true)}
+          >
             {t("next.common.edit")}
           </SecondaryButton>
         </div>

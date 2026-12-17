@@ -443,7 +443,10 @@ function RouterForm({
           )}
         </p>
         <details>
-          <summary className="cursor-pointer px-4 py-2 text-[13px] sm:px-6">
+          <summary
+            data-testid={testIds.tableAction("i2p-limits")}
+            className="cursor-pointer px-4 py-2 text-[13px] sm:px-6"
+          >
             {t("next.bandwidth.limits")} · IP · {t("next.i2p.relay")}
           </summary>
           <FieldRows fields={fields} />
@@ -459,6 +462,7 @@ function RouterForm({
           )}
           {success && <p role="status">{t("next.settings.saved")}</p>}
           <PrimaryButton
+            testId={testIds.tableAction("i2p-save")}
             disabled={
               fetching ||
               mismatch ||
