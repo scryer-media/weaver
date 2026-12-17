@@ -111,6 +111,15 @@ fn recorded_peer_handshakes_verify_both_signatures() {
 
 #[test]
 fn cookie_transcript_and_extended_master_secret() {
+    check_cookie_transcript(1);
+}
+
+#[test]
+fn repeated_cookie_challenges_use_only_the_final_client_hello() {
+    check_cookie_transcript(2);
+}
+
+fn check_cookie_transcript(challenges: u8) {
     let left = Identity::generate(1_800_000_000).unwrap();
     let right = Identity::generate(1_800_000_000).unwrap();
     let (mut up, mut down) = (Flight::default(), Flight::default());
@@ -124,12 +133,21 @@ fn cookie_transcript_and_extended_master_secret() {
     let mut s = Handshake::new(Role::Server, right, left.fingerprint(), [2; 32], &mut down);
     // Simulate a server that made a stateless cookie challenge. Only the
     // repeated ClientHello and subsequent handshakes enter the digest.
-    c.advance(&mut up, VERIFY_REQUEST, 0, &[0xfe, 0xff, 3, 1, 2, 3])
+    for seq in 0..challenges {
+        c.advance(
+            &mut up,
+            VERIFY_REQUEST,
+            seq.into(),
+            &[0xfe, 0xff, 3, 1, 2, seq],
+        )
         .unwrap();
-    s.transcript.seq = 1;
-    assert_eq!(up.records.len(), 1);
+        assert_eq!(up.records.len(), 1);
+        let message = &up.records[0].1;
+        assert_eq!(&message[4..6], &[0, seq + 1]);
+        assert_eq!(&message[12..], hello::client(&[1; 32], &[1, 2, seq]));
+    }
+    s.transcript.seq = challenges.into();
     let mut transcript = up.records[0].1.to_vec();
-    assert_eq!(&transcript[4..6], &[0, 1]);
     deliver(&mut s, &mut down, &transcript).unwrap();
     for (_, msg) in &down.records {
         transcript.extend_from_slice(msg);

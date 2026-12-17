@@ -287,7 +287,7 @@ impl Handshake {
             tx.receive(kind, seq, body);
         }
         self.step = match (mem::replace(&mut self.step, Step::End), kind) {
-            (Step::Client(Client::Hello(start)), VERIFY_REQUEST) if seq == 0 => {
+            (Step::Client(Client::Hello(start)), VERIFY_REQUEST) => {
                 let mut request = Reader(body);
                 let version = request.take(2)?;
                 let cookie = request.vec8()?;
@@ -295,8 +295,9 @@ impl Handshake {
                 if cookie.is_empty() || !(version == VERSION || version == LEGACY) {
                     return Err(Error::Negotiation);
                 }
-                // Drop both the first ClientHello and HelloVerifyRequest
-                // from the transcript. message_seq still advances.
+                // Fragments delivers the next sequence only. A server can
+                // challenge again. Only the final ClientHello enters the
+                // transcript, while message_seq keeps advancing.
                 tx.digest = digest::Context::new(&digest::SHA256);
                 flight.clear();
                 tx.send(flight, CLIENT_HELLO, &hello::client(&start.random, cookie));
