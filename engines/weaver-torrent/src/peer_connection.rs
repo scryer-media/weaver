@@ -2714,7 +2714,7 @@ mod tests {
             // A PEX message no reader of PEX would take, then an id that is
             // none of ours.
             let mut frames = extended(MY_EXTENDED_UT_PEX, b"\xff");
-            frames.extend(extended(9, b"d1:xi1ee"));
+            frames.extend(extended(10, b"d1:xi1ee"));
             theirs.write_all(&frames).await.unwrap();
         };
         let (result, ()) = tokio::join!(connection.manage_peer_incoming(rx, incoming), peer);
@@ -2726,7 +2726,7 @@ mod tests {
             matches!(
                 result,
                 Err(Error::Deserialize(
-                    crate::peer_protocol::MessageDeserializeError::UnknownExtendedId(9)
+                    crate::peer_protocol::MessageDeserializeError::UnknownExtendedId(10)
                 ))
             ),
             "{result:?}"
