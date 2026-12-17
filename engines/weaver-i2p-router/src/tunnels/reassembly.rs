@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Fragments are keyed within one inbound tunnel. The linked expiry order
+//! prevents a late duplicate from extending the lifetime of a message.
+
+use super::*;
+use weaver_i2p_proto::tunnel::Fragment;
+
+const MAX_PARTIAL: usize = 32;
+const MAX_BYTES: usize = 65535;
+const AGE: Duration = Duration::from_secs(30);
+type Key = (TunnelId, u32);
+
+#[derive(Default)]
+pub(super) struct Reassembly {
+    entries: HashMap<Key, Box<Partial>>,
+    tunnels: HashMap<TunnelId, std::collections::VecDeque<u32>>,
+    head: Option<Key>,
+    tail: Option<Key>,
+    pub dropped: u64,
+}
+
+struct Partial {
+    prev: Option<Key>,
+    next: Option<Key>,
+    until: Instant,
+    mask: u64,
+    last: Option<u8>,
+    size: usize,
+    parts: [Option<(Box<[u8]>, Charge)>; 64],
+    _charge: Charge,
+}
+
+impl Reassembly {
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.head.map(|id| self.entries[&id].until)
+    }
+
+    pub fn remove(&mut self, tunnel: TunnelId) {
+        while let Some(ids) = self.tunnels.get(&tunnel) {
+            self.evict((tunnel, ids[0]));
+        }
+    }
+
+    fn unlink(&mut self, id: Key) -> Partial {
+        let part = self.entries.remove(&id).expect("linked fragment");
+        let ids = self.tunnels.get_mut(&id.0).unwrap();
+        if ids.front() == Some(&id.1) {
+            ids.pop_front();
+        } else {
+            ids.retain(|&n| n != id.1);
+        }
+        if ids.is_empty() {
+            self.tunnels.remove(&id.0);
+        }
+        if let Some(prev) = part.prev {
+            self.entries.get_mut(&prev).unwrap().next = part.next;
+        } else {
+            self.head = part.next
+        }
+        if let Some(next) = part.next {
+            self.entries.get_mut(&next).unwrap().prev = part.prev;
+        } else {
+            self.tail = part.prev
+        }
+        *part
+    }
+    fn evict(&mut self, id: Key) {
+        self.unlink(id);
+        self.dropped = self.dropped.saturating_add(1);
+    }
+    pub fn expire(&mut self, now: Instant) {
+        while let Some(id) = self.head {
+            if self.entries[&id].until > now {
+                break;
+            }
+            self.evict(id);
+        }
+    }
+    fn charge(&mut self, budget: &Budget, bytes: usize, except: Option<Key>) -> Result<Charge> {
+        loop {
+            match budget.charge(Class::Reassembly, bytes) {
+                Ok(charge) => return Ok(charge),
+                Err(error) => match self.head {
+                    Some(id) if Some(id) != except => self.evict(id),
+                    _ => return Err(error.into()),
+                },
+            }
+        }
+    }
+
+    fn create(&mut self, budget: &Budget, id: Key, now: Instant) -> Result<()> {
+        if let Some(ids) = self.tunnels.get(&id.0)
+            && ids.len() >= MAX_PARTIAL
+        {
+            self.evict((id.0, ids[0]));
+        }
+        let charge = self.charge(budget, std::mem::size_of::<Partial>() + 384, None)?;
+        let until = now.checked_add(AGE).ok_or(Error::Clock)?;
+        self.tunnels.entry(id.0).or_default().push_back(id.1);
+        self.entries.insert(
+            id,
+            Box::new(Partial {
+                prev: self.tail,
+                next: None,
+                until,
+                mask: 0,
+                last: None,
+                size: 0,
+                parts: std::array::from_fn(|_| None),
+                _charge: charge,
+            }),
+        );
+        if let Some(prev) = self.tail {
+            self.entries.get_mut(&prev).unwrap().next = Some(id)
+        } else {
+            self.head = Some(id)
+        }
+        self.tail = Some(id);
+        Ok(())
+    }
+
+    pub fn accept(
+        &mut self,
+        budget: &Budget,
+        tunnel: TunnelId,
+        now: Instant,
+        fragment: Fragment<'_>,
+        deliver: &mut impl FnMut(&[u8]),
+    ) -> Result<()> {
+        self.expire(now);
+        let (id, n, last, bytes) = match fragment {
+            Fragment::First {
+                delivery: Delivery::Local,
+                id: None,
+                data,
+            } => {
+                deliver(data);
+                return Ok(());
+            }
+            Fragment::First {
+                delivery: Delivery::Local,
+                id: Some(id),
+                data,
+            } => (id, 0, false, data),
+            // Our inbound endpoint must never act as a forwarding service.
+            Fragment::First { .. } => return Err(Error::Delivery),
+            Fragment::Follow { number: 0, .. } => return Err(Error::Fragment),
+            Fragment::Follow {
+                id,
+                number,
+                last,
+                data,
+            } => (id, number, last, data),
+        };
+        let id = (tunnel, id);
+        if n >= 64 || bytes.is_empty() {
+            return Err(Error::Fragment);
+        }
+        if !self.entries.contains_key(&id) {
+            self.create(budget, id, now)?;
+        }
+        let partial = &self.entries[&id];
+        let bit = 1u64 << n;
+        if partial.mask & bit != 0 {
+            let same = partial.parts[usize::from(n)]
+                .as_ref()
+                .is_some_and(|(buf, _)| buf.as_ref() == bytes);
+            if same && (partial.last == Some(n)) == last {
+                return Ok(());
+            }
+            self.evict(id);
+            return Err(Error::Fragment);
+        }
+        if partial.last.is_some_and(|end| n > end || last)
+            || (last && partial.mask >= bit)
+            || partial.size + bytes.len() > MAX_BYTES
+        {
+            self.evict(id);
+            return Err(Error::Fragment);
+        }
+
+        let charge = match self.charge(budget, bytes.len() + 32, Some(id)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.evict(id);
+                return Err(e);
+            }
+        };
+        let partial = self.entries.get_mut(&id).unwrap();
+        partial.parts[usize::from(n)] = Some((bytes.into(), charge));
+        partial.mask |= bit;
+        partial.size += bytes.len();
+        if last {
+            partial.last = Some(n)
+        }
+        if let Some(end) = partial.last
+            && partial.mask == u64::MAX >> (63 - end)
+        {
+            let complete = self.unlink(id);
+            let _charge = self
+                .charge(budget, complete.size, None)
+                .inspect_err(|_| self.dropped = self.dropped.saturating_add(1))?;
+            let mut wire = Vec::with_capacity(complete.size);
+            for (part, _) in complete.parts.into_iter().flatten() {
+                wire.extend_from_slice(&part)
+            }
+            deliver(&wire);
+        }
+        Ok(())
+    }
+}

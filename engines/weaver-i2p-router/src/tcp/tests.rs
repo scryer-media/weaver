@@ -199,6 +199,8 @@ fn private_java() {
     exchange("java")
 }
 
+mod circuits;
+
 #[tokio::test]
 async fn handshake_records_and_revocation() {
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));

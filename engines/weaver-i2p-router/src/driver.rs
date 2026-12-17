@@ -29,6 +29,8 @@ pub enum Error {
     #[error(transparent)]
     Directory(#[from] directory::Error),
     #[error(transparent)]
+    Tunnels(#[from] crate::tunnels::Error),
+    #[error(transparent)]
     Link(#[from] tcp::Error),
     #[error("router route unavailable or changed")]
     Route,
@@ -55,6 +57,7 @@ pub struct Active<'a> {
     run: Running,
     directory: Directory,
     tcp: Tcp,
+    tunnels: crate::tunnels::Pool,
     retry: Retry,
 }
 
@@ -138,7 +141,9 @@ impl Router {
         )
         .await?;
         check(&caps, generation)?;
+        let tunnels = crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), 128)?;
         Ok(Active {
+            tunnels,
             owner: self,
             caps,
             generation,
@@ -162,6 +167,11 @@ impl Active<'_> {
     }
     pub fn directory(&mut self) -> &mut Directory {
         &mut self.directory
+    }
+
+    pub fn paths(&mut self) -> Result<(&Directory, &mut crate::tunnels::Pool)> {
+        check(&self.caps, self.generation)?;
+        Ok((&self.directory, &mut self.tunnels))
     }
 
     pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {

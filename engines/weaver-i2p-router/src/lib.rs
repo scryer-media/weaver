@@ -23,6 +23,7 @@ pub mod driver;
 pub mod ports;
 pub mod recovery;
 pub mod tcp;
+pub mod tunnels;
 
 #[cfg(not(test))]
 const NETWORK: u8 = 2;

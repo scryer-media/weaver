@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Creator-side short tunnels. Each circuit is owned by the router or one
+//! destination. Only an authenticated build reply can install its layers.
+
+mod data;
+mod reassembly;
+pub mod select;
+#[cfg(test)]
+mod tests;
+pub use data::Packets;
+
+use crate::{
+    DestHash, Env, Generation, RouterHash,
+    budget::{Budget, Charge, Class},
+    directory::Verified,
+    tcp::Link,
+};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use weaver_i2p_proto::{
+    build::{self, Direction, Hop, Request},
+    frame::Block,
+    i2np::{Header, Message, MessageType},
+    tunnel::{self, Delivery, Layer},
+};
+use zeroize::Zeroizing;
+
+const LIFETIME: Duration = Duration::from_secs(600);
+const BUILD_LIMIT: Duration = Duration::from_secs(60);
+const MAX_PENDING: usize = 32;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("tunnel time outside the protocol range")]
+    Clock,
+    #[error("invalid tunnel path")]
+    Path,
+    #[error("no matching live tunnel")]
+    Unknown,
+    #[error("tunnel belongs to a different route or address")]
+    Scope,
+    #[error("tunnel capacity exhausted")]
+    Full,
+    #[error("tunnel expired")]
+    Expired,
+    #[error("unexpected tunnel delivery")]
+    Delivery,
+    #[error("invalid tunnel fragment")]
+    Fragment,
+    #[error("tunnel message too long")]
+    TooLong,
+    #[error("invalid tunnel message")]
+    Message,
+    #[error("random identifier unavailable")]
+    Random,
+    #[error("tunnel build failed ({0:?})")]
+    Build(build::Error),
+    #[error(transparent)]
+    Codec(#[from] tunnel::Error),
+    #[error(transparent)]
+    Budget(#[from] crate::budget::Error),
+    #[error(transparent)]
+    Link(#[from] crate::tcp::Error),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TunnelId(NonZeroU32);
+
+impl TunnelId {
+    pub fn get(self) -> NonZeroU32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Owner {
+    Router,
+    Address(DestHash),
+}
+
+#[derive(Clone, Copy)]
+pub struct Gateway {
+    pub router: RouterHash,
+    pub tunnel: TunnelId,
+}
+
+struct Path {
+    owner: Owner,
+    gateway: Gateway,
+    last: RouterHash,
+    inbound: bool,
+    until: Instant,
+    layers: Vec<Layer>,
+    _charge: Charge,
+}
+
+struct Pending {
+    path: Path,
+    request: Request,
+    via: Option<TunnelId>,
+    expires: Instant,
+    _charge: Charge,
+}
+
+pub struct Pool {
+    local: RouterHash,
+    generation: Generation,
+    limit: usize,
+    budget: Budget,
+    active: HashMap<TunnelId, Path>,
+    pending: HashMap<TunnelId, Pending>,
+    replies: HashMap<u32, TunnelId>,
+    tags: HashMap<[u8; 8], TunnelId>,
+    timers: BTreeSet<(Instant, TunnelId)>,
+    _indices: Charge,
+    fragments: reassembly::Reassembly,
+}
+
+fn wall(env: &impl Env) -> Result<u64> {
+    env.wall()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Clock)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| Error::Clock)
+}
+
+fn random(env: &mut impl Env, free: impl Fn(u32) -> bool) -> Result<NonZeroU32> {
+    for _ in 0..16 {
+        let mut bytes = [0; 4];
+        env.fill(&mut bytes);
+        if let Some(n) = NonZeroU32::new(u32::from_be_bytes(bytes))
+            && free(n.get())
+        {
+            return Ok(n);
+        }
+    }
+    Err(Error::Random)
+}
+
+impl Pool {
+    pub fn new(
+        local: RouterHash,
+        generation: Generation,
+        budget: Budget,
+        limit: usize,
+    ) -> Result<Self> {
+        if !(1..=4096).contains(&limit) {
+            return Err(Error::Full);
+        }
+        let indices = budget.charge(Class::Control, limit * 512 + MAX_PENDING * 1024)?;
+        Ok(Self {
+            local,
+            generation,
+            limit,
+            budget,
+            active: HashMap::new(),
+            pending: HashMap::new(),
+            replies: HashMap::new(),
+            tags: HashMap::new(),
+            timers: BTreeSet::new(),
+            _indices: indices,
+            fragments: Default::default(),
+        })
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+    pub fn dropped_messages(&self) -> u64 {
+        self.fragments.dropped
+    }
+    pub fn next_expiry(&self) -> Option<Instant> {
+        self.timers
+            .first()
+            .map(|pair| pair.0)
+            .into_iter()
+            .chain(self.fragments.next_expiry())
+            .min()
+    }
+    pub fn expire(&mut self, now: Instant) {
+        self.fragments.expire(now);
+        while let Some(&(when, id)) = self.timers.first() {
+            if when > now {
+                break;
+            }
+            self.remove(id);
+        }
+    }
+
+    fn take(&mut self, id: TunnelId) -> Option<Pending> {
+        let p = self.pending.remove(&id)?;
+        self.replies.remove(&p.request.reply_id());
+        if let Some(tag) = p.request.garlic_tag() {
+            self.tags.remove(&tag);
+        }
+        self.timers.remove(&(p.expires, id));
+        Some(p)
+    }
+
+    pub fn remove(&mut self, id: TunnelId) {
+        if let Some(path) = self.active.remove(&id) {
+            self.timers.remove(&(path.until, id));
+            self.fragments.remove(id);
+        } else {
+            self.take(id);
+        }
+    }
+
+    fn path(&self, id: TunnelId, owner: Owner, inbound: bool, now: Instant) -> Result<&Path> {
+        let path = self.active.get(&id).ok_or(Error::Unknown)?;
+        if path.until <= now {
+            return Err(Error::Expired);
+        }
+        if path.owner != owner || path.inbound != inbound {
+            return Err(Error::Scope);
+        }
+        Ok(path)
+    }
+
+    pub fn gateway(&self, id: TunnelId, owner: Owner, now: Instant) -> Result<Gateway> {
+        Ok(self.path(id, owner, true, now)?.gateway)
+    }
+
+    /// Supply hops in forwarding order. An outbound build returns via a
+    /// live inbound path belonging to this same owner.
+    pub fn build(
+        &mut self,
+        env: &mut impl Env,
+        owner: Owner,
+        peers: &[&Verified],
+        via: Option<TunnelId>,
+        link: &mut Link,
+    ) -> Result<TunnelId> {
+        let now = env.now();
+        self.expire(now);
+        if self.generation != link.generation() {
+            return Err(Error::Scope);
+        }
+        if self.pending.len() >= MAX_PENDING || self.pending.len() + self.active.len() >= self.limit
+        {
+            return Err(Error::Full);
+        }
+        if peers.is_empty()
+            || peers.len() > 8
+            || peers[0].hash() != link.peer()
+            || !select::diverse(peers)
+        {
+            return Err(Error::Path);
+        }
+        let work = self.budget.charge(Class::Control, 32768)?;
+        let state = self.budget.charge(
+            Class::Control,
+            1024 + peers.len() * (std::mem::size_of::<Layer>() + 512),
+        )?;
+        let mut seen = HashSet::new();
+        let mut hops = Vec::with_capacity(peers.len());
+        let ms = wall(env)?;
+        for peer in peers {
+            if peer.hash() == self.local || !seen.insert(peer.hash()) || !eligible(peer, ms) {
+                return Err(Error::Path);
+            }
+            hops.push(Hop {
+                hash: peer.hash(),
+                receive_id: random(env, |_| true)?.get(),
+                public_key: *peer.view().encryption_key(),
+            });
+        }
+        let id = TunnelId(random(env, |n| {
+            let t = TunnelId(NonZeroU32::new(n).unwrap());
+            !self.active.contains_key(&t) && !self.pending.contains_key(&t)
+        })?);
+        let direction = match via {
+            Some(tunnel) => {
+                let reply = self.gateway(tunnel, owner, now)?;
+                Direction::Outbound {
+                    gateway: reply.router,
+                    tunnel_id: reply.tunnel.0.get(),
+                }
+            }
+            None => Direction::Inbound {
+                local: self.local,
+                receive_id: id.0.get(),
+            },
+        };
+        let reply = random(env, |r| !self.replies.contains_key(&r))?.get();
+        let size = match hops.len() {
+            1..=3 => 4,
+            4 => 5,
+            _ => 8,
+        };
+        let mut entropy = Zeroizing::new([0; build::ENTROPY_LEN]);
+        env.fill(&mut entropy[..]);
+        let (request, payload) =
+            Request::create(&hops, direction, ms / 1000, reply, size, &entropy)
+                .map_err(Error::Build)?;
+        let tag = request.garlic_tag();
+        if tag.is_some_and(|t| self.tags.contains_key(&t)) {
+            return Err(Error::Random);
+        }
+
+        let message = Message {
+            kind: MessageType::ShortTunnelBuild,
+            id: random(env, |_| true)?.get(),
+            expiration_ms: ms.checked_add(60_000).ok_or(Error::Clock)?,
+            payload: &payload,
+        };
+        let wire = message
+            .encode(Header::Short, 2048)
+            .map_err(|_| Error::Message)?;
+        let gateway = Gateway {
+            router: hops[0].hash,
+            tunnel: TunnelId(NonZeroU32::new(hops[0].receive_id).unwrap()),
+        };
+        let path = Path {
+            owner,
+            gateway,
+            last: hops.last().unwrap().hash,
+            inbound: via.is_none(),
+            until: now.checked_add(LIFETIME).ok_or(Error::Clock)?,
+            layers: Vec::new(),
+            _charge: state,
+        };
+        let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
+        link.queue(&[Block::I2np(&wire)])?;
+        self.timers.insert((expires, id));
+        if let Some(t) = tag {
+            self.tags.insert(t, id);
+        }
+        self.replies.insert(reply, id);
+        self.pending.insert(
+            id,
+            Pending {
+                path,
+                request,
+                via,
+                expires,
+                _charge: work,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn finish(
+        &mut self,
+        env: &impl Env,
+        link: &Link,
+        via: Option<TunnelId>,
+        reply: &Message<'_>,
+    ) -> Result<TunnelId> {
+        if link.generation() != self.generation {
+            return Err(Error::Scope);
+        }
+        let id = match reply.kind {
+            MessageType::ShortTunnelBuild | MessageType::OutboundTunnelBuildReply => {
+                self.replies.get(&reply.id)
+            }
+            MessageType::Garlic => self.tags.get(
+                reply
+                    .payload
+                    .get(4..12)
+                    .ok_or(Error::Message)?
+                    .first_chunk::<8>()
+                    .unwrap(),
+            ),
+            _ => None,
+        }
+        .copied()
+        .ok_or(Error::Unknown)?;
+        let pending = self.pending.get(&id).ok_or(Error::Unknown)?;
+        if pending.via != via {
+            return Err(Error::Scope);
+        }
+        let now = env.now();
+        let last = match via {
+            None => pending.path.last,
+            Some(back) => self.path(back, pending.path.owner, true, now)?.last,
+        };
+        if link.peer() != last {
+            return Err(Error::Scope);
+        }
+        let mut pending = self.take(id).ok_or(Error::Unknown)?;
+        if pending.expires <= now {
+            return Err(Error::Expired);
+        }
+        let keys = pending
+            .request
+            .finish(reply, wall(env)?)
+            .map_err(Error::Build)?;
+        for k in keys.iter().rev() {
+            pending
+                .path
+                .layers
+                .push(Layer::new(&k.layer_key, &k.iv_key)?);
+        }
+        self.timers.insert((pending.path.until, id));
+        self.active.insert(id, pending.path);
+        Ok(id)
+    }
+}
+
+fn eligible(peer: &Verified, now_ms: u64) -> bool {
+    let ri = peer.view();
+    let props = ri.options();
+    if now_ms
+        .checked_sub(peer.published_ms())
+        .is_none_or(|age| age > crate::directory::MAX_AGE_SECS * 1000)
+        || props
+            .get(b"caps")
+            .is_none_or(|flags| flags.iter().any(|c| matches!(c, b'H' | b'U' | b'G')))
+    {
+        return false;
+    }
+    let Some(version) = props
+        .get(b"router.version")
+        .and_then(|v| std::str::from_utf8(v).ok())
+    else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    let mut numbers = [0u16; 3];
+    for component in &mut numbers {
+        let Some(number) = parts.next().and_then(|n| n.parse::<u16>().ok()) else {
+            return false;
+        };
+        *component = number;
+    }
+    numbers >= [0, 9, 62]
+}

@@ -253,6 +253,9 @@ impl Directory {
     pub fn len(&self) -> usize {
         self.0.rows.len()
     }
+    pub fn iter(&self) -> impl Iterator<Item = &Verified> {
+        self.0.rows.values().map(|entry| &entry.record)
+    }
     pub fn is_empty(&self) -> bool {
         self.0.rows.is_empty()
     }

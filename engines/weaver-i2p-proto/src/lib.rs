@@ -10,6 +10,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod build;
 pub mod cipher;
 pub mod elligator;
 pub mod frame;
@@ -22,6 +23,7 @@ pub mod router_store;
 pub mod routing;
 pub mod signature;
 pub mod su3;
+pub mod tunnel;
 
 pub use ids::{DestHash, RouterHash};
 

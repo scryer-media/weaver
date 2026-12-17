@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use tunnel::Fragment;
+
+fn pool() -> Pool {
+    Pool::new(
+        RouterHash::new([1; 32]),
+        Generation(1),
+        Budget::new(64).unwrap(),
+        4,
+    )
+    .unwrap()
+}
+
+fn id(n: u32) -> TunnelId {
+    TunnelId(NonZeroU32::new(n).unwrap())
+}
+
+fn first(message: u32) -> Fragment<'static> {
+    Fragment::First {
+        delivery: Delivery::Local,
+        id: Some(message),
+        data: b"head",
+    }
+}
+
+fn last(message: u32) -> Fragment<'static> {
+    Fragment::Follow {
+        id: message,
+        number: 1,
+        last: true,
+        data: b"tail",
+    }
+}
+
+#[test]
+fn reordered_fragments_stay_with_their_tunnel_and_do_not_extend_deadlines() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let later = now + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    let mut deliver = |wire: &[u8]| seen.push(wire.to_vec());
+    for (path, when, piece) in [
+        (1, now, last(5)),
+        (2, now, first(5)),
+        (2, later, first(5)),
+        (1, later, first(5)),
+    ] {
+        pool.fragments
+            .accept(&pool.budget, id(path), when, piece, &mut deliver)
+            .unwrap();
+    }
+    assert_eq!(seen, [b"headtail"]);
+    assert_eq!(pool.next_expiry(), Some(now + Duration::from_secs(30)));
+    pool.expire(now + Duration::from_secs(30));
+    assert_eq!(pool.dropped_messages(), 1);
+    assert_eq!(pool.budget.used(Class::Reassembly), 0);
+    assert_eq!(pool.next_expiry(), None);
+}
+
+#[test]
+fn oldest_evicted_across_tunnels_and_per_path_limit_is_independent() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let mut never = |_: &[u8]| panic!("mixed fragments");
+    let budget = &pool.budget;
+    pool.fragments
+        .accept(budget, id(1), now, first(4), &mut never)
+        .unwrap();
+    let size = budget.used(Class::Reassembly);
+    let pressure = budget
+        .charge(Class::Reassembly, budget.limit(Class::Reassembly) - size)
+        .unwrap();
+    pool.fragments
+        .accept(budget, id(2), now, last(4), &mut never)
+        .unwrap();
+    assert_eq!(pool.dropped_messages(), 1);
+    drop(pressure);
+    for n in 1..=33 {
+        pool.fragments
+            .accept(budget, id(1), now, first(n), &mut never)
+            .unwrap();
+    }
+    assert_eq!(pool.dropped_messages(), 2);
+    let mut done = false;
+    pool.fragments
+        .accept(budget, id(2), now, first(4), &mut |data| {
+            assert_eq!(data, b"headtail");
+            done = true;
+        })
+        .unwrap();
+    assert!(done);
+    pool.fragments.remove(id(1));
+    assert_eq!(budget.used(Class::Reassembly), 0);
+}
+
+#[test]
+fn conflicting_duplicate_drops_all_parts_and_releases_permits() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let mut never = |_: &[u8]| panic!("invalid message");
+    pool.fragments
+        .accept(&pool.budget, id(1), now, last(7), &mut never)
+        .unwrap();
+    let conflict = Fragment::Follow {
+        id: 7,
+        number: 1,
+        last: false,
+        data: b"tail",
+    };
+    assert!(matches!(
+        pool.fragments
+            .accept(&pool.budget, id(1), now, conflict, &mut never),
+        Err(Error::Fragment)
+    ));
+    assert_eq!(pool.budget.used(Class::Reassembly), 0);
+    let _full = pool
+        .budget
+        .charge(Class::Reassembly, pool.budget.limit(Class::Reassembly))
+        .unwrap();
+    assert!(matches!(
+        pool.fragments
+            .accept(&pool.budget, id(1), now, first(1), &mut never),
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(pool.next_expiry(), None);
+}
+
+#[test]
+fn scope_cancellation_and_ten_minute_lifetime() {
+    let mut pool = pool();
+    let now = Instant::now();
+    let baseline = pool.budget.used(Class::Control);
+    let owner = Owner::Address(DestHash::new([1; 32]));
+    for n in 1..=2 {
+        let tunnel = id(n);
+        let until = now + LIFETIME;
+        pool.active.insert(
+            tunnel,
+            Path {
+                owner,
+                gateway: Gateway {
+                    router: RouterHash::new([2; 32]),
+                    tunnel,
+                },
+                last: RouterHash::new([3; 32]),
+                inbound: true,
+                until,
+                layers: vec![],
+                _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
+            },
+        );
+        pool.timers.insert((until, tunnel));
+    }
+    assert!(matches!(
+        pool.gateway(id(1), Owner::Router, now),
+        Err(Error::Scope)
+    ));
+    pool.fragments
+        .accept(&pool.budget, id(1), now, first(3), &mut |_| panic!())
+        .unwrap();
+    pool.remove(id(1));
+    assert_eq!(pool.budget.used(Class::Reassembly), 0);
+    assert_eq!(pool.next_expiry(), Some(now + Duration::from_secs(600)));
+    pool.expire(now + Duration::from_secs(599));
+    assert_eq!(pool.active_count(), 1);
+    pool.expire(now + Duration::from_secs(600));
+    assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.budget.used(Class::Control), baseline);
+}

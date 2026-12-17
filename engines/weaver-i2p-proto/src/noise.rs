@@ -224,6 +224,12 @@ impl SymmetricState {
         Ok(())
     }
 
+    /// Start the short build key schedule after authenticating the record.
+    pub(crate) fn build_reply(&self) -> Result<Zeroizing<[u8; 64]>, CryptoError> {
+        self.key.as_ref().ok_or(CryptoError)?;
+        hkdf_sha256(&self.chain[..], &[], b"SMTunnelReplyKey")
+    }
+
     /// Derive the additional symmetric key without exporting the chaining key.
     pub(crate) fn ask_master(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         self.key.as_ref().ok_or(CryptoError)?;

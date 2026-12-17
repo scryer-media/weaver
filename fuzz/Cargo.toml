@@ -62,6 +62,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_tunnel"
+path = "fuzz_targets/i2p_tunnel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_ntcp2"
 path = "fuzz_targets/i2p_ntcp2.rs"
 test = false
