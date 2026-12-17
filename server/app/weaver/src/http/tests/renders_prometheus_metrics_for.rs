@@ -1498,6 +1498,7 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!(r#"weaver_torrent_session_peers_named_total{{{ROUTE},source="dht"}} 61"#),
         format!(r#"weaver_torrent_session_connected_peers{{{ROUTE},transport="tcp"}} 4"#),
         format!(r#"weaver_torrent_session_connected_peers{{{ROUTE},transport="utp"}} 2"#),
+        format!(r#"weaver_torrent_session_connected_peers{{{ROUTE},transport="rtc"}} 1"#),
         format!("weaver_torrent_session_connected_seeders{{{ROUTE}}} 3"),
         format!("weaver_torrent_session_piece_steals_total{{{ROUTE}}} 8"),
         format!("weaver_torrent_session_peers_dropped_untracked_total{{{ROUTE}}} 9"),

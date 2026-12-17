@@ -472,7 +472,9 @@ impl PeerKinds {
             } else {
                 kinds.incoming += 1;
             }
-            if peer.encryption != weaver_torrent::Encryption::None {
+            if peer.connection.capabilities().encrypted
+                || peer.encryption != weaver_torrent::Encryption::None
+            {
                 kinds.encrypted += 1;
             }
         }

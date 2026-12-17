@@ -506,8 +506,7 @@ pub struct SessionSeries {
     pub limiter: network::LimiterSnapshot,
     /// What it asked of its trackers, counted since it opened.
     pub trackers: tracker::TrackerSnapshot,
-    /// Its connected peers over TCP, then over uTP, and how many of them
-    /// are seeds.
+    /// Its connected peers by transport and how many are seeds.
     pub connected: ConnectedPeers,
     /// Pieces its connections took from slower peers.
     pub piece_steals: u64,
@@ -527,6 +526,7 @@ pub struct ConnectedPeers {
     pub tcp: u32,
     pub utp: u32,
     pub i2p: u32,
+    pub rtc: u32,
     pub seeders: u32,
 }
 
@@ -588,6 +588,7 @@ impl SessionSeries {
                 tcp: peers.live_tcp,
                 utp: peers.live_utp,
                 i2p: peers.live_i2p,
+                rtc: peers.live_rtc,
                 seeders: peers.live_seeders,
             },
             piece_steals: peers.steals.into(),

@@ -4892,7 +4892,11 @@ fn peer_flags(peer: &PeerInfo) -> (String, String) {
         (peer.sources.contains(PeerSourceFlag::Dht), 'H', "from DHT"),
         (peer.sources.contains(PeerSourceFlag::Pex), 'X', "from PEX"),
         (peer.sources.contains(PeerSourceFlag::Lsd), 'L', "from LSD"),
-        (peer.encryption == Encryption::Rc4, 'E', "encrypted"),
+        (
+            peer.connection.capabilities().encrypted || peer.encryption == Encryption::Rc4,
+            'E',
+            "encrypted",
+        ),
         (
             peer.encryption == Encryption::HeaderOnly,
             'e',

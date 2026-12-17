@@ -1696,8 +1696,8 @@ fn sample_trackers() -> weaver_server_core::torrents::metrics::tracker::TrackerS
     let (http, udp) = (TrackerKind::Http as usize, TrackerKind::Udp as usize);
     trackers.announces[http][AnnounceEvent::Started as usize][TrackerResult::Ok as usize] = 70;
     trackers.announces[udp][AnnounceEvent::Periodic as usize][TrackerResult::Timeout as usize] = 71;
-    trackers.announce_nanos = [2_500_000_000, 30_000_000_000];
-    trackers.peers = [72, 73];
+    trackers.announce_nanos = [2_500_000_000, 30_000_000_000, 0];
+    trackers.peers = [72, 73, 0];
     trackers
 }
 
@@ -1957,6 +1957,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             tcp: 4,
             utp: 2,
             i2p: 0,
+            rtc: 1,
             seeders: 3,
         },
         piece_steals: 8,
