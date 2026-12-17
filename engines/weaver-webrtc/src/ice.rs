@@ -21,7 +21,7 @@ mod tests;
 
 pub struct SentOffer {
     pub description: Description,
-    early: Vec<(Allowed, String)>,
+    early: Vec<(Allowed, String, u32)>,
 }
 impl SentOffer {
     pub fn new(description: Description) -> Self {
@@ -53,11 +53,13 @@ impl SentOffer {
         let Some((our, their)) = m.username.and_then(|u| u.split_once(':')) else {
             return false;
         };
+        let Some(priority) = m.priority else {
+            return false;
+        };
         if m.kind != 1
             || our != self.description.ufrag
             || !crate::sdp::token(their, 4)
             || m.controlling != Some(false)
-            || m.priority.is_none()
             || m.nominate
         {
             return false;
@@ -66,11 +68,11 @@ impl SentOffer {
             stun::unknown_attributes(out, tx, &self.description.password, &m.unknown);
             return true;
         }
-        if !self.early.iter().any(|(a, _)| *a == from) {
+        if !self.early.iter().any(|(a, _, _)| *a == from) {
             if self.early.len() >= MAX_PAIRS {
                 return false;
             }
-            self.early.push((from, their.into()));
+            self.early.push((from, their.into(), priority));
         }
         stun::reply(out, tx, from.addr(), &self.description.password);
         true
@@ -79,6 +81,7 @@ impl SentOffer {
 
 struct Pair {
     addr: Allowed,
+    remote_priority: u32,
     attempt: u8,
     due: Instant,
     pending: Option<(Tx, bool)>,
@@ -153,24 +156,59 @@ impl Ice {
             admitted: false,
         };
         // Triggered checks need a slot even when the SDP fills the checklist.
-        for (addr, user) in early {
-            if user == this.remote.ufrag && permit(addr.addr()) {
-                this.add(addr, now);
+        for (addr, user, priority) in early {
+            if user == this.remote.ufrag
+                && permit(addr.addr())
+                && let Some(i) = this.add(addr, priority, now)
+            {
+                this.trigger(i, now);
             }
         }
         for i in 0..this.remote.candidates.len() {
-            if let Some(a) = Allowed::check(this.remote.candidates[i].address, &permit) {
-                this.add(a, now);
+            let candidate = &this.remote.candidates[i];
+            let priority = candidate.priority;
+            if let Some(a) = Allowed::check(candidate.address, &permit)
+                && let Some(index) = this.add(a, priority, now)
+            {
+                // An advertised address can also have sent an early check.
+                this.pairs[index].remote_priority = priority;
             }
         }
         this
     }
-    fn add(&mut self, addr: Allowed, now: Instant) -> Option<usize> {
+    // RFC 8445 §6.1.2.3. Each checklist has one local socket.
+    // For an unadvertised socket use the priority we send in checks.
+    fn priority(&self, pair: &Pair) -> u64 {
+        let local = self
+            .local
+            .candidates
+            .first()
+            .map_or(stun::REFLEXIVE_PRIORITY, |c| c.priority);
+        let remote = pair.remote_priority;
+        let (g, d) = if self.controlling {
+            (local, remote)
+        } else {
+            (remote, local)
+        };
+        (u64::from(g.min(d).min(i32::MAX as u32)) << 32)
+            + 2 * u64::from(g.max(d))
+            + u64::from(g > d)
+    }
+    fn best_valid(&self, now: Instant) -> Option<usize> {
+        self.pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.valid(now))
+            .min_by_key(|(_, p)| std::cmp::Reverse(self.priority(p)))
+            .map(|(i, _)| i)
+    }
+    fn add(&mut self, addr: Allowed, remote_priority: u32, now: Instant) -> Option<usize> {
         if let Some(i) = self.pairs.iter().position(|p| p.addr == addr) {
             return Some(i);
         }
         let pair = Pair {
             addr,
+            remote_priority,
             attempt: 0,
             due: now,
             pending: None,
@@ -221,7 +259,7 @@ impl Ice {
         if self.chosen.is_some() {
             return self.selected(now);
         }
-        self.pairs.iter().find(|p| p.valid(now)).map(|p| p.addr)
+        self.best_valid(now).map(|i| self.pairs[i].addr)
     }
     fn choose(&mut self, i: usize, now: Instant) {
         if self.chosen == Some(i) || !self.pairs[i].valid(now) {
@@ -302,7 +340,7 @@ impl Ice {
         }
         if self.controlling
             && self.chosen.is_none()
-            && let Some(i) = self.pairs.iter().position(|p| p.valid(now))
+            && let Some(i) = self.best_valid(now)
         {
             let all = self.pairs.iter().all(|p| p.attempt > 0 || p.valid(now));
             if all || now >= self.nominate_at {
@@ -318,7 +356,7 @@ impl Ice {
                     && !p.valid(now)
                     && p.attempt < 7
             })
-            .min_by_key(|(_, p)| (p.attempt != 0, p.due))
+            .min_by_key(|(_, p)| (p.attempt != 0, p.due, std::cmp::Reverse(self.priority(p))))
             .map(|(i, p)| (i, p.due, false))
     }
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
@@ -422,7 +460,7 @@ impl Ice {
             {
                 return Binding::Dropped;
             }
-            if let Some(controlling) = m.controlling {
+            if let (Some(controlling), Some(priority)) = (m.controlling, m.priority) {
                 if controlling == self.controlling {
                     if controlling == (self.tie >= m.tie) {
                         stun::role_conflict(out, tx, &self.local.password);
@@ -430,7 +468,7 @@ impl Ice {
                     }
                     self.switch_role(now);
                 }
-                let Some(i) = self.add(addr, now) else {
+                let Some(i) = self.add(addr, priority, now) else {
                     return Binding::Dropped;
                 };
                 self.trigger(i, now);

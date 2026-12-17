@@ -253,6 +253,45 @@ fn early_check_requires_matching_credentials_and_does_not_grant_consent() {
     assert_eq!(ice.check(&mut out, now), Some(candidate(2)));
 }
 #[test]
+fn pair_priority_changes_with_the_controlling_role() {
+    let now = Instant::now();
+    let (mut ice, _) = pair(now);
+    ice.local.candidates[0].priority = 42;
+    ice.pairs[0].remote_priority = 17;
+    assert_eq!(ice.priority(&ice.pairs[0]), (17u64 << 32) + 85);
+    ice.switch_role(now);
+    assert_eq!(ice.priority(&ice.pairs[0]), (17u64 << 32) + 84);
+    ice.pairs[0].remote_priority = 42;
+    assert_eq!(ice.priority(&ice.pairs[0]), (42u64 << 32) + 84);
+}
+
+#[test]
+fn triggered_check_runs_first_but_higher_priority_pair_wins_nomination() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now);
+    let mut offer = SentOffer::new(a.local);
+    let (mut check, mut response) = (vec![], vec![]);
+    b.check(&mut check, now).unwrap();
+    // The peer-reflexive address arrives before the higher-priority
+    // advertised host. Both respond before regular nomination.
+    assert!(offer.early(&check, candidate(3), &mut response, &a.budget, now));
+    let mut ice = Ice::new(offer, b.local, true, [3; 32], now, Arc::default(), |_| true);
+    for (i, addr) in [candidate(3), candidate(2)].into_iter().enumerate() {
+        let at = now + PACE * i as u32;
+        assert_eq!(ice.check(&mut check, at), Some(addr));
+        let tx = stun::transaction(&check).unwrap();
+        stun::reply(&mut response, tx, candidate(1).addr(), &ice.remote.password);
+        ice.receive(&response, addr, at, &mut check);
+    }
+    assert_eq!(ice.check(&mut check, now + PACE * 2), Some(candidate(2)));
+    assert!(
+        stun::authenticate(&check, &ice.remote.password)
+            .unwrap()
+            .nominate
+    );
+}
+
+#[test]
 fn expired_consent_transaction_cannot_extend_a_later_grant() {
     let now = Instant::now();
     let (mut a, b) = pair(now);
@@ -287,7 +326,7 @@ fn full_checklist_allows_rebinding_only_after_a_fresh_check() {
     let now = Instant::now();
     let (a, mut b) = pair(now);
     for i in 2..=16 {
-        b.add(candidate(i), now).unwrap();
+        b.add(candidate(i), 1, now).unwrap();
     }
     b.pairs[0].consent = Some(now + EXPIRY);
     b.choose(0, now);
@@ -320,7 +359,7 @@ fn full_checklist_allows_rebinding_only_after_a_fresh_check() {
 fn late_success_does_not_change_an_in_flight_nomination() {
     let now = Instant::now();
     let (mut a, b) = pair(now);
-    a.add(candidate(3), now);
+    a.add(candidate(3), 1, now);
     let mut out = vec![];
     let mut reply = vec![];
     assert_eq!(a.check(&mut out, now), Some(candidate(2)));
@@ -351,9 +390,9 @@ fn new_pairs_precede_retries_and_unanswered_checks_stop() {
     let now = Instant::now();
     let (mut a, _) = pair(now);
     for i in 3..=17 {
-        a.add(candidate(i), now);
+        a.add(candidate(i), 1, now);
     }
-    assert!(a.add(candidate(18), now).is_none());
+    assert!(a.add(candidate(18), 1, now).is_none());
     let mut out = Vec::new();
     for i in 0..16 {
         let at = now + PACE * i;

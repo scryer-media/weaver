@@ -4,6 +4,7 @@ use aws_lc_rs::hmac;
 use std::net::{IpAddr, SocketAddr};
 
 pub type Tx = [u8; 12];
+pub(crate) const REFLEXIVE_PRIORITY: u32 = 0x6eff_ffff;
 const COOKIE: [u8; 4] = 0x2112a442u32.to_be_bytes();
 const XOR: u32 = 0x5354554e;
 const INTEGRITY: u16 = 8;
@@ -158,7 +159,7 @@ pub(crate) fn request(
     start(buf, 1, tx);
     attr(buf, 6, user.as_bytes());
     if let Some((controlling, tie)) = role {
-        attr(buf, 0x24, &0x6effffffu32.to_be_bytes());
+        attr(buf, 0x24, &REFLEXIVE_PRIORITY.to_be_bytes());
         attr(
             buf,
             if controlling { 0x802a } else { 0x8029 },

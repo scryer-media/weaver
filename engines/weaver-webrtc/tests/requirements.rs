@@ -1077,7 +1077,12 @@ fn ice_and_consent_references() {
             (
                 "8445 §6.1.2.3",
                 "Calculate full local and remote pair priorities",
-                Gap("Remote candidate ordering alone does not test pair-priority arithmetic"),
+                Unit("pair_priority_changes_with_the_controlling_role"),
+            ),
+            (
+                "8445 §8.1.1",
+                "Nominate the highest-priority valid pair after triggered checks",
+                Unit("triggered_check_runs_first_but_higher_priority_pair_wins_nomination"),
             ),
             (
                 "8445 §7.3.2",
