@@ -1972,9 +1972,30 @@ async fn hybrid_added_by_each_hash(name: &str, v2_first: bool) -> anyhow::Result
     handle.wait_until_initialized().await?;
     session.pause(&handle).await?;
 
-    let queries = all_heard_once_stopped(&session, &mut heard).await;
-    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
+    // The announces read are those up to the two `stopped`s asserted: the
+    // ended v1 add's, and the v2 add's under its v2 hash. Each `stopped` is
+    // waited for itself, then whatever else the session sends as it stops.
     let b_peer = "b".repeat(20);
+    let first_of_b = |queries: &[String]| {
+        queries
+            .iter()
+            .find(|query| param(query, "peer_id") == Some(b_peer.as_str()))
+            .and_then(|first| param(first, "info_hash"))
+            .map(str::to_owned)
+    };
+    let stopped = |events: Vec<String>| events.last().is_some_and(|event| event == "stopped");
+    let mut queries = Vec::new();
+    loop {
+        if let Some(under_v2) = first_of_b(&queries)
+            && stopped(events_of(&queries, b'a', None))
+            && stopped(events_of(&queries, b'b', Some(&under_v2)))
+        {
+            break;
+        }
+        queries.push(heard.recv().await.context("the tracker stopped")?);
+    }
+    queries.extend(all_heard_once_stopped(&session, &mut heard).await);
+    assert_eq!(events_of(&queries, b'a', None), ["started", "stopped"]);
     let first = queries
         .iter()
         .find(|query| param(query, "peer_id") == Some(b_peer.as_str()))
