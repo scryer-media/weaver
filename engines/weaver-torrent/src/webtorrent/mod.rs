@@ -25,10 +25,12 @@
 //!    tracker's other peers are made handles.
 //! 3. A data-channel link: each opened channel a [`Link`] whose `peer` is
 //!    its [`PeerHandle::Rtc`], dialled by [`PeerTransport::dial`] and handed
-//!    to the session's accept task as an incoming link. It needs a
-//!    `ConnectionKind` of its own, which the server's views, metrics and API
-//!    types match on, and a slot in the dial plan, which races transports by
-//!    that kind.
+//!    to the session's accept task as an incoming link, as the I2P
+//!    transport's are ([`crate::i2p`]): its connector slot is
+//!    `StreamConnector::transport(ConnectionKind::Rtc)`, its accepts a
+//!    [`crate::listen::Accept`] of kind `Rtc` spawned beside the listeners,
+//!    and its `ConnectionKind::Rtc` row of the kind table already says how a
+//!    link of the kind is timed and encrypted.
 //! 4. ICE candidates limited to the torrent's saved route: the local
 //!    candidates gathered only from the route's leg, and no STUN or TURN
 //!    server but one the route reaches, so no host address leaks into an

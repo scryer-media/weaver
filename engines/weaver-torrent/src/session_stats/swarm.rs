@@ -235,6 +235,7 @@ impl CloseReason {
             Error::Timeout(_) | Error::ConnectTimeout(_) => Self::Timeout,
             Error::TcpConnect(_)
             | Error::UtpConnect(_)
+            | Error::I2pConnect(_)
             | Error::Connect { .. }
             | Error::TlsConnect(_) => Self::ConnectFailed,
             Error::Read(_)

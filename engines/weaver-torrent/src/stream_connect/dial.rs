@@ -126,7 +126,7 @@ impl<'a> Tally<'a> {
         Self { stat, expired }
     }
 
-    async fn count<R, E: Failed>(
+    pub(crate) async fn count<R, E: Failed>(
         self,
         connect: impl Future<Output = std::result::Result<R, E>>,
     ) -> std::result::Result<R, E> {

@@ -245,6 +245,8 @@ pub(crate) struct StreamConnectorArgs {
     pub ipv4_only: bool,
     pub socket_factory: Arc<dyn SocketFactory>,
     pub encryption: EncryptionPolicy,
+    /// The session's I2P transport, when its route has an I2P endpoint.
+    pub i2p: Option<Arc<crate::i2p::I2pTransport>>,
 }
 
 #[cfg(test)]
@@ -259,6 +261,7 @@ impl StreamConnectorArgs {
             ipv4_only: false,
             socket_factory,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         }
     }
 }
@@ -278,7 +281,7 @@ gen_stats!(SingleStatAtomic SingleStatSnapshot, [
 ], []);
 
 // How a failed attempt ended, as its error says.
-enum Failure {
+pub(crate) enum Failure {
     Refused,
     TimedOut,
     Unreachable,
@@ -296,7 +299,7 @@ fn is_unreachable(error: &std::io::Error) -> bool {
     )
 }
 
-trait Failed {
+pub(crate) trait Failed {
     fn failure(&self) -> Failure;
 }
 
@@ -409,6 +412,7 @@ impl serde::Serialize for ConnectStatsSnapshot {
 pub(crate) struct StreamConnector {
     tcp: TcpDialer,
     utp: UtpDialer,
+    i2p: Option<Arc<crate::i2p::I2pTransport>>,
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
     // The session's encryption, as `policy_code` writes it: a change of the
@@ -456,6 +460,7 @@ impl StreamConnector {
                 rebind: config.utp_rebind,
                 sockets: config.socket_factory,
             },
+            i2p: config.i2p,
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
             encryption: AtomicU8::new(policy_code(config.encryption)),
@@ -778,8 +783,17 @@ impl StreamConnector {
         match kind {
             ConnectionKind::Tcp => &self.tcp,
             ConnectionKind::Utp => &self.utp,
-            ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
+            ConnectionKind::I2p => match &self.i2p {
+                Some(i2p) => &**i2p,
+                None => &dial::Absent,
+            },
+            ConnectionKind::Rtc => &dial::Absent,
         }
+    }
+
+    /// The session's I2P transport, when its route has I2P.
+    pub fn i2p(&self) -> Option<&Arc<crate::i2p::I2pTransport>> {
+        self.i2p.as_ref()
     }
 }
 
@@ -927,6 +941,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: sockets,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         })
         .await
         .unwrap()
@@ -1008,6 +1023,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: sockets,
             encryption: EncryptionPolicy::Disabled,
+            i2p: None,
         })
         .await
         .unwrap()
@@ -1766,6 +1782,7 @@ mod tests {
             ipv4_only: false,
             socket_factory: Arc::new(Dialed(tx)),
             encryption,
+            i2p: None,
         })
         .await
         .unwrap();

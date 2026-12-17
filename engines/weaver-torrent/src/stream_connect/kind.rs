@@ -210,7 +210,7 @@ const I2P: Row = Row {
         sends_yourip: false,
     },
     listen_task: "i2p_listen",
-    listen_span: |parent, addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", ?addr, tls),
+    listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
 };
 
 // A data channel is encrypted by DTLS, so it takes no MSE.

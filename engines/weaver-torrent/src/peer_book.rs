@@ -24,7 +24,7 @@ use crate::peer_handle::{BookKey, PeerHandle};
 /// The SHA-256 hash of an I2P destination: what a `.b32.i2p` name encodes,
 /// and what an I2P tracker's compact peer entry carries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct I2pHash(pub [u8; 32]);
+pub struct I2pHash(pub [u8; 32]);
 
 // What a peer is reached at is never written whole: a log names its kind.
 impl std::fmt::Debug for I2pHash {

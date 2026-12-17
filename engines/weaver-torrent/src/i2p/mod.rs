@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! I2P peers: dialled and accepted through the route's [`I2pEndpoint`],
+//! never by the engine itself. A peer is named by its
+//! [`PeerHandle::I2p`] in the session's peer book, which holds the hash of
+//! its destination.
+//!
+//! - A dial is made only while the session has a destination of its own.
+//! - A link to or from our own destination is dropped (libtorrent 2.0
+//!   `peer_list::add_i2p_peer` never lists it, src/peer_list.cpp:709-713).
+//! - A link lives only as long as the destination it was made under: a new
+//!   one (a new generation of [`I2pEndpoint::local`]) ends every link of
+//!   the one before.
+//! - What the peer model does with an I2P peer (not saved, never gossiped
+//!   over ut_pex, never holepunched, outside the IP filter and the
+//!   per-host limits) is its [`crate::peer_handle::Standing`] row.
+
+#[cfg(test)]
+pub(crate) mod fake;
+
+use std::io::{self, IoSliceMut};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use futures::future::BoxFuture;
+use tokio::io::{AsyncRead, ReadBuf};
+use tokio::sync::watch;
+use tracing::debug;
+
+use crate::Error;
+use crate::network::{I2pEndpoint, I2pHash, I2pLocal};
+use crate::peer_book::{Endpoint, PeerBook};
+use crate::peer_handle::{Network, PeerHandle};
+use crate::stream_connect::{ConnectionKind, Link, PeerTransport, Tally, Transports};
+use crate::type_aliases::BoxAsyncReadVectored;
+use crate::vectored_traits::AsyncReadVectored;
+
+/// The session's I2P transport: its outgoing links, and the acceptor of
+/// its incoming ones.
+pub(crate) struct I2pTransport {
+    endpoint: Arc<dyn I2pEndpoint>,
+    book: Arc<PeerBook>,
+    local: watch::Receiver<Option<I2pLocal>>,
+}
+
+impl std::fmt::Debug for I2pTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("I2pTransport")
+            .field("local", &*self.local.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl I2pTransport {
+    pub fn new(endpoint: Arc<dyn I2pEndpoint>, book: Arc<PeerBook>) -> Self {
+        let local = endpoint.local();
+        Self {
+            endpoint,
+            book,
+            local,
+        }
+    }
+
+    /// This side of the session now.
+    pub fn local(&self) -> Option<I2pLocal> {
+        self.local.borrow().clone()
+    }
+
+    /// The handle of the peer at `hash`, entered in the book; None for our
+    /// own destination, and when the book has no room.
+    pub fn intern(&self, hash: I2pHash) -> Option<PeerHandle> {
+        if self.local.borrow().as_ref().is_some_and(|l| l.hash == hash) {
+            return None;
+        }
+        self.book.intern(Endpoint::I2p(hash))
+    }
+
+    /// The acceptor of the links peers open to our destination.
+    pub fn acceptor(self: &Arc<Self>) -> I2pAcceptor {
+        I2pAcceptor(Arc::clone(self))
+    }
+
+    // A link over `read` and `write`, ended with the destination it was made
+    // under.
+    fn link(
+        &self,
+        peer: PeerHandle,
+        generation: u64,
+        read: BoxAsyncReadVectored,
+        write: crate::type_aliases::BoxAsyncWrite,
+    ) -> Link {
+        let read = Box::new(Generational::new(read, self.local.clone(), generation));
+        Link::new(ConnectionKind::I2p, peer, read, write, None)
+    }
+}
+
+impl PeerTransport for I2pTransport {
+    // An I2P peer, while we have a destination to dial from.
+    fn may_dial(&self, to: PeerHandle, _transports: Transports) -> bool {
+        to.network() == Some(Network::I2p) && self.local.borrow().is_some()
+    }
+
+    fn ready(&self) -> bool {
+        self.local.borrow().is_some()
+    }
+
+    fn dial<'a>(
+        &'a self,
+        to: PeerHandle,
+        tally: Tally<'a>,
+    ) -> BoxFuture<'a, crate::Result<Option<Link>>> {
+        Box::pin(async move {
+            let Some(Endpoint::I2p(hash)) = self.book.endpoint(to) else {
+                return Ok(None);
+            };
+            let Some(local) = self.local() else {
+                return Ok(None);
+            };
+            if local.hash == hash {
+                return Err(Error::ConnectingToOurselves);
+            }
+            let (read, write) = tally
+                .count(self.endpoint.connect(hash))
+                .await
+                .map_err(Error::I2pConnect)?;
+            debug!(%to, "connected over I2P");
+            Ok(Some(self.link(to, local.generation, read, write)))
+        })
+    }
+}
+
+/// Takes the links peers open to our destination.
+pub(crate) struct I2pAcceptor(Arc<I2pTransport>);
+
+impl crate::listen::Accept for I2pAcceptor {
+    const KIND: ConnectionKind = ConnectionKind::I2p;
+
+    async fn accept(&self) -> anyhow::Result<Link> {
+        loop {
+            let ((read, write), from) = self.0.endpoint.accept().await?;
+            let Some(local) = self.0.local() else {
+                debug!("an I2P link came with no destination of ours; closing it");
+                continue;
+            };
+            let Some(peer) = self.0.intern(from) else {
+                debug!("closing an I2P link from ourselves, or past the peer book's bound");
+                continue;
+            };
+            return Ok(self.0.link(peer, local.generation, read, write));
+        }
+    }
+}
+
+/// A link's reading half, which ends once the session's destination is no
+/// longer the one it was made under.
+struct Generational {
+    inner: BoxAsyncReadVectored,
+    ended: BoxFuture<'static, ()>,
+}
+
+impl Generational {
+    fn new(
+        inner: BoxAsyncReadVectored,
+        mut local: watch::Receiver<Option<I2pLocal>>,
+        generation: u64,
+    ) -> Self {
+        let ended = Box::pin(async move {
+            let _ = local
+                .wait_for(|l| l.as_ref().map(|l| l.generation) != Some(generation))
+                .await;
+        });
+        Self { inner, ended }
+    }
+
+    fn ended(&mut self, cx: &mut Context<'_>) -> bool {
+        self.ended.as_mut().poll(cx).is_ready()
+    }
+}
+
+fn gone() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "the I2P destination the link was made under is gone",
+    )
+}
+
+impl AsyncRead for Generational {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.ended(cx) {
+            return Poll::Ready(Err(gone()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncReadVectored for Generational {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if self.ended(cx) {
+            return Poll::Ready(Err(gone()));
+        }
+        Pin::new(&mut self.inner).poll_read_vectored(cx, vec)
+    }
+}
+
+#[cfg(test)]
+mod tests;

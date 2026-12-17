@@ -312,17 +312,29 @@ impl Session {
     ) {
         let addr = listening.addr;
         for acceptor in listening.acceptors() {
-            let kind = acceptor.kind();
-            let this = self.clone();
-            self.spawn_on_swarm(
-                kind.listen_span(self.rs(), addr, tls),
-                kind.listen_task(),
-                async move {
-                    this.task_listener(acceptor, tls, max_pending_incoming_handshake_checks)
-                        .await
-                },
-            );
+            self.spawn_acceptor(acceptor, addr, tls, max_pending_incoming_handshake_checks);
         }
+    }
+
+    /// Accepts on one acceptor; `addr` is its socket's, which a kind with no
+    /// address leaves out of its span.
+    pub(super) fn spawn_acceptor(
+        self: &Arc<Self>,
+        acceptor: Box<dyn PeerAcceptor>,
+        addr: std::net::SocketAddr,
+        tls: bool,
+        max_pending_incoming_handshake_checks: usize,
+    ) {
+        let kind = acceptor.kind();
+        let this = self.clone();
+        self.spawn_on_swarm(
+            kind.listen_span(self.rs(), addr, tls),
+            kind.listen_task(),
+            async move {
+                this.task_listener(acceptor, tls, max_pending_incoming_handshake_checks)
+                    .await
+            },
+        );
     }
 
     async fn task_listener(

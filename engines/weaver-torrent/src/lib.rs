@@ -71,6 +71,7 @@ mod off_shard;
     expect(dead_code, reason = "no transport holds a peer without an address yet")
 )]
 mod peer_book;
+mod i2p;
 mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;
