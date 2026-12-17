@@ -101,6 +101,21 @@ impl ChaChaPoly {
         Ok(())
     }
 
+    /// Seal a subslice in place. The caller appends the tag and must supply
+    /// a unique nonce for each use of this key.
+    pub(crate) fn seal_detached(
+        &self,
+        nonce: [u8; 12],
+        aad: &[u8],
+        data: &mut [u8],
+    ) -> Result<aead::Tag, CryptoError> {
+        Ok(self.0.seal_in_place_separate_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad),
+            data,
+        )?)
+    }
+
     /// Wipes the buffer on failure, including any unauthenticated plaintext.
     pub fn open(&self, nonce: [u8; 12], aad: &[u8], data: &mut Vec<u8>) -> Result<(), CryptoError> {
         match self.0.open_in_place(
@@ -207,6 +222,12 @@ impl SymmetricState {
         self.counter += 1;
         self.hash = next;
         Ok(())
+    }
+
+    /// Derive the additional symmetric key without exporting the chaining key.
+    pub(crate) fn ask_master(&self) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        self.key.as_ref().ok_or(CryptoError)?;
+        hkdf_sha256(&self.chain[..], &[], b"ask")
     }
 
     /// Initiator-to-responder key followed by responder-to-initiator key.

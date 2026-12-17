@@ -6757,6 +6757,7 @@ dependencies = [
  "dsa",
  "ed25519-dalek",
  "fiat-crypto 0.3.0",
+ "flate2",
  "hex",
  "rsa",
  "siphasher",
@@ -6767,6 +6768,8 @@ dependencies = [
 name = "weaver-i2p-router"
 version = "0.18.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
  "bytes",
  "thiserror 2.0.21",
  "tokio",

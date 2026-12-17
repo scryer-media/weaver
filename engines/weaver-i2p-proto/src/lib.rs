@@ -12,10 +12,13 @@
 
 pub mod cipher;
 pub mod elligator;
+pub mod frame;
 pub mod i2np;
 mod ids;
 pub mod noise;
+pub mod ntcp2;
 pub mod record;
+pub mod router_store;
 pub mod signature;
 pub mod su3;
 

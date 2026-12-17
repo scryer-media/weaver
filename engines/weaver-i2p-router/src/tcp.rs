@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! NTCP2 links for a single route generation. Operations are futures polled
+//! by the owning driver. No per-link tasks and no direct network access.
+
+mod handshake;
+mod link;
+#[cfg(test)]
+mod pipe;
+mod record;
+#[cfg(test)]
+mod tests;
+mod traffic;
+mod worker;
+
+pub use handshake::{Accepted, Entropy, Incoming};
+pub use link::Link;
+
+use crate::{
+    Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteKey, Routed, RouterHash, RouterNet,
+    Stream,
+    budget::{Budget, Charge, Class},
+};
+use bytes::Bytes;
+use std::{
+    collections::{HashSet, VecDeque},
+    future::Future,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use traffic::Meter;
+use weaver_i2p_proto::{frame, noise::X25519, ntcp2};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid router limits")]
+    Limits,
+    #[error("route unavailable or changed")]
+    Route,
+    #[error("no usable TCP address")]
+    Address,
+    #[error("invalid router record or signature")]
+    Signature,
+    #[error("router identity mismatch")]
+    Identity,
+    #[error("router network mismatch")]
+    Network,
+    #[error("invalid router clock or record date")]
+    Date,
+    #[error("handshake replay")]
+    Replay,
+    #[error("premature data during TCP handshake")]
+    EarlyData,
+    #[error("link admission limit reached")]
+    Busy,
+    #[error("verification unavailable")]
+    Worker,
+    #[error("TCP link closed")]
+    Closed,
+    #[error("TCP handshake expired")]
+    Expired,
+    #[error("TCP I/O failed")]
+    Io(std::io::ErrorKind),
+    #[error(transparent)]
+    Budget(#[from] crate::budget::Error),
+    #[error(transparent)]
+    Handshake(#[from] ntcp2::Error),
+    #[error("invalid NTCP2 frame ({0:?})")]
+    Frame(#[from] frame::Error),
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.kind())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub links: u16,
+    pub inbound_kib: Option<u32>,
+    pub outbound_kib: Option<u32>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            links: 64,
+            inbound_kib: None,
+            outbound_kib: None,
+        }
+    }
+}
+
+struct Route {
+    caps: watch::Receiver<Capabilities>,
+    generation: Generation,
+    key: RouteKey,
+}
+
+impl Route {
+    fn check(&self) -> Result<()> {
+        let caps = self.caps.borrow();
+        if caps.generation != self.generation
+            || caps.route != Some(self.key)
+            || self.caps.has_changed().is_err()
+        {
+            return Err(Error::Route);
+        }
+        Ok(())
+    }
+
+    fn take<T>(&self, item: Routed<T>) -> Result<T> {
+        self.check()?;
+        if item.generation != self.generation {
+            return Err(Error::Route);
+        }
+        Ok(item.value)
+    }
+
+    async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
+        self.check()?;
+        let mut watch = self.caps.clone();
+        tokio::select! {
+            biased;
+            _ = watch.wait_for(|c| c.generation != self.generation || c.route != Some(self.key)) => Err(Error::Route),
+            result = op => {self.check()?; result}
+        }
+    }
+}
+
+/// The generation and both byte meters follow every link.
+struct Shared {
+    route: Route,
+    budget: Budget,
+    input: Meter,
+    output: Meter,
+}
+
+pub struct Tcp {
+    shared: Arc<Shared>,
+    net: Arc<dyn RouterNet>,
+    workers: worker::Workers,
+    network: u8,
+    local: Bytes,
+    hash: RouterHash,
+    key: X25519,
+    incoming: [Option<ntcp2::Target>; 2],
+    slots: Arc<Semaphore>,
+    admission: Mutex<Admission>,
+    _control: Charge,
+}
+
+// Rate-limit before admitting expensive work. Keep every accepted X through
+// the full +/-60 second timestamp window. Never evict a live replay entry.
+const PER_SECOND: usize = 16;
+// Allow for a delayed request body after X and whole-second rounding.
+const WINDOW: Duration = Duration::from_secs(138);
+const REPLAYS: usize = PER_SECOND * (138 + 16);
+
+#[derive(Default)]
+struct Admission {
+    starts: VecDeque<Instant>,
+    seen: HashSet<[u8; 32]>,
+    previous: HashSet<[u8; 32]>,
+    epoch: Option<Instant>,
+}
+
+impl Admission {
+    fn start(&mut self, now: Instant) -> Result<()> {
+        while self
+            .starts
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+        {
+            self.starts.pop_front();
+        }
+        if self.starts.len() >= PER_SECOND {
+            return Err(Error::Busy);
+        }
+        self.starts.push_back(now);
+        Ok(())
+    }
+
+    fn remember(&mut self, x: [u8; 32], now: Instant) -> Result<()> {
+        let elapsed = now.saturating_duration_since(*self.epoch.get_or_insert(now));
+        if elapsed >= WINDOW {
+            self.previous.clear();
+            if elapsed >= 2 * WINDOW {
+                self.seen.clear();
+            } else {
+                std::mem::swap(&mut self.seen, &mut self.previous);
+            }
+            self.epoch = Some(now);
+        }
+        if self.seen.len() >= REPLAYS {
+            return Err(Error::Busy);
+        }
+        if self.previous.contains(&x) || !self.seen.insert(x) {
+            return Err(Error::Replay);
+        }
+        Ok(())
+    }
+}
+
+fn wall(env: &impl Env) -> Result<u64> {
+    env.wall()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Date)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| Error::Date)
+}
+
+fn seconds(env: &impl Env) -> Result<u32> {
+    (wall(env)?.saturating_add(500) / 1000)
+        .try_into()
+        .map_err(|_| Error::Date)
+}
+
+impl Tcp {
+    /// Only the route for which this identity was committed can use it.
+    pub async fn new(
+        net: Arc<dyn RouterNet>,
+        route: RouteKey,
+        env: &impl Env,
+        budget: Budget,
+        limits: Limits,
+        local: Bytes,
+        key: X25519,
+    ) -> Result<Self> {
+        #[cfg(not(test))]
+        let network = 2;
+        #[cfg(test)]
+        let network = 77;
+        if !(8..=2000).contains(&limits.links) {
+            return Err(Error::Limits);
+        }
+        if local.len() > ROUTER_INFO_MAX {
+            return Err(Error::Signature);
+        }
+        let caps = net.capabilities();
+        let snapshot = caps.borrow().clone();
+        let route = Route {
+            caps,
+            generation: snapshot.generation,
+            key: route,
+        };
+        route.check()?;
+        let control = budget.charge(Class::Control, 384 * 1024)?;
+        let workers = worker::Workers::new(budget.clone())?;
+        let now = wall(env)?;
+        let public = key.public_key().map_err(|_| Error::Identity)?;
+        let wire = local.clone();
+        let result = route
+            .guard(workers.run(route.generation, 8192, move || {
+                let ri = record::signed(&wire, network, now)?;
+                let hash = record::bind(&ri, &public, None)?;
+                let incoming = record::local(&ri, network, &snapshot)?;
+                Ok((hash, incoming))
+            }))
+            .await?;
+        let (hash, incoming) = route.take(result)?;
+        let shared = Arc::new(Shared {
+            route,
+            budget,
+            input: Meter::new(env.now(), limits.inbound_kib)?,
+            output: Meter::new(env.now(), limits.outbound_kib)?,
+        });
+        Ok(Self {
+            net,
+            network,
+            local,
+            hash,
+            key,
+            incoming,
+            shared,
+            workers,
+            slots: Arc::new(Semaphore::new(usize::from(limits.links))),
+            admission: Mutex::new(Admission::default()),
+            _control: control,
+        })
+    }
+
+    pub fn hash(&self) -> RouterHash {
+        self.hash
+    }
+
+    pub fn accepted_bytes(&self) -> u64 {
+        self.shared.input.bytes.load(Ordering::Relaxed)
+    }
+    pub fn sent_bytes(&self) -> u64 {
+        self.shared.output.bytes.load(Ordering::Relaxed)
+    }
+
+    fn admit(&self, now: Instant) -> Result<(OwnedSemaphorePermit, Charge)> {
+        self.shared.route.check()?;
+        let slot = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let charge = self.shared.budget.charge(Class::Control, 64 * 1024)?;
+        self.admission
+            .lock()
+            .map_err(|_| Error::Worker)?
+            .start(now)?;
+        Ok((slot, charge))
+    }
+}

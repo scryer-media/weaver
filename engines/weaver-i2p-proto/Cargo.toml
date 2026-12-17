@@ -14,6 +14,7 @@ aws-lc-sys = { version = "=0.48.0", default-features = false }
 dsa = { version = "0.7.0", default-features = false }
 ed25519-dalek = { workspace = true }
 fiat-crypto = { version = "0.3.0", default-features = false }
+flate2 = { workspace = true }
 rsa = { workspace = true }
 siphasher = { version = "1.0.5", default-features = false }
 zeroize = { workspace = true }

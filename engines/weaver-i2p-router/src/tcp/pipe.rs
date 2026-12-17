@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Manual interop only. Carry bytes through Podman exec without a host
+//! listener, host DNS lookup, or a routable socket in the test process.
+
+use std::{
+    fs, io,
+    net::SocketAddr,
+    path::Path,
+    pin::Pin,
+    process::Stdio,
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    process::{Child, Command},
+    sync::watch,
+};
+
+use crate::{
+    BoxFuture, Capabilities, Datagrams, Family, FamilyCaps, Generation, Listener, MayOpen,
+    RouteKey, Routed, RouterNet, Stream,
+};
+
+const GENERATION: Generation = Generation(1);
+const HELPER: &str = include_str!("../../tests/interop/pipe.py");
+
+struct Reference {
+    name: &'static str,
+    addr: SocketAddr,
+    container: String,
+    caps: watch::Sender<Capabilities>,
+}
+
+/// Load only the public record and the fixture's sidecar ID. Call from
+/// the blocking setup of the manual test.
+pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
+    let host = match name {
+        "i2pd" => 2,
+        "java" => 3,
+        _ => panic!("expected i2pd or java"),
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/i2p-interop");
+    let container = fs::read_to_string(dir.join("pipe.id")).expect("start the private lab first");
+    let container = container.trim();
+    assert!(container.len() == 64 && container.bytes().all(|b| b.is_ascii_hexdigit()));
+    let info = fs::read(dir.join(format!("{name}.dat"))).expect("missing reference RouterInfo");
+    let reference = Reference {
+        name,
+        addr: SocketAddr::from(([10, 77, 190, host], 19777)),
+        container: container.to_owned(),
+        caps: watch::Sender::new(Capabilities {
+            generation: GENERATION,
+            route: Some(RouteKey([7; 32])),
+            ipv4: Some(FamilyCaps {
+                udp_payload_max: None,
+                inbound: None,
+            }),
+            ipv6: None,
+        }),
+    };
+    (Arc::new(reference), info)
+}
+
+impl RouterNet for Reference {
+    fn capabilities(&self) -> watch::Receiver<Capabilities> {
+        self.caps.subscribe()
+    }
+
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+        Box::pin(async move {
+            if to != self.addr {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            // The passed name selects a hard-coded private endpoint in
+            // the helper too. Never pass an address from the RouterInfo.
+            let mut child = Command::new("podman")
+                .args([
+                    "exec",
+                    "-i",
+                    &self.container,
+                    "python3",
+                    "-c",
+                    HELPER,
+                    self.name,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+            if child.stdout.as_mut().unwrap().read_u8().await? != b'+' {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            Ok(Routed {
+                generation: GENERATION,
+                value: Box::new(Pipe(child)) as Stream,
+            })
+        })
+    }
+
+    fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn udp(&self, _: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+// Keeping the child with the stream bounds the helper to its lifetime.
+// Cancellation during connect also drops the child and closes both pipes.
+struct Pipe(Child);
+
+impl AsyncRead for Pipe {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(self.0.stdout.as_mut().unwrap()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Pipe {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.0.stdin.as_mut().unwrap()).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.0.stdin.as_mut().unwrap()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.0.stdin.as_mut().unwrap()).poll_shutdown(cx)
+    }
+}

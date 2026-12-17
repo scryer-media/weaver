@@ -16,7 +16,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod budget;
 pub mod ports;
+pub mod tcp;
 
 #[cfg(test)]
 mod sim;

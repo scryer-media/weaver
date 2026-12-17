@@ -40,8 +40,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_frame"
+path = "fuzz_targets/i2p_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_i2np"
 path = "fuzz_targets/i2p_i2np.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ntcp2"
+path = "fuzz_targets/i2p_ntcp2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_router_store"
+path = "fuzz_targets/i2p_router_store.rs"
 test = false
 doc = false
 bench = false

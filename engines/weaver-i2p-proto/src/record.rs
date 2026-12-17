@@ -259,6 +259,11 @@ impl<'a> RouterInfo<'a> {
         })
     }
 
+    /// For checking the DatabaseStore key before signature verification.
+    pub(crate) fn hash(&self) -> RouterHash {
+        RouterHash::new(sha256(self.identity))
+    }
+
     /// Run on a verification worker. Freshness, network, transport key and
     /// socket admission checks are required independently by the consumer.
     pub fn verify(self) -> Result<VerifiedRouterInfo<'a>, Error> {
@@ -272,7 +277,7 @@ pub struct VerifiedRouterInfo<'a>(RouterInfo<'a>);
 
 impl<'a> VerifiedRouterInfo<'a> {
     pub fn hash(&self) -> RouterHash {
-        RouterHash::new(sha256(self.0.identity))
+        self.0.hash()
     }
     pub fn encryption_key(&self) -> &'a [u8; 32] {
         self.0.identity.first_chunk().unwrap()

@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::record::I2P;
+use super::*;
+use crate::{AddressSource, FamilyCaps, sim::Simulation};
+use base64::Engine;
+use frame::Block;
+use std::{net::SocketAddr, time::SystemTime};
+use weaver_i2p_proto::{
+    i2np::{Header, Message, MessageType},
+    record::{LocalAddress, LocalRouterInfo},
+    router_store,
+};
+use zeroize::Zeroizing;
+
+const ROUTE: RouteKey = RouteKey([7; 32]);
+
+fn identity(env: &mut impl Env, published: Option<SocketAddr>) -> (Bytes, X25519) {
+    let mut random = Zeroizing::new([[0; 32]; 5]);
+    for value in random.iter_mut() {
+        env.fill(value)
+    }
+    let [secret, iv, seed, padding, enc] = &*random;
+    let key = X25519::new(secret).unwrap();
+    let public = I2P.encode(key.public_key().unwrap());
+    let iv = I2P.encode(&iv[..16]);
+    let host;
+    let port;
+    let mut options: Vec<(&[u8], &[u8])> = vec![];
+    if let Some(addr) = published {
+        host = addr.ip().to_string();
+        port = addr.port().to_string();
+        options.extend_from_slice(&[
+            (b"host", host.as_bytes()),
+            (b"i", iv.as_bytes()),
+            (b"port", port.as_bytes()),
+            (b"pq", b"4"),
+        ]);
+    } else {
+        options.push((b"caps", b"4"));
+    }
+    options.extend_from_slice(&[(b"s", public.as_bytes()), (b"v", b"2")]);
+    let mut buf = [0; ROUTER_INFO_MAX];
+    let caps: &[u8] = if published.is_some() { b"LR" } else { b"HU" };
+    let wire = LocalRouterInfo {
+        published_ms: wall(env).unwrap(),
+        encryption_key: &X25519::new(enc).unwrap().public_key().unwrap(),
+        padding,
+        addresses: &[LocalAddress {
+            cost: 3,
+            transport: b"NTCP2",
+            options: &options,
+        }],
+        options: &[
+            (b"caps", caps),
+            (b"netId", b"77"),
+            (b"router.version", b"0.9.71"),
+        ],
+    }
+    .sign(seed, &mut buf)
+    .unwrap();
+    (Bytes::copy_from_slice(wire), key)
+}
+
+struct Lab;
+impl Env for Lab {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    fn fill(&mut self, bytes: &mut [u8]) {
+        use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+        SystemRandom::new().fill(bytes).unwrap()
+    }
+}
+
+fn exchange(name: &'static str) {
+    let (net, wire) = pipe::peer(name);
+    let mut env = Lab;
+    let (local, key) = identity(&mut env, None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(check_peer(name, net, wire, local, key));
+}
+
+async fn check_peer(
+    name: &'static str,
+    net: Arc<dyn RouterNet>,
+    wire: Vec<u8>,
+    local: Bytes,
+    key: X25519,
+) {
+    let mut env = Lab;
+    let signed = record::signed(&wire, 77, wall(&env).unwrap()).unwrap();
+    let peer = signed.hash();
+    let endpoint = record::dial(&signed, 77, &net.capabilities().borrow()).unwrap();
+    assert_eq!(endpoint.target.version, 4);
+    let tcp = Tcp::new(
+        net,
+        ROUTE,
+        &env,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        local,
+        key,
+    )
+    .await
+    .unwrap();
+    let random = Entropy::draw(&mut env);
+    let mut link = tcp.connect(&env, wire.into(), random).await.unwrap();
+    assert_eq!(link.peer(), peer);
+    eprintln!("{name} authenticated SessionCreated with ML-KEM-768");
+    let mut id = [0; 4];
+    env.fill(&mut id);
+    let request = router_store::lookup(
+        peer,
+        tcp.hash(),
+        u32::from_be_bytes(id),
+        wall(&env).unwrap() + 60_000,
+    )
+    .unwrap();
+    link.queue(&[Block::I2np(&request)]).unwrap();
+    link.flush(&env).await.unwrap();
+    loop {
+        let response = link
+            .receive(&env, |blocks| {
+                let mut info = None;
+                for block in blocks {
+                    match block {
+                        Block::RouterInfo { record, .. } => info = Some(record),
+                        Block::I2np(bytes) => {
+                            let msg = Message::parse(Header::Short, bytes, 65535).unwrap();
+                            eprintln!("{name} sent {:?}", msg.kind);
+                            if msg.kind == MessageType::DatabaseStore {
+                                return Some((true, bytes.to_vec()));
+                            }
+                        }
+                        Block::Termination { reason, .. } => {
+                            panic!("peer terminated with reason {reason}")
+                        }
+                        _ => {}
+                    }
+                }
+                info.map(|record| (false, record.to_vec()))
+            })
+            .await
+            .unwrap();
+        let Some((compressed, bytes)) = response else {
+            continue;
+        };
+        let now = wall(&env).unwrap();
+        let verified = tcp
+            .workers
+            .run(link.generation(), 256 * 1024, move || {
+                let mut out = [0; ROUTER_INFO_MAX];
+                let ri = if compressed {
+                    let msg = Message::parse(Header::Short, &bytes, 65535).unwrap();
+                    assert!(msg.expiration_ms >= now);
+                    router_store::decode(&msg, &mut out)
+                        .unwrap()
+                        .verify()
+                        .unwrap()
+                } else {
+                    record::signed(&bytes, 77, now)?
+                };
+                assert_eq!(ri.options().get(b"netId"), Some(b"77".as_slice()));
+                assert!(ri.published_ms() <= now);
+                record::bind(&ri, &endpoint.target.static_key, Some(endpoint.addr.ip()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(tcp.shared.route.take(verified).unwrap(), peer);
+        eprintln!(
+            "{name} authenticated peer record over {} frame(s), {} bytes sent, {} bytes accepted",
+            link.received(),
+            tcp.sent_bytes(),
+            tcp.accepted_bytes()
+        );
+        if compressed {
+            break;
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the isolated reference routers"]
+fn private_i2pd() {
+    exchange("i2pd")
+}
+
+#[test]
+#[ignore = "requires the isolated reference routers"]
+fn private_java() {
+    exchange("java")
+}
+
+#[tokio::test]
+async fn handshake_records_and_revocation() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let a = "10.0.0.1:1100".parse().unwrap();
+    let b = "10.0.0.2:1200".parse().unwrap();
+    let one = Arc::new(sim.router(
+        a,
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: None,
+        },
+    ));
+    let two = Arc::new(sim.router(
+        b,
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: Some((b, AddressSource::Configured)),
+        },
+    ));
+    let mut env = sim.env(749);
+    let (local, key) = identity(&mut env, None);
+    let budget = Budget::new(64).unwrap();
+    let client = Tcp::new(
+        one.clone(),
+        ROUTE,
+        &env,
+        budget.clone(),
+        Limits::default(),
+        local,
+        key,
+    )
+    .await
+    .unwrap();
+    let (remote, key) = identity(&mut env, Some(b));
+    let server = Tcp::new(
+        two,
+        ROUTE,
+        &env,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        remote.clone(),
+        key,
+    )
+    .await
+    .unwrap();
+    let listener = server.listen().await.unwrap();
+    let start = Entropy::draw(&mut env);
+    let response = Entropy::draw(&mut env);
+    let (out, inbound) = tokio::join!(client.connect(&env, remote.clone(), start), async {
+        listener
+            .accept(&env)
+            .await
+            .unwrap()
+            .establish(&env, response)
+            .await
+    });
+    let mut out = out.unwrap();
+    let mut inbound = inbound.unwrap();
+    assert_eq!(out.peer(), server.hash());
+    assert_eq!(inbound.peer(), client.hash());
+    out.receive(&env, |mut blocks| {
+        assert!(matches!(blocks.next(),Some(Block::RouterInfo{record,..}) if record == remote))
+    })
+    .await
+    .unwrap();
+    let base = budget.used(Class::Links);
+    out.queue(&[Block::DateTime(1_800_000_000)]).unwrap();
+    assert!(matches!(out.queue(&[]), Err(Error::Busy)));
+    assert!(budget.used(Class::Links) > base);
+    out.flush(&env).await.unwrap();
+    assert_eq!(budget.used(Class::Links), base);
+    inbound
+        .receive(&env, |mut blocks| {
+            assert!(matches!(
+                blocks.next(),
+                Some(Block::DateTime(1_800_000_000))
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(client.sent_bytes(), server.accepted_bytes());
+    assert_eq!(server.sent_bytes(), client.accepted_bytes());
+    let (err, ()) = tokio::join!(biased; out.receive(&env,|_|()), async {one.change(None)});
+    assert!(matches!(err, Err(Error::Route)));
+    assert!(matches!(out.queue(&[]), Err(Error::Route)));
+    drop(out);
+    assert_eq!(budget.used(Class::Links), 0);
+}
+
+#[test]
+fn admission_limits_and_full_clock_skew_window() {
+    let mut admission = Admission::default();
+    let now = Instant::now();
+    for _ in 0..PER_SECOND {
+        admission.start(now).unwrap()
+    }
+    assert!(matches!(admission.start(now), Err(Error::Busy)));
+    admission.start(now + Duration::from_secs(1)).unwrap();
+    admission.remember([1; 32], now).unwrap();
+    assert!(matches!(
+        admission.remember([1; 32], now + Duration::from_secs(120)),
+        Err(Error::Replay)
+    ));
+    assert!(matches!(
+        admission.remember([1; 32], now + WINDOW),
+        Err(Error::Replay)
+    ));
+    admission.remember([1; 32], now + 2 * WINDOW).unwrap();
+}
+
+#[tokio::test]
+async fn stale_results_and_wrong_address_never_establish() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut env = sim.env(724);
+    let a: SocketAddr = "10.0.0.1:1234".parse().unwrap();
+    let b: SocketAddr = "10.0.0.2:1234".parse().unwrap();
+    let caps = FamilyCaps {
+        udp_payload_max: None,
+        inbound: Some((a, AddressSource::Forwarded)),
+    };
+    let net = Arc::new(sim.router(a, ROUTE, caps.clone()));
+    let budget = Budget::new(64).unwrap();
+    let (foreign, key) = identity(&mut env, Some(b));
+    assert!(matches!(
+        Tcp::new(
+            net.clone(),
+            ROUTE,
+            &env,
+            budget.clone(),
+            Limits::default(),
+            foreign,
+            key
+        )
+        .await,
+        Err(Error::Address)
+    ));
+    let (wire, key) = identity(&mut env, Some(a));
+    let ri = record::signed(&wire, 77, wall(&env).unwrap()).unwrap();
+    assert!(matches!(
+        record::signed(&wire, 2, wall(&env).unwrap()),
+        Err(Error::Network)
+    ));
+    assert!(matches!(
+        record::signed(&wire, 77, wall(&env).unwrap() - 1),
+        Err(Error::Date)
+    ));
+    assert!(matches!(
+        record::bind(&ri, &key.public_key().unwrap(), Some(b.ip())),
+        Err(Error::Address)
+    ));
+    assert!(matches!(
+        record::bind(&ri, &[7; 32], None),
+        Err(Error::Identity)
+    ));
+    let tcp = Tcp::new(
+        net.clone(),
+        ROUTE,
+        &env,
+        budget,
+        Limits {
+            links: 8,
+            ..Limits::default()
+        },
+        wire,
+        key,
+    )
+    .await
+    .unwrap();
+    let slots: Vec<_> = (0..8).map(|_| tcp.admit(env.now()).unwrap()).collect();
+    assert!(matches!(tcp.admit(env.now()), Err(Error::Busy)));
+    drop(slots);
+    let _slot = tcp.admit(env.now()).unwrap();
+    let listener = tcp.listen().await.unwrap();
+    let result = Routed {
+        generation: tcp.shared.route.generation,
+        value: 42,
+    };
+    let (accept, ()) = tokio::join!(biased; listener.accept(&env), async {net.change(None); net.change(Some((ROUTE,caps)));});
+    assert!(matches!(accept, Err(Error::Route)));
+    assert!(matches!(tcp.shared.route.take(result), Err(Error::Route)));
+}
+
+#[tokio::test]
+async fn link_pressure_cannot_take_control_or_lose_permits() {
+    let budget = Budget::new(64).unwrap();
+    let all = budget
+        .charge(Class::Links, budget.limit(Class::Links))
+        .unwrap();
+    assert!(budget.charge(Class::Links, 1).is_err());
+    let _control = budget.charge(Class::Control, 8192).unwrap();
+    tokio::select! {
+        biased;
+        _ = budget.wait(Class::Links,100) => panic!("overcommit"),
+        _ = std::future::ready(()) => (),
+    }
+    drop(all);
+    let _again = budget
+        .charge(Class::Links, budget.limit(Class::Links))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn early_data_and_replayed_request_are_rejected_before_reply() {
+    use tokio::io::AsyncWriteExt;
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut env = sim.env(29);
+    let addr = "10.0.0.2:1200".parse().unwrap();
+    let server = Arc::new(sim.router(
+        addr,
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: Some((addr, AddressSource::Forwarded)),
+        },
+    ));
+    let client = sim.router(
+        "10.0.0.1:1000".parse().unwrap(),
+        ROUTE,
+        FamilyCaps {
+            udp_payload_max: None,
+            inbound: None,
+        },
+    );
+    let (wire, key) = identity(&mut env, Some(addr));
+    let tcp = Tcp::new(
+        server,
+        ROUTE,
+        &env,
+        Budget::new(64).unwrap(),
+        Limits::default(),
+        wire,
+        key,
+    )
+    .await
+    .unwrap();
+    let listener = tcp.listen().await.unwrap();
+    let (_, mut first) = ntcp2::Initiator::start(
+        tcp.incoming[0].unwrap(),
+        &[71; 32],
+        seconds(&env).unwrap(),
+        &[3; 5],
+        600,
+    )
+    .unwrap();
+    first.push(4);
+    for expected_replay in [false, true] {
+        let mut stream = client.connect(addr).await.unwrap().value;
+        stream.write_all(&first).await.unwrap();
+        let entropy = Entropy::draw(&mut env);
+        let result = listener
+            .accept(&env)
+            .await
+            .unwrap()
+            .establish(&env, entropy)
+            .await;
+        if expected_replay {
+            assert!(matches!(result, Err(Error::Replay)));
+        } else {
+            assert!(matches!(result, Err(Error::EarlyData)));
+        }
+        assert_eq!(tcp.sent_bytes(), 0);
+    }
+}

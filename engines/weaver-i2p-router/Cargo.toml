@@ -9,8 +9,12 @@ repository.workspace = true
 
 [dependencies]
 weaver-i2p-proto = { path = "../weaver-i2p-proto" }
+base64 = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
-# The stream traits and the watch channel only: the router opens no socket.
+# Streams, timers and channels. The router opens no sockets itself.
 tokio = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+aws-lc-rs = { workspace = true }
