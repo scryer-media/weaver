@@ -17,21 +17,31 @@ use crate::{
     tunnels::{Owner, Packets, Pool, TunnelId},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    future::poll_fn,
+    pin::Pin,
+    task::{Context, Poll},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use weaver_i2p_proto::{
-    i2np::{Header, Message, MessageType},
+    i2np::{Header, Message, MessageType, expired},
     lease::{self, Lease},
     tunnel::Delivery,
 };
 use zeroize::Zeroizing;
+
+mod resolve;
+use resolve::{Completion, Resolver};
+mod search;
+#[cfg(test)]
+mod tests;
 
 pub struct Requests {
     pub(crate) counts: Arc<crate::driver::metrics::AddressBytes>,
     handle: RouterHandle,
     opens: mpsc::Receiver<Open>,
     workers: Arc<Workers>,
+    starting: Option<Pin<Box<dyn Future<Output = Result<Transport>> + Send>>>,
 }
 
 impl Requests {
@@ -52,6 +62,7 @@ impl Requests {
                 handle,
                 opens,
                 workers,
+                starting: None,
             },
         ))
     }
@@ -59,31 +70,121 @@ impl Requests {
     /// Each destination gets an independent source of randomness and a
     /// clock on the router's timeline.
     pub async fn next<E: Env + Sync>(&mut self, env: E) -> Result<Transport> {
-        let route = &self.handle.route;
-        let open = tokio::select! {biased;_=route.revoked()=>return Err(Error::Down),value=self.opens.recv()=>value.ok_or(Error::Down)?};
+        // A driver select may cancel next while the key-generation job
+        // waits for capacity. Keep the job, request and permit together.
+        if self.starting.is_none() {
+            let open = tokio::select! {
+                biased;
+                _=self.handle.route.revoked()=>return Err(Error::Down),
+                value=self.opens.recv()=>value.ok_or(Error::Down)?,
+            };
+            self.starting = Some(Box::pin(Self::start(
+                open,
+                env,
+                self.handle.clone(),
+                self.workers.clone(),
+                self.counts.clone(),
+            )));
+        }
+        let result = tokio::select! {
+            biased;
+            _=self.handle.route.revoked()=>Err(Error::Down),
+            result=self.starting.as_mut().unwrap()=>result,
+        };
+        self.starting = None;
+        result
+    }
+
+    async fn start<E: Env + Sync>(
+        open: Open,
+        env: E,
+        handle: RouterHandle,
+        workers: Arc<Workers>,
+        counts: Arc<crate::driver::metrics::AddressBytes>,
+    ) -> Result<Transport> {
         let options = open.options;
-        let (pump, port) = Pump::start(open, env, &self.handle, self.workers.clone()).await?;
-        let task = tokio::spawn(pump.run());
+        let (pump, port) = Pump::start(open, env, &handle, workers.clone()).await?;
         Ok(Transport {
-            counts: self.counts.clone(),
+            counts,
             port,
             options,
-            route: route.clone(),
-            budget: self.handle.budget.clone(),
-            task,
+            route: handle.route,
+            budget: handle.budget,
+            pump: Some(Box::pin(pump.run())),
             inbound: Vec::new(),
             outbound: Vec::new(),
+            workers,
+            resolver: Resolver::default(),
+            parallel: VecDeque::new(),
+            batches: HashMap::new(),
+            serial: 0,
             lookups: HashMap::new(),
+            lookup_deadlines: BTreeSet::new(),
+            paths_until: None,
             published: None,
+            acknowledged: false,
+            queued: None,
+            retries: VecDeque::new(),
+            ready: VecDeque::new(),
+            stores_due: 0,
         })
     }
 }
 
+const PARALLEL: usize = 3;
+const ATTEMPT: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(1);
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(50);
+
+struct Attempt {
+    item: Out,
+    tried: Vec<RouterHash>,
+    referrals: Vec<RouterHash>,
+    tries: u8,
+    until: Instant,
+}
+
+impl Attempt {
+    fn new(item: Out, now: Instant) -> Self {
+        Self {
+            item,
+            tried: Vec::new(),
+            referrals: Vec::new(),
+            tries: 0,
+            until: now + LOOKUP_TIMEOUT,
+        }
+    }
+}
+
 struct Query {
-    key: Zeroizing<[u8; 32]>,
+    key: Option<Zeroizing<[u8; 32]>>,
     inbound: TunnelId,
     target: DestHash,
+    router: RouterHash,
+    serial: u64,
+}
+
+struct Batch {
+    tags: Vec<[u8; 8]>,
     until: Instant,
+    attempt: Attempt,
+    _charge: Charge,
+}
+
+struct Publication {
+    tokens: Vec<(u32, TunnelId)>,
+    until: Instant,
+    attempt: Attempt,
+}
+
+enum Pending {
+    Lookup([u8; 8]),
+    Store(u32),
+}
+
+struct Extra {
+    pending: Pending,
+    packet: Outgoing,
 }
 
 pub struct Transport {
@@ -92,17 +193,23 @@ pub struct Transport {
     options: Options,
     route: Route,
     budget: Budget,
-    task: tokio::task::JoinHandle<()>,
+    pump: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     inbound: Vec<TunnelId>,
     outbound: Vec<TunnelId>,
     lookups: HashMap<[u8; 8], Query>,
-    published: Option<(u32, TunnelId, Instant)>,
-}
-
-impl Drop for Transport {
-    fn drop(&mut self) {
-        self.task.abort()
-    }
+    batches: HashMap<DestHash, Batch>,
+    lookup_deadlines: BTreeSet<(Instant, DestHash)>,
+    workers: Arc<Workers>,
+    resolver: Resolver,
+    serial: u64,
+    parallel: VecDeque<Extra>,
+    paths_until: Option<Instant>,
+    published: Option<Publication>,
+    acknowledged: bool,
+    queued: Option<Out>,
+    retries: VecDeque<(Instant, Attempt)>,
+    ready: VecDeque<Attempt>,
+    stores_due: usize,
 }
 
 pub struct Outgoing {
@@ -115,6 +222,9 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
+    pub(crate) fn via(&self) -> TunnelId {
+        self.via
+    }
     pub fn first_hop(&self) -> RouterHash {
         self.first
     }
@@ -133,9 +243,14 @@ fn seconds(env: &impl Env) -> Result<u32> {
         .map_err(|_| Error::Down)
 }
 
-fn choose(ids: &[TunnelId], env: &mut impl Env) -> Result<TunnelId> {
-    let index = ((u64::from(draw(env)) * ids.len() as u64) >> 32) as usize;
-    ids.get(index).copied().ok_or(Error::Unreachable)
+fn choose(ids: &[TunnelId], seed: u32, live: impl Fn(TunnelId) -> bool) -> Result<TunnelId> {
+    let index = ((u64::from(seed) * ids.len() as u64) >> 32) as usize;
+    ids[index..]
+        .iter()
+        .chain(&ids[..index])
+        .copied()
+        .find(|&id| live(id))
+        .ok_or(Error::Unreachable)
 }
 
 impl Shape {
@@ -147,7 +262,7 @@ impl Shape {
         } else {
             base
         };
-        (lo..=base + extra).contains(&(hops as i16))
+        (lo.max(1)..=base + extra).contains(&(hops as i16))
     }
 }
 
@@ -159,7 +274,29 @@ impl Transport {
         self.options
     }
 
-    /// Install a complete replacement together. A malformed or cross-owner
+    pub fn is_closed(&self) -> bool {
+        self.pump.is_none() || self.port.input.is_closed() || self.route.check().is_err()
+    }
+
+    /// Drive this address on the owning router task, even before paths
+    /// are available. Only a terminated pump is ready.
+    pub fn poll_pump(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if let Some(pump) = &mut self.pump {
+            std::task::ready!(pump.as_mut().poll(cx));
+            self.pump = None;
+        }
+        Poll::Ready(())
+    }
+
+    pub async fn closed(&mut self) {
+        poll_fn(|cx| self.poll_pump(cx)).await
+    }
+
+    pub fn is_published(&self) -> bool {
+        self.acknowledged && self.paths_until.is_some() && !self.is_closed()
+    }
+
+    /// Install the available paths together. A malformed or cross-owner
     /// path never replaces a working set, even during renewal.
     pub fn attach(
         &mut self,
@@ -173,17 +310,20 @@ impl Transport {
         let wall = seconds(env)?;
         let mut seen = HashSet::new();
         let mut leases = Vec::new();
+        let mut live_until = None;
         for (ids, shape, receiving) in [
             (inbound, self.options.inbound, true),
             (outbound, self.options.outbound, false),
         ] {
-            if ids.len() != usize::from(shape.quantity) {
+            if ids.is_empty() || ids.len() > usize::from(shape.quantity) {
                 return Err(Error::Settings);
             }
+            let mut latest = now;
             for &id in ids {
                 let (gateway, until, hops) = pool
                     .details(id, self.owner(), receiving, now)
                     .map_err(|_| Error::Unreachable)?;
+                latest = latest.max(until);
                 if !shape.includes(hops) || !seen.insert(id) {
                     return Err(Error::Settings);
                 }
@@ -198,174 +338,198 @@ impl Transport {
                     });
                 }
             }
+            live_until = Some(live_until.map_or(latest, |at: Instant| at.min(latest)));
+        }
+        if self.inbound == inbound {
+            self.paths_until = live_until;
+            self.outbound = outbound.to_vec();
+            return Ok(());
         }
         self.port
             .input
             .try_send(Input::Leases(leases))
             .map_err(admission)?;
+        self.paths_until = live_until;
         self.inbound = inbound.to_vec();
         self.outbound = outbound.to_vec();
         self.published = None;
+        self.acknowledged = false;
+        self.stores_due += 1;
+        self.ready.retain(|a| !matches!(a.item, Out::Store(_)));
+        self.retries
+            .retain(|(_, a)| !matches!(a.item, Out::Store(_)));
+        self.resolver.retain_paths(&seen);
+        for q in self.lookups.values() {
+            if !seen.contains(&q.inbound) {
+                let batch = self.batches.get_mut(&q.target).unwrap();
+                self.lookup_deadlines.remove(&(batch.until, q.target));
+                batch.until = now;
+                self.lookup_deadlines.insert((now, q.target));
+            }
+        }
         Ok(())
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        self.lookups
-            .values()
-            .map(|q| q.until)
-            .chain(self.published.map(|p| p.2))
+        self.lookup_deadlines
+            .first()
+            .map(|p| p.0)
+            .into_iter()
+            .chain(self.paths_until)
+            .chain(self.published.as_ref().map(|p| p.until))
+            .chain(self.resolver.deadline())
+            .chain(self.retries.front().map(|p| p.0))
             .min()
     }
 
     pub fn expire(&mut self, now: Instant) -> Result<()> {
-        if self.published.is_some_and(|p| p.2 <= now) {
-            return Err(Error::Unreachable);
+        self.route.check()?;
+        while self.retries.front().is_some_and(|p| p.0 <= now) {
+            self.ready.push_back(self.retries.pop_front().unwrap().1);
         }
-        let expired: Vec<_> = self
-            .lookups
-            .iter()
-            .filter(|(_, q)| q.until <= now)
-            .map(|(tag, q)| (*tag, q.target))
-            .collect();
-        for (tag, peer) in expired {
-            self.port
-                .input
-                .try_send(Input::Lookup(peer, Err(Error::Unreachable)))
-                .map_err(admission)?;
-            self.lookups.remove(&tag);
+        self.resolver.expire(now);
+        if self.published.as_ref().is_some_and(|p| p.until <= now) {
+            self.ready.push_back(self.published.take().unwrap().attempt);
+        }
+        while let Some(&(until, target)) = self.lookup_deadlines.first() {
+            if until > now {
+                break;
+            }
+            let batch = self.take_batch(target);
+            self.ready.push_back(batch.attempt);
+        }
+        if self.paths_until.is_some_and(|at| at <= now) {
+            self.paths_until = None;
         }
         Ok(())
     }
 
-    /// Cancellation safe until an item is returned. All three outbound
-    /// message classes are handed to a tunnel, never to a direct link.
+    /// A select may poll several addresses before committing to a send.
+    /// Keep any dequeued item owned by this transport until try_next.
+    pub fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.poll_pump(cx).is_ready()
+            || self.resolver.poll(cx)
+            || !self.parallel.is_empty()
+            || self.queued.is_some()
+            || !self.ready.is_empty()
+            || self.is_closed()
+        {
+            return Poll::Ready(());
+        }
+        self.queued = std::task::ready!(self.port.out.poll_recv(cx));
+        Poll::Ready(())
+    }
+
     pub async fn next(
         &mut self,
         pool: &Pool,
         dir: &mut Directory,
         env: &mut impl Env,
     ) -> Result<Outgoing> {
-        let out = tokio::select! {biased;_=self.route.revoked()=>return Err(Error::Down),item=self.port.out.recv()=>item.ok_or(Error::Down)?};
-        self.route.check()?;
+        loop {
+            let wait = self
+                .deadline()
+                .map(|at| at.saturating_duration_since(env.now()));
+            let route = self.route.clone();
+            tokio::select! {
+                biased;
+                _=route.revoked()=>return Err(Error::Down),
+                _=async {
+                    match wait {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                }=>self.expire(env.now())?,
+                _=poll_fn(|cx| self.poll_ready(cx))=>{},
+            }
+            if let Some(packet) = self.try_next(pool, dir, env)? {
+                return Ok(packet);
+            }
+        }
+    }
+
+    pub fn try_next(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+    ) -> Result<Option<Outgoing>> {
+        if self.is_closed() {
+            return Err(Error::Down);
+        }
         let now = env.now();
-        let wall = seconds(env)?;
         let owner = self.owner();
-        let via = choose(&self.outbound, env)?;
-        let (gateway, _, _) = pool
-            .details(via, owner, false, now)
-            .map_err(|_| Error::Unreachable)?;
-        let first = gateway.router;
-        if let Out::Packet(packet, charge) = out {
+        self.complete(env)?;
+        while let Some(extra) = self.parallel.pop_front() {
+            if self.outstanding(&extra.pending, now) {
+                return Ok(Some(extra.packet));
+            }
+        }
+        if let Some(packet) = self.probe(pool, dir, env)? {
+            return Ok(Some(packet));
+        }
+        let mut attempt = if let Some(a) = self.ready.pop_front() {
+            a
+        } else {
+            let item = match self.queued.take() {
+                Some(item) => item,
+                None => match self.port.out.try_recv() {
+                    Ok(item) => item,
+                    Err(mpsc::error::TryRecvError::Empty) => return Ok(None),
+                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(Error::Down),
+                },
+            };
+            if matches!(item, Out::Store(_)) {
+                self.stores_due = self.stores_due.saturating_sub(1);
+                if self.stores_due != 0 {
+                    return Ok(None);
+                }
+            }
+            Attempt::new(item, now)
+        };
+        let usable = |id| pool.details(id, owner, false, now).is_ok();
+        if let Out::Packet(packet, charge) = attempt.item {
+            let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
+            let via = choose(&self.outbound, seed, usable)?;
+            let (gateway, _, _) = pool
+                .details(via, owner, false, now)
+                .map_err(|_| Error::Unreachable)?;
             let delivery = Delivery::Tunnel {
                 gateway: packet.gateway.gateway,
                 id: packet.gateway.tunnel,
             };
             self.counts.streams.queued(packet.wire.len());
-            return Ok(Outgoing {
+            return Ok(Some(Outgoing {
                 via,
                 owner,
-                first,
+                first: gateway.router,
                 delivery,
                 wire: packet.wire,
                 _charge: charge,
-            });
+            }));
         }
-        let target = match &out {
-            Out::Lookup(peer) => *peer,
-            _ => self.port.owner,
-        };
-        let closest = dir
-            .closest(target.as_bytes(), UnixSeconds(u64::from(wall)), 3)
-            .map_err(|_| Error::Unreachable)?;
-        let inbound = choose(&self.inbound, env)?;
-        let back = pool
-            .gateway(inbound, owner, now)
-            .map_err(|_| Error::Unreachable)?;
-        // A Java floodfill that is also the reply gateway dispatches the
-        // unwrapped response locally, bypassing one-time reply encryption.
-        let router = closest
-            .into_iter()
-            .find(|r| *r != back.router)
-            .ok_or(Error::Unreachable)?;
-        let remote = dir.get(&router).ok_or(Error::Unreachable)?;
-        let key = *remote.view().encryption_key();
-        let tunnel = back.tunnel.get().get();
-        let expiration = (u64::from(wall) + 60) * 1000;
-        let deadline = now + Duration::from_secs(60);
-        let charge = self
-            .budget
-            .charge(Class::Directory, 16384)
-            .map_err(|_| Error::Busy)?;
-        let mut ephemeral = Zeroizing::new([0; 32]);
-        env.fill(&mut ephemeral[..]);
-        let mut pending = None;
-        let mut published = None;
-        let inner = Zeroizing::new(match out {
-            Out::Lookup(peer) => {
-                if self.lookups.len() >= PENDING {
-                    return Err(Error::Busy);
-                }
-                let mut tag = [0; 8];
-                let mut key = Zeroizing::new([0; 32]);
-                env.fill(&mut tag);
-                env.fill(&mut key[..]);
-                if self.lookups.contains_key(&tag) {
-                    return Err(Error::Busy);
-                }
-                let reply = lease::LookupReply {
-                    gateway: back.router,
-                    tunnel,
-                    key: *key,
-                    tag,
-                };
-                pending = Some((
-                    tag,
-                    Query {
-                        key,
-                        inbound,
-                        target: peer,
-                        until: deadline,
-                    },
-                ));
-                lease::lookup(peer, reply, &[], draw(env), expiration)?
+        // Queue and memory pressure must not strand a coalesced lookup.
+        // Retain a failed completion too, until the pump can receive it.
+        if let Out::Lookup(peer) = attempt.item
+            && (now >= attempt.until || attempt.tries >= 5)
+        {
+            if let Err(error) = self
+                .port
+                .input
+                .try_send(Input::Lookup(peer, Err(Error::Unreachable)))
+            {
+                self.retries.push_back((now + RETRY, attempt));
+                return Err(admission(error));
             }
-            Out::Store(record) => {
-                let token = draw(env);
-                let reply = lease::Reply {
-                    gateway: back.router,
-                    tunnel,
-                    token,
-                };
-                published = Some((token, inbound, deadline));
-                lease::store(&record, Some(reply), draw(env), expiration)?
+            return Ok(None);
+        }
+        match self.prepare(pool, dir, env, &mut attempt) {
+            Ok(packet) => Ok(Some(packet)),
+            Err(error) => {
+                self.retries.push_back((now + RETRY, attempt));
+                Err(error)
             }
-            _ => unreachable!(),
-        });
-        let padding = [0; 63];
-        let wire = lease::wrap(
-            &inner,
-            &key,
-            &ephemeral,
-            wall,
-            draw(env),
-            expiration,
-            &padding[..(draw(env) & 63) as usize],
-        )?;
-        if let Some((tag, request)) = pending {
-            self.lookups.insert(tag, request);
         }
-        if published.is_some() {
-            self.published = published;
-        }
-        self.counts.directory.queued(wire.len());
-        Ok(Outgoing {
-            via,
-            owner,
-            first,
-            delivery: Delivery::Router(router),
-            wire: wire.into(),
-            _charge: charge,
-        })
     }
 
     /// Dispatch only after the tunnel endpoint has authenticated and
@@ -379,18 +543,35 @@ impl Transport {
     ) -> Result<()> {
         self.route.check()?;
         if self.owner() != owner || !self.inbound.contains(&id) {
-            return Err(Error::Down);
-        }
-        let now = seconds(env)?;
-        if msg.expiration_ms <= u64::from(now) * 1000 {
             return Err(Error::Unreachable);
         }
+        let now = seconds(env)?;
+        if expired(msg.expiration_ms, u64::from(now) * 1000) {
+            return Err(Error::Unreachable);
+        }
+        if matches!(
+            msg.kind,
+            MessageType::DatabaseSearchReply | MessageType::DatabaseStore
+        ) {
+            self.resolver.receive(
+                &self.workers,
+                (self.port.owner, self.route.generation, id.get()),
+                msg,
+                env.now(),
+                u64::from(now) * 1000,
+            )?;
+            self.counts
+                .directory
+                .received(msg.payload.len() + Header::Standard.size());
+            return Ok(());
+        }
         if msg.kind == MessageType::DeliveryStatus {
-            let (token, path, until) = self.published.ok_or(Error::Unreachable)?;
-            if id != path
-                || until <= env.now()
+            let published = self.published.as_ref().ok_or(Error::Unreachable)?;
+            if published.until <= env.now()
                 || msg.payload.len() != 12
-                || !msg.payload.starts_with(&token.to_be_bytes())
+                || !published.tokens.iter().any(|(token, path)| {
+                    id == *path && msg.payload.starts_with(&token.to_be_bytes())
+                })
             {
                 return Err(Error::Unreachable);
             }
@@ -399,6 +580,7 @@ impl Transport {
                 .try_send(Input::Published)
                 .map_err(admission)?;
             self.published = None;
+            self.acknowledged = true;
             self.counts
                 .directory
                 .received(msg.payload.len() + Header::Standard.size());
@@ -414,21 +596,34 @@ impl Transport {
             .try_into()
             .unwrap();
         if let Some(query) = self.lookups.get(&tag) {
-            if id != query.inbound || query.until <= env.now() {
+            if id != query.inbound || self.batches[&query.target].until <= env.now() {
                 return Err(Error::Unreachable);
             }
-            let decoded = lease::open_reply(&msg, &query.key, &tag, now)?;
+            let key = query.key.as_deref().ok_or(Error::Unreachable)?;
+            let decoded = lease::open_reply(&msg, key, &tag, now)?;
             let inner =
                 Message::parse(Header::Standard, &decoded, 9216).map_err(|_| Error::Unreachable)?;
-            let result = match inner.kind {
-                MessageType::DatabaseSearchReply
-                    if inner.payload.starts_with(query.target.as_bytes()) =>
-                {
-                    Err(Error::Unreachable)
+            if !inner.payload.starts_with(query.target.as_bytes()) {
+                return Err(Error::Unreachable);
+            }
+            match inner.kind {
+                MessageType::DatabaseSearchReply => {
+                    let n = usize::from(*inner.payload.get(32).ok_or(Error::Unreachable)?);
+                    if inner.payload.len() != 65 + n * 32
+                        || !inner.payload.ends_with(query.router.as_bytes())
+                    {
+                        return Err(Error::Unreachable);
+                    }
+                    let hints: Vec<_> = inner.payload[33..33 + n * 32]
+                        .as_chunks::<32>()
+                        .0
+                        .iter()
+                        .take(8)
+                        .map(|h| RouterHash::new(*h))
+                        .collect();
+                    self.negative(tag, &hints, env.now());
                 }
-                MessageType::DatabaseStore
-                    if inner.payload.starts_with(query.target.as_bytes()) =>
-                {
+                MessageType::DatabaseStore => {
                     let record = inner.payload.get(37..).ok_or(Error::Unreachable)?;
                     if record.len() > lease::MAX_BYTES
                         || inner.payload[32] & 15 != 3
@@ -436,15 +631,22 @@ impl Transport {
                     {
                         return Err(Error::Unreachable);
                     }
-                    Ok(Bytes::copy_from_slice(record))
+                    self.resolver.validate(
+                        (
+                            &self.workers,
+                            self.route.generation,
+                            &self.budget,
+                            &self.port.input,
+                        ),
+                        query,
+                        tag,
+                        record,
+                        now,
+                    )?;
+                    self.lookups.get_mut(&tag).unwrap().key = None;
                 }
                 _ => return Err(Error::Unreachable),
-            };
-            self.port
-                .input
-                .try_send(Input::Lookup(query.target, result))
-                .map_err(admission)?;
-            self.lookups.remove(&tag);
+            }
             self.counts
                 .directory
                 .received(msg.payload.len() + Header::Standard.size());

@@ -78,7 +78,9 @@ impl Pool {
                 now,
                 fragment,
                 &mut |wire| match Message::parse(Header::Standard, wire, 65535) {
-                    Ok(msg) if msg.expiration_ms > ms => deliver(path.owner, id, msg),
+                    Ok(msg) if !weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) => {
+                        deliver(path.owner, id, msg)
+                    }
                     _ => valid = false,
                 },
             )?;

@@ -194,9 +194,15 @@ fn retransmission_and_expiry_only_run_on_injected_deadlines() {
     assert!(matches!(a.output(now, 0), Err(Error::Timeout)));
     assert!(a.next_deadline().is_none());
     assert_eq!(a.discarded(), 1);
-    a.queue(wire(8, 50), now, 0).unwrap();
-    assert!(a.output(now, 120_000).unwrap().is_none());
+    a.queue(wire(8, 50), now, 179_999).unwrap();
+    assert!(a.output(now, 180_001).unwrap().is_none());
     assert_eq!(a.discarded(), 2);
+    assert!(matches!(
+        a.queue(wire(9, 50), now, 180_001),
+        Err(Error::Message)
+    ));
+    a.queue(wire(9, 50), now, 180_000).unwrap();
+    assert!(a.output(now, 180_000).unwrap().is_some());
 }
 
 #[test]
@@ -277,4 +283,39 @@ fn queue_and_ring_are_bounded_and_invalid_ack_cannot_retire_data() {
         exhausted.control(&[Block::DateTime(0)], now),
         Err(Error::Exhausted)
     ));
+}
+
+#[test]
+fn partial_messages_evict_oldest_across_links_with_separate_id_spaces() {
+    let now = epoch();
+    let budget = Budget::new(64).unwrap();
+    let fragments = Fragments::default();
+    let mut older = data(&budget);
+    let mut newer = data(&budget);
+    older.bind(&fragments);
+    newer.bind(&fragments);
+    let piece = |id| Block::Follow {
+        id,
+        number: 1,
+        last: true,
+        data: b"a",
+    };
+    older.input(0, false, &[piece(5)], now, 0).unwrap();
+    let held = budget.used(Class::Reassembly);
+    let pressure = budget
+        .charge(Class::Reassembly, budget.limit(Class::Reassembly) - held)
+        .unwrap();
+    newer.input(0, false, &[piece(5)], now, 0).unwrap();
+    assert_eq!(older.discarded(), 1);
+    assert_eq!(newer.discarded(), 0);
+    drop(older);
+    drop(pressure);
+    assert_eq!(budget.used(Class::Reassembly), held);
+    for n in 1..=8 {
+        newer.input(n, false, &[piece(n + 5)], now, 0).unwrap();
+    }
+    assert_eq!(newer.discarded(), 1);
+    assert_eq!(budget.used(Class::Reassembly), 8 * held);
+    drop(newer);
+    assert_eq!(budget.used(Class::Reassembly), 0);
 }

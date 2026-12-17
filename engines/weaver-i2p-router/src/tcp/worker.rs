@@ -5,24 +5,26 @@
 //! caller drops the result during a route change.
 
 use super::{Budget, Class, Error, Generation, Result, Routed};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use tokio::sync::oneshot;
+use tokio::sync::{
+    mpsc::{self, Sender},
+    oneshot,
+};
 
 type Job = Box<dyn FnOnce() + Send>;
 
 pub struct Workers {
-    queues: [SyncSender<Job>; 2],
+    queues: [Sender<Job>; 2],
     budget: Budget,
 }
 
 impl Workers {
     pub fn new(budget: Budget) -> Result<Self> {
-        fn start() -> Result<SyncSender<Job>> {
-            let (tx, rx) = sync_channel::<Job>(8);
+        fn start() -> Result<Sender<Job>> {
+            let (tx, mut rx) = mpsc::channel::<Job>(8);
             std::thread::Builder::new()
                 .name("i2p-verify".into())
                 .spawn(move || {
-                    for job in rx {
+                    while let Some(job) = rx.blocking_recv() {
                         job();
                     }
                 })?;
@@ -40,20 +42,51 @@ impl Workers {
         bytes: usize,
         job: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<Routed<T>> {
-        let charge = self.budget.charge(Class::Control, bytes)?;
+        self.dispatch(generation, bytes, job, false).await
+    }
+
+    /// Address jobs already own a bounded input. Leave the caller pending
+    /// without consuming its one-shot state when admission is saturated.
+    pub async fn run_wait<T: Send + 'static>(
+        &self,
+        generation: Generation,
+        bytes: usize,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<Routed<T>> {
+        self.dispatch(generation, bytes, job, true).await
+    }
+
+    async fn dispatch<T: Send + 'static>(
+        &self,
+        generation: Generation,
+        bytes: usize,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+        wait: bool,
+    ) -> Result<Routed<T>> {
+        let slot = if wait {
+            tokio::select! {
+                p = self.queues[0].reserve() => p,
+                p = self.queues[1].reserve() => p,
+            }
+            .map_err(|_| Error::Worker)?
+        } else {
+            self.queues
+                .iter()
+                .find_map(|q| q.try_reserve().ok())
+                .ok_or(Error::Busy)?
+        };
+        let charge = if wait {
+            self.budget.wait(Class::Control, bytes).await?
+        } else {
+            self.budget.charge(Class::Control, bytes)?
+        };
         let (tx, rx) = oneshot::channel();
-        let mut work: Job = Box::new(move || {
+        slot.send(Box::new(move || {
             let _charge = charge;
             if !tx.is_closed() {
                 let _ = tx.send(job().map(|value| Routed { generation, value }));
             }
-        });
-        for queue in &self.queues {
-            match queue.try_send(work) {
-                Ok(()) => return rx.await.map_err(|_| Error::Worker)?,
-                Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => work = job,
-            }
-        }
-        Err(Error::Busy)
+        }));
+        rx.await.map_err(|_| Error::Worker)?
     }
 }

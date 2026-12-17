@@ -31,7 +31,9 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 const LIFETIME: Duration = Duration::from_secs(600);
-const BUILD_LIMIT: Duration = Duration::from_secs(60);
+// Match i2pd's creation window. A lost reply must leave time for a
+// fresh path and publication within the address opening deadline.
+const BUILD_LIMIT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +114,10 @@ impl Transport for crate::udp::Link {
 pub struct TunnelId(NonZeroU32);
 
 impl TunnelId {
+    #[cfg(test)]
+    pub(crate) fn fixture(id: u32) -> Self {
+        Self(NonZeroU32::new(id).unwrap())
+    }
     pub fn get(self) -> NonZeroU32 {
         self.0
     }
@@ -285,6 +291,10 @@ impl Pool {
 
     pub fn active_count(&self) -> usize {
         self.active.len()
+    }
+
+    pub(crate) fn pending(&self, id: TunnelId) -> bool {
+        self.pending.contains_key(&id)
     }
 
     /// Constant-time view as of the last expiry pass.
@@ -615,9 +625,7 @@ impl Pending {
 fn eligible(peer: &Verified, now_ms: u64) -> bool {
     let ri = peer.view();
     let props = ri.options();
-    if now_ms
-        .checked_sub(peer.published_ms())
-        .is_none_or(|age| age > crate::directory::MAX_AGE_SECS * 1000)
+    if !crate::directory::fresh(peer.published_ms(), now_ms)
         || props
             .get(b"caps")
             .is_none_or(|flags| flags.iter().any(|c| matches!(c, b'H' | b'U' | b'G')))

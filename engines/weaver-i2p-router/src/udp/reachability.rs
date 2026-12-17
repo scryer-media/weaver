@@ -276,7 +276,7 @@ impl Controller {
 
     fn endpoint(&self, addr: SocketAddr) -> Result<()> {
         if Family::of(&addr) != self.family
-            || addr.port() < 1024
+            || addr.port() == 0
             || addr.ip().is_unspecified()
             || addr.ip().is_multicast()
         {
@@ -345,6 +345,11 @@ impl Controller {
     // destination IPv4 address or IPv6 /64, and by total, on a sliding window.
     fn punch(&mut self, now: Instant, to: SocketAddr) -> Result<()> {
         self.endpoint(to)?;
+        // An authenticated peer may use a privileged port for its own
+        // session. Never punch a hole there on a third party's behalf.
+        if to.port() < 1024 {
+            return Err(Error::Address);
+        }
         let key = match to.ip() {
             IpAddr::V4(ip) => IpAddr::V4(ip),
             IpAddr::V6(ip) => IpAddr::V6((u128::from(ip) & (u128::MAX << 64)).into()),
@@ -407,12 +412,43 @@ impl Controller {
                 self.requested.remove(&from.peer.hash);
                 Ok(Vec::new())
             }
-            Block::RelayRequest(request) => self.forward_request(clock, from, request),
+            Block::RelayRequest(request) => match self.forward_request(clock, from, request) {
+                Err(error @ (Error::Full | Error::Signature)) => {
+                    let code = if error == Error::Full { 3 } else { 4 };
+                    self.reject_relay(clock, from.peer.hash, self.local, request.nonce, code)
+                }
+                other => other,
+            },
             Block::RelayIntro { initiator, request } => {
-                let peer = other
-                    .filter(|peer| peer.hash == initiator)
-                    .ok_or(Error::Unexpected)?;
-                self.answer_request(env, clock, from.peer, peer, request, local_address)
+                let Some(peer) = other.filter(|peer| peer.hash == initiator) else {
+                    clock.fresh(request.timestamp)?;
+                    self.fresh_nonce(clock.now, request.nonce)?;
+                    return self.reject_relay(
+                        clock,
+                        from.peer.hash,
+                        from.peer.hash,
+                        request.nonce,
+                        70,
+                    );
+                };
+                let error = match self.answer_request(
+                    env,
+                    clock,
+                    from.peer,
+                    peer,
+                    request,
+                    local_address,
+                ) {
+                    Ok(actions) => return Ok(actions),
+                    Err(error) => error,
+                };
+                let code = match error {
+                    Error::Address => 65,
+                    Error::Full => 66,
+                    Error::Signature => 67,
+                    _ => return Err(error),
+                };
+                self.reject_relay(clock, from.peer.hash, from.peer.hash, request.nonce, code)
             }
             Block::RelayResponse(response) => {
                 self.response(clock, Some(from.peer.hash), None, response)

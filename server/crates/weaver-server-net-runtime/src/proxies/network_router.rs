@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! One revocable path immediately below a built-in I2P hop. All peer
+//! endpoints are untrusted, even those covered by a router signature.
+use std::{
+    io::{self, ErrorKind},
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    sync::{Arc, Mutex, Weak},
+    task::{Context, Poll},
+    time::{Instant, SystemTime},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+};
+use weaver_i2p_router::{
+    BoxFuture, Capabilities, Datagrams, Env, Family, FamilyCaps, Generation, Listener, MayOpen,
+    RouteKey, Routed, RouterNet, Stream,
+};
+use weaver_tunnel::{
+    TunnelStream,
+    pipe::{Dialed, Dialer, InboundListener, PortForwarding, Purpose, Revocable, Target},
+};
+
+#[path = "network_router/bootstrap.rs"]
+mod bootstrap;
+#[path = "network_router/packets.rs"]
+mod packets;
+#[path = "network_router/saved.rs"]
+mod saved;
+pub use saved::Underlay;
+#[cfg(test)]
+#[path = "network_router/tests.rs"]
+mod tests;
+
+#[derive(Clone, Copy)]
+pub struct SystemEnv;
+
+impl Env for SystemEnv {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wall(&self) -> SystemTime {
+        SystemTime::now()
+    }
+    fn fill(&mut self, bytes: &mut [u8]) {
+        getrandom::fill(bytes).expect("operating system random source unavailable")
+    }
+}
+
+/// The configured inner IP MTU, after subtracting both packet headers.
+pub fn payload(family: Family, mtu: u16) -> Option<u16> {
+    let headers = match family {
+        Family::V4 => 28,
+        Family::V6 => 48,
+    };
+    mtu.min(1500).checked_sub(headers).filter(|n| *n >= 1280)
+}
+
+fn public(ip: IpAddr) -> bool {
+    if weaver_server_base::security::is_blocked_egress_ip(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_documentation()
+                && !matches!(
+                    v4.octets(),
+                    [0 | 240..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        // Global unicast only. Exclude protocol assignments, transition
+        // prefixes and documentation. This also excludes mapped IPv4.
+        IpAddr::V6(v6) => {
+            let [a, b, ..] = v6.segments();
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!(
+                    (a, b),
+                    (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff)
+                )
+        }
+    }
+}
+
+fn admitted(to: SocketAddr, family: Family) -> bool {
+    to.port() != 0
+        && Family::of(&to) == family
+        && public(to.ip())
+        && !matches!(to, SocketAddr::V6(v6) if v6.scope_id() != 0)
+}
+
+/// Admissible for an operator's explicit public router endpoint.
+pub fn public_endpoint(addr: SocketAddr) -> bool {
+    addr.port() >= 1024 && admitted(addr, Family::of(&addr))
+}
+
+fn down() -> io::Error {
+    ErrorKind::NetworkDown.into()
+}
+
+trait Bound: Send + Sync {
+    fn close(&self);
+}
+
+pub struct Sockets {
+    leg: Arc<Revocable>,
+    caps: watch::Sender<Capabilities>,
+    generation: Generation,
+    // One listener and one UDP binding per address family.
+    bound: Mutex<[Option<Weak<dyn Bound>>; 3]>,
+    prepared: Mutex<[Option<Arc<dyn weaver_tunnel::endpoint::DatagramSocket>>; 2]>,
+}
+
+impl Sockets {
+    pub fn new(
+        inner: Arc<dyn Dialer>,
+        key: RouteKey,
+        generation: Generation,
+        ipv4: Option<FamilyCaps>,
+        ipv6: Option<FamilyCaps>,
+    ) -> Arc<Self> {
+        let leg = Arc::new(Revocable::new(inner));
+        let inbound = leg.clone().inbound();
+        let clean = |family, mut caps: FamilyCaps| {
+            caps.inbound = caps.inbound.filter(|(addr, source)| {
+                admitted(*addr, family)
+                    && inbound
+                        .as_ref()
+                        .is_some_and(|provider| match provider.forwarding() {
+                            PortForwarding::Fixed(port) => addr.port() == port,
+                            PortForwarding::None => {
+                                *source == weaver_i2p_router::AddressSource::Configured
+                            }
+                            PortForwarding::NatPmp { .. } => false,
+                        })
+            });
+            caps.udp_payload_max = caps
+                .udp_payload_max
+                .filter(|n| *n >= 1280)
+                .map(|n| n.min(payload(family, 1500).unwrap()));
+            caps
+        };
+        let ipv4 = ipv4.map(|caps| clean(Family::V4, caps));
+        let ipv6 = ipv6.map(|caps| clean(Family::V6, caps));
+        let route = (ipv4.is_some() || ipv6.is_some()).then_some(key);
+        Arc::new(Self {
+            leg,
+            generation,
+            caps: watch::Sender::new(Capabilities {
+                generation,
+                route,
+                ipv4,
+                ipv6,
+            }),
+            bound: Mutex::new(Default::default()),
+            prepared: Mutex::new(Default::default()),
+        })
+    }
+
+    pub fn revoke(&self) {
+        self.leg.revoke();
+        *self.prepared.lock().expect("pending router datagrams") = Default::default();
+        self.caps.send_if_modified(|c| {
+            if c.route.take().is_none() {
+                return false;
+            }
+            c.generation.0 = c.generation.0.saturating_add(1);
+            c.ipv4 = None;
+            c.ipv6 = None;
+            true
+        });
+        let held = std::mem::take(&mut *self.bound.lock().expect("router bindings"));
+        for socket in held.into_iter().flatten().filter_map(|s| s.upgrade()) {
+            socket.close();
+        }
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.leg.is_revoked() || self.caps.borrow().route.is_none() {
+            return Err(down());
+        }
+        Ok(())
+    }
+
+    fn register(&self, slot: usize, handle: Arc<dyn Bound>) -> io::Result<()> {
+        let mut bound = self.bound.lock().expect("router bindings");
+        self.check()?;
+        if bound[slot].as_ref().and_then(Weak::upgrade).is_some() {
+            return Err(ErrorKind::AddrInUse.into());
+        }
+        bound[slot] = Some(Arc::downgrade(&handle));
+        Ok(())
+    }
+
+    fn routed<T>(&self, value: T) -> io::Result<Routed<T>> {
+        self.check()?;
+        Ok(Routed {
+            generation: self.generation,
+            value,
+        })
+    }
+}
+
+impl Drop for Sockets {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+impl RouterNet for Sockets {
+    fn capabilities(&self) -> watch::Receiver<Capabilities> {
+        self.caps.subscribe()
+    }
+
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>> {
+        Box::pin(async move {
+            self.check()?;
+            let family = Family::of(&to);
+            if self.caps.borrow().family(family).is_none() || !admitted(to, family) {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            let target = Target {
+                host: to.ip().to_string(),
+                port: to.port(),
+                addresses: vec![to.ip()],
+                purpose: Purpose::Torrent,
+            };
+            let dialed = self
+                .leg
+                .dial(&target)
+                .await
+                .map_err(|_| io::Error::from(ErrorKind::ConnectionRefused))?;
+            self.routed(stream(dialed))
+        })
+    }
+
+    fn listen(&self) -> BoxFuture<'_, MayOpen<dyn Listener>> {
+        Box::pin(async move {
+            self.check()?;
+            let caps = self.caps.borrow().clone();
+            let mut endpoints = [caps.ipv4, caps.ipv6]
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c.inbound);
+            let Some((address, _)) = endpoints.next() else {
+                return Ok(None);
+            };
+            if endpoints.next().is_some() {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let provider = self.leg.clone().inbound().ok_or_else(down)?;
+            let forwarded = matches!(provider.forwarding(), PortForwarding::Fixed(_));
+            let socket = tokio::select! {
+                biased;
+                _ = self.leg.cancelled() => return Err(down()),
+                socket = provider.listen(address.port(), forwarded) => socket.map_err(|_|down())?,
+            };
+            if socket.local_addr().port() != address.port()
+                || Family::of(&socket.local_addr()) != Family::of(&address)
+            {
+                return Err(ErrorKind::AddrNotAvailable.into());
+            }
+            let held = Arc::new(Listening {
+                socket: Mutex::new(Some(Arc::from(socket))),
+                family: Family::of(&address),
+                leg: self.leg.clone(),
+            });
+            self.register(0, held.clone())?;
+            self.routed(Box::new(Incoming(held)) as Box<dyn Listener>)
+                .map(Some)
+        })
+    }
+
+    fn udp(&self, family: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>> {
+        Box::pin(self.open_udp(family))
+    }
+}
+
+struct Listening {
+    socket: Mutex<Option<Arc<dyn InboundListener>>>,
+    family: Family,
+    leg: Arc<Revocable>,
+}
+
+impl Bound for Listening {
+    fn close(&self) {
+        self.socket.lock().expect("router listener").take();
+    }
+}
+
+struct Incoming(Arc<Listening>);
+
+impl Listener for Incoming {
+    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>> {
+        Box::pin(async move {
+            let socket = self
+                .0
+                .socket
+                .lock()
+                .expect("router listener")
+                .clone()
+                .ok_or_else(down)?;
+            loop {
+                let dialed = tokio::select! {
+                    biased;
+                    _ = self.0.leg.cancelled() => return Err(down()),
+                    accepted = socket.accept() => accepted.map_err(|_|down())?,
+                };
+                if let Some(from) = dialed.peer.filter(|from| admitted(*from, self.0.family)) {
+                    return Ok((stream(dialed), from));
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+    }
+}
+
+// The tunnel stream is Send. The router asks for Sync too, but all
+// polling is exclusive and never takes a lock.
+struct Tracked(Mutex<Box<dyn TunnelStream>>);
+
+fn stream(mut dialed: Dialed) -> Stream {
+    if let Some(setup) = dialed.setup.take() {
+        setup.complete(true);
+    }
+    Box::new(Tracked(Mutex::new(dialed.into_observed_stream())))
+}
+
+impl AsyncRead for Tracked {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(self.0.get_mut().expect("router stream")).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Tracked {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(self.0.get_mut().expect("router stream")).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.0.get_mut().expect("router stream")).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.0.get_mut().expect("router stream")).poll_shutdown(cx)
+    }
+}

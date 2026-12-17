@@ -19,6 +19,19 @@ fn peer(seed: u8, ms: u64, caps: &[u8]) -> Verified {
 }
 
 #[test]
+fn signed_record_accepts_two_minutes_of_clock_skew_without_extending_maximum_age() {
+    let record = peer(7, 300_000, b"Xf");
+    let parse = |now| Verified::parse(record.wire().clone(), now);
+    assert!(parse(180_000).is_ok());
+    assert!(matches!(parse(179_999), Err(Error::Date)));
+    assert!(parse(300_000 + MAX_AGE_SECS * 1000).is_ok());
+    assert!(matches!(
+        parse(300_001 + MAX_AGE_SECS * 1000),
+        Err(Error::Date)
+    ));
+}
+
+#[test]
 fn replacement_and_eviction_keep_distance_index_and_delta_consistent() {
     let budget = Budget::new(64).unwrap();
     let mut dir = Directory(Records::new(budget.clone(), 2).unwrap());

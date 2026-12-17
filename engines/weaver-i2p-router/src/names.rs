@@ -32,7 +32,8 @@ pub struct Names {
     _charge: Charge,
 }
 
-fn normalize(name: &str) -> Result<String, Error> {
+/// Canonical key for a local name in memory and in persistent storage.
+pub fn normalize(name: &str) -> Result<String, Error> {
     if name.len() > 255 || !name.is_ascii() {
         return Err(Error::Invalid);
     }

@@ -28,6 +28,12 @@ pub struct PostingQuery;
 
 #[Object]
 impl PostingQuery {
+    /// Whether the creator can offer I2P without exposing proxy settings.
+    #[graphql(name = "i2pTorrentAvailable", guard = "ControlGuard")]
+    async fn i2p_torrent_available(&self, ctx: &Context<'_>) -> Result<bool> {
+        super::i2p_available(ctx)
+    }
+
     /// Upload jobs, newest first, or those of one status, one kind, or
     /// both: the `first`
     /// (50 when not given, at most 200) with an id below `after`, and the

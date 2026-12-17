@@ -63,7 +63,7 @@ pub(crate) fn test_identity(
     )
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub use history::Profile;
 
 const PAGE: usize = 64;

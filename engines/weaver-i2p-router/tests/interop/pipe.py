@@ -9,6 +9,7 @@ import socket
 import sys
 
 PEERS = {"i2pd": "10.77.190.2", "java": "10.77.190.3"}
+PEERS.update({"east": "10.78.190.5", "west": "10.79.190.6"})
 
 if len(sys.argv) != 2 or sys.argv[1] not in PEERS:
     sys.exit("expected i2pd or java")
@@ -16,8 +17,9 @@ if len(sys.argv) != 2 or sys.argv[1] not in PEERS:
 with open("/proc/net/route", encoding="ascii") as routes:
     next(routes)
     ipv4 = [line.split() for line in routes]
-if len(ipv4) != 1 or ipv4[0][1:3] != ["00BE4D0A", "00000000"] or ipv4[0][7] != "00FFFFFF":
-    sys.exit("expected only the isolated 10.77.190.0/24 route")
+if (len(ipv4) != 1 or ipv4[0][2] != "00000000" or (ipv4[0][1], ipv4[0][7])
+        not in {("00BE4D0A", "00FFFFFF"), ("00004C0A", "0000FCFF")}):
+    sys.exit("expected only the isolated lab route")
 
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as link:
     link.bind(("10.77.190.4", 0))

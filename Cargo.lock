@@ -6769,11 +6769,11 @@ dependencies = [
 name = "weaver-i2p-router"
 version = "0.18.0"
 dependencies = [
- "async-trait",
  "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
  "data-encoding",
+ "futures",
  "thiserror 2.0.21",
  "tokio",
  "weaver-i2p-proto",
@@ -6908,10 +6908,12 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "weaver-i2p-router",
  "weaver-nntp",
  "weaver-nzb",
  "weaver-posting",
  "weaver-server-core",
+ "weaver-server-db",
  "weaver-yenc",
  "zstd",
 ]
@@ -7120,10 +7122,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
+ "weaver-i2p-router",
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-disk",
  "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -7291,6 +7296,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "weaver-i2p-router",
  "weaver-nntp",
  "weaver-nzb",
  "weaver-server-base",
@@ -7735,6 +7741,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "weaver-dnssec",
+ "weaver-i2p-router",
  "webpki-roots",
  "windows-sys 0.101.0",
 ]

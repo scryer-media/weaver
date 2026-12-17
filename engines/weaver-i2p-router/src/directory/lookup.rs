@@ -132,8 +132,8 @@ pub struct Direct {
 /// Capture the authenticated peer before borrowing the link to read its blocks.
 #[derive(Clone, Copy)]
 pub struct Peer {
-    hash: RouterHash,
-    generation: Generation,
+    pub(crate) hash: RouterHash,
+    pub(crate) generation: Generation,
 }
 
 impl From<&Link> for Peer {
@@ -191,6 +191,21 @@ impl Directory {
         now_ms: u64,
     ) -> Result<Direct> {
         let peer = Peer::from(&*link);
+        self.queue_on(peer, local, target, id, now_ms, |wire| {
+            link.queue(&[Block::I2np(&wire)])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn queue_on(
+        &mut self,
+        peer: Peer,
+        local: RouterHash,
+        target: RouterHash,
+        id: u32,
+        now_ms: u64,
+        enqueue: impl FnOnce(Vec<u8>) -> Result<()>,
+    ) -> Result<Direct> {
         self.0.expire(now_ms);
         if !self.get(&peer.hash).is_some_and(Verified::is_floodfill) {
             return Err(Error::Selection);
@@ -201,7 +216,7 @@ impl Directory {
                 .reserve(&self.0.budget, peer.hash, target, peer.generation, now_ms)?;
         let wire =
             router_store::lookup(target, local, id, pending.expires).map_err(|_| Error::Date)?;
-        link.queue(&[Block::I2np(&wire)])?;
+        enqueue(wire)?;
         Ok(Direct {
             handle: self.0.lookup.commit(pending),
             local,
@@ -228,6 +243,28 @@ impl Directory {
 }
 
 impl AddressDirectory {
+    /// Only a routing hint may leave this directory. Never expose a
+    /// Verified value that a caller could insert in another directory.
+    pub(crate) fn floodfill_key(&self, hash: &RouterHash, now_ms: u64) -> Option<[u8; 32]> {
+        let entry = self.records.rows.get(hash)?;
+        let record = &entry.record;
+        (entry.source == Source::Address(self.owner)
+            && record.is_floodfill()
+            && super::fresh(record.published_ms(), now_ms))
+        .then(|| *record.view().encryption_key())
+    }
+
+    pub(crate) fn closest(
+        &mut self,
+        target: &[u8; 32],
+        seconds: u64,
+        count: usize,
+    ) -> Result<Vec<RouterHash>> {
+        self.records.expire(seconds.saturating_mul(1000));
+        weaver_i2p_proto::routing::closest(target, seconds, &self.records.floodfills, count)
+            .map_err(|_| Error::Selection)
+    }
+
     pub fn tunnel_lookup(
         &mut self,
         via: Tunnels,

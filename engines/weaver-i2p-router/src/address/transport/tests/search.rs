@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::{address::records::Keys, directory::Verified, sim::SimEnv, tunnels};
+use weaver_i2p_proto::{
+    build::participate,
+    noise::{ChaChaPoly, X25519},
+    record::{LocalAddress, LocalRouterInfo},
+};
+
+const NOW: u32 = 1_800_000_000;
+const MS: u64 = NOW as u64 * 1000;
+
+struct Hop {
+    record: Verified,
+    key: X25519,
+    request: Vec<u8>,
+}
+
+impl tunnels::sealed::Authenticated for Hop {}
+impl tunnels::Transport for Hop {
+    fn generation(&self) -> Generation {
+        Generation(1)
+    }
+    fn peer(&self) -> RouterHash {
+        self.record.hash()
+    }
+    fn enqueue(&mut self, _: &impl Env, data: Vec<u8>) -> std::result::Result<(), tunnels::Error> {
+        self.request = data;
+        Ok(())
+    }
+}
+
+impl Hop {
+    fn new(seed: u8) -> Self {
+        let key = X25519::new(&[seed; 32]).unwrap();
+        let ri = LocalRouterInfo {
+            encryption_key: &key.public_key().unwrap(),
+            padding: &[seed; 32],
+            published_ms: MS,
+            addresses: &[LocalAddress {
+                cost: 3,
+                transport: b"NTCP2",
+                options: &[(b"host", b"192.0.2.8"), (b"port", b"19777"), (b"v", b"2")],
+            }],
+            options: &[
+                (b"caps", b"XfR"),
+                (b"netId", b"77"),
+                (b"router.version", b"0.9.71"),
+            ],
+        }
+        .sign(&[seed; 32], &mut [0; crate::ROUTER_INFO_MAX])
+        .map(Bytes::copy_from_slice)
+        .unwrap();
+        Self {
+            record: Verified::parse(ri, MS).unwrap(),
+            key,
+            request: Vec::new(),
+        }
+    }
+
+    fn establish(
+        &mut self,
+        pool: &mut Pool,
+        env: &mut SimEnv,
+        owner: Owner,
+        via: Option<TunnelId>,
+    ) -> TunnelId {
+        let record = Verified::parse(self.record.wire().clone(), MS).unwrap();
+        let id = pool.build(env, owner, &[&record], via, self).unwrap();
+        let request = Message::parse(Header::Short, &self.request, 4096).unwrap();
+        let result = participate::Request::open(&request, record.hash(), &self.key, MS)
+            .unwrap()
+            .respond(0, &[11; 199], MS)
+            .unwrap();
+        let reply = Message {
+            kind: result.kind,
+            id: result.id,
+            expiration_ms: MS + 60_000,
+            payload: &result.payload,
+        };
+        assert!(pool.finish(env, self, via, &reply).unwrap() == id);
+        id
+    }
+
+    fn store(&self) -> Vec<u8> {
+        // Single stored DEFLATE block in a gzip member.
+        let wire = self.record.wire();
+        let len = wire.len() as u16;
+        let mut gzip = vec![31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 1];
+        gzip.extend(len.to_le_bytes());
+        gzip.extend((!len).to_le_bytes());
+        gzip.extend_from_slice(wire);
+        let mut crc = u32::MAX;
+        for &byte in wire {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ if crc & 1 == 0 { 0 } else { 0xedb88320 };
+            }
+        }
+        gzip.extend((!crc).to_le_bytes());
+        gzip.extend(u32::from(len).to_le_bytes());
+        let mut payload = self.record.hash().as_bytes().to_vec();
+        payload.extend([0; 5]);
+        payload.extend((gzip.len() as u16).to_be_bytes());
+        payload.extend(gzip);
+        payload
+    }
+}
+
+struct Fixture {
+    _caps: watch::Sender<Capabilities>,
+    _running: watch::Sender<()>,
+    _address: AddressHandle,
+    addr: Transport,
+    sim: Simulation,
+    env: SimEnv,
+    pool: Pool,
+    dir: Directory,
+    inbound: TunnelId,
+    outbound: TunnelId,
+}
+
+fn message(kind: MessageType, payload: &[u8]) -> Message<'_> {
+    Message {
+        kind,
+        payload,
+        id: 65,
+        expiration_ms: MS + 60_000,
+    }
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let budget = Budget::new(64).unwrap();
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+        let mut env = sim.env(71);
+        let generation = Generation(1);
+        let (_caps, caps) = watch::channel(Capabilities {
+            generation,
+            route: Some(RouteKey([3; 32])),
+            ipv4: None,
+            ipv6: None,
+        });
+        let (_running, running) = watch::channel(());
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        let (router, mut requests) =
+            Requests::bind(budget.clone(), caps, generation, 2, workers, running).unwrap();
+        let shape = Shape {
+            quantity: 3,
+            length: 1,
+            variance: 0,
+        };
+        let mut opening = Box::pin(router.open_address(Options {
+            inbound: shape,
+            outbound: shape,
+        }));
+        assert!(
+            opening
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let mut addr = requests.next(sim.env(128)).await.unwrap();
+        let mut pool = Pool::new(RouterHash::new([1; 32]), generation, budget.clone(), 8).unwrap();
+        let mut dir = Directory::new(budget).unwrap();
+        for n in 8..11 {
+            dir.direct(Hop::new(n).record).unwrap();
+        }
+        let mut hop = Hop::new(32);
+        let owner = addr.owner();
+        let inbound = hop.establish(&mut pool, &mut env, owner, None);
+        let outbound = hop.establish(&mut pool, &mut env, owner, Some(inbound));
+        assert!(addr.attach(&pool, &env, &[outbound], &[inbound]).is_err());
+        addr.attach(&pool, &env, &[inbound], &[outbound]).unwrap();
+        let first = addr.next(&pool, &mut dir, &mut env).await.unwrap();
+        assert!(matches!(first.delivery, Delivery::Router(_)));
+        assert_eq!(addr.published.as_ref().unwrap().tokens.len(), PARALLEL);
+        let token = addr.published.as_ref().unwrap().tokens[1].0;
+        let mut ack = [0; 12];
+        ack[..4].copy_from_slice(&token.to_be_bytes());
+        assert!(
+            addr.receive(
+                &env,
+                Owner::Router,
+                inbound,
+                message(MessageType::DeliveryStatus, &ack)
+            )
+            .is_err()
+        );
+        addr.receive(
+            &env,
+            owner,
+            inbound,
+            message(MessageType::DeliveryStatus, &ack),
+        )
+        .unwrap();
+        assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
+        assert!(addr.is_published());
+        let _address = tokio::select! {
+            result=&mut opening=>result.unwrap(),
+            _=addr.closed()=>panic!("unexpected closure"),
+        };
+        Self {
+            _caps,
+            _running,
+            _address,
+            addr,
+            sim,
+            env,
+            pool,
+            dir,
+            inbound,
+            outbound,
+        }
+    }
+
+    fn next(&mut self) -> Option<Outgoing> {
+        self.addr
+            .try_next(&self.pool, &mut self.dir, &mut self.env)
+            .unwrap()
+    }
+
+    fn launch(&mut self, target: DestHash) -> Vec<[u8; 8]> {
+        self.addr.queued = Some(Out::Lookup(target));
+        let mut seen = HashSet::new();
+        for _ in 0..PARALLEL {
+            let packet = self.next().unwrap();
+            let Delivery::Router(router) = packet.delivery else {
+                panic!()
+            };
+            assert!(seen.insert(router));
+            assert!(packet.via == self.outbound);
+            assert_eq!(
+                Message::parse(Header::Standard, &packet.wire, 8192)
+                    .unwrap()
+                    .kind,
+                MessageType::Garlic
+            );
+        }
+        self.addr.batches[&target].tags.clone()
+    }
+
+    fn answer(&mut self, tag: [u8; 8], reply: Message<'_>) -> Result<()> {
+        let q = &self.addr.lookups[&tag];
+        let wire = reply.encode(Header::Short, 8192).unwrap();
+        let mut data = vec![11];
+        data.extend(((wire.len() + 1) as u16).to_be_bytes());
+        data.push(0);
+        data.extend(wire);
+        ChaChaPoly::new(q.key.as_deref().unwrap())
+            .unwrap()
+            .seal([0; 12], &tag, &mut data)
+            .unwrap();
+        let mut body = ((8 + data.len()) as u32).to_be_bytes().to_vec();
+        body.extend(tag);
+        body.extend(data);
+        self.addr.receive(
+            &self.env,
+            self.addr.owner(),
+            self.inbound,
+            message(MessageType::Garlic, &body),
+        )
+    }
+
+    async fn verified(&mut self) {
+        poll_fn(|cx| self.addr.poll_ready(cx)).await;
+        assert!(self.addr.resolver.ready.is_some());
+        self.addr.complete(&self.env).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private() {
+    let mut f = Fixture::new().await;
+    let target = DestHash::new([67; 32]);
+    let tags = f.launch(target);
+    let source = f.addr.lookups[&tags[0]].router;
+    let referred = Hop::new(63);
+    let hash = referred.record.hash();
+    let mut hints = target.as_bytes().to_vec();
+    hints.push(1);
+    hints.extend(hash.as_bytes());
+    hints.extend(source.as_bytes());
+    let mut bad = hints.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(
+        f.answer(tags[0], message(MessageType::DatabaseSearchReply, &bad))
+            .is_err()
+    );
+    f.answer(tags[0], message(MessageType::DatabaseSearchReply, &hints))
+        .unwrap();
+    assert_eq!(f.addr.lookups.len(), 2);
+    let probe = f.next().unwrap();
+    assert!(matches!(probe.delivery, Delivery::Router(h) if h==source));
+    assert!(probe.via == f.outbound);
+    let outbound = Message::parse(Header::Standard, &probe.wire, 1024).unwrap();
+    assert_eq!(outbound.kind, MessageType::DatabaseLookup);
+    assert_eq!(&outbound.payload[..32], hash.as_bytes());
+    assert_eq!(outbound.payload[64], 0x09);
+    let body = referred.store();
+    let msg = message(MessageType::DatabaseStore, &body);
+    let owner = f.addr.owner();
+    assert!(
+        f.addr
+            .receive(&f.env, Owner::Router, f.inbound, msg)
+            .is_err()
+    );
+    assert!(f.addr.receive(&f.env, owner, f.outbound, msg).is_err());
+    f.addr.receive(&f.env, owner, f.inbound, msg).unwrap();
+    assert!(f.addr.receive(&f.env, owner, f.inbound, msg).is_err());
+    f.verified().await;
+    assert!(f.addr.resolver.key(&f.dir, hash, MS).is_some());
+    assert!(!f.dir.contains(&hash));
+    assert!(Resolver::default().key(&f.dir, hash, MS).is_none());
+
+    for tag in &tags[1..] {
+        let mut negative = target.as_bytes().to_vec();
+        negative.push(0);
+        negative.extend(f.addr.lookups[tag].router.as_bytes());
+        f.answer(*tag, message(MessageType::DatabaseSearchReply, &negative))
+            .unwrap();
+    }
+    assert!(f.next().is_none());
+    f.sim.advance(RETRY);
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(matches!(f.next().unwrap().delivery,Delivery::Router(next) if next==hash));
+    assert!(f.next().is_none());
+}
+
+#[tokio::test]
+async fn invalid_signature_does_not_cancel_a_valid_sibling() {
+    let mut f = Fixture::new().await;
+    let keys = Keys::generate(&mut f.env).unwrap();
+    let lease = keys
+        .sign(
+            &[Lease {
+                gateway: RouterHash::new([99; 32]),
+                tunnel: 9,
+                expires: NOW + 600,
+            }],
+            NOW,
+        )
+        .unwrap();
+    let wire = lease::store(&lease, None, 90, MS + 60_000).unwrap();
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    let tags = f.launch(keys.hash);
+    let mut invalid = store.payload.to_vec();
+    *invalid.last_mut().unwrap() ^= 1;
+    f.answer(tags[0], message(MessageType::DatabaseStore, &invalid))
+        .unwrap();
+    f.verified().await;
+    assert_eq!(f.addr.batches[&keys.hash].tags.len(), 2);
+    f.answer(tags[1], store).unwrap();
+    f.verified().await;
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+    assert!(f.addr.lookup_deadlines.is_empty());
+}
+
+#[tokio::test]
+async fn probes_are_bounded_and_late_verification_cannot_install_a_record() {
+    let mut f = Fixture::new().await;
+    let source = f.dir.iter().next().unwrap().hash();
+    let hop = Hop::new(68);
+    let hash = hop.record.hash();
+    let until = f.env.now() + ATTEMPT;
+    f.addr.resolver.suggest(source, hash, until);
+    for n in 50..90 {
+        f.addr
+            .resolver
+            .suggest(source, RouterHash::new([n; 32]), until);
+    }
+    let mut packets = 0;
+    while f.next().is_some() {
+        packets += 1;
+    }
+    assert_eq!(packets, 8);
+    let body = hop.store();
+    f.addr
+        .receive(
+            &f.env,
+            f.addr.owner(),
+            f.inbound,
+            message(MessageType::DatabaseStore, &body),
+        )
+        .unwrap();
+    poll_fn(|cx| f.addr.poll_ready(cx)).await;
+    assert!(f.addr.resolver.ready.is_some());
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    f.addr.complete(&f.env).unwrap();
+    assert!(f.addr.resolver.key(&f.dir, hash, MS).is_none());
+}
+
+#[tokio::test]
+async fn publication_retries_new_peers_and_rejects_late_acknowledgements() {
+    let mut f = Fixture::new().await;
+    for n in 11..14 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let owner = f.addr.owner();
+    let inbound = Hop::new(33).establish(&mut f.pool, &mut f.env, owner, None);
+    f.addr
+        .attach(&f.pool, &f.env, &[inbound], &[f.outbound])
+        .unwrap();
+    assert!(!f.addr.is_published());
+    poll_fn(|cx| f.addr.poll_ready(cx)).await;
+    let mut recipients = HashSet::new();
+    let mut ack = [0; 12];
+    for wave in 0..2 {
+        for _ in 0..PARALLEL {
+            let Delivery::Router(router) = f.next().unwrap().delivery else {
+                panic!()
+            };
+            assert!(recipients.insert(router));
+        }
+        let token = f.addr.published.as_ref().unwrap().tokens[0].0;
+        if wave == 0 {
+            ack[..4].copy_from_slice(&token.to_be_bytes());
+            f.sim.advance(ATTEMPT);
+            f.addr.expire(f.env.now()).unwrap();
+        } else {
+            assert!(
+                f.addr
+                    .receive(
+                        &f.env,
+                        owner,
+                        inbound,
+                        message(MessageType::DeliveryStatus, &ack)
+                    )
+                    .is_err()
+            );
+            ack[..4].copy_from_slice(&token.to_be_bytes());
+            f.addr
+                .receive(
+                    &f.env,
+                    owner,
+                    inbound,
+                    message(MessageType::DeliveryStatus, &ack),
+                )
+                .unwrap();
+            assert!(f.addr.is_published());
+        }
+    }
+    assert!(f.addr.published.is_none());
+}
+
+#[tokio::test]
+async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
+    let mut f = Fixture::new().await;
+    f.dir.direct(Hop::new(32).record).unwrap();
+    let peer = DestHash::new([77; 32]);
+    let mut seen: HashSet<_> = f.launch(peer).into_iter().collect();
+    for _ in 1..5 {
+        f.sim.advance(ATTEMPT);
+        f.addr.expire(f.env.now()).unwrap();
+        for _ in 0..PARALLEL {
+            assert!(f.next().is_some());
+        }
+        for tag in &f.addr.batches[&peer].tags {
+            assert!(seen.insert(*tag));
+        }
+    }
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
+    assert!(f.addr.lookup_deadlines.is_empty());
+    assert_eq!(f.addr.port.input.capacity(), PENDING - 1);
+}
+
+#[tokio::test]
+async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
+    let mut f = Fixture::new().await;
+    let fallback = Hop::new(32).establish(&mut f.pool, &mut f.env, f.addr.owner(), Some(f.inbound));
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[f.outbound, fallback])
+        .unwrap();
+    assert!(f.addr.is_published());
+    for expected in [f.outbound, f.outbound, fallback] {
+        if expected == fallback {
+            f.pool.remove(f.outbound);
+        }
+        let packet = crate::address::sessions::Delivery {
+            peer: DestHash::new([0; 32]),
+            gateway: Lease {
+                gateway: RouterHash::new([45; 32]),
+                tunnel: 77,
+                expires: NOW + 600,
+            },
+            wire: Bytes::from_static(&[2]),
+        };
+        f.addr.queued = Some(Out::Packet(
+            packet,
+            f.addr.budget.charge(Class::Links, 1).unwrap(),
+        ));
+        assert!(f.next().unwrap().via == expected);
+    }
+    f.sim.advance(Duration::from_secs(601));
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(!f.addr.is_published());
+}

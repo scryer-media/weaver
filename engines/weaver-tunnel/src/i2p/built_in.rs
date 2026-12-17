@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Test-only bridge to the shared leg contract. Session and stream calls
-//! cross the same address queues as a route consumer.
+//! A fresh destination on a specific embedded router. Names, streams
+//! and listeners all remain scoped to the same route generation.
 
-use super::{AddressHandle, Error, Listener, Options, RouterHandle, Shape, loopback::Network};
-use crate::{DestHash, Stream, budget::Budget, names::Names};
+use crate::{
+    TunnelError, TunnelProvider, TunnelStream,
+    endpoint::DatagramSocket,
+    i2p::{
+        Destination, DestinationHash, I2pLeg, I2pSessionOptions, LocalSession, SessionState,
+        TunnelShape, base64_decode,
+    },
+    pipe::{
+        DialError, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
+    },
+};
 use async_trait::async_trait;
 use std::{
     io,
@@ -19,32 +28,14 @@ use tokio::{
     sync::{Mutex, watch},
     task::JoinHandle,
 };
-use weaver_tunnel::{
-    TunnelError, TunnelProvider, TunnelStream,
-    i2p::{
-        Destination, DestinationHash, I2pLeg, I2pSessionOptions, LocalSession, SessionState,
-        TunnelShape, base64_decode,
-        contract::{I2pNetwork, LegUnderTest},
-    },
-    pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity},
+use weaver_i2p_router::{
+    DestHash, Stream,
+    address::{AddressHandle, Error, Listener, Options, RouterHandle, Shape},
+    names::Names,
 };
 
-weaver_tunnel::i2p_leg_contract!(Harness::new());
-
-struct Harness {
-    network: Network,
-    names: Arc<SyncMutex<Names>>,
-}
-
-impl Harness {
-    fn new() -> Self {
-        let names = Names::new(&Budget::new(64).unwrap()).unwrap();
-        Self {
-            network: Network::new(),
-            names: Arc::new(SyncMutex::new(names)),
-        }
-    }
-}
+#[cfg(test)]
+mod tests;
 
 fn shape(value: TunnelShape) -> Shape {
     Shape {
@@ -54,81 +45,14 @@ fn shape(value: TunnelShape) -> Shape {
     }
 }
 
-fn observed(value: Shape) -> TunnelShape {
-    TunnelShape::new(
-        value.quantity.into(),
-        value.length.into(),
-        value.variance.into(),
-    )
-    .unwrap()
-}
-
-#[async_trait]
-impl I2pNetwork for Harness {
-    fn leg(&self, options: I2pSessionOptions) -> LegUnderTest {
-        let route = Arc::new(Leg {
-            router: self.network.handle(),
-            names: self.names.clone(),
-            options: Options {
-                inbound: shape(options.inbound),
-                outbound: shape(options.outbound),
-            },
-            state: watch::Sender::new(SessionState::Down),
-            life: Arc::new(Mutex::new(Life::default())),
-        });
-        LegUnderTest {
-            leg: route.clone(),
-            route,
-        }
-    }
-
-    fn hold_sessions(&self, hold: bool) {
-        self.network.hold_sessions(hold);
-    }
-
-    fn set_available(&self, available: bool) {
-        self.network.set_available(available);
-    }
-
-    fn add_name(&self, name: &str, destination: Destination) {
-        self.names
-            .lock()
-            .unwrap()
-            .set(name, DestHash::new(destination.hash().0))
-            .unwrap();
-    }
-
-    fn sessions_asked(&self) -> Vec<I2pSessionOptions> {
-        self.network
-            .sessions_asked()
-            .into_iter()
-            .map(|options| I2pSessionOptions {
-                inbound: observed(options.inbound),
-                outbound: observed(options.outbound),
-            })
-            .collect()
-    }
-
-    async fn accepting(&self, hash: DestinationHash) {
-        self.network.accepting(DestHash::new(hash.0), true).await;
-    }
-
-    async fn not_accepting(&self, hash: DestinationHash) {
-        self.network.accepting(DestHash::new(hash.0), false).await;
-    }
-
-    fn end_sessions(&self) {
-        self.network.end_sessions();
-    }
-}
-
 #[derive(Clone)]
-struct Leg {
+pub struct BuiltInLeg {
     router: RouterHandle,
     names: Arc<SyncMutex<Names>>,
     options: Options,
     state: watch::Sender<SessionState>,
     life: Arc<Mutex<Life>>,
+    shutdown: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -145,6 +69,7 @@ struct Active {
 
 impl Drop for Active {
     fn drop(&mut self) {
+        self.address.close();
         self.monitor.abort();
     }
 }
@@ -171,16 +96,66 @@ fn refused(error: Error, port: u16) -> TunnelError {
     }
 }
 
-impl Leg {
+// Dropping a pending prepare must leave an observable terminal state.
+struct Preparing<'a>(&'a watch::Sender<SessionState>);
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.0.send_if_modified(|current| {
+            if *current == SessionState::Creating {
+                *current = SessionState::Down;
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+impl BuiltInLeg {
+    pub fn new(router: RouterHandle, options: I2pSessionOptions) -> Result<Self, TunnelError> {
+        let names = Arc::new(SyncMutex::new(router.names().map_err(engine)?));
+        Ok(Self::with_names(router, options, names))
+    }
+
+    pub fn with_names(
+        router: RouterHandle,
+        options: I2pSessionOptions,
+        names: Arc<SyncMutex<Names>>,
+    ) -> Self {
+        Self {
+            router,
+            names,
+            options: Options {
+                inbound: shape(options.inbound),
+                outbound: shape(options.outbound),
+            },
+            state: watch::Sender::new(SessionState::Down),
+            life: Arc::new(Mutex::new(Life::default())),
+            shutdown: watch::Sender::new(false),
+        }
+    }
+
     async fn current(&self) -> Result<(AddressHandle, Arc<()>), Error> {
         let life = self.life.lock().await;
+        if *self.shutdown.borrow() {
+            return Err(Error::Down);
+        }
         let active = life.active.as_ref().ok_or(Error::Down)?;
         active.address.local()?;
         Ok((active.address.clone(), active.users.clone()))
     }
 
     async fn stop(&self, only_unused: bool) -> bool {
-        let mut life = self.life.lock().await;
+        let mut life = if only_unused {
+            let Ok(life) = self.life.try_lock() else {
+                return false;
+            };
+            life
+        } else {
+            self.shutdown.send_replace(true);
+            self.life.lock().await
+        };
         if only_unused
             && life
                 .active
@@ -189,19 +164,20 @@ impl Leg {
         {
             return false;
         }
-        if let Some(mut active) = life.active.take() {
-            active.monitor.abort();
-            let _ = (&mut active.monitor).await;
-        }
+        life.active = None;
         self.state.send_replace(SessionState::Down);
         true
     }
 }
 
 #[async_trait]
-impl TunnelProvider for Leg {
+impl TunnelProvider for BuiltInLeg {
     async fn prepare(&self) -> Result<(), TunnelError> {
         let mut life = self.life.lock().await;
+        let mut shutdown = self.shutdown.subscribe();
+        if *shutdown.borrow() {
+            return Err(engine(Error::Down));
+        }
         if life
             .active
             .as_ref()
@@ -211,19 +187,18 @@ impl TunnelProvider for Leg {
         }
         life.active = None;
         self.state.send_replace(SessionState::Creating);
-        let opened = self
-            .router
-            .open_address(self.options)
-            .await
-            .and_then(|address| {
-                let (bytes, _) = address.local()?;
-                let destination = Destination::from_bytes(bytes).map_err(|_| Error::Down)?;
-                Ok((address, destination))
-            });
-        let (address, destination) = opened.map_err(|error| {
-            self.state.send_replace(SessionState::Down);
-            engine(error)
-        })?;
+        let _preparing = Preparing(&self.state);
+        let opened = tokio::select! {
+            biased;
+            _=shutdown.changed()=>Err(Error::Down),
+            result=self.router.open_address(self.options)=>result,
+        }
+        .and_then(|address| {
+            let (bytes, _) = address.local()?;
+            let destination = Destination::from_bytes(bytes).map_err(|_| Error::Down)?;
+            Ok((address, destination))
+        });
+        let (address, destination) = opened.map_err(engine)?;
         life.generation += 1;
         let generation = life.generation;
         self.state.send_replace(SessionState::Up(LocalSession {
@@ -251,6 +226,15 @@ impl TunnelProvider for Leg {
         Ok(())
     }
 
+    fn kind(&self) -> Option<crate::metrics::TunnelKind> {
+        Some(crate::metrics::TunnelKind::I2p)
+    }
+
+    fn unready(&self) -> Option<TunnelError> {
+        (*self.state.borrow() == SessionState::Creating)
+            .then(|| TunnelError::Engine(super::SESSION_CREATING.to_owned()))
+    }
+
     fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
         Some(Arc::new(self.clone()))
     }
@@ -260,7 +244,7 @@ impl TunnelProvider for Leg {
     }
 
     async fn retire(&self) {
-        self.stop(false).await;
+        self.stop(true).await;
     }
 
     async fn retire_unused(&self) -> bool {
@@ -268,13 +252,14 @@ impl TunnelProvider for Leg {
     }
 
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let (address, users) = self.current().await.map_err(engine)?;
         let peer = self
             .names
             .lock()
-            .unwrap()
+            .map_err(|_| engine(Error::Down))?
             .resolve(host)
             .map_err(|error| refused(error.into(), port))?;
+        self.prepare().await?;
+        let (address, users) = self.current().await.map_err(engine)?;
         let stream = address
             .connect_hash(peer, 0)
             .await
@@ -291,7 +276,7 @@ impl TunnelProvider for Leg {
 }
 
 #[async_trait]
-impl I2pLeg for Leg {
+impl I2pLeg for BuiltInLeg {
     fn session_state(&self) -> watch::Receiver<SessionState> {
         self.state.subscribe()
     }
@@ -299,7 +284,7 @@ impl I2pLeg for Leg {
     async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
         let (address, users) = self.current().await.map_err(failed)?;
         let bytes = base64_decode(destination.as_base64())
-            .map_err(|_| failed(Error::Name(crate::names::Error::Invalid)))?;
+            .map_err(|_| failed(Error::Name(weaver_i2p_router::names::Error::Invalid)))?;
         let stream = address.connect(&bytes, 0).await.map_err(failed)?;
         Ok(dialed(stream, users))
     }
@@ -320,6 +305,25 @@ impl I2pLeg for Leg {
             listener: Mutex::new(listener),
             users,
         }))
+    }
+}
+
+#[async_trait]
+impl Inbound for BuiltInLeg {
+    async fn listen(
+        &self,
+        _port: u16,
+        _forwarded: bool,
+    ) -> Result<Box<dyn InboundListener>, TunnelError> {
+        I2pLeg::listen(self).await
+    }
+
+    fn forwarding(&self) -> PortForwarding {
+        PortForwarding::None
+    }
+
+    async fn bind_datagrams(&self, _port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        Err(super::no_datagrams())
     }
 }
 

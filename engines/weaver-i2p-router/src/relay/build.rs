@@ -4,8 +4,8 @@
 use super::*;
 use weaver_i2p_proto::build::participate::{Forward, Request};
 
-const MAX_RECENT: usize = 16384;
-const REPLAY: Duration = Duration::from_secs(14 * 60);
+pub(super) const STARTS: usize = 64;
+const PER_PEER: usize = 8;
 
 impl Relay {
     /// The previous hop comes only from the authenticated transport.
@@ -45,13 +45,17 @@ impl Relay {
         {
             return Err(Error::Invalid);
         }
-        while self.starts.front().is_some_and(|t| *t <= now) {
-            self.starts.pop_front();
+        let from = link.peer();
+        while self.starts.front().is_some_and(|(t, _)| *t <= now) {
+            let (_, peer) = self.starts.pop_front().unwrap();
+            decrement(&mut self.starting, peer);
         }
-        if self.starts.len() >= 64 {
+        if self.starts.len() >= STARTS || self.starting.get(&from).copied().unwrap_or(0) >= PER_PEER
+        {
             return Err(Error::Full);
         }
-        self.starts.push_back(now + Duration::from_secs(1));
+        self.starts.push_back((now + Duration::from_secs(1), from));
+        *self.starting.entry(from).or_default() += 1;
         let local = self.local;
         let secret = self.key.clone();
         let ms = tcp::wall(env)?;
@@ -69,7 +73,6 @@ impl Relay {
         if via_tunnel && request.role() != Role::Gateway {
             return Err(Error::Peer);
         }
-        let from = link.peer();
         let next = request.next();
         if next == local && request.role() != Role::Endpoint
             || next == from && request.role() == Role::Participant
@@ -78,29 +81,30 @@ impl Relay {
         }
         let now = env.now();
         let token = request.duplicate_key();
-        if self.duplicate.contains(&token) {
-            return Err(Error::Duplicate);
+        // Both positive and negative replies consume a key. Admission must
+        // never produce a different answer to the same build after expiry.
+        match self.duplicate.build(env, &token) {
+            Err(data::Error::Replay) => return Err(Error::Duplicate),
+            other => other?,
         }
         let id = request.receive_id();
         let bandwidth = request.bandwidth();
         let mut permit = None;
-        if self
-            .policy
-            .is_some_and(|p| self.table.len() < usize::from(p.max_tunnels))
-            && self.shutdown.is_none()
+        if self.policy.is_some_and(|p| {
+            let total = usize::from(p.max_tunnels);
+            // Allow small private networks to use both directions.
+            let per_peer = total.div_ceil(8).clamp(4, 64);
+            self.table.len() < total && self.previous.get(&from).copied().unwrap_or(0) < per_peer
+        }) && self.shutdown.is_none()
             && request.supported()
             && bandwidth.minimum.unwrap_or(0) <= self.available
             && !self.queues.congested()
-            && self.recent.len() < MAX_RECENT
-            && let Ok(replay) = self.shared.budget.charge(Class::Relay, 192)
             && let Ok(state) = self
                 .shared
                 .budget
                 .charge(Class::Relay, 1536 + std::mem::size_of::<data::Hop>())
             && pool.reserve_transit(local, route.generation, id)
         {
-            self.duplicate.insert(token);
-            self.recent.push_back((now + REPLAY, token, replay));
             permit = Some(state);
         }
         let mut pad = [0; 199];
@@ -131,11 +135,12 @@ impl Relay {
                     Message::parse(Header::Short, &bytes, 4352).map_err(|_| Error::Invalid)?;
                 self.process(env, local, &msg)?;
             } else {
-                self.queues.push(now, Priority::Control, next, bytes)?;
+                self.queues.build(now, next, bytes)?;
             }
             if let Some(state) = state {
                 self.expiry.insert((state.until, id));
                 self.table.insert(id, state);
+                *self.previous.entry(from).or_default() += 1;
                 self.stats.accepted += 1;
             } else {
                 self.stats.refused += 1;

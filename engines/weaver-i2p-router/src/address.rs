@@ -11,21 +11,23 @@ use crate::{
     names,
 };
 use bytes::Bytes;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 const PENDING: usize = 32;
 const ACCEPT: usize = 16;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
 
 mod pump;
 mod records;
 mod sessions;
 pub mod transport;
 
-#[cfg(test)]
-mod contract;
-#[cfg(test)]
-mod loopback;
+#[cfg(feature = "test-support")]
+pub mod bridge;
+#[cfg(any(test, feature = "test-support"))]
+pub mod loopback;
 #[cfg(test)]
 mod tests;
 
@@ -63,10 +65,10 @@ impl Default for Shape {
     }
 }
 impl Shape {
-    fn validate(self) -> Result<()> {
+    fn validate(self, max_hops: u8) -> Result<()> {
         if !(1..=16).contains(&self.quantity)
-            || self.length > 7
-            || !(-7..=7).contains(&self.variance)
+            || self.length == 0
+            || self.length.saturating_add(self.variance.unsigned_abs()) > max_hops
         {
             return Err(Error::Settings);
         }
@@ -138,6 +140,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) struct Endpoint {
+    owner: watch::Receiver<bool>,
     pub commands: mpsc::Receiver<Command>,
     _permit: OwnedSemaphorePermit,
     _charge: Arc<Charge>,
@@ -145,6 +148,7 @@ pub(crate) struct Endpoint {
 
 #[derive(Clone)]
 pub struct AddressHandle {
+    owner: watch::Sender<bool>,
     local: Bytes,
     hash: DestHash,
     tx: mpsc::Sender<Command>,
@@ -192,10 +196,15 @@ impl RouterHandle {
         ))
     }
 
+    pub fn names(&self) -> Result<names::Names> {
+        names::Names::new(&self.budget).map_err(Error::Name)
+    }
+
     pub async fn open_address(&self, options: Options) -> Result<AddressHandle> {
         self.route.check()?;
-        options.inbound.validate()?;
-        options.outbound.validate()?;
+        // The inbound creator consumes one of the eight build slots.
+        options.inbound.validate(7)?;
+        options.outbound.validate(8)?;
         let permit = self
             .slots
             .clone()
@@ -207,7 +216,9 @@ impl RouterHandle {
                 .map_err(|_| Error::Busy)?,
         );
         let (tx, commands) = mpsc::channel(PENDING);
+        let (owner, lifetime) = watch::channel(false);
         let endpoint = Endpoint {
+            owner: lifetime,
             commands,
             _permit: permit,
             _charge: charge.clone(),
@@ -224,10 +235,12 @@ impl RouterHandle {
             biased;
             _=self.route.revoked()=>return Err(Error::Down),
             result=rx=>result.map_err(|_|Error::Down)??,
+            _=tokio::time::sleep(OPEN_TIMEOUT)=>return Err(Error::Unreachable),
         };
         self.route.check()?;
         let hash = names::destination(&local)?;
         Ok(AddressHandle {
+            owner,
             local,
             hash,
             tx,
@@ -239,17 +252,27 @@ impl RouterHandle {
 
 impl AddressHandle {
     fn check(&self) -> Result<()> {
-        if self.tx.is_closed() {
+        if self.tx.is_closed() || *self.owner.borrow() {
             return Err(Error::Down);
         }
         self.route.check()
     }
+    /// Revoke all clones and listeners sharing this destination.
+    pub fn close(&self) {
+        self.owner.send_replace(true);
+    }
+
     pub fn local(&self) -> Result<(&[u8], DestHash)> {
         self.check()?;
         Ok((&self.local, self.hash))
     }
     pub async fn closed(&self) {
-        tokio::select! {_=self.tx.closed()=>{},_=self.route.revoked()=>{}}
+        let mut owner = self.owner.subscribe();
+        tokio::select! {
+            _=self.tx.closed()=>{},
+            _=self.route.revoked()=>{},
+            _=owner.wait_for(|closed| *closed)=>{},
+        }
     }
     async fn receive<T>(&self, rx: oneshot::Receiver<Result<T>>) -> Result<T> {
         tokio::select! {
@@ -264,7 +287,10 @@ impl AddressHandle {
         self.tx
             .try_send(Command::Connect { peer, port, reply })
             .map_err(admission)?;
-        self.receive(rx).await
+        tokio::select! {
+            result=self.receive(rx)=>result,
+            _=tokio::time::sleep(DIAL_TIMEOUT)=>Err(Error::Unreachable),
+        }
     }
     pub async fn connect(&self, destination: &[u8], port: u16) -> Result<Stream> {
         self.connect_hash(names::destination(destination)?, port)

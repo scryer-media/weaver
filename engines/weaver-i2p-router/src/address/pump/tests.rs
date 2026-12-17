@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::{
+    RouteKey, RouterHash,
+    sim::{SimEnv, Simulation},
+};
+use std::task::{Context, Waker};
+
+const NOW: u32 = 1_800_000_000;
+
+struct Fixture {
+    pump: Pump<SimEnv>,
+    port: Port,
+    sim: Simulation,
+    budget: Budget,
+    _caps: watch::Sender<Capabilities>,
+    _handle: AddressHandle,
+}
+
+fn lease(expires: u32) -> [Lease; 1] {
+    [Lease {
+        gateway: RouterHash::new([3; 32]),
+        tunnel: 2,
+        expires,
+    }]
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+        let budget = Budget::new(64).unwrap();
+        let (_caps, rx) = watch::channel(Capabilities {
+            generation: Generation(3),
+            route: Some(RouteKey([1; 32])),
+            ipv4: None,
+            ipv6: None,
+        });
+        let (router, mut opens) = RouterHandle::bind(budget.clone(), rx, Generation(3), 1).unwrap();
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        let mut opening = Box::pin(router.open_address(Options::default()));
+        assert!(
+            opening
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let (mut pump, port) =
+            Pump::start(opens.recv().await.unwrap(), sim.env(83), &router, workers)
+                .await
+                .unwrap();
+        pump.crypto
+            .as_mut()
+            .unwrap()
+            .publish(&lease(NOW + 600), NOW)
+            .unwrap();
+        pump.event(Input::Published).await.unwrap();
+        let _handle = opening.await.unwrap();
+        Self {
+            pump,
+            port,
+            sim,
+            budget,
+            _caps,
+            _handle,
+        }
+    }
+    async fn dial(&mut self, peer: DestHash) -> oneshot::Receiver<Result<Stream>> {
+        let (reply, rx) = oneshot::channel();
+        self.pump
+            .command(
+                Command::Connect {
+                    peer,
+                    port: 9,
+                    reply,
+                },
+                NOW,
+            )
+            .await
+            .unwrap();
+        rx
+    }
+}
+
+#[tokio::test]
+async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
+    let mut f = Fixture::new().await;
+    let peer = DestHash::new([4; 32]);
+    let mut replies = Vec::new();
+    for _ in 0..PENDING {
+        replies.push(f.dial(peer).await);
+    }
+    assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
+    assert!(f.port.out.try_recv().is_err());
+    assert!(matches!(f.dial(peer).await.await, Ok(Err(Error::Busy))));
+    f.sim.advance(DIAL_TIMEOUT);
+    f.pump.expire_dials(f.pump.env.as_ref().unwrap().now());
+    assert_eq!(f.pump.queued, 0);
+    assert!(f.pump.waiting.is_empty());
+    for rx in replies {
+        assert!(matches!(rx.await, Ok(Err(Error::Unreachable))));
+    }
+    let retry = f.dial(peer).await;
+    assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
+    f.pump
+        .event(Input::Lookup(peer, Err(Error::Unreachable)))
+        .await
+        .unwrap();
+    assert!(matches!(retry.await, Ok(Err(Error::Unreachable))));
+}
+
+#[tokio::test]
+async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressure() {
+    let mut f = Fixture::new().await;
+    let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
+    let first = keys.sign(&lease(NOW + 60), NOW).unwrap();
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&first)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    f.pump
+        .crypto
+        .as_mut()
+        .unwrap()
+        .cache
+        .insert(&f.budget, &record, NOW)
+        .unwrap();
+    f.sim.advance(Duration::from_secs(60));
+    for _ in 0..2 {
+        f.pump.transmit(keys.hash, None).await.unwrap();
+    }
+    assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==keys.hash));
+    assert!(f.port.out.try_recv().is_err());
+    let now = NOW + 60;
+    let wire = keys.sign(&lease(now + 600), now).unwrap();
+    let charge = f.budget.charge(Class::Directory, 2304).unwrap();
+    let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
+    let hold = f
+        .budget
+        .charge(
+            Class::Control,
+            f.budget.limit(Class::Control) - f.budget.used(Class::Control),
+        )
+        .unwrap();
+    let mut event = Box::pin(
+        f.pump
+            .event(Input::Lookup(keys.hash, Ok(Box::new(checked)))),
+    );
+    assert!(
+        event
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    drop(hold);
+    event.await.unwrap();
+    assert!(f.pump.refresh.is_empty());
+    assert!(matches!(f.port.out.try_recv(),Ok(Out::Packet(packet,_)) if packet.peer==keys.hash));
+    assert!(f.port.out.try_recv().is_err());
+}

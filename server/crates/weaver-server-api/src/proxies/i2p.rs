@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Admin-only controls for the shared built-in router. Route edits and
+//! router changes use the same lock, including validation and refresh.
+
+mod accepted;
+mod settings;
+mod status;
+#[cfg(test)]
+mod tests;
+
+use super::{AdminGuard, refresh, runtime};
+use crate::auth::{graphql_error, invalid_input};
+use accepted::{
+    I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
+    list::{I2pListPreview, Parsed},
+};
+use async_graphql::{Context, Object, Result};
+use settings::{I2pRouterSettings, I2pRouterSettingsInput};
+use status::I2pRouterStatus;
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use weaver_i2p_router::{UnixSeconds, recovery::Clear};
+use weaver_server_core::proxies::{ProxyRuntime, network_runtime::router::public_endpoint};
+use weaver_server_db::persistence::i2p as store;
+
+fn unavailable(_: io::Error) -> async_graphql::Error {
+    graphql_error("I2P_STORAGE", "I2P router storage is unavailable.")
+}
+
+fn rejected(_: io::Error) -> async_graphql::Error {
+    invalid_input(
+        "The I2P settings are incompatible with the saved route, DNS profile or relay endpoint.",
+    )
+}
+
+fn now() -> Result<UnixSeconds> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|t| UnixSeconds(t.as_secs()))
+        .map_err(|_| graphql_error("INTERNAL", "Cannot read the current time."))
+}
+
+async fn restart(ctx: &Context<'_>, runtime: &ProxyRuntime) -> Result<bool> {
+    runtime.network.restart_i2p().await;
+    refresh(ctx).await?;
+    Ok(true)
+}
+
+async fn save_list(
+    ctx: &Context<'_>,
+    accepted: store::Bootstrap,
+    names: Vec<store::Name>,
+) -> Result<bool> {
+    let runtime = runtime(ctx)?;
+    let _guard = runtime.mutations.lock().await;
+    let db = runtime.network.i2p_store().map_err(unavailable)?;
+    if !accepted.sources.is_empty() {
+        let settings = db.settings().await.map_err(unavailable)?;
+        if settings.dns_profile_id.is_none() {
+            return Err(invalid_input(
+                "Save an I2P DNS profile before accepting HTTPS bootstrap sources.",
+            ));
+        }
+        runtime
+            .network
+            .validate_i2p_settings(&settings)
+            .map_err(rejected)?;
+    }
+    db.accept_list(&accepted, names).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::InvalidData {
+            invalid_input("The list would exceed the 1,000-name limit.")
+        } else {
+            unavailable(error)
+        }
+    })?;
+    restart(ctx, &runtime).await
+}
+
+#[derive(Default)]
+pub(super) struct I2pQuery;
+
+#[Object]
+impl I2pQuery {
+    #[graphql(name = "i2pRouterSettings", guard = "AdminGuard")]
+    async fn router_settings(&self, ctx: &Context<'_>) -> Result<I2pRouterSettings> {
+        let store = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
+        Ok(store.settings().await.map_err(unavailable)?.into())
+    }
+
+    #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]
+    async fn router_status(&self, ctx: &Context<'_>) -> Result<I2pRouterStatus> {
+        let details = runtime(ctx)?.network.i2p_diagnostics();
+        Ok(I2pRouterStatus::new(
+            details,
+            ctx.look_ahead().field("counters").exists(),
+        ))
+    }
+
+    #[graphql(name = "i2pBootstrap", guard = "AdminGuard")]
+    async fn bootstrap(&self, ctx: &Context<'_>) -> Result<I2pBootstrap> {
+        let store = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
+        let fields = ctx.look_ahead();
+        let signers = fields.field("signers");
+        let value = store
+            .bootstrap_fields(
+                fields.field("sources").exists(),
+                signers.exists().then(|| store::SignerFields {
+                    name: signers.field("name").exists(),
+                    modulus: signers.field("modulusBase64").exists(),
+                    added_at: signers.field("addedAt").exists(),
+                }),
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok(value.into())
+    }
+
+    #[graphql(name = "i2pNames", guard = "AdminGuard")]
+    async fn names(
+        &self,
+        ctx: &Context<'_>,
+        after: Option<String>,
+        #[graphql(default = 32, validator(minimum = 1, maximum = 64))] limit: u32,
+    ) -> Result<I2pNamesPage> {
+        accepted::read_names(ctx, after, limit).await
+    }
+
+    /// Inspect a locally supplied JSON list. No host is contacted and no
+    /// changes are saved. The operator must verify the source of the list.
+    #[graphql(name = "previewI2pList", guard = "AdminGuard")]
+    async fn preview_list(&self, json: String) -> Result<I2pListPreview> {
+        Ok(Parsed::read(json, UnixSeconds(0)).await?.preview())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct I2pMutation;
+
+#[Object]
+impl I2pMutation {
+    #[graphql(name = "saveI2pRouterSettings", guard = "AdminGuard")]
+    async fn save_settings(
+        &self,
+        ctx: &Context<'_>,
+        input: I2pRouterSettingsInput,
+    ) -> Result<bool> {
+        let runtime = runtime(ctx)?;
+        let _guard = runtime.mutations.lock().await;
+        let db = runtime.network.i2p_store().map_err(unavailable)?;
+        let current = db.settings().await.map_err(unavailable)?;
+        let value = input.apply(current, || runtime.network.i2p_route_key())?;
+        if value
+            .public_endpoint
+            .is_some_and(|(_, addr)| !public_endpoint(addr))
+        {
+            return Err(invalid_input(
+                "Enter a public I2P endpoint with an unprivileged port.",
+            ));
+        }
+        runtime
+            .network
+            .validate_i2p_settings(&value)
+            .map_err(rejected)?;
+        if value.dns_profile_id.is_none() && db.has_https_sources().await.map_err(unavailable)? {
+            return Err(invalid_input(
+                "Remove HTTPS bootstrap sources before clearing I2P DNS.",
+            ));
+        }
+        db.save_settings(&value).await.map_err(unavailable)?;
+        restart(ctx, &runtime).await
+    }
+
+    #[graphql(name = "replaceI2pBootstrap", guard = "AdminGuard")]
+    async fn replace_bootstrap(&self, ctx: &Context<'_>, input: I2pBootstrapInput) -> Result<bool> {
+        save_list(ctx, input.accepted(now()?)?, Vec::new()).await
+    }
+
+    /// Replace trusted sources and signers and update the listed names.
+    /// The digest must match the preview exactly. Other names are kept.
+    #[graphql(name = "acceptI2pList", guard = "AdminGuard")]
+    async fn accept_list(
+        &self,
+        ctx: &Context<'_>,
+        json: String,
+        sha256: String,
+        trusted: bool,
+    ) -> Result<bool> {
+        let (accepted, names) = Parsed::read(json, now()?)
+            .await?
+            .confirm(&sha256, trusted)?;
+        save_list(ctx, accepted, names).await
+    }
+
+    #[graphql(name = "setI2pName", guard = "AdminGuard")]
+    async fn set_name(&self, ctx: &Context<'_>, input: I2pNameInput) -> Result<bool> {
+        let entry = input.entry()?;
+        let runtime = runtime(ctx)?;
+        let _guard = runtime.mutations.lock().await;
+        let db = runtime.network.i2p_store().map_err(unavailable)?;
+        db.set_name(&entry).await.map_err(unavailable)?;
+        restart(ctx, &runtime).await
+    }
+
+    #[graphql(name = "removeI2pName", guard = "AdminGuard")]
+    async fn remove_name(&self, ctx: &Context<'_>, name: String) -> Result<bool> {
+        let name = accepted::canonical(&name)?;
+        let runtime = runtime(ctx)?;
+        let _guard = runtime.mutations.lock().await;
+        let db = runtime.network.i2p_store().map_err(unavailable)?;
+        db.remove_name(&name).await.map_err(unavailable)?;
+        restart(ctx, &runtime).await
+    }
+
+    #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]
+    async fn clear_history(&self, ctx: &Context<'_>) -> Result<bool> {
+        clear(ctx, Clear::History).await
+    }
+
+    #[graphql(name = "clearI2pRouters", guard = "AdminGuard")]
+    async fn clear_routers(&self, ctx: &Context<'_>) -> Result<bool> {
+        clear(ctx, Clear::Routers).await
+    }
+
+    #[graphql(name = "resetI2pIdentity", guard = "AdminGuard")]
+    async fn reset_identity(&self, ctx: &Context<'_>) -> Result<bool> {
+        let runtime = runtime(ctx)?;
+        let _guard = runtime.mutations.lock().await;
+        runtime
+            .network
+            .reset_i2p_identity()
+            .await
+            .map_err(unavailable)?;
+        refresh(ctx).await?;
+        Ok(true)
+    }
+}
+
+async fn clear(ctx: &Context<'_>, what: Clear) -> Result<bool> {
+    let runtime = runtime(ctx)?;
+    let _guard = runtime.mutations.lock().await;
+    runtime.network.reset_i2p(what).await.map_err(unavailable)?;
+    refresh(ctx).await?;
+    Ok(true)
+}

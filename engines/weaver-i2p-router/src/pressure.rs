@@ -63,7 +63,20 @@ fn message(id: u32) -> Bytes {
 // across links. Each full message occupies 55 of a link's 256 packet slots.
 fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
     let new_link = || Data::new(budget.clone(), 1232, 1, 1).unwrap();
-    let mut incoming = new_link();
+    // Exercise both per-peer admission and the shared hub's oldest-first
+    // eviction. One peer alone is capped well below the reassembly pool.
+    const PEERS: usize = 8;
+    let fragments = data::Fragments::default();
+    let _scratch = budget
+        .charge(Class::Control, packet::MAX_PACKET + 128)
+        .unwrap();
+    let mut receivers: Vec<_> = (0..PEERS)
+        .map(|_| {
+            let mut link = new_link();
+            link.bind(&fragments);
+            link
+        })
+        .collect();
     let mut links: Vec<_> = (0..64).map(|_| new_link()).collect();
     let mut queued = 0;
     'fill: for link in &mut links {
@@ -80,7 +93,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
     let baseline = budget.snapshot();
     assert_eq!(baseline.get(Class::Links).refusals, 1);
     let mut max_sample = check(&baseline);
-    let mut number = 1;
+    let mut numbers = [1u32; PEERS];
     let mut accepted = queued;
     let mut wire = message(1).to_vec();
     for round in 0..ROUNDS {
@@ -100,6 +113,9 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
             links.push(replacement);
             links.swap(slot, last);
         }
+        let peer = round as usize % PEERS;
+        let incoming = &mut receivers[peer];
+        let mut number = numbers[peer];
         assert!(matches!(
             incoming.queue(message(round + 1), now, wall),
             Err(data::Error::Budget(Error::Exhausted(Class::Links)))
@@ -133,6 +149,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
             panic!("expected an acknowledgement under pressure");
         };
         assert_eq!(*through, number - 1);
+        numbers[peer] = number;
         let snapshot = budget.snapshot();
         assert_eq!(
             snapshot.get(Class::Links).used,
@@ -148,18 +165,21 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
         assert!(usage.high_water > usage.limit * 99 / 100);
         assert!(usage.refusals > 0);
     }
-    assert!(incoming.discarded() > 0);
+    let evictions: u64 = receivers.iter().map(Data::discarded).sum();
+    assert!(evictions > 0);
     eprintln!(
         "queued={accepted} frames={} evictions={} peak_sample_bytes={max_sample} {measured:?}",
-        number - 1,
-        incoming.discarded()
+        numbers.iter().map(|n| n - 1).sum::<u32>(),
+        evictions
     );
     sim.advance(Duration::from_secs(11));
     let wall = crate::tcp::wall(env).unwrap();
-    assert!(incoming.output(env.now(), wall).unwrap().is_none());
+    for incoming in &mut receivers {
+        assert!(incoming.output(env.now(), wall).unwrap().is_none());
+    }
     assert_eq!(budget.snapshot().get(Class::Reassembly).used, 0);
     drop(links);
-    incoming
+    receivers[0]
         .queue(message(accepted + 1), env.now(), wall)
         .unwrap();
     measured
@@ -218,7 +238,9 @@ async fn sustained_pressure_keeps_control_available_then_releases_all_classes() 
         result=requests.next(sim.env(91))=>result.unwrap(),
     };
     let local = lease::destination(&[3; 32], &[8; 352]).unwrap();
-    let remote = Bytes::copy_from_slice(&lease::destination(&[4; 32], &[9; 352]).unwrap());
+    let remote: Vec<_> = (4..12)
+        .map(|seed| Bytes::copy_from_slice(&lease::destination(&[seed; 32], &[9; 352]).unwrap()))
+        .collect();
     let mut streams = Streams::new(
         Bytes::copy_from_slice(&local),
         [3; 32].into(),
@@ -229,7 +251,12 @@ async fn sustained_pressure_keeps_control_available_then_releases_all_classes() 
     )
     .unwrap();
     let handles: Vec<_> = (0..256)
-        .map(|port| streams.open(&mut env, remote.clone(), port, 80).unwrap().1)
+        .map(|port| {
+            streams
+                .open(&mut env, remote[usize::from(port / 32)].clone(), port, 80)
+                .unwrap()
+                .1
+        })
         .collect();
     let measured = pressure(&budget, &sim, &env);
     assert_eq!(budget.snapshot().get(Class::Links).used, 0);

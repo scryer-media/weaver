@@ -31,6 +31,7 @@ fn private_torrent_java() {
     run("java", "i2pd")
 }
 
+mod multi;
 mod path;
 use crate::tunnels::Transport;
 
@@ -89,7 +90,7 @@ fn exercise(client: &'static str, floodfill: &'static str, udp: Option<u16>) {
             Requests::bind(budget.clone(), caps, generation, 8, workers, rx).unwrap();
         tokio::select! {
             _=network(requests,net,peer,directory,budget)=>panic!("driver ended"),
-            _=application(handle,client)=>{}
+            _=application(handle,client,1)=>{}
         }
         if let Some(stats) = stats {
             assert!(
@@ -241,10 +242,10 @@ fn info_hash() -> [u8; 20] {
 
 const ID: &str = "WWWWWWWWWWWWWWWWWWWW";
 
-async fn application(handle: RouterHandle, client: &str) {
+async fn application(handle: RouterHandle, client: &str, length: u8) {
     let shape = Shape {
         quantity: 1,
-        length: 1,
+        length,
         variance: 0,
     };
     let address = handle
@@ -310,7 +311,7 @@ async fn application(handle: RouterHandle, client: &str) {
         .map(|byte| format!("%{byte:02X}"))
         .collect::<String>();
     let request = format!(
-        "GET /announce?info_hash={quoted}&peer_id={ID}&compact=1&port=6881&uploaded=0&downloaded=0&left=1024&event=started HTTP/1.1\r\nHost: tracker.i2p\r\nConnection: close\r\n\r\n"
+        "GET /announce?info_hash={quoted}&peer_id={ID}&compact=1&port=1&uploaded=0&downloaded=0&left=1024&event=started HTTP/1.1\r\nHost: tracker.i2p\r\nConnection: close\r\n\r\n"
     );
     tracker.write_all(request.as_bytes()).await.unwrap();
     let mut reply = Vec::new();

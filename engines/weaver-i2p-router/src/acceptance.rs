@@ -33,7 +33,7 @@ use weaver_i2p_proto::frame::Block;
 
 // Startup without any accepted bootstrap sources or preexisting routers.
 #[derive(Default)]
-struct Empty(Mutex<Option<Identity>>);
+pub(crate) struct Empty(Mutex<Option<Identity>>);
 
 impl Bootstrap for Empty {
     fn sources(&self) -> Vec<SourceId> {

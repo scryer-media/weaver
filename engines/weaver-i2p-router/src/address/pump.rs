@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! One task per destination. The route driver exchanges only signed
+//! Each destination is polled by the router. The driver exchanges signed
 //! records and encrypted messages with it. No byte streams cross between
 //! destinations. A closed driver or generation change drops all streams.
 
 use super::{
-    records::Keys,
+    records::{Keys, Validated},
     sessions::{Crypto, Delivery},
     *,
 };
@@ -17,8 +17,11 @@ use std::{
 };
 use weaver_i2p_proto::{
     i2np::{Header, Message},
-    lease::{Lease, LeaseSet},
+    lease::Lease,
 };
+
+#[cfg(test)]
+mod tests;
 
 pub(super) enum Out {
     Lookup(DestHash),
@@ -27,7 +30,7 @@ pub(super) enum Out {
 }
 
 pub(super) enum Input {
-    Lookup(DestHash, Result<Bytes>),
+    Lookup(DestHash, Result<Box<Validated>>),
     Packet(Bytes, Charge),
     Leases(Vec<Lease>),
     Published,
@@ -37,7 +40,7 @@ pub(super) struct Port {
     pub owner: DestHash,
     pub input: mpsc::Sender<Input>,
     pub out: mpsc::Receiver<Out>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub listening: watch::Receiver<bool>,
 }
 
@@ -51,8 +54,11 @@ pub(super) struct Pump<E> {
     incoming: Option<mpsc::Sender<(DestHash, Stream)>>,
     listening: watch::Sender<bool>,
     waiting: HashMap<DestHash, Vec<Dial>>,
+    refresh: HashMap<DestHash, Vec<crate::streaming::Outbound>>,
+    deferred: usize,
     queued: usize,
-    connecting: HashMap<u32, (Stream, oneshot::Sender<Result<Stream>>)>,
+    connecting: HashMap<u32, (Stream, Dial)>,
+    wake: Option<Instant>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
     output: mpsc::Sender<Out>,
     input: mpsc::Receiver<Input>,
@@ -60,6 +66,7 @@ pub(super) struct Pump<E> {
 }
 
 struct Dial {
+    until: Instant,
     port: u16,
     reply: oneshot::Sender<Result<Stream>>,
 }
@@ -90,29 +97,38 @@ impl<E: Env + Sync> Pump<E> {
         handle.route.check()?;
         let generation = handle.route.generation;
         let budget = handle.budget.clone();
-        let charge = budget
-            .charge(Class::Control, 65536)
-            .map_err(|_| Error::Busy)?;
+        let Ok(charge) = budget.charge(Class::Control, 65536) else {
+            let _ = open.reply.send(Err(Error::Busy));
+            return Err(Error::Busy);
+        };
         let work = workers.clone();
-        let (env, crypto, streams) = workers
-            .run(generation, 16384, move || {
-                Ok((|| {
-                    let keys = Keys::generate(&mut env)?;
-                    let streams = Streams::new(
-                        keys.destination.clone(),
-                        keys.signing.clone(),
-                        budget.clone(),
-                        work,
-                        generation,
-                        256,
-                    )
-                    .map_err(|_| Error::Busy)?;
-                    Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams))
-                })())
-            })
-            .await
-            .map_err(|_| Error::Busy)?
-            .value?;
+        let mut owner = open.endpoint.owner.clone();
+        let job = workers.run_wait(generation, 16384, move || {
+            Ok((|| {
+                let keys = Keys::generate(&mut env)?;
+                let streams = Streams::new(
+                    keys.destination.clone(),
+                    keys.signing.clone(),
+                    budget.clone(),
+                    work,
+                    generation,
+                    256,
+                )
+                .map_err(|_| Error::Busy)?;
+                Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams))
+            })())
+        });
+        let result = tokio::select! {
+            _=owner.changed()=>return Err(Error::Unreachable),
+            result=job=>result.map_err(|_| Error::Down)?.value,
+        };
+        let (env, crypto, streams) = match result {
+            Ok(ready) => ready,
+            Err(error) => {
+                let _ = open.reply.send(Err(error));
+                return Err(error);
+            }
+        };
         handle.route.check()?;
         let (input, rx) = mpsc::channel(PENDING);
         let (output, out) = mpsc::channel(PENDING);
@@ -129,6 +145,9 @@ impl<E: Env + Sync> Pump<E> {
                 incoming: None,
                 listening,
                 waiting: HashMap::new(),
+                refresh: HashMap::new(),
+                deferred: 0,
+                wake: None,
                 queued: 0,
                 connecting: HashMap::new(),
                 reply: Some(open.reply),
@@ -140,7 +159,7 @@ impl<E: Env + Sync> Pump<E> {
                 owner,
                 input,
                 out,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 listening: _status,
             },
         ))
@@ -155,7 +174,7 @@ impl<E: Env + Sync> Pump<E> {
         let now = seconds(&env)?;
         let done = self
             .workers
-            .run(self.route.generation, 131072, move || {
+            .run_wait(self.route.generation, 131072, move || {
                 let result = job(&mut crypto, &mut env, now);
                 Ok((env, crypto, result))
             })
@@ -177,7 +196,7 @@ impl<E: Env + Sync> Pump<E> {
             .open(self.env.as_mut().unwrap(), destination, 0, dial.port)
         {
             Ok((id, stream)) => {
-                self.connecting.insert(id, (stream, dial.reply));
+                self.connecting.insert(id, (stream, dial));
             }
             Err(_) => {
                 let _ = dial.reply.send(Err(Error::Busy));
@@ -185,11 +204,37 @@ impl<E: Env + Sync> Pump<E> {
         }
     }
 
+    fn expire_dials(&mut self, now: Instant) {
+        if self.wake.is_none_or(|at| now < at) {
+            return;
+        }
+        let mut next = None;
+        let mut expired = |dial: &Dial| {
+            if dial.until <= now || dial.reply.is_closed() {
+                return true;
+            }
+            next = Some(next.map_or(dial.until, |at: Instant| at.min(dial.until)));
+            false
+        };
+        self.waiting.retain(|_, dials| {
+            for dial in dials.extract_if(.., |dial| expired(dial)) {
+                self.queued -= 1;
+                let _ = dial.reply.send(Err(Error::Unreachable));
+            }
+            !dials.is_empty()
+        });
+        for (id, (_, dial)) in self.connecting.extract_if(|_, (_, dial)| expired(dial)) {
+            self.streams.cancel_open(id);
+            let _ = dial.reply.send(Err(Error::Unreachable));
+        }
+        self.wake = next;
+    }
+
     fn finish(&mut self) {
         while let Some(id) = self.streams.completed() {
-            if let Some((stream, reply)) = self.connecting.remove(&id) {
+            if let Some((stream, dial)) = self.connecting.remove(&id) {
                 let established = self.streams.is_established(id).unwrap_or(false);
-                let _ = reply.send(if established {
+                let _ = dial.reply.send(if established {
                     Ok(stream)
                 } else {
                     Err(Error::Unreachable)
@@ -226,17 +271,23 @@ impl<E: Env + Sync> Pump<E> {
                 let _ = reply.send(result);
             }
             Command::Connect { peer, port, reply } => {
-                if self.queued + self.connecting.len() >= PENDING {
+                if reply.is_closed() {
+                    return Ok(());
+                }
+                if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
                     let _ = reply.send(Err(Error::Busy));
                     return Ok(());
                 }
-                let dial = Dial { port, reply };
+                let until = self.env.as_ref().unwrap().now() + DIAL_TIMEOUT;
+                self.wake = Some(self.wake.map_or(until, |at| at.min(until)));
+                let dial = Dial { port, reply, until };
                 if let Some(record) = self.crypto.as_mut().unwrap().cache.get(peer, now) {
                     let dest = record.destination.clone();
+                    self.crypto.as_mut().unwrap().cache.protect(peer);
                     self.dial(dest, dial);
                 } else {
                     let waiting = self.waiting.entry(peer).or_default();
-                    if waiting.is_empty() {
+                    if waiting.is_empty() && !self.refresh.contains_key(&peer) {
                         self.output
                             .send(Out::Lookup(peer))
                             .await
@@ -255,19 +306,48 @@ impl<E: Env + Sync> Pump<E> {
         peer: DestHash,
         data: Option<crate::streaming::Outbound>,
     ) -> Result<()> {
+        let now = seconds(self.env.as_ref().unwrap())?;
+        if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
+            if !self.refresh.contains_key(&peer) {
+                if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
+                    return Ok(());
+                }
+                if !self.waiting.contains_key(&peer) {
+                    self.output
+                        .send(Out::Lookup(peer))
+                        .await
+                        .map_err(|_| Error::Down)?;
+                }
+                self.refresh.insert(peer, Vec::new());
+            }
+            if let Some(item) = data
+                && self.deferred < PENDING
+            {
+                self.refresh.get_mut(&peer).unwrap().push(item);
+                self.deferred += 1;
+            }
+            return Ok(());
+        }
         let result = self
             .work(move |crypto, env, now| {
-                let packet =
-                    crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
-                let charge = crypto
-                    .budget
-                    .charge(Class::Links, packet.wire.len())
-                    .map_err(|_| Error::Busy)?;
-                Ok(Out::Packet(packet, charge))
+                crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)
             })
             .await;
         match result {
-            Ok(packet) => self.output.send(packet).await.map_err(|_| Error::Down),
+            Ok(packet) => {
+                let charge = self
+                    .crypto
+                    .as_ref()
+                    .unwrap()
+                    .budget
+                    .wait(Class::Links, packet.wire.len())
+                    .await
+                    .map_err(|_| Error::Busy)?;
+                self.output
+                    .send(Out::Packet(packet, charge))
+                    .await
+                    .map_err(|_| Error::Down)
+            }
             Err(Error::Down) => Err(Error::Down),
             Err(_) => Ok(()), // Stream retransmission handles dropped packets.
         }
@@ -299,28 +379,33 @@ impl<E: Env + Sync> Pump<E> {
                 }
             }
             Input::Lookup(peer, wire) => {
-                let Some(dials) = self.waiting.remove(&peer) else {
+                let dials = self.waiting.remove(&peer).unwrap_or_default();
+                let deferred = self.refresh.remove(&peer);
+                self.deferred -= deferred.as_ref().map_or(0, Vec::len);
+                if dials.is_empty() && deferred.is_none() {
                     return Ok(());
                 };
                 self.queued -= dials.len();
-                let result = self
-                    .work(move |crypto, _, now| {
-                        let wire = wire?;
-                        let verified = LeaseSet::parse(&wire)?.verify(now)?;
-                        if verified.hash() != peer || verified.unpublished() {
-                            return Err(Error::Unreachable);
-                        }
-                        crypto.cache.insert(&crypto.budget, &verified, now)?;
-                        Ok(crypto
-                            .cache
-                            .get(peer, now)
-                            .ok_or(Error::Unreachable)?
-                            .destination
-                            .clone())
-                    })
-                    .await;
+                let now = seconds(self.env.as_ref().unwrap())?;
+                let result = wire.and_then(|record| {
+                    self.crypto
+                        .as_mut()
+                        .unwrap()
+                        .cache
+                        .accept(peer, *record, now)
+                });
                 if matches!(result, Err(Error::Down)) {
                     return Err(Error::Down);
+                }
+                if result.is_ok()
+                    && let Some(items) = deferred
+                {
+                    if items.is_empty() {
+                        self.transmit(peer, None).await?;
+                    }
+                    for item in items {
+                        self.transmit(peer, Some(item)).await?;
+                    }
                 }
                 for dial in dials {
                     match &result {
@@ -337,14 +422,35 @@ impl<E: Env + Sync> Pump<E> {
                         let _charge = charge;
                         let msg = Message::parse(Header::Standard, &wire, 65535)
                             .map_err(|_| Error::Unreachable)?;
-                        crypto.receive(msg, now)
+                        let mut received = crypto.receive(msg, now)?;
+                        // In the usual single-clove case, authenticate and
+                        // decompress on this worker pass. A signed close or
+                        // reset may still require the previous stream key.
+                        let decoded = match received.data.as_slice() {
+                            [data] => crate::streaming::Decoded::standalone(
+                                data,
+                                received.peer,
+                                crypto.keys.hash,
+                                now,
+                            ),
+                            _ => None,
+                        };
+                        if decoded.is_some() {
+                            received.data.clear();
+                        }
+                        Ok((received, decoded))
                     })
                     .await;
-                let received = match result {
+                let (received, decoded) = match result {
                     Ok(item) => item,
                     Err(Error::Down) => return Err(Error::Down),
                     Err(_) => return Ok(()),
                 };
+                if let Some(frame) = decoded {
+                    let _ = self
+                        .streams
+                        .decoded(self.env.as_mut().unwrap(), received.peer, frame);
+                }
                 for data in received.data {
                     let _ = self
                         .streams
@@ -376,6 +482,7 @@ impl<E: Env + Sync> Pump<E> {
         let ready = self.streams.ready();
         loop {
             self.route.check()?;
+            self.expire_dials(self.env.as_ref().unwrap().now());
             self.finish();
             for turn in 0..8 {
                 let item = self
@@ -395,6 +502,10 @@ impl<E: Env + Sync> Pump<E> {
             let instant = env.now();
             let crypto = self.crypto.as_mut().unwrap();
             crypto.expire(now);
+            if let Some(peer) = crypto.due_update(now) {
+                self.transmit(peer, None).await?;
+                continue;
+            }
             let deadline = crypto
                 .deadline()
                 .and_then(|at| {
@@ -402,11 +513,17 @@ impl<E: Env + Sync> Pump<E> {
                 })
                 .into_iter()
                 .chain(self.streams.next_deadline())
+                .chain(self.wake)
                 .min();
             tokio::select! {
                 event=self.input.recv()=>self.event(event.ok_or(Error::Down)?).await?,
                 cmd=self.endpoint.commands.recv()=>self.command(cmd.ok_or(Error::Down)?,now).await?,
                 _=ready.notified()=>{},
+                _=async {
+                    if let Some(tx)=&self.incoming {
+                        let _=tx.reserve().await;
+                    }
+                }, if self.streams.awaiting_accept() && self.incoming.is_some()=>{},
                 _=timer(deadline,instant)=>{},
                 _=async{if let Some(tx)=&self.incoming{tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
             }
@@ -416,7 +533,8 @@ impl<E: Env + Sync> Pump<E> {
     pub(super) async fn run(mut self) {
         let route = self.route.clone();
         let output = self.output.clone();
-        tokio::select! {biased;_=route.revoked()=>{},_=output.closed()=>{},_=self.drive()=>{}}
+        let mut owner = self.endpoint.owner.clone();
+        tokio::select! {biased;_=route.revoked()=>{},_=owner.changed()=>{},_=output.closed()=>{},_=self.drive()=>{}}
         self.streams.revoke();
     }
 }

@@ -36,6 +36,8 @@ pub(super) struct Table {
     head: Option<Key>,
     tail: Option<Key>,
     limit: usize,
+    retained: usize,
+    pub(super) evictions: u64,
     _permit: Charge,
 }
 
@@ -51,6 +53,8 @@ impl Table {
             head: None,
             tail: None,
             limit,
+            retained: 0,
+            evictions: 0,
             _permit: permit,
         })
     }
@@ -82,6 +86,8 @@ impl Table {
 
     fn take(&mut self, key: Key) -> Box<Assembly> {
         let entry = self.entries.remove(&key).expect("indexed assembly");
+        self.retained -=
+            size_of::<Assembly>() + 192 + entry.size + 32 * entry.mask.count_ones() as usize;
         if let Some(prev) = entry.prev {
             self.entries.get_mut(&prev).unwrap().next = entry.next;
         } else {
@@ -101,16 +107,66 @@ impl Table {
         entry
     }
 
-    fn begin(&mut self, budget: &Budget, key: Key, now: Instant) -> Result<()> {
-        if self.entries.len() >= self.limit
-            || self
-                .tunnels
-                .get(&key.0)
-                .is_some_and(|ids| ids.len() >= PER_TUNNEL)
+    fn evict(&mut self, active: Option<Key>) -> bool {
+        let Some(mut key) = self.head else {
+            return false;
+        };
+        if active == Some(key) {
+            let Some(next) = self.entries[&key].next else {
+                return false;
+            };
+            key = next;
+        }
+        self.take(key);
+        self.evictions += 1;
+        true
+    }
+
+    fn charge(&mut self, budget: &Budget, bytes: usize, active: Option<Key>) -> Result<Charge> {
+        // Leave space for tunnel admission and forwarding even when every
+        // incomplete message has a missing tail. Protect the active entry.
+        while self.retained + bytes > budget.limit(Class::Relay) / 4 {
+            if !self.evict(active) {
+                return Err(Error::Full);
+            }
+        }
+        loop {
+            match budget.charge(Class::Relay, bytes) {
+                Ok(charge) => return Ok(charge),
+                Err(error) => {
+                    if !self.evict(active) {
+                        return Err(error.into());
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin(
+        &mut self,
+        budget: &Budget,
+        key: Key,
+        now: Instant,
+        piece_size: usize,
+    ) -> Result<Charge> {
+        if self
+            .tunnels
+            .get(&key.0)
+            .is_some_and(|ids| ids.len() >= PER_TUNNEL)
         {
             return Err(Error::Full);
         }
-        let permit = budget.charge(Class::Relay, size_of::<Assembly>() + 192)?;
+        if self.entries.len() >= self.limit && !self.evict(None) {
+            return Err(Error::Full);
+        }
+        let metadata = size_of::<Assembly>() + 192;
+        let permit = self.charge(budget, metadata, None)?;
+        let piece = self.charge(budget, piece_size, None)?;
+        while self.retained + metadata + piece_size > budget.limit(Class::Relay) / 4 {
+            if !self.evict(None) {
+                return Err(Error::Full);
+            }
+        }
         let entry = Box::new(Assembly {
             until: now.checked_add(TTL).ok_or(Error::Expired)?,
             prev: self.tail,
@@ -130,7 +186,8 @@ impl Table {
         self.tail = Some(key);
         self.tunnels.entry(key.0).or_default().push(key.1);
         self.entries.insert(key, entry);
-        Ok(())
+        self.retained += metadata;
+        Ok(piece)
     }
 
     pub(super) fn accept(
@@ -180,12 +237,11 @@ impl Table {
                 self.take(key);
                 return Err(Error::Fragment);
             }
-            budget.charge(Class::Relay, bytes.len() + 32)?
+            self.charge(budget, bytes.len() + 32, Some(key))?
         } else {
-            let permit = budget.charge(Class::Relay, bytes.len() + 32)?;
-            self.begin(budget, key, now)?;
-            permit
+            self.begin(budget, key, now, bytes.len() + 32)?
         };
+        self.retained += bytes.len() + 32;
         let part = self.entries.get_mut(&key).unwrap();
         part.delivery = delivery.or(part.delivery);
         part.size += bytes.len();
@@ -204,7 +260,7 @@ impl Table {
             return Ok(None);
         }
         let joined = self.take(key);
-        let permit = budget.charge(Class::Relay, joined.size)?;
+        let permit = self.charge(budget, joined.size, None)?;
         let mut wire = Vec::with_capacity(joined.size);
         for piece in joined.pieces.into_iter().flatten() {
             wire.extend_from_slice(&piece.data);

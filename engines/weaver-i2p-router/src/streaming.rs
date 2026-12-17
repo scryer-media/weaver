@@ -34,6 +34,8 @@ use window::{Receive, SendWindow, WINDOW};
 const ACK_DELAY: Duration = Duration::from_millis(50);
 const BACKLOG_AGE: Duration = Duration::from_secs(10);
 const MAX_REJECTIONS: usize = 16;
+const PER_PEER: usize = 32;
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -71,6 +73,28 @@ pub struct Outbound {
     _charge: Arc<Charge>,
 }
 
+/// A packet verified while decrypting its garlic message. Signatures that
+/// need a previously negotiated key take the normal path.
+pub(crate) struct Decoded {
+    received: wire::Received,
+    from: u16,
+    to: u16,
+}
+
+impl Decoded {
+    pub(crate) fn standalone(
+        data: &[u8],
+        peer: DestHash,
+        local: DestHash,
+        now: u32,
+    ) -> Option<Self> {
+        let frame = wire::decode(data).ok()?;
+        let (from, to) = (frame.from_port, frame.to_port);
+        let received = frame.verify(peer, local, None, u64::from(now)).ok()?;
+        Some(Self { received, from, to })
+    }
+}
+
 struct Flow {
     id: u32,
     peer: DestHash,
@@ -86,6 +110,7 @@ struct Flow {
     deadline: Option<Instant>,
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
+    idle: Instant,
     _charge: Charge,
 }
 
@@ -104,6 +129,7 @@ pub struct Streams {
     limit: usize,
     listener: Option<u16>,
     flows: HashMap<u32, Flow>,
+    per_peer: HashMap<DestHash, usize>,
     unreported: HashSet<u32>,
     completed: VecDeque<u32>,
     incoming: HashMap<(DestHash, u32), u32>,
@@ -130,7 +156,7 @@ impl Streams {
         // Bound retained hash-table capacity and pending listener replies.
         let bytes = limit
             .checked_mul(1024)
-            .and_then(|n| n.checked_add(8192))
+            .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2))
             .ok_or(Error::Full)?;
         let charge = budget.charge(Class::Control, bytes)?;
         Ok(Self {
@@ -141,6 +167,7 @@ impl Streams {
             limit,
             listener: None,
             flows: HashMap::new(),
+            per_peer: HashMap::new(),
             unreported: HashSet::new(),
             completed: VecDeque::new(),
             incoming: HashMap::new(),
@@ -185,6 +212,16 @@ impl Streams {
         }
     }
 
+    pub(crate) fn awaiting_accept(&self) -> bool {
+        !self.backlog.is_empty()
+    }
+
+    pub(crate) fn cancel_open(&mut self, id: u32) {
+        if self.unreported.contains(&id) {
+            self.remove(id, Some(ErrorKind::TimedOut));
+        }
+    }
+
     pub fn accept(&mut self) -> Option<(DestHash, Stream)> {
         let (_, id) = self.backlog.pop_first()?;
         let flow = self.flows.get_mut(&id)?;
@@ -209,6 +246,7 @@ impl Streams {
         let id = flow.id;
         let handle = flow.mail.handle();
         self.unreported.insert(id);
+        *self.per_peer.entry(flow.peer).or_default() += 1;
         self.flows.insert(id, flow);
         self.ready.push(id);
         Ok((id, handle))
@@ -228,7 +266,9 @@ impl Streams {
     }
 
     fn allocate(&self, env: &mut impl Env, verifier: Verifier, from: u16, to: u16) -> Result<Flow> {
-        if self.flows.len() >= self.limit {
+        if self.flows.len() >= self.limit
+            || self.per_peer.get(&verifier.hash()).copied().unwrap_or(0) >= PER_PEER
+        {
             return Err(Error::Full);
         }
         let id = (0..16)
@@ -258,6 +298,7 @@ impl Streams {
             deadline: None,
             backlog: None,
             linger: None,
+            idle: env.now() + IDLE,
             choked: false,
             _charge: charge,
         })
@@ -272,32 +313,17 @@ impl Streams {
         }
         // ACK processing must still release outstanding sends when all
         // stream bytes are committed. Only retained data uses that pool.
-        let _scratch = self.budget.charge(Class::Control, wire::MAX_PACKET * 2)?;
+        // One frame of decoding scratch is charged at construction.
         let frame = self
             .workers
-            .run(self.generation, 96 * 1024, move || Ok(wire::decode(&data)))
+            .run_wait(self.generation, 96 * 1024, move || Ok(wire::decode(&data)))
             .await
             .map_err(|_| Error::Worker)?
             .value?;
         let (from, to) = (frame.from_port, frame.to_port);
-        let remote = frame.receive_id();
-        let id = match frame.send_id() {
-            0 => self.incoming.get(&(peer, remote)).copied(),
-            id => Some(id),
-        };
-        let known = if let Some(id) = id {
-            let flow = self.flows.get(&id).ok_or(Error::Unknown)?;
-            if flow.peer != peer
-                || flow.from != to
-                || flow.to != from
-                || (flow.remote != 0 && flow.remote != remote && remote != 0)
-            {
-                return Err(Error::Peer);
-            }
-            Some(flow.verifier.clone())
-        } else {
-            None
-        };
+        let known = self
+            .identify(peer, frame.send_id(), frame.receive_id(), from, to)?
+            .map(|id| self.flows[&id].verifier.clone());
         let local = self.local.hash();
         let seconds = env
             .wall()
@@ -306,13 +332,51 @@ impl Streams {
             .as_secs();
         let received = self
             .workers
-            .run(self.generation, 16384, move || {
+            .run_wait(self.generation, 16384, move || {
                 Ok(frame.verify(peer, local, known.as_ref(), seconds))
             })
             .await
             .map_err(|_| Error::Worker)?
             .value?;
+        self.decoded(env, peer, Decoded { received, from, to })
+    }
+
+    fn identify(
+        &self,
+        peer: DestHash,
+        send: u32,
+        remote: u32,
+        from: u16,
+        to: u16,
+    ) -> Result<Option<u32>> {
+        let id = match send {
+            0 => self.incoming.get(&(peer, remote)).copied(),
+            id => Some(id),
+        };
+        if let Some(id) = id {
+            let flow = self.flows.get(&id).ok_or(Error::Unknown)?;
+            if flow.peer != peer
+                || flow.from != to
+                || flow.to != from
+                || (flow.remote != 0 && flow.remote != remote && remote != 0)
+            {
+                return Err(Error::Peer);
+            }
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn decoded(
+        &mut self,
+        env: &mut impl Env,
+        peer: DestHash,
+        decoded: Decoded,
+    ) -> Result<()> {
+        self.active()?;
+        let Decoded { received, from, to } = decoded;
         let packet = received.packet;
+        let remote = packet.receive_id;
+        let id = self.identify(peer, packet.send_id, remote, from, to)?;
         let now = env.now();
         if let Some(id) = id {
             if packet.reset {
@@ -331,6 +395,7 @@ impl Streams {
                 flow.verifier = received.signer.ok_or(Error::Peer)?;
             }
             flow.input(packet, now, &self.budget)?;
+            flow.idle = now + IDLE;
             if opening {
                 self.completed.push_back(id);
             }
@@ -341,6 +406,8 @@ impl Streams {
             }
             if self.listener.is_none_or(|port| port != 0 && port != to)
                 || self.flows.len() >= self.limit
+                || self.incoming.len() >= self.limit.div_ceil(2)
+                || self.per_peer.get(&peer).copied().unwrap_or(0) >= PER_PEER / 2
             {
                 self.queue_reset(Reply {
                     peer,
@@ -356,6 +423,7 @@ impl Streams {
             flow.backlog = Some((now, id));
             self.backlog.insert((now, id));
             self.incoming.insert((peer, remote), id);
+            *self.per_peer.entry(peer).or_default() += 1;
             self.flows.insert(id, flow);
             self.ready.push(id);
         }
@@ -383,6 +451,11 @@ impl Streams {
 
     fn remove(&mut self, id: u32, error: Option<ErrorKind>) {
         if let Some(flow) = self.flows.remove(&id) {
+            let count = self.per_peer.get_mut(&flow.peer).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                self.per_peer.remove(&flow.peer);
+            }
             if flow.remote == 0 {
                 self.completed.push_back(id);
                 self.ready.notify.notify_one();
@@ -423,6 +496,10 @@ impl Streams {
                 self.remove(id, None);
                 continue;
             }
+            if now >= flow.idle {
+                self.remove(id, Some(ErrorKind::TimedOut));
+                continue;
+            }
             if flow.mail.lock().dropped && flow.remote == 0 {
                 self.remove(id, Some(ErrorKind::ConnectionAborted));
                 continue;
@@ -441,7 +518,11 @@ impl Streams {
                 Err(error) => return Err(error),
                 Ok(None) => {}
             }
-            let Some(out) = flow.prepare(now)? else {
+            let Ok(out) = flow.prepare(now) else {
+                self.remove(id, Some(ErrorKind::InvalidData));
+                continue;
+            };
+            let Some(out) = out else {
                 if let Some(at) = flow.deadline.take() {
                     self.timers.remove(&(at, id));
                 }
@@ -465,7 +546,7 @@ impl Streams {
             } else {
                 let charge = match out.charge {
                     Some(charge) => charge,
-                    None => Arc::new(self.budget.charge(Class::Control, 1280)?),
+                    None => Arc::new(self.budget.wait(Class::Control, 1280).await?),
                 };
                 Outbound {
                     peer,
@@ -504,15 +585,15 @@ impl Streams {
         rto: u8,
     ) -> Result<Outbound> {
         let local = self.local.clone();
-        let charge = Arc::new(self.budget.charge(Class::Control, 1024)?);
         let data = self
             .workers
-            .run(self.generation, 8192, move || {
+            .run_wait(self.generation, 8192, move || {
                 Ok(local.encode(&packet, peer, from, to, rto))
             })
             .await
             .map_err(|_| Error::Worker)?
             .value?;
+        let charge = Arc::new(self.budget.wait(Class::Control, 1024).await?);
         Ok(Outbound {
             peer,
             data,
@@ -534,6 +615,7 @@ impl Streams {
         self.backlog.clear();
         self.timers.clear();
         self.incoming.clear();
+        self.per_peer.clear();
         self.ready.notify.notify_one();
     }
 }
@@ -658,6 +740,7 @@ impl Flow {
         if matches!(kind, Kind::Ack) {
             return;
         }
+        self.idle = now + IDLE;
         self.tx.remember(message, now, close);
         let mut app = self.mail.lock();
         if matches!(kind, Kind::Data) {
@@ -679,6 +762,7 @@ impl Flow {
             self.ack,
             self.backlog.map(|(at, _)| at + BACKLOG_AGE),
             self.linger,
+            Some(self.idle),
         ]
         .into_iter()
         .flatten()

@@ -1,0 +1,539 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use std::{collections::HashSet, path::Path};
+use url::Url;
+use weaver_i2p_router::{SourceId, bootstrap, names};
+
+const MAX_ENTRIES: usize = 32;
+const MAX_NAMES: i64 = 1000;
+
+#[derive(Clone, Default)]
+pub struct Bootstrap {
+    pub sources: Vec<Source>,
+    pub signers: Vec<Signer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    Https,
+    File,
+}
+
+#[derive(Clone)]
+pub struct Source {
+    pub id: SourceId,
+    pub kind: SourceKind,
+    pub location: String,
+}
+
+#[derive(Clone)]
+pub struct Signer {
+    pub name: String,
+    /// The trusted public key for SU3 signatures, independent of TLS.
+    pub modulus: [u8; 512],
+    pub added_at: UnixSeconds,
+}
+
+impl Signer {
+    pub fn trusted(&self) -> io::Result<bootstrap::Signer> {
+        if self.name.len() > 255 {
+            return Err(invalid());
+        }
+        bootstrap::Signer::new(self.name.clone(), self.modulus).map_err(|_| invalid())
+    }
+}
+
+#[derive(Clone)]
+pub struct Name {
+    pub name: String,
+    pub address: Vec<u8>,
+}
+
+impl Source {
+    pub fn validate(&self) -> io::Result<()> {
+        let raw = self.location.as_str();
+        if !(1..=2048).contains(&raw.len())
+            || raw.trim() != raw
+            || raw.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        match self.kind {
+            SourceKind::Https => {
+                let url = Url::parse(raw).map_err(|_| invalid())?;
+                let (_, suffix) = raw.split_once("://").ok_or_else(invalid)?;
+                let authority = suffix.split('/').next().ok_or_else(invalid)?;
+                if url.scheme() != "https"
+                    || !url.has_host()
+                    || url.port() == Some(0)
+                    || authority.is_empty()
+                    || raw.contains('\\')
+                    || authority.contains('@')
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            SourceKind::File => {
+                if !Path::new(raw).is_absolute()
+                    || raw
+                        .strip_prefix(['/', '\\'])
+                        .is_some_and(|rest| rest.starts_with(['/', '\\']))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Bootstrap {
+    pub fn validate(&self) -> io::Result<()> {
+        if self.sources.len() > MAX_ENTRIES || self.signers.len() > MAX_ENTRIES {
+            return Err(invalid());
+        }
+        let mut ids = HashSet::new();
+        let mut locations = HashSet::new();
+        let mut keys = HashSet::new();
+        for source in &self.sources {
+            source.validate()?;
+            if !ids.insert(source.id) || !locations.insert(&source.location) {
+                return Err(invalid());
+            }
+        }
+        for signer in &self.signers {
+            signer.trusted()?;
+            seconds(signer.added_at)?;
+            if !keys.insert(&signer.name) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SignerFields {
+    pub name: bool,
+    pub modulus: bool,
+    pub added_at: bool,
+}
+
+pub struct SignerView {
+    pub name: Option<String>,
+    pub modulus: Option<[u8; 512]>,
+    pub added_at: Option<UnixSeconds>,
+}
+
+impl SqlRouterStore {
+    async fn bootstrap_rows(
+        &self,
+        locations: Option<&'static str>,
+        keys: Option<SignerFields>,
+    ) -> io::Result<(Vec<SqlRow>, Vec<SqlRow>)> {
+        if locations.is_none() && keys.is_none() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let (sources, signers) =
+            Sql::run_read_transaction(&self.db, "i2p_read_bootstrap", move |tx| {
+                Box::pin(async move {
+                    if matches!(tx, SqlTx::Postgres(_)) {
+                        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
+                            .await?;
+                    }
+                    let cap = [Arg::I64((MAX_ENTRIES + 1) as i64)];
+                    let sources = if let Some(sql) = locations {
+                        tx.fetch_all(sql, &cap).await?
+                    } else {
+                        Vec::new()
+                    };
+                    let signers = if let Some(fields) = keys {
+                        let name = if fields.name { "signer_id" } else { "NULL" };
+                        let key = if fields.modulus {
+                            "certificate"
+                        } else {
+                            "NULL"
+                        };
+                        let date = if fields.added_at { "added_at" } else { "NULL" };
+                        let sql = format!(
+                            "SELECT {name}, {key}, {date} FROM i2p_bootstrap_signer
+                             ORDER BY signer_id LIMIT {{}}"
+                        );
+                        tx.fetch_all(&sql, &cap).await?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((sources, signers))
+                })
+            })
+            .await
+            .map_err(storage)?;
+        if sources.len() > MAX_ENTRIES || signers.len() > MAX_ENTRIES {
+            return Err(invalid());
+        }
+        Ok((sources, signers))
+    }
+
+    /// Admin projections exclude local paths and omit unrequested keys.
+    pub async fn bootstrap_fields(
+        &self,
+        locations: bool,
+        keys: Option<SignerFields>,
+    ) -> io::Result<(Vec<String>, Vec<SignerView>)> {
+        let sql = locations.then_some(
+            "SELECT location FROM i2p_bootstrap_source WHERE kind = 'https'
+             ORDER BY position LIMIT {}",
+        );
+        let (sources, signers) = self.bootstrap_rows(sql, keys).await?;
+        let sources = sources
+            .into_iter()
+            .map(|row| row.text("location").map_err(storage))
+            .collect::<io::Result<_>>()?;
+        let fields = keys.unwrap_or_default();
+        let signers = signers
+            .into_iter()
+            .map(|row| {
+                let name = fields
+                    .name
+                    .then(|| row.text("signer_id"))
+                    .transpose()
+                    .map_err(storage)?;
+                let modulus = if fields.modulus {
+                    Some(
+                        row.bytes("certificate")
+                            .map_err(storage)?
+                            .try_into()
+                            .map_err(|_| invalid())?,
+                    )
+                } else {
+                    None
+                };
+                let added_at = if fields.added_at {
+                    let seconds = row.i64("added_at").map_err(storage)?;
+                    Some(UnixSeconds(seconds.try_into().map_err(|_| invalid())?))
+                } else {
+                    None
+                };
+                Ok(SignerView {
+                    name,
+                    modulus,
+                    added_at,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok((sources, signers))
+    }
+
+    /// The source list and its trust anchors belong to one snapshot.
+    pub async fn bootstrap(&self) -> io::Result<Bootstrap> {
+        let (sources, signers) = self
+            .bootstrap_rows(
+                Some(
+                    "SELECT source_id, kind, location FROM i2p_bootstrap_source
+                  ORDER BY position LIMIT {}",
+                ),
+                Some(SignerFields {
+                    name: true,
+                    modulus: true,
+                    added_at: true,
+                }),
+            )
+            .await?;
+        let sources = sources
+            .into_iter()
+            .map(|row| {
+                Ok(Source {
+                    id: SourceId(
+                        row.i64("source_id")
+                            .map_err(storage)?
+                            .try_into()
+                            .map_err(|_| invalid())?,
+                    ),
+                    kind: match row.text("kind").map_err(storage)?.as_str() {
+                        "https" => SourceKind::Https,
+                        "file" => SourceKind::File,
+                        _ => return Err(invalid()),
+                    },
+                    location: row.text("location").map_err(storage)?,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        let signers = signers
+            .into_iter()
+            .map(|row| {
+                Ok(Signer {
+                    name: row.text("signer_id").map_err(storage)?,
+                    modulus: row
+                        .bytes("certificate")
+                        .map_err(storage)?
+                        .try_into()
+                        .map_err(|_| invalid())?,
+                    added_at: UnixSeconds(
+                        row.i64("added_at")
+                            .map_err(storage)?
+                            .try_into()
+                            .map_err(|_| invalid())?,
+                    ),
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        let result = Bootstrap { sources, signers };
+        result.validate()?;
+        Ok(result)
+    }
+
+    pub async fn replace_bootstrap(&self, accepted: &Bootstrap) -> io::Result<()> {
+        self.accept_list(accepted, Vec::new()).await
+    }
+
+    /// Accept the new source list and listed name changes in one transaction.
+    /// Existing names outside the list remain as the operator configured them.
+    pub async fn accept_list(&self, accepted: &Bootstrap, entries: Vec<Name>) -> io::Result<()> {
+        accepted.validate()?;
+        if entries.len() > MAX_NAMES as usize {
+            return Err(invalid());
+        }
+        let names = if entries.is_empty() {
+            Vec::new()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let mut keys = HashSet::with_capacity(entries.len());
+                let mut args = Vec::with_capacity(entries.len() * 2);
+                for entry in entries {
+                    let name = names::normalize(&entry.name).map_err(|_| invalid())?;
+                    names::destination(&entry.address).map_err(|_| invalid())?;
+                    if !keys.insert(name.clone()) {
+                        return Err(invalid());
+                    }
+                    args.extend([Arg::Text(name), Arg::Bytes(entry.address)]);
+                }
+                Ok(args)
+            })
+            .await
+            .map_err(|_| io::Error::other("I2P list validation failed"))??
+        };
+        // At most 128 and 96 binds. Validate and encode before taking the writer gate.
+        let mut sources = Vec::new();
+        for (position, source) in accepted.sources.iter().enumerate() {
+            let kind = match source.kind {
+                SourceKind::Https => "https",
+                SourceKind::File => "file",
+            };
+            sources.extend([
+                Arg::I64(source.id.0.into()),
+                Arg::I64(position as i64),
+                Arg::Text(kind.to_owned()),
+                Arg::Text(source.location.clone()),
+            ]);
+        }
+        let mut signers = Vec::new();
+        for signer in &accepted.signers {
+            signers.extend([
+                Arg::Text(signer.name.clone()),
+                Arg::Bytes(signer.modulus.to_vec()),
+                Arg::I64(seconds(signer.added_at)?),
+            ]);
+        }
+        let data = Arc::new((sources, signers, names));
+        Sql::run_in_transaction(&self.db, "i2p_replace_bootstrap", move |tx| {
+            let data = data.clone();
+            Box::pin(async move {
+                // Serialize concurrent replacements even for a previously empty list.
+                if matches!(tx, SqlTx::Postgres(_)) {
+                    tx.execute(
+                        "LOCK TABLE i2p_bootstrap_source, i2p_bootstrap_signer
+                            IN SHARE ROW EXCLUSIVE MODE",
+                        &[],
+                    )
+                    .await?;
+                }
+                tx.execute("DELETE FROM i2p_bootstrap_source", &[]).await?;
+                tx.execute("DELETE FROM i2p_bootstrap_signer", &[]).await?;
+                let (sources, signers, names) = data.as_ref();
+                if !sources.is_empty() {
+                    let values = std::iter::repeat_n("({}, {}, {}, {})", sources.len() / 4)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let sql = format!(
+                        "INSERT INTO i2p_bootstrap_source
+                            (source_id, position, kind, location) VALUES {values}"
+                    );
+                    tx.execute(&sql, sources).await?;
+                }
+                if !signers.is_empty() {
+                    let values = std::iter::repeat_n("({}, {}, {})", signers.len() / 3)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let sql = format!(
+                        "INSERT INTO i2p_bootstrap_signer
+                            (signer_id, certificate, added_at) VALUES {values}"
+                    );
+                    tx.execute(&sql, signers).await?;
+                }
+                if !names.is_empty() {
+                    use crate::persistence::sql_runtime::max_rows_for_tx;
+                    if matches!(tx, SqlTx::Postgres(_)) {
+                        tx.execute("LOCK TABLE i2p_name IN SHARE ROW EXCLUSIVE MODE", &[])
+                            .await?;
+                    }
+                    for batch in names.chunks(max_rows_for_tx(tx, 2) * 2) {
+                        let values = std::iter::repeat_n("({}, {})", batch.len() / 2)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let sql = format!(
+                            "INSERT INTO i2p_name (name, address) VALUES {values}
+                             ON CONFLICT (name) DO UPDATE SET address = excluded.address"
+                        );
+                        tx.execute(&sql, batch).await?;
+                    }
+                    let held = tx
+                        .fetch_optional("SELECT COUNT(*) AS held FROM i2p_name", &[])
+                        .await?
+                        .ok_or_else(invalid)?
+                        .i64("held")?;
+                    if held > MAX_NAMES {
+                        return Err(invalid().into());
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|e| match e {
+            StateError::Io(error) if error.kind() == io::ErrorKind::InvalidData => invalid(),
+            other => storage(other),
+        })
+    }
+
+    pub async fn has_https_sources(&self) -> io::Result<bool> {
+        Ok(Sql::fetch_optional(
+            self.db.read_exec(),
+            "SELECT 1 FROM i2p_bootstrap_source WHERE kind = 'https' LIMIT 1",
+            &[],
+        )
+        .await
+        .map_err(storage)?
+        .is_some())
+    }
+
+    fn name_cursor(after: Option<&str>) -> io::Result<String> {
+        after
+            .map(names::normalize)
+            .transpose()
+            .map_err(|_| invalid())
+            .map(Option::unwrap_or_default)
+    }
+
+    /// Avoid decoding destinations for name-only pages.
+    pub async fn name_keys(&self, after: Option<&str>, limit: usize) -> io::Result<Page<String>> {
+        let limit = page_size(limit)?;
+        let rows = Sql::fetch_all(
+            self.db.read_exec(),
+            "SELECT name FROM i2p_name WHERE name > {} ORDER BY name LIMIT {}",
+            &[
+                Arg::Text(Self::name_cursor(after)?),
+                Arg::I64((limit + 1) as i64),
+            ],
+        )
+        .await
+        .map_err(storage)?;
+        let more = rows.len() > limit;
+        let rows = rows
+            .into_iter()
+            .take(limit)
+            .map(|r| r.text("name").map_err(storage))
+            .collect::<io::Result<_>>()?;
+        Ok(Page { rows, more })
+    }
+
+    pub async fn more_names(&self, after: Option<&str>, limit: usize) -> io::Result<bool> {
+        let limit = page_size(limit)?;
+        Ok(Sql::fetch_optional(
+            self.db.read_exec(),
+            "SELECT 1 FROM i2p_name WHERE name > {} ORDER BY name LIMIT 1 OFFSET {}",
+            &[Arg::Text(Self::name_cursor(after)?), Arg::I64(limit as i64)],
+        )
+        .await
+        .map_err(storage)?
+        .is_some())
+    }
+
+    pub async fn names(&self, after: Option<&str>, limit: usize) -> io::Result<Page<Name>> {
+        let limit = page_size(limit)?;
+        let cursor = Self::name_cursor(after)?;
+        let rows = Sql::fetch_all(
+            self.db.read_exec(),
+            "SELECT name, address FROM i2p_name WHERE name > {} ORDER BY name LIMIT {}",
+            &[Arg::Text(cursor), Arg::I64((limit + 1) as i64)],
+        )
+        .await
+        .map_err(storage)?;
+        let more = rows.len() > limit;
+        let rows = rows
+            .into_iter()
+            .take(limit)
+            .map(|row| {
+                let name = row.text("name").map_err(storage)?;
+                let address = row.bytes("address").map_err(storage)?;
+                if names::normalize(&name).map_err(|_| invalid())? != name {
+                    return Err(invalid());
+                }
+                names::destination(&address).map_err(|_| invalid())?;
+                Ok(Name { name, address })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Page { rows, more })
+    }
+
+    pub async fn set_name(&self, entry: &Name) -> io::Result<()> {
+        let name = names::normalize(&entry.name).map_err(|_| invalid())?;
+        names::destination(&entry.address).map_err(|_| invalid())?;
+        let args = Arc::new([
+            Arg::Text(name.clone()),
+            Arg::Bytes(entry.address.clone()),
+            Arg::Text(name),
+            Arg::I64(MAX_NAMES),
+        ]);
+        let affected = Sql::run_in_transaction(&self.db, "i2p_set_name", move |tx| {
+            let args = args.clone();
+            Box::pin(async move {
+                if matches!(tx, SqlTx::Postgres(_)) {
+                    tx.execute("LOCK TABLE i2p_name IN SHARE ROW EXCLUSIVE MODE", &[])
+                        .await?;
+                }
+                tx.execute(
+                    "INSERT INTO i2p_name (name, address)
+                    SELECT {}, {} WHERE EXISTS (SELECT 1 FROM i2p_name WHERE name = {})
+                    OR (SELECT COUNT(*) FROM i2p_name) < {}
+                    ON CONFLICT (name) DO UPDATE SET address = excluded.address",
+                    args.as_slice(),
+                )
+                .await
+            })
+        })
+        .await
+        .map_err(storage)?;
+        if affected == 0 {
+            return Err(io::Error::other("I2P name table full"));
+        }
+        Ok(())
+    }
+
+    pub async fn remove_name(&self, name: &str) -> io::Result<()> {
+        let key = names::normalize(name).map_err(|_| invalid())?;
+        Sql::execute(
+            self.db.write_exec(),
+            "DELETE FROM i2p_name WHERE name = {}",
+            &[Arg::Text(key)],
+        )
+        .await
+        .map_err(storage)?;
+        Ok(())
+    }
+}

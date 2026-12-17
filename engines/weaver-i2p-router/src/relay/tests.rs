@@ -10,18 +10,21 @@ use crate::{
 use std::time::UNIX_EPOCH;
 use weaver_i2p_proto::build::{self, Direction, Hop, Request};
 
+mod scheduling;
+
 const NOW: u64 = 1_800_000_000;
 const PEER: RouterHash = RouterHash::new([9; 32]);
 #[derive(Default)]
 struct Capture {
     writes: Vec<Vec<u8>>,
     busy: bool,
+    remote: Option<RouterHash>,
 }
 
 impl sealed::Authenticated for Capture {}
 impl Transport for Capture {
     fn peer(&self) -> RouterHash {
-        PEER
+        self.remote.unwrap_or(PEER)
     }
     fn generation(&self) -> Generation {
         Generation(1)
@@ -104,7 +107,7 @@ impl Lab {
         let (request, payload) = Request::create(
             &[hop],
             Direction::Inbound {
-                local: PEER,
+                local: self.link.peer(),
                 receive_id: 72,
             },
             NOW,
@@ -126,14 +129,12 @@ impl Lab {
                 .unwrap(),
             accepted
         );
-        if accepted {
-            assert!(matches!(
-                self.relay
-                    .request(&mut self.env, &mut self.pool, &self.link, &msg)
-                    .await,
-                Err(Error::Duplicate)
-            ));
-        }
+        assert!(matches!(
+            self.relay
+                .request(&mut self.env, &mut self.pool, &self.link, &msg)
+                .await,
+            Err(Error::Duplicate)
+        ));
         assert!(self.relay.send(&self.env, &mut self.link).unwrap());
         let bytes = self.link.writes.pop().unwrap();
         let reply = Message::parse(Header::Short, &bytes, 2048).unwrap();
@@ -258,14 +259,36 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
             .unwrap(),
         )
     };
-    for _ in 0..256 {
-        relay
-            .queues
-            .push(now, Priority::Transit, PEER, Bytes::from(vec![0; 1037]))
-            .unwrap();
+    let ttl = Duration::from_secs(10);
+    for n in 9..13 {
+        let peer = RouterHash::new([n; 32]);
+        for _ in 0..64 {
+            relay
+                .queues
+                .push(
+                    now,
+                    Priority::Transit,
+                    peer,
+                    Bytes::from(vec![0; 1037]),
+                    ttl,
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            relay
+                .queues
+                .push(now, Priority::Transit, peer, encode(3), ttl),
+            Err(Error::Full)
+        ));
     }
     assert!(matches!(
-        relay.queues.push(now, Priority::Transit, PEER, encode(3)),
+        relay.queues.push(
+            now,
+            Priority::Transit,
+            RouterHash::new([13; 32]),
+            encode(3),
+            ttl
+        ),
         Err(Error::Full)
     ));
     relay.enqueue(&l.env, PEER, false, encode(2)).unwrap();
@@ -275,14 +298,18 @@ async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
     }
     assert_eq!(l.link.writes[0], encode(1));
     assert_eq!(l.link.writes[1], encode(2));
-    while relay.send(&l.env, &mut l.link).unwrap() {}
+    while let Some((_, peer)) = relay.next(now) {
+        l.link.remote = Some(peer);
+        assert!(relay.send(&l.env, &mut l.link).unwrap());
+    }
+    l.link.remote = None;
     assert_eq!(relay.stats.sent, 1037);
     assert_eq!(relay.stats.dropped, 255);
     l.sim.advance(Duration::from_secs(1));
     l.link.busy = true;
     relay
         .queues
-        .push(l.env.now(), Priority::Transit, PEER, encode(3))
+        .push(l.env.now(), Priority::Transit, PEER, encode(3), ttl)
         .unwrap();
     relay.send(&l.env, &mut l.link).unwrap();
     assert_eq!(relay.stats.dropped, 256);

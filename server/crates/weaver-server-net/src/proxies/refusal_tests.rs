@@ -619,7 +619,12 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::ProxyI2pBuiltinUnavailable,
             "I2P_BUILTIN_UNAVAILABLE",
-            "this Weaver has no built-in I2P router",
+            "the built-in I2P router is unavailable on this path",
+        ),
+        (
+            R::BuiltInRouterPathConflict,
+            "I2P_BUILTIN_PATH_CONFLICT",
+            "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile",
         ),
     ]
 }
@@ -748,9 +753,10 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pVarianceRange => 117,
         R::RouteI2pNotMixed => 118,
         R::ProxyI2pBuiltinUnavailable => 119,
+        R::BuiltInRouterPathConflict => 120,
     }
 }
-const SLOTS: usize = 120;
+const SLOTS: usize = 121;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {

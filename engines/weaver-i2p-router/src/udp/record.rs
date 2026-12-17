@@ -38,21 +38,21 @@ pub(super) fn endpoint(
         {
             continue;
         }
-        let addr = match opts.get(b"host") {
+        let (addr, matches_ip) = match opts.get(b"host") {
             Some(host) => {
-                let ip: IpAddr = number(host).map_err(|_| Error::Address)?;
+                let Ok(ip) = number::<IpAddr>(host) else {
+                    continue;
+                };
                 if ip.is_ipv4() != (route.family == Family::V4) {
                     continue;
                 }
                 if let Some(actual) = observed {
-                    if actual.ip() != ip {
-                        return Err(Error::Address);
-                    }
-                    actual
+                    (actual, actual.ip() == ip)
                 } else {
-                    let port = number(opts.get(b"port").ok_or(Error::Address)?)
-                        .map_err(|_| Error::Address)?;
-                    SocketAddr::new(ip, port)
+                    let Some(port) = opts.get(b"port").and_then(|v| number(v).ok()) else {
+                        continue;
+                    };
+                    (SocketAddr::new(ip, port), true)
                 }
             }
             None => {
@@ -63,7 +63,7 @@ pub(super) fn endpoint(
                 }) {
                     continue;
                 }
-                actual
+                (actual, true)
             }
         };
         if addr.port() == 0 || Family::of(&addr) != route.family {
@@ -71,19 +71,31 @@ pub(super) fn endpoint(
         }
         let limit = match opts.get(b"mtu") {
             None => route,
-            Some(v) => route.peer(number(v).map_err(|_| Error::Address)?)?,
+            Some(v) => {
+                let Some(peer) = number(v).ok().and_then(|mtu| route.peer(mtu).ok()) else {
+                    continue;
+                };
+                peer
+            }
+        };
+        let (Ok(intro), Ok(static_key)) = (key(opts.get(b"i")), key(opts.get(b"s"))) else {
+            continue;
         };
         let target = Target {
             hash: *ri.hash().as_bytes(),
             network: NETWORK,
-            intro: key(opts.get(b"i")).map_err(|_| Error::Address)?,
-            static_key: key(opts.get(b"s")).map_err(|_| Error::Address)?,
+            intro,
+            static_key,
             version: limit.version(opts.get(b"pq").unwrap_or_default()),
         };
         if target.static_key[31] & 128 != 0
             || target.static_key == [0; 32]
             || target.intro == [0; 32]
         {
+            continue;
+        }
+        // Contradictory valid identities or observed IPs still fail closed.
+        if !matches_ip {
             return Err(Error::Address);
         }
         if best.is_some_and(|b| {
@@ -109,6 +121,15 @@ pub(super) fn bind(
     public: [u8; 32],
     ms: u64,
 ) -> Result<(Verified, Endpoint)> {
+    let ri = forwarded(first, ms)?;
+    let peer = endpoint(&ri, route, Some(remote))?;
+    if peer.target.static_key != public {
+        return Err(Error::Handshake);
+    }
+    Ok((ri, peer))
+}
+
+pub(crate) fn forwarded(first: Block<'_>, ms: u64) -> Result<Verified> {
     let Block::RouterInfo {
         flags,
         fragment: 1,
@@ -124,10 +145,61 @@ pub(super) fn bind(
         let size = router_store::inflate(data, &mut plain).map_err(|_| Error::Handshake)?;
         &plain[..size]
     };
-    let ri = Verified::parse(Bytes::copy_from_slice(bytes), ms).map_err(|_| Error::Handshake)?;
-    let peer = endpoint(&ri, route, Some(remote))?;
-    if peer.target.static_key != public {
-        return Err(Error::Handshake);
+    Verified::parse(Bytes::copy_from_slice(bytes), ms).map_err(|_| Error::Handshake)
+}
+
+#[test]
+fn malformed_ssu_address_does_not_hide_a_usable_signed_peer() {
+    use crate::tcp::record::I2P;
+    use base64::Engine;
+    use weaver_i2p_proto::record::{LocalAddress, LocalRouterInfo};
+    let key = I2P.encode([2; 32]);
+    let intro = I2P.encode([3; 32]);
+    let addresses = [
+        LocalAddress {
+            cost: 1,
+            transport: b"SSU2",
+            options: &[
+                (b"host", b"192.0.2.1"),
+                (b"mtu", b"bad"),
+                (b"port", b"12345"),
+                (b"v", b"2"),
+            ],
+        },
+        LocalAddress {
+            cost: 2,
+            transport: b"SSU2",
+            options: &[
+                (b"host", b"192.0.2.1"),
+                (b"i", intro.as_bytes()),
+                (b"port", b"443"),
+                (b"s", key.as_bytes()),
+                (b"v", b"2"),
+            ],
+        },
+        LocalAddress {
+            cost: 3,
+            transport: b"SSU2",
+            options: &[(b"host", b"bad"), (b"port", b"bad"), (b"v", b"2")],
+        },
+    ];
+    let mut buf = [0; crate::ROUTER_INFO_MAX];
+    let wire = LocalRouterInfo {
+        encryption_key: &[4; 32],
+        padding: &[5; 32],
+        published_ms: 50,
+        addresses: &addresses,
+        options: &[(b"netId", b"77")],
     }
-    Ok((ri, peer))
+    .sign(&[6; 32], &mut buf)
+    .unwrap();
+    let ri = Verified::parse(Bytes::copy_from_slice(wire), 50).unwrap();
+    let route = Limit::route(Family::V4, 1400).unwrap();
+    let addr = "192.0.2.1:443".parse().unwrap();
+    assert_eq!(endpoint(&ri, route, None).unwrap().addr, addr);
+    assert_eq!(
+        endpoint(&ri, route, Some(addr)).unwrap().target.static_key,
+        [2; 32]
+    );
+    assert!(endpoint(&ri, route, Some("192.0.2.2:443".parse().unwrap())).is_err());
 }

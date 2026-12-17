@@ -151,28 +151,36 @@ def check_network():
         sys.exit("Refusing a network with external access or DNS")
 
 
-def up(udp=False):
+HOPS = {"east": "10.78.190.5", "west": "10.79.190.6"}
+
+
+def up(udp=False, multi=False):
     STATE.mkdir(parents=True, exist_ok=True)
     if any(STATE.glob("*.id")):
         sys.exit("Existing fixture records found. Use refresh or down.")
     for image in IMAGES.values():
         podman("image", "exists", image)
     podman("network", "create", "--internal", "--disable-dns", "--subnet",
-           "10.77.190.0/24", "--label", LABEL, NET)
+           "10.76.0.0/14" if multi else "10.77.190.0/24", "--label", LABEL, NET)
     network = json.loads(podman("network", "inspect", NET))[0]
     record("network", network["id"])
     check_network()
-    for number, (name, image) in enumerate(IMAGES.items(), start=2):
+    images = dict(IMAGES)
+    if multi:
+        images.update({name: IMAGES["i2pd"] for name in HOPS})
+    for number, (name, image) in enumerate(images.items(), start=2):
         identity = podman(
             "run", "-d", "--network", NET, "--label", LABEL, "--pull=never",
             "--image-volume=ignore", "--http-proxy=false", "--dns=none",
             "--cap-drop=all", "--security-opt=no-new-privileges",
-            "--entrypoint", "/bin/sh", "--ip", f"10.77.190.{number}",
+            "--entrypoint", "/bin/sh", "--ip", HOPS.get(name, f"10.77.190.{number}"),
             "--name", f"weaver-ntcp2-{name}", image, "-c", "exec tail -f /dev/null",
         ).decode().strip()
         record(name, identity)
         routes = podman("exec", identity, "cat", "/proc/net/route").splitlines()[1:]
-        if len(routes) != 1 or routes[0].split()[1:3] != [b"00BE4D0A", b"00000000"]:
+        subnet, mask = (b"00004C0A", b"0000FCFF") if multi else (b"00BE4D0A", b"00FFFFFF")
+        if (len(routes) != 1 or routes[0].split()[1:3] != [subnet, b"00000000"]
+                or routes[0].split()[7] != mask):
             sys.exit("Unexpected IPv4 route")
     i2pd, _ = owned("i2pd")
     java, _ = owned("java")
@@ -195,6 +203,15 @@ i2np.udp.allowDirect=true
 i2np.udp.bindInterface=10.77.190.3
 i2np.udp.ipv6=false""")
     pid = 'echo "$$" > /tmp/interop.pid\n'
+    if multi:
+        for name, ip in HOPS.items():
+            identity, _ = owned(name)
+            podman("exec", "-d", identity, "sh", "-c", pid + daemon.replace("10.77.190.2", ip))
+            refresh((name,), udp)
+            for target, user in (("i2pd", "i2pd"), ("java", "i2p")):
+                seed(name, target, user)
+            podman("exec", identity, "sh", "-ec",
+                   'pid=$(cat /tmp/interop.pid); test "$(cat /proc/$pid/comm)" = i2pd-daemon; kill -TERM "$pid"')
     podman("exec", "-d", i2pd, "sh", "-c", pid + daemon)
     refresh(("i2pd",), udp)
     # Each router loads the other's signed public record at startup. Generate
@@ -209,6 +226,17 @@ i2np.udp.ipv6=false""")
                  'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
         pass
     seed("java", "i2pd", "i2pd")
+    if multi:
+        for name, ip in HOPS.items():
+            identity, _ = owned(name)
+            while podman("exec", identity, "sh", "-ec",
+                         'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
+                pass
+            for other in ("i2pd", "java", *HOPS):
+                if other != name:
+                    seed(other, name, "i2pd")
+            podman("exec", "-d", identity, "sh", "-c", pid + daemon.replace("10.77.190.2", ip))
+            refresh((name,), udp)
     podman("exec", "-d", i2pd, "sh", "-c", pid + daemon)
     refresh(udp=udp)
 
@@ -259,7 +287,8 @@ def udp_options(info, ip):
 def refresh(names=("i2pd", "java"), udp=False):
     check_network()
     # Read only the signed, public RouterInfo. Keys stay in the container.
-    for name, user, ip in (("i2pd", "i2pd", b"10.77.190.2"), ("java", "i2p", b"10.77.190.3")):
+    for name, user, ip in (("i2pd", "i2pd", b"10.77.190.2"), ("java", "i2p", b"10.77.190.3"),
+                           *((name, "i2pd", ip.encode()) for name, ip in HOPS.items())):
         if name not in names:
             continue
         identity, _ = owned(name)
@@ -287,7 +316,7 @@ fi"""
 
 
 def down():
-    for name in ("pipe", "java", "i2pd", "network"):
+    for name in ("pipe", "java", "i2pd", *HOPS, "network"):
         path = STATE / f"{name}.id"
         if not path.exists():
             continue
@@ -317,12 +346,14 @@ if __name__ == "__main__":
                 sys.exit("router log closed before publication")
             finally:
                 log.terminate()
-    if len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp") and sys.argv[2] in ("java", "i2pd"):
+    if (len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp")
+            and (sys.argv[2] in ("java", "i2pd") or sys.argv[1] == "udp" and sys.argv[2] in HOPS)):
         check_network()
         identity, _ = owned("pipe")
         os.execvp("podman", ["podman", "exec", "-i", identity, "python3", "-u", "-c",
                             (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
     actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
+    actions["up-multi"] = lambda: up(udp=True, multi=True)
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
         sys.exit("expected up, up-udp, refresh, down or (peer|udp) [java|i2pd]")
     actions[sys.argv[1]]()

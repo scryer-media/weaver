@@ -231,6 +231,30 @@ impl Controller {
         )])
     }
 
+    pub(super) fn reject_relay(
+        &mut self,
+        clock: Clock,
+        to: RouterHash,
+        introducer: RouterHash,
+        nonce: u32,
+        code: u8,
+    ) -> Result<Vec<Action>> {
+        if self.fresh_nonce(clock.now, nonce).is_ok() {
+            self.remember(clock.now, nonce, None);
+        }
+        let response = RelayResponse {
+            code,
+            nonce,
+            timestamp: clock.wall,
+            version: 2,
+            address: None,
+            signature: [0; 64],
+            token: None,
+        }
+        .sign(&self.seed, introducer)?;
+        Ok(vec![Action::send(to, Block::RelayResponse(response))])
+    }
+
     pub(super) fn forward_request(
         &mut self,
         clock: Clock,
@@ -242,12 +266,14 @@ impl Controller {
             return Err(Error::Address);
         }
         self.fresh_nonce(clock.now, request.nonce)?;
-        let target = self
+        let Some(target) = self
             .issued
             .get(&request.tag)
             .filter(|v| v.1 > clock.now)
             .map(|v| v.0)
-            .ok_or(Error::Unexpected)?;
+        else {
+            return self.reject_relay(clock, from.peer.hash, self.local, request.nonce, 5);
+        };
         self.distinct(target, from.peer.hash)?;
         request.verify(&from.peer.public, self.local, target.hash)?;
         self.remember(

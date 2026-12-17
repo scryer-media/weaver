@@ -6,7 +6,7 @@
 //! queues the resulting short-header messages exclusively as relay traffic.
 
 mod fragments;
-mod replay;
+pub(super) mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +19,7 @@ use bytes::Bytes;
 use std::time::Instant;
 use weaver_i2p_proto::{
     build::{self, participate::Role},
-    i2np::{Header, Message, MessageType},
+    i2np::{self, Header, Message, MessageType},
     tunnel::{self, Delivery, FOLLOW_HEADER, Fragment, MAX_FRAGMENTS_BYTES},
 };
 
@@ -27,7 +27,7 @@ const MAX_STANDARD: usize = MAX_FRAGMENTS_BYTES - 7 + 63 * (MAX_FRAGMENTS_BYTES 
 const MAX_LIFETIME_MS: u64 = 180_000;
 const ZERO: RouterHash = RouterHash::new([0; 32]);
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
     #[error("replayed transit traffic")]
     Replay,
@@ -121,10 +121,14 @@ pub(super) struct Data {
 }
 
 impl Data {
-    pub(super) fn new(budget: Budget, local: RouterHash) -> Result<Self> {
+    pub(super) fn new(
+        budget: Budget,
+        local: RouterHash,
+        bytes_per_second: Option<u64>,
+    ) -> Result<Self> {
         Ok(Self {
             fragments: fragments::Table::new(&budget)?,
-            replay: replay::Filter::new(&budget)?,
+            replay: replay::Filter::new(&budget, bytes_per_second)?,
             budget,
             local,
         })
@@ -140,6 +144,10 @@ impl Data {
 
     pub(super) fn remove(&mut self, receive_id: u32) -> usize {
         self.fragments.remove(receive_id)
+    }
+
+    pub(super) fn take_evictions(&mut self) -> u64 {
+        std::mem::take(&mut self.fragments.evictions)
     }
 
     pub(super) fn process(
@@ -328,7 +336,9 @@ fn standard<'a>(wire: &'a [u8], ms: u64) -> Result<Message<'a>> {
 }
 
 fn fresh(message: &Message<'_>, ms: u64) -> Result<()> {
-    if message.expiration_ms <= ms || message.expiration_ms - ms > MAX_LIFETIME_MS {
+    if i2np::expired(message.expiration_ms, ms)
+        || message.expiration_ms.saturating_sub(ms) > MAX_LIFETIME_MS
+    {
         return Err(Error::Expired);
     }
     Ok(())

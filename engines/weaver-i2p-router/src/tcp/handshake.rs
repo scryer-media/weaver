@@ -105,6 +105,8 @@ pub struct Accepted<'a> {
     addr: SocketAddr,
     target: ntcp2::Target,
     slot: OwnedSemaphorePermit,
+    inbound: OwnedSemaphorePermit,
+    _opening: OwnedSemaphorePermit,
     _charge: Charge,
 }
 
@@ -131,10 +133,7 @@ impl Tcp {
         remote: &crate::directory::Verified,
         entropy: Entropy,
     ) -> Result<Link> {
-        let age = wall(env)?
-            .checked_sub(remote.published_ms())
-            .ok_or(Error::Date)?;
-        if age > crate::directory::MAX_AGE_SECS * 1000 {
+        if !crate::directory::fresh(remote.published_ms(), wall(env)?) {
             return Err(Error::Date);
         }
         let peer = record::dial(
@@ -187,7 +186,7 @@ impl Tcp {
                 env,
             };
             let mut payload = Vec::new();
-            frame::encode_confirmed(&self.local, None, entropy.pad(1), &mut payload)?;
+            frame::encode_confirmed(&self.local.borrow(), None, entropy.pad(1), &mut payload)?;
             let (initiator, first) = Initiator::start(
                 peer.target,
                 &entropy.secret,
@@ -231,9 +230,30 @@ impl Tcp {
             .route
             .guard(async { Ok(listener.accept().await?) })
             .await?;
+        self.admit_socket(env, stream, addr)
+    }
+
+    pub(crate) fn admit_socket(
+        &self,
+        env: &impl Env,
+        stream: Stream,
+        addr: std::net::SocketAddr,
+    ) -> Result<Accepted<'_>> {
         let target = self.incoming[usize::from(addr.is_ipv6())].ok_or(Error::Address)?;
-        let (slot, charge) = self.admit(env.now())?;
+        let inbound = self
+            .inbound
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let opening = self
+            .opening
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let (slot, charge) = self.admit_direction(env.now(), true)?;
         Ok(Accepted {
+            inbound,
+            _opening: opening,
             tcp: self,
             stream,
             addr,
@@ -280,10 +300,11 @@ impl Accepted<'_> {
                 .run(route.generation, 8192, move || {
                     let wire = frame::decode_confirmed(&confirmed.payload)?;
                     let ri = record::signed(wire, network, now)?;
-                    record::bind(&ri, &confirmed.peer_static, Some(self.addr.ip()))
+                    let hash = record::bind(&ri, &confirmed.peer_static, Some(self.addr.ip()))?;
+                    Ok((hash, Bytes::copy_from_slice(wire)))
                 })
                 .await?;
-            let peer = route.take(result)?;
+            let (peer, signed) = route.take(result)?;
             if peer == tcp.hash {
                 return Err(Error::Identity);
             }
@@ -294,9 +315,11 @@ impl Accepted<'_> {
                 confirmed.secrets,
                 self.slot,
             )?;
+            link.inbound = Some(self.inbound);
+            link.confirmed_record = Some(signed);
             link.queue(&[frame::Block::RouterInfo {
                 flood: false,
-                record: &tcp.local,
+                record: &tcp.local.borrow(),
             }])?;
             link.flush(env).await?;
             Ok(link)

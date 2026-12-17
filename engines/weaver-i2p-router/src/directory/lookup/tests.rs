@@ -214,7 +214,7 @@ async fn stale_worker_results_cannot_replace_newer_requests() {
                 dir.cancel_lookup(&other).unwrap();
             }
             1 => assert!(dir.finish_lookup(checked, Generation(4), NOW).is_err()),
-            2 => assert!(dir.finish_lookup(checked, GEN, NOW + 10_000).is_err()),
+            2 => assert!(dir.finish_lookup(checked, GEN, NOW + LIFETIME_MS).is_err()),
             _ => {
                 dir.clear();
                 assert!(dir.finish_lookup(checked, GEN, NOW).is_err());
@@ -223,6 +223,37 @@ async fn stale_worker_results_cannot_replace_newer_requests() {
         assert!(dir.is_empty());
         assert_eq!(budget.used(Class::Directory), baseline);
     }
+}
+
+#[tokio::test]
+async fn wire_clock_grace_is_inclusive_and_does_not_extend_the_local_deadline() {
+    let budget = Budget::new(64).unwrap();
+    let workers = Workers::new(budget.clone()).unwrap();
+    let mut dir = Directory::new(budget).unwrap();
+    let mut request = direct(&mut dir);
+    let wire = store(Header::Short, GOOD);
+    let mut msg = Message::parse(Header::Short, &wire, 4096).unwrap();
+    msg.expiration_ms = 1_000;
+    let old = msg.encode(Header::Short, 4096).unwrap();
+    assert!(matches!(
+        request.reply(peer(), LOCAL, &old, 61_001),
+        Err(Error::Date)
+    ));
+    let checked = request
+        .reply(peer(), LOCAL, &old, 61_000)
+        .unwrap()
+        .verify(&workers)
+        .await
+        .unwrap();
+    assert!(matches!(
+        dir.finish_lookup(checked, GEN, 61_001),
+        Err(Error::Date)
+    ));
+    let mut request = direct(&mut dir);
+    assert!(matches!(
+        request.reply(peer(), LOCAL, &wire, NOW + LIFETIME_MS),
+        Err(Error::Date)
+    ));
 }
 
 #[tokio::test]

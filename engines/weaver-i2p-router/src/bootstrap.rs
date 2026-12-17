@@ -197,13 +197,14 @@ pub async fn fetch(
                 continue;
             }
         };
-        // Leave space for a second source even when the first returns 400.
-        let limit = if !single && productive == 0 {
-            goal - 1
-        } else {
-            goal
-        };
         let before = batch.len();
+        // Bound every archive's contribution, including later sources
+        // when the first had very few usable records.
+        let limit = if single {
+            goal
+        } else {
+            (before + goal / 2).min(goal)
+        };
         merge(&mut batch.records, &mut positions, rows, limit);
         if batch.len() == before {
             batch.failures.push((source, Failure::Duplicate));

@@ -94,6 +94,164 @@ impl Pair {
     }
 }
 
+#[test]
+fn burst_loss_recovers_all_holes_and_backs_off_once() {
+    let pair = Pair::new();
+    let now = pair.env.now();
+    for fast in [false, true] {
+        let mut tx = SendWindow::new();
+        for n in 0..5 {
+            tx.remember(
+                Outbound {
+                    peer: pair.b.local.hash(),
+                    data: Bytes::from(vec![n]),
+                    _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
+                },
+                now,
+                false,
+            );
+        }
+        let ack = Packet {
+            ack: Some(4),
+            nacks: vec![0, 2, 3],
+            ..Packet::default()
+        };
+        tx.acknowledge(&ack, now).unwrap();
+        if fast {
+            tx.acknowledge(&ack, now).unwrap();
+        }
+        let initial = tx.rto;
+        let due = if fast { now } else { now + initial };
+        for n in [0, 2, 3] {
+            let item = tx.retransmit(due).unwrap().unwrap();
+            assert_eq!(item.data[0], n);
+        }
+        assert!(tx.retransmit(due).unwrap().is_none());
+        assert_eq!(tx.rto, if fast { initial } else { initial * 2 });
+    }
+}
+
+#[test]
+fn selective_acks_unlink_retries_across_window_wrap() {
+    let pair = Pair::new();
+    let mut tx = SendWindow::new();
+    let now = pair.env.now();
+    let wrap = WINDOW as u32;
+    for n in 0..wrap + 4 {
+        assert!(tx.room(now));
+        tx.remember(
+            Outbound {
+                peer: pair.b.local.hash(),
+                data: Bytes::from(n.to_be_bytes().to_vec()),
+                _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
+            },
+            now,
+            false,
+        );
+        if n < wrap - 3 {
+            tx.acknowledge(
+                &Packet {
+                    ack: Some(n),
+                    ..Packet::default()
+                },
+                now,
+            )
+            .unwrap();
+        }
+    }
+    let mut ack = Packet {
+        ack: Some(wrap + 3),
+        nacks: vec![wrap - 3, wrap - 2, wrap - 1, wrap, wrap + 2, wrap + 3],
+        ..Packet::default()
+    };
+    tx.acknowledge(&ack, now).unwrap();
+    tx.acknowledge(&ack, now).unwrap();
+    // ACK the head, middle and tail before the driver drains the fast queue.
+    ack.nacks = vec![wrap - 2, wrap, wrap + 2];
+    tx.acknowledge(&ack, now).unwrap();
+    for &seq in &ack.nacks {
+        let retry = tx.retransmit(now).unwrap().unwrap();
+        assert_eq!(retry.data.as_ref(), &seq.to_be_bytes());
+    }
+    assert!(tx.retransmit(now).unwrap().is_none());
+    ack.nacks.clear();
+    tx.acknowledge(&ack, now).unwrap();
+    assert!(tx.empty());
+    assert!(tx.deadline(now).is_none());
+}
+
+#[test]
+fn only_a_choke_stops_stream_sends() {
+    let now = Pair::new().env.now();
+    let mut tx = SendWindow::new();
+    for (ms, ready) in [
+        (1, true),
+        (59_999, true),
+        (60_000, false),
+        (61_000, false),
+        (0, true),
+    ] {
+        tx.acknowledge(
+            &Packet {
+                delay: Some(ms),
+                ..Packet::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(tx.room(now), ready);
+    }
+}
+
+#[tokio::test]
+async fn inactive_streams_release_their_peer_slots() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    pair.sim.advance(IDLE);
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    assert!(pair.b.output(&pair.env).await.unwrap().is_none());
+    assert!(pair.a.per_peer.is_empty());
+    assert!(pair.b.incoming.is_empty());
+    pair.a.limit = 256;
+    let holds: Vec<_> = (0..PER_PEER)
+        .map(|_| {
+            pair.a
+                .open(&mut pair.env, pair.remote.clone(), 0, 0)
+                .unwrap()
+        })
+        .collect();
+    assert!(matches!(
+        pair.a.open(&mut pair.env, pair.remote.clone(), 0, 0),
+        Err(Error::Full)
+    ));
+    pair.a.cancel_open(holds[0].0);
+    assert!(
+        pair.a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn waiting_for_control_memory_does_not_consume_a_stream_open() {
+    let mut pair = Pair::new();
+    let (_, _handle) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 0, 0)
+        .unwrap();
+    let hold = pair
+        .budget
+        .charge(
+            Class::Control,
+            pair.budget.limit(Class::Control) - pair.budget.used(Class::Control),
+        )
+        .unwrap();
+    let mut output = Box::pin(pair.a.output(&pair.env));
+    assert!(once(output.as_mut()).is_pending());
+    drop(hold);
+    assert!(output.await.unwrap().is_some());
+}
+
 #[tokio::test]
 async fn delivers_both_directions_and_half_closes_without_losing_buffered_data() {
     let mut pair = Pair::new();

@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::super::{encryption::ENCRYPTED_BYTES_PREFIX, sqlite_writer::new_writer_gate};
+use super::*;
+use std::time::Duration;
+use weaver_i2p_router::{Family, RouteKey, SourceId, relay};
+use zeroize::Zeroizing;
+
+const SQLITE: &str = include_str!(
+    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/sqlite.sql"
+);
+const POSTGRES: &str = include_str!(
+    "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
+);
+
+async fn store() -> SqlRouterStore {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let db = StoreDatastore::Sqlite {
+        pool,
+        writer_gate: new_writer_gate(None),
+    };
+    for statement in SQLITE.split(';').filter(|sql| !sql.trim().is_empty()) {
+        Sql::execute(db.write_exec(), statement, &[]).await.unwrap();
+    }
+    Sql::execute(db.write_exec(), "PRAGMA synchronous = NORMAL", &[])
+        .await
+        .unwrap();
+    SqlRouterStore::new(db, &EncryptionKey::generate()).unwrap()
+}
+
+fn identity() -> Identity {
+    Identity {
+        route: RouteKey([1; 32]),
+        format_version: 1,
+        keys: Zeroizing::new(vec![7; 4096]),
+        listen_port: 23040,
+        published: Some("[2001:db8::2]:23040".parse().unwrap()),
+        created_at: UnixSeconds(12),
+        last_shutdown_at: Some(UnixSeconds(15)),
+    }
+}
+
+fn hash(n: u32) -> RouterHash {
+    let mut bytes = [0; 32];
+    bytes[..4].copy_from_slice(&n.to_be_bytes());
+    RouterHash::new(bytes)
+}
+
+fn router(n: u32, date: u64) -> StoredRouter {
+    StoredRouter {
+        hash: hash(n),
+        published_at: UnixSeconds(date),
+        format_version: 1,
+        info: RouterInfoBytes::new(vec![2; 128].into()).unwrap(),
+    }
+}
+
+fn history(n: u32, date: u64) -> StoredHistory {
+    StoredHistory {
+        hash: hash(n),
+        last_used_at: UnixSeconds(date),
+        format_version: 1,
+        history: HistoryBytes::new(vec![3; 16].into()).unwrap(),
+    }
+}
+
+async fn number(db: &StoreDatastore, sql: &str, column: &str) -> i64 {
+    Sql::fetch_optional(db.read_exec(), sql, &[])
+        .await
+        .unwrap()
+        .unwrap()
+        .i64(column)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn identity_authenticates_metadata_and_resets_block_queued_writes() {
+    let s = store().await;
+    assert!(s.load_identity().await.unwrap().is_none());
+    assert!(SqlRouterStore::new(s.db.clone(), &EncryptionKey::generate().ephemeral()).is_err());
+    let id = identity();
+    s.commit_identity(&id).await.unwrap();
+    assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
+    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+    let row = Sql::fetch_optional(
+        s.db.read_exec(),
+        "SELECT sealed_keys FROM i2p_router WHERE router_id=1",
+        &[],
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let sealed = row.bytes("sealed_keys").unwrap();
+    assert!(sealed.starts_with(ENCRYPTED_BYTES_PREFIX));
+    assert!(
+        !sealed
+            .windows(id.keys.len())
+            .any(|w| w == id.keys.as_slice())
+    );
+    let wrong = SqlRouterStore::new(s.db.clone(), &EncryptionKey::generate()).unwrap();
+    assert!(matches!(
+        wrong.load_identity().await,
+        Err(IdentityError::Unreadable)
+    ));
+    let mut oversized = id.clone();
+    oversized.keys.push(1);
+    assert!(s.commit_identity(&oversized).await.is_err());
+    assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
+    Sql::execute(
+        s.db.write_exec(),
+        "UPDATE i2p_router SET listen_port=24000 WHERE router_id=1",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        s.load_identity().await,
+        Err(IdentityError::Unreadable)
+    ));
+    let queued = s.commit_identity(&id);
+    let save = s.save(Delta {
+        routers: vec![router(1, 1)],
+        ..Delta::default()
+    });
+    s.reset_identity().await.unwrap();
+    assert!(queued.await.is_err());
+    save.await.unwrap();
+    assert!(s.load_identity().await.unwrap().is_none());
+    assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
+}
+
+#[tokio::test]
+async fn failed_identity_commit_preserves_old_keys_and_restores_sync_policy() {
+    let s = store().await;
+    let mut id = identity();
+    id.published = None;
+    id.last_shutdown_at = None;
+    s.commit_identity(&id).await.unwrap();
+    Sql::execute(
+        s.db.write_exec(),
+        "CREATE TRIGGER reject_identity BEFORE UPDATE ON i2p_router
+        BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END",
+        &[],
+    )
+    .await
+    .unwrap();
+    let mut other = id.clone();
+    other.keys[0] = 0;
+    assert!(s.commit_identity(&other).await.is_err());
+    assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
+    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+}
+
+#[tokio::test]
+async fn directory_uses_keyset_pages_date_order_and_a_shared_prune_bound() {
+    let s = store().await;
+    let mut info = (0..1002).rev().map(|n| router(n, 10)).collect::<Vec<_>>();
+    info.push(router(1002, 1));
+    s.save(Delta {
+        routers: info,
+        history: vec![history(1, 2), history(2, 20)],
+        ..Delta::default()
+    })
+    .await
+    .unwrap();
+    s.save(Delta {
+        routers: vec![router(0, 1)],
+        ..Delta::default()
+    })
+    .await
+    .unwrap();
+    let first = s.load_routers(None, usize::MAX).await.unwrap();
+    assert_eq!(first.rows.len(), 64);
+    assert!(first.more);
+    assert_eq!(first.rows[0], router(0, 10));
+    let next = s.load_routers(Some(first.rows[63].hash), 1).await.unwrap();
+    assert_eq!(next.rows, vec![router(64, 10)]);
+    assert!(s.load_routers(None, 0).await.is_err());
+    let prune = Prune {
+        routers_before: UnixSeconds(2),
+        routers_kept: 2,
+        history_before: UnixSeconds(10),
+        history_kept: 2,
+    };
+    assert!(s.prune(prune).await.unwrap());
+    assert_eq!(
+        s.load_routers(None, 4).await.unwrap().rows,
+        vec![router(999, 10), router(1000, 10), router(1001, 10)]
+    );
+    assert_eq!(s.load_history(None, 2).await.unwrap().rows.len(), 2);
+    assert!(!s.prune(prune).await.unwrap());
+    assert_eq!(
+        s.load_routers(None, 4).await.unwrap().rows,
+        vec![router(1000, 10), router(1001, 10)]
+    );
+    assert_eq!(
+        s.load_history(None, 2).await.unwrap().rows,
+        vec![history(2, 20)]
+    );
+    let changes = number(&s.db, "SELECT total_changes() AS changes", "changes").await;
+    assert!(!s.prune(prune).await.unwrap());
+    s.save(Delta::default()).await.unwrap();
+    assert_eq!(
+        changes,
+        number(&s.db, "SELECT total_changes() AS changes", "changes").await
+    );
+}
+
+#[tokio::test]
+async fn directory_caps_atomicity_bind_chunking_and_generation() {
+    let s = store().await;
+    s.save(Delta {
+        history: (0..2600).map(|n| history(n, 50)).collect(),
+        ..Delta::default()
+    })
+    .await
+    .unwrap();
+    s.save(Delta {
+        history: vec![history(2600, 51)],
+        ..Delta::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        s.load_history(None, 1).await.unwrap().rows,
+        vec![history(1, 50)]
+    );
+    let mut bad = history(3, 52);
+    bad.format_version = 0;
+    assert!(
+        s.save(Delta {
+            history: vec![bad],
+            routers: vec![router(1, 1)],
+            ..Delta::default()
+        })
+        .await
+        .is_err()
+    );
+    assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
+    s.save(Delta {
+        history_removed: (0..33_000).map(hash).collect(),
+        ..Delta::default()
+    })
+    .await
+    .unwrap();
+    assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
+    let change = Delta {
+        history: vec![history(1, 1)],
+        routers: vec![router(7, 2)],
+        ..Delta::default()
+    };
+    s.save(change.clone()).await.unwrap();
+    let delayed = s.save(change);
+    s.clear_routers().await.unwrap();
+    delayed.await.unwrap();
+    assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
+    assert_eq!(s.load_history(None, 1).await.unwrap().rows.len(), 1);
+    s.clear_history().await.unwrap();
+    assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
+}
+
+#[tokio::test]
+async fn settings_validate_before_overwrite() {
+    let s = store().await;
+    let mut settings = s.settings().await.unwrap();
+    assert!(settings.inherit_inbound && settings.inherit_outbound);
+    assert!(settings.router.relay.is_none());
+    settings.listen_port = Some(12000);
+    settings.dns_profile_id = Some(17);
+    settings.inherit_inbound = false;
+    settings.router.limits.inbound_kib = Some(500);
+    settings.router.ipv6 = true;
+    settings.router.relay = Some(relay::Options {
+        family: Family::V6,
+        stop_after: Duration::from_millis(2017),
+        ..Default::default()
+    });
+    settings.reachability = Reachability::Published;
+    let public = Some((RouteKey([2; 32]), "[2606:4700::1]:12000".parse().unwrap()));
+    settings.public_endpoint = public;
+    s.save_settings(&settings).await.unwrap();
+    settings.public_endpoint = Some((RouteKey([2; 32]), "[::1]:12000".parse().unwrap()));
+    assert!(s.save_settings(&settings).await.is_err());
+    settings.public_endpoint = public;
+    settings.router.ipv6 = false;
+    assert!(s.save_settings(&settings).await.is_err());
+    let restored = s.settings().await.unwrap();
+    assert_eq!(restored.reachability, Reachability::Published);
+    assert_eq!(
+        restored.router.relay.unwrap().stop_after,
+        Duration::from_millis(2017)
+    );
+    assert_eq!(restored.router.limits.inbound_kib, Some(500));
+    assert_eq!(restored.router.limits.outbound_kib, None);
+    assert_eq!(restored.listen_port, Some(12000));
+    assert_eq!(restored.public_endpoint, public);
+    assert_eq!(restored.dns_profile_id, Some(17));
+    assert!(!restored.inherit_inbound);
+    s.save_settings(&Settings::default()).await.unwrap();
+    assert!(s.settings().await.unwrap().router.relay.is_none());
+    assert!(s.settings().await.unwrap().public_endpoint.is_none());
+}
+
+#[tokio::test]
+async fn trusted_sources_are_bounded_ordered_and_updated_as_a_set() {
+    let s = store().await;
+    assert!(s.bootstrap().await.unwrap().sources.is_empty());
+    let mut list = Bootstrap {
+        sources: (0..32)
+            .rev()
+            .map(|n| Source {
+                id: SourceId(n),
+                kind: SourceKind::Https,
+                location: format!("https://seed.invalid/source{n}"),
+            })
+            .collect(),
+        signers: vec![Signer {
+            name: "test-signer".into(),
+            modulus: [0x81; 512],
+            added_at: UnixSeconds(1),
+        }],
+    };
+    s.replace_bootstrap(&list).await.unwrap();
+    for bad in [
+        "http://seed.invalid",
+        "https://seed.invalid/?token",
+        "https://user:secret@seed.invalid",
+        "https://@seed.invalid",
+        "https://seed.invalid/#token",
+        "https://seed.invalid:99999",
+    ] {
+        list.sources[0].location = bad.into();
+        let error = s.replace_bootstrap(&list).await.unwrap_err();
+        assert!(!error.to_string().contains("seed.invalid"));
+    }
+    list.sources[0].location = "https://seed.invalid/other".into();
+    list.sources.push(list.sources[0].clone());
+    assert!(s.replace_bootstrap(&list).await.is_err());
+    let valid = s.bootstrap().await.unwrap();
+    assert_eq!(valid.sources[0].id, SourceId(31));
+    assert_eq!(valid.sources[0].location, "https://seed.invalid/source31");
+    assert!(valid.signers[0].trusted().is_ok());
+    s.replace_bootstrap(&Bootstrap::default()).await.unwrap();
+    assert!(s.bootstrap().await.unwrap().signers.is_empty());
+}
+
+#[tokio::test]
+async fn names_use_canonical_keys_and_allow_replacement_at_capacity() {
+    let s = store().await;
+    let mut address = vec![7; 391];
+    address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    let mut entry = Name {
+        name: "Test.i2p".into(),
+        address: address.clone(),
+    };
+    s.set_name(&entry).await.unwrap();
+    entry.name = "other.i2p".into();
+    s.set_name(&entry).await.unwrap();
+    let page = s.names(None, 1).await.unwrap();
+    assert!(page.more);
+    assert_eq!(page.rows[0].name, "other.i2p");
+    assert_eq!(
+        s.names(Some("OTHER.I2P"), 2).await.unwrap().rows[0].name,
+        "test.i2p"
+    );
+    s.remove_name("Other.i2p").await.unwrap();
+    Sql::execute(
+        s.db.write_exec(),
+        "WITH RECURSIVE names(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM names WHERE n<999)
+         INSERT INTO i2p_name (name,address) SELECT n || '.i2p',{} FROM names",
+        &[Arg::Bytes(address)],
+    )
+    .await
+    .unwrap();
+    assert!(s.set_name(&entry).await.is_err());
+    entry.name = "TEST.I2P".into();
+    entry.address[0] = 33;
+    s.set_name(&entry).await.unwrap();
+    assert_eq!(
+        s.names(Some("999.i2p"), 1).await.unwrap().rows[0].address,
+        entry.address
+    );
+    entry.address.clear();
+    assert!(s.set_name(&entry).await.is_err());
+}
+
+#[tokio::test]
+async fn schemas_match_and_pruning_uses_the_covering_indexes() {
+    assert_eq!(
+        SQLITE,
+        POSTGRES
+            .replace("BYTEA", "BLOB")
+            .replace(" COLLATE \"C\"", "")
+    );
+    let s = store().await;
+    for (table, age) in [
+        ("i2p_router_info", "published_at"),
+        ("i2p_router_history", "last_used_at"),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT router_hash FROM {table} ORDER BY {age},router_hash LIMIT 1000"
+        );
+        let rows = Sql::fetch_all(s.db.read_exec(), &sql, &[]).await.unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.text("detail").unwrap().contains(&format!("{table}_age")))
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.text("detail").unwrap().contains("TEMP B-TREE"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepted_list_updates_names_and_trust_together_or_rolls_back() {
+    let s = store().await;
+    let mut address = vec![7; 391];
+    address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    let row = |n: usize| Name {
+        name: format!("node-{n:04}.i2p"),
+        address: address.clone(),
+    };
+    let mut list = Bootstrap {
+        sources: vec![Source {
+            id: SourceId(3),
+            kind: SourceKind::Https,
+            location: "https://seed.invalid/source".into(),
+        }],
+        signers: vec![Signer {
+            name: "fixture".into(),
+            modulus: [0x81; 512],
+            added_at: UnixSeconds(4),
+        }],
+    };
+    assert!(!s.has_https_sources().await.unwrap());
+    s.set_name(&row(0)).await.unwrap();
+    s.accept_list(&list, (1..1000).map(row).collect())
+        .await
+        .unwrap();
+    assert!(s.has_https_sources().await.unwrap());
+    assert_eq!(s.name_keys(None, 1).await.unwrap().rows, ["node-0000.i2p"]);
+    assert!(s.more_names(None, 64).await.unwrap());
+    assert!(!s.more_names(Some("node-0998.i2p"), 1).await.unwrap());
+    let fields = SignerFields {
+        name: true,
+        ..Default::default()
+    };
+    let (urls, keys) = s.bootstrap_fields(false, Some(fields)).await.unwrap();
+    assert!(urls.is_empty());
+    assert_eq!(keys[0].name.as_deref(), Some("fixture"));
+    assert!(keys[0].modulus.is_none() && keys[0].added_at.is_none());
+    list.sources[0].location = "https://other.invalid/".into();
+    list.signers[0].name = "replacement".into();
+    let mut replacement = row(0);
+    replacement.address[0] = 42;
+    assert!(
+        s.accept_list(&list, vec![replacement, row(1000)])
+            .await
+            .is_err()
+    );
+    assert_eq!(s.names(None, 1).await.unwrap().rows[0].address, address);
+    let restored = s.bootstrap().await.unwrap();
+    assert_eq!(restored.signers[0].name, "fixture");
+    assert_eq!(restored.sources[0].location, "https://seed.invalid/source");
+}

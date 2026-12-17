@@ -20,6 +20,11 @@ const ROUTERS: usize = routing::MAX_PEERS;
 const ADDRESS_ROUTERS: usize = 256;
 const FORMAT: u32 = 1;
 
+pub(crate) fn fresh(published_ms: u64, now_ms: u64) -> bool {
+    !weaver_i2p_proto::record::too_new(published_ms, now_ms)
+        && now_ms.saturating_sub(published_ms) <= MAX_AGE_SECS * 1000
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -73,10 +78,7 @@ impl Verified {
             return Err(Error::Network);
         }
         let published_ms = ri.published_ms();
-        if now_ms
-            .checked_sub(published_ms)
-            .is_none_or(|age| age > MAX_AGE_SECS * 1000)
-        {
+        if !fresh(published_ms, now_ms) {
             return Err(Error::Date);
         }
         let floodfill = props
@@ -120,6 +122,7 @@ struct Entry {
     record: Verified,
     source: Source,
     floodfill_index: Option<usize>,
+    position: usize,
     persisted: bool,
     _bytes: Charge,
 }
@@ -133,6 +136,7 @@ struct Records {
     rows: HashMap<RouterHash, Entry>,
     oldest: BTreeSet<(u64, RouterHash)>,
     floodfills: Vec<RouterHash>,
+    peers: Vec<RouterHash>,
     removed: HashSet<RouterHash>,
     dirty: HashSet<RouterHash>,
     lookup: lookup::State,
@@ -148,6 +152,7 @@ impl Records {
             rows: HashMap::new(),
             oldest: BTreeSet::new(),
             floodfills: Vec::new(),
+            peers: Vec::with_capacity(limit),
             removed: HashSet::new(),
             dirty: HashSet::new(),
             lookup: lookup::State::new(),
@@ -159,6 +164,10 @@ impl Records {
             return false;
         };
         self.oldest.remove(&(entry.record.published_ms, hash));
+        self.peers.swap_remove(entry.position);
+        if let Some(moved) = self.peers.get(entry.position) {
+            self.rows.get_mut(moved).expect("peer index").position = entry.position;
+        }
         if let Some(i) = entry.floodfill_index {
             self.floodfills.swap_remove(i);
             if let Some(moved) = self.floodfills.get(i) {
@@ -217,9 +226,11 @@ impl Records {
             self.floodfills.len() - 1
         });
         self.oldest.insert(age_key);
+        self.peers.push(hash);
         self.rows.insert(
             hash,
             Entry {
+                position: self.peers.len() - 1,
                 record,
                 source,
                 persisted,
@@ -247,6 +258,9 @@ impl Records {
 pub struct Directory(Records);
 
 impl Directory {
+    pub(crate) fn at(&self, i: usize) -> &Verified {
+        &self.0.rows[&self.0.peers[i]].record
+    }
     pub fn new(budget: Budget) -> Result<Self> {
         Ok(Self(Records::new(budget, ROUTERS)?))
     }
@@ -322,6 +336,7 @@ impl Directory {
         self.0.rows.clear();
         self.0.oldest.clear();
         self.0.floodfills.clear();
+        self.0.peers.clear();
         self.0.dirty.clear();
         self.0.lookup.clear();
         self.0.removed.clear();

@@ -18,14 +18,14 @@ use bytes::Bytes;
 pub use queue::Priority;
 use queue::{Bucket, Queues};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
 use weaver_i2p_proto::{
     build::participate::Role,
-    i2np::{Header, Message, MessageType},
+    i2np::{self, Header, Message, MessageType},
     noise::X25519,
 };
 
@@ -151,9 +151,10 @@ pub struct Relay {
     available: u32,
     table: HashMap<u32, Transit>,
     expiry: BTreeSet<(Instant, u32)>,
-    duplicate: HashSet<[u8; 32]>,
-    recent: VecDeque<(Instant, [u8; 32], Charge)>,
-    starts: VecDeque<Instant>,
+    previous: HashMap<RouterHash, usize>,
+    duplicate: data::replay::Filter,
+    starts: VecDeque<(Instant, RouterHash)>,
+    starting: HashMap<RouterHash, usize>,
     data: Option<data::Data>,
     input: Bucket,
     queues: Queues,
@@ -175,10 +176,26 @@ impl Relay {
         let budget = shared.budget.clone();
         let data = if let Some(p) = policy {
             p.endpoint(&shared.route.caps.borrow())?;
-            Some(data::Data::new(budget.clone(), tcp.hash())?)
+            let bytes = p.share(
+                limits
+                    .inbound_kib
+                    .into_iter()
+                    .chain(limits.outbound_kib)
+                    .min(),
+            );
+            Some(data::Data::new(budget.clone(), tcp.hash(), bytes)?)
         } else {
             None
         };
+        let duplicate = data::replay::Filter::builds(
+            &budget,
+            if policy.is_some() {
+                Class::Relay
+            } else {
+                Class::Control
+            },
+            build::STARTS as u64,
+        )?;
         let queues = Queues::new(
             budget,
             Bucket::new(now, policy.and_then(|p| p.share(limits.outbound_kib))),
@@ -192,9 +209,10 @@ impl Relay {
             available: policy.map_or(0, |p| p.available(limits)),
             table: HashMap::new(),
             expiry: BTreeSet::new(),
-            duplicate: HashSet::new(),
-            recent: VecDeque::new(),
+            previous: HashMap::new(),
+            duplicate,
             starts: VecDeque::new(),
+            starting: HashMap::new(),
             data,
             input: Bucket::new(now, policy.and_then(|p| p.share(limits.inbound_kib))),
             queues,
@@ -223,7 +241,7 @@ impl Relay {
             self.data.as_ref().and_then(|d| d.next_deadline()),
             self.publish,
             self.shutdown,
-            self.recent.front().map(|v| v.0),
+            self.queues.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -252,16 +270,15 @@ impl Relay {
                 break;
             }
             self.expiry.pop_first();
-            self.table.remove(&id);
+            if let Some(tunnel) = self.table.remove(&id) {
+                decrement(&mut self.previous, tunnel.from);
+            }
             pool.release_transit(id);
             if let Some(data) = &mut self.data {
                 self.stats.dropped += data.remove(id) as u64;
             }
         }
-        while self.recent.front().is_some_and(|r| r.0 <= now) {
-            let (_, key, _) = self.recent.pop_front().unwrap();
-            self.duplicate.remove(&key);
-        }
+        self.queues.expire(now, &mut self.stats);
         if let Some(d) = &mut self.data {
             self.stats.dropped += d.expire(now) as u64;
         }
@@ -278,9 +295,11 @@ impl Relay {
     ) -> Result<()> {
         self.shared.route.check()?;
         let msg = Message::parse(Header::Short, &bytes, 65535).map_err(|_| Error::Invalid)?;
-        if msg.expiration_ms <= tcp::wall(env)? {
+        let ttl = msg.expiration_ms.saturating_sub(tcp::wall(env)?);
+        if ttl == 0 {
             return Err(Error::Invalid);
         }
+        self.queues.expire(env.now(), &mut self.stats);
         self.queues.push(
             env.now(),
             if control {
@@ -290,17 +309,42 @@ impl Relay {
             },
             peer,
             bytes,
+            Duration::from_millis(ttl),
         )
     }
     pub fn next(&mut self, now: Instant) -> Option<(Priority, RouterHash)> {
         self.queues.first(now, &mut self.stats)
     }
+    /// Select a ready peer in priority order, rotating within a priority.
+    /// A busy peer remains queued until its link can accept another frame.
+    pub fn next_ready(
+        &mut self,
+        now: Instant,
+        mut ready: impl FnMut(RouterHash) -> bool,
+    ) -> Option<(Priority, RouterHash)> {
+        self.next_lane(now, |_, hash| ready(hash))
+    }
+    pub(crate) fn next_lane(
+        &mut self,
+        now: Instant,
+        ready: impl FnMut(Priority, RouterHash) -> bool,
+    ) -> Option<(Priority, RouterHash)> {
+        self.queues.ready(now, &mut self.stats, ready)
+    }
     pub fn send(&mut self, env: &impl Env, link: &mut impl Transport) -> Result<bool> {
+        self.send_lane(env, link, None)
+    }
+    pub(crate) fn send_lane(
+        &mut self,
+        env: &impl Env,
+        link: &mut impl Transport,
+        priority: Option<Priority>,
+    ) -> Result<bool> {
         self.shared.route.check()?;
         if link.generation() != self.shared.route.generation {
             return Err(Error::Route);
         }
-        self.queues.send(env, &mut self.stats, link)
+        self.queues.send(env, &mut self.stats, link, priority)
     }
     pub async fn forward(
         &mut self,
@@ -346,11 +390,17 @@ impl Relay {
             return Ok(Vec::new());
         }
         let mut builds = Vec::new();
-        let batch = self
-            .data
-            .as_mut()
-            .ok_or(Error::Stopped)?
-            .process(env, &entry.hop, message)?;
+        let data = self.data.as_mut().ok_or(Error::Stopped)?;
+        let result = data.process(env, &entry.hop, message);
+        self.stats.dropped += data.take_evictions();
+        let batch = match result {
+            Err(data::Error::Full | data::Error::Budget(_)) => {
+                self.stats.dropped += 1;
+                return Ok(builds);
+            }
+            other => other?,
+        };
+        let ms = tcp::wall(env)?;
         for item in batch {
             if item.to == self.local {
                 // A local reply tunnel may be reached only via its gateway.
@@ -373,19 +423,49 @@ impl Relay {
                     return Err(Error::Invalid);
                 }
                 self.process(env, self.local, &nested)?;
-            } else if self
-                .queues
-                .push(now, Priority::Transit, item.to, item.wire)
-                .is_err()
-            {
-                self.stats.dropped += 1;
+            } else {
+                let msg =
+                    Message::parse(Header::Short, &item.wire, 65535).map_err(|_| Error::Invalid)?;
+                let ttl = i2np::deadline_ms(msg.expiration_ms)
+                    .saturating_add(1)
+                    .saturating_sub(ms);
+                if ttl == 0
+                    || self
+                        .queues
+                        .push(
+                            now,
+                            Priority::Transit,
+                            item.to,
+                            item.wire,
+                            Duration::from_millis(ttl),
+                        )
+                        .is_err()
+                {
+                    self.stats.dropped += 1;
+                }
             }
         }
         Ok(builds)
     }
 }
 
+fn decrement(counts: &mut HashMap<RouterHash, usize>, peer: RouterHash) {
+    if let Some(count) = counts.get_mut(&peer) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&peer);
+        }
+    }
+}
+
 impl Relay {
+    pub(crate) fn retry_publication(&mut self, now: Instant) {
+        if self.publication_due(now) {
+            self.publish = Some(now + Duration::from_secs(1));
+            self.pending.fill(None);
+        }
+    }
+
     /// Floodfills acknowledge nonzero tokens directly to this router.
     /// Never use an address owner or address directory for publication.
     pub(crate) async fn publish(
@@ -395,6 +475,10 @@ impl Relay {
         targets: &[RouterHash],
     ) -> Result<usize> {
         if !self.publication_due(env.now()) {
+            return Ok(0);
+        }
+        self.retry_publication(env.now());
+        if targets.iter().take(3).all(|target| *target == self.local) {
             return Ok(0);
         }
         let route = &self.shared.route;
@@ -409,10 +493,15 @@ impl Relay {
         let now = env.now();
         let ms = tcp::wall(env)?;
         let mut queued = 0;
-        self.publish = Some(now + Duration::from_secs(60));
-        self.pending.fill(None);
+        let mut failure = None;
         for &target in targets.iter().take(3) {
-            if target == self.local {
+            if target == self.local
+                || self
+                    .pending
+                    .iter()
+                    .flatten()
+                    .any(|(peer, _)| *peer == target)
+            {
                 continue;
             }
             let mut rng = [0; 8];
@@ -434,9 +523,21 @@ impl Relay {
             }
             .encode(Header::Short, 8192)
             .map_err(|_| Error::Invalid)?;
-            self.enqueue(env, target, true, wire.into())?;
+            match self.enqueue(env, target, true, wire.into()) {
+                Ok(()) => {}
+                Err(error @ (Error::Full | Error::Budget(_))) => {
+                    failure = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             self.pending[queued] = Some((target, token));
             queued += 1;
+        }
+        if queued > 0 {
+            self.publish = Some(now + Duration::from_secs(10));
+        } else if let Some(error) = failure {
+            return Err(error);
         }
         Ok(queued)
     }
@@ -456,7 +557,7 @@ impl Relay {
         let now = env.now();
         if message.kind != MessageType::DeliveryStatus
             || message.payload.len() != 12
-            || message.expiration_ms <= tcp::wall(env)?
+            || i2np::expired(message.expiration_ms, tcp::wall(env)?)
             || self.publish.is_none_or(|due| now >= due)
         {
             return Ok(false);

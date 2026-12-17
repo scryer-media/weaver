@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::super::{ProxiesMutation, ProxiesQuery};
+use crate::auth::CallerScope;
+use async_graphql::{EmptySubscription, Request, Schema, Value, Variables};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::json;
+
+fn schema() -> Schema<ProxiesQuery, ProxiesMutation, EmptySubscription> {
+    Schema::build(
+        ProxiesQuery::default(),
+        ProxiesMutation::default(),
+        EmptySubscription,
+    )
+    .finish()
+}
+
+#[tokio::test]
+async fn every_router_operation_checks_admin_before_using_the_runtime() {
+    let schema = schema();
+    for document in [
+        "{ i2pRouterSettings { inheritInbound inboundKib outboundKib memoryMib tcpMaxLinks udpMaxLinks maxAddresses socketCeiling ipv4 ipv6 listenPort reachability publicEndpoint dnsProfileId relay {family sharePercent maxTunnels stopAfterMs} } }",
+        "{ i2pRouterStatus {state reason counters {knownRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
+        "{ i2pBootstrap { sources signers {name modulusBase64 addedAt} } }",
+        "{ i2pNames(limit:8){items {name addressBase64} more} }",
+        r#"{ previewI2pList(json:"{}") {sha256} }"#,
+        "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
+        "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",
+        "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",
+        r#"mutation {acceptI2pList(json:"{}",sha256:"",trusted:false)}"#,
+        r#"mutation {setI2pName(input:{name:"x.i2p",addressBase64:""})}"#,
+        "mutation($input:I2pNameInput!) {setI2pName(input:$input)}",
+        r#"mutation {removeI2pName(name:"x.i2p")}"#,
+        "mutation {clearI2pRouters}",
+        "mutation {clearI2pHistory}",
+        "mutation {resetI2pIdentity}",
+    ] {
+        for scope in [CallerScope::Read, CallerScope::Control] {
+            let input = if document.contains("I2pNameInput!") {
+                json!({"name":"x.i2p","addressBase64":""})
+            } else {
+                json!({"ipv6":true})
+            };
+            let request = Request::new(document)
+                .data(scope)
+                .variables(Variables::from_json(json!({"input":input})));
+            let result = schema.execute(request).await;
+            assert_eq!(result.errors.len(), 1, "{document} {:?}", result.errors);
+            assert_eq!(
+                result.errors[0]
+                    .extensions
+                    .as_ref()
+                    .and_then(|e| e.get("code")),
+                Some(&Value::from("FORBIDDEN")),
+                "{document} {:?}",
+                result.errors
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn preview_needs_no_runtime_and_changed_bytes_cannot_be_confirmed() {
+    let schema = schema();
+    let text = json!({
+        "version":1,
+        "sources":["https://seed.invalid/list"],
+        "signers":[{"name":"seed","modulusBase64":STANDARD.encode([129;512])}],
+        "names":[]
+    })
+    .to_string();
+    let req = Request::new(
+        "query($text:String!){previewI2pList(json:$text){
+            version sha256 sources names signers{name fingerprintSha256}
+        }}",
+    )
+    .data(CallerScope::Admin)
+    .variables(Variables::from_json(json!({"text":text})));
+    let answer = schema.execute(req).await;
+    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+    let data = answer.data.into_json().unwrap();
+    let preview = &data["previewI2pList"];
+    assert_eq!(preview["sources"][0], "https://seed.invalid/list");
+    assert_eq!(preview["sha256"].as_str().unwrap().len(), 64);
+    let req = Request::new(
+        "mutation($text:String!,$hash:String!){
+            acceptI2pList(json:$text,sha256:$hash,trusted:true)
+        }",
+    )
+    .data(CallerScope::Admin)
+    .variables(Variables::from_json(json!({
+        "text":format!("{text} "), "hash":preview["sha256"]
+    })));
+    let answer = schema.execute(req).await;
+    assert_eq!(
+        answer.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&Value::from("INVALID_INPUT"))
+    );
+}
+
+#[test]
+fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
+    let sdl = crate::export_schema_sdl();
+    for field in [
+        "proxyProfiles:",
+        "saveProxyProfile(",
+        "i2pRouterSettings:",
+        "previewI2pList(",
+        "acceptI2pList(",
+    ] {
+        assert!(sdl.contains(field), "missing {field}");
+    }
+    let sdl = sdl.to_ascii_lowercase();
+    for name in ["i2prouterstatus", "i2proutercounters", "i2pmemoryusage"] {
+        let (_, after) = sdl
+            .split_once(&format!("type {name}"))
+            .unwrap_or_else(|| panic!("missing {name}"));
+        let (body, _) = after.split_once('}').unwrap();
+        for forbidden in [
+            "address",
+            "endpoint",
+            "routerhash",
+            "url",
+            "identity",
+            "key",
+            "port:",
+        ] {
+            assert!(!body.contains(forbidden), "{name} includes {forbidden}");
+        }
+    }
+}

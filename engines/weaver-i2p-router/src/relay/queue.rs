@@ -45,105 +45,226 @@ pub enum Priority {
     Transit,
 }
 
+const LIFE_SPAN: Duration = Duration::from_secs(10);
+const CONTROL: usize = 0;
+const OWN: usize = 1;
+const BUILD: usize = 2;
+const TRANSIT: usize = 3;
+const ORDER: [Priority; 4] = [
+    Priority::Control,
+    Priority::Own,
+    Priority::Control,
+    Priority::Transit,
+];
+
 struct Item {
-    to: RouterHash,
     bytes: Bytes,
-    expires: Instant,
     _charge: Charge,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct Lane {
+    // Sequence numbers preserve FIFO for each peer. Index every deadline
+    // separately so a short-lived message can expire behind an older one.
+    peers: std::collections::BTreeMap<RouterHash, std::collections::BTreeMap<u64, Item>>,
+    deadlines: BTreeSet<(Instant, RouterHash, u64)>,
+    cursor: Option<RouterHash>,
+    serial: u64,
+}
+
+impl Lane {
+    fn remove(&mut self, peer: RouterHash, id: u64) {
+        let items = self.peers.get_mut(&peer).unwrap();
+        let item = items.remove(&id).unwrap();
+        self.deadlines.remove(&(item.expires, peer, id));
+        if items.is_empty() {
+            self.peers.remove(&peer);
+        }
+    }
+
+    fn select(&mut self, ready: &mut impl FnMut(RouterHash) -> bool) -> Option<RouterHash> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let start = self.cursor.map_or(Unbounded, Excluded);
+        let end = self.cursor.map_or(Unbounded, std::ops::Bound::Included);
+        let (&peer, _) = self
+            .peers
+            .range((start, Unbounded))
+            .chain(self.peers.range((Unbounded, end)))
+            .take(self.peers.len())
+            .find(|(peer, _)| ready(**peer))?;
+        self.cursor = Some(peer);
+        Some(peer)
+    }
 }
 
 pub(super) struct Queues {
-    lists: [VecDeque<Item>; 3],
+    lists: [Lane; 4],
     budget: Budget,
     output: Bucket,
+    hint: usize,
 }
+
 impl Queues {
     pub fn new(budget: Budget, output: Bucket) -> Self {
         Self {
             lists: Default::default(),
             budget,
             output,
+            hint: 0,
         }
     }
+
     pub fn push(
         &mut self,
         now: Instant,
         kind: Priority,
         to: RouterHash,
         bytes: Bytes,
+        ttl: Duration,
     ) -> Result<()> {
-        let queue = &mut self.lists[kind as usize];
-        let (class, limit) = match kind {
-            Priority::Control => (Class::Control, 64),
-            Priority::Own => (Class::Links, 256),
-            Priority::Transit => (Class::Relay, 256),
+        let lane = match kind {
+            Priority::Control => CONTROL,
+            Priority::Own => OWN,
+            Priority::Transit => TRANSIT,
         };
-        if queue.len() >= limit || bytes.len() > 65535 {
+        self.insert(lane, to, bytes, now + ttl.min(LIFE_SPAN))
+    }
+
+    pub fn build(&mut self, now: Instant, to: RouterHash, bytes: Bytes) -> Result<()> {
+        self.insert(BUILD, to, bytes, now + LIFE_SPAN)
+    }
+
+    fn insert(
+        &mut self,
+        lane: usize,
+        to: RouterHash,
+        bytes: Bytes,
+        expires: Instant,
+    ) -> Result<()> {
+        // Forwarded requests never consume the local control queue.
+        let (class, limit, per_peer) = match lane {
+            CONTROL => (Class::Control, 64, 16),
+            OWN => (Class::Links, 256, 128),
+            BUILD => (Class::Control, 64, 8),
+            _ => (Class::Relay, 256, 64),
+        };
+        let q = &mut self.lists[lane];
+        if q.deadlines.len() >= limit
+            || bytes.len() > 65535
+            || q.peers
+                .get(&to)
+                .is_some_and(|items| items.len() >= per_peer)
+        {
             return Err(Error::Full);
         }
-        let charge = self.budget.charge(class, bytes.len() + 128)?;
-        queue.push_back(Item {
-            to,
-            bytes,
-            expires: now + Duration::from_secs(10),
-            _charge: charge,
-        });
+        // Include the peer tree's first node even for a single queued item.
+        let charge = self.budget.charge(class, bytes.len() + 1536)?;
+        let serial = q.serial;
+        q.serial = q.serial.wrapping_add(1);
+        q.peers.entry(to).or_default().insert(
+            serial,
+            Item {
+                bytes,
+                expires,
+                _charge: charge,
+            },
+        );
+        q.deadlines.insert((expires, to, serial));
         Ok(())
     }
+
     pub fn clear_transit(&mut self) -> usize {
-        let queue = &mut self.lists[Priority::Transit as usize];
-        let n = queue.len();
-        queue.clear();
+        let queue = &mut self.lists[TRANSIT];
+        let n = queue.deadlines.len();
+        if n > 0 {
+            *queue = Lane::default();
+        }
         n
     }
     pub fn congested(&self) -> bool {
-        self.lists[2].len() >= 192 || self.lists[0].len() >= 48
+        self.lists[TRANSIT].deadlines.len() >= 192 || self.lists[BUILD].deadlines.len() >= 48
     }
-    pub fn first(&mut self, now: Instant, stats: &mut Counters) -> Option<(Priority, RouterHash)> {
-        for p in [Priority::Control, Priority::Own, Priority::Transit] {
-            let q = &mut self.lists[p as usize];
-            while q.front().is_some_and(|v| v.expires <= now) {
-                q.pop_front();
-                if p == Priority::Transit {
+    pub fn deadline(&self) -> Option<Instant> {
+        self.lists
+            .iter()
+            .filter_map(|q| q.deadlines.first().map(|e| e.0))
+            .min()
+    }
+    pub fn expire(&mut self, now: Instant, stats: &mut Counters) {
+        for (lane, q) in self.lists.iter_mut().enumerate() {
+            while let Some(&(expiry, peer, id)) = q.deadlines.first() {
+                if expiry > now {
+                    break;
+                }
+                q.remove(peer, id);
+                if lane >= BUILD {
                     stats.dropped += 1;
                 }
             }
-            if let Some(next) = q.front() {
-                return Some((p, next.to));
+        }
+    }
+
+    pub fn first(&mut self, now: Instant, stats: &mut Counters) -> Option<(Priority, RouterHash)> {
+        self.expire(now, stats);
+        // An unconsumed connection hint must not monopolize later polls.
+        for offset in 0..ORDER.len() {
+            let lane = (self.hint + offset) % ORDER.len();
+            if let Some(peer) = self.lists[lane].select(&mut |_| true) {
+                self.hint = (lane + 1) % ORDER.len();
+                return Some((ORDER[lane], peer));
             }
         }
         None
     }
+    pub fn ready(
+        &mut self,
+        now: Instant,
+        stats: &mut Counters,
+        mut ready: impl FnMut(Priority, RouterHash) -> bool,
+    ) -> Option<(Priority, RouterHash)> {
+        self.expire(now, stats);
+        self.lists.iter_mut().zip(ORDER).find_map(|(lane, p)| {
+            lane.select(&mut |peer| ready(p, peer))
+                .map(|peer| (p, peer))
+        })
+    }
+
     pub fn send(
         &mut self,
         env: &impl Env,
         stats: &mut Counters,
         link: &mut impl Transport,
+        selected: Option<Priority>,
     ) -> Result<bool> {
         let now = env.now();
-        let Some((priority, peer)) = self.first(now, stats) else {
-            return Ok(false);
-        };
-        if peer != link.peer() {
-            return Err(Error::Peer);
-        }
-        let queue = &mut self.lists[priority as usize];
-        let item = queue.front().unwrap();
-        let len = item.bytes.len();
-        if priority == Priority::Transit {
-            // Relayed frames never wait for capacity, including on a busy
-            // link. Account for the link envelope before admitting one.
-            if !self.output.admit(now, len + 64) || link.enqueue(env, item.bytes.to_vec()).is_err()
-            {
-                stats.dropped += 1;
-            } else {
-                stats.sent += len as u64;
+        self.expire(now, stats);
+        let peer = link.peer();
+        for (lane, q) in self.lists.iter_mut().enumerate() {
+            if selected.is_some_and(|p| p != ORDER[lane]) {
+                continue;
             }
-        } else {
-            link.enqueue(env, item.bytes.to_vec())
-                .map_err(|_| Error::Full)?;
+            let Some((&id, item)) = q.peers.get(&peer).and_then(|items| items.first_key_value())
+            else {
+                continue;
+            };
+            let len = item.bytes.len();
+            if lane == TRANSIT {
+                if !self.output.admit(now, len + 64)
+                    || link.enqueue(env, item.bytes.to_vec()).is_err()
+                {
+                    stats.dropped += 1;
+                } else {
+                    stats.sent += len as u64;
+                }
+            } else {
+                link.enqueue(env, item.bytes.to_vec())
+                    .map_err(|_| Error::Full)?;
+            }
+            q.remove(peer, id);
+            self.hint = 0;
+            return Ok(true);
         }
-        queue.pop_front();
-        Ok(true)
+        Ok(false)
     }
 }

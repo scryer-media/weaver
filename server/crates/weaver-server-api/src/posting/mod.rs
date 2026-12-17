@@ -356,6 +356,58 @@ async fn may_seed_source(ctx: &Context<'_>, source: String) -> Result<()> {
     ))
 }
 
+fn i2p_available(ctx: &Context<'_>) -> Result<bool> {
+    use weaver_server_core::proxies::ProxyKind;
+    let runtime = crate::proxies::runtime(ctx)?;
+    let config = runtime
+        .network
+        .configuration
+        .read()
+        .expect("network configuration");
+    Ok(config
+        .profiles
+        .values()
+        .any(|profile| profile.enabled && profile.kind == ProxyKind::I2p))
+}
+
+fn i2p_only(trackers: &[Vec<String>], web_seeds: &[String]) -> bool {
+    if trackers.is_empty() || trackers.len() > 256 || !web_seeds.is_empty() {
+        return false;
+    }
+    let mut count = 0;
+    for tracker in trackers.iter().flatten() {
+        count += 1;
+        if count > 256 || tracker.len() > 8192 {
+            return false;
+        }
+        let Ok(url) = reqwest::Url::parse(tracker) else {
+            return false;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return false;
+        }
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        if let Some(hash) = host.strip_suffix(".b32.i2p") {
+            if hash.len() != 52
+                || !hash
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+                || !hash.ends_with(['a', 'q'])
+            {
+                return false;
+            }
+        } else if weaver_i2p_router::names::normalize(host).is_err() {
+            return false;
+        }
+    }
+    count > 0
+}
+
 // The torrent job `input` asks for, its source placed
 // (`placed_torrent_source`).
 async fn torrent_request_of(
@@ -398,8 +450,33 @@ async fn torrent_request_of(
         .map(|url| url.trim().to_owned())
         .filter(|url| !url.is_empty())
         .collect();
+    if input.i2p_only && (!i2p_only(&request.trackers, &request.web_seeds) || !i2p_available(ctx)?)
+    {
+        return Err(graphql_error(
+            "INVALID_INPUT",
+            "Enable an I2P proxy and specify only I2P HTTP trackers, with no web seeds.",
+        ));
+    }
     request.comment = input.comment.filter(|text| !text.is_empty());
     request.source = input.source.filter(|text| !text.is_empty());
     request.tags = input.tags;
     Ok(request)
+}
+
+#[test]
+fn i2p_creation_requires_exclusively_i2p_trackers() {
+    let valid = "http://tracker.i2p/announce";
+    let address = format!("http://{}.b32.i2p/announce", "a".repeat(52));
+    let trackers = vec![vec![valid.into()], vec![address]];
+    assert!(i2p_only(&trackers, &[]));
+    assert!(!i2p_only(&[], &[]));
+    assert!(!i2p_only(&trackers, &["http://example.org/".into()]));
+    for url in [
+        "http://tracker.i2p.example/",
+        "http://tracker.i2p@example.org/",
+        "udp://tracker.i2p/",
+        "http://bad.b32.i2p/",
+    ] {
+        assert!(!i2p_only(&[vec![valid.into()], vec![url.into()]], &[]));
+    }
 }

@@ -38,10 +38,12 @@ struct Reference {
 /// Load only the public record and the fixture's sidecar ID. Call from
 /// the blocking setup of the manual test.
 pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
-    let host = match name {
-        "i2pd" => 2,
-        "java" => 3,
-        _ => panic!("expected i2pd or java"),
+    let (prefix, host) = match name {
+        "i2pd" => (77, 2),
+        "java" => (77, 3),
+        "east" => (78, 5),
+        "west" => (79, 6),
+        _ => panic!("unknown fixture"),
     };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/i2p-interop");
     let container = fs::read_to_string(dir.join("pipe.id")).expect("start the private lab first");
@@ -50,7 +52,7 @@ pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
     let info = fs::read(dir.join(format!("{name}.dat"))).expect("missing reference RouterInfo");
     let reference = Reference {
         name,
-        addr: SocketAddr::from(([10, 77, 190, host], 19777)),
+        addr: SocketAddr::from(([10, prefix, 190, host], 19777)),
         container: container.to_owned(),
         caps: watch::Sender::new(Capabilities {
             generation: GENERATION,

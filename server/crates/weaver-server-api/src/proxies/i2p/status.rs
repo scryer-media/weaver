@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use async_graphql::{Enum, SimpleObject};
+use weaver_i2p_router::{
+    budget::Class,
+    driver::{Diagnostics, Reason, State},
+};
+
+#[derive(Clone, Copy, Eq, PartialEq, Enum)]
+enum I2pState {
+    Off,
+    Idle,
+    Bootstrapping,
+    Connecting,
+    Building,
+    Ready,
+    Degraded,
+    RouteDown,
+    Blocked,
+    Stopping,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Enum)]
+enum I2pBlockedReason {
+    NeedsSources,
+    InvalidSources,
+    BootstrapFailed,
+    UnreadableIdentity,
+    NoTransport,
+    Storage,
+}
+
+impl From<Reason> for I2pBlockedReason {
+    fn from(reason: Reason) -> Self {
+        match reason {
+            Reason::NeedsSources => Self::NeedsSources,
+            Reason::InvalidSources => Self::InvalidSources,
+            Reason::BootstrapFailed => Self::BootstrapFailed,
+            Reason::UnreadableIdentity => Self::UnreadableIdentity,
+            Reason::NoTransport => Self::NoTransport,
+            Reason::Storage => Self::Storage,
+        }
+    }
+}
+
+#[derive(SimpleObject)]
+pub(super) struct I2pRouterStatus {
+    state: I2pState,
+    reason: Option<I2pBlockedReason>,
+    /// Absent when no router generation is running.
+    counters: Option<I2pRouterCounters>,
+}
+
+impl I2pRouterStatus {
+    pub(super) fn new((state, details): (State, Option<Diagnostics>), show_counts: bool) -> Self {
+        let state_name = match state {
+            State::Off => I2pState::Off,
+            State::Idle => I2pState::Idle,
+            State::Bootstrapping => I2pState::Bootstrapping,
+            State::Connecting => I2pState::Connecting,
+            State::Building => I2pState::Building,
+            State::Ready => I2pState::Ready,
+            State::Degraded => I2pState::Degraded,
+            State::RouteDown => I2pState::RouteDown,
+            State::Blocked(_) => I2pState::Blocked,
+            State::Stopping => I2pState::Stopping,
+        };
+        let reason = if let State::Blocked(reason) = state {
+            Some(reason.into())
+        } else {
+            None
+        };
+        Self {
+            state: state_name,
+            reason,
+            counters: details.filter(|_| show_counts).map(Into::into),
+        }
+    }
+}
+
+#[derive(SimpleObject)]
+struct I2pRouterCounters {
+    known_routers: u64,
+    tcp_links: u64,
+    udp_links: u64,
+    sent_bytes: u64,
+    accepted_bytes: u64,
+    discarded_bytes: u64,
+    udp_resends: u64,
+    dropped_messages: u64,
+    maintenance_wakeups: u64,
+    relayed_tunnels: u64,
+    relay_accepted: u64,
+    relay_refused: u64,
+    relay_dropped: u64,
+    relay_received_bytes: u64,
+    relay_sent_bytes: u64,
+    streams_queued_bytes: u64,
+    streams_received_bytes: u64,
+    directory_queued_bytes: u64,
+    directory_received_bytes: u64,
+    build_queued_bytes: u64,
+    build_received_bytes: u64,
+    builds_attempted: u64,
+    builds_successful: u64,
+    builds_timed_out: u64,
+    builds_rejected: u64,
+    build_errors: u64,
+    consecutive_build_failures: u64,
+    pending_builds: u64,
+    inbound_tunnels: u64,
+    outbound_tunnels: u64,
+    bootstrap_successes: u64,
+    bootstrap_failures: u64,
+    source_failures: u64,
+    routers_imported: u64,
+    single_source_imports: u64,
+    memory: Vec<I2pMemoryUsage>,
+}
+
+#[derive(SimpleObject)]
+struct I2pMemoryUsage {
+    class: &'static str,
+    used_bytes: u64,
+    limit_bytes: u64,
+    high_water_bytes: u64,
+    refusals: u64,
+}
+
+impl From<Diagnostics> for I2pRouterCounters {
+    fn from(d: Diagnostics) -> Self {
+        Self {
+            known_routers: d.known_routers as u64,
+            tcp_links: d.tcp_links as u64,
+            udp_links: d.udp_links as u64,
+            sent_bytes: d.sent_bytes,
+            accepted_bytes: d.accepted_bytes,
+            discarded_bytes: d.discarded_bytes,
+            udp_resends: d.udp_resends,
+            dropped_messages: d.dropped_messages,
+            maintenance_wakeups: d.maintenance_wakeups,
+            relayed_tunnels: d.relayed_tunnels as u64,
+            relay_accepted: d.relay.accepted,
+            relay_refused: d.relay.refused,
+            relay_dropped: d.relay.dropped,
+            relay_received_bytes: d.relay.received,
+            relay_sent_bytes: d.relay.sent,
+            streams_queued_bytes: d.streams.queued,
+            streams_received_bytes: d.streams.received,
+            directory_queued_bytes: d.address_directory.queued,
+            directory_received_bytes: d.address_directory.received,
+            build_queued_bytes: d.tunnel_builds.queued,
+            build_received_bytes: d.tunnel_builds.received,
+            builds_attempted: d.builds.attempted,
+            builds_successful: d.builds.success,
+            builds_timed_out: d.builds.timeout,
+            builds_rejected: d.builds.rejected,
+            build_errors: d.builds.other_errors,
+            consecutive_build_failures: d.builds.consecutive_failures,
+            pending_builds: d.builds.pending as u64,
+            inbound_tunnels: d.builds.inbound as u64,
+            outbound_tunnels: d.builds.outbound as u64,
+            bootstrap_successes: d.bootstrap.succeeded,
+            bootstrap_failures: d.bootstrap.failed,
+            source_failures: d.bootstrap.source_failures,
+            routers_imported: d.bootstrap.imported,
+            single_source_imports: d.bootstrap.single_source,
+            memory: d
+                .memory
+                .classes
+                .into_iter()
+                .map(|usage| I2pMemoryUsage {
+                    class: match usage.class {
+                        Class::Control => "CONTROL",
+                        Class::Links => "LINKS",
+                        Class::Streams => "STREAMS",
+                        Class::Sessions => "SESSIONS",
+                        Class::Reassembly => "REASSEMBLY",
+                        Class::Directory => "DIRECTORY",
+                        Class::Relay => "RELAY",
+                    },
+                    used_bytes: usage.used as u64,
+                    limit_bytes: usage.limit as u64,
+                    high_water_bytes: usage.high_water as u64,
+                    refusals: usage.refusals,
+                })
+                .collect(),
+        }
+    }
+}

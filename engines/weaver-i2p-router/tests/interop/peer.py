@@ -175,8 +175,9 @@ if __name__ == "__main__":
     with open("/proc/net/route", encoding="ascii") as routes:
         next(routes)
         routes = [row.split() for row in routes]
-    require(len(routes) == 1 and routes[0][1:3] == ["00BE4D0A", "00000000"]
-            and routes[0][7] == "00FFFFFF", "expected only the isolated 10.77.190.0/24 route")
+    require(len(routes) == 1 and routes[0][2] == "00000000"
+            and (routes[0][1], routes[0][7]) in {("00BE4D0A", "00FFFFFF"), ("00004C0A", "0000FCFF")},
+            "expected only the isolated lab route")
     try:
         serve(PEERS[sys.argv[1]])
     except KeyboardInterrupt:

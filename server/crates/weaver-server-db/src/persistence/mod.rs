@@ -7,6 +7,7 @@ pub mod database_target;
 pub mod encryption;
 pub mod error;
 pub mod executor;
+pub mod i2p;
 pub mod maintenance;
 pub mod sql_runtime;
 pub mod sql_services;

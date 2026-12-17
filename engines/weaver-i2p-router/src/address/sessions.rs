@@ -13,9 +13,12 @@ use crate::{
     budget::{Budget, Charge, Class},
 };
 use bytes::Bytes;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+mod replay;
+use replay::Replay;
 use weaver_i2p_proto::{
-    i2np::{Header, Message, MessageType},
+    i2np::{Header, Message, MessageType, expired},
     lease::{self, Key, Lease},
     noise::{MlKem, X25519},
     ratchet::{
@@ -25,7 +28,8 @@ use weaver_i2p_proto::{
 };
 
 const MAX_SESSIONS: usize = 256;
-const MAX_REPLAYS: usize = 1024;
+const PER_PEER: usize = 4;
+type Slot = (DestHash, u64);
 const SESSION_RESERVE: usize = ratchet::SESSION_BYTES + ratchet::MAX_TAGS * 128;
 
 pub(super) struct Crypto {
@@ -34,13 +38,16 @@ pub(super) struct Crypto {
     pub local: Bytes,
     revision: u64,
     pub(super) budget: Budget,
-    tags: HashMap<[u8; 8], DestHash>,
-    peers: HashMap<DestHash, State>,
-    timers: BTreeSet<(u32, DestHash)>,
-    retirement: BTreeSet<(u32, DestHash)>,
-    previous: HashMap<DestHash, (u32, u16)>,
-    recent: HashSet<[u8; 32]>,
-    replay_expiry: VecDeque<(u32, [u8; 32])>,
+    tags: HashMap<[u8; 8], Slot>,
+    peers: HashMap<Slot, State>,
+    by_peer: HashMap<DestHash, VecDeque<Slot>>,
+    timers: BTreeSet<(u32, Slot)>,
+    retirement: BTreeSet<(u32, Slot)>,
+    previous: HashMap<Slot, (u32, u16)>,
+    lru: BTreeSet<(bool, u64, Slot)>,
+    tick: u64,
+    recent: Replay,
+    updates: BTreeSet<(u32, Slot)>,
     _charge: Charge,
 }
 
@@ -49,12 +56,16 @@ struct State {
     remote: Key,
     until: u32,
     sent: u64,
+    local: bool,
+    used: u64,
+    pending: VecDeque<((u16, u16), u64)>,
+    update_due: Option<u32>,
     _charge: Charge,
 }
 
 enum Phase {
     Opening(Box<Initiator>),
-    Answering(Box<Responder>),
+    Answering(Option<Box<Responder>>),
     Active(Box<Session>),
 }
 
@@ -65,6 +76,7 @@ pub(super) struct Received {
 }
 
 pub(super) struct Delivery {
+    pub peer: DestHash,
     pub gateway: Lease,
     pub wire: Bytes,
 }
@@ -118,10 +130,14 @@ impl Crypto {
             tags: HashMap::new(),
             peers: HashMap::new(),
             timers: BTreeSet::new(),
-            recent: HashSet::new(),
+            recent: Replay::default(),
+            tick: 0,
+            lru: BTreeSet::new(),
+            by_peer: HashMap::new(),
+            updates: BTreeSet::new(),
             retirement: BTreeSet::new(),
             previous: HashMap::new(),
-            replay_expiry: VecDeque::new(),
+
             _charge: charge,
         })
     }
@@ -129,14 +145,58 @@ impl Crypto {
     pub fn publish(&mut self, leases: &[Lease], now: u32) -> Result<()> {
         self.local = self.keys.sign(leases, now)?;
         self.revision = self.revision.wrapping_add(1);
+        for slots in self.by_peer.values() {
+            let slot = slots[0];
+            let state = self.peers.get_mut(&slot).unwrap();
+            if matches!(state.phase, Phase::Active(_)) {
+                state.pending.clear();
+                if let Some(at) = state.update_due.replace(now) {
+                    self.updates.remove(&(at, slot));
+                }
+                self.updates.insert((now, slot));
+            }
+        }
         Ok(())
     }
 
-    fn remove(&mut self, peer: DestHash) {
+    pub fn due_update(&mut self, now: u32) -> Option<DestHash> {
+        while let Some(&(at, slot)) = self.updates.first() {
+            if at > now {
+                break;
+            }
+            self.updates.pop_first();
+            self.peers.get_mut(&slot).unwrap().update_due = None;
+            if self.primary(slot.0) == Some(slot) {
+                return Some(slot.0);
+            }
+        }
+        None
+    }
+
+    fn primary(&self, peer: DestHash) -> Option<Slot> {
+        self.by_peer.get(&peer)?.front().copied()
+    }
+
+    fn prefer(&mut self, slot: Slot) {
+        let slots = self.by_peer.entry(slot.0).or_default();
+        slots.retain(|&id| id != slot);
+        slots.push_front(slot);
+    }
+
+    fn remove(&mut self, peer: Slot) {
         if let Some((at, _)) = self.previous.remove(&peer) {
             self.retirement.remove(&(at, peer));
         }
         if let Some(state) = self.peers.remove(&peer) {
+            self.lru.remove(&(state.local, state.used, peer));
+            if let Some(at) = state.update_due {
+                self.updates.remove(&(at, peer));
+            }
+            let slots = self.by_peer.get_mut(&peer.0).unwrap();
+            slots.retain(|&id| id != peer);
+            if slots.is_empty() {
+                self.by_peer.remove(&peer.0);
+            }
             self.timers.remove(&(state.until, peer));
             match state.phase {
                 Phase::Opening(init) => {
@@ -158,7 +218,7 @@ impl Crypto {
         [
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
-            self.replay_expiry.front().map(|v| v.0),
+            self.updates.first().map(|v| v.0),
         ]
         .into_iter()
         .flatten()
@@ -188,43 +248,98 @@ impl Crypto {
                 }
             }
         }
-        while let Some(&(until, key)) = self.replay_expiry.front() {
-            if until > now {
-                break;
-            }
-            self.replay_expiry.pop_front();
-            self.recent.remove(&key);
-        }
     }
 
-    fn install(&mut self, peer: DestHash, state: State) -> Result<()> {
-        if self.peers.len() >= MAX_SESSIONS && !self.peers.contains_key(&peer) {
-            return Err(Error::Busy);
-        }
-        let tags: Vec<_> = match &state.phase {
-            Phase::Opening(init) => init.tags().collect(),
-            Phase::Active(session) => session.tags().collect(),
-            Phase::Answering(_) => Vec::new(),
-        };
-        if tags.iter().any(|tag| self.tags.contains_key(tag)) {
+    fn install(
+        &mut self,
+        peer: DestHash,
+        phase: Phase,
+        remote: Key,
+        now: u32,
+        local: bool,
+        sent: u64,
+    ) -> Result<Slot> {
+        if let Phase::Opening(init) = &phase
+            && init.tags().any(|tag| self.tags.contains_key(&tag))
+        {
             return Err(Error::Unreachable);
         }
-        self.remove(peer);
-        for tag in tags {
-            self.tags.insert(tag, peer);
+        // Concurrent handshakes have independent reply tags. Keep the
+        // prior chains for reordering instead of replacing a peer's keys.
+        if let Some(slots) = self.by_peer.get(&peer)
+            && slots.len() == PER_PEER
+        {
+            let victim = slots
+                .iter()
+                .rev()
+                .copied()
+                .find(|id| local || !self.peers[id].local)
+                .ok_or(Error::Busy)?;
+            self.remove(victim);
         }
-        self.timers.insert((state.until, peer));
-        self.peers.insert(peer, state);
+        // Reserve the active session up front. A valid reply must never
+        // need to evict another session to complete its own handshake.
+        let charge = loop {
+            if self.peers.len() < MAX_SESSIONS
+                && let Ok(charge) = self.budget.charge(Class::Sessions, SESSION_RESERVE)
+            {
+                break charge;
+            }
+            let &(protected, _, victim) = self.lru.first().ok_or(Error::Busy)?;
+            if !local && protected {
+                return Err(Error::Busy);
+            }
+            self.remove(victim);
+        };
+        self.tick = self.tick.wrapping_add(1);
+        let slot = (peer, self.tick);
+        if let Phase::Opening(init) = &phase {
+            for tag in init.tags() {
+                self.tags.insert(tag, slot);
+            }
+        }
+        let until = now.saturating_add(60);
+        self.timers.insert((until, slot));
+        self.lru.insert((local, self.tick, slot));
+        self.peers.insert(
+            slot,
+            State {
+                phase,
+                remote,
+                until,
+                sent,
+                local,
+                used: self.tick,
+                pending: VecDeque::new(),
+                update_due: None,
+                _charge: charge,
+            },
+        );
+        self.prefer(slot);
+        Ok(slot)
+    }
+
+    fn activate(&mut self, slot: Slot, session: Session, now: u32) -> Result<()> {
+        if session.tags().any(|tag| self.tags.contains_key(&tag)) {
+            self.remove(slot);
+            return Err(Error::Unreachable);
+        }
+        let state = self.peers.get_mut(&slot).unwrap();
+        if let Phase::Opening(init) = &state.phase {
+            for tag in init.tags() {
+                self.tags.remove(&tag);
+            }
+        }
+        for tag in session.tags() {
+            self.tags.insert(tag, slot);
+        }
+        state.phase = Phase::Active(Box::new(session));
+        self.update(slot, Some(now))?;
+        self.prefer(slot);
         Ok(())
     }
 
-    fn reserve(&self, bytes: usize) -> Result<Charge> {
-        self.budget
-            .charge(Class::Sessions, bytes)
-            .map_err(|_| Error::Busy)
-    }
-
-    fn update(&mut self, peer: DestHash, now: Option<u32>) -> Result<()> {
+    fn update(&mut self, peer: Slot, now: Option<u32>) -> Result<()> {
         let state = self.peers.get_mut(&peer).ok_or(Error::Unreachable)?;
         let Phase::Active(session) = &mut state.phase else {
             return Err(Error::Unreachable);
@@ -247,8 +362,7 @@ impl Crypto {
         }
         if conflict {
             self.tags.retain(|_, p| *p != peer);
-            self.peers.remove(&peer);
-            self.timers.retain(|(_, p)| *p != peer);
+            self.remove(peer);
             return Err(Error::Unreachable);
         }
         let Some(now) = now else { return Ok(()) };
@@ -265,6 +379,10 @@ impl Crypto {
             }
             self.retirement.insert((at, peer));
         }
+        self.lru.remove(&(state.local, state.used, peer));
+        self.tick = self.tick.wrapping_add(1);
+        state.used = self.tick;
+        self.lru.insert((state.local, state.used, peer));
         self.timers.remove(&(state.until, peer));
         state.until = now.saturating_add(600);
         self.timers.insert((state.until, peer));
@@ -280,16 +398,26 @@ impl Crypto {
     ) -> Result<Delivery> {
         self.expire(now);
         let target = self.cache.get(peer, now).ok_or(Error::Unreachable)?;
-        let gateway = target.gateway(now, draw(env))?;
+        let seed = u32::from_be_bytes(*self.keys.hash.as_bytes().first_chunk().unwrap());
+        let gateway = target.gateway(now, seed)?;
         let remote = target.key()?;
-        if self
-            .peers
-            .get(&peer)
-            .is_some_and(|state| !target.keys.contains(&state.remote))
+        let local = target.local;
+        let slot = self.by_peer.get(&peer).and_then(|slots| {
+            slots
+                .iter()
+                .copied()
+                .find(|id| target.keys.contains(&self.peers[id].remote))
+        });
+        if local
+            && let Some(id) = slot
+            && !self.peers[&id].local
         {
-            self.remove(peer)
+            let state = self.peers.get_mut(&id).unwrap();
+            self.lru.remove(&(false, state.used, id));
+            state.local = true;
+            self.lru.insert((true, state.used, id));
         }
-        let state = self.peers.get(&peer);
+        let state = slot.and_then(|id| self.peers.get(&id));
         let active = state.is_some_and(|s| matches!(s.phase, Phase::Active(_)));
         let answering = state.is_some_and(|s| matches!(s.phase, Phase::Answering(_)));
         let expiry = (u64::from(now) + 60) * 1000;
@@ -298,7 +426,11 @@ impl Crypto {
             blocks.push(Block::DateTime(now));
         }
         let store;
-        if !active || state.is_some_and(|s| s.sent != self.revision) {
+        let update = active
+            && state.is_some_and(|s| {
+                s.sent != self.revision && s.update_due.is_none_or(|at| now >= at)
+            });
+        if !active || update {
             store = lease::store(&self.local, None, draw(env), expiry)?;
             blocks.push(Block::Clove(
                 Message::parse(Header::Standard, &store, 8192).map_err(|_| Error::Unreachable)?,
@@ -322,41 +454,49 @@ impl Crypto {
         blocks.push(Block::Padding(&padding[..(draw(env) & 31) as usize]));
         let payload = payload::encode(&blocks)?;
         let encrypted = if active {
-            let state = self.peers.get_mut(&peer).unwrap();
+            let slot = slot.unwrap();
+            let state = self.peers.get_mut(&slot).unwrap();
             let Phase::Active(session) = &mut state.phase else {
                 unreachable!()
             };
-            let wire = session
-                .prepare(|b| env.fill(b))
-                .and_then(|()| session.seal(&payload));
-            if wire.is_ok() {
-                state.sent = self.revision;
-            }
-            self.update(peer, wire.is_ok().then_some(now))?;
+            let wire = session.prepare(|b| env.fill(b)).and_then(|()| {
+                let message = session.next_message()?;
+                let wire = session.seal(&payload)?;
+                if update {
+                    if state.pending.len() == 8 {
+                        state.pending.pop_front();
+                    }
+                    state.pending.push_back((message, self.revision));
+                    if let Some(at) = state.update_due.take() {
+                        self.updates.remove(&(at, slot));
+                    }
+                    // After the initial retries, piggyback at most once
+                    // per minute on application traffic until confirmed.
+                    if state.pending.len() >= 5 {
+                        state.update_due = Some(now.saturating_add(60));
+                    } else {
+                        let at = now.saturating_add(1 << state.pending.len());
+                        state.update_due = Some(at);
+                        self.updates.insert((at, slot));
+                    }
+                }
+                Ok(wire)
+            });
+            self.update(slot, (wire.is_ok() && data.is_some()).then_some(now))?;
             wire?
         } else {
             let ephemeral = Ephemeral::generate(|b| env.fill(b))?;
             if answering {
-                let charge = self.reserve(SESSION_RESERVE)?;
-                let state = self.peers.remove(&peer).unwrap();
-                self.timers.remove(&(state.until, peer));
-                let Phase::Answering(responder) = state.phase else {
+                let slot = slot.unwrap();
+                let state = self.peers.get_mut(&slot).unwrap();
+                let Phase::Answering(responder) = &mut state.phase else {
                     unreachable!()
                 };
-                let (session, wire) = responder.reply(ephemeral, &payload)?;
-                self.install(
-                    peer,
-                    State {
-                        phase: Phase::Active(Box::new(session)),
-                        remote: state.remote,
-                        until: now.saturating_add(600),
-                        sent: self.revision,
-                        _charge: charge,
-                    },
-                )?;
+                let result = responder.take().unwrap().reply(ephemeral, &payload);
+                let (session, wire) = result.inspect_err(|_| self.remove(slot))?;
+                self.activate(slot, session, now)?;
                 wire
             } else {
-                let charge = self.reserve(ratchet::HANDSHAKE_BYTES + 2048)?;
                 let (init, wire) = Initiator::start(
                     suite(remote)?,
                     self.keys.secret(remote),
@@ -366,13 +506,11 @@ impl Crypto {
                 )?;
                 self.install(
                     peer,
-                    State {
-                        phase: Phase::Opening(Box::new(init)),
-                        remote,
-                        until: now.saturating_add(60),
-                        sent: self.revision,
-                        _charge: charge,
-                    },
+                    Phase::Opening(Box::new(init)),
+                    remote,
+                    now,
+                    local,
+                    self.revision,
                 )?;
                 wire
             }
@@ -389,6 +527,7 @@ impl Crypto {
         .encode(Header::Standard, 65535)
         .map_err(|_| Error::Unreachable)?;
         Ok(Delivery {
+            peer,
             gateway,
             wire: wire.into(),
         })
@@ -398,38 +537,25 @@ impl Crypto {
 impl Crypto {
     fn tagged(
         &mut self,
-        peer: DestHash,
+        slot: Slot,
         tag: [u8; 8],
         wire: &[u8],
         now: u32,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        let state = self.peers.get_mut(&peer).ok_or(Error::Unreachable)?;
+        let state = self.peers.get_mut(&slot).ok_or(Error::Unreachable)?;
         match &mut state.phase {
             Phase::Opening(init) => {
-                let charge = self
-                    .budget
-                    .charge(Class::Sessions, SESSION_RESERVE)
-                    .map_err(|_| Error::Busy)?;
                 let (active, plain) = init.finish(self.keys.secret(state.remote), wire)?;
-                let remote = state.remote;
-                let sent = state.sent;
                 self.tags.remove(&tag);
-                self.install(
-                    peer,
-                    State {
-                        remote,
-                        phase: Phase::Active(Box::new(active)),
-                        until: now.saturating_add(600),
-                        sent,
-                        _charge: charge,
-                    },
-                )?;
+                self.activate(slot, active, now)?;
                 Ok(plain)
             }
             Phase::Active(session) => {
                 let plain = session.open(wire);
-                self.update(peer, plain.is_ok().then_some(now))?;
-                Ok(plain?)
+                self.update(slot, plain.is_ok().then_some(now))?;
+                let plain = plain?;
+                self.prefer(slot);
+                Ok(plain)
             }
             _ => Err(Error::Unreachable),
         }
@@ -438,7 +564,7 @@ impl Crypto {
     pub fn receive(&mut self, outer: Message<'_>, now: u32) -> Result<Received> {
         self.expire(now);
         let ms = u64::from(now) * 1000;
-        if outer.kind != MessageType::Garlic || outer.expiration_ms <= ms {
+        if outer.kind != MessageType::Garlic || expired(outer.expiration_ms, ms) {
             return Err(Error::Unreachable);
         }
         let (len, wire) = outer
@@ -455,7 +581,7 @@ impl Crypto {
             self.tagged(peer, tag, wire, now)?
         } else {
             let key = ratchet::replay_key(wire)?;
-            if self.recent.contains(&key) || self.recent.len() >= MAX_REPLAYS {
+            if self.recent.contains(&key, now) {
                 return Err(Error::Unreachable);
             }
             let ((responder, plain), kem) =
@@ -465,13 +591,12 @@ impl Crypto {
                         Responder::accept(Suite::Classic, &self.keys.classic, wire, u64::from(now))
                             .map(|r| (r, None))
                     })?;
-            self.recent.insert(key);
-            self.replay_expiry.push_back((now.saturating_add(421), key));
+
             let remote = Key {
                 public: responder.peer(),
                 kem,
             };
-            opening = Some((responder, remote));
+            opening = Some((responder, remote, key));
             plain
         };
         let blocks = payload::decode(&plain)?;
@@ -484,6 +609,26 @@ impl Crypto {
                 Block::Clove(msg) => msg,
                 Block::Destination(owner, msg) if *owner == self.keys.hash => msg,
                 Block::Destination(..) => return Err(Error::Unreachable),
+                Block::Ack(acks) => {
+                    if let Some(slot) = known {
+                        let state = self.peers.get_mut(&slot).unwrap();
+                        for ack in acks.as_chunks::<4>().0 {
+                            let pair = (
+                                u16::from_be_bytes([ack[0], ack[1]]),
+                                u16::from_be_bytes([ack[2], ack[3]]),
+                            );
+                            if state.pending.contains(&(pair, self.revision)) {
+                                state.sent = self.revision;
+                                state.pending.clear();
+                                if let Some(at) = state.update_due.take() {
+                                    self.updates.remove(&(at, slot));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Block::AckRequest => {
                     reply = true;
                     continue;
@@ -494,7 +639,7 @@ impl Crypto {
                 }
                 _ => continue,
             };
-            if msg.expiration_ms <= ms {
+            if expired(msg.expiration_ms, ms) {
                 return Err(Error::Unreachable);
             }
             match msg.kind {
@@ -509,6 +654,7 @@ impl Crypto {
             }
         }
         let peer = known
+            .map(|slot| slot.0)
             .or_else(|| record.as_ref().map(|r| r.hash()))
             .ok_or(Error::Unreachable)?;
         if peer == self.keys.hash {
@@ -517,40 +663,43 @@ impl Crypto {
         if let Some(record) = record {
             let remote = opening
                 .as_ref()
-                .map(|(_, key)| *key)
-                .or_else(|| self.peers.get(&peer).map(|s| s.remote))
+                .map(|(_, key, _)| *key)
+                .or_else(|| known.map(|id| self.peers[&id].remote))
                 .ok_or(Error::Unreachable)?;
             if record.hash() != peer || !record.keys().any(|k| k == remote) {
                 return Err(Error::Unreachable);
             }
-            self.cache.insert(&self.budget, &record, now)?;
+            self.cache.learn(
+                &self.budget,
+                &record,
+                now,
+                known.is_some_and(|id| self.peers[&id].local),
+            )?;
         }
-        if let Some((responder, remote)) = opening {
+        let slot = if let Some((responder, remote, key)) = opening {
             let destination = self.cache.get(peer, now).ok_or(Error::Unreachable)?;
             if !destination.keys.contains(&remote) {
                 return Err(Error::Unreachable);
             }
-            let charge = self.reserve(ratchet::HANDSHAKE_BYTES)?;
-            self.install(
+            let local = destination.local;
+            let id = self.install(
                 peer,
-                State {
-                    phase: Phase::Answering(Box::new(responder)),
-                    remote,
-                    until: now.saturating_add(60),
-                    sent: 0,
-                    _charge: charge,
-                },
+                Phase::Answering(Some(Box::new(responder))),
+                remote,
+                now,
+                local,
+                self.revision,
             )?;
-        }
-        if let Some(State {
-            phase: Phase::Active(s),
-            ..
-        }) = self.peers.get(&peer)
-        {
+            self.recent.insert(&key, now);
+            id
+        } else {
+            known.ok_or(Error::Unreachable)?
+        };
+        if let Phase::Active(s) = &self.peers[&slot].phase {
             reply |= s.needs_reply();
         }
         if terminated {
-            self.remove(peer);
+            self.remove(slot);
             reply = false;
         }
         Ok(Received { peer, data, reply })
@@ -600,9 +749,13 @@ mod tests {
             .send(&mut env, bob, Some(b"\0\0\0\x05start"), NOW)
             .unwrap();
         assert_eq!(open.gateway.tunnel, 2);
-        assert!(a.peers[&bob].remote.kem == Some(MlKem::MlKem768));
+        assert!(a.peers[&a.primary(bob).unwrap()].remote.kem == Some(MlKem::MlKem768));
         assert!(c.receive(parse(&open), NOW).is_err());
-        let got = b.receive(parse(&open), NOW).unwrap();
+        let mut delayed = parse(&open);
+        delayed.expiration_ms = u64::from(NOW) * 1000 - 60_001;
+        assert!(b.receive(delayed, NOW).is_err());
+        delayed.expiration_ms += 1;
+        let got = b.receive(delayed, NOW).unwrap();
         assert!(got.reply);
         assert_eq!(got.peer, alice);
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05start");
@@ -628,6 +781,133 @@ mod tests {
         assert!(b.cache.get(alice, NOW + 600).is_none());
     }
 
+    fn know(a: &mut Crypto, b: &Crypto) {
+        let record = lease::LeaseSet::parse(&b.local)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        a.cache.insert(&a.budget, &record, NOW).unwrap();
+    }
+
+    #[test]
+    fn crossed_opens_and_early_second_send_keep_independent_reply_tags() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(221);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut a, &b);
+        know(&mut b, &a);
+        let left = a.keys.hash;
+        let right = b.keys.hash;
+        let first = a.send(&mut env, right, None, NOW).unwrap();
+        let second = a.send(&mut env, right, None, NOW).unwrap();
+        let other = b.send(&mut env, left, None, NOW).unwrap();
+        assert!(a.receive(parse(&other), NOW).unwrap().reply);
+        assert!(b.receive(parse(&first), NOW).unwrap().reply);
+        let reply_a = a.send(&mut env, right, None, NOW).unwrap();
+        let reply_b = b.send(&mut env, left, None, NOW).unwrap();
+        assert!(b.receive(parse(&second), NOW).unwrap().reply);
+        let later = b.send(&mut env, left, None, NOW).unwrap();
+        a.receive(parse(&later), NOW).unwrap();
+        a.receive(parse(&reply_b), NOW).unwrap();
+        b.receive(parse(&reply_a), NOW).unwrap();
+        let next = a.send(&mut env, right, None, NOW).unwrap();
+        b.receive(parse(&next), NOW).unwrap();
+        let back = b.send(&mut env, left, None, NOW).unwrap();
+        a.receive(parse(&back), NOW).unwrap();
+        a.expire(NOW + 601);
+        assert!(a.tags.is_empty() && a.lru.is_empty() && a.by_peer.is_empty());
+    }
+
+    #[test]
+    fn lost_lease_update_retries_until_an_authenticated_ack() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(37);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut a, &b);
+        let left = a.keys.hash;
+        let right = b.keys.hash;
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        b.receive(parse(&open), NOW).unwrap();
+        let back = b.send(&mut env, left, None, NOW).unwrap();
+        a.receive(parse(&back), NOW).unwrap();
+        a.publish(
+            &[Lease {
+                gateway: RouterHash::new([3; 32]),
+                tunnel: 3,
+                expires: NOW + 622,
+            }],
+            NOW + 1,
+        )
+        .unwrap();
+        assert_eq!(a.due_update(NOW + 1), Some(right));
+        let _lost = a.send(&mut env, right, None, NOW + 1).unwrap();
+        assert_ne!(a.peers[&a.primary(right).unwrap()].sent, a.revision);
+        assert_eq!(a.due_update(NOW + 2), None);
+        assert_eq!(a.due_update(NOW + 3), Some(right));
+        let retry = a.send(&mut env, right, None, NOW + 3).unwrap();
+        assert!(b.receive(parse(&retry), NOW + 3).unwrap().reply);
+        let ack = b.send(&mut env, left, None, NOW + 3).unwrap();
+        assert_eq!(ack.gateway.tunnel, 3);
+        a.receive(parse(&ack), NOW + 3).unwrap();
+        assert_eq!(a.peers[&a.primary(right).unwrap()].sent, a.revision);
+        assert_eq!(a.due_update(NOW + 20), None);
+    }
+
+    #[test]
+    fn unsolicited_lease_cannot_displace_a_local_peer_when_memory_is_full() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(71);
+        let mut a = party(&mut env, 1);
+        let b = party(&mut env, 2);
+        let c = party(&mut env, 3);
+        know(&mut a, &b);
+        let _hold = a
+            .budget
+            .charge(
+                Class::Directory,
+                a.budget.limit(Class::Directory) - a.budget.used(Class::Directory),
+            )
+            .unwrap();
+        let incoming = lease::LeaseSet::parse(&c.local)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        assert_eq!(
+            a.cache.learn(&a.budget, &incoming, NOW, false),
+            Err(Error::Busy)
+        );
+        assert!(a.cache.get(b.keys.hash, NOW).is_some());
+        assert!(a.cache.get(c.keys.hash, NOW).is_none());
+    }
+
+    #[test]
+    fn under_pressure_inbound_cannot_evict_local_handshakes() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(72);
+        let mut a = party(&mut env, 1);
+        let b = party(&mut env, 2);
+        let mut c = party(&mut env, 3);
+        let mut d = party(&mut env, 4);
+        know(&mut a, &b);
+        know(&mut c, &a);
+        know(&mut d, &a);
+        let _hold = a
+            .budget
+            .charge(
+                Class::Sessions,
+                a.budget.limit(Class::Sessions)
+                    - a.budget.used(Class::Sessions)
+                    - 2 * SESSION_RESERVE,
+            )
+            .unwrap();
+        a.send(&mut env, b.keys.hash, None, NOW).unwrap();
+        for peer in [&mut c, &mut d] {
+            let open = peer.send(&mut env, a.keys.hash, None, NOW).unwrap();
+            a.receive(parse(&open), NOW).unwrap();
+        }
+        assert!(a.primary(b.keys.hash).is_some());
+        assert!(a.primary(c.keys.hash).is_none());
+        assert!(a.primary(d.keys.hash).is_some());
+    }
+
     #[test]
     fn new_session_static_must_match_signed_record() {
         let mut env = Simulation::new(UNIX_EPOCH).env(42);
@@ -645,6 +925,8 @@ mod tests {
             .unwrap();
         assert!(b.receive(parse(&open), NOW).is_err());
         assert!(b.peers.is_empty());
+        let key = ratchet::replay_key(&parse(&open).payload[4..]).unwrap();
+        assert!(!b.recent.contains(&key, NOW));
         assert!(b.cache.get(c.keys.hash, NOW).is_none());
     }
 }

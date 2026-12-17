@@ -237,6 +237,7 @@ impl NetworkRuntime {
             .expect("network configuration")
             .clone();
         Arc::new(Self {
+            embedded: self.embedded.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(configuration),

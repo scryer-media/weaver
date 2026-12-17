@@ -827,10 +827,10 @@ fn i2p_tunnels_round_trip_through_the_stored_settings() {
 }
 
 // An I2P proxy's mode: a profile stored before the mode existed reads as
-// External and keeps its stored form and revision; Built-in, with no host
-// or port, is refused by its own code, on any kind.
+// External and keeps its stored form and revision. Only a built-in I2P
+// profile runs without a SAM endpoint.
 #[test]
-fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
+fn an_i2p_proxy_is_external_unless_stored_built_in() {
     let mut i2p = profile(1, ProxyKind::I2p);
     i2p.port = DEFAULT_I2P_SAM_PORT;
     assert_eq!(i2p.i2p_mode, I2pMode::External);
@@ -849,17 +849,29 @@ fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
     assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
     let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
+    assert_eq!(built_in.check_i2p_mode(), Ok(()));
+    assert_eq!(built_in.validate_config(), Ok(()));
+    assert_eq!(built_in.validate(), Ok(()));
+    let mut invalid = built_in.clone();
+    invalid.port = DEFAULT_I2P_SAM_PORT;
     assert_eq!(
-        built_in.check_i2p_mode(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        invalid.validate(),
+        Err(NetworkRefusal::ProxyEndpointInvalid)
     );
+    invalid.port = 0;
+    invalid.i2p = Some(I2pTunnels {
+        inbound_length: 0,
+        ..Default::default()
+    });
+    assert_eq!(invalid.validate(), Err(NetworkRefusal::ProxyI2pLengthRange));
+    invalid.i2p = Some(I2pTunnels {
+        outbound_length: 7,
+        outbound_length_variance: -2,
+        ..Default::default()
+    });
     assert_eq!(
-        built_in.validate_config(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
-    );
-    assert_eq!(
-        built_in.validate(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        invalid.validate(),
+        Err(NetworkRefusal::ProxyI2pVarianceRange)
     );
     // Changing the mode is a change of settings.
     assert_eq!(built_in.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
@@ -869,6 +881,49 @@ fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
     assert_eq!(
         socks.validate(),
         Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+}
+
+#[test]
+fn built_in_proxies_share_only_identical_underlying_routes_and_names() {
+    let mut profiles = std::collections::HashMap::new();
+    for id in [1, 2] {
+        let mut p = profile(id, ProxyKind::I2p);
+        p.i2p_mode = I2pMode::BuiltIn;
+        profiles.insert(id, p);
+    }
+    let route = |egress_id, ids| Route {
+        legs: vec![RouteLeg {
+            egress_id,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Chain { ids }],
+                direct_fallback: false,
+            },
+        }],
+        failover: Default::default(),
+    };
+    let a = route(0, vec![9, 1]);
+    let b = route(0, vec![9, 2]);
+    let pools = Default::default();
+    assert_eq!(
+        validate_builtin_paths(&[a.clone(), b.clone()], &profiles, &pools),
+        Ok(())
+    );
+    for other in [
+        route(1, vec![9, 2]),
+        route(0, vec![7, 2]),
+        route(0, vec![2]),
+    ] {
+        assert_eq!(
+            validate_builtin_paths(&[a.clone(), other], &profiles, &pools),
+            Err(NetworkRefusal::BuiltInRouterPathConflict)
+        );
+    }
+    profiles.get_mut(&2).unwrap().dns_profile_id += 1;
+    assert_eq!(
+        validate_builtin_paths(&[a, b], &profiles, &pools),
+        Err(NetworkRefusal::BuiltInRouterPathConflict)
     );
 }
 

@@ -50,6 +50,7 @@ fn caps(host: u8, max: u16, inbound: bool) -> FamilyCaps {
 #[derive(Default)]
 struct Fault {
     inject: AtomicBool,
+    rebind: AtomicBool,
     size: AtomicUsize,
 }
 
@@ -83,6 +84,15 @@ struct FaultSocket(Box<dyn Datagrams>, Arc<Fault>);
 
 impl Datagrams for FaultSocket {
     fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>> {
+        if self.1.rebind.load(Ordering::Relaxed) {
+            let mut mapped = batch.to_vec();
+            for item in &mut mapped {
+                if item.to == address(3) {
+                    item.to = address(1);
+                }
+            }
+            return self.0.poll_send(cx, &mapped);
+        }
         if !self.1.inject.swap(false, Ordering::Relaxed) {
             return self.0.poll_send(cx, batch);
         }
@@ -109,7 +119,17 @@ impl Datagrams for FaultSocket {
         into: &mut [&mut [u8]],
         received: &mut [Received],
     ) -> Poll<io::Result<usize>> {
-        self.0.poll_recv(cx, into, received)
+        let poll = self.0.poll_recv(cx, into, received);
+        if let Poll::Ready(Ok(n)) = poll
+            && self.1.rebind.load(Ordering::Relaxed)
+        {
+            for item in &mut received[..n] {
+                if item.from == address(1) {
+                    item.from = address(3)
+                }
+            }
+        }
+        poll
     }
 }
 
@@ -174,7 +194,11 @@ struct Node {
 
 impl Node {
     async fn new(sim: &Simulation, host: u8, max: u16, public: bool) -> Self {
-        let mut env = sim.env(u64::from(host));
+        Self::seeded(sim, host, max, public, u64::from(host)).await
+    }
+
+    async fn seeded(sim: &Simulation, host: u8, max: u16, public: bool, seed: u64) -> Self {
+        let mut env = sim.env(seed);
         let net = Arc::new(Network {
             net: sim.router(address(host), KEY, caps(host, max, host != 1)),
             fault: Arc::default(),
@@ -316,6 +340,11 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
         .unwrap();
     b.hub.flush(&b.env).await.unwrap();
     a.message(left, &response).await;
+    // Both arrive in one batch. A command for a dead link cannot reach
+    // the driver before the close event.
+    b.hub
+        .control(&b.env, right, &[Block::RelayTagRequest])
+        .unwrap();
     b.hub
         .control(
             &b.env,
@@ -455,4 +484,194 @@ fn mtu_and_negotiation_boundaries_include_the_correct_headers() {
         assert_eq!(Limit::route(family, 1290).unwrap().version(b"4,3"), 4);
         assert_eq!(max.version(b"14,13"), 2);
     }
+}
+
+#[tokio::test]
+async fn malformed_packets_and_an_abandoned_challenge_do_not_exclude_a_fresh_dial() {
+    use weaver_i2p_proto::ssu2::{handshake as hs, packet};
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    b.hub.allow_incoming(true);
+    for n in 0..16 {
+        a.hub.probe(address(2), Bytes::from(vec![n; 80])).unwrap();
+    }
+    let target = record::endpoint(&b.info, Limit::route(Family::V4, 1360).unwrap(), None).unwrap();
+    let payload =
+        packet::encode(&[Block::DateTime(1_750_000_000), Block::Padding(&[0; 32])]).unwrap();
+    let old = hs::token_request(
+        &target.target,
+        hs::Ids {
+            local: 2,
+            remote: 3,
+        },
+        4,
+        &payload,
+    )
+    .unwrap();
+    a.hub.probe(address(2), old.into()).unwrap();
+    let id = a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((opened, _), (_, peer)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    assert_eq!(opened, id);
+    assert_eq!(peer.unwrap().hash(), a.info.hash());
+    assert!(b.hub.discarded_bytes() >= 16 * 80);
+}
+
+#[tokio::test]
+async fn cancelled_queued_verification_resumes_while_established_links_make_progress() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    let mut c = Node::new(&sim, 3, 1360, false).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((sender, _), (receiver, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    b.hub.grant(&b.env, address(3), 77).unwrap();
+    c.hub
+        .connect(&mut c.env, &b.info, Some((address(2), 77)))
+        .await
+        .unwrap();
+    let budget = b.hub.link(receiver).unwrap().shared.budget.clone();
+    let class = Class::Control;
+    // Admit the flight, then hold the worker at its memory reservation.
+    let pressure = budget
+        .charge(class, budget.limit(class) - budget.used(class) - 32768)
+        .unwrap();
+    {
+        let mut outbound = std::pin::pin!(c.hub.next(&mut c.env));
+        let mut inbound = std::pin::pin!(b.hub.next(&mut b.env));
+        poll_fn(|cx| {
+            assert!(outbound.as_mut().poll(cx).is_pending());
+            assert!(inbound.as_mut().poll(cx).is_pending());
+            if budget.used(class) == budget.limit(class) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+    assert_eq!(budget.used(class), budget.limit(class));
+    assert!(matches!(
+        b.hub.worker(|| Ok(())).await,
+        Err(Error::Budget(_))
+    ));
+    let bytes = message(&a.env, 91);
+    a.hub
+        .writable(sender)
+        .unwrap()
+        .queue(&a.env, bytes.clone())
+        .unwrap();
+    a.hub.flush(&a.env).await.unwrap();
+    b.message(receiver, &bytes).await;
+    b.hub
+        .writable(receiver)
+        .unwrap()
+        .queue(&b.env, bytes.clone())
+        .unwrap();
+    b.hub.flush(&b.env).await.unwrap();
+    a.message(sender, &bytes).await;
+    drop(pressure);
+    let ((_, peer), _) = tokio::try_join!(b.connected(), c.connected()).unwrap();
+    assert_eq!(peer.unwrap().hash(), c.info.hash());
+    assert_eq!(b.hub.id(a.info.hash()), Some(receiver));
+}
+
+#[tokio::test]
+async fn incoming_half_full_leaves_capacity_for_an_outbound_handshake() {
+    let sim = world();
+    let mut hub = Node::new(&sim, 2, 1360, true).await.open().await;
+    hub.hub.allow_incoming(true);
+    let mut sessions = Vec::new();
+    for host in 3..7 {
+        let mut client = Node::new(&sim, host, 1360, false).await.open().await;
+        client
+            .hub
+            .connect(&mut client.env, &hub.info, None)
+            .await
+            .unwrap();
+        let (_, (_, peer)) = tokio::try_join!(client.connected(), hub.connected()).unwrap();
+        assert_eq!(peer.unwrap().hash(), client.info.hash());
+        sessions.push(client);
+    }
+    let mut exit = Node::new(&sim, 7, 1360, true).await.open().await;
+    exit.hub.allow_incoming(true);
+    let opening = hub
+        .hub
+        .connect(&mut hub.env, &exit.info, None)
+        .await
+        .unwrap();
+    let ((id, peer), _) = tokio::try_join!(hub.connected(), exit.connected()).unwrap();
+    assert_eq!(id, opening);
+    assert!(peer.is_none());
+    assert!(sessions.iter().all(|s| hub.hub.id(s.info.hash()).is_some()));
+}
+
+#[tokio::test]
+async fn authenticated_rebind_replaces_old_endpoint_then_idles_out() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1360, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1360, true).await.open().await;
+    let mut moved = Node::seeded(&sim, 3, 1360, false, 1).await.open().await;
+    assert_eq!(a.info.hash(), moved.info.hash());
+    moved.env = sim.env(55);
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let (_, (old, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    moved
+        .hub
+        .connect(&mut moved.env, &b.info, None)
+        .await
+        .unwrap();
+    let (_, (new, _)) = tokio::try_join!(moved.connected(), async {
+        assert!(matches!(b.hub.next(&mut b.env).await,
+            Ok(Event::Ended { id, reason: Error::Replaced }) if id == old));
+        b.connected().await
+    })
+    .unwrap();
+    assert_eq!(b.hub.id(a.info.hash()), Some(new));
+    assert_eq!(b.hub.link(new).unwrap().remote(), address(3));
+    assert_eq!(
+        b.hub.next_deadline(),
+        Some(b.env.now() + Duration::from_secs(165))
+    );
+    sim.advance(Duration::from_secs(165));
+    assert!(matches!(b.hub.next(&mut b.env).await,
+        Ok(Event::Ended { id, reason: Error::Idle }) if id == new));
+    assert_eq!(b.hub.id(a.info.hash()), None);
+    assert_eq!(b.hub.next_deadline(), None);
+}
+
+#[tokio::test]
+async fn authenticated_migration_requires_path_echo_and_reduces_pmtu() {
+    let sim = world();
+    let mut a = Node::new(&sim, 1, 1472, false).await.open().await;
+    let mut b = Node::new(&sim, 2, 1472, true).await.open().await;
+    b.hub.allow_incoming(true);
+    a.hub.connect(&mut a.env, &b.info, None).await.unwrap();
+    let ((left, _), (right, _)) = tokio::try_join!(a.connected(), b.connected()).unwrap();
+    b.net.fault.rebind.store(true, Ordering::Relaxed);
+    a.hub
+        .control(&a.env, left, &[Block::PathResponse(&[0; 16])])
+        .unwrap();
+    a.hub.flush(&a.env).await.unwrap();
+    let pump = |p: &mut Peer| {
+        let mut next = std::pin::pin!(p.hub.next(&mut p.env));
+        assert!(
+            next.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    };
+    pump(&mut b);
+    assert_eq!(b.hub.link(right).unwrap().remote(), address(1));
+    assert_eq!(b.hub.link(right).unwrap().limit().mtu(), 1280);
+    pump(&mut a);
+    pump(&mut b);
+    assert_eq!(b.hub.link(right).unwrap().remote(), address(3));
+    b.hub
+        .control(&b.env, right, &[Block::RelayTagRequest])
+        .unwrap();
+    b.hub.flush(&b.env).await.unwrap();
+    assert!(matches!(a.hub.next(&mut a.env).await,Ok(Event::Control{id,..}) if id==left));
 }

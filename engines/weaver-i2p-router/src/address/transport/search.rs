@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Parallel netDb requests for one address. Each floodfill receives
+//! fresh reply credentials. One verified answer completes the batch.
+
+use super::*;
+use weaver_i2p_proto::routing;
+
+impl Transport {
+    pub(super) fn take_batch(&mut self, target: DestHash) -> Batch {
+        let batch = self.batches.remove(&target).unwrap();
+        self.lookup_deadlines.remove(&(batch.until, target));
+        for tag in &batch.tags {
+            self.lookups.remove(tag);
+        }
+        batch
+    }
+
+    pub(super) fn outstanding(&self, pending: &Pending, now: Instant) -> bool {
+        match pending {
+            Pending::Lookup(tag) => self
+                .lookups
+                .get(tag)
+                .is_some_and(|q| self.batches[&q.target].until > now),
+            Pending::Store(token) => self
+                .published
+                .as_ref()
+                .is_some_and(|p| p.until > now && p.tokens.iter().any(|(t, _)| t == token)),
+        }
+    }
+
+    pub(super) fn complete(&mut self, env: &impl Env) -> Result<()> {
+        let Some(result) = self.resolver.ready.take() else {
+            return Ok(());
+        };
+        let now = env.now();
+        match result {
+            Completion::Router(hash, serial, checked) => {
+                self.resolver.complete(
+                    hash,
+                    serial,
+                    checked,
+                    self.route.generation,
+                    now,
+                    u64::from(seconds(env)?) * 1000,
+                );
+            }
+            Completion::Lease(tag, serial, result) => {
+                let Some(q) = self.lookups.get(&tag) else {
+                    return Ok(());
+                };
+                let target = q.target;
+                if serial != q.serial || self.batches[&target].until <= now {
+                    return Ok(());
+                }
+                if let Some((permit, record)) = result {
+                    self.take_batch(target);
+                    permit.send(Input::Lookup(target, Ok(record)));
+                } else {
+                    self.negative(tag, &[], now);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn negative(&mut self, tag: [u8; 8], hints: &[RouterHash], now: Instant) {
+        let query = self.lookups.remove(&tag).unwrap();
+        let batch = self.batches.get_mut(&query.target).unwrap();
+        batch.tags.retain(|t| *t != tag);
+        let a = &mut batch.attempt;
+        for &hash in hints {
+            if a.referrals.len() == 8 {
+                break;
+            }
+            if !a.referrals.contains(&hash) && !a.tried.contains(&hash) {
+                a.referrals.push(hash);
+                self.resolver
+                    .suggest(query.router, hash, a.until.min(now + ATTEMPT));
+            }
+        }
+        if batch.tags.is_empty() {
+            let attempt = self.take_batch(query.target).attempt;
+            self.retries.push_back((now + RETRY, attempt));
+        }
+    }
+
+    fn candidates(
+        &mut self,
+        dir: &mut Directory,
+        attempt: &mut Attempt,
+        target: DestHash,
+        wall: u32,
+        excluded: Option<RouterHash>,
+    ) -> Result<Vec<RouterHash>> {
+        let seconds = u64::from(wall);
+        let mut closest = dir
+            .closest(target.as_bytes(), UnixSeconds(seconds), 8)
+            .map_err(|_| Error::Unreachable)?;
+        closest.extend(self.resolver.closest(target, seconds));
+        closest.extend(
+            attempt
+                .referrals
+                .iter()
+                .copied()
+                .filter(|&hash| self.resolver.key(dir, hash, seconds * 1000).is_some()),
+        );
+        let mut ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
+            .map_err(|_| Error::Unreachable)?;
+        // A sole return gateway can never be a usable candidate. Do
+        // this before deciding whether all alternatives were tried.
+        ranked.retain(|hash| Some(*hash) != excluded);
+        if ranked.iter().all(|h| attempt.tried.contains(h)) || attempt.tried.len() >= 15 {
+            attempt.tried.clear();
+        }
+        ranked.retain(|hash| !attempt.tried.contains(hash));
+        Ok(ranked)
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        pool: &Pool,
+        dir: &mut Directory,
+        env: &mut impl Env,
+        attempt: &mut Attempt,
+    ) -> Result<Outgoing> {
+        let now = env.now();
+        let wall = seconds(env)?;
+        let owner = self.owner();
+        if self.outbound.is_empty() || self.inbound.is_empty() {
+            return Err(Error::Unreachable);
+        }
+        let target = match &attempt.item {
+            Out::Lookup(peer) => *peer,
+            _ => self.port.owner,
+        };
+        let reserve = if matches!(attempt.item, Out::Lookup(_)) {
+            if self.batches.len() >= PENDING || self.batches.contains_key(&target) {
+                return Err(Error::Busy);
+            }
+            Some(
+                self.budget
+                    .charge(Class::Directory, 2048)
+                    .map_err(|_| Error::Busy)?,
+            )
+        } else {
+            None
+        };
+        let mut tags = Vec::new();
+        let mut tokens = Vec::new();
+        let mut first_packet = None;
+        let mut failed = Error::Unreachable;
+        let mut gateways = self
+            .inbound
+            .iter()
+            .filter_map(|&id| pool.gateway(id, owner, now).ok().map(|back| back.router));
+        let gateway = gateways.next().ok_or(Error::Unreachable)?;
+        let excluded = gateways.all(|h| h == gateway).then_some(gateway);
+        for router in self.candidates(dir, attempt, target, wall, excluded)? {
+            let Some(key) = self.resolver.key(dir, router, u64::from(wall) * 1000) else {
+                continue;
+            };
+            // Java may dispatch a lookup locally instead of encrypting
+            // its reply if the floodfill is also the response gateway.
+            let Ok(inbound) = choose(&self.inbound, draw(env), |id| {
+                pool.gateway(id, owner, now)
+                    .is_ok_and(|back| back.router != router)
+            }) else {
+                continue;
+            };
+            let Ok(via) = choose(&self.outbound, draw(env), |id| {
+                pool.details(id, owner, false, now).is_ok()
+            }) else {
+                break;
+            };
+            let Ok((gateway, _, _)) = pool.details(via, owner, false, now) else {
+                break;
+            };
+            let Ok(back) = pool.gateway(inbound, owner, now) else {
+                continue;
+            };
+            let Ok(charge) = self.budget.charge(Class::Directory, 16384) else {
+                failed = Error::Busy;
+                break;
+            };
+            let tunnel = back.tunnel.get().get();
+            let expiration = (u64::from(wall) + 60) * 1000;
+            let mut ephemeral = Zeroizing::new([0; 32]);
+            env.fill(&mut ephemeral[..]);
+            let mut pending = None;
+            let mut published = None;
+            let inner = match &attempt.item {
+                Out::Lookup(peer) => {
+                    let mut tag = [0; 8];
+                    let mut key = Zeroizing::new([0; 32]);
+                    env.fill(&mut tag);
+                    env.fill(&mut key[..]);
+                    if self.lookups.contains_key(&tag) {
+                        continue;
+                    }
+                    let reply = lease::LookupReply {
+                        gateway: back.router,
+                        tunnel,
+                        key: *key,
+                        tag,
+                    };
+                    pending = Some((tag, key));
+                    lease::lookup(*peer, reply, &attempt.tried, draw(env), expiration)
+                }
+                Out::Store(record) => {
+                    let token = draw(env);
+                    if tokens.iter().any(|(t, _)| *t == token) {
+                        continue;
+                    }
+                    let reply = lease::Reply {
+                        gateway: back.router,
+                        tunnel,
+                        token,
+                    };
+                    published = Some(token);
+                    lease::store(record, Some(reply), draw(env), expiration)
+                }
+                _ => unreachable!(),
+            };
+            let Ok(inner) = inner.map(Zeroizing::new) else {
+                continue;
+            };
+            let padding = [0; 63];
+            let Ok(wire) = lease::wrap(
+                &inner,
+                &key,
+                &ephemeral,
+                wall,
+                draw(env),
+                expiration,
+                &padding[..(draw(env) & 63) as usize],
+            ) else {
+                continue;
+            };
+
+            let pending = if let Some((tag, secret)) = pending {
+                self.serial = self.serial.wrapping_add(1);
+                self.lookups.insert(
+                    tag,
+                    Query {
+                        key: Some(secret),
+                        inbound,
+                        target,
+                        router,
+                        serial: self.serial,
+                    },
+                );
+                tags.push(tag);
+                Pending::Lookup(tag)
+            } else {
+                let token = published.unwrap();
+                tokens.push((token, inbound));
+                Pending::Store(token)
+            };
+            self.counts.directory.queued(wire.len());
+            let packet = Outgoing {
+                via,
+                owner,
+                first: gateway.router,
+                delivery: Delivery::Router(router),
+                wire: wire.into(),
+                _charge: charge,
+            };
+            if first_packet.is_none() {
+                first_packet = Some(packet);
+            } else {
+                self.parallel.push_back(Extra { pending, packet });
+            }
+            attempt.tried.push(router);
+            if tags.len() + tokens.len() == PARALLEL {
+                break;
+            }
+        }
+        let first = first_packet.ok_or(failed)?;
+        attempt.tries = attempt.tries.saturating_add(1);
+        let attempt = std::mem::replace(attempt, Attempt::new(Out::Lookup(target), now));
+        let until = now + ATTEMPT;
+        if let Some(charge) = reserve {
+            let until = until.min(attempt.until);
+            self.lookup_deadlines.insert((until, target));
+            self.batches.insert(
+                target,
+                Batch {
+                    tags,
+                    until,
+                    attempt,
+                    _charge: charge,
+                },
+            );
+        } else {
+            self.published = Some(Publication {
+                tokens,
+                until,
+                attempt,
+            });
+        }
+        Ok(first)
+    }
+}

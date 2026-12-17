@@ -13,6 +13,7 @@ use std::{
 use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
 
 mod multicast;
+mod mtu;
 pub use multicast::MulticastSocket;
 
 // Binding is exclusive: choosing a device leaves source selection to the kernel.

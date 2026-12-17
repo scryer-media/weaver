@@ -10,9 +10,11 @@ pub mod data;
 pub(crate) mod fixture;
 pub mod reachability;
 mod record;
+pub(crate) use record::forwarded;
 mod session;
 #[cfg(test)]
 mod tests;
+pub(crate) use data::Fragments;
 pub use session::{Event, Hub, Link};
 
 use crate::{
@@ -42,6 +44,12 @@ pub enum Error {
     Closed(u8),
     #[error("SSU2 handshake expired")]
     Expired,
+    #[error("SSU2 link idle")]
+    Idle,
+    #[error("SSU2 link replaced by authenticated peer")]
+    Replaced,
+    #[error("SSU2 worker unavailable")]
+    Worker,
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
 }
@@ -100,12 +108,18 @@ impl Limit {
     }
 }
 
+enum Ready {
+    Sent(usize),
+    Received(usize),
+}
+
 pub struct Socket {
     _slot: tokio::sync::OwnedSemaphorePermit,
     socket: Option<Box<dyn Datagrams>>,
     shared: Arc<Shared>,
     limit: Limit,
     buffers: Box<[[u8; MAX]]>,
+    info: Box<[Received; BATCH]>,
     discarded: u64,
     _charge: Charge,
 }
@@ -141,6 +155,12 @@ impl Socket {
             shared,
             limit,
             buffers: vec![[0; MAX]; BATCH].into_boxed_slice(),
+            info: Box::new(
+                [Received {
+                    from: EMPTY,
+                    len: 0,
+                }; BATCH],
+            ),
             discarded: 0,
             _charge: charge,
         }))
@@ -162,34 +182,22 @@ impl Socket {
     pub async fn receive(
         &mut self,
         env: &impl Env,
-        mut accept: impl FnMut(SocketAddr, &mut [u8]) -> bool,
+        accept: impl FnMut(SocketAddr, &mut [u8]) -> bool,
     ) -> Result<usize> {
-        let sock = self.socket.as_ref().ok_or(Error::Route)?;
-        let mut info = [Received {
-            from: EMPTY,
-            len: 0,
-        }; BATCH];
-        let mut iter = self.buffers.iter_mut();
-        let mut slices: [&mut [u8]; BATCH] =
-            std::array::from_fn(|_| iter.next().unwrap().as_mut_slice());
-        let result = self
-            .shared
-            .route
-            .guard(async {
-                let count = poll_fn(|cx| sock.poll_recv(cx, &mut slices, &mut info)).await?;
-                if !(1..=BATCH).contains(&count) {
-                    return Err(tcp::Error::Closed);
-                }
-                Ok(count)
-            })
-            .await;
-        let count = result.map_err(|_| {
-            self.socket = None;
-            Error::Route
-        })?;
+        let Ready::Received(count) = self.drive(env, &[], true).await? else {
+            return Err(Error::Packet);
+        };
+        Ok(self.deliver(count, env.now(), accept))
+    }
+
+    fn deliver(
+        &mut self,
+        count: usize,
+        now: std::time::Instant,
+        mut accept: impl FnMut(SocketAddr, &mut [u8]) -> bool,
+    ) -> usize {
         let mut accepted = 0;
-        for (item, buf) in info[..count].iter().zip(slices) {
-            let now = env.now();
+        for (item, buf) in self.info[..count].iter().zip(self.buffers.iter_mut()) {
             if item.len >= 40
                 && item.len <= self.limit.bytes()
                 && item.from.port() != 0
@@ -204,15 +212,27 @@ impl Socket {
                 self.discarded = self.discarded.saturating_add(item.len as u64);
             }
         }
-        Ok(accepted)
+        accepted
     }
 
     /// A partial batch advances by exactly the returned prefix. Never
     /// debit a cancelled or pending syscall, and never send a suffix on
     /// another route after revocation.
     pub async fn send(&mut self, env: &impl Env, batch: &[Outgoing<'_>]) -> Result<usize> {
+        let Ready::Sent(count) = self.drive(env, batch, false).await? else {
+            return Err(Error::Packet);
+        };
+        Ok(count)
+    }
+
+    async fn drive(
+        &mut self,
+        env: &impl Env,
+        batch: &[Outgoing<'_>],
+        receive: bool,
+    ) -> Result<Ready> {
         let socket = self.socket.as_ref().ok_or(Error::Route)?;
-        if batch.is_empty()
+        if (batch.is_empty() && !receive)
             || batch.len() > BATCH
             || batch.iter().any(|d| {
                 d.to.port() == 0
@@ -223,39 +243,55 @@ impl Socket {
             return Err(Error::Packet);
         }
         let meter = &self.shared.output;
+        let send = async {
+            loop {
+                let outcome = poll_fn(|cx| {
+                    let now = env.now();
+                    let delay = meter.delay(now);
+                    if delay != Duration::ZERO {
+                        return std::task::Poll::Ready(Ok(Err(delay)));
+                    }
+                    let credit = meter.credit(now);
+                    let (mut len, mut bytes) = (0, 0);
+                    for packet in batch {
+                        len += 1;
+                        bytes += packet.payload.len();
+                        if bytes > credit {
+                            break;
+                        }
+                    }
+                    socket.poll_send(cx, &batch[..len]).map(|sent| match sent {
+                        Ok(n) if n > 0 && n <= len => {
+                            meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
+                            Ok(Ok(n))
+                        }
+                        _ => Err(tcp::Error::Closed),
+                    })
+                })
+                .await?;
+                match outcome {
+                    Ok(n) => return Ok(Ready::Sent(n)),
+                    Err(wait) => tokio::time::sleep(wait).await,
+                }
+            }
+        };
+        let read = async {
+            let mut iter = self.buffers.iter_mut();
+            let mut slices: [&mut [u8]; BATCH] =
+                std::array::from_fn(|_| iter.next().unwrap().as_mut_slice());
+            let count = poll_fn(|cx| socket.poll_recv(cx, &mut slices, &mut self.info[..])).await?;
+            if !(1..=BATCH).contains(&count) {
+                return Err(tcp::Error::Closed);
+            }
+            Ok(Ready::Received(count))
+        };
         let result = self
             .shared
             .route
             .guard(async {
-                loop {
-                    let outcome = poll_fn(|cx| {
-                        let now = env.now();
-                        let delay = meter.delay(now);
-                        if delay != Duration::ZERO {
-                            return std::task::Poll::Ready(Ok(Err(delay)));
-                        }
-                        let credit = meter.credit(now);
-                        let (mut len, mut bytes) = (0, 0);
-                        for packet in batch {
-                            len += 1;
-                            bytes += packet.payload.len();
-                            if bytes > credit {
-                                break;
-                            }
-                        }
-                        socket.poll_send(cx, &batch[..len]).map(|sent| match sent {
-                            Ok(n) if n > 0 && n <= len => {
-                                meter.spent(now, batch[..n].iter().map(|p| p.payload.len()).sum());
-                                Ok(Ok(n))
-                            }
-                            _ => Err(tcp::Error::Closed),
-                        })
-                    })
-                    .await?;
-                    match outcome {
-                        Ok(n) => return Ok(n),
-                        Err(wait) => tokio::time::sleep(wait).await,
-                    }
+                tokio::select! {
+                    sent = send, if !batch.is_empty() => sent,
+                    received = read, if receive => received,
                 }
             })
             .await;

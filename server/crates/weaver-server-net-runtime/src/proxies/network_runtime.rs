@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+#[path = "network_embedded.rs"]
+mod embedded;
+#[path = "network_router.rs"]
+pub mod router;
+
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
@@ -671,6 +676,7 @@ impl GiveBackTask {
 }
 
 pub struct NetworkRuntime {
+    embedded: embedded::Registry,
     pub egress_controls: Arc<weaver_nntp::transfer::ServerTransferRegistry>,
     // The long-lived download policies. With one, the egress controls are
     // its egress registry, so counters outlive this runtime's rebuilds and
@@ -770,6 +776,7 @@ impl NetworkRuntime {
             )
         });
         let runtime = Arc::new(Self {
+            embedded: Default::default(),
             egress_controls,
             quota_policy,
             #[cfg(any(test, feature = "test-support"))]
@@ -795,6 +802,7 @@ impl NetworkRuntime {
             reloads: tokio::sync::watch::Sender::new(0),
             route_names: Arc::default(),
         });
+        runtime.embedded.watch(&runtime);
         let weak = Arc::downgrade(&runtime);
         *runtime.poll.lock().expect("network health task") = Some(handle.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
@@ -1271,7 +1279,16 @@ impl NetworkRuntime {
             .iter()
             .map(|id| (*id, config.profiles.get(id).map(|p| p.revision)))
             .collect();
-        let key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
+        let mut key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
+        if profile.i2p_mode == I2pMode::BuiltIn {
+            key.push_str(&format!(
+                ":built-in:{}:{}",
+                profile.dns_profile_id,
+                self.embedded
+                    .epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+            ));
+        }
         let mut sessions = self.sessions.lock().expect("network sessions");
         if let Some(stage) = sessions
             .get(&key)
@@ -1342,17 +1359,35 @@ impl NetworkRuntime {
                                 .with_transport(input),
                         )
                     }
-                    // The router's SAM bridge is reached through the hops
-                    // beneath, as an SSH server is.
+                    ProxyKind::I2p if profile.i2p_mode == I2pMode::BuiltIn => {
+                        let options =
+                            i2p_session_options(profile.i2p_tunnels().unwrap_or_default())?;
+                        let path =
+                            embedded::path_key(config, bottom.id(), prefix, profile.dns_profile_id);
+                        self.embedded.provider(
+                            embedded::Route {
+                                db: self.db.clone(),
+                                key: path,
+                                session: key.clone(),
+                                inner: inner.clone(),
+                                names: names.clone(),
+                                dns: profile.dns_profile_id,
+                                underlay: router::Underlay::for_path(
+                                    &bottom,
+                                    prefix,
+                                    &config.profiles,
+                                ),
+                                rates: config
+                                    .egresses
+                                    .get(&bottom.id())
+                                    .map(|e| (e.download_bps, e.upload_bps))
+                                    .unwrap_or_default(),
+                            },
+                            options,
+                            self.probing,
+                        )?
+                    }
                     ProxyKind::I2p => {
-                        match profile.i2p_mode {
-                            I2pMode::External => {}
-                            I2pMode::BuiltIn => {
-                                return Err(RouteError::Refused(
-                                    NetworkRefusal::ProxyI2pBuiltinUnavailable,
-                                ));
-                            }
-                        }
                         let input = Arc::new(InnerTransport {
                             inner: inner.clone(),
                             proxy: id,
@@ -1679,12 +1714,30 @@ impl NetworkRuntime {
                 fallback
             }
         };
-        let signature = format!(
+        let mut signature = format!(
             "{}:{:?}:{}:{versions:?}:{pool_versions:?}",
             leg.egress_id,
             bottom.binding(),
             serde_json::to_string(&leg.path).map_err(|e| RouteError::Fault(e.to_string()))?
         );
+        if versions.iter().any(|(id, _)| {
+            config
+                .profiles
+                .get(id)
+                .is_some_and(|p| p.i2p_mode == I2pMode::BuiltIn)
+        }) || pool_versions.iter().any(|(id, _)| {
+            config
+                .pools
+                .get(id)
+                .is_some_and(|p| p.kind == ProxyKind::I2p)
+        }) {
+            signature.push_str(&format!(
+                ":built-in:{}",
+                self.embedded
+                    .epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+            ));
+        }
         // A DNS change rebuilds no leg: the leg reads its names from the slot
         // at each dial, and a torrent leg is shared whatever its routes'
         // profiles.
@@ -1889,6 +1942,7 @@ impl NetworkRuntime {
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
         let mut staging = Self {
+            embedded: self.embedded.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(next.clone()),
@@ -1987,6 +2041,10 @@ impl NetworkRuntime {
         }
         // Everything below commits already validated objects; preparation above never
         // changes live membership, allocations, sessions, or revocation state.
+        if !self.probing {
+            self.embedded
+                .reconcile(&next, staging.sessions.get_mut().expect("staged sessions"));
+        }
         let prior_revisions: HashMap<PoolKey, u64> = self
             .pools
             .lock()
@@ -2100,6 +2158,9 @@ impl NetworkRuntime {
         // changed goes with the names it was held in.
         self.route_names.lock().expect("route names").refresh(&next);
         *configuration = next;
+        if !self.probing {
+            self.embedded.changed();
+        }
         // Only new or re-membered pools warm up, and a pool first dialled
         // whole; an unchanged idle member must not handshake again on every
         // reload. A pool only torrent sessions hold members of warms none.
@@ -2162,6 +2223,9 @@ impl NetworkRuntime {
             .retain(|key, _| sessions.contains_key(key));
     }
     pub async fn shutdown(&self) {
+        if !self.probing {
+            self.embedded.unwatch();
+        }
         if let Some(task) = self.poll.lock().expect("network health task").take() {
             task.abort();
         }
@@ -2193,10 +2257,16 @@ impl NetworkRuntime {
         for session in sessions {
             session.shutdown().await;
         }
+        if !self.probing {
+            self.embedded.shutdown().await;
+        }
     }
 }
 impl Drop for NetworkRuntime {
     fn drop(&mut self) {
+        if !self.compiling && !self.probing {
+            self.embedded.unwatch();
+        }
         if let Some(task) = self.poll.get_mut().expect("network health task").take() {
             task.abort();
         }

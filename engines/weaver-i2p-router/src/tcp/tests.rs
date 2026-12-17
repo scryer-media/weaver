@@ -63,6 +63,7 @@ fn identity(env: &mut impl Env, published: Option<SocketAddr>) -> (Bytes, X25519
     (Bytes::copy_from_slice(wire), key)
 }
 
+#[derive(Clone, Copy)]
 struct Lab;
 impl Env for Lab {
     fn now(&self) -> Instant {
@@ -349,8 +350,9 @@ async fn stale_results_and_wrong_address_never_establish() {
         record::signed(&wire, 2, wall(&env).unwrap()),
         Err(Error::Network)
     ));
+    assert!(record::signed(&wire, 77, wall(&env).unwrap() - 120_000).is_ok());
     assert!(matches!(
-        record::signed(&wire, 77, wall(&env).unwrap() - 1),
+        record::signed(&wire, 77, wall(&env).unwrap() - 120_001),
         Err(Error::Date)
     ));
     assert!(matches!(

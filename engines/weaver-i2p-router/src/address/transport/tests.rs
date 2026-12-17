@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::{RouteKey, sim::Simulation};
+use std::task::Waker;
+
+mod search;
+
+#[test]
+fn shape_limits_keep_room_for_the_inbound_creator() {
+    let shape = Shape {
+        quantity: 1,
+        length: 7,
+        variance: 1,
+    };
+    assert!(shape.validate(8).is_ok());
+    assert_eq!(shape.validate(7), Err(Error::Settings));
+    assert_eq!(
+        Shape { length: 0, ..shape }.validate(8),
+        Err(Error::Settings)
+    );
+    assert_eq!(
+        Shape {
+            variance: i8::MIN,
+            ..shape
+        }
+        .validate(8),
+        Err(Error::Settings)
+    );
+    let variable = Shape {
+        length: 1,
+        variance: -1,
+        ..shape
+    };
+    assert!(!variable.includes(0));
+    assert!(variable.includes(1) && variable.includes(2));
+}
+
+#[tokio::test]
+async fn cancelling_a_worker_wait_keeps_the_request_and_retrying_a_failed_lookup_finishes() {
+    let budget = Budget::new(64).unwrap();
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let mut env = sim.env(271);
+    let generation = Generation(1);
+    let (_route, caps) = watch::channel(Capabilities {
+        generation,
+        route: Some(RouteKey([9; 32])),
+        ipv4: None,
+        ipv6: None,
+    });
+    let (_run, running) = watch::channel(());
+    let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+    let (handle, mut requests) =
+        Requests::bind(budget.clone(), caps, generation, 1, workers, running).unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut opening = Box::pin(handle.open_address(Options::default()));
+    assert!(opening.as_mut().poll(&mut cx).is_pending());
+    let held = budget
+        .charge(
+            Class::Control,
+            budget.limit(Class::Control) - budget.used(Class::Control) - 65536,
+        )
+        .unwrap();
+    let mut first = Box::pin(requests.next(sim.env(32)));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    drop(first);
+    assert!(requests.starting.is_some());
+    drop(held);
+    let mut addr = requests.next(sim.env(53)).await.unwrap();
+    let pool = Pool::new(RouterHash::new([2; 32]), generation, budget.clone(), 1).unwrap();
+    let mut dir = Directory::new(budget).unwrap();
+    let peer = DestHash::new([4; 32]);
+    addr.queued = Some(Out::Lookup(peer));
+    assert!(addr.poll_ready(&mut cx).is_ready());
+    assert!(addr.poll_ready(&mut cx).is_ready());
+    assert!(matches!(
+        addr.try_next(&pool, &mut dir, &mut env),
+        Err(Error::Unreachable)
+    ));
+    assert_eq!(addr.deadline(), Some(env.now() + RETRY));
+    sim.advance(LOOKUP_TIMEOUT);
+    addr.expire(env.now()).unwrap();
+    assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
+    assert!(addr.deadline().is_none());
+    assert!(addr.ready.is_empty());
+    assert_eq!(addr.port.input.capacity(), PENDING - 1);
+    addr.queued = Some(Out::Store(Bytes::from_static(&[1])));
+    assert!(matches!(
+        addr.try_next(&pool, &mut dir, &mut env),
+        Err(Error::Unreachable)
+    ));
+    sim.advance(RETRY);
+    addr.expire(env.now()).unwrap();
+    assert!(matches!(addr.ready.front().unwrap().item, Out::Store(_)));
+    drop(opening);
+    addr.closed().await;
+    assert!(addr.is_closed());
+}

@@ -23,6 +23,7 @@ mod tests;
 
 use ack::Receiver;
 use assemble::Assembler;
+pub(crate) use assemble::Fragments;
 use send::Sender;
 
 // IPv6 minimum path MTU less the IP and UDP headers. The caller also
@@ -60,7 +61,7 @@ pub struct Output {
     pub number: u32,
     pub immediate: bool,
     pub payload: Vec<u8>,
-    _charge: Charge,
+    _charge: Option<Charge>,
 }
 
 pub struct Inbound {
@@ -70,7 +71,9 @@ pub struct Inbound {
 
 fn message(bytes: &[u8], wall_ms: u64) -> Result<Message<'_>> {
     let msg = Message::parse(Header::Short, bytes, MAX_MESSAGE).map_err(|_| Error::Message)?;
-    if msg.expiration_ms <= wall_ms || msg.expiration_ms - wall_ms > MAX_LIFETIME_MS {
+    if weaver_i2p_proto::i2np::expired(msg.expiration_ms, wall_ms)
+        || msg.expiration_ms.saturating_sub(wall_ms) > MAX_LIFETIME_MS
+    {
         return Err(Error::Message);
     }
     Ok(msg)
@@ -82,6 +85,7 @@ pub struct Data {
     receive: Receiver,
     send: Sender,
     assembly: Assembler,
+    hub_scratch: bool,
     _charge: Charge,
 }
 
@@ -104,8 +108,23 @@ impl Data {
             receive: Receiver::new(first_receive),
             send: Sender::new(first_send),
             assembly: Assembler::default(),
+            hub_scratch: false,
             _charge: charge,
         })
+    }
+
+    /// A Hub seals one packet at a time into its precharged batch.
+    /// Standalone callers can retain output, so each needs a permit.
+    pub(crate) fn bind(&mut self, fragments: &Fragments) {
+        self.assembly.shared(fragments);
+        self.hub_scratch = true;
+    }
+
+    fn scratch(&self) -> Result<Option<Charge>> {
+        if self.hub_scratch {
+            return Ok(None);
+        }
+        Ok(Some(self.budget.charge(Class::Control, MAX_UDP + 128)?))
     }
 
     pub fn reduce_limit(&mut self, udp_limit: usize) -> Result<()> {
@@ -117,6 +136,15 @@ impl Data {
             self.send.reduce();
         }
         Ok(())
+    }
+
+    pub(super) fn probing(&mut self) -> Duration {
+        self.send.reduce();
+        self.send.rto()
+    }
+
+    pub(super) fn changed_ip(&mut self) {
+        self.send.reset_rtt();
     }
 
     pub fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
@@ -191,7 +219,7 @@ impl Data {
     }
 
     pub fn discarded(&self) -> u64 {
-        self.assembly.dropped.saturating_add(self.send.dropped)
+        self.assembly.discarded().saturating_add(self.send.dropped)
     }
 
     /// For owner-managed blocks such as path validation and peer tests.
@@ -202,7 +230,7 @@ impl Data {
         {
             return Err(Error::Limit);
         }
-        let charge = self.budget.charge(Class::Control, MAX_UDP + 128)?;
+        let charge = self.scratch()?;
         let payload = packet::encode(blocks).map_err(|_| Error::Block)?;
         let immediate = blocks.iter().any(Block::ack_eliciting);
         let number = self.send.issue(now)?;
@@ -229,7 +257,7 @@ impl Data {
             return Ok(None);
         }
         // A full links pool still has to send ACKs and flush queued data.
-        let charge = self.budget.charge(Class::Control, MAX_UDP + 128)?;
+        let charge = self.scratch()?;
         let mut payload = Vec::with_capacity(self.limit - OVERHEAD);
         if let Some(bytes) = piece {
             payload.extend_from_slice(bytes);

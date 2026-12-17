@@ -463,9 +463,109 @@ fn enforce_tag_owner_request_origin_generation_and_expiry() {
 }
 
 #[test]
+fn missing_initiator_is_refused_over_the_authenticated_sessions_without_punching() {
+    let (_, mut env, mut a, mut b, mut c) = setup();
+    let (pa, pb, pc) = (a.session.peer, b.session.peer, c.session.peer);
+    let one = a
+        .controller
+        .begin_test(&mut env, GENERATION, b.session, a.session.remote)
+        .unwrap();
+    let two = b
+        .controller
+        .session(
+            &mut env,
+            GENERATION,
+            a.session,
+            control(&one, pb.hash),
+            Some(pc),
+            None,
+        )
+        .unwrap();
+    let three = c
+        .controller
+        .session(
+            &mut env,
+            GENERATION,
+            b.session,
+            control(&two, pc.hash),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(three.len(), 1);
+    let reject = control(&three, pb.hash);
+    assert!(matches!(
+        reject,
+        Block::PeerTest(PeerTest {
+            message: 3,
+            code: 70,
+            ..
+        })
+    ));
+    let four = b
+        .controller
+        .session(&mut env, GENERATION, c.session, reject, None, None)
+        .unwrap();
+    let reject = control(&four, pa.hash);
+    assert!(matches!(
+        reject,
+        Block::PeerTest(PeerTest {
+            message: 4,
+            code: 70,
+            ..
+        })
+    ));
+    assert!(
+        a.controller
+            .session(&mut env, GENERATION, b.session, reject, None, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(a.controller.pending.is_empty());
+    assert!(c.controller.punches.is_empty());
+}
+
+#[test]
+fn missing_relay_tag_returns_signed_refusal_instead_of_waiting_for_timeout() {
+    let (_, mut env, mut a, mut b, mut c) = setup();
+    let target = assign(&mut env, &mut b, &mut c);
+    let request = a
+        .controller
+        .begin_relay(&mut env, GENERATION, b.session, target, a.session.remote)
+        .unwrap();
+    b.controller.disconnect(c.session.peer.hash);
+    let response = b
+        .controller
+        .session(
+            &mut env,
+            GENERATION,
+            a.session,
+            control(&request, b.session.peer.hash),
+            None,
+            None,
+        )
+        .unwrap();
+    let reject = control(&response, a.session.peer.hash);
+    assert!(matches!(
+        reject,
+        Block::RelayResponse(RelayResponse { code: 5, .. })
+    ));
+    assert!(
+        a.controller
+            .session(&mut env, GENERATION, b.session, reject, None, None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(a.controller.pending.is_empty());
+}
+
+#[test]
 fn third_party_datagrams_are_capped_per_address_and_in_total() {
     let (sim, env, mut a, _, _) = setup();
     let at = env.now();
+    let low = SocketAddr::from(([192, 0, 2, 99], 443));
+    assert!(a.controller.endpoint(low).is_ok());
+    assert_eq!(a.controller.punch(at, low), Err(Error::Address));
     for n in 1..=MAX_PUNCHES {
         let mut addr = SocketAddr::new(IpAddr::from([192, 0, 2, n as u8]), 12000);
         a.controller.punch(at, addr).unwrap();

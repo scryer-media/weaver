@@ -3,6 +3,8 @@
 
 //! One owner for a route, identity, storage and verified router records.
 pub(crate) mod metrics;
+mod runtime;
+pub use runtime::Control;
 mod settings;
 pub use settings::{Configured, Settings};
 mod status;
@@ -71,11 +73,13 @@ pub struct Active<'a> {
     generation: Generation,
     run: Running,
     directory: Directory,
-    tcp: Tcp,
+    tcp: Arc<Tcp>,
     relay: crate::relay::Relay,
-    listener: Option<Box<dyn crate::Listener>>,
+    listener: Option<Arc<dyn crate::Listener>>,
     incoming_udp: Option<crate::udp::Hub>,
     tier: Option<u8>,
+    hidden: bytes::Bytes,
+    reachable: bool,
     tunnels: crate::tunnels::Pool,
     addresses: Option<watch::Sender<()>>,
     retry: Retry,
@@ -175,11 +179,19 @@ impl Router {
             .await?;
         check(&caps, generation)?;
         let tier = policy.map(|p| p.tier(limits));
+        let hidden = run.local();
         if let Some(band) = tier {
             run.publishable(env, band).await?;
         }
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
+        if policy.is_some()
+            && self.settings.is_some()
+            && directory.len() < MIN_KNOWN
+            && self.port.sources().is_empty()
+        {
+            return Err(bootstrap::Error::NoSources.into());
+        }
         let tcp = Tcp::with_workers(
             self.net.clone(),
             key,
@@ -191,6 +203,9 @@ impl Router {
         )
         .await?;
         check(&caps, generation)?;
+        // The listener needs the derived NTCP2 IV. The record sent in
+        // outgoing handshakes stays hidden until a peer test succeeds.
+        tcp.refresh(hidden.clone());
         let addresses = self.settings.map_or(8, |s| usize::from(s.addresses));
         let paths = (32 * (addresses + 1) * 2).min(4096);
         let tunnels =
@@ -198,16 +213,19 @@ impl Router {
         tcp.shared
             .udp_slots
             .forget_permits(4000 - usize::from(udp_links));
+        tcp.shared
+            .udp_inbound
+            .forget_permits(2000 - usize::from(udp_links) / 2);
         let relay =
             crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
         let (listener, incoming_udp) = if let Some(p) = policy {
             let listener = tcp.listen().await?.listener;
             let mut udp =
-                crate::udp::Hub::open(&tcp, p.family, udp_links, run.local(), run.udp_keys()?)
+                crate::udp::Hub::open(&tcp, p.family, udp_links, hidden.clone(), run.udp_keys()?)
                     .await?
                     .ok_or(Error::Route)?;
             udp.allow_incoming(true);
-            (Some(listener), Some(udp))
+            (Some(Arc::from(listener)), Some(udp))
         } else {
             (None, None)
         };
@@ -216,6 +234,8 @@ impl Router {
             listener,
             incoming_udp,
             tier,
+            hidden,
+            reachable: false,
             addresses: None,
             tunnels,
             owner: self,
@@ -223,7 +243,7 @@ impl Router {
             generation,
             run,
             directory,
-            tcp,
+            tcp: Arc::new(tcp),
             retry: Retry::default(),
             progress: Default::default(),
             counts: Arc::default(),
@@ -259,6 +279,10 @@ impl<'a> Active<'a> {
     pub async fn publish_due(&mut self, env: &mut impl Env) -> Result<usize> {
         check(&self.caps, self.generation)?;
         let Some(tier) = self.tier else { return Ok(0) };
+        if !self.reachable {
+            self.relay.retry_publication(env.now());
+            return Ok(0);
+        }
         if !self.relay.publication_due(env.now()) {
             return Ok(0);
         }
@@ -328,7 +352,7 @@ impl<'a> Active<'a> {
             return Err(Error::Route);
         }
         let keys = self.run.udp_keys()?;
-        Ok(crate::udp::Hub::open(&self.tcp, family, links, self.run.local(), keys).await?)
+        Ok(crate::udp::Hub::open(&self.tcp, family, links, self.hidden.clone(), keys).await?)
     }
 
     pub fn addresses(
@@ -349,12 +373,14 @@ impl<'a> Active<'a> {
             return Err(crate::address::Error::Busy);
         }
         let (running, rx) = watch::channel(());
+        let address_workers =
+            Workers::new(self.owner.budget.clone()).map_err(|_| crate::address::Error::Down)?;
         let mut pair = crate::address::transport::Requests::bind(
             self.owner.budget.clone(),
             self.caps.clone(),
             self.generation,
             limit,
-            self.owner.workers.clone(),
+            Arc::new(address_workers),
             rx,
         )?;
         pair.1.counts = self.counts.clone();
@@ -399,8 +425,7 @@ impl<'a> Active<'a> {
             .try_into()
             .map_err(|_| Error::Clock)?;
         self.directory.expire(now_ms);
-        if self.directory.len() >= MIN_KNOWN || (self.retry.complete && !self.directory.is_empty())
-        {
+        if self.directory.len() >= MIN_KNOWN {
             self.retry.at = None;
             self.progress.blocked = None;
             return Ok(Seed::Ready);
@@ -408,6 +433,9 @@ impl<'a> Active<'a> {
         if let Some(at) = self.retry.at
             && at > env.now()
         {
+            if self.retry.complete && !self.directory.is_empty() {
+                return Ok(Seed::Ready);
+            }
             return Ok(Seed::Waiting(at));
         }
         let fetched = bootstrap::fetch(
@@ -419,6 +447,14 @@ impl<'a> Active<'a> {
             now_ms,
         )
         .await;
+        self.import_seed(env, fetched)
+    }
+
+    fn import_seed(
+        &mut self,
+        env: &impl Env,
+        fetched: std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>,
+    ) -> Result<Seed> {
         check(&self.caps, self.generation)?;
         let mut batch = match fetched {
             Ok(batch) if batch.generation == self.generation => batch.value,
@@ -446,6 +482,7 @@ impl<'a> Active<'a> {
         check(&self.caps, self.generation)?;
         self.retry = Retry {
             complete: true,
+            at: (self.known() < MIN_KNOWN).then(|| env.now() + Duration::from_secs(300)),
             ..Default::default()
         };
         self.progress.imported(added, failures.len(), single_source);

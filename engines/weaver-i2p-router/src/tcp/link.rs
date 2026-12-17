@@ -68,6 +68,8 @@ pub struct Link {
     read: Read,
     write: Option<Pending>,
     _slot: OwnedSemaphorePermit,
+    pub(super) inbound: Option<OwnedSemaphorePermit>,
+    pub(crate) confirmed_record: Option<Bytes>,
     _state: Charge,
 }
 
@@ -91,6 +93,8 @@ impl Link {
             read: Read::default(),
             write: None,
             _slot: slot,
+            inbound: None,
+            confirmed_record: None,
             _state: state,
         })
     }
@@ -108,6 +112,14 @@ impl Link {
     /// Queuing never waits or borrows the caller's blocks after returning.
     /// On Busy flush the existing frame before trying again.
     pub fn queue(&mut self, blocks: &[Block<'_>]) -> Result<()> {
+        self.queue_reserved(blocks, None)
+    }
+
+    pub(crate) fn queue_reserved(
+        &mut self,
+        blocks: &[Block<'_>],
+        reservation: Option<Charge>,
+    ) -> Result<()> {
         self.io.route.check()?;
         if self.stream.is_none() {
             return Err(Error::Closed);
@@ -116,7 +128,10 @@ impl Link {
             return Err(Error::Busy);
         }
         let len = frame::wire_len(blocks)? + 2;
-        let charge = self.io.budget.charge(Class::Links, len)?;
+        let charge = match reservation {
+            Some(held) => held,
+            None => self.io.budget.charge(Class::Links, len)?,
+        };
         let mut body = Vec::with_capacity(len);
         self.tx.seal_prefixed(blocks, &mut body)?;
         self.write = Some(Pending {

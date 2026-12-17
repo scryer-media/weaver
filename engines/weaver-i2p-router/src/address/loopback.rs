@@ -9,16 +9,33 @@ use super::{
     pump::{Input, Out, Port, Pump},
     *,
 };
-use crate::{RouteKey, RouterHash, sim::Simulation, tcp::worker::Workers};
+use crate::{Env, RouteKey, RouterHash, tcp::worker::Workers};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::{
     collections::HashMap,
     sync::Mutex,
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use weaver_i2p_proto::lease::Lease;
 
 const NOW: u32 = 1_800_000_000;
-pub(super) struct Network {
+struct Clock(Instant);
+
+impl Env for Clock {
+    fn now(&self) -> Instant {
+        self.0
+    }
+
+    fn wall(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(u64::from(NOW))
+    }
+
+    fn fill(&mut self, bytes: &mut [u8]) {
+        SystemRandom::new().fill(bytes).unwrap();
+    }
+}
+
+pub struct Network {
     handle: RouterHandle,
     _route: watch::Sender<Capabilities>,
     root: tokio::task::JoinHandle<()>,
@@ -32,6 +49,8 @@ struct Member {
 }
 
 struct Control {
+    workers: Arc<Workers>,
+    budget: Budget,
     held: watch::Sender<bool>,
     available: watch::Sender<bool>,
     end: watch::Sender<u64>,
@@ -76,6 +95,20 @@ impl Control {
                         .filter(|p| !p.input.is_closed())
                         .map(|p| p.record.clone())
                         .ok_or(Error::Unreachable);
+                    let found = if let Ok(wire) = found {
+                        let budget = self.budget.clone();
+                        self.workers
+                            .run_wait(Generation(1), 16384, move || {
+                                let charge = budget.charge(Class::Directory, 2304)?;
+                                Ok(records::Validated::verify(peer, &wire, NOW, charge)
+                                    .map(Box::new))
+                            })
+                            .await
+                            .unwrap()
+                            .value
+                    } else {
+                        Err(Error::Unreachable)
+                    };
                     if port.input.send(Input::Lookup(peer, found)).await.is_err() {
                         break;
                     }
@@ -93,8 +126,14 @@ impl Control {
     }
 }
 
+impl Default for Network {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Network {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         let (route, caps) = watch::channel(Capabilities {
             generation: Generation(1),
             route: Some(RouteKey([7; 32])),
@@ -103,8 +142,11 @@ impl Network {
         });
         let budget = Budget::new(64).unwrap();
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
-        let (handle, mut requests) = RouterHandle::bind(budget, caps, Generation(1), 8).unwrap();
+        let (handle, mut requests) =
+            RouterHandle::bind(budget.clone(), caps, Generation(1), 8).unwrap();
         let control = Arc::new(Control {
+            budget,
+            workers: workers.clone(),
             held: watch::Sender::new(false),
             available: watch::Sender::new(true),
             end: watch::Sender::new(0),
@@ -114,7 +156,7 @@ impl Network {
         let state = control.clone();
         let sender = handle.clone();
         let root = tokio::spawn(async move {
-            let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(u64::from(NOW)));
+            let now = Instant::now();
             let mut sequence = 0u32;
             while let Some(open) = requests.recv().await {
                 state.asked.lock().unwrap().push(open.options);
@@ -126,10 +168,11 @@ impl Network {
                 }
                 sequence += 1;
                 let end = state.end.subscribe();
-                let (pump, port) =
-                    Pump::start(open, sim.env(u64::from(sequence)), &sender, workers.clone())
-                        .await
-                        .unwrap();
+                let Ok((pump, port)) =
+                    Pump::start(open, Clock(now), &sender, workers.clone()).await
+                else {
+                    continue;
+                };
                 tokio::spawn(pump.run());
                 tokio::spawn(state.clone().forward(port, end, sequence));
             }
@@ -142,25 +185,25 @@ impl Network {
         }
     }
 
-    pub(super) fn handle(&self) -> RouterHandle {
+    pub fn handle(&self) -> RouterHandle {
         self.handle.clone()
     }
-    pub(super) fn hold_sessions(&self, hold: bool) {
+    pub fn hold_sessions(&self, hold: bool) {
         self.control.held.send_replace(hold);
     }
-    pub(super) fn set_available(&self, available: bool) {
+    pub fn set_available(&self, available: bool) {
         self.control.available.send_replace(available);
     }
-    pub(super) fn sessions_asked(&self) -> Vec<Options> {
+    pub fn sessions_asked(&self) -> Vec<Options> {
         self.control.asked.lock().unwrap().clone()
     }
-    pub(super) async fn accepting(&self, hash: DestHash, open: bool) {
+    pub async fn accepting(&self, hash: DestHash, open: bool) {
         let mut listening = self.control.members.lock().unwrap()[&hash]
             .listening
             .clone();
         listening.wait_for(|v| *v == open).await.unwrap();
     }
-    pub(super) fn end_sessions(&self) {
+    pub fn end_sessions(&self) {
         self.control.end.send_modify(|n| *n += 1);
     }
 }

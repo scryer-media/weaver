@@ -40,8 +40,8 @@ fn index(env: &mut impl Env, len: usize) -> usize {
 }
 
 /// Return a complete path of 1–8 distinct remote peers in delivery order.
-/// Draw without replacement, visiting each candidate at most once even if
-/// the entire directory is on the same network. Never relax the exclusions.
+/// Sample without replacement. A failed bounded draw goes back to the
+/// build scheduler without relaxing any path exclusions.
 pub fn choose<'a>(
     dir: &'a Directory,
     local: RouterHash,
@@ -54,9 +54,22 @@ pub fn choose<'a>(
         return Err(Error::Path);
     }
     let now = wall(env)?;
-    let _scratch = budget.charge(Class::Control, TIERS * dir.len() * size_of::<&Verified>())?;
-    let mut tiers: [Vec<&Verified>; TIERS] = std::array::from_fn(|_| Vec::with_capacity(dir.len()));
-    for peer in dir.iter() {
+    let sample = dir.len().min(128);
+    let _scratch = budget.charge(
+        Class::Control,
+        256 + sample * (64 + TIERS * size_of::<&Verified>()),
+    )?;
+    let mut tiers: [Vec<&Verified>; TIERS] = std::array::from_fn(|_| Vec::with_capacity(sample));
+    let mut selected = std::collections::HashSet::with_capacity(sample);
+    for end in dir.len() - sample..dir.len() {
+        let draw = index(env, end + 1);
+        let i = if selected.insert(draw) {
+            draw
+        } else {
+            selected.insert(end);
+            end
+        };
+        let peer = dir.at(i);
         if peer.hash() != local {
             tiers[tier(profile(peer.hash()))].push(peer);
         }

@@ -144,6 +144,8 @@ impl Route {
 /// The generation and both byte meters follow every link.
 pub(crate) struct Shared {
     pub(crate) udp_slots: Arc<Semaphore>,
+    pub(crate) udp_inbound: Arc<Semaphore>,
+    pub(crate) udp_fragments: crate::udp::Fragments,
     pub(crate) sockets: [Arc<Semaphore>; 2],
     pub(crate) metrics: crate::driver::metrics::Links,
     pub(crate) route: Route,
@@ -157,11 +159,13 @@ pub struct Tcp {
     pub(crate) net: Arc<dyn RouterNet>,
     pub(crate) workers: Arc<worker::Workers>,
     network: u8,
-    local: Bytes,
+    local: watch::Sender<Bytes>,
     hash: RouterHash,
     key: X25519,
     incoming: [Option<ntcp2::Target>; 2],
     slots: Arc<Semaphore>,
+    inbound: Arc<Semaphore>,
+    opening: Arc<Semaphore>,
     admission: Mutex<Admission>,
     _control: Charge,
 }
@@ -175,6 +179,7 @@ const REPLAYS: usize = PER_SECOND * (138 + 16);
 
 #[derive(Default)]
 struct Admission {
+    inbound: VecDeque<Instant>,
     starts: VecDeque<Instant>,
     seen: HashSet<[u8; 32]>,
     previous: HashSet<[u8; 32]>,
@@ -182,6 +187,21 @@ struct Admission {
 }
 
 impl Admission {
+    fn inbound(&mut self, now: Instant) -> Result<()> {
+        while self
+            .inbound
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+        {
+            self.inbound.pop_front();
+        }
+        if self.inbound.len() >= PER_SECOND / 2 {
+            return Err(Error::Busy);
+        }
+        self.start(now)?;
+        self.inbound.push_back(now);
+        Ok(())
+    }
     fn start(&mut self, now: Instant) -> Result<()> {
         while self
             .starts
@@ -289,6 +309,8 @@ impl Tcp {
         let (hash, incoming) = route.take(result)?;
         let shared = Arc::new(Shared {
             udp_slots: Arc::new(Semaphore::new(4000)),
+            udp_inbound: Arc::new(Semaphore::new(2000)),
+            udp_fragments: Default::default(),
             sockets: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
             metrics: Default::default(),
             route,
@@ -299,13 +321,15 @@ impl Tcp {
         Ok(Self {
             net,
             network,
-            local,
+            local: watch::channel(local).0,
             hash,
             key,
             incoming,
             shared,
             workers,
             slots: Arc::new(Semaphore::new(usize::from(limits.links))),
+            inbound: Arc::new(Semaphore::new(usize::from(limits.links) / 2)),
+            opening: Arc::new(Semaphore::new(8)),
             admission: Mutex::new(Admission::default()),
             _control: control,
         })
@@ -315,8 +339,8 @@ impl Tcp {
         self.hash
     }
 
-    pub(crate) fn refresh(&mut self, signed: Bytes) {
-        self.local = signed;
+    pub(crate) fn refresh(&self, signed: Bytes) {
+        self.local.send_replace(signed);
     }
 
     pub fn accepted_bytes(&self) -> u64 {
@@ -327,17 +351,26 @@ impl Tcp {
     }
 
     fn admit(&self, now: Instant) -> Result<(OwnedSemaphorePermit, Charge)> {
+        self.admit_direction(now, false)
+    }
+    fn admit_direction(
+        &self,
+        now: Instant,
+        inbound: bool,
+    ) -> Result<(OwnedSemaphorePermit, Charge)> {
         self.shared.route.check()?;
         let slot = self
             .slots
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let charge = self.shared.budget.charge(Class::Control, 64 * 1024)?;
-        self.admission
-            .lock()
-            .map_err(|_| Error::Worker)?
-            .start(now)?;
+        let charge = self.shared.budget.handshake(64 * 1024, inbound)?;
+        let mut limiter = self.admission.lock().map_err(|_| Error::Worker)?;
+        if inbound {
+            limiter.inbound(now)?
+        } else {
+            limiter.start(now)?
+        }
         Ok((slot, charge))
     }
 }

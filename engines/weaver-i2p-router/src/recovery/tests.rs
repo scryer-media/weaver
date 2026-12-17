@@ -32,7 +32,7 @@ struct Rows {
 }
 
 #[derive(Default)]
-struct Fake(Lock<Rows>);
+pub(crate) struct Fake(Lock<Rows>);
 
 fn page<T: Clone>(
     rows: &BTreeMap<RouterHash, T>,

@@ -118,10 +118,53 @@ impl Controller {
         other: Option<Peer>,
     ) -> Result<Vec<Action>> {
         clock.fresh(test.timestamp)?;
+        if matches!(test.message, 1 | 2) {
+            let result = match self.endpoint(test.address) {
+                Err(e) => Err(e),
+                Ok(()) if test.message == 1 => self.forward_test(clock, from, test, other),
+                Ok(()) => self.answer_test(env, clock, from.peer, test, other),
+            };
+            let error = match result {
+                Ok(actions) => return Ok(actions),
+                Err(error) => error,
+            };
+            let code = match (test.message, error) {
+                (1, Error::Address) => 5,
+                (1, Error::Signature) => 4,
+                (1, Error::Full) => 3,
+                (2, Error::Address) => 65,
+                (2, Error::Full) => 66,
+                (2, Error::Signature) => 67,
+                (2, Error::Unexpected) if other.is_none() => 70,
+                (_, e) => return Err(e),
+            };
+            match self.fresh_nonce(clock.now, test.nonce) {
+                Ok(()) => self.remember(clock.now, test.nonce, None),
+                Err(Error::Full) => {}
+                Err(e) => return Err(e),
+            }
+            let reject = if test.message == 1 {
+                PeerTest {
+                    message: 4,
+                    code,
+                    router: Some(RouterHash::new([0; 32])),
+                    ..test
+                }
+            } else {
+                let initiator = test.router.ok_or(Error::Packet)?;
+                PeerTest {
+                    message: 3,
+                    code,
+                    router: None,
+                    timestamp: clock.wall,
+                    ..test
+                }
+                .sign(&self.seed, from.peer.hash, Some(initiator))?
+            };
+            return Ok(vec![Action::send(from.peer.hash, Block::PeerTest(reject))]);
+        }
         self.endpoint(test.address)?;
         match test.message {
-            1 => self.forward_test(clock, from, test, other),
-            2 => self.answer_test(env, clock, from.peer, test, other),
             3 => self.forward_agreement(clock, from.peer, test),
             4 => self.agreement(env, clock, from.peer, test, other),
             _ => Err(Error::Packet),

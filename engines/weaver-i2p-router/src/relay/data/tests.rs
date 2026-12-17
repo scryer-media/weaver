@@ -15,7 +15,7 @@ fn setup() -> (Simulation, SimEnv, Data) {
     (
         sim,
         env,
-        Data::new(Budget::new(64).unwrap(), LOCAL).unwrap(),
+        Data::new(Budget::new(64).unwrap(), LOCAL, None).unwrap(),
     )
 }
 
@@ -298,7 +298,9 @@ fn expired_or_malformed_envelopes_never_forward() {
         data.process(&mut env, &hop(Role::Gateway, 8), &input),
         Err(Error::Delivery)
     ));
-    for expiration in [WALL, WALL + MAX_LIFETIME_MS + 1] {
+    input.expiration_ms = WALL - 60_000;
+    assert!(fresh(&input, WALL).is_ok());
+    for expiration in [WALL - 60_001, WALL + MAX_LIFETIME_MS + 1] {
         input.expiration_ms = expiration;
         assert!(matches!(
             data.process(&mut env, &gateway, &input),
@@ -318,7 +320,7 @@ fn expired_or_malformed_envelopes_never_forward() {
         body[offset] ^= 1;
     }
     let mut expired = wire.clone();
-    expired[5..13].copy_from_slice(&WALL.to_be_bytes());
+    expired[5..13].copy_from_slice(&(WALL - 60_001).to_be_bytes());
     let bad = wrapped(7, &expired);
     assert!(matches!(
         data.process(
@@ -385,4 +387,72 @@ fn assembly_limit_conflicts_and_stale_duplicates_release_only_relay_memory() {
     assert_eq!(data.expire(env.now()), 32);
     assert_eq!(data.budget.used(Class::Relay), baseline);
     assert_eq!(data.budget.used(Class::Reassembly), 0);
+}
+
+#[test]
+fn new_tunnel_can_assemble_after_other_tunnels_exhaust_the_table() {
+    let (_, mut env, mut data) = setup();
+    let baseline = data.budget.used(Class::Relay);
+    for id in 1..=900 {
+        let fragment = Fragment::Follow {
+            id,
+            number: 1,
+            last: false,
+            data: &[2; 900],
+        };
+        data.fragments
+            .accept(&data.budget, id, env.now(), fragment)
+            .unwrap();
+    }
+    assert!(data.take_evictions() > 0);
+    assert_eq!(data.remove(1), 0);
+    assert_eq!(data.remove(900), 1);
+    let endpoint = hop(Role::Endpoint, 3);
+    let wire = standard_wire(1200);
+    let head = Fragment::First {
+        delivery: Delivery::Router(PEER),
+        id: Some(73),
+        data: &wire[..600],
+    };
+    let tail = Fragment::Follow {
+        id: 73,
+        number: 1,
+        last: true,
+        data: &wire[600..],
+    };
+    pass(&mut data, &mut env, &endpoint, &[head]).unwrap();
+    let frames = pass(&mut data, &mut env, &endpoint, &[tail]).unwrap();
+    assert_eq!(frames.len(), 1);
+    drop(frames);
+    data.expire(env.now() + Duration::from_secs(30));
+    assert_eq!(data.budget.used(Class::Relay), baseline);
+}
+
+#[test]
+fn relay_byte_pressure_evicts_other_tunnel_and_preserves_active_head() {
+    let (_, env, mut data) = setup();
+    let now = env.now();
+    let part = |number| Fragment::Follow {
+        id: 1,
+        number,
+        last: false,
+        data: &[3; 900],
+    };
+    for tunnel in 1..=2 {
+        data.fragments
+            .accept(&data.budget, tunnel, now, part(1))
+            .unwrap();
+    }
+    let budget = &data.budget;
+    let held = budget
+        .charge(
+            Class::Relay,
+            budget.limit(Class::Relay) - budget.used(Class::Relay),
+        )
+        .unwrap();
+    data.fragments.accept(budget, 1, now, part(2)).unwrap();
+    assert_eq!(data.take_evictions(), 1);
+    assert_eq!(data.remove(1), 1);
+    assert_eq!(data.remove(2), 0);
+    drop(held);
 }

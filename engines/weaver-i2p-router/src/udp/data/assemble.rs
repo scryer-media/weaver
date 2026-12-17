@@ -5,18 +5,35 @@
 //! offset. Admit at most one immutable value for each ordinal and join
 //! only after every position up to the declared last one has arrived.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use super::*;
 
-const INCOMPLETE: usize = 64;
+// Even eight maximum-size messages occupy less than a fifth of the
+// smallest reassembly pool, including fragment storage and ordinals.
+const INCOMPLETE: usize = 8;
 const RECENT: usize = 512;
 const TTL: Duration = Duration::from_secs(10);
 
 type Key = (Instant, u64, u32);
 
+#[derive(Clone, Default)]
+pub(crate) struct Fragments(Arc<Mutex<Store>>);
+
+#[derive(Default)]
+struct Store {
+    serial: u64,
+    rows: BTreeMap<Key, Box<Assembly>>,
+}
+
 struct Assembly {
-    key: Key,
+    evictions: Arc<AtomicU64>,
     final_index: Option<u8>,
     mask: u64,
     size: usize,
@@ -37,23 +54,46 @@ impl AsRef<[u8]> for Owned {
 
 #[derive(Default)]
 pub(super) struct Assembler {
-    partial: HashMap<u32, Box<Assembly>>,
+    fragments: Fragments,
+    partial: HashMap<u32, Key>,
     order: BTreeSet<Key>,
-    serial: u64,
+    evictions: Arc<AtomicU64>,
     recent: HashSet<u32>,
     delivered: VecDeque<(Instant, u32)>,
-    pub dropped: u64,
+    dropped: u64,
+}
+
+impl Drop for Assembler {
+    fn drop(&mut self) {
+        if self.partial.is_empty() {
+            return;
+        }
+        let mut store = self.fragments.0.lock().unwrap();
+        for key in self.partial.values() {
+            store.rows.remove(key);
+        }
+    }
 }
 
 impl Assembler {
+    pub(super) fn shared(&mut self, fragments: &Fragments) {
+        debug_assert!(self.partial.is_empty());
+        self.fragments = fragments.clone();
+    }
+
+    pub(super) fn discarded(&self) -> u64 {
+        self.dropped
+            .saturating_add(self.evictions.load(Ordering::Relaxed))
+    }
+
     pub fn due(&self) -> Option<Instant> {
         self.order.first().map(|key| key.0)
     }
 
     fn remove(&mut self, id: u32) -> Option<Box<Assembly>> {
-        let assembly = self.partial.remove(&id)?;
-        self.order.remove(&assembly.key);
-        Some(assembly)
+        let key = self.partial.remove(&id)?;
+        self.order.remove(&key);
+        self.fragments.0.lock().unwrap().rows.remove(&key)
     }
 
     fn evict(&mut self, id: u32) {
@@ -66,7 +106,9 @@ impl Assembler {
             if until > now {
                 break;
             }
-            self.evict(id);
+            if self.remove(id).is_some() {
+                self.dropped = self.dropped.saturating_add(1);
+            }
         }
         while let Some(&(until, id)) = self.delivered.front() {
             if until > now {
@@ -76,36 +118,40 @@ impl Assembler {
             self.recent.remove(&id);
         }
     }
+}
 
-    fn charge(&mut self, budget: &Budget, size: usize, active: u32) -> Result<Charge> {
+impl Store {
+    fn charge(&mut self, budget: &Budget, size: usize, active: Option<Key>) -> Result<Charge> {
         loop {
             match budget.charge(Class::Reassembly, size) {
                 Ok(charge) => return Ok(charge),
                 Err(e) => {
-                    let Some(&(_, _, oldest)) = self.order.first() else {
+                    let Some(oldest) = self.rows.first_entry() else {
                         return Err(e.into());
                     };
-                    if oldest == active {
+                    if Some(*oldest.key()) == active {
                         return Err(e.into());
                     }
-                    self.evict(oldest);
+                    oldest.remove().evictions.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
     }
 
-    fn start(&mut self, budget: &Budget, id: u32, now: Instant) -> Result<()> {
-        if self.partial.len() == INCOMPLETE {
-            self.evict(self.order.first().unwrap().2);
-        }
-        let charge = self.charge(budget, size_of::<Assembly>() + 256, id)?;
+    fn start(
+        &mut self,
+        budget: &Budget,
+        id: u32,
+        now: Instant,
+        evictions: Arc<AtomicU64>,
+    ) -> Result<Key> {
+        let charge = self.charge(budget, size_of::<Assembly>() + 256, None)?;
         let key = (now + TTL, self.serial, id);
         self.serial += 1;
-        self.order.insert(key);
-        self.partial.insert(
-            id,
+        self.rows.insert(
+            key,
             Box::new(Assembly {
-                key,
+                evictions,
                 final_index: None,
                 mask: 0,
                 size: 0,
@@ -113,9 +159,11 @@ impl Assembler {
                 _charge: charge,
             }),
         );
-        Ok(())
+        Ok(key)
     }
+}
 
+impl Assembler {
     fn fragment(
         &mut self,
         budget: &Budget,
@@ -128,10 +176,32 @@ impl Assembler {
         if index >= 64 || data.is_empty() || data.len() > MAX_UDP {
             return Err(Error::Block);
         }
-        if !self.partial.contains_key(&id) {
-            self.start(budget, id, now)?;
+        // Shared by both families. Only fragmented traffic visits this
+        // index. Global eviction releases the bytes immediately and leaves
+        // at most INCOMPLETE small keys for the owner to unlink.
+        let mut store = self.fragments.0.lock().unwrap();
+        while let Some(&key) = self.order.first() {
+            if store.rows.contains_key(&key) {
+                break;
+            }
+            self.order.pop_first();
+            self.partial.remove(&key.2);
         }
-        let current = &self.partial[&id];
+        let key = if let Some(&key) = self.partial.get(&id) {
+            key
+        } else {
+            if self.partial.len() == INCOMPLETE {
+                let oldest = self.order.pop_first().unwrap();
+                self.partial.remove(&oldest.2);
+                store.rows.remove(&oldest);
+                self.dropped = self.dropped.saturating_add(1);
+            }
+            let key = store.start(budget, id, now, self.evictions.clone())?;
+            self.order.insert(key);
+            self.partial.insert(id, key);
+            key
+        };
+        let current = &store.rows[&key];
         if let Some(held) = &current.parts[index as usize] {
             if held.bytes != data || (current.final_index == Some(index)) != last {
                 return Err(Error::Block);
@@ -145,8 +215,8 @@ impl Assembler {
         {
             return Err(Error::Block);
         }
-        let charge = self.charge(budget, data.len() + 32, id)?;
-        let current = self.partial.get_mut(&id).unwrap();
+        let charge = store.charge(budget, data.len() + 32, Some(key))?;
+        let current = store.rows.get_mut(&key).unwrap();
         current.parts[index as usize] = Some(Owned {
             bytes: data.to_vec(),
             _charge: charge,
@@ -162,8 +232,11 @@ impl Assembler {
         {
             return Ok(None);
         }
-        let complete = self.remove(id).unwrap();
-        let charge = self.charge(budget, complete.size + 128, id)?;
+        let complete = store.rows.remove(&key).unwrap();
+        self.partial.remove(&id);
+        self.order.remove(&key);
+        let charge = store.charge(budget, complete.size + 128, None)?;
+        drop(store);
         let mut bytes = Vec::with_capacity(complete.size);
         for part in complete.parts.into_iter().flatten() {
             bytes.extend_from_slice(&part.bytes);

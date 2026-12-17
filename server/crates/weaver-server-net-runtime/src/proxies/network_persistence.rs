@@ -265,7 +265,7 @@ pub(super) async fn checked_routes(
     profiles: &HashMap<u32, ProxyProfile>,
     pools: &HashMap<u32, ProxyPool>,
 ) -> Result<Vec<Route>, StateError> {
-    let egresses = conn
+    let mut egresses = conn
         .fetch_all(select_egresses!(), &[])
         .await?
         .into_iter()
@@ -292,9 +292,8 @@ pub(super) async fn checked_routes(
         }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
-        let mut restored_egresses = egresses.clone();
         for leg in &route.legs {
-            restored_egresses
+            egresses
                 .entry(leg.egress_id)
                 .or_insert_with(|| EgressInterface {
                     id: leg.egress_id,
@@ -309,11 +308,12 @@ pub(super) async fn checked_routes(
                 });
         }
         if route.legacy_policy().is_none() {
-            route.validate_references(&restored_egresses, profiles, pools)?;
+            route.validate_references(&egresses, profiles, pools)?;
         }
         routes.push(route);
     }
     super::validate_wireguard_paths(&routes, profiles, pools)?;
+    super::validate_builtin_paths(&routes, profiles, pools)?;
     Ok(routes)
 }
 

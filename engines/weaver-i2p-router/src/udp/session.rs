@@ -19,6 +19,8 @@ use zeroize::Zeroizing;
 
 mod establish;
 
+const IDLE: Duration = Duration::from_secs(165);
+
 fn wall(env: &impl Env) -> Result<u64> {
     tcp::wall(env).map_err(|_| Error::Expired)
 }
@@ -39,8 +41,18 @@ pub enum Event {
     Ended { id: u64, reason: Error },
 }
 
+struct Path {
+    candidate: SocketAddr,
+    challenge: [u8; 16],
+    next: Instant,
+    wait: Duration,
+    expires: Instant,
+}
+
 pub struct Link {
-    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    slot: Option<Slot>,
+    idle: Instant,
+    path: Option<Path>,
     live: Option<crate::driver::metrics::Live>,
     pub(super) shared: Arc<Shared>,
     ids: Ids,
@@ -80,6 +92,77 @@ impl Link {
         self.data.queue(bytes, env.now(), wall(env)?)?;
         Ok(())
     }
+    // A new source is considered only after AEAD and packet replay checks.
+    // Ordinary traffic stays on the verified path until the challenge is
+    // echoed. Keep only one candidate and never extend its deadline.
+    fn validate_path(
+        &mut self,
+        env: &mut impl Env,
+        from: SocketAddr,
+        blocks: &[Block<'_>],
+        now: Instant,
+    ) {
+        if self.path.as_ref().is_some_and(|p| p.expires <= now) {
+            self.path = None;
+        }
+        if let Some(path) = &self.path
+            && blocks
+                .iter()
+                .any(|b| matches!(b,Block::PathResponse(x) if *x==path.challenge))
+        {
+            if self.remote().ip() != path.candidate.ip() {
+                self.data.changed_ip();
+            }
+            self.endpoint.addr = path.candidate;
+            self.path = None;
+            return;
+        }
+        if self.remote() == from {
+            self.path = None;
+            return;
+        }
+        let rto = self.data.probing();
+        if self.path.is_none() {
+            let Ok(limit) = self.limit().peer(1280) else {
+                return;
+            };
+            if self.data.reduce_limit(limit.bytes()).is_err() {
+                return;
+            }
+            self.endpoint.limit = limit;
+            self.path = Some(Path {
+                candidate: from,
+                challenge: random(env),
+                next: now,
+                wait: rto,
+                expires: now + rto * 7,
+            });
+        }
+    }
+    fn challenge(&mut self, now: Instant) -> Result<Option<Wire>> {
+        let Some(path) = self.path.as_mut() else {
+            return Ok(None);
+        };
+        if now >= path.expires {
+            self.path = None;
+            return Ok(None);
+        }
+        if path.next > now {
+            return Ok(None);
+        }
+        path.next = path.expires.min(now + path.wait);
+        path.wait *= 2;
+        let candidate = path.candidate;
+        let packet = self.data.control(
+            &[
+                Block::PathChallenge(&path.challenge),
+                Block::Address(candidate),
+            ],
+            now,
+        )?;
+        Ok(Some((candidate, self.seal(packet)?)))
+    }
+
     fn seal(&self, item: data::Output) -> Result<Bytes> {
         let wire = self
             .tx
@@ -95,6 +178,14 @@ impl Link {
     }
 }
 
+struct Slot {
+    _total: tokio::sync::OwnedSemaphorePermit,
+    inbound: Option<(
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::OwnedSemaphorePermit,
+    )>,
+}
+
 struct Flight {
     ids: Ids,
     state: Stage,
@@ -102,10 +193,21 @@ struct Flight {
     deadline: Instant,
     due: Instant,
     backoff: Duration,
-    _charge: (Charge, tokio::sync::OwnedSemaphorePermit),
+    _charge: (Charge, Slot),
+}
+
+impl Flight {
+    fn wakeup(&self) -> Instant {
+        if matches!(self.state, Stage::Working(_)) {
+            self.deadline
+        } else {
+            self.due
+        }
+    }
 }
 
 enum Stage {
+    Working(VecDeque<Bytes>),
     Token(Endpoint),
     Created(Endpoint, Box<hs::Initiator>, u64),
     Confirmed(u8, Box<hs::Confirming>),
@@ -128,7 +230,7 @@ pub struct Hub {
     core: Core,
     local: Local,
     inbox: VecDeque<Wire>,
-    verifying: Option<u64>,
+    jobs: HashMap<SocketAddr, establish::Job>,
     _charge: Charge,
 }
 
@@ -136,6 +238,8 @@ struct Core {
     shared: Arc<Shared>,
     limit: Limit,
     max: usize,
+    inbound_slots: Arc<tokio::sync::Semaphore>,
+    inbound_flights: usize,
     links: HashMap<u64, Link>,
     peers: HashMap<RouterHash, u64>,
     ready: BTreeSet<u64>,
@@ -187,6 +291,8 @@ impl Hub {
             shared,
             limit,
             max,
+            inbound_slots: Arc::new(tokio::sync::Semaphore::new(max / 2)),
+            inbound_flights: 0,
             links: HashMap::new(),
             peers: HashMap::new(),
             ready: BTreeSet::new(),
@@ -205,7 +311,7 @@ impl Hub {
             core,
             local,
             inbox: VecDeque::new(),
-            verifying: None,
+            jobs: HashMap::new(),
             _charge: charge,
         }))
     }
@@ -236,11 +342,23 @@ impl Hub {
                 .is_some_and(|c| c.inbound.is_some());
         if !self.core.accept {
             self.core.close_listener();
+            self.jobs
+                .retain(|addr, _| self.core.flights.contains_key(addr));
         }
     }
     pub fn allow_probes(&mut self, enabled: bool) {
         self.core.probes = enabled
     }
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.core
+            .timers
+            .first()
+            .map(|x| x.0)
+            .into_iter()
+            .chain(self.core.retry.first().map(|x| x.0))
+            .min()
+    }
+
     pub fn id(&self, peer: RouterHash) -> Option<u64> {
         self.core.peers.get(&peer).copied()
     }
@@ -282,7 +400,26 @@ impl Hub {
         self.core.shared.route.check().map_err(|_| Error::Route)?;
         loop {
             self.core.drain(env.now(), wall(env)?)?;
+            self.jobs
+                .retain(|addr, _| self.core.flights.contains_key(addr));
             if self.core.out.is_empty() {
+                // An introduced dial's first datagram is produced by a
+                // worker. An explicit flush includes that write, but never
+                // waits for an inbound handshake or for a peer response.
+                if let Some(deadline) = self
+                    .core
+                    .flights
+                    .values()
+                    .filter(|f| f._charge.1.inbound.is_none() && f.wire.is_empty())
+                    .map(|f| f.deadline)
+                    .min()
+                {
+                    tokio::select! {
+                        (addr,result)=establish::completion(&mut self.jobs)=>self.complete(env,addr,result)?,
+                        _=tokio::time::sleep(deadline.saturating_duration_since(env.now()))=>{}
+                    }
+                    continue;
+                }
                 return Ok(());
             }
             let batch: Vec<_> = self
@@ -300,34 +437,30 @@ impl Hub {
         }
     }
 
-    /// A single owner polls this alongside its application requests.
-    /// The output prefix stays queued until the provider accepts it.
+    /// The hub owns all partial transcripts, including work waiting for
+    /// queue space. Cancelling this wait cannot consume a handshake result.
     pub async fn next(&mut self, env: &mut impl Env) -> Result<Event> {
-        // A cancelled verification dropped the one-shot Noise state.
-        // Tell its owner instead of leaving the dial pending indefinitely.
-        if let Some(id) = self.verifying.take() {
-            self.core.events.push_back(Event::Ended {
-                id,
-                reason: Error::Handshake,
-            });
-        }
+        let mut turns = 0;
         loop {
-            self.flush(env).await?;
-            if let Some(event) = self.core.events.pop_front() {
-                return Ok(event);
+            if turns == 8 {
+                tokio::task::yield_now().await;
+                turns = 0;
             }
-            if let Some((from, wire)) = self.inbox.pop_front() {
-                self.process(env, from, wire).await?;
-                continue;
+            turns += 1;
+            self.check_route()?;
+            for _ in 0..4 {
+                if !self.core.events.is_empty() {
+                    break;
+                }
+                let Some((from, wire)) = self.inbox.pop_front() else {
+                    break;
+                };
+                self.process(env, from, wire)?;
             }
-            let core = &mut self.core;
-            let deadline = core
-                .timers
-                .first()
-                .map(|x| x.0)
-                .into_iter()
-                .chain(core.retry.first().map(|x| x.0))
-                .min();
+            self.core.drain(env.now(), wall(env)?)?;
+            self.jobs
+                .retain(|addr, _| self.core.flights.contains_key(addr));
+            let deadline = self.next_deadline();
             let wait = async {
                 if let Some(due) = deadline {
                     tokio::time::sleep(due.saturating_duration_since(env.now())).await
@@ -335,27 +468,63 @@ impl Hub {
                     std::future::pending::<()>().await
                 }
             };
+            let batch: Vec<_> = self
+                .core
+                .out
+                .iter()
+                .take(BATCH)
+                .map(|(to, bytes)| Outgoing {
+                    to: *to,
+                    payload: bytes,
+                })
+                .collect();
+            let read = self.core.events.is_empty() && self.inbox.is_empty();
+            let action = tokio::select! {
+                biased;
+                (addr, done) = establish::completion(&mut self.jobs), if self.core.events.is_empty() => {
+                    self.complete(env, addr, done)?;
+                    continue;
+                }
+                io = self.socket.drive(env, &batch, read), if read || !batch.is_empty() => io?,
+                _ = std::future::ready(()), if !read => {
+                    if let Some(event) = self.core.event() { return Ok(event); }
+                    continue;
+                }
+                _ = wait, if batch.len() < BATCH => continue,
+            };
+            let count = match action {
+                Ready::Sent(sent) => {
+                    self.core.out.drain(..sent);
+                    if let Some(event) = self.core.event() {
+                        return Ok(event);
+                    }
+                    continue;
+                }
+                Ready::Received(count) => count,
+            };
+            let core = &mut self.core;
             let inbox = &mut self.inbox;
             let intro = &self.local.target.intro;
-            let receive = self.socket.receive(env, |addr, wire| {
+            self.socket.deliver(count, env.now(), |addr, wire| {
                 let Ok(id) = packet::destination(wire, intro) else {
                     return false;
                 };
                 let now = env.now();
                 if core.links.contains_key(&id) {
                     let Ok(ms) = wall(env) else { return false };
-                    return core.input(id, addr, wire, now, ms);
+                    return core.input(id, addr, wire, now, ms, env);
                 }
                 let pending = core.flights.get(&addr).is_some_and(|f| match &f.state {
                     Stage::Token(peer) | Stage::Created(peer, ..) => {
                         packet::destination(wire, &peer.target.intro) == Ok(f.ids.local)
                     }
-                    Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
+                    Stage::Working(_) | Stage::Ack(_) | Stage::Confirmed(..) => id == f.ids.local,
                 });
                 let fresh = !core.flights.contains_key(&addr)
                     && (core.accept || core.probes || core.admission.granted(addr, now))
-                    && core.admission.allow(now)
-                    && ((core.probes && id >> 32 == u64::from(id as u32))
+                    && ((core.probes
+                        && id >> 32 == u64::from(id as u32)
+                        && core.admission.probes.allow(addr, now))
                         || hs::Initial::parse(wire, &self.local.target).is_ok());
                 if pending || fresh {
                     inbox.push_back((addr, Bytes::copy_from_slice(wire)));
@@ -363,12 +532,29 @@ impl Hub {
                 }
                 false
             });
-            tokio::select! {r=receive=>{r?;},_=wait=>{}}
         }
     }
 }
 
 impl Core {
+    fn event(&mut self) -> Option<Event> {
+        // A later packet in the same receive batch may have closed a
+        // link. Its owner must see Ended before trying to use it again.
+        while let Some(event) = self.events.pop_front() {
+            match event {
+                Event::Connected { id, .. }
+                | Event::Messages { id, .. }
+                | Event::Control { id, .. }
+                    if !self.links.contains_key(&id) =>
+                {
+                    continue;
+                }
+                _ => return Some(event),
+            }
+        }
+        None
+    }
+
     fn remove(&mut self, id: u64, reason: Error) {
         if let Some(link) = self.links.remove(&id) {
             self.peers.remove(&link.peer());
@@ -379,14 +565,19 @@ impl Core {
             self.events.push_back(Event::Ended { id, reason });
         }
     }
-    fn input(&mut self, id: u64, from: SocketAddr, wire: &mut [u8], now: Instant, ms: u64) -> bool {
+    fn input(
+        &mut self,
+        id: u64,
+        from: SocketAddr,
+        wire: &mut [u8],
+        now: Instant,
+        ms: u64,
+        env: &mut impl Env,
+    ) -> bool {
         let Some(link) = self.links.get_mut(&id) else {
             return false;
         };
-        if link.remote() != from {
-            return false;
-        }
-        if link.confirmed.as_deref() == Some(wire) {
+        if link.remote() == from && link.confirmed.as_deref() == Some(wire) {
             link.data.confirmed(now);
             self.ready.insert(id);
             return true;
@@ -404,26 +595,36 @@ impl Core {
             return false;
         };
         link.confirmed = None;
+        link.validate_path(env, from, &msg.blocks, now);
+        link.idle = now + IDLE;
         self.ready.insert(id);
         if !batch.is_empty() {
             self.events.push_back(Event::Messages { id, batch });
         }
-        self.controls(id, &msg.blocks, msg.payload, now);
+        self.controls(id, from, &msg.blocks, msg.payload, now);
         true
     }
-    fn controls(&mut self, id: u64, blocks: &[Block<'_>], payload: &[u8], now: Instant) {
+    fn controls(
+        &mut self,
+        id: u64,
+        from: SocketAddr,
+        blocks: &[Block<'_>],
+        payload: &[u8],
+        now: Instant,
+    ) {
         let Some(link) = self.links.get_mut(&id) else {
             return;
         };
-        let from = link.remote();
         let mut control = false;
+        let mut echoed = false;
         for block in blocks {
             match *block {
                 Block::Termination { reason, .. } => {
                     self.remove(id, Error::Closed(reason));
                     return;
                 }
-                Block::PathChallenge(bytes) if self.out.len() < BATCH => {
+                Block::PathChallenge(bytes) if !echoed && self.out.len() < BATCH => {
+                    echoed = true;
                     if let Ok(response) = link.data.control(&[Block::PathResponse(bytes)], now)
                         && let Ok(wire) = link.seal(response)
                     {
@@ -440,7 +641,7 @@ impl Core {
                 _ => {}
             }
         }
-        if control {
+        if control && from == link.remote() {
             self.events.push_back(Event::Control {
                 id,
                 payload: Bytes::copy_from_slice(payload),
@@ -466,16 +667,38 @@ impl Core {
             if let Some(due) = link.due.take() {
                 self.timers.remove(&(due, id));
             }
-            match link.data.output(now, ms) {
-                Ok(Some(item)) => {
-                    self.out.push_back((link.remote(), link.seal(item)?));
+            if now >= link.idle {
+                self.remove(id, Error::Idle);
+                continue;
+            }
+            match link.challenge(now) {
+                Ok(Some(wire)) => {
+                    self.out.push_back(wire);
                     self.ready.insert(id);
+                    continue;
                 }
-                Ok(None) => {
-                    if let Some(due) = link.data.next_deadline() {
-                        self.timers.insert((due, id));
-                        link.due = Some(due);
+                Ok(None) => {}
+                Err(error) => {
+                    self.remove(id, error);
+                    continue;
+                }
+            }
+            match link.data.output(now, ms) {
+                Ok(Some(item)) => match link.seal(item) {
+                    Ok(wire) => {
+                        self.out.push_back((link.remote(), wire));
+                        self.ready.insert(id);
                     }
+                    Err(reason) => self.remove(id, reason),
+                },
+                Ok(None) => {
+                    let due = link
+                        .data
+                        .next_deadline()
+                        .map_or(link.idle, |t| t.min(link.idle));
+                    let due = link.path.as_ref().map_or(due, |p| due.min(p.next));
+                    self.timers.insert((due, id));
+                    link.due = Some(due);
                 }
                 Err(e) => self.remove(id, e.into()),
             }

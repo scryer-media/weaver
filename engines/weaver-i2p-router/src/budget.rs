@@ -159,6 +159,21 @@ impl Budget {
         }
     }
 
+    /// Leave room for active sessions, inbound replies and the other
+    /// direction of establishment even at the smallest memory setting.
+    pub(crate) fn handshake(&self, bytes: usize, inbound: bool) -> Result<Charge, Error> {
+        let class = Class::Control;
+        let pool = &self.pools[class as usize];
+        let reserve = if inbound { 1024 * 1024 } else { 512 * 1024 };
+        let mut permits = pool
+            .permits
+            .clone()
+            .try_acquire_many_owned((bytes + reserve) as u32)
+            .map_err(|_| pool.refused(class))?;
+        let part = permits.split(bytes).ok_or_else(|| pool.refused(class))?;
+        Ok(pool.issued(part))
+    }
+
     pub fn charge(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[class as usize];
         if bytes > pool.limit {

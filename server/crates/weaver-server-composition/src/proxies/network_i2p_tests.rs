@@ -402,11 +402,10 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
-// A stored I2P proxy in Built-in mode resolves to nothing: a test of it is
-// refused, a test of its route fails with the fault of the same code, its
-// route's leg is refused, and the bridge is never asked.
+// Without accepted sources a built-in leg fails closed. A draft cannot
+// start a second router with the installed identity.
 #[tokio::test]
-async fn a_built_in_i2p_proxy_is_refused_where_it_resolves() {
+async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
     let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
     let Fixture {
         runtime, bridge, ..
@@ -427,18 +426,17 @@ async fn a_built_in_i2p_proxy_is_refused_where_it_resolves() {
         }],
         failover: Failover::default(),
     };
-    assert_eq!(
-        runtime
-            .test_via(
-                &direct,
-                SYSTEM_DNS_PROFILE_ID,
-                TestSubject::Proxy(I2P),
-                None
-            )
-            .await
-            .err(),
-        Some(NetworkRefusal::ProxyI2pBuiltinUnavailable)
-    );
+    let probe = runtime
+        .test_via(
+            &direct,
+            SYSTEM_DNS_PROFILE_ID,
+            TestSubject::Proxy(I2P),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe.len(), 1);
+    assert_eq!(probe[0].outcome, Err(ProxyFault::I2pBuiltinUnavailable));
     let through = Route {
         legs: vec![RouteLeg {
             egress_id: SYSTEM_EGRESS_ID,
@@ -467,12 +465,55 @@ async fn a_built_in_i2p_proxy_is_refused_where_it_resolves() {
         NetworkRefusal::ProxyI2pBuiltinUnavailable.code()
     );
 
-    let refused = runtime.torrent_leg(SCOPE, 0, 1, WAIT).err().unwrap();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
     assert!(
-        refused.contains(&NetworkRefusal::ProxyI2pBuiltinUnavailable.to_string()),
-        "{refused}"
+        handle
+            .connect_hash(weaver_tunnel::i2p::DestinationHash([8; 32]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        *handle.session_state().borrow(),
+        weaver_tunnel::i2p::SessionState::Down
     );
     assert!(bridge.state(|state| state.commands().is_empty()));
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn built_in_relay_requires_the_saved_path_and_matching_public_port() {
+    use weaver_server_db::persistence::i2p::{Reachability, Settings};
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let runtime = &fixture.runtime;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    let profile = config.profiles.get_mut(&I2P).unwrap();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    runtime.apply_configuration(config).unwrap();
+    let key = runtime.i2p_route_key().unwrap();
+    let mut settings = Settings::default();
+    settings.router.relay = Some(Default::default());
+    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    settings.public_endpoint = Some((key, ([127, 0, 0, 1], 17777).into()));
+    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    // Validation is purely local. This assertion never goes to the store.
+    settings.public_endpoint = Some((key, ([8, 8, 8, 8], 17777).into()));
+    settings.listen_port = Some(17776);
+    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    settings.listen_port = Some(17777);
+    runtime.validate_i2p_settings(&settings).unwrap();
+    settings.reachability = Reachability::Firewalled;
+    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    settings.reachability = Reachability::Auto;
+    let mut config = runtime.configuration.read().unwrap().clone();
+    config.policies.remove(&Consumer::Torrent(SCOPE).key());
+    runtime.apply_configuration(config).unwrap();
+    assert!(runtime.validate_i2p_settings(&settings).is_err());
+    assert!(nothing_asked(&fixture.dns));
+    assert!(fixture.bridge.state(|state| state.commands().is_empty()));
     runtime.shutdown().await;
 }
 

@@ -100,7 +100,8 @@ impl Sender {
             return Err(Error::Full);
         }
         let charge = Arc::new(budget.charge(Class::Links, bytes.len() + count * 384)?);
-        let expires = now + Duration::from_millis(msg.expiration_ms - wall_ms);
+        let deadline = weaver_i2p_proto::i2np::deadline_ms(msg.expiration_ms).saturating_add(1);
+        let expires = now + Duration::from_millis(deadline.saturating_sub(wall_ms));
         let before = self.queued.len();
         // The receiver learns the total fragment count from the last one.
         for (i, chunk) in bytes.chunks(BODY).enumerate().rev() {
@@ -123,7 +124,7 @@ impl Sender {
             self.queued.push_back(Box::new(Piece {
                 bytes,
                 expires,
-                wall_ms: msg.expiration_ms,
+                wall_ms: deadline,
                 retries: 0,
                 _charge: charge.clone(),
             }));
@@ -151,13 +152,20 @@ impl Sender {
         Ok(number)
     }
 
+    pub fn rto(&self) -> Duration {
+        self.smoothed
+            .map_or(Duration::from_secs(1), |rtt| rtt + self.variance * 4)
+            .clamp(Duration::from_secs(1), MAX_RTO)
+    }
+
+    pub fn reset_rtt(&mut self) {
+        self.smoothed = None;
+        self.variance = Duration::ZERO;
+    }
+
     pub fn commit(&mut self, number: u32, now: Instant, size: usize) -> (bool, bool) {
         let fragment = self.queued.pop_front().expect("selected data packet");
-        let rto = self
-            .smoothed
-            .map_or(Duration::from_secs(1), |rtt| rtt + self.variance * 4)
-            .clamp(Duration::from_secs(1), MAX_RTO);
-        let delay = (rto * (1 << fragment.retries)).min(MAX_RTO);
+        let delay = (self.rto() * (1 << fragment.retries)).min(MAX_RTO);
         let due = (now + delay).min(fragment.expires);
         let resent = fragment.retries > 0;
         self.deadlines.insert((due, number));

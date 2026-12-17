@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::i2p::contract::{I2pNetwork, LegUnderTest};
+use weaver_i2p_router::address::loopback::Network;
+
+crate::i2p_leg_contract!(Harness::new());
+
+#[tokio::test]
+async fn cancelled_prepare_and_shutdown_while_starting_do_not_publish_a_session() {
+    let network = Network::new();
+    network.hold_sessions(true);
+    let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    let state = leg.session_state();
+    let mut open = leg.prepare();
+    assert!(
+        open.as_mut()
+            .poll(&mut Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(*state.borrow(), SessionState::Creating);
+    assert!(!leg.retire_unused().await);
+    drop(open);
+    assert_eq!(*state.borrow(), SessionState::Down);
+    let mut again = leg.prepare();
+    assert!(
+        again
+            .as_mut()
+            .poll(&mut Context::from_waker(std::task::Waker::noop()))
+            .is_pending()
+    );
+    let (result, ()) = tokio::join!(again, leg.shutdown());
+    assert!(result.is_err());
+    assert_eq!(*state.borrow(), SessionState::Down);
+    assert!(leg.prepare().await.is_err());
+}
+
+#[tokio::test]
+async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router() {
+    let network = Network::new();
+    let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "unrouted.example",
+        "not-known.i2p",
+    ] {
+        assert!(matches!(
+            leg.dial(host, 80).await,
+            Err(TunnelError::Dial { .. })
+        ));
+    }
+    assert!(network.sessions_asked().is_empty());
+    assert!(leg.bind_datagrams(80).await.is_err());
+    leg.prepare().await.unwrap();
+    let listener = Inbound::listen(&leg, 0, false).await.unwrap();
+    leg.retire().await;
+    assert!(matches!(*leg.session_state().borrow(), SessionState::Up(_)));
+    leg.shutdown().await;
+    assert!(listener.accept().await.is_err());
+}
+
+struct Harness {
+    network: Network,
+    names: Arc<SyncMutex<Names>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let network = Network::new();
+        let names = network.handle().names().unwrap();
+        Self {
+            network,
+            names: Arc::new(SyncMutex::new(names)),
+        }
+    }
+}
+
+fn observed(value: Shape) -> TunnelShape {
+    TunnelShape::new(
+        value.quantity.into(),
+        value.length.into(),
+        value.variance.into(),
+    )
+    .unwrap()
+}
+
+#[async_trait]
+impl I2pNetwork for Harness {
+    fn leg(&self, options: I2pSessionOptions) -> LegUnderTest {
+        let route = Arc::new(BuiltInLeg::with_names(
+            self.network.handle(),
+            options,
+            self.names.clone(),
+        ));
+        LegUnderTest {
+            leg: route.clone(),
+            route,
+        }
+    }
+
+    fn hold_sessions(&self, hold: bool) {
+        self.network.hold_sessions(hold);
+    }
+
+    fn set_available(&self, available: bool) {
+        self.network.set_available(available);
+    }
+
+    fn add_name(&self, name: &str, destination: Destination) {
+        self.names
+            .lock()
+            .unwrap()
+            .set(name, DestHash::new(destination.hash().0))
+            .unwrap();
+    }
+
+    fn sessions_asked(&self) -> Vec<I2pSessionOptions> {
+        self.network
+            .sessions_asked()
+            .into_iter()
+            .map(|options| I2pSessionOptions {
+                inbound: observed(options.inbound),
+                outbound: observed(options.outbound),
+            })
+            .collect()
+    }
+
+    async fn accepting(&self, hash: DestinationHash) {
+        self.network.accepting(DestHash::new(hash.0), true).await;
+    }
+
+    async fn not_accepting(&self, hash: DestinationHash) {
+        self.network.accepting(DestHash::new(hash.0), false).await;
+    }
+
+    fn end_sessions(&self) {
+        self.network.end_sessions();
+    }
+}

@@ -40,6 +40,7 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 h2 = "0.4"
 # DNSSEC validation of the replies the listed servers send. No I/O of its own.
 weaver-dnssec = { path = "../weaver-dnssec" }
+weaver-i2p-router = { path = "../weaver-i2p-router" }
 
 # Reuse the approved HTTP/3 stack for local fixtures; absent from product builds.
 bytes = { workspace = true, optional = true }
@@ -55,6 +56,7 @@ reqwest = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [dev-dependencies]
+weaver-i2p-router = { path = "../weaver-i2p-router", features = ["test-support"] }
 proxy-tunnels = { git = "https://github.com/scryer-media/proxy-tunnels.git", tag = "v0.8.10", features = ["http3", "test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }

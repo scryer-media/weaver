@@ -17,6 +17,12 @@
 
 use std::sync::Arc;
 
+// Unit-test drivers need the exact router types BuiltInLeg was linked to.
+#[cfg(feature = "test-support")]
+pub use async_trait::async_trait;
+#[cfg(feature = "test-support")]
+pub use weaver_i2p_router as linked_router;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Destination, DestinationHash, I2pLeg, I2pSessionOptions, SessionState, TunnelShape};
@@ -38,6 +44,19 @@ pub struct LegUnderTest {
 /// router side can be held, refused, named and read.
 #[async_trait::async_trait]
 pub trait I2pNetwork: Send + Sync {
+    /// A path the fixture can actually build, including isolated labs
+    /// with fewer independent networks than a public router can use.
+    fn options(&self) -> I2pSessionOptions {
+        I2pSessionOptions::default()
+    }
+
+    /// Two different shapes supported by the fixture.
+    fn asymmetric(&self) -> I2pSessionOptions {
+        I2pSessionOptions {
+            inbound: TunnelShape::new(2, 1, -1).unwrap(),
+            outbound: TunnelShape::new(4, 5, 2).unwrap(),
+        }
+    }
     /// A new leg whose sessions ask for `options`. No session is up yet.
     fn leg(&self, options: I2pSessionOptions) -> LegUnderTest;
     /// While true, a session asked for stays unanswered: it is being created.
@@ -74,7 +93,7 @@ fn failed<T>(result: &Result<T, DialError>) -> String {
 }
 
 async fn up(network: &impl I2pNetwork) -> LegUnderTest {
-    let leg = network.leg(I2pSessionOptions::default());
+    let leg = network.leg(network.options());
     leg.route.prepare().await.expect("a session comes up");
     leg
 }
@@ -111,7 +130,7 @@ async fn carries(
 /// A session starts down, is being created while the router builds it, and
 /// is then up with a destination.
 pub async fn a_session_goes_from_creating_to_up(network: impl I2pNetwork) {
-    let leg = network.leg(I2pSessionOptions::default());
+    let leg = network.leg(network.options());
     let mut state = leg.leg.session_state();
     assert_eq!(*state.borrow(), SessionState::Down);
     network.hold_sessions(true);
@@ -172,10 +191,8 @@ pub async fn a_tracker_is_reached_by_name_and_by_b32_name(network: impl I2pNetwo
 /// Inbound and outbound tunnel settings that differ reach the router as
 /// they were set.
 pub async fn inbound_and_outbound_tunnels_reach_the_router_as_set(network: impl I2pNetwork) {
-    let options = I2pSessionOptions {
-        inbound: TunnelShape::new(2, 1, -1).unwrap(),
-        outbound: TunnelShape::new(4, 5, 2).unwrap(),
-    };
+    let options = network.asymmetric();
+    assert_ne!(options.inbound, options.outbound);
     let leg = network.leg(options);
     leg.route.prepare().await.unwrap();
     assert_eq!(network.sessions_asked(), vec![options]);
@@ -253,7 +270,7 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
 /// implementation.
 pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
     // No session yet: nothing is opened or listened on.
-    let idle = network.leg(I2pSessionOptions::default());
+    let idle = network.leg(network.options());
     let refused = idle.leg.connect_hash(DestinationHash([7; 32])).await;
     assert!(
         matches!(refused, Err(DialError::Egress(_))),
@@ -269,7 +286,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
 
     // A peer no one holds is the destination's failure.
     let leg = up(&network).await;
-    let nobody = network.leg(I2pSessionOptions::default());
+    let nobody = network.leg(network.options());
     nobody.route.prepare().await.unwrap();
     let gone = destination_of(&nobody);
     nobody.route.shutdown().await;
@@ -300,7 +317,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
 
     // A router that is down gives no session.
     network.set_available(false);
-    let stranded = network.leg(I2pSessionOptions::default());
+    let stranded = network.leg(network.options());
     let prepared = stranded.route.prepare().await;
     assert!(
         matches!(prepared, Err(TunnelError::Engine(_))),

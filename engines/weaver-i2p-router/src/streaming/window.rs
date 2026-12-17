@@ -138,7 +138,26 @@ impl Receive {
     }
 }
 
+// Slots cannot be reused until every earlier packet is acknowledged.
+// Link the existing slots in transmit order and, separately, in order
+// of second NACK. Selective ACKs unlink arbitrary slots in constant time.
+const SENT: usize = 0;
+const FAST: usize = 1;
+
+#[derive(Default, Clone, Copy)]
+struct Order {
+    head: Option<u32>,
+    tail: Option<u32>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Links {
+    prev: Option<u32>,
+    next: Option<u32>,
+}
+
 struct Sent {
+    links: [Links; 2],
     message: Outbound,
     sent: Instant,
     retries: u8,
@@ -156,7 +175,9 @@ pub(super) struct SendWindow {
     smoothed: Option<Duration>,
     variance: Duration,
     pub rto: Duration,
-    fast: Option<u32>,
+    order: [Order; 2],
+    recovery: Option<(Instant, Duration)>,
+    fast_recovery: bool,
     pause: Option<Instant>,
     pub finished: bool,
 }
@@ -174,7 +195,9 @@ impl SendWindow {
             smoothed: None,
             variance: Duration::ZERO,
             rto: Duration::from_secs(9),
-            fast: None,
+            order: [Order::default(); 2],
+            recovery: None,
+            fast_recovery: false,
             pause: None,
             finished: false,
         }
@@ -191,13 +214,41 @@ impl SendWindow {
             && self.pause.is_none_or(|until| until <= now)
     }
 
+    fn enqueue(&mut self, queue: usize, seq: u32) {
+        let order = &mut self.order[queue];
+        let prev = order.tail.replace(seq);
+        if let Some(last) = prev {
+            self.slots[slot(last)].as_mut().unwrap().links[queue].next = Some(seq);
+        } else {
+            order.head = Some(seq);
+        }
+        self.slots[slot(seq)].as_mut().unwrap().links[queue] = Links { prev, next: None };
+    }
+
+    fn unlink(&mut self, queue: usize, seq: u32) {
+        let order = &mut self.order[queue];
+        let Links { prev, next } = self.slots[slot(seq)].as_ref().unwrap().links[queue];
+        if let Some(left) = prev {
+            self.slots[slot(left)].as_mut().unwrap().links[queue].next = next;
+        } else {
+            order.head = next;
+        }
+        if let Some(right) = next {
+            self.slots[slot(right)].as_mut().unwrap().links[queue].prev = prev;
+        } else {
+            order.tail = prev;
+        }
+    }
+
     pub fn remember(&mut self, message: Outbound, now: Instant, close: bool) {
         self.slots[slot(self.next)] = Some(Box::new(Sent {
+            links: [Links::default(); 2],
             message,
             sent: now,
             retries: 0,
             nacks: 0,
         }));
+        self.enqueue(SENT, self.next);
         self.next += 1;
         self.count += 1;
         self.finished = close;
@@ -221,7 +272,11 @@ impl SendWindow {
 
     pub fn acknowledge(&mut self, packet: &Packet, now: Instant) -> Result<()> {
         if let Some(ms) = packet.delay {
-            self.pause = (ms != 0).then(|| now + Duration::from_millis(ms as u64));
+            match ms {
+                0 => self.pause = None,
+                60_000.. => self.pause = Some(now + Duration::from_millis(u64::from(ms))),
+                _ => {}
+            }
         }
         let Some(through) = packet.ack else {
             return Ok(());
@@ -229,11 +284,12 @@ impl SendWindow {
         if through >= self.next {
             return Err(Error::Sequence);
         }
+        let base = self.base;
         let mut gaps = packet
             .nacks
             .iter()
             .copied()
-            .filter(|&n| n >= self.base)
+            .filter(|&n| n >= base)
             .peekable();
         let mut sample = None;
         for seq in self.base..=through {
@@ -241,18 +297,21 @@ impl SendWindow {
             if gaps.next_if_eq(&seq).is_some() {
                 if let Some(sent) = &mut self.slots[i] {
                     sent.nacks = sent.nacks.saturating_add(1);
-                    if sent.nacks == 2 && self.fast.is_none() {
-                        self.fast = Some(seq);
+                    if sent.nacks == 2 {
+                        self.enqueue(FAST, seq);
                     }
                 }
                 continue;
             }
-            let Some(sent) = self.slots[i].take() else {
+            let Some(sent) = &self.slots[i] else {
                 continue;
             };
-            if self.fast == Some(seq) {
-                self.fast = None;
+            if sent.nacks >= 2 {
+                self.unlink(FAST, seq);
+                self.fast_recovery &= self.order[FAST].head.is_some();
             }
+            self.unlink(SENT, seq);
+            let sent = self.slots[i].take().unwrap();
             if sent.retries == 0 {
                 sample = Some(now.saturating_duration_since(sent.sent));
             }
@@ -277,11 +336,16 @@ impl SendWindow {
         if self.empty() {
             return pause;
         }
-        let sent = self.slots[slot(self.base)].as_ref().unwrap();
-        let due = if self.fast.is_some() {
-            now
+        let due = if self.order[FAST].head.is_none() {
+            let seq = self.order[SENT].head.unwrap();
+            let sent = self.slots[slot(seq)].as_ref().unwrap().sent;
+            let delay = self
+                .recovery
+                .filter(|&(at, _)| sent < at)
+                .map_or(self.rto, |(_, rto)| rto);
+            sent + delay
         } else {
-            sent.sent + self.rto
+            now
         };
         Some(pause.map_or(due, |until| until.max(due)))
     }
@@ -290,19 +354,31 @@ impl SendWindow {
         if self.empty() || self.deadline(now).is_none_or(|when| when > now) {
             return Ok(None);
         }
-        let fast = self.fast.take();
-        let sent = self.slots[slot(fast.unwrap_or(self.base))]
-            .as_mut()
-            .unwrap();
+        let fast = self.order[FAST].head;
+        let seq = fast.or(self.order[SENT].head).unwrap();
+        let sent = self.slots[slot(seq)].as_ref().unwrap();
         if sent.retries == 10 {
             return Err(Error::Timeout);
         }
-        self.threshold = (self.window / 2).max(3);
-        self.window = if fast.is_some() { self.threshold } else { 3 };
-        self.credits = 0;
-        if fast.is_none() {
+        // Keep the old deadlines for the rest of this flight. Back off
+        // once for its loss, even when packets were sent slightly apart.
+        let timeout = fast.is_none() && self.recovery.is_none_or(|(at, _)| sent.sent >= at);
+        if timeout || fast.is_some() && !self.fast_recovery {
+            self.threshold = (self.window / 2).max(3);
+            self.window = if timeout { 3 } else { self.threshold };
+            self.credits = 0;
+        }
+        if timeout {
+            self.recovery = Some((now, self.rto));
             self.rto = (self.rto * 2).min(Duration::from_secs(45));
         }
+        if fast.is_some() {
+            self.unlink(FAST, seq);
+        }
+        self.fast_recovery = self.order[FAST].head.is_some();
+        self.unlink(SENT, seq);
+        self.enqueue(SENT, seq);
+        let sent = self.slots[slot(seq)].as_mut().unwrap();
         sent.retries += 1;
         sent.nacks = 0;
         sent.sent = now;
