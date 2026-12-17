@@ -59,6 +59,7 @@ mod disk_jobs;
 mod handler;
 mod i2p_pex;
 mod lifecycle;
+mod on_i2p;
 mod peer_events;
 mod pex;
 mod pieces;
@@ -339,14 +340,16 @@ pub struct TorrentStateLive {
     // it. Not on a torrent that takes peers from its trackers alone, nor on
     // one added without it, nor in a session without it (libtorrent
     // `ut_pex_plugin::new_connection`, `torrent_flags::disable_pex`,
-    // `session::add_extension`).
-    pex: bool,
+    // `session::add_extension`). Cleared for good as the torrent moves onto
+    // I2P ([`Self::moved_to_i2p`]).
+    pex: AtomicBool,
 
     // While the torrent speaks I2P peer exchange, the message its I2P peers
-    // are sent each minute (libtorrent RC_2_1 src/i2p_pex.cpp:426-434,
+    // are sent each minute (libtorrent 2.1.2 src/i2p_pex.cpp:427-434,
     // `create_i2p_pex_plugin`): on a public torrent on I2P, while peer
-    // exchange is on for the session and the torrent.
-    i2p_pex: Option<i2p_pex::I2pPexDiff>,
+    // exchange is on for the session and the torrent. Set once, as the run
+    // starts or as the torrent moves onto I2P.
+    i2p_pex: std::sync::OnceLock<i2p_pex::I2pPexDiff>,
 
     // Whether the peers were last told we only upload (libtorrent tells
     // them on each change, `torrent::send_upload_only`).

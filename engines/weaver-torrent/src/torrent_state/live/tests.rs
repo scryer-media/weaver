@@ -12,6 +12,7 @@ mod i2p_pex;
 mod lifecycle;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
+mod on_i2p;
 mod peer_messages;
 mod pieces;
 mod requests;

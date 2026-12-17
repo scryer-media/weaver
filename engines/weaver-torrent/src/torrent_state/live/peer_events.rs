@@ -377,6 +377,9 @@ impl PeerHandler {
         // So does a private torrent's peer no tracker named, asked to close
         // once a tracker answered.
         peers.untracked_closed(handle);
+        // So does a peer of a kind the torrent no longer holds, asked to
+        // close as a tracker put the torrent on I2P.
+        peers.off_network_closed(handle);
         // A peer that connected to us is dialled where it said it listens.
         if let Some((from, to)) = peers.settle_where_it_listens(handle) {
             self.state.peer_moved(from, to);

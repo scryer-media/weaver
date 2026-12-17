@@ -37,6 +37,11 @@ pub struct SerializedTorrent {
     is_paused: bool,
     #[serde(default)]
     ratelimits: LimitsConfig,
+    /// The torrent was on I2P (`ManagedTorrent::is_i2p`): it stays on it
+    /// once restored, whatever its trackers are then. A record saved
+    /// without it leaves the trackers to say.
+    #[serde(default)]
+    i2p: bool,
 }
 
 impl SerializedTorrent {
@@ -67,6 +72,7 @@ impl SerializedTorrent {
             only_files: self.only_files,
             overwrite: true,
             ratelimits: self.ratelimits,
+            i2p: self.i2p,
             ..Default::default()
         };
 
@@ -103,4 +109,32 @@ where
     D: Deserializer<'de>,
 {
     Id20::deserialize(deserializer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SerializedTorrent;
+
+    // A saved torrent that was on I2P is restored on I2P, whatever its
+    // trackers then (libtorrent 2.0.15 src/write_resume_data.cpp:112 saves
+    // `i2p`, src/read_resume_data.cpp:279 reads it); a record saved
+    // without the field leaves its trackers to say.
+    #[test]
+    fn a_saved_torrent_on_i2p_is_restored_on_i2p() {
+        let record = |i2p: &str| {
+            format!(
+                r#"{{"info_hash":"{}","trackers":["http://tracker.test/announce"],"output_folder":"/out","only_files":null,"is_paused":true{i2p}}}"#,
+                "0".repeat(40)
+            )
+        };
+        let restored = |json: String| {
+            let saved: SerializedTorrent = serde_json::from_str(&json).unwrap();
+            saved.into_add_torrent().unwrap().1.i2p
+        };
+        assert!(restored(record(r#","i2p":true"#)));
+        assert!(!restored(record("")));
+        let saved: SerializedTorrent = serde_json::from_str(&record(r#","i2p":true"#)).unwrap();
+        let again = serde_json::to_string(&saved).unwrap();
+        assert!(restored(again));
+    }
 }

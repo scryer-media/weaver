@@ -89,7 +89,7 @@ pub(crate) struct Networks {
     dht: bool,
     lsd: bool,
     pex: bool,
-    /// It may exchange peers with its I2P peers (libtorrent RC_2_1
+    /// It may exchange peers with its I2P peers (libtorrent 2.1.2
     /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
     /// is not private).
     i2p_pex: bool,
@@ -152,7 +152,7 @@ impl Networks {
     /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
     /// sends it to no local network (2810), and adds no peer exchange to it
     /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
-    /// either (src/i2p_pex.cpp:427-434, RC_2_1); [`Self::of`] gives the
+    /// either (src/i2p_pex.cpp:427-434, libtorrent 2.1.2); [`Self::of`] gives the
     /// public one its I2P peer exchange.
     pub(crate) const I2P: Self = Self {
         ip: false,
@@ -215,7 +215,7 @@ impl Networks {
 
     /// Whether it speaks I2P peer exchange: its row allows it, the session
     /// runs peer exchange, and it was not added with `disable_pex`
-    /// (libtorrent RC_2_1 src/i2p_pex.cpp:88, 202, 293, 341 return while
+    /// (libtorrent 2.1.2 src/i2p_pex.cpp:88, 200, 299, 341 return while
     /// `disable_pex` is set).
     pub(crate) const fn speaks_i2p_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
         self.i2p_pex && session_pex && !disable_pex
@@ -247,9 +247,9 @@ impl AddTorrentOptions {
     /// (libtorrent 2.0.15 sets `torrent_flags::i2p_torrent` for such a
     /// tracker of a magnet, src/magnet_uri.cpp:350-352, and of a torrent
     /// file, src/torrent_info.cpp:1660-1661 and 1683-1684, which
-    /// src/load_torrent.cpp:54-55 carries into the add). This is the one
-    /// place an add decides it, and [`ManagedTorrentOptions::i2p`] keeps
-    /// what it decided for the run, whatever its route and trackers become.
+    /// src/load_torrent.cpp:54-55 carries into the add). The mark is
+    /// sticky: [`ManagedTorrentOptions::i2p`] keeps it whatever its route
+    /// and trackers become, and a tracker on I2P added later sets it.
     ///
     /// [`ManagedTorrentOptions::i2p`]: crate::torrent_state::ManagedTorrentOptions::i2p
     pub(crate) fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
@@ -443,6 +443,7 @@ impl Session {
                 announce,
                 dht_announce: t.shared().dht_announce.subscribe(),
                 initial_peers: t.shared().options.initial_peers.clone(),
+                i2p: Some(t.shared().options.i2p.subscribe()),
                 trackers: TrackerAsk {
                     identity: &t.shared().identity(),
                     naming: t.shared().naming.clone(),

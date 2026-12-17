@@ -1721,6 +1721,86 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     session.stop().await;
 }
 
+// A torrent is on I2P when its own file names a tracker on I2P, even where
+// the trackers given at the add take the place of the file's (libtorrent
+// 2.0.15 src/torrent_info.cpp:1661 and 1684 mark the file, src/torrent.cpp:
+// 314-315 the torrent); and when a restore says it was on I2P, with no
+// tracker on I2P left (src/read_resume_data.cpp:279).
+#[tokio::test]
+async fn a_torrent_is_on_i2p_from_its_own_file_and_from_its_restore() {
+    let dir = TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        dir.path().to_owned(),
+        SessionOptions {
+            dht: None,
+            disable_local_service_discovery: true,
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap();
+    let add = |name: &'static str, bytes: Bytes, opts: AddTorrentOptions| {
+        let session = session.clone();
+        let output_folder = dir.path().join(name).to_str().unwrap().to_owned();
+        async move {
+            session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes),
+                    Some(AddTorrentOptions {
+                        paused: true,
+                        output_folder: Some(output_folder),
+                        ..opts
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap()
+        }
+    };
+
+    let own = "http://own.i2p/announce";
+    let file = format!(
+        "d8:announce{}4:infod6:lengthi1e4:name{}12:piece lengthi16384e6:pieces{}ee",
+        bstr(own),
+        bstr("own"),
+        bstr(&"x".repeat(20)),
+    );
+    let replaced = add(
+        "own",
+        file.into_bytes().into(),
+        AddTorrentOptions {
+            tracker_tiers: Some(vec![operator("http://given.test/announce")]),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(replaced.is_i2p());
+    assert_eq!(replaced.networks(), super::Networks::of(false, true));
+
+    let restored = add(
+        "restored",
+        torrent_bytes("restored", false),
+        AddTorrentOptions {
+            i2p: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(restored.is_i2p());
+    assert_eq!(restored.networks(), super::Networks::of(false, true));
+
+    let off = add(
+        "off",
+        torrent_bytes("off", false),
+        AddTorrentOptions::default(),
+    )
+    .await;
+    assert!(!off.is_i2p());
+
+    session.stop().await;
+}
+
 // libtorrent `torrent_flags::disable_dht` and `disable_lsd`: a torrent
 // added without the DHT or the local network looks for peers on neither,
 // while the session runs them for its other torrents. A private torrent

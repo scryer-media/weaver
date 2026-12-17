@@ -5,6 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+pub mod i2p_mark;
 pub mod initializing;
 pub mod live;
 pub mod paused;
@@ -177,9 +178,10 @@ pub(crate) struct ManagedTorrentOptions {
     pub disable_lsd: bool,
     /// [`AddTorrentOptions::disable_pex`](crate::AddTorrentOptions::disable_pex).
     pub disable_pex: bool,
-    /// The torrent is on I2P: its row of the networks table is
-    /// [`Networks::I2P`](crate::session::Networks::I2P). No add sets it yet.
-    pub i2p: bool,
+    /// Whether the torrent is on I2P: its row of the networks table holds
+    /// I2P peers alone. Set once any of its trackers is on I2P, and never
+    /// cleared ([`i2p_mark::I2pMark`]).
+    pub i2p: i2p_mark::I2pMark,
     /// [`AddTorrentOptions::owner_wakes_full_disk`](crate::AddTorrentOptions::owner_wakes_full_disk).
     pub owner_wakes_full_disk: bool,
     /// [`AddTorrentOptions::seed_mode`](crate::AddTorrentOptions::seed_mode),
@@ -610,7 +612,7 @@ impl ManagedTorrent {
     /// The torrent's row of the networks table: what kinds of peer it may
     /// hold, and where it may look for them.
     pub(crate) fn networks(&self) -> crate::session::Networks {
-        crate::session::Networks::of(self.is_private(), self.shared.options.i2p)
+        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set())
     }
 
     /// Where the torrent looks for peers beside its trackers: where its
@@ -1043,7 +1045,15 @@ impl ManagedTorrent {
         let g = self.locked.read();
         let pausing = g.paused
             || matches!(&g.state, ManagedTorrentState::Initializing(init) if init.is_pause_requested());
-        if pausing {
+        // Nor does a torrent keep a peer of a kind its row of the networks
+        // table does not hold: one a tracker put on I2P keeps no IP peer.
+        let off_network = kept
+            .handed
+            .checked
+            .peer
+            .network()
+            .is_some_and(|network| !self.networks().holds(network));
+        if pausing || off_network {
             return Err(crate::peer_info_reader::NotKept::NotChecking(Box::new(
                 kept,
             )));
@@ -1398,11 +1408,47 @@ impl ManagedTorrent {
     pub fn replace_trackers(&self, tiers: Vec<Vec<crate::tracker::Tracker>>) {
         let tiers = crate::tracker::tidy_tiers(tiers);
         *self.shared.tracker_tiers.write() = tiers.clone();
+        // A tracker on I2P puts the torrent on I2P before any tracker is
+        // announced to: the table below is its I2P row's.
+        if crate::AddTorrentOptions::on_i2p(&tiers) {
+            self.mark_i2p();
+        }
         let (Some(status), Some(session)) = (self.tracker_status(), self.shared.session.upgrade())
         else {
             return;
         };
         status.replace(session.announce_tiers(tiers, self.networks()));
+    }
+
+    /// Whether the torrent is on I2P: one of its trackers is, or was since
+    /// it was added. A restore keeps it with
+    /// [`AddTorrentOptions::i2p`](crate::AddTorrentOptions::i2p).
+    pub fn is_i2p(&self) -> bool {
+        self.shared.options.i2p.is_set()
+    }
+
+    /// Puts the torrent on I2P for good, its row of the networks table the
+    /// I2P one from now. A torrent that was not ends there what it may do
+    /// only off I2P, as it would never have begun it added on I2P: its
+    /// connections held while it checks close, a held tracker task keeps
+    /// only its trackers on I2P, and a live run moves onto the row
+    /// ([`TorrentStateLive::moved_to_i2p`]). Its DHT and local discovery
+    /// end with the mark ([`crate::session::Session`]'s finders watch it).
+    pub(crate) fn mark_i2p(&self) {
+        if !self.shared.options.i2p.set() {
+            return;
+        }
+        debug!("a tracker on I2P put the torrent on I2P");
+        self.shared.fetch_connections.clear();
+        if let Some(session) = self.shared.session.upgrade()
+            && let Some(held) = self.shared.held_trackers.lock().as_ref()
+        {
+            held.status
+                .replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
+        }
+        if let Some(live) = self.live() {
+            live.moved_to_i2p();
+        }
     }
 
     /// Adds `tiers` after the torrent's last tier, a tracker it has already
