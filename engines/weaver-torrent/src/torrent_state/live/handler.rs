@@ -443,13 +443,13 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         }))
     }
 
-    // Only a swarm peer, at an address, speaks the extension protocol: a
-    // web seed sends no extended handshake, so the address-bound steps
-    // below never meet one.
+    // Only a swarm peer speaks the extension protocol: a web seed sends no
+    // extended handshake. The address-bound steps below skip a swarm peer
+    // with no address of its own.
     fn on_extended_handshake(&self, hs: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
-        // Only a swarm peer, at an address, speaks the extension protocol.
+        // Only a swarm peer speaks the extension protocol.
         debug_assert!(
-            self.addr.addr().is_some(),
+            self.addr.network().is_some(),
             "a web seed sent an extended handshake"
         );
         if let Some(client_name) = hs.v.as_ref().and_then(format_peer_client_name) {

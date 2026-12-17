@@ -589,7 +589,8 @@ impl Peer {
     // upload while the list says we are finished, however it came to be
     // idle: named again, let go, or brought into a new run.
     fn idle_state(&self, peers: &PeerStates) -> PeerState {
-        if self.listens_where_listed()
+        if self.addr.is_redialable()
+            && self.listens_where_listed()
             && (self.failcount < MAX_FAILCOUNT || self.holepunch)
             && !peers.is_entry_banned(self.addr, self.outgoing_address)
         {

@@ -142,8 +142,9 @@ impl PeerHandler {
     /// extension; from one that did not it is ignored (libtorrent
     /// `bt_peer_connection::on_holepunch`).
     pub(super) fn on_holepunch(&self, msg: UtHolepunch) {
-        // Only a swarm peer, at an address, speaks the extension.
-        debug_assert!(self.addr.addr().is_some(), "a web seed sent a holepunch");
+        // Only a swarm peer speaks the extension; one with no address of
+        // its own has nothing to holepunch to.
+        debug_assert!(self.addr.network().is_some(), "a web seed sent a holepunch");
         let Some(me) = self.addr.addr() else {
             return;
         };

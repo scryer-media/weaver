@@ -1159,7 +1159,9 @@ impl PeerStates {
     }
 
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
-    /// A web seed is on no list, and is not saved.
+    /// Only a kind that is saved is (see
+    /// [`crate::peer_handle::Standing::saved`]): a web seed, on no list, is
+    /// not.
     pub fn resume_peers(&self) -> ResumePeers {
         let _deciding = self.deciding();
         let leaving = self.untracked_leaving.lock().clone();
@@ -1167,7 +1169,7 @@ impl PeerStates {
             .states
             .iter()
             .filter(|e| {
-                e.key().is_listed() && !self.leaves_untracked(&leaving, *e.key(), e.value())
+                e.key().is_saved() && !self.leaves_untracked(&leaving, *e.key(), e.value())
             })
             .filter_map(|e| resume_entry(e.value()))
             .collect();
@@ -2183,8 +2185,10 @@ impl PeerStates {
     // [`Self::pex_listed`] built now, from the live peers.
     fn pex_listed_now(&self) -> HashMap<SocketAddr, u8> {
         let mut listed = HashMap::new();
-        self.for_each_live(|_, peer, live| {
-            if let Some(addr) = peer.outgoing_address {
+        self.for_each_live(|handle, peer, live| {
+            if handle.is_gossiped()
+                && let Some(addr) = peer.outgoing_address
+            {
                 listed.insert(addr, live.advertised_pex_flags());
             }
         });
@@ -2196,6 +2200,7 @@ impl PeerStates {
     pub(crate) fn pex_listed_walked(&self) -> HashMap<SocketAddr, u8> {
         self.states
             .iter()
+            .filter(|e| e.key().is_gossiped())
             .filter_map(|e| {
                 let peer = e.value();
                 let flags = peer.get_live()?.advertised_pex_flags();
@@ -2221,7 +2226,7 @@ impl PeerStates {
         if let Some(at) = connected_addr(addr, state) {
             self.index.lock().connection_opened(at);
         }
-        if matches!(state, PeerState::Connecting(_)) && !matches!(addr, PeerHandle::WebSeed(_)) {
+        if matches!(state, PeerState::Connecting(_)) && addr.is_listed() {
             self.dialling.fetch_add(1, Ordering::Relaxed);
         }
         if let PeerState::Live(live) = state {
@@ -2246,7 +2251,7 @@ impl PeerStates {
         }
         // A dial that ends, live or not, wakes the connect loop: one waiting
         // on dials under way looks again, and waits idle once none is.
-        if matches!(state, PeerState::Connecting(_)) && !matches!(addr, PeerHandle::WebSeed(_)) {
+        if matches!(state, PeerState::Connecting(_)) && addr.is_listed() {
             self.dialling.fetch_sub(1, Ordering::Relaxed);
             self.candidates_changed.notify_one();
         }

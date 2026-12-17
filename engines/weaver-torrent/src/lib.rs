@@ -66,6 +66,11 @@ mod mse;
 pub mod natpmp;
 pub mod network;
 mod off_shard;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no transport holds a peer without an address yet")
+)]
+mod peer_book;
 mod peer_connection;
 mod peer_handle;
 mod peer_info_reader;
