@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+
+const PAYLOAD: &[u8] = b"binary channel through the encrypted datagram path";
+
+fn addr(host: u8, port: u16) -> Allowed {
+    Allowed::check(SocketAddr::from(([11, 0, 0, host], port)), |_| true).unwrap()
+}
+
+fn setup(identity: &Identity, budget: Arc<Budget>, now: Instant, seed: u8) -> Setup<'_> {
+    Setup {
+        identity,
+        budget,
+        now,
+        entropy: [seed; 32],
+    }
+}
+
+struct Network {
+    a: Connection,
+    b: Connection,
+    from_a: Allowed,
+    from_b: Allowed,
+    offer: Description,
+    answer: Description,
+    now: Instant,
+}
+
+impl Network {
+    fn new(passive: bool) -> Self {
+        let now = Instant::now();
+        let from_a = addr(1, 1000);
+        let from_b = addr(2, 2000);
+        let pool = Arc::new(Budget::default());
+        let left = Identity::generate(1_800_000_000).unwrap();
+        let right = Identity::generate(1_800_000_000).unwrap();
+        let mut offer = Description::local([1; 24], left.fingerprint(), None, &[from_a]);
+        if passive {
+            offer.setup = sdp::Setup::Active;
+        }
+        let (b, answer) = Connection::answer(
+            Description::parse(&offer.encode(), false).unwrap(),
+            &[from_b],
+            setup(&right, pool.clone(), now, 2),
+            |_| true,
+        )
+        .unwrap();
+        let a = Connection::offered(
+            SentOffer::new(offer.clone()),
+            Description::parse(&answer.encode(), true).unwrap(),
+            setup(&left, pool, now, 3),
+            |_| true,
+        )
+        .unwrap();
+        Self {
+            a,
+            b,
+            from_a,
+            from_b,
+            offer,
+            answer,
+            now,
+        }
+    }
+
+    fn send(
+        sender: &mut Connection,
+        receiver: &mut Connection,
+        from: Allowed,
+        to: Allowed,
+        now: Instant,
+    ) -> bool {
+        let mut packet = Vec::new();
+        let Some(address) = sender
+            .check(&mut packet, now)
+            .or_else(|| sender.transmit(&mut packet, now))
+        else {
+            return false;
+        };
+        assert_eq!(address, to);
+        assert!(!packet.windows(PAYLOAD.len()).any(|s| s == PAYLOAD));
+        receiver.receive(&mut packet, from, now);
+        true
+    }
+
+    // Only simulated protocol deadlines advance this clock.
+    fn step(&mut self) {
+        let sent = Self::send(&mut self.a, &mut self.b, self.from_a, self.from_b, self.now);
+        if !Self::send(&mut self.b, &mut self.a, self.from_b, self.from_a, self.now) && !sent {
+            self.now = [self.a.deadline(), self.b.deadline()]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap();
+            self.a.timeout(self.now);
+            self.b.timeout(self.now);
+        }
+    }
+
+    fn open(&mut self) {
+        while self.a.state() != State::Open || self.b.state() != State::Open {
+            assert!(
+                !matches!(self.a.state(), State::Closed(_)),
+                "{:?}",
+                self.a.state()
+            );
+            assert!(
+                !matches!(self.b.state(), State::Closed(_)),
+                "{:?}",
+                self.b.state()
+            );
+            self.step();
+        }
+        assert_eq!(self.a.remote(), Some(self.from_b.addr()));
+        assert_eq!(self.b.remote(), Some(self.from_a.addr()));
+        self.a.admitted();
+        self.b.admitted();
+    }
+}
+
+#[test]
+fn each_sctp_fragment_occupies_one_application_record() {
+    let mut net = Network::new(false);
+    net.open();
+    let payload = Bytes::from(vec![0x42; 2 * (sctp::MTU - 28) + 4]);
+    assert!(net.a.write(payload.clone()).is_none());
+    let Peer::Live(receiver) = &mut net.b.0 else {
+        panic!()
+    };
+    let mut result = vec![];
+    let mut records = vec![];
+    let mut datagram = vec![];
+    while net.a.transmit(&mut datagram, net.now).is_some() {
+        if datagram[0] != 23 {
+            continue;
+        }
+        let len = u16::from_be_bytes([datagram[11], datagram[12]]);
+        assert_eq!(datagram.len(), 13 + usize::from(len));
+        receiver
+            .dtls
+            .receive(&mut datagram, net.now, |plain| {
+                if plain[12] == 0 {
+                    let chunk = usize::from(u16::from_be_bytes([plain[14], plain[15]]));
+                    assert_eq!(plain.len(), 12 + chunk);
+                    records.push(plain.len());
+                    result.extend_from_slice(&plain[28..]);
+                }
+            })
+            .unwrap();
+    }
+    assert_eq!(records, [sctp::MTU, sctp::MTU, 32]);
+    assert_eq!(result, payload);
+}
+
+#[test]
+fn encrypted_channel_in_both_dtls_roles_and_orderly_shutdown() {
+    for passive in [false, true] {
+        let mut net = Network::new(passive);
+        assert_eq!(net.a.state(), State::Checking);
+        assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_some());
+        net.open();
+        assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+        assert!(net.b.write(Bytes::from_static(PAYLOAD)).is_none());
+        let mut left = None;
+        let mut right = None;
+        while left.is_none() || right.is_none() {
+            net.step();
+            left = left.or_else(|| net.a.read());
+            right = right.or_else(|| net.b.read());
+        }
+        assert_eq!(left.unwrap().as_ref(), PAYLOAD);
+        assert_eq!(right.unwrap().as_ref(), PAYLOAD);
+        net.a.close(net.now);
+        assert_eq!(net.a.state(), State::Closing);
+        while !matches!(net.a.state(), State::Closed(_))
+            || !matches!(net.b.state(), State::Closed(_))
+        {
+            net.step();
+        }
+        assert!(
+            matches!(
+                net.a.state(),
+                State::Closed(Reason::Shutdown | Reason::PeerClosed)
+            ),
+            "{:?}",
+            net.a.state()
+        );
+        assert!(
+            matches!(
+                net.b.state(),
+                State::Closed(Reason::Shutdown | Reason::PeerClosed)
+            ),
+            "{:?}",
+            net.b.state()
+        );
+        assert_eq!(net.a.deadline(), None);
+        assert_eq!(net.b.deadline(), None);
+    }
+}
+
+#[test]
+fn slow_ice_does_not_spend_the_first_dtls_retry() {
+    let mut net = Network::new(true);
+    let mut packet = Vec::new();
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    net.b.receive(&mut packet, net.from_a, net.now);
+    assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
+    let ready = net.now + Duration::from_secs(28);
+    net.a.receive(&mut packet, net.from_b, ready);
+    assert_eq!(net.a.transmit(&mut packet, ready), Some(net.from_b));
+    assert_eq!(packet[0], 22);
+    net.a.timeout(ready);
+    assert!(net.a.transmit(&mut packet, ready).is_none());
+    let retry = ready + Duration::from_secs(1);
+    net.a.timeout(retry);
+    assert_eq!(net.a.transmit(&mut packet, retry), Some(net.from_b));
+    assert_eq!(packet[0], 22);
+    net.a.timeout(net.now + SETUP_TIME);
+    assert_eq!(net.a.state(), State::Closed(Reason::SetupTimeout));
+}
+
+#[test]
+fn timeout_covers_all_stages_and_releases_grants() {
+    let mut net = Network::new(false);
+    let Peer::Live(peer) = &net.a.0 else { panic!() };
+    let pool = peer.budget.clone();
+    let occupied = pool
+        .reserve(Class::Send, (64 << 20) - 2 * MIN_GRANT)
+        .unwrap();
+    assert_eq!(net.a.grant(MIN_GRANT, MAX_SEND), (MIN_GRANT, MIN_GRANT));
+    let mut packet = Vec::new();
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    net.b.receive(&mut packet, net.from_a, net.now);
+    assert_eq!(net.b.transmit(&mut packet, net.now), Some(net.from_a));
+    net.a
+        .receive(&mut packet, net.from_b, net.now + Duration::from_secs(28));
+    assert_eq!(net.a.state(), State::Securing);
+    net.a.timeout(net.now + SETUP_TIME);
+    assert_eq!(net.a.state(), State::Closed(Reason::SetupTimeout));
+    assert!(pool.reserve(Class::Send, MIN_GRANT).is_some());
+    drop(occupied);
+}
+
+#[test]
+fn consent_expiry_stops_every_transmission() {
+    let mut net = Network::new(false);
+    net.open();
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    let expired = net.now + Duration::from_secs(30);
+    let mut packet = Vec::new();
+    assert!(net.a.transmit(&mut packet, expired).is_none());
+    assert!(net.a.check(&mut packet, expired).is_none());
+    assert_eq!(net.a.state(), State::Closed(Reason::Consent));
+    assert_eq!(net.a.remote(), None);
+}
+
+#[test]
+fn migration_requires_consent_and_preserves_the_admitted_ip() {
+    use crate::stun;
+
+    let mut net = Network::new(false);
+    net.open();
+    let username = format!("{}:{}", net.answer.ufrag(), net.offer.ufrag());
+    let mut packet = Vec::new();
+    for (step, address) in [addr(1, 1001), addr(3, 1002)].into_iter().enumerate() {
+        let old = net.b.remote();
+        stun::request(
+            &mut packet,
+            [step as u8; 12],
+            &username,
+            &net.answer.password,
+            Some((true, 7)),
+            true,
+        );
+        net.b.receive(&mut packet, address, net.now);
+        assert_eq!(net.b.remote(), old);
+        assert_eq!(net.b.transmit(&mut packet, net.now), Some(address));
+        // The fresh nomination alone does not grant consent. Only the
+        // successful response to our own check can activate a new pair.
+        while net.b.check(&mut packet, net.now).is_none() {
+            net.now = net.b.deadline().unwrap();
+            net.b.timeout(net.now);
+            while net.b.transmit(&mut packet, net.now).is_some() {}
+        }
+        let tx = stun::transaction(&packet).unwrap();
+        stun::reply(&mut packet, tx, net.from_b.addr(), &net.offer.password);
+        net.b.receive(&mut packet, address, net.now);
+        if step == 0 {
+            assert_eq!(net.b.remote(), Some(address.addr()));
+            assert_eq!(net.b.state(), State::Open);
+        } else {
+            assert_eq!(net.b.remote(), None);
+            assert_eq!(net.b.state(), State::Closed(Reason::Consent));
+        }
+    }
+}
+
+#[test]
+fn unverified_sender_cannot_consume_record() {
+    let mut net = Network::new(false);
+    net.open();
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    let mut packet = Vec::new();
+    loop {
+        assert_eq!(net.a.transmit(&mut packet, net.now), Some(net.from_b));
+        let mut duplicate = packet.clone();
+        net.b.receive(&mut duplicate, addr(3, 1000), net.now);
+        assert!(net.b.read().is_none());
+        assert_eq!(packet, duplicate);
+        net.b.receive(&mut packet, net.from_a, net.now);
+        if let Some(bytes) = net.b.read() {
+            assert_eq!(bytes.as_ref(), PAYLOAD);
+            break;
+        }
+    }
+}
+
+#[test]
+fn clean_eof_drains_bytes_and_releases_the_receive_grant() {
+    let mut net = Network::new(false);
+    net.open();
+    let Peer::Live(peer) = &net.a.0 else { panic!() };
+    let pool = peer.budget.clone();
+    let sent = Bytes::from((0..4096).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    assert!(net.a.write(sent.clone()).is_none());
+    net.a.close(net.now);
+    while !matches!(net.a.state(), State::Closed(_)) || !matches!(net.b.state(), State::Closed(_)) {
+        net.step();
+    }
+    assert!(matches!(
+        net.b.state(),
+        State::Closed(Reason::PeerClosed | Reason::Shutdown)
+    ));
+    assert!(net.b.remote().is_none());
+    assert!(net.b.deadline().is_none());
+    assert!(pool.reserve(Class::Send, 64 << 20).is_some());
+    assert!(pool.reserve(Class::Receive, 64 << 20).is_none());
+    let mut received = Vec::new();
+    while let Some(bytes) = net.b.read() {
+        received.extend_from_slice(&bytes);
+    }
+    assert_eq!(&received[..], sent.as_ref());
+    assert!(pool.reserve(Class::Receive, 64 << 20).is_some());
+}
+
+#[test]
+fn closing_alert_bundled_with_finished_ends_setup() {
+    let mut net = Network::new(false);
+    while matches!(&net.a.0, Peer::Live(peer) if !peer.dtls.is_connected()) {
+        net.step();
+    }
+    let Peer::Live(server) = &mut net.a.0 else {
+        panic!("unexpected close")
+    };
+    let mut datagram = Vec::new();
+    let mut record = Vec::new();
+    while server.dtls.transmit(&mut record).unwrap() {
+        datagram.extend_from_slice(&record);
+    }
+    assert!(!datagram.is_empty());
+    server.dtls.close();
+    assert!(server.dtls.transmit(&mut record).unwrap());
+    datagram.extend_from_slice(&record);
+    net.b.receive(&mut datagram, net.from_a, net.now);
+    assert_eq!(net.b.state(), State::Closing);
+    assert_eq!(net.b.transmit(&mut record, net.now), Some(net.from_a));
+    assert_eq!(record[0], 21);
+    assert_eq!(net.b.state(), State::Closed(Reason::PeerClosed));
+}
+
+#[test]
+fn overdue_shutdown_aborts_before_pending_data() {
+    let mut net = Network::new(false);
+    net.open();
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    net.a.close(net.now);
+    // The driver has a writable socket before it processes the timer.
+    let expired = net.now + Duration::from_secs(2);
+    let mut packet = Vec::new();
+    assert_eq!(net.a.transmit(&mut packet, expired), Some(net.from_b));
+    net.b.receive(&mut packet, net.from_a, expired);
+    assert!(net.b.read().is_none());
+    assert_eq!(net.b.state(), State::Closing);
+    assert_eq!(net.a.transmit(&mut packet, expired), Some(net.from_b));
+    assert_eq!(packet[0], 21);
+    assert_eq!(
+        net.a.state(),
+        State::Closed(Reason::Sctp(sctp::Reason::Timeout))
+    );
+    assert!(net.a.transmit(&mut packet, expired).is_none());
+}
+
+#[test]
+fn receive_shrink_does_not_block_sender_growth() {
+    let mut net = Network::new(true);
+    net.open();
+    assert_eq!(
+        net.a.grant(2 * MIN_GRANT, MIN_GRANT),
+        (2 * MIN_GRANT, MIN_GRANT)
+    );
+    // Advertise the larger window before lowering the target. The peer can
+    // leave its side idle while we send a full grant in the other direction.
+    while Network::send(&mut net.a, &mut net.b, net.from_a, net.from_b, net.now) {}
+    assert_eq!(
+        net.a.grant(MIN_GRANT, MIN_GRANT),
+        (2 * MIN_GRANT, MIN_GRANT)
+    );
+    let _ = net.a.write(Bytes::from(vec![7; MIN_GRANT]));
+    let Peer::Live(peer) = &net.a.0 else { panic!() };
+    assert_eq!(peer.grants.receive.amount(), 2 * MIN_GRANT);
+    assert_eq!(peer.grants.send.amount(), 2 * MIN_GRANT);
+    assert_eq!(peer.grants.targets, (MIN_GRANT, 2 * MIN_GRANT));
+}
+
+#[test]
+fn fast_reader_grows_receive_grant_to_two_mib() {
+    let mut net = Network::new(false);
+    net.open();
+    let mut pending = Some(Bytes::from(vec![42; MAX_RECEIVE]));
+    let mut read = 0;
+    let mut grant = MIN_GRANT;
+    while read < MAX_RECEIVE {
+        if let Some(bytes) = pending.take() {
+            pending = net.a.write(bytes);
+        }
+        net.step();
+        assert_eq!(net.a.state(), State::Open);
+        assert_eq!(net.b.state(), State::Open);
+        while let Some(bytes) = net.b.read() {
+            read += bytes.len();
+        }
+        let Peer::Live(peer) = &net.b.0 else { panic!() };
+        let current = peer.grants.receive.amount();
+        if current != grant {
+            assert_eq!(current, grant * 2);
+            grant = current;
+        }
+    }
+    assert_eq!(grant, MAX_RECEIVE);
+}

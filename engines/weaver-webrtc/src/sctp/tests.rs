@@ -1,0 +1,1080 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Applicable protocol rules and the packet-level checks that exercise them.
+//!
+//! | RFC | Requirement | Test |
+//! |-----|-------------|------|
+//! | 9260 §§3, 6.8 | ports, tag, lengths, padding, CRC32C | pion_init_and_checksum |
+//! | 9260 §5 | simultaneous INIT, opaque cookies, retries | crossed_starts_and_cookies |
+//! | 9260 §§6-8 | TSN wrap, SACK gaps, duplicate removal, T3 | loss_and_reordering, retransmit_and_backoff |
+//! | 9260 §6.2 | window exhaustion, partial delivery | larger_than_window, tiny_pieces |
+//! | 9260 §7 | initial burst and reduction after loss | retransmit_and_backoff |
+//! | 9260 §§3, 8 | heartbeat, unknown action bits, ABORT | controls_and_limits |
+//! | 9260 §9 | ordered shutdown, timer guard | reset_then_shutdown |
+//! | 8261 | one DTLS association, no address negotiation | pion_init_and_checksum |
+//! | 9653 | only negotiated zero, mandatory INIT and COOKIE ECHO CRC | crossed_starts_and_cookies |
+//! | 6525 | sequence, last TSN, response, deferred reset | reset_then_shutdown, deferred_peer_reset |
+//! | 3758 | FORWARD TSN preserves reliable bytes | refused_channels, forward_preserves_received_data |
+//! | 9260 §6 | reneged SACK gaps count against the window | withdrawn_last_gap |
+//! | 8831 §§6.2-6.7 | binary PPID, nonempty DATA, ordered only | binary_and_text, refused_channels |
+//! | 8832 §§5-6 | OPEN first, DTLS parity, ACK, reliable type | crossed_starts_and_cookies, refused_channels |
+//! | 8832 §§5-6 | OPEN lengths, UTF-8, channel type, parity | fragmented_open |
+//! | 8841 §6 | respect peer message limit | peer_message_limit |
+//!
+//! Multihoming, independent path liveness, SCTP-AUTH and address changes
+//! do not apply to the DTLS encapsulation. Multiple simultaneous channels,
+//! interleaving and sending abandoned messages are outside this subset.
+
+use super::*;
+
+fn config(offerer: bool, client: bool) -> Config {
+    let mut entropy = [if offerer { 0x36 } else { 0x79 }; 24];
+    entropy[4..8].copy_from_slice(&(u32::MAX - 3).to_be_bytes());
+    Config {
+        offerer,
+        dtls_client: client,
+        local_port: 5000,
+        remote_port: 5000,
+        max_message_size: 0,
+        entropy,
+    }
+}
+
+fn packet(a: &mut Association, now: Instant) -> Vec<u8> {
+    let mut out = [0; MTU];
+    let n = a.transmit(&mut out, now).expect("a packet is due");
+    out[..n].to_vec()
+}
+
+fn transfer(a: &mut Association, b: &mut Association, now: Instant) -> Vec<u8> {
+    let mut p = packet(a, now);
+    b.receive(&mut p, now);
+    p
+}
+
+fn pair(now: Instant, client: bool) -> (Association, Association) {
+    let mut a = Association::new(config(true, client), now).unwrap();
+    let mut b = Association::new(config(false, !client), now).unwrap();
+    let mut first = packet(&mut a, now);
+    assert_eq!(first[12], INIT);
+    assert_ne!(u32_at(&first, 8), 0);
+    b.receive(&mut first, now);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], INIT);
+    for kind in [INIT_ACK, COOKIE_ECHO, COOKIE_ACK, DATA, SACK] {
+        let mut left = packet(&mut a, now);
+        if kind == DATA {
+            b.receive(&mut left, now);
+            assert_eq!(left[12], DATA);
+            assert_eq!(u16_at(&left, 20), u16::from(!client));
+            assert_eq!(u32_at(&left, 24), 50);
+            assert_eq!(left[28], 3);
+            assert_eq!(transfer(&mut b, &mut a, now)[12], SACK);
+            let right = transfer(&mut b, &mut a, now);
+            assert_eq!(right[28], 2);
+            assert_eq!(right[12], DATA);
+            continue;
+        }
+        assert_eq!(left[12], kind);
+        if kind == SACK {
+            b.receive(&mut left, now);
+            break;
+        }
+        if kind == COOKIE_ECHO {
+            assert_ne!(u32_at(&left, 8), 0);
+        } else {
+            assert_eq!(u32_at(&left, 8), 0);
+        }
+        assert_eq!(transfer(&mut b, &mut a, now)[12], kind);
+        b.receive(&mut left, now);
+    }
+    for peer in [&a, &b] {
+        assert_eq!(peer.state(), State::Open);
+        assert_eq!(peer.deadline(), None);
+    }
+    (a, b)
+}
+
+#[test]
+fn crossed_starts_and_cookies() {
+    let now = Instant::now();
+    pair(now, true);
+    pair(now, false);
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    let mut first = packet(&mut a, now);
+    let retry = a.deadline().unwrap();
+    a.timeout(retry);
+    assert_eq!(packet(&mut a, retry), first);
+    b.receive(&mut first, retry);
+    packet(&mut b, retry);
+    transfer(&mut b, &mut a, retry);
+    let mut echo = packet(&mut a, retry);
+    assert_eq!(echo[12], COOKIE_ECHO);
+    let original = echo.clone();
+    echo[8..12].fill(0);
+    b.receive(&mut echo, retry);
+    assert!(!b.established);
+    echo[16] ^= 1;
+    a.header.finish(&mut echo, COOKIE_ECHO, 0, 16);
+    b.receive(&mut echo, retry);
+    assert!(!b.established);
+    let again = a.deadline().unwrap();
+    a.timeout(again);
+    assert_eq!(transfer(&mut a, &mut b, again), original);
+    assert_eq!(packet(&mut b, again)[12], COOKIE_ACK);
+    let again = a.deadline().unwrap();
+    a.timeout(again);
+    transfer(&mut a, &mut b, again);
+    transfer(&mut b, &mut a, again);
+    assert_eq!(transfer(&mut a, &mut b, again)[12], DATA);
+    assert_eq!(b.state(), State::Open);
+}
+
+#[test]
+fn pion_init_and_checksum() {
+    // Wire vector from Pion SCTP TestPacketUnmarshal (including AUTH offer).
+    let mut p = [
+        0x13, 0x88, 0x13, 0x88, 0, 0, 0, 0, 0x81, 0x46, 0x9d, 0xfc, 1, 0, 0, 0x56, 0x55, 0xb9,
+        0x64, 0xa5, 0, 2, 0, 0, 4, 0, 8, 0, 0xe8, 0x6d, 0x10, 0x30, 0xc0, 0, 0, 4, 0x80, 8, 0, 9,
+        0xc0, 0x0f, 0xc1, 0x80, 0x82, 0, 0, 0, 0x80, 2, 0, 0x24, 0x9f, 0xeb, 0xbb, 0x5c, 0x50,
+        0xc9, 0xbf, 0x75, 0x9c, 0xb1, 0x2c, 0x57, 0x4f, 0xa4, 0x5a, 0x51, 0xba, 0x60, 0x17, 0x78,
+        0x27, 0x94, 0x5c, 0x31, 0xe6, 0x5d, 0x5b, 9, 0x47, 0xe2, 0x22, 6, 0x80, 4, 0, 6, 0, 1, 0,
+        0, 0x80, 3, 0, 6, 0x80, 0xc1, 0, 0,
+    ];
+    let now = Instant::now();
+    let mut a = Association::new(config(false, true), now).unwrap();
+    for i in 0..p.len() {
+        a.receive(&mut p[..i], now);
+        p[i] ^= 1;
+        a.receive(&mut p, now);
+        p[i] ^= 1;
+        assert!(a.peer_first.is_none());
+    }
+    a.receive(&mut p, now);
+    assert_eq!(a.peer_first, Some(Tsn(0xe86d1030)));
+    assert!(!a.header.zero);
+    assert!(a.resets);
+    packet(&mut a, now);
+    let ack = packet(&mut a, now);
+    assert_eq!(ack[12], INIT_ACK);
+    assert_eq!(u32_at(&ack, 4), 0x55b964a5);
+    assert_ne!(u32_at(&ack, 8), 0);
+}
+
+fn inject(a: &mut Association, now: Instant, flags: u8, ppid: u32, bytes: &[u8]) {
+    let sid = a.channel.sid.unwrap();
+    a.data(
+        Data {
+            tsn: a.rx.cumulative.next(),
+            sid,
+            ssn: 1,
+            ppid,
+            flags,
+            bytes,
+        },
+        now,
+    )
+    .unwrap();
+}
+
+#[test]
+fn larger_than_window() {
+    let now = Instant::now();
+    let (_, mut b) = pair(now, false);
+    let bytes = [0xa5; 1024];
+    for i in 0..32 {
+        inject(&mut b, now, if i == 0 { BEGIN } else { 0 }, 53, &bytes);
+    }
+    assert_eq!(u32_at(&packet(&mut b, now), 20), 0);
+    let last = b.rx.cumulative;
+    inject(&mut b, now, 0, 53, &bytes);
+    assert_eq!(b.rx.cumulative, last);
+    assert_eq!(b.read().unwrap().as_ref(), bytes);
+    assert_eq!(u32_at(&packet(&mut b, now), 20), 1024);
+    for i in 32..256 {
+        inject(&mut b, now, if i == 255 { END } else { 0 }, 53, &bytes);
+        assert_eq!(b.read().unwrap().as_ref(), bytes);
+        packet_if_due(&mut b, now + Duration::from_secs(i));
+    }
+    assert_eq!(b.rx.cumulative, last.plus(224));
+    assert_eq!(b.state(), State::Open);
+}
+
+fn packet_if_due(a: &mut Association, now: Instant) {
+    let mut out = [0; MTU];
+    while a.transmit(&mut out, now).is_some() {}
+}
+
+#[test]
+fn tiny_pieces() {
+    let now = Instant::now();
+    let (_, mut b) = pair(now, true);
+    assert_eq!(
+        b.grant(usize::MAX, usize::MAX),
+        (2 * MAX_WINDOW, MAX_WINDOW)
+    );
+    assert_eq!(u32_at(&packet(&mut b, now), 20) as usize, MAX_WINDOW);
+    assert_eq!(b.grant(0, 0), (2 * MAX_WINDOW, MIN_GRANT));
+    for i in 0..MAX_WINDOW {
+        inject(&mut b, now, if i == 0 { BEGIN } else { 0 }, 53, &[7]);
+    }
+    assert_eq!(u32_at(&packet(&mut b, now), 20), 0);
+    let mut received = 0;
+    let mut buffers = 0;
+    while let Some(data) = b.read() {
+        buffers += 1;
+        received += data.len();
+    }
+    assert_eq!(received, MAX_WINDOW);
+    assert!(buffers <= MAX_WINDOW.div_ceil(1600));
+    assert_eq!(b.grant(0, 0), (MIN_GRANT, MIN_GRANT));
+}
+
+#[test]
+fn retransmit_and_backoff() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![8; MIN_GRANT])).is_none());
+    let dropped = packet(&mut a, now);
+    let mut packets = vec![];
+    while let Some(p) = next_packet(&mut a, now) {
+        packets.push(p);
+    }
+    assert_eq!(packets.len(), 9);
+    assert_eq!(a.window_pressure(), (false, true));
+    for (i, p) in packets.iter_mut().take(3).enumerate() {
+        b.receive(p, now);
+        let ack = transfer(&mut b, &mut a, now);
+        assert_eq!(u16_at(&ack, 28), 2);
+        assert_eq!(u16_at(&ack, 30), 2 + i as u16);
+    }
+    assert_eq!(packet(&mut a, now), dropped);
+    let mut deadline = a.deadline().unwrap();
+    for _ in 0..4 {
+        a.timeout(deadline);
+        assert_eq!(packet(&mut a, deadline), dropped);
+        let next = a.deadline().unwrap();
+        assert!(next > deadline);
+        deadline = next;
+    }
+    a.timeout(deadline);
+    assert_eq!(packet(&mut a, deadline)[12], ABORT);
+    assert_eq!(a.state(), State::Closed(Reason::Retransmissions));
+}
+
+#[test]
+fn window_probes_do_not_spend_the_loss_budget() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let mut sack = [0; 28];
+    put32(&mut sack, 16, a.tx.last.0);
+    b.header.finish(&mut sack, SACK, 0, 12);
+    a.receive(&mut sack, now);
+    a.write(Bytes::from_static(b"pending"));
+    let probe = packet(&mut a, now);
+    assert_eq!(u16_at(&probe, 14), 17);
+    for _ in 0..7 {
+        now = a.deadline().unwrap();
+        a.timeout(now);
+        assert_eq!(packet(&mut a, now), probe);
+        a.receive(&mut sack, now);
+    }
+    put32(&mut sack, 20, 32768);
+    a.receive(&mut sack, now);
+    assert_eq!(packet(&mut a, now), probe);
+    now = a.deadline().unwrap();
+    a.timeout(now);
+    assert_eq!(transfer(&mut a, &mut b, now), probe);
+    transfer(&mut a, &mut b, now);
+    transfer(&mut b, &mut a, now);
+    assert_eq!(b.read().unwrap(), "pending");
+    assert!(a.tx.empty());
+}
+
+fn next_packet(a: &mut Association, now: Instant) -> Option<Vec<u8>> {
+    let mut buf = [0; MTU];
+    let len = a.transmit(&mut buf, now)?;
+    Some(buf[..len].to_vec())
+}
+
+#[test]
+fn recovery_whole_window_one_expiry() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let payload = Bytes::from(vec![0x61; 10 * (MTU - 28)]);
+    assert!(a.write(payload.clone()).is_none());
+    let lost: Vec<_> = std::iter::from_fn(|| next_packet(&mut a, now)).collect();
+    assert_eq!(lost.len(), 10);
+    let mut at = a.deadline().unwrap();
+    a.timeout(at);
+    let mut recovered = 0;
+    while recovered < lost.len() {
+        let start = recovered;
+        while let Some(mut p) = next_packet(&mut a, at) {
+            assert_eq!(p, lost[recovered]);
+            b.receive(&mut p, at);
+            recovered += 1;
+        }
+        assert!(
+            recovered > start,
+            "stalled after {recovered} retransmissions"
+        );
+        if start == 0 {
+            assert_eq!(recovered, 1, "T3 reduces cwnd to one MTU");
+        }
+        // Only receiver ACK deadlines may advance the clock from here.
+        at = b.deadline().unwrap();
+        assert_eq!(transfer(&mut b, &mut a, at)[12], SACK);
+    }
+    let received: Vec<u8> = std::iter::from_fn(|| b.read()).flatten().collect();
+    assert_eq!(received.as_slice(), payload.as_ref());
+    assert!(a.tx.empty());
+}
+
+#[test]
+fn recovery_sacks_ignore_control_throttle() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let mut heartbeat = [0; 24];
+    heartbeat[16..].copy_from_slice(&[0, 1, 0, 8, 1, 2, 3, 4]);
+    a.header.finish(&mut heartbeat, HEARTBEAT, 0, 8);
+    for _ in 0..60 {
+        b.receive(&mut heartbeat, now);
+        if let Some(reply) = next_packet(&mut b, now) {
+            assert_eq!(reply[12], HEARTBEAT_ACK);
+        }
+    }
+    let mut sacks = 0;
+    for _ in 0..201 {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        transfer(&mut a, &mut b, now);
+        if let Some(mut ack) = next_packet(&mut b, now) {
+            assert_eq!(ack[12], SACK);
+            sacks += 1;
+            a.receive(&mut ack, now);
+        }
+    }
+    assert_eq!(sacks, 100, "one SACK per two in-order datagrams");
+    let due = now + Duration::from_millis(20);
+    assert_eq!(b.deadline(), Some(due));
+    assert_eq!(transfer(&mut b, &mut a, due)[12], SACK);
+    assert!(a.tx.empty());
+}
+
+#[test]
+fn recovery_forward_cannot_skip_reliable_bytes() {
+    let now = Instant::now();
+    for claimed_sid in [None, Some(2)] {
+        let (a, mut b) = pair(now, true);
+        let base = b.rx.cumulative;
+        for (offset, flags, bytes) in [(1, BEGIN, b"one".as_slice()), (3, END, b"three")] {
+            let mut p = [0; 36];
+            put32(&mut p, 16, base.plus(offset).0);
+            put16(&mut p, 20, a.tx.sid);
+            put16(&mut p, 22, 1);
+            put32(&mut p, 24, 53);
+            p[28..28 + bytes.len()].copy_from_slice(bytes);
+            let n = a.header.finish(&mut p, DATA, flags, 12 + bytes.len());
+            b.receive(&mut p[..n], now);
+        }
+        assert_eq!(b.read().unwrap(), "one");
+        let mut forward = [0; 24];
+        put32(&mut forward, 16, base.plus(2).0);
+        if let Some(sid) = claimed_sid {
+            put16(&mut forward, 20, sid);
+        }
+        let n = a.header.finish(
+            &mut forward,
+            FORWARD_TSN,
+            0,
+            if claimed_sid.is_some() { 8 } else { 4 },
+        );
+        b.receive(&mut forward[..n], now);
+        assert!(
+            b.read().is_none(),
+            "delivered bytes after a missing reliable fragment"
+        );
+        assert_eq!(b.rx.cumulative, base.next());
+        assert_eq!(packet(&mut b, now)[12], ABORT);
+        assert_eq!(b.state(), State::Closed(Reason::Protocol));
+    }
+}
+
+#[test]
+fn controls_and_limits() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now, true);
+    let mut p = [0; 24];
+    p[16..].copy_from_slice(&[0, 1, 0, 8, 3, 4, 5, 6]);
+    a.header.finish(&mut p, HEARTBEAT, 0, 8);
+    let mut replies = 0;
+    for _ in 0..100 {
+        b.receive(&mut p, now);
+        if let Some(r) = next_packet(&mut b, now) {
+            assert_eq!(r[12], HEARTBEAT_ACK);
+            assert_eq!(r[16..], p[16..]);
+            replies += 1;
+        }
+    }
+    // Setup SACKs do not consume the control reply allowance.
+    assert_eq!(replies, 50);
+    let next = b.deadline().unwrap();
+    packet_if_due(&mut b, next);
+    a.header.finish(&mut p, 0xf0, 0, 8);
+    b.receive(&mut p, next);
+    let err = packet(&mut b, next);
+    assert_eq!(err[12], ERROR);
+    assert_eq!(u16_at(&err, 16), 6);
+    a.header.finish(&mut p, ABORT, 0, 8);
+    b.receive(&mut p, next);
+    assert_eq!(b.state(), State::Closed(Reason::PeerAbort));
+}
+
+#[test]
+fn binary_and_text() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.tx.channel(b"test");
+    let mut p = packet(&mut a, now);
+    put32(&mut p, 24, 51);
+    b.receive(&mut p, now);
+    assert_eq!(packet(&mut b, now)[12], ABORT);
+    assert_eq!(b.state(), State::Closed(Reason::Text));
+    let (mut a, mut b) = pair(now, false);
+    a.write(Bytes::from_static(b"hello"));
+    let mut p = packet(&mut a, now);
+    assert_eq!(u32_at(&p, 24), 53);
+    let mut bad = p.clone();
+    bad[4] ^= 1;
+    b.receive(&mut bad, now);
+    assert!(b.read().is_none());
+    b.receive(&mut p, now);
+    b.receive(&mut p, now);
+    assert_eq!(b.read().unwrap(), "hello");
+    assert!(b.read().is_none());
+}
+
+#[test]
+fn ports_crc_and_empty_data() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.write(Bytes::from_static(b"one"));
+    let mut p = packet(&mut a, now);
+    let h = Header {
+        zero: false,
+        ..a.header
+    };
+    for wrong in [
+        Header { source: 5001, ..h },
+        Header {
+            destination: 5001,
+            ..h
+        },
+    ] {
+        wrong.finish(&mut p, DATA, BEGIN | END, 15);
+        b.receive(&mut p, now);
+        assert!(b.read().is_none());
+    }
+    h.finish(&mut p, DATA, BEGIN | END, 15);
+    assert_ne!(u32_at(&p, 8), 0);
+    p[28] ^= 1;
+    b.receive(&mut p, now);
+    assert!(b.read().is_none());
+    p[28] ^= 1;
+    b.receive(&mut p, now);
+    assert_eq!(b.read().unwrap(), "one");
+    put32(&mut p, 16, b.rx.cumulative.next().0);
+    let n = h.finish(&mut p, DATA, BEGIN | END, 12);
+    b.receive(&mut p[..n], now);
+    assert_eq!(packet(&mut b, now)[12], ABORT);
+}
+
+#[test]
+fn unknown_chunks_before_data() {
+    let now = Instant::now();
+    for kind in [0x3f, 0x7f, 0xbf, 0xff] {
+        let (mut a, mut b) = pair(now, true);
+        a.write(Bytes::from_static(b"one"));
+        let mut data = packet(&mut a, now);
+        data.splice(12..12, [kind, 0, 0, 4]);
+        b.receive(&mut data, now);
+        assert_eq!(b.read().is_some(), kind & 0x80 != 0);
+        let report = next_packet(&mut b, now).is_some_and(|p| p[12] == ERROR);
+        assert_eq!(report, kind & 0x40 != 0);
+    }
+}
+
+#[test]
+fn channel_requires_open_and_exact_ack() {
+    let frame = Data {
+        sid: 1,
+        tsn: Tsn(0),
+        ssn: 0,
+        flags: BEGIN | END,
+        ppid: 50,
+        bytes: channel::OPEN,
+    };
+    assert!(matches!(
+        Channel::new(false, true).receive(Data { ppid: 53, ..frame }),
+        Err(Reason::Channel)
+    ));
+    for bytes in [&[2, 0][..], &[3]] {
+        assert!(matches!(
+            Channel::new(true, false).receive(Data { bytes, ..frame }),
+            Err(Reason::Channel)
+        ));
+    }
+    for end in 1..channel::OPEN.len() {
+        let bytes = &channel::OPEN[..end];
+        assert!(matches!(
+            Channel::new(false, true).receive(Data { bytes, ..frame }),
+            Ok(Action::Reset(1))
+        ));
+    }
+    let mut split = channel::OPEN.to_vec();
+    split[9] = 1;
+    split[11] = 3;
+    split[12..].copy_from_slice(&[0xf0, 0x9f, 0x90, 0x9f]);
+    assert!(matches!(
+        Channel::new(false, true).receive(Data {
+            bytes: &split,
+            ..frame
+        }),
+        Err(Reason::Channel)
+    ));
+}
+
+#[test]
+fn fragmented_open() {
+    let mut channel = Channel::new(false, true);
+    let mut open = channel::OPEN.to_vec();
+    open[12..].copy_from_slice(&[0xf0, 0x9f, 0x90, 0x9f]);
+    let frame = Data {
+        sid: 1,
+        tsn: Tsn(0),
+        ssn: 0,
+        flags: BEGIN | END,
+        ppid: 50,
+        bytes: &open,
+    };
+    assert!(matches!(
+        channel.receive(Data { sid: 2, ..frame }),
+        Ok(Action::Reset(2))
+    ));
+    let mut unreliable = open.clone();
+    unreliable[1] = 1;
+    assert!(matches!(
+        channel.receive(Data {
+            bytes: &unreliable,
+            ..frame
+        }),
+        Ok(Action::Reset(1))
+    ));
+    for (index, b) in open.iter().enumerate() {
+        let flags = match index {
+            0 => BEGIN,
+            15 => END,
+            _ => 0,
+        };
+        let action = channel
+            .receive(Data {
+                flags,
+                bytes: std::slice::from_ref(b),
+                ..frame
+            })
+            .unwrap();
+        assert_eq!(matches!(action, Action::Accept), index == 15);
+    }
+    assert_eq!(channel.sid, Some(1));
+    assert!(matches!(
+        channel.receive(Data {
+            ssn: 1,
+            ppid: 57,
+            bytes: &[0],
+            ..frame
+        }),
+        Ok(Action::Wait)
+    ));
+    assert!(matches!(
+        channel.receive(Data {
+            ssn: 2,
+            ppid: 53,
+            flags: BEGIN | END | UNORDERED,
+            ..frame
+        }),
+        Err(Reason::Channel)
+    ));
+}
+
+#[test]
+fn peer_message_limit() {
+    let now = Instant::now();
+    let (mut a, _) = pair(now, false);
+    a.tx = Sender::new(Tsn(10), 4);
+    a.tx.window = 64;
+    assert!(a.write(Bytes::from_static(b"abcd1234!")).is_none());
+    for (i, expected) in [b"abcd".as_slice(), b"1234", b"!"].into_iter().enumerate() {
+        let p = packet(&mut a, now);
+        assert_eq!(p[13], BEGIN | END);
+        assert_eq!(u16_at(&p, 22), i as u16);
+        assert_eq!(&p[28..12 + usize::from(u16_at(&p, 14))], expected);
+    }
+    let (mut a, _) = pair(now, true);
+    a.write(Bytes::from(vec![1; 32 * 1024]));
+    let mut message_len = 0;
+    loop {
+        let p = packet(&mut a, now);
+        assert_eq!(u16_at(&p, 22), 1);
+        message_len += usize::from(u16_at(&p, 14)) - 16;
+        if p[13] & END != 0 {
+            break;
+        }
+        let mut sack = [0; 28];
+        put32(&mut sack, 16, a.tx.last.0);
+        put32(&mut sack, 20, 32768);
+        let header = Header {
+            tag: a.tag,
+            ..a.header
+        };
+        header.finish(&mut sack, SACK, 0, 12);
+        a.receive(&mut sack, now);
+    }
+    assert_eq!(message_len, 16 * 1024);
+}
+
+#[test]
+fn refused_channels() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now, true);
+    let sid = a.tx.sid + 2;
+    let tsn = b.rx.cumulative.next();
+    b.data(
+        Data {
+            sid,
+            tsn,
+            ssn: 0,
+            flags: BEGIN | END,
+            ppid: 50,
+            bytes: channel::OPEN,
+        },
+        now,
+    )
+    .unwrap();
+    let reset = packet(&mut b, now);
+    assert_eq!(reset[12], RE_CONFIG);
+    assert_eq!(u16_at(&reset, 32), sid);
+    b.forward(tsn.next(), &[0, 2, 0, 0], now).unwrap();
+    assert_eq!(
+        b.forward(tsn.plus(2), &[0, 0, 0, 0], now),
+        Err(Reason::Protocol)
+    );
+    assert_eq!(b.state(), State::Open);
+}
+
+#[test]
+fn overlapping_channel_refusals_are_serialized() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    for sid in [2, 4, 2, 4] {
+        b.data(
+            Data {
+                sid,
+                tsn: b.rx.cumulative.next(),
+                ssn: 0,
+                flags: BEGIN | END,
+                ppid: 50,
+                bytes: channel::OPEN,
+            },
+            now,
+        )
+        .unwrap();
+    }
+    for sid in [2, 4] {
+        let request = transfer(&mut b, &mut a, now);
+        assert_eq!(request[12], RE_CONFIG);
+        assert_eq!(u16_at(&request, 32), sid);
+        let response = transfer(&mut a, &mut b, now);
+        assert_eq!(response[12], RE_CONFIG);
+        assert_eq!(u32_at(&response, 24), 1);
+    }
+    assert!(b.resetting.is_none() && b.refused.is_empty());
+    assert_eq!(b.state(), State::Open);
+}
+
+#[test]
+fn forward_preserves_received_data() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now, true);
+    let base = b.rx.cumulative;
+    b.start_reset(a.tx.sid + 2, now).unwrap();
+    assert_eq!(packet(&mut b, now)[12], RE_CONFIG);
+    // A missing chunk on a refused stream, two received messages on the
+    // reliable stream, another hole, then a third message across TSN wrap.
+    for (ssn, offset, bytes) in [(1, 2, b"one"), (2, 3, b"two"), (3, 5, b"end")] {
+        let mut p = [0; 32];
+        put32(&mut p, 16, base.plus(offset).0);
+        put16(&mut p, 20, a.tx.sid);
+        put16(&mut p, 22, ssn);
+        put32(&mut p, 24, 53);
+        p[28..31].copy_from_slice(bytes);
+        a.header.finish(&mut p, DATA, BEGIN | END, 15);
+        b.receive(&mut p, now);
+    }
+    assert!(b.read().is_none());
+    let mut forward = [0; 24];
+    put32(&mut forward, 16, base.plus(4).0);
+    put16(&mut forward, 20, a.tx.sid + 2);
+    a.header.finish(&mut forward, FORWARD_TSN, 0, 8);
+    b.receive(&mut forward, now);
+    b.receive(&mut forward, now);
+    assert_eq!(b.read().unwrap(), "onetwoend");
+    assert!(b.read().is_none());
+    let ack = packet(&mut b, now);
+    assert_eq!(ack[12], SACK);
+    assert_eq!(u32_at(&ack, 16), base.plus(5).0);
+}
+
+#[test]
+fn invalid_sack_ranges_do_not_release_sent_data() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now, true);
+    let base = a.tx.last;
+    for _ in 0..4 {
+        a.write(Bytes::from_static(b"x"));
+        packet(&mut a, now);
+    }
+    let window = a.tx.window;
+    let mut report = [0; 36];
+    put32(&mut report, 16, base.0);
+    put16(&mut report, 24, 2);
+    put16(&mut report, 28, 2);
+    put16(&mut report, 30, 3);
+    for (start, end) in [(3, 4), (4, 5)] {
+        put16(&mut report, 32, start);
+        put16(&mut report, 34, end);
+        b.header.finish(&mut report, SACK, 0, 20);
+        a.receive(&mut report, now);
+        assert_eq!(a.tx.window, window);
+        assert!(!a.tx.empty());
+    }
+    // The chunk immediately after the cumulative TSN must be missing.
+    // Marking it gap-acked would leave no first chunk for T3 to resend.
+    put16(&mut report, 24, 1);
+    put16(&mut report, 28, 1);
+    let n = b.header.finish(&mut report, SACK, 0, 16);
+    a.receive(&mut report[..n], now);
+    assert_eq!(a.tx.window, window);
+    put32(&mut report, 16, base.plus(5).0);
+    put16(&mut report, 24, 0);
+    let n = b.header.finish(&mut report, SACK, 0, 12);
+    a.receive(&mut report[..n], now);
+    assert_eq!(packet(&mut a, now)[12], ABORT);
+}
+
+#[test]
+fn acknowledge_pairs_or_expire_the_delay() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    for n in 1..=3 {
+        a.write(Bytes::from_static(b"x"));
+        transfer(&mut a, &mut b, now);
+        if n == 2 {
+            let ack = transfer(&mut b, &mut a, now);
+            assert_eq!(ack[12], SACK);
+            assert_eq!(u32_at(&ack, 16), a.tx.last.0);
+            assert_eq!(b.deadline(), None);
+        } else {
+            assert!(next_packet(&mut b, now).is_none());
+            assert_eq!(b.deadline(), Some(now + Duration::from_millis(20)));
+        }
+    }
+    let due = b.deadline().unwrap();
+    let ack = transfer(&mut b, &mut a, due);
+    assert_eq!(ack[12], SACK);
+    assert_eq!(u32_at(&ack, 16), a.tx.last.0);
+    assert!(a.tx.empty());
+}
+
+#[test]
+fn retransmitted_sample_keeps_backed_off_rto() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.write(Bytes::from_static(b"x"));
+    packet(&mut a, now);
+    let retry = a.deadline().unwrap();
+    a.timeout(retry);
+    transfer(&mut a, &mut b, retry);
+    let backed_off = a.deadline().unwrap() - retry;
+    assert_eq!(backed_off, (retry - now) * 2);
+    let at = b.deadline().unwrap();
+    transfer(&mut b, &mut a, at);
+    assert!(a.tx.empty());
+    a.write(Bytes::from_static(b"y"));
+    packet(&mut a, at);
+    assert_eq!(a.deadline(), Some(at + backed_off));
+}
+
+#[test]
+fn withdrawn_last_gap() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now, true);
+    let base = a.tx.last;
+    for _ in 0..3 {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        packet(&mut a, now);
+    }
+    let mut report = [0; 32];
+    put32(&mut report, 16, base.0);
+    put32(&mut report, 20, 3);
+    put16(&mut report, 24, 1);
+    put16(&mut report, 28, 2);
+    put16(&mut report, 30, 3);
+    b.header.finish(&mut report, SACK, 0, 16);
+    a.receive(&mut report, now);
+    // The final gap block disappears. All three bytes are outstanding again.
+    put16(&mut report, 24, 0);
+    let n = b.header.finish(&mut report, SACK, 0, 12);
+    a.receive(&mut report[..n], now);
+    assert!(a.write(Bytes::from_static(b"y")).is_none());
+    assert!(next_packet(&mut a, now).is_none());
+    put32(&mut report, 16, base.next().0);
+    b.header.finish(&mut report, SACK, 0, 12);
+    a.receive(&mut report[..n], now);
+    assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(4).0);
+}
+
+#[test]
+fn reset_then_shutdown() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.write(Bytes::from_static(b"bytes"));
+    a.close(now);
+    assert_eq!(transfer(&mut a, &mut b, now)[12], DATA);
+    assert!(next_packet(&mut a, now).is_none());
+    let ack = b.deadline().unwrap();
+    assert_eq!(transfer(&mut b, &mut a, ack)[12], SACK);
+    let reset = transfer(&mut a, &mut b, ack);
+    assert_eq!(reset[12], RE_CONFIG);
+    assert_eq!(u32_at(&reset, 28), a.tx.last.0);
+    while a.state() == State::Closing || b.state() == State::Closing {
+        let mut progress = false;
+        for left in [false, true] {
+            let (from, to) = if left {
+                (&mut a, &mut b)
+            } else {
+                (&mut b, &mut a)
+            };
+            while let Some(mut p) = next_packet(from, ack) {
+                to.receive(&mut p, ack);
+                progress = true;
+            }
+        }
+        assert!(progress);
+    }
+    assert_eq!(a.state(), State::Closed(Reason::Shutdown));
+    assert_eq!(b.state(), State::Closed(Reason::Shutdown));
+    let (mut a, _) = pair(now, false);
+    a.close(now);
+    a.timeout(now + Duration::from_secs(2));
+    assert_eq!(packet(&mut a, now + Duration::from_secs(2))[12], ABORT);
+}
+
+#[test]
+fn simultaneous_shutdown_tolerates_one_lost_ack() {
+    let now = Instant::now();
+    for lose_left in [true, false] {
+        let (mut a, mut b) = pair(now, true);
+        // The stream reset exchange is optional. Cross two actual SHUTDOWNs.
+        for side in [&mut a, &mut b] {
+            side.resets = false;
+            side.close(now);
+        }
+        let mut left = packet(&mut a, now);
+        let mut right = packet(&mut b, now);
+        assert_eq!((left[12], right[12]), (SHUTDOWN, SHUTDOWN));
+        a.receive(&mut right, now);
+        b.receive(&mut left, now);
+        let (lost, delivered) = if lose_left {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        assert_eq!(packet(lost, now)[12], SHUTDOWN_ACK);
+        assert_eq!(transfer(delivered, lost, now)[12], SHUTDOWN_ACK);
+        assert_eq!(transfer(lost, delivered, now)[12], SHUTDOWN_COMPLETE);
+        assert_eq!(a.state(), State::Closed(Reason::Shutdown));
+        assert_eq!(b.state(), State::Closed(Reason::Shutdown));
+    }
+}
+
+#[test]
+fn only_a_completed_reset_can_be_replayed() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now, false);
+    let seq = b.peer_sequence;
+    for (id, result) in [
+        (seq.prev(), 5),
+        (seq.next(), 5),
+        (seq, 1),
+        (seq, 1),
+        (seq.prev(), 5),
+    ] {
+        let mut reset = [0; 36];
+        reset[16..20].copy_from_slice(&[0, 13, 0, 18]);
+        put32(&mut reset, 20, id.0);
+        put32(&mut reset, 28, a.tx.last.0);
+        put16(&mut reset, 32, a.tx.sid + 2);
+        a.header.finish(&mut reset, RE_CONFIG, 0, 18);
+        b.receive(&mut reset, now);
+        let reply = packet(&mut b, now);
+        assert_eq!(reply[12], RE_CONFIG);
+        assert_eq!(u32_at(&reply, 20), id.0);
+        assert_eq!(u32_at(&reply, 24), result);
+    }
+    assert_eq!(b.peer_sequence, seq.next());
+    assert_eq!(b.state(), State::Open);
+}
+
+#[test]
+fn path_change_retains_data_without_sampling_the_old_path() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.write(Bytes::from_static(b"first"));
+    transfer(&mut a, &mut b, now);
+    a.path_changed();
+    let at = b.deadline().unwrap();
+    transfer(&mut b, &mut a, at);
+    assert!(a.tx.empty());
+    assert_eq!(b.read().unwrap(), "first");
+    a.write(Bytes::from_static(b"next"));
+    transfer(&mut a, &mut b, at);
+    assert_eq!(a.deadline(), Some(at + Duration::from_secs(1)));
+    assert_eq!(b.read().unwrap(), "next");
+}
+
+#[test]
+fn deferred_peer_reset() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, false);
+    a.write(Bytes::from_static(b"late"));
+    let mut data = packet(&mut a, now);
+    let mut reset = [0; 36];
+    reset[16..20].copy_from_slice(&[0, 13, 0, 18]);
+    put32(&mut reset, 20, b.peer_sequence.0);
+    put32(&mut reset, 28, a.tx.last.0);
+    put16(&mut reset, 32, a.tx.sid);
+    a.header.finish(&mut reset, RE_CONFIG, 0, 18);
+    b.receive(&mut reset, now);
+    assert_eq!(u32_at(&packet(&mut b, now), 24), 6);
+    assert_eq!(b.state(), State::Open);
+    b.receive(&mut data, now);
+    assert_eq!(b.state(), State::Closing);
+    assert_eq!(b.read().unwrap(), "late");
+    packet(&mut b, now);
+    assert_eq!(u32_at(&packet(&mut b, now), 24), 1);
+}
+
+#[derive(Default)]
+struct Network {
+    packets: usize,
+    drops: usize,
+}
+
+impl Network {
+    fn send(&mut self, a: &mut Association, b: &mut Association, now: Instant) -> bool {
+        let mut held = None;
+        let start = self.packets;
+        while let Some(mut p) = next_packet(a, now) {
+            self.packets += 1;
+            if self.packets % 20 == 7 {
+                self.drops += 1;
+                continue;
+            }
+            if self.packets % 13 == 3 {
+                held = Some(p);
+                continue;
+            }
+            b.receive(&mut p, now);
+            if self.packets % 17 == 4 {
+                b.receive(&mut p, now);
+            }
+            if let Some(mut prev) = held.take() {
+                b.receive(&mut prev, now);
+            }
+        }
+        if let Some(mut prev) = held {
+            b.receive(&mut prev, now);
+        }
+        start != self.packets
+    }
+}
+
+fn echo(total: usize) {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, false);
+    let mut net = Network::default();
+    let block = Bytes::from((0..MIN_GRANT).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    let (mut written, mut read) = (0, 0);
+    let mut pending = None;
+    while read < total {
+        for peer in [&mut a, &mut b] {
+            peer.timeout(now);
+            assert_eq!(
+                peer.state(),
+                State::Open,
+                "final={:?} read={read} written={written} packets={} window={} last={:?} left={:?}",
+                peer.final_packet,
+                net.packets,
+                peer.tx.window,
+                peer.tx.last,
+                peer.rx.cumulative
+            );
+        }
+        if written < total {
+            let offset = written % block.len();
+            let data = block.slice(offset..);
+            written += data.len() - a.write(data).map_or(0, |rest| rest.len());
+        }
+        while let Some(bytes) = pending.take().or_else(|| b.read()) {
+            pending = b.write(bytes);
+            if pending.is_some() {
+                break;
+            }
+        }
+        let left = net.send(&mut a, &mut b, now);
+        let right = net.send(&mut b, &mut a, now);
+        while let Some(bytes) = a.read() {
+            let mut data = &bytes[..];
+            while !data.is_empty() {
+                let offset = read % block.len();
+                let n = data.len().min(block.len() - offset);
+                assert_eq!(&data[..n], &block[offset..offset + n]);
+                data = &data[n..];
+                read += n;
+            }
+        }
+        if left || right {
+            now += Duration::from_millis(10);
+        } else {
+            now = [a.deadline(), b.deadline()]
+                .into_iter()
+                .flatten()
+                .min()
+                .expect("no event can advance the echo");
+        }
+    }
+    assert_eq!(read, total);
+    assert_eq!(net.drops, (net.packets + 13) / 20);
+}
+
+#[test]
+fn loss_and_reordering() {
+    echo(256 * 1024);
+}
+
+#[test]
+#[ignore = "explicit, streaming 1 GiB SCTP acceptance run"]
+fn gigabyte_echo() {
+    echo(1024 * 1024 * 1024);
+}

@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DTLS 1.2 for a WebRTC data channel. The caller supplies an ICE-validated
+//! path and clock, gates every transmission on consent, and drives deadlines.
+
+mod handshake;
+mod hello;
+mod identity;
+mod record;
+mod wire;
+
+#[cfg(test)]
+mod tests;
+
+use std::time::{Duration, Instant};
+
+use handshake::{Flight, Handshake};
+pub use identity::Identity;
+use record::{ALERT, APPLICATION, CCS, HANDSHAKE, Keys, PlainCounter, Record};
+pub use record::{HEADROOM, OVERHEAD};
+use wire::{CLIENT_HELLO, FINISHED, Reader, SERVER_DONE, VERIFY_REQUEST};
+
+const INITIAL_RTO: Duration = Duration::from_secs(1);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
+const MAX_PACKETS: u16 = 256;
+pub(crate) const MAX_DATAGRAM: usize = 1500;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Role {
+    Client,
+    Server,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Budget,
+    Certificate,
+    Conflict,
+    Crypto,
+    Date,
+    Fingerprint,
+    Finished,
+    Length,
+    MissingEms,
+    Negotiation,
+    PeerAlert,
+    Signature,
+    Spent,
+    Timeout,
+    Unexpected,
+}
+
+impl From<aws_lc_rs::error::Unspecified> for Error {
+    fn from(_: aws_lc_rs::error::Unspecified) -> Self {
+        Self::Crypto
+    }
+}
+
+enum State {
+    Connecting(Box<Handshake>),
+    Connected(Box<Keys>),
+    Closing(Box<Keys>),
+    Closed,
+}
+
+pub struct Dtls {
+    state: State,
+    plain: PlainCounter,
+    flight: Flight,
+    expires: Instant,
+    retry: Option<Instant>,
+    rto: Duration,
+    packets: u16,
+}
+
+impl Dtls {
+    /// Supply a fresh, unpredictable random for this connection. The peer
+    /// fingerprint is taken from the accepted SDP, never from DTLS itself.
+    pub fn new(
+        role: Role,
+        identity: &Identity,
+        fingerprint: [u8; 32],
+        now: Instant,
+        random: [u8; 32],
+    ) -> Result<Self, Error> {
+        let mut flight = Flight::default();
+        let hs = Handshake::new(role, identity.clone(), fingerprint, random, &mut flight);
+        let mut dtls = Self {
+            state: State::Connecting(Box::new(hs)),
+            plain: PlainCounter::default(),
+            flight,
+            expires: now.checked_add(HANDSHAKE_LIMIT).ok_or(Error::Date)?,
+            retry: None,
+            rto: INITIAL_RTO,
+            packets: 0,
+        };
+        if role == Role::Client {
+            dtls.arm(now);
+        }
+        Ok(dtls)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.state, State::Connected(_))
+    }
+
+    pub fn is_closed(&self) -> bool {
+        matches!(self.state, State::Closed)
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        matches!(self.state, State::Closing(_))
+    }
+
+    /// Finish the current message and start orderly shutdown when true.
+    pub fn needs_rotation(&self) -> bool {
+        matches!(&self.state, State::Connected(keys) if keys.needs_rotation())
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        if matches!(self.state, State::Connecting(_)) {
+            Some(self.retry.unwrap_or(self.expires).min(self.expires))
+        } else {
+            None
+        }
+    }
+
+    fn arm(&mut self, now: Instant) {
+        self.retry = now.checked_add(self.rto);
+    }
+
+    /// ICE can take longer than the first RTO. Start the first ClientHello
+    /// timer when a path becomes usable, keeping the absolute setup limit.
+    pub(crate) fn path_ready(&mut self, now: Instant) {
+        if self.packets == 0 && self.retry.is_some() {
+            self.arm(now);
+        }
+    }
+
+    pub fn timeout(&mut self, now: Instant) -> Result<(), Error> {
+        if !matches!(self.state, State::Connecting(_)) {
+            return Ok(());
+        }
+        if now >= self.expires {
+            return self.fail(Error::Timeout);
+        }
+        if self.retry.is_some_and(|deadline| deadline <= now) {
+            self.flight.cursor = 0;
+            self.rto = (self.rto * 2).min(HANDSHAKE_LIMIT);
+            self.arm(now);
+        }
+        Ok(())
+    }
+
+    fn fail<T>(&mut self, error: Error) -> Result<T, Error> {
+        self.state = State::Closed;
+        self.flight.clear();
+        Err(error)
+    }
+
+    /// Queue close_notify. Drain transmit until it returns false.
+    pub fn close(&mut self) {
+        self.flight.clear();
+        self.state = match std::mem::replace(&mut self.state, State::Closed) {
+            State::Connected(keys) | State::Closing(keys) => State::Closing(keys),
+            State::Connecting(_) | State::Closed => State::Closed,
+        };
+    }
+
+    /// Write one pending handshake record or closing alert. A flight retains
+    /// the plaintext for retransmission, never the original encrypted record.
+    pub fn transmit(&mut self, out: &mut Vec<u8>) -> Result<bool, Error> {
+        out.clear();
+        if let State::Closing(keys) = &mut self.state {
+            out.resize(HEADROOM, 0);
+            out.extend_from_slice(&[1, 0]);
+            let result = keys.seal(ALERT, out);
+            self.state = State::Closed;
+            return result.map(|()| true);
+        }
+        let Some((kind, body)) = self.flight.records.get(self.flight.cursor) else {
+            return Ok(false);
+        };
+        if self.packets >= MAX_PACKETS {
+            return self.fail(Error::Budget);
+        }
+        self.packets += 1;
+        self.flight.cursor += 1;
+        if *kind == HANDSHAKE && body.first() == Some(&FINISHED) {
+            let keys = match &mut self.state {
+                State::Connecting(hs) => hs.pending_keys().ok_or(Error::Unexpected)?,
+                State::Connected(keys) => keys,
+                _ => return Err(Error::Unexpected),
+            };
+            out.resize(HEADROOM, 0);
+            out.extend_from_slice(body);
+            if let Err(e) = keys.seal(HANDSHAKE, out) {
+                return self.fail(e);
+            }
+        } else {
+            self.plain.write(out, *kind, body)?;
+        }
+        Ok(true)
+    }
+
+    /// The first HEADROOM bytes are reserved. Encrypt the remaining SCTP
+    /// datagram in place and append its tag. Drain transmit first.
+    pub fn seal(&mut self, packet: &mut Vec<u8>) -> Result<(), Error> {
+        let State::Connected(keys) = &mut self.state else {
+            return Err(Error::Unexpected);
+        };
+        if self.flight.cursor < self.flight.records.len() {
+            return Err(Error::Unexpected);
+        }
+        // The sender and receiver share the datagram bound. Reject before
+        // encrypting so a caller can split the payload without spending a nonce.
+        if packet.len() > MAX_DATAGRAM - (OVERHEAD - HEADROOM) {
+            return Err(Error::Length);
+        }
+        match keys.seal(APPLICATION, packet) {
+            Err(Error::Spent) => self.fail(Error::Spent),
+            result => result,
+        }
+    }
+
+    /// A UDP datagram may carry several records. Deliver only authenticated
+    /// plaintext, borrowed from this packet for the duration of the callback.
+    pub fn receive(
+        &mut self,
+        mut packet: &mut [u8],
+        now: Instant,
+        mut deliver: impl FnMut(&mut [u8]),
+    ) -> Result<(), Error> {
+        if matches!(self.state, State::Connecting(_)) {
+            if now >= self.expires {
+                return self.fail(Error::Timeout);
+            }
+            if self.packets >= MAX_PACKETS {
+                return self.fail(Error::Budget);
+            }
+            self.packets += 1;
+        }
+        if packet.len() > MAX_DATAGRAM {
+            return Ok(());
+        }
+        while let Some((record, tail)) = Record::take(packet) {
+            if let Err(e) = self.receive_one(record, now, &mut deliver) {
+                return self.fail(e);
+            }
+            packet = tail;
+        }
+        Ok(())
+    }
+
+    fn receive_one(
+        &mut self,
+        record: Record<'_>,
+        now: Instant,
+        deliver: &mut impl FnMut(&mut [u8]),
+    ) -> Result<(), Error> {
+        let kind = record.kind;
+        let protected = record.protected();
+        let hs = match &mut self.state {
+            State::Closed | State::Closing(_) => return Ok(()),
+            State::Connected(keys) => {
+                let Some(bytes) = keys.open(record)? else {
+                    return Ok(());
+                };
+                match kind {
+                    // Only retire the final flight after it has left the
+                    // server. SCTP recovers any data that overtook it.
+                    APPLICATION if self.flight.cursor < self.flight.records.len() => (),
+                    APPLICATION => {
+                        self.flight.clear();
+                        deliver(bytes);
+                    }
+                    ALERT if bytes == [1, 0] => self.close(),
+                    ALERT => return Err(Error::PeerAlert),
+                    HANDSHAKE if bytes.first() == Some(&FINISHED) => {
+                        // The server's last flight may have been lost. Repeat
+                        // only for an authenticated retransmission, never on
+                        // an unauthenticated copy of an earlier handshake.
+                        self.flight.cursor = 0;
+                    }
+                    _ => return Err(Error::Unexpected),
+                }
+                return Ok(());
+            }
+            State::Connecting(hs) => hs,
+        };
+        let bytes = if protected {
+            if !hs.changed {
+                return Ok(());
+            }
+            let Some(keys) = hs.pending_keys() else {
+                return Ok(());
+            };
+            let Some(bytes) = keys.open(record)? else {
+                return Ok(());
+            };
+            bytes
+        } else {
+            record.body
+        };
+        match kind {
+            CCS if !protected && bytes == [1] => hs.changed = true,
+            ALERT if protected => return Err(Error::PeerAlert),
+            HANDSHAKE => {
+                let mut input = Reader(bytes);
+                while !input.0.is_empty() {
+                    if let Err(error) = hs.fragments.insert(&mut input, protected) {
+                        // Epoch zero has no record authentication. Discard a
+                        // bad fragment without abandoning the current flight.
+                        // The enclosing datagram has spent its packet credit.
+                        return if protected { Err(error) } else { Ok(()) };
+                    }
+                    while let Some((kind, seq, body)) = hs.fragments.pop() {
+                        if let Some(keys) = hs.advance(&mut self.flight, kind, seq, &body)? {
+                            input.end()?;
+                            self.state = State::Connected(Box::new(keys));
+                            self.retry = None;
+                            return Ok(());
+                        }
+                        if matches!(kind, CLIENT_HELLO | VERIFY_REQUEST | SERVER_DONE) {
+                            self.rto = INITIAL_RTO;
+                            self.retry = now.checked_add(INITIAL_RTO);
+                        }
+                    }
+                }
+            }
+            // Ignore data overtaking Finished. SCTP retransmits it.
+            APPLICATION => (),
+            // A plaintext alert or unsupported record cannot end negotiation.
+            _ if !protected => (),
+            _ => return Err(Error::Unexpected),
+        }
+        Ok(())
+    }
+}

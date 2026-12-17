@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Single-component full ICE with regular nomination and RFC 7675 consent.
+//! A pair here is relative to the one local socket owning this instance.
+use crate::{
+    budget::Budget,
+    sdp::{Allowed, Description},
+    stun::{self, Tx},
+};
+use aws_lc_rs::hmac;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const EXPIRY: Duration = Duration::from_secs(30);
+const PACE: Duration = Duration::from_millis(50);
+const MAX_PAIRS: usize = crate::sdp::MAX_CANDIDATES;
+
+#[cfg(test)]
+mod tests;
+
+pub struct SentOffer {
+    pub description: Description,
+    early: Vec<(Allowed, String)>,
+}
+impl SentOffer {
+    pub fn new(description: Description) -> Self {
+        Self {
+            description,
+            early: vec![],
+        }
+    }
+    pub fn early(
+        &mut self,
+        data: &[u8],
+        from: Allowed,
+        out: &mut Vec<u8>,
+        budget: &Budget,
+        now: Instant,
+    ) -> bool {
+        let Some(tx) = stun::transaction(data) else {
+            return false;
+        };
+        let Some(m) = stun::authenticate_if(data, &self.description.password, |m| {
+            m.kind == 1
+                && m.username
+                    .and_then(|u| u.split_once(':'))
+                    .is_some_and(|(ours, _)| ours == self.description.ufrag)
+                && budget.request(from.addr().ip(), false, now)
+        }) else {
+            return false;
+        };
+        let Some((our, their)) = m.username.and_then(|u| u.split_once(':')) else {
+            return false;
+        };
+        if m.kind != 1
+            || our != self.description.ufrag
+            || !crate::sdp::token(their, 4)
+            || m.controlling != Some(false)
+            || m.priority.is_none()
+            || m.nominate
+        {
+            return false;
+        }
+        if !self.early.iter().any(|(a, _)| *a == from) {
+            if self.early.len() >= MAX_PAIRS {
+                return false;
+            }
+            self.early.push((from, their.into()));
+        }
+        stun::reply(out, tx, from.addr(), &self.description.password);
+        true
+    }
+}
+
+struct Pair {
+    addr: Allowed,
+    attempt: u8,
+    due: Instant,
+    pending: Option<(Tx, bool)>,
+    consent: Option<Instant>,
+    nominated: bool,
+}
+impl Pair {
+    fn valid(&self, now: Instant) -> bool {
+        self.consent.is_some_and(|until| until > now)
+    }
+}
+pub struct Ice {
+    local: Description,
+    remote: Description,
+    username: String,
+    expected: String,
+    controlling: bool,
+    pairs: Vec<Pair>,
+    triggered: std::collections::VecDeque<usize>,
+    chosen: Option<usize>,
+    nominate_at: Instant,
+    pace: Instant,
+    refresh: Instant,
+    outstanding: [Option<(Tx, Instant)>; 8],
+    seq: u64,
+    key: hmac::Key,
+    tie: u64,
+    budget: Arc<Budget>,
+    closed: bool,
+    admitted: bool,
+}
+impl Ice {
+    pub fn new(
+        local: SentOffer,
+        remote: Description,
+        controlling: bool,
+        entropy: [u8; 32],
+        now: Instant,
+        budget: Arc<Budget>,
+        permit: impl Fn(std::net::SocketAddr) -> bool,
+    ) -> Self {
+        let SentOffer {
+            description: local,
+            early,
+        } = local;
+        let mut this = Self {
+            username: format!("{}:{}", remote.ufrag, local.ufrag),
+            expected: format!("{}:{}", local.ufrag, remote.ufrag),
+            key: hmac::Key::new(hmac::HMAC_SHA256, &entropy),
+            tie: u64::from_be_bytes(entropy[..8].try_into().unwrap()),
+            local,
+            remote,
+            controlling,
+            pairs: vec![],
+            triggered: Default::default(),
+            chosen: None,
+            nominate_at: now + Duration::from_secs(2),
+            pace: now,
+            refresh: now,
+            outstanding: [None; 8],
+            seq: 0,
+            budget,
+            closed: false,
+            admitted: false,
+        };
+        // Triggered checks need a slot even when the SDP fills the checklist.
+        for (addr, user) in early {
+            if user == this.remote.ufrag && permit(addr.addr()) {
+                this.add(addr, now);
+            }
+        }
+        for i in 0..this.remote.candidates.len() {
+            if let Some(a) = Allowed::check(this.remote.candidates[i].address, &permit) {
+                this.add(a, now);
+            }
+        }
+        this
+    }
+    fn add(&mut self, addr: Allowed, now: Instant) -> Option<usize> {
+        if let Some(i) = self.pairs.iter().position(|p| p.addr == addr) {
+            return Some(i);
+        }
+        let pair = Pair {
+            addr,
+            attempt: 0,
+            due: now,
+            pending: None,
+            consent: None,
+            nominated: false,
+        };
+        if self.pairs.len() == MAX_PAIRS {
+            // After selection allow a peer-reflexive path to replace only
+            // an idle, unvalidated alternative. Keep all active checks.
+            let chosen = self.chosen?;
+            let i = self.pairs.iter().enumerate().rposition(|(i, p)| {
+                i != chosen && !p.nominated && p.pending.is_none() && !p.valid(now)
+            })?;
+            self.triggered.retain(|index| *index != i);
+            self.pairs[i] = pair;
+            return Some(i);
+        }
+        self.pairs.push(pair);
+        Some(self.pairs.len() - 1)
+    }
+    fn nonce(&mut self) -> Tx {
+        self.seq += 1;
+        hmac::sign(&self.key, &self.seq.to_be_bytes()).as_ref()[..12]
+            .try_into()
+            .unwrap()
+    }
+    pub fn admitted(&mut self) {
+        self.admitted = true
+    }
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+    pub fn selected(&self, now: Instant) -> Option<Allowed> {
+        self.chosen
+            .filter(|i| !self.closed && self.pairs[*i].valid(now))
+            .map(|i| self.pairs[i].addr)
+    }
+    pub fn accepts(&self, from: Allowed, now: Instant) -> bool {
+        if self.chosen.is_some() {
+            return self.selected(now) == Some(from);
+        }
+        !self.closed && self.pairs.iter().any(|p| p.addr == from && p.valid(now))
+    }
+    pub fn path(&self, now: Instant) -> Option<Allowed> {
+        if self.closed {
+            return None;
+        }
+        if self.chosen.is_some() {
+            return self.selected(now);
+        }
+        self.pairs.iter().find(|p| p.valid(now)).map(|p| p.addr)
+    }
+    fn choose(&mut self, i: usize, now: Instant) {
+        if self.chosen == Some(i) || !self.pairs[i].valid(now) {
+            return;
+        }
+        if let Some(old) = self.chosen
+            && self.admitted
+            && self.pairs[old].addr.addr().ip() != self.pairs[i].addr.addr().ip()
+        {
+            self.revoke();
+            return;
+        }
+        self.chosen = Some(i);
+        self.triggered.clear();
+        self.outstanding.fill(None);
+        self.schedule(now);
+        for p in &mut self.pairs {
+            p.nominated = false;
+            p.pending = None;
+            p.attempt = 0;
+            p.due = now;
+        }
+    }
+    fn schedule(&mut self, now: Instant) {
+        let random = self.nonce();
+        let jitter = u16::from_be_bytes([random[0], random[1]]) as u64 % 2001;
+        self.refresh = now + Duration::from_millis(4000 + jitter);
+    }
+    fn revoke(&mut self) {
+        self.closed = true;
+        self.outstanding.fill(None);
+        self.pairs.clear();
+        self.chosen = None;
+    }
+    pub fn timeout(&mut self, now: Instant) {
+        if self.chosen.is_some_and(|i| !self.pairs[i].valid(now)) {
+            self.revoke()
+        }
+    }
+    fn trigger(&mut self, i: usize, now: Instant) {
+        let pair = &mut self.pairs[i];
+        if pair.valid(now) || self.triggered.contains(&i) {
+            return;
+        }
+        pair.attempt = 0;
+        pair.due = now;
+        self.triggered.push_back(i);
+    }
+
+    fn switch_role(&mut self, now: Instant) {
+        self.controlling = !self.controlling;
+        self.outstanding.fill(None);
+        self.triggered.clear();
+        for pair in &mut self.pairs {
+            pair.pending = None;
+            pair.nominated = false;
+            pair.attempt = 0;
+            pair.due = now;
+        }
+    }
+
+    fn target(&self, now: Instant) -> Option<(usize, Instant, bool)> {
+        if self.closed {
+            return None;
+        }
+        if let Some(&i) = self.triggered.front() {
+            return Some((i, self.pairs[i].due, false));
+        }
+        // Once sent, regular nomination retries the same pair and transaction
+        // even if an earlier check for a higher priority pair answers late.
+        if let Some((i, p)) = self
+            .pairs
+            .iter()
+            .enumerate()
+            .find(|(_, p)| matches!(p.pending, Some((_, true))))
+        {
+            return (p.attempt < 7).then_some((i, p.due, true));
+        }
+        if self.controlling
+            && self.chosen.is_none()
+            && let Some(i) = self.pairs.iter().position(|p| p.valid(now))
+        {
+            let all = self.pairs.iter().all(|p| p.attempt > 0 || p.valid(now));
+            if all || now >= self.nominate_at {
+                return Some((i, self.pace, true));
+            }
+        }
+        self.pairs
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                Some(*i) != self.chosen
+                    && (self.chosen.is_none() || p.nominated)
+                    && !p.valid(now)
+                    && p.attempt < 7
+            })
+            .min_by_key(|(_, p)| (p.attempt != 0, p.due))
+            .map(|(i, p)| (i, p.due, false))
+    }
+    pub fn deadline(&self, now: Instant) -> Option<Instant> {
+        let mut at = self.target(now).map(|(_, at, _)| at.max(self.pace));
+        if let Some(i) = self.chosen {
+            let t = self.refresh.min(self.pairs[i].consent?);
+            at = Some(at.map_or(t, |a| a.min(t)));
+        }
+        at
+    }
+    /// Only call this with room to send. All sessions spend the same pacing credit.
+    pub fn check(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
+        self.timeout(now);
+        let (i, at, nominate) = self.target(now)?;
+        if now < at.max(self.pace) {
+            return None;
+        }
+        if let Err(next) = self.budget.check_slot(now) {
+            self.pace = next;
+            return None;
+        }
+        self.pace = now + PACE;
+        if self.triggered.front() == Some(&i) {
+            self.triggered.pop_front();
+            self.pairs[i].pending = None;
+        }
+        let tx = self.pairs[i]
+            .pending
+            .filter(|(_, n)| *n == nominate)
+            .map(|p| p.0)
+            .unwrap_or_else(|| self.nonce());
+        let pair = &mut self.pairs[i];
+        pair.pending = Some((tx, nominate));
+        pair.due = now + Duration::from_millis(500 << pair.attempt.min(6));
+        pair.attempt = pair.attempt.saturating_add(1);
+        stun::request(
+            out,
+            tx,
+            &self.username,
+            &self.remote.password,
+            Some((self.controlling, self.tie)),
+            nominate,
+        );
+        Some(pair.addr)
+    }
+    pub fn consent(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
+        self.timeout(now);
+        let addr = self.selected(now)?;
+        if now < self.refresh {
+            return None;
+        }
+        let tx = self.nonce();
+        self.outstanding.rotate_right(1);
+        self.outstanding[0] = Some((tx, now + EXPIRY));
+        self.schedule(now);
+        stun::request(
+            out,
+            tx,
+            &self.username,
+            &self.remote.password,
+            Some((self.controlling, self.tie)),
+            false,
+        );
+        Some(addr)
+    }
+    /// A true result means a signed binding reply is ready in out.
+    pub fn receive(&mut self, data: &[u8], addr: Allowed, now: Instant, out: &mut Vec<u8>) -> bool {
+        self.timeout(now);
+        if self.closed {
+            return false;
+        }
+        let Some(tx) = stun::transaction(data) else {
+            return false;
+        };
+        if data[..2] == [0, 1] {
+            let Some(m) = stun::authenticate_if(data, &self.local.password, |m| {
+                m.username == Some(self.expected.as_str())
+                    && self
+                        .budget
+                        .request(addr.addr().ip(), self.selected(now) == Some(addr), now)
+            }) else {
+                return false;
+            };
+            if m.controlling.is_some() != m.priority.is_some()
+                || (m.nominate && m.controlling != Some(true))
+            {
+                return false;
+            }
+            if let Some(controlling) = m.controlling {
+                if controlling == self.controlling {
+                    if controlling == (self.tie >= m.tie) {
+                        stun::role_conflict(out, tx, &self.local.password);
+                        return true;
+                    }
+                    self.switch_role(now);
+                }
+                let Some(i) = self.add(addr, now) else {
+                    return false;
+                };
+                self.trigger(i, now);
+                if m.nominate {
+                    for p in &mut self.pairs {
+                        p.nominated = false
+                    }
+                    self.pairs[i].nominated = true;
+                    self.choose(i, now);
+                    if self.closed {
+                        return false;
+                    }
+                }
+            } else if !self.pairs.iter().any(|p| p.addr == addr) {
+                return false;
+            }
+            stun::reply(out, tx, addr.addr(), &self.local.password);
+            return true;
+        }
+        let Some(i) = self.pairs.iter().position(|p| p.addr == addr) else {
+            return false;
+        };
+        let pending = self.pairs[i].pending.filter(|(id, _)| *id == tx);
+        let refresh = self
+            .outstanding
+            .iter()
+            .position(|slot| slot.is_some_and(|(id, until)| id == tx && until > now))
+            .filter(|_| self.chosen == Some(i));
+        if pending.is_none() && refresh.is_none() {
+            return false;
+        }
+        let Some(m) = stun::authenticate(data, &self.remote.password) else {
+            return false;
+        };
+        if m.kind == 0x111 && m.error == Some(487) {
+            // Old-role transaction ids are retired together so a delayed
+            // conflict cannot reverse the switch a second time.
+            self.switch_role(now);
+            self.tie = u64::from_be_bytes(self.nonce()[..8].try_into().unwrap());
+            if self.chosen == Some(i) {
+                self.refresh = now.max(self.pace);
+            } else {
+                self.trigger(i, now);
+            }
+            return false;
+        }
+        if m.kind == 0x111 && m.error == Some(403) {
+            self.revoke();
+            return false;
+        }
+        if m.kind != 0x101 || m.mapped.is_none() || m.error.is_some() {
+            return false;
+        }
+        if let Some(slot) = refresh {
+            self.outstanding[slot] = None;
+        }
+        if pending.is_some() {
+            self.pairs[i].pending = None;
+        }
+        self.triggered.retain(|index| *index != i);
+        self.pairs[i].consent = Some(now + EXPIRY);
+        self.pairs[i].attempt = 0;
+        if pending.is_some_and(|(_, nom)| nom) || self.pairs[i].nominated {
+            self.choose(i, now)
+        }
+        false
+    }
+}

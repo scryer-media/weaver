@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+fn candidate(n: u8) -> Allowed {
+    Allowed::check(([8, 8, 8, n], 6000).into(), |_| true).unwrap()
+}
+fn pair(now: Instant) -> (Ice, Ice) {
+    let a = Description::local([1; 24], [9; 32], None, &[candidate(1)]);
+    let b = Description::local([2; 24], [3; 32], Some(&a), &[candidate(2)]);
+    let budget = Arc::new(Budget::default());
+    (
+        Ice::new(
+            SentOffer::new(a.clone()),
+            b.clone(),
+            true,
+            [4; 32],
+            now,
+            budget.clone(),
+            |_| true,
+        ),
+        Ice::new(SentOffer::new(b), a, false, [5; 32], now, budget, |_| true),
+    )
+}
+#[test]
+fn consent_keeps_a_role_requiring_peer_open_for_over_a_minute() {
+    let now = Instant::now();
+    let (a, b) = pair(now);
+    for (mut ours, peer) in [(a, candidate(2)), (b, candidate(1))] {
+        ours.pairs[0].consent = Some(now + EXPIRY);
+        ours.choose(0, now);
+        let mut packet = vec![];
+        let mut reply = vec![];
+        for t in 1..=70 {
+            let at = now + Duration::from_secs(t);
+            if ours.consent(&mut packet, at).is_some() {
+                let m = stun::authenticate(&packet, &ours.remote.password).unwrap();
+                if m.controlling == Some(ours.controlling) && m.priority.is_some() && !m.nominate {
+                    stun::reply(
+                        &mut reply,
+                        stun::transaction(&packet).unwrap(),
+                        ours.local.candidates[0].address,
+                        &ours.remote.password,
+                    );
+                    ours.receive(&reply, peer, at, &mut packet);
+                }
+            }
+            assert_eq!(ours.selected(at), Some(peer), "consent lost after {t}s");
+        }
+    }
+}
+
+#[test]
+fn inbound_check_preempts_backoff_but_respects_pacing() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now);
+    let mut out = vec![];
+    for ms in [0, 500, 1500, 3500] {
+        a.check(&mut out, now + Duration::from_millis(ms)).unwrap();
+    }
+    let mut request = vec![];
+    stun::request(
+        &mut request,
+        [7; 12],
+        &b.username,
+        &a.local.password,
+        Some((false, b.tie)),
+        false,
+    );
+    let at = now + Duration::from_millis(3510);
+    assert!(a.receive(&request, candidate(2), at, &mut out));
+    assert_eq!(a.check(&mut out, at), None);
+    let due = now + Duration::from_millis(3550);
+    assert_eq!(a.check(&mut out, due), Some(candidate(2)));
+    assert_eq!(a.deadline(due), Some(due + Duration::from_millis(500)));
+}
+
+#[test]
+fn conflicting_roles_use_signed_487_and_switch_the_losing_peer() {
+    for controlling in [true, false] {
+        let now = Instant::now();
+        let (mut a, mut b) = pair(now);
+        a.controlling = controlling;
+        b.controlling = controlling;
+        a.tie = if controlling { 1 } else { 2 };
+        b.tie = if controlling { 2 } else { 1 };
+        let mut out = vec![];
+        let mut response = vec![];
+        a.check(&mut out, now).unwrap();
+        assert!(b.receive(&out, candidate(1), now, &mut response));
+        assert_eq!(
+            stun::authenticate(&response, &b.local.password)
+                .unwrap()
+                .error,
+            Some(487)
+        );
+        let tie = a.tie;
+        a.receive(&response, candidate(2), now, &mut out);
+        assert_ne!(a.tie, tie);
+        assert_ne!(a.controlling, controlling);
+        a.check(&mut out, now + PACE).unwrap();
+        assert_eq!(
+            stun::authenticate(&out, &b.local.password)
+                .unwrap()
+                .controlling,
+            Some(!controlling)
+        );
+        a.receive(&response, candidate(2), now + PACE, &mut out);
+        assert_ne!(a.controlling, controlling);
+    }
+}
+
+#[test]
+fn inbound_conflict_switches_role_when_the_peer_wins() {
+    for controlling in [true, false] {
+        let now = Instant::now();
+        let (mut a, b) = pair(now);
+        a.controlling = controlling;
+        a.tie = 5;
+        let mut req = vec![];
+        let mut out = vec![];
+        stun::request(
+            &mut req,
+            [6; 12],
+            &b.username,
+            &a.local.password,
+            Some((controlling, if controlling { 6 } else { 4 })),
+            false,
+        );
+        assert!(a.receive(&req, candidate(2), now, &mut out));
+        assert_eq!(
+            stun::authenticate(&out, &a.local.password).unwrap().kind,
+            0x101
+        );
+        assert_ne!(a.controlling, controlling);
+    }
+}
+
+#[test]
+fn incoming_checks_cannot_refresh_consent() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let mut packet = vec![];
+    let mut reply = vec![];
+    for tick in [0, 50] {
+        let at = now + Duration::from_millis(tick);
+        assert_eq!(a.check(&mut packet, at), Some(candidate(2)));
+        assert!(b.receive(&packet, candidate(1), at, &mut reply));
+        assert!(!a.receive(&reply, candidate(3), at, &mut vec![]));
+        assert!(a.selected(at).is_none());
+        a.receive(&reply, candidate(2), at, &mut vec![]);
+    }
+    let start = now + PACE;
+    assert_eq!(a.selected(start), Some(candidate(2)));
+    for tick in 1..30 {
+        let at = start + Duration::from_secs(tick);
+        stun::request(
+            &mut packet,
+            [tick as u8; 12],
+            &b.username,
+            &b.remote.password,
+            None,
+            false,
+        );
+        assert!(a.receive(&packet, candidate(2), at, &mut reply));
+        a.consent(&mut packet, at);
+    }
+    a.timeout(start + EXPIRY);
+    assert!(a.closed());
+    assert_eq!(a.selected(start + EXPIRY), None);
+    assert!(a.check(&mut packet, start + EXPIRY).is_none());
+}
+#[test]
+fn early_check_requires_matching_credentials_and_does_not_grant_consent() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now);
+    let mut sent = SentOffer::new(a.local.clone());
+    let mut packet = vec![];
+    b.check(&mut packet, now).unwrap();
+    let mut out = vec![];
+    assert!(sent.early(&packet, candidate(2), &mut out, &a.budget, now));
+    packet[15] ^= 1;
+    assert!(!sent.early(&packet, candidate(2), &mut out, &a.budget, now));
+    let mut remote = b.local;
+    remote.candidates = (3..=18)
+        .map(|n| crate::sdp::Candidate {
+            address: candidate(n).addr(),
+            priority: 100,
+        })
+        .collect();
+    let mut ice = Ice::new(sent, remote, true, [3; 32], now, Arc::default(), |_| true);
+    assert_eq!(ice.path(now), None);
+    assert_eq!(ice.check(&mut out, now), Some(candidate(2)));
+}
+#[test]
+fn expired_consent_transaction_cannot_extend_a_later_grant() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now);
+    a.pairs[0].consent = Some(now + EXPIRY);
+    a.choose(0, now);
+    let (mut check, mut stale, mut fresh) = (vec![], vec![], vec![]);
+    let first = a.refresh;
+    a.consent(&mut check, first).unwrap();
+    stun::reply(
+        &mut stale,
+        stun::transaction(&check).unwrap(),
+        candidate(1).addr(),
+        &b.local.password,
+    );
+    let second = a.refresh;
+    a.consent(&mut check, second).unwrap();
+    stun::reply(
+        &mut fresh,
+        stun::transaction(&check).unwrap(),
+        candidate(1).addr(),
+        &b.local.password,
+    );
+    a.receive(&fresh, candidate(2), second, &mut vec![]);
+    a.receive(&stale, candidate(2), first + EXPIRY, &mut vec![]);
+    assert_eq!(a.selected(first + EXPIRY), Some(candidate(2)));
+    a.timeout(second + EXPIRY);
+    assert!(a.closed());
+}
+
+#[test]
+fn full_checklist_allows_rebinding_only_after_a_fresh_check() {
+    let now = Instant::now();
+    let (a, mut b) = pair(now);
+    for i in 2..=16 {
+        b.add(candidate(i), now).unwrap();
+    }
+    b.pairs[0].consent = Some(now + EXPIRY);
+    b.choose(0, now);
+    b.admitted();
+    let rebound = Allowed::check(([8, 8, 8, 1], 8000).into(), |_| true).unwrap();
+    let (mut packet, mut out) = (vec![], vec![]);
+    stun::request(
+        &mut packet,
+        [7; 12],
+        &a.username,
+        &a.remote.password,
+        Some((true, 3)),
+        true,
+    );
+    assert!(b.receive(&packet, rebound, now, &mut out));
+    assert_eq!(b.pairs.len(), MAX_PAIRS);
+    assert_eq!(b.selected(now), Some(candidate(1)));
+    assert_eq!(b.check(&mut packet, now), Some(rebound));
+    stun::reply(
+        &mut out,
+        stun::transaction(&packet).unwrap(),
+        candidate(2).addr(),
+        &a.local.password,
+    );
+    b.receive(&out, rebound, now, &mut packet);
+    assert_eq!(b.selected(now), Some(rebound));
+}
+
+#[test]
+fn late_success_does_not_change_an_in_flight_nomination() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now);
+    a.add(candidate(3), now);
+    let mut out = vec![];
+    let mut reply = vec![];
+    assert_eq!(a.check(&mut out, now), Some(candidate(2)));
+    let late = stun::transaction(&out).unwrap();
+    assert_eq!(a.check(&mut out, now + PACE), Some(candidate(3)));
+    stun::reply(
+        &mut reply,
+        stun::transaction(&out).unwrap(),
+        candidate(1).addr(),
+        &b.local.password,
+    );
+    a.receive(&reply, candidate(3), now + PACE, &mut out);
+    assert_eq!(a.check(&mut out, now + 2 * PACE), Some(candidate(3)));
+    assert!(
+        stun::authenticate(&out, &b.local.password)
+            .unwrap()
+            .nominate
+    );
+    let nominate = out.clone();
+    stun::reply(&mut reply, late, candidate(1).addr(), &b.local.password);
+    a.receive(&reply, candidate(2), now + 3 * PACE, &mut out);
+    let retry = a.deadline(now + 3 * PACE).unwrap();
+    assert_eq!(a.check(&mut out, retry), Some(candidate(3)));
+    assert_eq!(out, nominate);
+}
+#[test]
+fn new_pairs_precede_retries_and_unanswered_checks_stop() {
+    let now = Instant::now();
+    let (mut a, _) = pair(now);
+    for i in 3..=17 {
+        a.add(candidate(i), now);
+    }
+    assert!(a.add(candidate(18), now).is_none());
+    let mut out = Vec::new();
+    for i in 0..16 {
+        let at = now + PACE * i;
+        assert_eq!(a.check(&mut out, at), Some(candidate(i as u8 + 2)));
+        assert_eq!(a.check(&mut out, at), None);
+    }
+    for _ in 0..96 {
+        let at = a.deadline(now).unwrap();
+        assert!(a.check(&mut out, at).is_some());
+    }
+    assert!(a.deadline(now).is_none());
+}

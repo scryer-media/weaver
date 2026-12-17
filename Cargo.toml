@@ -36,6 +36,7 @@ members = [
     "engines/weaver-graph",
     "engines/weaver-objects",
     "engines/weaver-torrent",
+    "engines/weaver-webrtc",
     "engines/weaver-utp",
     "engines/weaver-dnssec",
     "engines/weaver-i2p-proto",
@@ -93,6 +94,7 @@ quick-xml = { version = "0.42", default-features = false }
 bitvec = { version = "1.1", default-features = false, features = ["std"] }
 # The torrent session.
 weaver-torrent = { path = "engines/weaver-torrent" }
+weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"

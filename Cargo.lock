@@ -7716,6 +7716,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-webrtc"
+version = "0.18.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "crc-turbo",
+ "crc32fast",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "weaver-yenc"
 version = "0.18.0"
 dependencies = [

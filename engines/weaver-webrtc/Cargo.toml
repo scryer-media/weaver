@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "weaver-webrtc"
+description = "Sans-I/O WebRTC data channels for WebTorrent"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+bytes.workspace = true
+crc-turbo.workspace = true
+crc32fast = { version = "1", default-features = false }
+zeroize.workspace = true
+x509-parser = { version = "0.18", default-features = false }

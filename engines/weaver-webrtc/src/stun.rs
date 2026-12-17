@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! ICE short-term credentials, RFC 8489 §§14.5 and 14.7.
+use aws_lc_rs::hmac;
+use std::net::{IpAddr, SocketAddr};
+
+pub type Tx = [u8; 12];
+const COOKIE: [u8; 4] = 0x2112a442u32.to_be_bytes();
+const XOR: u32 = 0x5354554e;
+const INTEGRITY: u16 = 8;
+const FINGERPRINT: u16 = 0x8028;
+
+pub fn transaction(data: &[u8]) -> Option<Tx> {
+    if !(20..=1500).contains(&data.len())
+        || !data.len().is_multiple_of(4)
+        || data[0] > 1
+        || data[4..8] != COOKIE
+        || u16::from_be_bytes([data[2], data[3]]) as usize + 20 != data.len()
+    {
+        return None;
+    }
+    data[8..20].try_into().ok()
+}
+#[derive(Default)]
+pub(crate) struct Message<'a> {
+    pub kind: u16,
+    pub username: Option<&'a str>,
+    pub nominate: bool,
+    pub controlling: Option<bool>,
+    pub tie: u64,
+    pub priority: Option<u32>,
+    pub mapped: Option<SocketAddr>,
+    pub error: Option<u16>,
+}
+fn address(bytes: &[u8], mask: &[u8]) -> Option<SocketAddr> {
+    let mut decoded = [0; 16];
+    let family = *bytes.get(1)?;
+    if !matches!((family, bytes.len()), (1, 8) | (2, 20)) {
+        return None;
+    }
+    let port = u16::from_be_bytes([bytes[2] ^ mask[0], bytes[3] ^ mask[1]]);
+    for (i, b) in bytes[4..].iter().enumerate() {
+        decoded[i] = *b ^ mask[i]
+    }
+    let ip = if family == 1 {
+        IpAddr::from(<[u8; 4]>::try_from(&decoded[..4]).ok()?)
+    } else {
+        IpAddr::from(decoded)
+    };
+    Some(SocketAddr::new(ip, port))
+}
+
+pub(crate) fn authenticate<'a>(data: &'a [u8], password: &str) -> Option<Message<'a>> {
+    authenticate_if(data, password, |_| true)
+}
+pub(crate) fn authenticate_if<'a>(
+    data: &'a [u8],
+    password: &str,
+    permit: impl FnOnce(&Message<'_>) -> bool,
+) -> Option<Message<'a>> {
+    transaction(data)?;
+    let mut m = Message {
+        kind: u16::from_be_bytes([data[0], data[1]]),
+        ..Default::default()
+    };
+    let mut offset = 20;
+    let mut mac = None;
+    let mut fingerprint = false;
+    while offset < data.len() {
+        let h = data.get(offset..offset + 4)?;
+        let kind = u16::from_be_bytes([h[0], h[1]]);
+        let len = u16::from_be_bytes([h[2], h[3]]) as usize;
+        let body = data.get(offset + 4..offset + 4 + len)?;
+        if mac.is_some() && kind != FINGERPRINT {
+            return None;
+        }
+        match kind {
+            6 if m.username.is_none() => m.username = Some(std::str::from_utf8(body).ok()?),
+            0x24 if m.priority.is_none() => {
+                m.priority = Some(u32::from_be_bytes(body.try_into().ok()?))
+            }
+            0x25 if len == 0 && !m.nominate => m.nominate = true,
+            0x8029 | 0x802a if len == 8 && m.controlling.is_none() => {
+                m.controlling = Some(kind == 0x802a);
+                m.tie = u64::from_be_bytes(body.try_into().ok()?);
+            }
+            0x20 if m.mapped.is_none() => m.mapped = Some(address(body, &data[4..20])?),
+            9 if len >= 4 && m.error.is_none() => {
+                m.error = Some((body[2] & 7) as u16 * 100 + body[3] as u16)
+            }
+            INTEGRITY if len == 20 => mac = Some((offset, body)),
+            FINGERPRINT if len == 4 && offset + 8 == data.len() => {
+                if (crc32fast::hash(&data[..offset]) ^ XOR).to_be_bytes() != body {
+                    return None;
+                }
+                fingerprint = true;
+            }
+            0x8029 | 0x802a | FINGERPRINT => return None,
+            0x8000.. => {}
+            _ => return None,
+        }
+        offset += 4 + len.next_multiple_of(4);
+    }
+    if !fingerprint {
+        return None;
+    }
+    let (end, tag) = mac?;
+    if !permit(&m) {
+        return None;
+    }
+    let mut signed = [0; 1500];
+    signed[..end].copy_from_slice(&data[..end]);
+    signed[2..4].copy_from_slice(&((end + 4) as u16).to_be_bytes());
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
+    hmac::verify(&key, &signed[..end], tag).ok()?;
+    Some(m)
+}
+fn start(buf: &mut Vec<u8>, kind: u16, tx: Tx) {
+    buf.clear();
+    buf.extend(kind.to_be_bytes());
+    buf.extend([0, 0]);
+    buf.extend(COOKIE);
+    buf.extend(tx);
+}
+fn attr(buf: &mut Vec<u8>, kind: u16, data: &[u8]) {
+    buf.extend(kind.to_be_bytes());
+    buf.extend((data.len() as u16).to_be_bytes());
+    buf.extend_from_slice(data);
+    buf.resize(buf.len().next_multiple_of(4), 0);
+}
+fn length(buf: &mut [u8], extra: usize) {
+    let n = buf.len() + extra - 20;
+    buf[2..4].copy_from_slice(&(n as u16).to_be_bytes());
+}
+fn sign(buf: &mut Vec<u8>, password: &str) {
+    length(buf, 24);
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
+    let tag = hmac::sign(&key, buf);
+    attr(buf, INTEGRITY, tag.as_ref());
+    length(buf, 8);
+    let crc = crc32fast::hash(buf) ^ XOR;
+    attr(buf, FINGERPRINT, &crc.to_be_bytes());
+}
+pub(crate) fn request(
+    buf: &mut Vec<u8>,
+    tx: Tx,
+    user: &str,
+    password: &str,
+    role: Option<(bool, u64)>,
+    nominate: bool,
+) {
+    start(buf, 1, tx);
+    attr(buf, 6, user.as_bytes());
+    if let Some((controlling, tie)) = role {
+        attr(buf, 0x24, &0x6effffffu32.to_be_bytes());
+        attr(
+            buf,
+            if controlling { 0x802a } else { 0x8029 },
+            &tie.to_be_bytes(),
+        );
+        if controlling && nominate {
+            attr(buf, 0x25, &[])
+        }
+    }
+    sign(buf, password)
+}
+pub(crate) fn role_conflict(buf: &mut Vec<u8>, tx: Tx, password: &str) {
+    start(buf, 0x111, tx);
+    attr(buf, 9, b"\x00\x00\x04\x57Role Conflict");
+    sign(buf, password);
+}
+
+pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, password: &str) {
+    start(buf, 0x101, tx);
+    let mut value = vec![0, if from.is_ipv4() { 1 } else { 2 }];
+    value.extend((from.port() ^ 0x2112).to_be_bytes());
+    match from.ip() {
+        IpAddr::V4(v) => value.extend(v.octets()),
+        IpAddr::V6(v) => value.extend(v.octets()),
+    }
+    for (x, b) in value[4..].iter_mut().zip(&buf[4..20]) {
+        *x ^= *b
+    }
+    attr(buf, 0x20, &value);
+    sign(buf, password)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rfc5769_request() {
+        let raw = concat!(
+            "000100582112a442b7e7a701bc34d686fa87dfae",
+            "802200105354554e207465737420636c69656e74",
+            "002400046e0001ff80290008932ff9b151263b36",
+            "000600096576746a3a68367659202020",
+            "000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2",
+            "80280004e57a3bcf"
+        );
+        let mut bytes: Vec<_> = (0..raw.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
+            .collect();
+        let password = "VOkJxbRl1RmTxUk/WvJxBt";
+        let msg = authenticate(&bytes, password).unwrap();
+        assert_eq!(msg.username, Some("evtj:h6vY"));
+        assert_eq!(msg.controlling, Some(false));
+        assert!(authenticate(&bytes, "wrong").is_none());
+        for end in 0..bytes.len() {
+            assert!(authenticate(&bytes[..end], password).is_none())
+        }
+        bytes[22] ^= 1;
+        assert!(authenticate(&bytes, password).is_none());
+    }
+    #[test]
+    fn mapped_ipv4_and_ipv6() {
+        for value in ["8.8.8.8:9000", "[2606:4700:4700::1111]:5555"] {
+            let addr = value.parse().unwrap();
+            let mut b = Vec::new();
+            reply(&mut b, [8; 12], addr, "secret");
+            assert_eq!(authenticate(&b, "secret").unwrap().mapped, Some(addr));
+        }
+    }
+}

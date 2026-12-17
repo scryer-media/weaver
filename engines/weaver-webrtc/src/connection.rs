@@ -1,0 +1,577 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One WebTorrent peer. The driver supplies time, entropy, checked addresses,
+//! and one budget shared across all sessions. Drain transmit after each input.
+
+#[cfg(test)]
+mod tests;
+
+use aws_lc_rs::hmac;
+use bytes::Bytes;
+use std::{
+    collections::VecDeque,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroize;
+
+use crate::{
+    budget::{Budget, Class, Grant},
+    dtls::{self, Dtls, Identity, Role},
+    ice::{Ice, SentOffer},
+    sctp::{self, Association},
+    sdp::{self, Allowed, Description},
+};
+
+const MIN_GRANT: usize = 64 << 10;
+const MAX_RECEIVE: usize = 2 << 20;
+const MAX_SEND: usize = 1 << 20;
+const SETUP_TIME: Duration = Duration::from_secs(30);
+const MAX_REPLIES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    Budget,
+    Consent,
+    SetupTimeout,
+    Role,
+    LocalIdentity,
+    Dtls(dtls::Error),
+    Sctp(sctp::Reason),
+    PeerClosed,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Checking,
+    Securing,
+    Opening,
+    Open,
+    Closing,
+    Closed(Reason),
+}
+
+pub struct Setup<'a> {
+    pub identity: &'a Identity,
+    /// A fresh, unpredictable seed used by this connection alone.
+    pub entropy: [u8; 32],
+    pub now: Instant,
+    pub budget: Arc<Budget>,
+}
+
+impl Drop for Setup<'_> {
+    fn drop(&mut self) {
+        self.entropy.zeroize();
+    }
+}
+
+impl Setup<'_> {
+    fn derive<const N: usize>(&self, label: &[u8]) -> [u8; N] {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.entropy);
+        let mut output = [0; N];
+        output.copy_from_slice(&hmac::sign(&key, label).as_ref()[..N]);
+        output
+    }
+}
+
+struct Grants {
+    receive: Grant,
+    send: Grant,
+    handshake: Option<Grant>,
+    targets: (usize, usize),
+}
+
+impl Grants {
+    fn new(budget: &Arc<Budget>) -> Result<Self, Reason> {
+        let reserve = |class| budget.reserve(class, MIN_GRANT).ok_or(Reason::Budget);
+        Ok(Self {
+            receive: reserve(Class::Receive)?,
+            send: reserve(Class::Send)?,
+            handshake: Some(reserve(Class::Handshake)?),
+            targets: (MIN_GRANT, MIN_GRANT),
+        })
+    }
+
+    fn set(
+        &mut self,
+        association: &mut Association,
+        receive: usize,
+        send: usize,
+    ) -> (usize, usize) {
+        fn request(grant: &mut Grant, target: usize) -> usize {
+            if target > grant.amount() && !grant.grow(target) {
+                grant.amount()
+            } else {
+                target
+            }
+        }
+        self.targets = (
+            request(&mut self.receive, receive.clamp(MIN_GRANT, MAX_RECEIVE)),
+            request(&mut self.send, send.clamp(MIN_GRANT, MAX_SEND)),
+        );
+        self.apply(association)
+    }
+
+    fn apply(&mut self, association: &mut Association) -> (usize, usize) {
+        let (receive, send) = association.grant(self.targets.0, self.targets.1);
+        // SCTP retains the old charge while a window promise or write survives.
+        self.receive.shrink(receive);
+        self.send.shrink(send);
+        (receive, send)
+    }
+
+    fn adjust(&mut self, association: &mut Association) {
+        let (rx, tx) = association.window_pressure();
+        let (receive, send) = self.targets;
+        // An idle peer can hold a receive promise indefinitely. Waiting for
+        // that promise to drain must not stall growth in the other direction.
+        let shrink_rx = receive < self.receive.amount();
+        let shrink_tx = send < self.send.amount();
+        let grow_rx = rx && !shrink_rx && receive < MAX_RECEIVE;
+        let grow_tx = tx && !shrink_tx && send < MAX_SEND;
+        if grow_rx || grow_tx {
+            self.set(
+                association,
+                if grow_rx { receive * 2 } else { receive },
+                if grow_tx { send * 2 } else { send },
+            );
+        } else if shrink_rx || shrink_tx {
+            self.apply(association);
+        }
+    }
+}
+
+struct Reply {
+    to: Allowed,
+    packet: Vec<u8>,
+    _grant: Grant,
+}
+
+struct Live {
+    ice: Ice,
+    dtls: Dtls,
+    association: Association,
+    budget: Arc<Budget>,
+    grants: Grants,
+    replies: VecDeque<Reply>,
+    path: Option<Allowed>,
+    now: Instant,
+    expires: Instant,
+    alert: Option<Reason>,
+}
+
+enum Peer {
+    Live(Box<Live>),
+    Draining {
+        reason: Reason,
+        bytes: VecDeque<Bytes>,
+        receive: Grant,
+    },
+    Closed(Reason),
+}
+
+pub struct Connection(Peer);
+
+impl Connection {
+    pub fn answer(
+        offer: Description,
+        addresses: &[Allowed],
+        setup: Setup<'_>,
+        permit: impl Fn(SocketAddr) -> bool,
+    ) -> Result<(Self, Description), Reason> {
+        let answer = Description::local(
+            setup.derive(b"ice credentials"),
+            setup.identity.fingerprint(),
+            Some(&offer),
+            addresses,
+        );
+        let peer = Self::new(SentOffer::new(answer.clone()), offer, false, setup, permit)?;
+        Ok((peer, answer))
+    }
+
+    pub fn offered(
+        sent: SentOffer,
+        answer: Description,
+        setup: Setup<'_>,
+        permit: impl Fn(SocketAddr) -> bool,
+    ) -> Result<Self, Reason> {
+        Self::new(sent, answer, true, setup, permit)
+    }
+
+    fn new(
+        sent: SentOffer,
+        remote: Description,
+        offerer: bool,
+        setup: Setup<'_>,
+        permit: impl Fn(SocketAddr) -> bool,
+    ) -> Result<Self, Reason> {
+        if sent.description.fingerprint != setup.identity.fingerprint() {
+            return Err(Reason::LocalIdentity);
+        }
+        let (offer, answer) = if offerer {
+            (sent.description.setup, remote.setup)
+        } else {
+            (remote.setup, sent.description.setup)
+        };
+        if answer == sdp::Setup::ActPass || offer == answer {
+            return Err(Reason::Role);
+        }
+        let client = (answer == sdp::Setup::Passive) == offerer;
+        let role = if client { Role::Client } else { Role::Server };
+        let grants = Grants::new(&setup.budget)?;
+        let now = setup.now;
+        let expires = now.checked_add(SETUP_TIME).ok_or(Reason::SetupTimeout)?;
+        let dtls = Dtls::new(
+            role,
+            setup.identity,
+            remote.fingerprint,
+            now,
+            setup.derive(b"dtls hello"),
+        )
+        .map_err(Reason::Dtls)?;
+        let mut association = Association::new(
+            sctp::Config {
+                offerer,
+                dtls_client: client,
+                local_port: sent.description.port,
+                remote_port: remote.port,
+                max_message_size: remote.max_message_size,
+                entropy: setup.derive(b"sctp association"),
+            },
+            now,
+        )
+        .map_err(Reason::Sctp)?;
+        association.grant(MIN_GRANT, MIN_GRANT);
+        let ice = Ice::new(
+            sent,
+            remote,
+            offerer,
+            setup.derive(b"ice transactions"),
+            now,
+            setup.budget.clone(),
+            permit,
+        );
+        Ok(Self(Peer::Live(Box::new(Live {
+            ice,
+            dtls,
+            association,
+            budget: setup.budget.clone(),
+            grants,
+            replies: VecDeque::new(),
+            path: None,
+            now,
+            expires,
+            alert: None,
+        }))))
+    }
+
+    pub fn state(&self) -> State {
+        match &self.0 {
+            Peer::Closed(reason) | Peer::Draining { reason, .. } => State::Closed(*reason),
+            Peer::Live(peer) => peer.state(),
+        }
+    }
+
+    pub fn remote(&self) -> Option<SocketAddr> {
+        let Peer::Live(peer) = &self.0 else {
+            return None;
+        };
+        peer.ice.selected(peer.now).map(Allowed::addr)
+    }
+
+    /// Call when handing the link to peer admission. Later migrations may
+    /// change the port but never the IP attached to that peer's handle.
+    pub fn admitted(&mut self) {
+        if let Peer::Live(peer) = &mut self.0
+            && peer.state() == State::Open
+        {
+            peer.ice.admitted();
+        }
+    }
+
+    pub fn grant(&mut self, receive: usize, send: usize) -> (usize, usize) {
+        match &mut self.0 {
+            Peer::Live(peer) => peer.grants.set(&mut peer.association, receive, send),
+            Peer::Draining { receive, .. } => (receive.amount(), 0),
+            Peer::Closed(_) => (0, 0),
+        }
+    }
+
+    /// After orderly EOF, drain the bytes that SCTP already acknowledged.
+    pub fn read(&mut self) -> Option<Bytes> {
+        if let Peer::Draining { reason, bytes, .. } = &mut self.0 {
+            let data = bytes.pop_front();
+            if bytes.is_empty() {
+                self.0 = Peer::Closed(*reason);
+            }
+            return data;
+        }
+        let Peer::Live(peer) = &mut self.0 else {
+            return None;
+        };
+        if peer.grants.handshake.is_some() || !matches!(peer.state(), State::Open | State::Closing)
+        {
+            return None;
+        }
+        let bytes = peer.association.read()?;
+        peer.grants.adjust(&mut peer.association);
+        Some(bytes)
+    }
+
+    pub fn write(&mut self, bytes: Bytes) -> Option<Bytes> {
+        let Peer::Live(peer) = &mut self.0 else {
+            return Some(bytes);
+        };
+        if peer.state() != State::Open {
+            return Some(bytes);
+        }
+        let suffix = peer.association.write(bytes);
+        peer.grants.adjust(&mut peer.association);
+        suffix
+    }
+
+    fn finish(&mut self, reason: Reason) {
+        let Peer::Live(mut peer) = std::mem::replace(&mut self.0, Peer::Closed(reason)) else {
+            return;
+        };
+        if peer.grants.handshake.is_some()
+            || !matches!(reason, Reason::Shutdown | Reason::PeerClosed)
+        {
+            return;
+        }
+        // Release the transport, keys and send grant immediately. Transfer
+        // only complete, in-order bytes and their existing reservation.
+        let bytes: VecDeque<_> = std::iter::from_fn(|| peer.association.read()).collect();
+        if !bytes.is_empty() {
+            self.0 = Peer::Draining {
+                reason,
+                bytes,
+                receive: peer.grants.receive,
+            };
+        }
+    }
+
+    fn drive<T: Default>(
+        &mut self,
+        now: Instant,
+        action: impl FnOnce(&mut Live) -> Result<T, Reason>,
+    ) -> T {
+        let Peer::Live(peer) = &mut self.0 else {
+            return T::default();
+        };
+        match peer.before(now).and_then(|()| action(peer)) {
+            Err(reason) => {
+                self.finish(reason);
+                T::default()
+            }
+            Ok(result) => {
+                if let Err(reason) = peer.after() {
+                    self.finish(reason);
+                }
+                result
+            }
+        }
+    }
+
+    pub fn receive(&mut self, packet: &mut [u8], from: Allowed, now: Instant) {
+        self.drive(now, |peer| peer.receive(packet, from));
+    }
+
+    /// Connectivity checks alone spend global pacing credit.
+    pub fn check(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
+        self.drive(now, |peer| {
+            if peer.alert.is_some() {
+                return Ok(None);
+            }
+            Ok(peer.ice.check(out, now))
+        })
+    }
+
+    pub fn transmit(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
+        self.drive(now, |peer| peer.transmit(out))
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        let Peer::Live(peer) = &self.0 else {
+            return None;
+        };
+        let mut next = peer.ice.deadline(peer.now);
+        if peer.grants.handshake.is_some() {
+            next = Some(next.map_or(peer.expires, |at| at.min(peer.expires)));
+        }
+        if peer.path.is_some() {
+            let transport = if peer.dtls.is_connected() {
+                peer.association.deadline()
+            } else {
+                peer.dtls.deadline()
+            };
+            next = next.into_iter().chain(transport).min();
+        }
+        next
+    }
+
+    pub fn timeout(&mut self, now: Instant) {
+        self.drive(now, |peer| {
+            if peer.dtls.is_connected() {
+                peer.association.timeout(now);
+            } else if peer.path.is_some() {
+                peer.dtls.timeout(now).map_err(Reason::Dtls)?;
+            }
+            Ok(())
+        });
+    }
+
+    pub fn close(&mut self, now: Instant) {
+        self.drive(now, |peer| {
+            if !peer.dtls.is_connected() && peer.alert.is_none() {
+                return Err(Reason::Shutdown);
+            }
+            peer.association.close(now);
+            Ok(())
+        });
+    }
+}
+
+impl Live {
+    fn state(&self) -> State {
+        if self.alert.is_some() {
+            return State::Closing;
+        }
+        if self.path.is_none() {
+            return State::Checking;
+        }
+        if !self.dtls.is_connected() {
+            return State::Securing;
+        }
+        match self.association.state() {
+            sctp::State::Open if self.ice.selected(self.now).is_some() => State::Open,
+            sctp::State::Open | sctp::State::Opening => State::Opening,
+            sctp::State::Closing | sctp::State::Closed(_) => State::Closing,
+        }
+    }
+
+    fn before(&mut self, now: Instant) -> Result<(), Reason> {
+        self.now = now;
+        if self.grants.handshake.is_some() && now >= self.expires {
+            return Err(Reason::SetupTimeout);
+        }
+        self.ice.timeout(now);
+        if self.ice.closed() {
+            return Err(Reason::Consent);
+        }
+        // A transport turn may precede the scheduled timer callback. Never
+        // emit queued user data after the SCTP shutdown grace period.
+        if self.association.state() == sctp::State::Closing {
+            self.association.timeout(now);
+        }
+        Ok(())
+    }
+
+    fn after(&mut self) -> Result<(), Reason> {
+        if self.ice.closed() {
+            return Err(Reason::Consent);
+        }
+        let path = self.ice.path(self.now);
+        if self.path.is_none() && path.is_some() {
+            self.dtls.path_ready(self.now);
+        } else if self.path.is_some() && self.path != path {
+            self.association.path_changed();
+        }
+        self.path = path;
+        if self.dtls.is_closed() {
+            return Err(self.alert.unwrap_or(Reason::PeerClosed));
+        }
+        if self.dtls.needs_rotation() {
+            self.association.close(self.now);
+        }
+        if self.alert.is_none()
+            && let sctp::State::Closed(reason) = self.association.state()
+        {
+            self.alert = Some(match reason {
+                sctp::Reason::Shutdown => Reason::Shutdown,
+                other => Reason::Sctp(other),
+            });
+            self.dtls.close();
+        }
+        if self.grants.handshake.is_some() && self.state() == State::Open {
+            self.grants.handshake = None;
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, packet: &mut [u8], from: Allowed) -> Result<(), Reason> {
+        if packet.is_empty() || packet.len() > dtls::MAX_DATAGRAM || self.alert.is_some() {
+            return Ok(());
+        }
+        match packet[0] {
+            0 | 1 => {
+                let mut reply = Vec::new();
+                if self.ice.receive(packet, from, self.now, &mut reply)
+                    && self.replies.len() < MAX_REPLIES
+                    && let Some(grant) = self.budget.reserve(Class::Packet, reply.capacity())
+                {
+                    self.replies.push_back(Reply {
+                        to: from,
+                        packet: reply,
+                        _grant: grant,
+                    });
+                }
+            }
+            20..=26 if self.ice.accepts(from, self.now) => {
+                self.dtls
+                    .receive(packet, self.now, |data| {
+                        self.association.receive(data, self.now)
+                    })
+                    .map_err(Reason::Dtls)?;
+                // Finished and close_notify may arrive in the same datagram.
+                if self.dtls.is_closing() {
+                    self.alert = Some(Reason::PeerClosed);
+                }
+                self.grants.adjust(&mut self.association);
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn stun(&mut self, out: &mut Vec<u8>) -> Option<Allowed> {
+        if let Some(reply) = self.replies.pop_front() {
+            *out = reply.packet;
+            return Some(reply.to);
+        }
+        self.ice.consent(out, self.now)
+    }
+
+    fn transmit(&mut self, out: &mut Vec<u8>) -> Result<Option<Allowed>, Reason> {
+        let closing = self.association.state() == sctp::State::Closing;
+        if !closing
+            && self.alert.is_none()
+            && let Some(address) = self.stun(out)
+        {
+            return Ok(Some(address));
+        }
+        let Some(path) = self.ice.path(self.now) else {
+            return Ok(None);
+        };
+        if self.dtls.transmit(out).map_err(Reason::Dtls)? {
+            return Ok(Some(path));
+        }
+        if !self.dtls.is_connected() {
+            return Ok(None);
+        }
+        out.resize(dtls::HEADROOM + sctp::MTU, 0);
+        let Some(n) = self
+            .association
+            .transmit(&mut out[dtls::HEADROOM..], self.now)
+        else {
+            out.clear();
+            // During shutdown prioritize the final SCTP packets over queued
+            // binding replies, while still servicing ICE between flights.
+            return Ok(if closing { self.stun(out) } else { None });
+        };
+        out.truncate(dtls::HEADROOM + n);
+        self.dtls.seal(out).map_err(Reason::Dtls)?;
+        Ok(Some(path))
+    }
+}
