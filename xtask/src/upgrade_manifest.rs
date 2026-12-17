@@ -151,10 +151,25 @@ const UPGRADE_MANIFEST_ASSETS: &[UpgradeManifestAssetSpec] = &[
 //
 // The macOS application bundle is upgraded by replacing the whole `.app`, which
 // is a channel v1's frozen parser has never heard of — so it appears only here.
+// The 32-bit Linux tarballs name architectures it has never heard of either.
 // A v1 manifest that carried one would be rejected outright by every shipped
 // build, which is what the `the_v1_manifest_never_carries_v2_only_artifacts`
 // test guards.
 const UPGRADE_MANIFEST_V2_ONLY_ASSETS: &[UpgradeManifestAssetSpec] = &[
+    UpgradeManifestAssetSpec {
+        platform: "linux",
+        arch: "armv7",
+        channel: "portable",
+        archive: "tar.gz",
+        asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
+    },
+    UpgradeManifestAssetSpec {
+        platform: "linux",
+        arch: "i686",
+        channel: "portable",
+        archive: "tar.gz",
+        asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
+    },
     UpgradeManifestAssetSpec {
         platform: "darwin",
         arch: "x86_64",
@@ -650,8 +665,14 @@ mod tests {
                 .all(|artifact| artifact.channel != "app"),
             "v1 must not describe the application-bundle channel"
         );
+        assert!(
+            v1.artifacts
+                .iter()
+                .all(|artifact| matches!(artifact.arch.as_str(), "arm64" | "x86_64")),
+            "v1 must not describe a 32-bit architecture"
+        );
         let v2 = generate(UpgradeManifestGeneration::V2, temp.path());
-        assert_eq!(v1.artifacts.len() + 2, v2.artifacts.len());
+        assert_eq!(v1.artifacts.len() + 4, v2.artifacts.len());
     }
 
     // The bundle archive is rooted at `Weaver.app/`, because the installed
@@ -828,6 +849,6 @@ mod tests {
                 "duplicate asset {asset_name}"
             );
         }
-        assert_eq!(seen.len(), 10);
+        assert_eq!(seen.len(), 12);
     }
 }
