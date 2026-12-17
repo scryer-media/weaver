@@ -89,6 +89,10 @@ pub(crate) struct Networks {
     dht: bool,
     lsd: bool,
     pex: bool,
+    /// It may exchange peers with its I2P peers (libtorrent RC_2_1
+    /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
+    /// is not private).
+    i2p_pex: bool,
 }
 
 /// The trackers a torrent announces to, by their host.
@@ -128,6 +132,7 @@ impl Networks {
         dht: true,
         lsd: true,
         pex: true,
+        i2p_pex: false,
     };
 
     /// A private torrent (BEP 27): peers at IP addresses, from its own
@@ -146,7 +151,9 @@ impl Networks {
     /// trackers alone. libtorrent 2.0 neither announces an I2P torrent on
     /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
     /// sends it to no local network (2810), and adds no peer exchange to it
-    /// (src/ut_pex.cpp:635-636).
+    /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
+    /// either (src/i2p_pex.cpp:427-434, RC_2_1); [`Self::of`] gives the
+    /// public one its I2P peer exchange.
     pub(crate) const I2P: Self = Self {
         ip: false,
         i2p: true,
@@ -162,6 +169,7 @@ impl Networks {
             (true, false) => Self::PRIVATE,
             (false, true) => Self {
                 session_trackers: true,
+                i2p_pex: true,
                 ..Self::I2P
             },
             (true, true) => Self::I2P,
@@ -203,6 +211,14 @@ impl Networks {
     /// while `disable_pex` is set.
     pub(crate) const fn speaks_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
         self.pex && session_pex && !disable_pex
+    }
+
+    /// Whether it speaks I2P peer exchange: its row allows it, the session
+    /// runs peer exchange, and it was not added with `disable_pex`
+    /// (libtorrent RC_2_1 src/i2p_pex.cpp:88, 202, 293, 341 return while
+    /// `disable_pex` is set).
+    pub(crate) const fn speaks_i2p_pex(&self, session_pex: bool, disable_pex: bool) -> bool {
+        self.i2p_pex && session_pex && !disable_pex
     }
 }
 
@@ -827,6 +843,14 @@ mod networks_tests {
         assert_eq!(public_i2p.trackers(), TrackerHosts::I2p);
         assert_eq!(public_i2p.discovery(false, false), d(false, false));
         assert!(!public_i2p.speaks_pex(true, false));
+        // I2P peer exchange: the public I2P row alone, and only while peer
+        // exchange is on.
+        assert!(public_i2p.speaks_i2p_pex(true, false));
+        assert!(!public_i2p.speaks_i2p_pex(false, false));
+        assert!(!public_i2p.speaks_i2p_pex(true, true));
+        for row in [Networks::PUBLIC, Networks::PRIVATE, Networks::I2P] {
+            assert!(!row.speaks_i2p_pex(true, false), "{row:?}");
+        }
     }
 
     #[test]

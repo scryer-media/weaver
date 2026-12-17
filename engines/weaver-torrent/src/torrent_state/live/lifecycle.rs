@@ -118,6 +118,9 @@ impl TorrentStateLive {
             slots,
             upload_turns,
             pex: networks.speaks_pex(!session.disable_pex, paused.shared.options.disable_pex),
+            i2p_pex: networks
+                .speaks_i2p_pex(!session.disable_pex, paused.shared.options.disable_pex)
+                .then(super::i2p_pex::I2pPexDiff::default),
             // What a handshake of this run's first connections says.
             told_upload_only: AtomicBool::new(finished_at_start && !super_seeding),
             last_seen_complete: Mutex::new(None),

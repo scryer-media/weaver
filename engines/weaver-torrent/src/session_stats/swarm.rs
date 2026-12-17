@@ -115,7 +115,7 @@ impl MessageKind {
             Message::HashReject(_) => Self::HashReject,
             Message::Extended(extended) => match extended {
                 ExtendedMessage::Handshake(_) => Self::ExtendedHandshake,
-                ExtendedMessage::UtPex(_) => Self::Pex,
+                ExtendedMessage::UtPex(_) | ExtendedMessage::I2pPex(_) => Self::Pex,
                 ExtendedMessage::UtMetadata(_) => Self::Metadata,
                 ExtendedMessage::UtHolepunch(_) => Self::Holepunch,
                 ExtendedMessage::UploadOnly(_) => Self::UploadOnly,
@@ -136,7 +136,7 @@ impl WriterRequest {
         use crate::peer_connection::Answer;
         match self {
             Self::Message(message) => Some(MessageKind::of(message)),
-            Self::UtPex(_) => Some(MessageKind::Pex),
+            Self::UtPex(_) | Self::I2pPex(_) => Some(MessageKind::Pex),
             Self::Answer(Answer::Reject(_)) | Self::ReadChunkRequest(_) => {
                 Some(MessageKind::Reject)
             }

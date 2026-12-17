@@ -15,7 +15,9 @@ use crate::buffers::ByteBuf;
 use crate::core::{lengths::ChunkInfo, spawn_utils::spawn_with_cancel};
 use crate::peer_protocol::{
     Handshake, MY_EXTENDED_UT_HOLEPUNCH, Message, PartialBlock,
-    extended::{ExtendedMessage, handshake::ExtendedHandshake, ut_metadata::UtMetadata},
+    extended::{
+        ExtendedMessage, MY_EXTENDED_I2P_PEX, handshake::ExtendedHandshake, ut_metadata::UtMetadata,
+    },
 };
 use anyhow::Context;
 use futures::FutureExt;
@@ -184,6 +186,18 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             }
             Message::Extended(ExtendedMessage::NotAdvertised(id)) => {
                 trace!(id, "ignoring an extended message we did not advertise");
+            }
+            // Read only on a connection we advertised it on: an I2P one of
+            // a torrent that speaks it.
+            Message::Extended(ExtendedMessage::I2pPex(pex)) => {
+                if self.state.i2p_pex.is_some() {
+                    self.on_i2p_pex_message(&pex)?;
+                } else {
+                    trace!(
+                        "ignoring an I2P PEX message from {}: we did not advertise it",
+                        self.addr
+                    );
+                }
             }
             Message::Extended(ExtendedMessage::UtPex(pex)) => {
                 if self.state.pex {
@@ -533,6 +547,29 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     .task_send_pex_to_peer(at, self.tx.clone()),
             );
         }
+        // The same for i2p_pex, which only an I2P link names to the peer
+        // (src/i2p_pex.cpp:182-193: a peer that names no id is sent none).
+        if self.state.i2p_pex.is_some()
+            && hs.m.i2p_pex.is_some()
+            && self.addr.network() == Some(crate::peer_handle::Network::I2p)
+            && !self.pex_started.swap(true, Ordering::Relaxed)
+        {
+            spawn_with_cancel(
+                debug_span!(
+                    parent: self.state.shared.span.clone(),
+                    "sending_i2p_pex_to_peer",
+                    peer = ?self.addr,
+                ),
+                format!(
+                    "[{}][addr={}]sending_i2p_pex_to_peer",
+                    self.state.shared.id, self.addr
+                ),
+                self.cancel_token.clone(),
+                self.state
+                    .clone()
+                    .task_send_i2p_pex_to_peer(self.tx.clone()),
+            );
+        }
         // `yourip`, our address as the peer sees it, is the peer's vote on
         // our external address (libtorrent
         // `bt_peer_connection::on_extended_handshake`, into
@@ -588,6 +625,11 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         handshake.metadata_size = shared.and_then(|info| info.len().try_into().ok());
         handshake.m.ut_metadata = handshake.m.ut_metadata.filter(|_| shared.is_some());
         handshake.m.ut_pex = handshake.m.ut_pex.filter(|_| self.state.pex);
+        // I2P peer exchange on an I2P link alone, of a torrent that speaks
+        // it (libtorrent RC_2_1 src/i2p_pex.cpp:176-180, 413-422).
+        handshake.m.i2p_pex = (self.state.i2p_pex.is_some()
+            && self.addr.network() == Some(crate::peer_handle::Network::I2p))
+        .then_some(MY_EXTENDED_I2P_PEX);
         // The most blocks the peer may have asked us for and not been sent
         // (libtorrent `bt_peer_connection::write_extensions`).
         handshake.reqq = Some(MAX_ALLOWED_IN_REQUEST_QUEUE);

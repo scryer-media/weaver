@@ -408,6 +408,8 @@ impl Answer {
 pub enum WriterRequest {
     Message(Message<'static>),
     UtPex(UtPex<ByteBufOwned>),
+    /// An I2P PEX message; see [`crate::peer_protocol::extended::i2p_pex`].
+    I2pPex(crate::peer_protocol::extended::i2p_pex::I2pPex<ByteBufOwned>),
     /// An answer to a request of the peer's; see [`AnswerBacklog`].
     Answer(Answer),
     ReadChunkRequest(ChunkInfo),
@@ -1631,6 +1633,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         WriterRequest::Message(msg) => addressed(msg.serialize(out, ext_msg_ids))?,
                         WriterRequest::UtPex(ut_pex) => addressed(
                             Message::Extended(ExtendedMessage::UtPex(ut_pex.as_borrowed()))
+                                .serialize(out, ext_msg_ids),
+                        )?,
+                        WriterRequest::I2pPex(pex) => addressed(
+                            Message::Extended(ExtendedMessage::I2pPex(pex.as_borrowed()))
                                 .serialize(out, ext_msg_ids),
                         )?,
                         WriterRequest::Answer(answer) => {

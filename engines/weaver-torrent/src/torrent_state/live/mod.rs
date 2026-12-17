@@ -57,6 +57,7 @@ mod admission;
 mod blocks;
 mod disk_jobs;
 mod handler;
+mod i2p_pex;
 mod lifecycle;
 mod peer_events;
 mod pex;
@@ -338,6 +339,12 @@ pub struct TorrentStateLive {
     // `ut_pex_plugin::new_connection`, `torrent_flags::disable_pex`,
     // `session::add_extension`).
     pex: bool,
+
+    // While the torrent speaks I2P peer exchange, the message its I2P peers
+    // are sent each minute (libtorrent RC_2_1 src/i2p_pex.cpp:426-434,
+    // `create_i2p_pex_plugin`): on a public torrent on I2P, while peer
+    // exchange is on for the session and the torrent.
+    i2p_pex: Option<i2p_pex::I2pPexDiff>,
 
     // Whether the peers were last told we only upload (libtorrent tells
     // them on each change, `torrent::send_upload_only`).
@@ -787,8 +794,9 @@ struct PeerHandler {
     // after upload mode was left since is due again at once.
     let_go_in_upload_mode: AtomicU64,
 
-    // The connection's PEX sender is started (BEP 11): once, at the first
-    // extended handshake that names ut_pex.
+    // The connection's PEX sender is started (BEP 11), or its I2P PEX
+    // sender: once, at the first extended handshake that names the one the
+    // connection speaks.
     pex_started: AtomicBool,
 
     addr: PeerHandle,

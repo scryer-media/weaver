@@ -28,7 +28,7 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
-    peer_book::{BookEntry, PeerBook},
+    peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
     peer_connection::WriterRequest,
     peer_protocol::{
         Message,
@@ -191,6 +191,9 @@ pub(crate) struct PeerStates {
     // address or advertised PEX flags changing. Each bump comes while the
     // changed entry of `states` is held, or after the change.
     pex_version: AtomicU64,
+    // Wakes each connection's I2P PEX sender waiting for a second peer as
+    // `pex_version` moves on.
+    pub(crate) pex_moved: Notify,
     // The peers our PEX messages list, built at the version it holds, and
     // shared by every connection's message until the version moves on.
     // Never taken while an entry of `states` is held.
@@ -770,6 +773,7 @@ impl PeerStates {
             live: Default::default(),
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
+            pex_moved: Notify::new(),
             pex_cache: Mutex::new(None),
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
@@ -2260,6 +2264,27 @@ impl PeerStates {
     /// change.
     pub(crate) fn pex_changed(&self) {
         self.pex_version.fetch_add(1, Ordering::Release);
+        self.pex_moved.notify_waiters();
+    }
+
+    /// The I2P peers an I2P PEX message names, each by its destination's
+    /// hash (libtorrent RC_2_1 src/i2p_pex.cpp:40-52, `include_peer`): every
+    /// peer connected over I2P past its handshake that we dialled, or that
+    /// told us it takes connections. In the order the live peers stand.
+    pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
+        let Some(book) = &self.book else {
+            return Vec::new();
+        };
+        let mut listed = Vec::new();
+        self.for_each_live(|handle, peer, live| {
+            if live.connection_kind == ConnectionKind::I2p
+                && peer.listens_where_listed()
+                && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
+            {
+                listed.push(hash);
+            }
+        });
+        listed
     }
 
     // [`Self::pex_listed`] built now, from the live peers.

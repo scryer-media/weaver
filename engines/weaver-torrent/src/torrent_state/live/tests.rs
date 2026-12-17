@@ -8,6 +8,7 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod i2p_pex;
 mod lifecycle;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
@@ -267,27 +268,32 @@ impl Harness {
     /// As [`Self::new_peer`], its connection over `kind`.
     fn new_peer_over(&self, addr: &str, kind: ConnectionKind) -> (PeerHandler, PeerRx) {
         let addr: SocketAddr = addr.parse().unwrap();
+        self.new_peer_at(addr.into(), client_id(addr), kind)
+    }
+
+    /// As [`Self::new_peer`], at `addr`, the client of `peer_id`, its
+    /// connection over `kind`.
+    fn new_peer_at(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        kind: ConnectionKind,
+    ) -> (PeerHandler, PeerRx) {
         let (tx, rx) = unbounded_channel();
         let counters = self
             .live
             .peers
-            .add_incoming(
-                crate::peer_handle::PeerHandle::from(addr),
-                client_id(addr),
-                tx.clone(),
-                kind,
-                6881,
-            )
+            .add_incoming(addr, peer_id, tx.clone(), kind, 6881)
             .unwrap();
         // The connection is live: its send buffer is bound, as the
         // handshake binds it.
         let upload = self
             .live
             .peers
-            .with_live(addr.into(), peer::LivePeerState::upload_ledger)
+            .with_live(addr, peer::LivePeerState::upload_ledger)
             .unwrap();
         let handler = PeerHandler {
-            addr: addr.into(),
+            addr,
             incoming: true,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),

@@ -11,6 +11,7 @@ use crate::bencode::bencode_serialize_to_writer;
 use crate::buffers::ByteBuf;
 use crate::buffers::ByteBufT;
 use byteorder::{BE, WriteBytesExt};
+use i2p_pex::I2pPex;
 use serde_derive::Deserialize;
 use serde_derive::Serialize;
 use ut_holepunch::UtHolepunch;
@@ -27,6 +28,7 @@ use self::{handshake::ExtendedHandshake, ut_metadata::UtMetadata};
 use super::MessageDeserializeError;
 
 pub mod handshake;
+pub mod i2p_pex;
 pub mod ut_holepunch;
 pub mod ut_metadata;
 pub mod ut_pex;
@@ -40,6 +42,10 @@ pub const MY_EXTENDED_UPLOAD_ONLY: u8 = 2;
 /// The id we name for lt_donthave (libtorrent
 /// `bt_peer_connection::dont_have_msg`).
 pub const MY_EXTENDED_LT_DONTHAVE: u8 = 7;
+
+/// The id we name for i2p_pex, on an I2P link alone (libtorrent RC_2_1
+/// src/i2p_pex.cpp:34-38, `extension_index`).
+pub const MY_EXTENDED_I2P_PEX: u8 = 9;
 
 // An extension we do not speak has no entry in `m` (libtorrent
 // `bt_peer_connection::write_handshake` lists the loaded plugins only). An
@@ -77,6 +83,12 @@ pub struct PeerExtendedMessageIds {
         skip_serializing_if = "Option::is_none"
     )]
     pub lt_donthave: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "handshake::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub i2p_pex: Option<u8>,
 }
 
 impl PeerExtendedMessageIds {
@@ -87,6 +99,7 @@ impl PeerExtendedMessageIds {
             ut_holepunch: None,
             upload_only: Some(MY_EXTENDED_UPLOAD_ONLY),
             lt_donthave: Some(MY_EXTENDED_LT_DONTHAVE),
+            i2p_pex: None,
         }
     }
 
@@ -94,6 +107,7 @@ impl PeerExtendedMessageIds {
     pub fn ours() -> Self {
         Self {
             ut_holepunch: Some(MY_EXTENDED_UT_HOLEPUNCH),
+            i2p_pex: Some(MY_EXTENDED_I2P_PEX),
             ..Self::my()
         }
     }
@@ -113,6 +127,7 @@ impl PeerExtendedMessageIds {
             ut_holepunch: withdrawn(self.ut_holepunch, earlier.ut_holepunch),
             upload_only: withdrawn(self.upload_only, earlier.upload_only),
             lt_donthave: withdrawn(self.lt_donthave, earlier.lt_donthave),
+            i2p_pex: withdrawn(self.i2p_pex, earlier.i2p_pex),
         }
     }
 
@@ -124,6 +139,7 @@ impl PeerExtendedMessageIds {
             self.ut_holepunch,
             self.upload_only,
             self.lt_donthave,
+            self.i2p_pex,
         ]
         .contains(&Some(id))
     }
@@ -149,6 +165,7 @@ impl PeerExtendedMessageIds {
             ut_holepunch: take(self.ut_holepunch, m.ut_holepunch),
             upload_only: take(self.upload_only, m.upload_only),
             lt_donthave: take(self.lt_donthave, m.lt_donthave),
+            i2p_pex: take(self.i2p_pex, m.i2p_pex),
         }
     }
 }
@@ -159,6 +176,8 @@ pub enum ExtendedMessage<ByteBuf: ByteBufT> {
     UtMetadata(UtMetadata<ByteBuf>),
     UtPex(UtPex<ByteBuf>),
     UtHolepunch(UtHolepunch),
+    /// An I2P peer exchange message (libtorrent RC_2_1 src/i2p_pex.cpp).
+    I2pPex(I2pPex<ByteBuf>),
     /// We only upload the torrent, or no longer only do: one byte, 1 or 0
     /// (libtorrent `bt_peer_connection::write_upload_only`).
     UploadOnly(bool),
@@ -207,6 +226,13 @@ impl<'a> ExtendedMessage<ByteBuf<'a>> {
                     .ok_or(SerializeError::NeedHolepunch)?;
                 out.write_u8(emsg_id)?;
                 m.serialize(&mut out)?;
+            }
+            ExtendedMessage::I2pPex(m) => {
+                let emsg_id = peer_extended_msg_ids()
+                    .i2p_pex
+                    .ok_or(SerializeError::NeedI2pPex)?;
+                out.write_u8(emsg_id)?;
+                bencode_serialize_to_writer(m, &mut out)?;
             }
             ExtendedMessage::UploadOnly(enabled) => {
                 let emsg_id = peer_extended_msg_ids()
@@ -288,6 +314,13 @@ impl<'a> ExtendedMessage<ByteBuf<'a>> {
             MY_EXTENDED_UT_HOLEPUNCH => {
                 Ok(ExtendedMessage::UtHolepunch(UtHolepunch::deserialize(buf)?))
             }
+            // Its length is judged before it is read, and one that is not a
+            // dictionary ends the connection (libtorrent RC_2_1
+            // src/i2p_pex.cpp:205-209, 226-232).
+            MY_EXTENDED_I2P_PEX if buf.len() > ut_pex::MAX_PEX_MESSAGE_LEN => {
+                Err(MessageDeserializeError::PexTooLarge(buf.len()))
+            }
+            MY_EXTENDED_I2P_PEX => Ok(ExtendedMessage::I2pPex(from_bytes_contig(&buf)?)),
             // One byte, nonzero when the peer only uploads; one of another
             // size is ignored (libtorrent `bt_peer_connection::on_extended`,
             // `upload_only_msg`, a packet of 3 bytes).
@@ -555,6 +588,7 @@ mod tests {
             ut_holepunch: Some(0),
             upload_only: Some(3),
             lt_donthave: Some(7),
+            i2p_pex: Some(9),
         });
         assert_eq!(
             first,
@@ -562,6 +596,7 @@ mod tests {
                 ut_pex: Some(1),
                 upload_only: Some(3),
                 lt_donthave: Some(7),
+                i2p_pex: Some(9),
                 ..Default::default()
             }
         );
@@ -577,6 +612,7 @@ mod tests {
                 ut_metadata: Some(2),
                 ut_pex: Some(9),
                 upload_only: Some(3),
+                i2p_pex: Some(9),
                 ..Default::default()
             }
         );
@@ -749,6 +785,66 @@ mod tests {
         assert!(matches!(
             read(b"d5:added6:\x0a\x00\x00\x01\x1a\xe17:unknowni1e1:x3:abce"),
             Ok(1)
+        ));
+    }
+
+    // libtorrent RC_2_1 src/i2p_pex.cpp:195-232: an I2P PEX message is
+    // judged by its length before it is read, one that is not a dictionary
+    // ends the connection, and one under our id on a connection we did not
+    // advertise it on is ignored unread. Ours goes under the peer's id.
+    #[test]
+    fn an_i2p_pex_message_is_judged_read_and_written_as_libtorrent_does() {
+        use super::{MY_EXTENDED_I2P_PEX, i2p_pex::I2pPex};
+        use crate::peer_book::I2pHash;
+        use crate::peer_protocol::Message;
+        let read = |payload: &[u8], advertised: &PeerExtendedMessageIds| {
+            let frame = extended_frame(MY_EXTENDED_I2P_PEX, payload);
+            Message::deserialize_advertised(&frame, &[], None, advertised).map(|(m, _)| match m {
+                Message::Extended(ExtendedMessage::I2pPex(pex)) => Some(pex.added().count()),
+                Message::Extended(ExtendedMessage::NotAdvertised(MY_EXTENDED_I2P_PEX)) => None,
+                other => panic!("{other:?}"),
+            })
+        };
+        let all = PeerExtendedMessageIds::ours();
+        let limit = super::ut_pex::MAX_PEX_MESSAGE_LEN;
+        assert!(matches!(read(&padded_pex(limit), &all), Ok(Some(0))));
+        assert!(matches!(
+            read(&padded_pex(limit + 1), &all),
+            Err(MessageDeserializeError::PexTooLarge(len)) if len == limit + 1
+        ));
+        for malformed in [&b"li1ee"[..], b"i1e", b"\xff", b"d5:added"] {
+            assert!(
+                matches!(
+                    read(malformed, &all),
+                    Err(MessageDeserializeError::Bencode(_))
+                ),
+                "{malformed:?}"
+            );
+        }
+        let mut two = b"d5:added64:".to_vec();
+        two.extend([1; 64]);
+        two.push(b'e');
+        assert!(matches!(read(&two, &all), Ok(Some(2))));
+        let tcp = PeerExtendedMessageIds::my();
+        for payload in [&two[..], b"\xff", &vec![b'x'; limit + 1]] {
+            assert!(matches!(read(payload, &tcp), Ok(None)));
+        }
+
+        let msg = I2pPex::new([I2pHash([5; 32])], []);
+        let msg = Message::Extended(ExtendedMessage::I2pPex(msg.as_borrowed()));
+        let mut out = [0u8; 128];
+        let peer = PeerExtendedMessageIds {
+            i2p_pex: Some(12),
+            ..Default::default()
+        };
+        let len = msg.serialize(&mut out, &|| peer).unwrap();
+        let mut body = b"d5:added32:".to_vec();
+        body.extend([5; 32]);
+        body.extend(b"7:added.f1:\x007:dropped0:e");
+        assert_eq!(&out[..len], &extended_frame(12, &body)[..]);
+        assert!(matches!(
+            msg.serialize(&mut out, &PeerExtendedMessageIds::default),
+            Err(crate::peer_protocol::SerializeError::NeedI2pPex)
         ));
     }
 }
