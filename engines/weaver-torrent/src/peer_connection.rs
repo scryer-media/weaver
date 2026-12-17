@@ -78,9 +78,11 @@ pub trait PeerConnectionHandler {
     /// handshake completed starts with under the policy the connection is
     /// made under: plain under [`EncryptionPolicy::Allow`]
     /// (`torrent_peer::pe_support` starts false), encrypted under
-    /// [`EncryptionPolicy::Prefer`]. A handler that remembers nothing of the
-    /// peer answers `untried`.
-    fn encrypt_outgoing(&self, untried: bool) -> bool {
+    /// [`EncryptionPolicy::Prefer`], and plain under either over a link
+    /// that tries the plain one first (`plain_first`), whose failed plain
+    /// handshake is followed at once by an encrypted one. A handler that
+    /// remembers nothing of the peer answers `untried`.
+    fn encrypt_outgoing(&self, untried: bool, _plain_first: bool) -> bool {
         untried
     }
     /// Whether the torrent holds every piece it wants, so that a dial
@@ -1198,7 +1200,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 },
                 &greeting,
                 &write_buf[..hsz],
-                |untried| self.handler.encrypt_outgoing(untried),
+                |untried, plain_first| self.handler.encrypt_outgoing(untried, plain_first),
                 connect_timeout,
                 handshake_timeout,
                 self.handler.tcp_wants(),

@@ -68,11 +68,11 @@ async fn a_plain_only_torrent_never_takes_a_peer_pex_flags_encrypted() {
     assert!(h.knows("203.0.113.2:6881"));
     assert!(
         h.peers
-            .encrypt_outgoing(sock("203.0.113.1:6881").into(), false)
+            .encrypt_outgoing(sock("203.0.113.1:6881").into(), false, false)
     );
     assert!(
         !h.peers
-            .encrypt_outgoing(sock("203.0.113.2:6881").into(), false)
+            .encrypt_outgoing(sock("203.0.113.2:6881").into(), false, false)
     );
     assert_eq!(skipped(&h), 0);
 }

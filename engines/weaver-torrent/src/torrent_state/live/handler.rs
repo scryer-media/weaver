@@ -44,8 +44,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             .fetch_add(connection_time.as_millis() as u64, Ordering::Relaxed);
     }
 
-    fn encrypt_outgoing(&self, untried: bool) -> bool {
-        self.state.peers.encrypt_outgoing(self.addr, untried)
+    fn encrypt_outgoing(&self, untried: bool, plain_first: bool) -> bool {
+        self.state.peers.encrypt_outgoing(self.addr, untried, plain_first)
     }
 
     fn seeding(&self) -> bool {

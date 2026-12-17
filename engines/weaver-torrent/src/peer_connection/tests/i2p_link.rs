@@ -214,3 +214,39 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     assert!(first.starts_with(PLAIN));
     assert!(extended.windows(8).any(|w| w == b"6:yourip"), "{extended:?}");
 }
+
+// Where the policy lets either handshake go first, an I2P link to a peer
+// with no handshake completed sends the plain one; required encryption
+// still sends MSE. A TCP link is unchanged: plain under Allow, MSE under
+// Prefer (libtorrent `bt_peer_connection::on_connected`,
+// src/bt_peer_connection.cpp:217-222 and 240-270, tries encryption first by
+// `pe_support` over every link but SSL).
+#[tokio::test(start_paused = true)]
+async fn an_i2p_link_tries_the_plain_handshake_first() {
+    const PLAIN: &[u8] = b"\x13BitTorrent protocol";
+    for (policy, plain) in [
+        (EncryptionPolicy::Allow, true),
+        (EncryptionPolicy::Prefer, true),
+        (EncryptionPolicy::Require, false),
+    ] {
+        let (a, b) = FakeI2p::pair();
+        let connection = over_i2p(&a, &b, policy).await;
+        let (first, _) = first_bytes(connection, &b, false).await;
+        assert_eq!(first.starts_with(PLAIN), plain, "{policy:?}");
+    }
+
+    for (policy, plain) in [
+        (EncryptionPolicy::Allow, true),
+        (EncryptionPolicy::Prefer, false),
+    ] {
+        let (tcp, mut dialed) = connection(policy).await;
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let tcp = tokio::spawn(async move { tcp.manage_peer_outgoing(rx).await });
+        let (_, stream) = dialed.recv().await.unwrap();
+        let (mut read, _write) = crate::peer_info_reader::tests::halves(stream);
+        let mut first = vec![0; 68];
+        read.read_exact(&mut first).await.unwrap();
+        tcp.abort();
+        assert_eq!(first.starts_with(PLAIN), plain, "{policy:?}");
+    }
+}

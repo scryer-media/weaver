@@ -880,14 +880,18 @@ impl Peer {
     /// Whether the connection we are making to the peer, its transport just
     /// open where either handshake may be tried, tries the encrypted one;
     /// `untried` says which a peer with no handshake completed starts with
-    /// (see [`crate::EncryptionPolicy::Prefer`]). The next tries the other method unless this one completes its
-    /// handshake, and follows at once when an encrypted one does not, at
-    /// most [`MAX_FAST_RECONNECTS`] times (libtorrent
-    /// `bt_peer_connection::on_connected`, `peer_connection::fast_reconnect`).
-    pub(crate) fn encrypt_outgoing(&mut self, untried: bool) -> bool {
+    /// (see [`crate::EncryptionPolicy::Prefer`]). The next tries the other
+    /// method unless this one completes its handshake, and follows at once
+    /// when an encrypted one does not, at most [`MAX_FAST_RECONNECTS`] times
+    /// (libtorrent `bt_peer_connection::on_connected`,
+    /// `peer_connection::fast_reconnect`). Over a link that tries the plain
+    /// handshake first (`plain_first`) the order is reversed: a plain one
+    /// that does not complete is followed at once by an encrypted one.
+    pub(crate) fn encrypt_outgoing(&mut self, untried: bool, plain_first: bool) -> bool {
         let encrypt = self.encrypt.unwrap_or(untried);
         self.encrypt = Some(!encrypt);
-        self.fast_reconnect = encrypt && self.fast_reconnects < MAX_FAST_RECONNECTS;
+        self.fast_reconnect =
+            encrypt != plain_first && self.fast_reconnects < MAX_FAST_RECONNECTS;
         encrypt
     }
 

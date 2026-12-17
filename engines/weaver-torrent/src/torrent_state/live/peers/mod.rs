@@ -1445,9 +1445,9 @@ impl PeerStates {
     /// Whether the connection being made to the peer at `addr` tries the
     /// encrypted handshake; see [`Peer::encrypt_outgoing`]. Every connection
     /// to the peer asks here, whether it fetches metadata or pieces.
-    pub fn encrypt_outgoing(&self, addr: PeerHandle, untried: bool) -> bool {
+    pub fn encrypt_outgoing(&self, addr: PeerHandle, untried: bool, plain_first: bool) -> bool {
         self.with_peer_mut(addr, "encrypt_outgoing", |peer| {
-            peer.encrypt_outgoing(untried)
+            peer.encrypt_outgoing(untried, plain_first)
         })
         .unwrap_or(untried)
     }

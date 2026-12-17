@@ -1565,7 +1565,7 @@ fn attempt_under(
     peers
         .with_peer_mut(addr.into(), "test", |peer| {
             peer.connect_if_due(at, peers).expect("a due candidate");
-            let encrypted = peer.encrypt_outgoing(untried);
+            let encrypted = peer.encrypt_outgoing(untried, false);
             if let Ends::Completed = ends {
                 // As `PeerConnection` tells it: an encryption handshake once
                 // it is done, a plain one once the peer answered.
@@ -1622,6 +1622,37 @@ async fn a_failed_encrypted_handshake_is_followed_at_once_by_a_plaintext_one() {
     ));
 }
 
+// Over a link that tries the plain handshake first (an I2P stream), the
+// fallback is reversed: a plain handshake that fails is followed at once by
+// an encrypted one, and an encrypted one that fails waits as any failure
+// does. libtorrent tries encryption first by `pe_support` over every link
+// but SSL (`bt_peer_connection::on_connected`).
+#[tokio::test(start_paused = true)]
+async fn over_a_plain_first_link_a_failed_plain_handshake_is_followed_at_once_by_an_encrypted_one() {
+    let peers = make_peer_states();
+    let a = peer_addr(1);
+    peers.add_peer(a, PeerSourceFlag::Tracker);
+    let t0 = Instant::now();
+    let failed = |at| {
+        peers
+            .with_peer_mut(a.into(), "test", |peer| {
+                peer.connect_if_due(at, &peers).expect("a due candidate");
+                let encrypted = peer.encrypt_outgoing(false, true);
+                peers.connection_closed(peer, at, true, false);
+                encrypted
+            })
+            .unwrap()
+    };
+
+    assert!(!failed(t0));
+    assert_eq!(peers.next_candidate(t0), NextCandidate::Due);
+    assert!(failed(t0));
+    assert_eq!(
+        peers.next_candidate(t0),
+        NextCandidate::At(t0 + reconnect_wait(2))
+    );
+}
+
 // libtorrent `peer_list::compare_peer` puts the fewest failures first,
 // then the connection that closed longest ago, a peer never connected
 // to first of all. An encrypted handshake the peer closes counts no
@@ -1654,7 +1685,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
         peers
             .with_peer_mut(addr, "test", |peer| {
                 peer.connect_if_due(t0, &peers).expect("a due candidate");
-                assert!(peer.encrypt_outgoing(false));
+                assert!(peer.encrypt_outgoing(false, false));
                 peers.connection_closed(peer, t0, error.is_failure(), false);
             })
             .unwrap()
@@ -1689,7 +1720,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
 
     peers
         .with_peer_mut(closed.into(), "test", |peer| {
-            assert!(!peer.encrypt_outgoing(false));
+            assert!(!peer.encrypt_outgoing(false, false));
             peer.connecting_to_live(Id20::default(), &peers, ConnectionKind::Tcp);
             peer.handshake_encryption(Encryption::None, &peers);
         })
@@ -1970,7 +2001,7 @@ async fn an_encryption_handshake_that_completed_points_the_peer_back_at_it() {
     peers
         .with_peer_mut(a.into(), "test", |peer| {
             peer.connect_if_due(t0, &peers).expect("a due candidate");
-            assert!(peer.encrypt_outgoing(false));
+            assert!(peer.encrypt_outgoing(false, false));
             peer.outgoing_method_worked(true);
             peers.connection_closed(peer, t0, true, false);
         })
@@ -2017,7 +2048,7 @@ async fn a_connection_that_asks_nothing_toggles_nothing() {
         peers.next_candidate(t0 + reconnect_wait(1)),
         NextCandidate::At(t0 + reconnect_wait(1) + reconnect_wait(2))
     );
-    let tried = peers.with_peer_mut(a.into(), "test", |peer| peer.encrypt_outgoing(false));
+    let tried = peers.with_peer_mut(a.into(), "test", |peer| peer.encrypt_outgoing(false, false));
     assert_eq!(tried, Some(false), "still plain first, as a new peer");
 }
 
@@ -2112,7 +2143,7 @@ async fn a_handshake_the_peer_opened_leaves_which_one_ours_try_alone() {
         peers.with_peer_mut(addr.into(), "test", |peer| {
             peers.connection_closed(peer, Instant::now(), false, false)
         });
-        assert!(!peers.encrypt_outgoing(addr.into(), false), "{addr}");
+        assert!(!peers.encrypt_outgoing(addr.into(), false, false), "{addr}");
     }
 }
 

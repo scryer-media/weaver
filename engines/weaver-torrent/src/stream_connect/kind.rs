@@ -79,6 +79,13 @@ pub struct Capabilities {
     /// (`yourip`); libtorrent 2.0 sends none on an I2P socket
     /// (src/bt_peer_connection.cpp:2455-2459).
     pub sends_yourip: bool,
+    /// Where the encryption policy lets either handshake go first, an
+    /// outgoing connection over it tries the plain one first, and the
+    /// encrypted one only after a plain one failed. libtorrent 2.0 tries
+    /// either by `torrent_peer::pe_support` over every socket but SSL
+    /// (src/bt_peer_connection.cpp:217-222); Weaver tries plain first over
+    /// a transport that already encrypts end to end and hides the peer.
+    pub plain_first: bool,
 }
 
 /// One `T` for each connection kind, indexed by kind: a kind added to the
@@ -185,11 +192,13 @@ const IP: Capabilities = Capabilities {
     handshake_factor: 1,
     connect_extra: Duration::ZERO,
     sends_yourip: true,
+    plain_first: false,
 };
 
 // An I2P stream is reached by destination, not address. The encryption
 // policy applies to it as to TCP: libtorrent 2.0 turns MSE off only for SSL
-// sockets (src/bt_peer_connection.cpp:217-222).
+// sockets (src/bt_peer_connection.cpp:217-222). Where the policy leaves the
+// choice open, the plain handshake goes first.
 const I2P: Row = Row {
     names: Names {
         key: "i2p",
@@ -208,6 +217,7 @@ const I2P: Row = Row {
         handshake_factor: 4,
         connect_extra: Duration::from_secs(20),
         sends_yourip: false,
+        plain_first: true,
     },
     listen_task: "i2p_listen",
     listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
@@ -232,6 +242,7 @@ const RTC: Row = Row {
         handshake_factor: 1,
         connect_extra: Duration::ZERO,
         sends_yourip: false,
+        plain_first: false,
     },
     listen_task: "rtc_listen",
     listen_span: |parent, addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "rtc_listen", ?addr, tls),
@@ -383,9 +394,10 @@ mod tests {
     // TCP and uTP may be dialed from an address alone, run over IP, and are
     // encrypted by no transport of their own; only uTP connects from its
     // listening port and earns the uTP PEX flag. An I2P link has no address,
-    // takes the encryption policy as TCP does, and is given four times the
-    // time and 20 more seconds to connect; a WebRTC link is encrypted by its
-    // transport.
+    // takes the encryption policy as TCP does but tries the plain handshake
+    // first where the policy leaves the choice open, and is given four times
+    // the time and 20 more seconds to connect; a WebRTC link is encrypted by
+    // its transport.
     #[test]
     fn each_kinds_capabilities() {
         let caps: Vec<_> = [
@@ -408,6 +420,7 @@ mod tests {
             handshake_factor: 1,
             connect_extra: Duration::ZERO,
             sends_yourip: true,
+            plain_first: false,
         };
         let hostless = Capabilities {
             dialable: false,
@@ -428,6 +441,7 @@ mod tests {
                     timeout_factor: 4,
                     handshake_factor: 4,
                     connect_extra: Duration::from_secs(20),
+                    plain_first: true,
                     ..hostless
                 },
                 Capabilities {
