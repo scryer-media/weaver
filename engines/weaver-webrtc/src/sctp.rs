@@ -24,6 +24,9 @@ use wire::*;
 
 /// SCTP plaintext bytes, including the common header and any padding.
 pub const MTU: usize = 1152;
+// 1408 + 37 DTLS + 8 UDP + 40 IPv6 = 1493 bytes. A caller that
+// supplies only the base buffer continues sending at the base size.
+pub(crate) const PROBE_MTU: usize = 1408;
 const MIN_GRANT: usize = 64 * 1024;
 const MAX_WINDOW: usize = 1024 * 1024;
 const MAX_PIECES: usize = 4096;
@@ -225,7 +228,7 @@ impl Association {
         self.state
     }
 
-    /// Keep in-flight data and the conservative MTU across a change of path.
+    /// Retain each outstanding chunk but forget the old path's packet size.
     pub fn path_changed(&mut self) {
         self.tx.new_path();
     }

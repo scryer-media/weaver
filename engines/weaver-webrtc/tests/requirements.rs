@@ -309,7 +309,12 @@ const SCTP: &[Requirement] = &[
     (
         "8261 §§4, 6.2, 8831 §5",
         "Discover a path MTU without depending on ICMP",
-        Gap("A fixed conservative send size does not exercise padded path probes"),
+        Unit("data_probe_grows_only_the_confirmed_path_and_retries_at_base_size"),
+    ),
+    (
+        "8261 §§4, 6.2",
+        "Never count a retransmission at the base size as proof of a larger path",
+        Unit("lost_probe_does_not_enable_large_datagrams"),
     ),
     (
         "9260 §6.4",
@@ -430,6 +435,11 @@ const SCTP: &[Requirement] = &[
         "9260 §6",
         "Preserve a stream through sequence wrap over a 1 GiB echo",
         Explicit("gigabyte_echo"),
+    ),
+    (
+        "Plan §13 phase 3",
+        "Echo a GiB byte for byte with every twentieth datagram lost, including ICE and DTLS",
+        Explicit("encrypted_gigabyte_echo_with_five_percent_loss"),
     ),
     (
         "9260 §6.2",

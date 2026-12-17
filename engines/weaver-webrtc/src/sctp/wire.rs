@@ -14,6 +14,7 @@ pub(super) const INIT_ACK: u8 = 2;
 pub(super) const SACK: u8 = 3;
 pub(super) const HEARTBEAT: u8 = 4;
 pub(super) const HEARTBEAT_ACK: u8 = 5;
+pub(super) const PAD: u8 = 0x84;
 pub(super) const ABORT: u8 = 6;
 pub(super) const SHUTDOWN: u8 = 7;
 pub(super) const SHUTDOWN_ACK: u8 = 8;
@@ -66,19 +67,25 @@ impl Header {
     /// The body starts at byte 16. The writer has already checked its bound.
     pub fn finish(self, out: &mut [u8], kind: u8, flags: u8, body_len: usize) -> usize {
         let n = (16 + body_len).next_multiple_of(4);
-        put16(out, 0, self.source);
-        put16(out, 2, self.destination);
-        put32(out, 4, if kind == INIT { 0 } else { self.tag });
-        out[8..12].fill(0);
         out[12] = kind;
         out[13] = flags;
         put16(out, 14, (body_len + 4) as u16);
         out[16 + body_len..n].fill(0);
-        if !self.zero || matches!(kind, INIT | COOKIE_ECHO) {
-            let bytes = crc(&out[..n]);
-            out[8..12].copy_from_slice(&bytes);
-        }
+        self.finish_packet(&mut out[..n]);
         n
+    }
+
+    /// Compute the common header once, over all the chunks in the packet.
+    pub fn finish_packet(self, packet: &mut [u8]) {
+        let kind = packet[12];
+        put16(packet, 0, self.source);
+        put16(packet, 2, self.destination);
+        put32(packet, 4, if kind == INIT { 0 } else { self.tag });
+        packet[8..12].fill(0);
+        if !self.zero || matches!(kind, INIT | COOKIE_ECHO) {
+            let bytes = crc(packet);
+            packet[8..12].copy_from_slice(&bytes);
+        }
     }
 
     pub fn accepts(self, packet: &mut [u8], local_tag: u32, allow_zero: bool) -> bool {
@@ -345,7 +352,7 @@ impl<'a> Chunk<'a> {
             FORWARD_TSN if b.len() >= 4 && b.len().is_multiple_of(4) => {
                 Self::Forward(Tsn(u32_at(b, 0)), &b[4..])
             }
-            DATA..=SHUTDOWN_COMPLETE | FORWARD_TSN => Self::Ignore,
+            DATA..=SHUTDOWN_COMPLETE | FORWARD_TSN | PAD => Self::Ignore,
             _ => Self::Unknown(raw),
         }
     }

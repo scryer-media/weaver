@@ -470,6 +470,67 @@ fn next_packet(a: &mut Association, now: Instant) -> Option<Vec<u8>> {
 }
 
 #[test]
+fn data_probe_grows_only_the_confirmed_path_and_retries_at_base_size() {
+    for zero in [false, true] {
+        let now = Instant::now();
+        let (mut a, mut b) = pair(now, true);
+        a.header.zero = zero;
+        let payload = Bytes::from(vec![0x52; 8192]);
+        assert!(a.write(payload.clone()).is_none());
+        let mut buf = [0; 1500];
+        let n = a.transmit(&mut buf, now).unwrap();
+        assert_eq!(n, 1408);
+        // Pion discards a packet containing an unrecognized PAD chunk.
+        assert_eq!(buf[MTU], DATA);
+        assert_eq!(usize::from(u16_at(&buf, MTU + 2)), n - MTU);
+        b.receive(&mut buf[..n], now);
+        let at = now + Duration::from_millis(20);
+        assert_eq!(transfer(&mut b, &mut a, at)[12], SACK);
+        let n = a.transmit(&mut buf, at).unwrap();
+        assert_eq!(n, 1408);
+        assert_eq!(buf[MTU], DATA);
+        let first = u32_at(&buf, 16);
+        let second = u32_at(&buf, MTU + 4);
+        assert_eq!(second, first.wrapping_add(1));
+        // The larger datagram is lost. Both TSNs must still be independently
+        // recoverable on a smaller path, with exactly the original payload.
+        a.path_changed();
+        let mut at = a.deadline().unwrap();
+        a.timeout(at);
+        for tsn in [first, second] {
+            let n = a.transmit(&mut buf, at).unwrap();
+            assert!(n <= MTU);
+            assert_eq!(u32_at(&buf, 16), tsn);
+            b.receive(&mut buf[..n], at);
+            at += Duration::from_millis(20);
+            assert_eq!(transfer(&mut b, &mut a, at)[12], SACK);
+        }
+        let got: Vec<u8> = std::iter::from_fn(|| b.read()).flatten().collect();
+        assert_eq!(got, payload[..2 * (1408 - 44)]);
+        let n = a.transmit(&mut buf, at).unwrap();
+        assert_eq!(n, 1408);
+        assert_eq!(buf[MTU], DATA);
+    }
+}
+
+#[test]
+fn lost_probe_does_not_enable_large_datagrams() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![1; 8192])).is_none());
+    let mut buf = [0; 1500];
+    assert_eq!(a.transmit(&mut buf, now), Some(1408));
+    let retry = a.deadline().unwrap();
+    a.timeout(retry);
+    assert_eq!(a.transmit(&mut buf, retry), Some(MTU));
+    b.receive(&mut buf[..MTU], retry);
+    let ack = retry + Duration::from_millis(20);
+    assert_eq!(transfer(&mut b, &mut a, ack)[12], SACK);
+    assert_eq!(a.transmit(&mut buf, ack), Some(1408 - MTU + 12));
+    assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
+}
+
+#[test]
 fn recovery_whole_window_one_expiry() {
     let now = Instant::now();
     let (mut a, mut b) = pair(now, true);

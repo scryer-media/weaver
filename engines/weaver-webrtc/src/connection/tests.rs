@@ -158,6 +158,76 @@ fn ipv6_candidates_keep_consent_and_carry_encrypted_data() {
 }
 
 #[test]
+#[ignore = "explicit, 1 GiB over the encrypted channel with 5% datagram loss"]
+fn encrypted_gigabyte_echo_with_five_percent_loss() {
+    const TOTAL: usize = 1 << 30;
+    let mut net = Network::new(false);
+    net.open();
+    let block = Bytes::from((0..MIN_GRANT).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+    let mut pending = None;
+    let (mut sent, mut read, mut packets, mut lost) = (0usize, 0usize, 0usize, 0usize);
+    let mut buf = Vec::with_capacity(1500);
+    let mut large = false;
+    while read < TOTAL {
+        assert_eq!(net.a.state(), State::Open, "echo stopped at {read}");
+        assert_eq!(net.b.state(), State::Open, "echo stopped at {read}");
+        if sent < TOTAL {
+            let data = block.slice(sent % block.len()..);
+            sent += data.len() - net.a.write(data).map_or(0, |rest| rest.len());
+        }
+        while let Some(bytes) = pending.take().or_else(|| net.b.read()) {
+            pending = net.b.write(bytes);
+            if pending.is_some() {
+                break;
+            }
+        }
+        let before = packets;
+        for reverse in [false, true] {
+            let (sender, receiver, from, to) = if reverse {
+                (&mut net.b, &mut net.a, net.from_b, net.from_a)
+            } else {
+                (&mut net.a, &mut net.b, net.from_a, net.from_b)
+            };
+            while let Some(addr) = sender
+                .check(&mut buf, net.now)
+                .or_else(|| sender.transmit(&mut buf, net.now))
+            {
+                assert_eq!(addr, to);
+                assert!(buf.len() <= 1500);
+                large |= buf.len() > 1408;
+                packets += 1;
+                if packets.is_multiple_of(20) {
+                    lost += 1;
+                } else {
+                    receiver.receive(&mut buf, from, net.now);
+                }
+            }
+        }
+        while let Some(bytes) = net.a.read() {
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let start = read % block.len();
+                let n = rest.len().min(block.len() - start);
+                assert_eq!(&rest[..n], &block[start..start + n]);
+                read += n;
+                rest = &rest[n..];
+            }
+        }
+        if packets == before {
+            net.advance();
+        } else {
+            net.now += Duration::from_millis(1);
+            net.a.timeout(net.now);
+            net.b.timeout(net.now);
+        }
+    }
+    assert_eq!((sent, read), (TOTAL, TOTAL));
+    assert_eq!(lost, packets / 20);
+    assert!(large && lost > 0);
+    assert!(net.a.counters().retransmissions > 0 && net.b.counters().retransmissions > 0);
+}
+
+#[test]
 fn connection_recovers_from_loss_reordering_and_duplication() {
     let mut net = Network::new(true);
     // Discard one connectivity check and the first ClientHello on the same

@@ -4,7 +4,7 @@
 //! One destination, one reliable stream. Keep gap-acked chunks until the
 //! cumulative acknowledgement passes them, since the receiver may renege.
 
-use super::{Duration, Instant, MAX_PIECES, MAX_WINDOW, MIN_GRANT, MTU, Tsn, wire::*};
+use super::{Duration, Instant, MAX_PIECES, MAX_WINDOW, MIN_GRANT, MTU, PROBE_MTU, Tsn, wire::*};
 use bytes::Bytes;
 use std::collections::VecDeque;
 
@@ -35,17 +35,32 @@ struct Piece {
 }
 
 impl Piece {
-    fn encode(&self, out: &mut [u8], tsn: Tsn, header: Header) -> usize {
-        put32(out, 16, tsn.0);
-        put16(out, 20, self.sid);
-        put16(out, 22, self.ssn);
-        put32(out, 24, self.ppid);
-        out[28..28 + self.bytes.len()].copy_from_slice(&self.bytes);
-        header.finish(out, DATA, self.flags, 12 + self.bytes.len())
+    fn encode(&self, out: &mut [u8], tsn: Tsn) -> usize {
+        let len = 16 + self.bytes.len();
+        let padded = len.next_multiple_of(4);
+        out[0] = DATA;
+        out[1] = self.flags;
+        put16(out, 2, len as u16);
+        put32(out, 4, tsn.0);
+        put16(out, 8, self.sid);
+        put16(out, 10, self.ssn);
+        put32(out, 12, self.ppid);
+        out[16..len].copy_from_slice(&self.bytes);
+        out[len..padded].fill(0);
+        padded
     }
 }
 
+#[derive(Clone, Copy)]
+enum PacketSize {
+    Untried,
+    Pending(Tsn),
+    Large,
+    Base,
+}
+
 struct Path {
+    size: PacketSize,
     cwnd: usize,
     threshold: usize,
     partial: usize,
@@ -58,6 +73,7 @@ struct Path {
 impl Path {
     fn new() -> Self {
         Self {
+            size: PacketSize::Untried,
             cwnd: INITIAL_CWND,
             threshold: MAX_WINDOW,
             partial: 0,
@@ -236,8 +252,33 @@ impl Sender {
             if index == 0 {
                 self.deadline = Some(now + self.path.rto);
             }
-            return Some(piece.encode(out, tsn, header));
+            // Retries always fit the original path. A retry makes the
+            // probe's ACK ambiguous, and a smaller path may have taken over.
+            if index >= self.old_path && !matches!(self.path.size, PacketSize::Untried) {
+                self.path.size = PacketSize::Base;
+            }
+            let n = 12 + piece.encode(&mut out[12..], tsn);
+            header.finish_packet(&mut out[..n]);
+            return Some(n);
         }
+
+        let bulk = self.unsent >= 4 * MTU;
+        let mut n = 12 + self.fresh(&mut out[12..MTU], now)?;
+        // Probe using two independently recoverable DATA chunks. A
+        // cumulative ACK covering the second proves the whole packet arrived.
+        // A narrow path can always take each retransmission on its own.
+        let probing = matches!(self.path.size, PacketSize::Untried) && bulk && n == MTU;
+        if out.len() >= PROBE_MTU && (probing || matches!(self.path.size, PacketSize::Large)) {
+            n += self.fresh(&mut out[n..PROBE_MTU], now).unwrap_or(0);
+            if probing && n == PROBE_MTU {
+                self.path.size = PacketSize::Pending(self.last);
+            }
+        }
+        header.finish_packet(&mut out[..n]);
+        Some(n)
+    }
+
+    fn fresh(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
         if self.pieces.len() >= MAX_PIECES || self.flight >= self.path.cwnd {
             return None;
         }
@@ -249,7 +290,7 @@ impl Sender {
         } else {
             self.window.saturating_sub(self.flight)
         };
-        let len = msg.bytes.len().min(PAYLOAD).min(room);
+        let len = msg.bytes.len().min(PAYLOAD).min(room).min(out.len() - 16);
         if len == 0 {
             return None;
         }
@@ -281,7 +322,7 @@ impl Sender {
         self.unsent -= len;
         self.flight += len;
         self.last = self.last.next();
-        let n = piece.encode(out, self.last, header);
+        let n = piece.encode(out, self.last);
         if self.pieces.is_empty() {
             self.deadline = Some(now + self.path.rto);
         }
@@ -303,6 +344,11 @@ impl Sender {
             .map_or(0, |b| usize::from(u16_at(b, 2)));
         if high > self.pieces.len() - count {
             return Ok(());
+        }
+        if let PacketSize::Pending(probe) = self.path.size
+            && probe.offset(self.cumulative) <= count
+        {
+            self.path.size = PacketSize::Large;
         }
         let before = self.flight;
         let mut acked = 0;

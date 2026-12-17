@@ -601,7 +601,7 @@ impl Live {
         if !self.dtls.is_connected() {
             return Ok(None);
         }
-        out.resize(dtls::HEADROOM + sctp::MTU, 0);
+        out.resize(dtls::HEADROOM + sctp::PROBE_MTU, 0);
         let Some(n) = self
             .association
             .transmit(&mut out[dtls::HEADROOM..], self.now)
