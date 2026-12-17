@@ -639,6 +639,48 @@ async fn backoff_grows_with_each_failure() {
     leg.shutdown().await;
 }
 
+// A router that ends each session as it comes up is asked for the first
+// replacement at once, and waits for each one in a row after it. A session
+// that lasted, or one the leg let go itself, starts that over.
+#[tokio::test(start_paused = true)]
+async fn sessions_the_router_cuts_short_back_off() {
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    let cut = async || {
+        bridge.drop_sessions();
+        leg.session_ended().await;
+    };
+    leg.prepare().await.unwrap();
+    cut().await;
+    leg.prepare().await.unwrap();
+    assert_eq!(connects(&bridge), 2);
+
+    for in_a_row in 1..=2 {
+        cut().await;
+        let before = connects(&bridge);
+        assert!(leg.prepare().await.is_err());
+        tokio::time::advance(retry(in_a_row) / 2).await;
+        assert!(leg.prepare().await.is_err());
+        assert_eq!(connects(&bridge), before);
+        tokio::time::advance(retry(in_a_row) / 2).await;
+        leg.prepare().await.unwrap();
+        assert_eq!(connects(&bridge), before + 1);
+    }
+
+    // One that lasted is replaced at once, and so is the next cut short.
+    tokio::time::advance(SESSION_RETRY_FIRST).await;
+    for _ in 0..2 {
+        cut().await;
+        leg.prepare().await.unwrap();
+    }
+    // The leg's own closes are never counted.
+    for _ in 0..3 {
+        leg.retire().await;
+        leg.prepare().await.unwrap();
+    }
+    leg.shutdown().await;
+}
+
 #[tokio::test]
 async fn shutdown_closes_the_session_for_good() {
     let bridge = SamBridgeDouble::new();

@@ -60,7 +60,9 @@ pub(crate) const SESSION_CREATING: &str = "the router is still building the I2P 
 
 /// The wait before a session is asked for again after one failed to come
 /// up. It doubles with each failure in a row, to ten times this, and starts
-/// over once a session is up.
+/// over once a session is up. A session the router ends within this long of
+/// coming up is replaced at once the first time; each one in a row after it
+/// is waited for as a failure is.
 pub const SESSION_RETRY_FIRST: Duration = Duration::from_secs(5);
 
 /// The wait before a listener asks again after an accept failed. It doubles
@@ -130,9 +132,33 @@ struct Life {
     retry_at: Option<Instant>,
     // Why the last attempt failed, for every caller that waited on it.
     last: Option<TunnelError>,
+    // When the last session came up, until the next is asked for; none once
+    // the leg ended that session itself.
+    up_at: Option<Instant>,
+    // The sessions in a row the router ended within SESSION_RETRY_FIRST.
+    cut_short: u32,
     // The attempt in flight, owned by the leg and not by any caller, so a
     // caller that gives up never abandons it.
     creating: Option<AbortHandle>,
+}
+
+impl Life {
+    // Called as the next session is wanted. A router that ends each session
+    // as it comes up is not asked for another at the pace it ends them.
+    fn count_cut_short(&mut self, now: Instant) {
+        let Some(up_at) = self.up_at.take() else {
+            return;
+        };
+        if now.saturating_duration_since(up_at) >= SESSION_RETRY_FIRST {
+            self.cut_short = 0;
+            return;
+        }
+        self.cut_short = self.cut_short.saturating_add(1);
+        if self.cut_short > 1 {
+            self.retry_at =
+                Some(now + crate::pipe::cooldown_from(SESSION_RETRY_FIRST, self.cut_short - 1));
+        }
+    }
 }
 
 // Why one SESSION CREATE did not come up: the bridge was not reached, or
@@ -431,6 +457,7 @@ impl Shared {
                     if waited && let Some(error) = &life.last {
                         return Err(error.clone());
                     }
+                    life.count_cut_short(Instant::now());
                     // A session that failed to come up is not asked for
                     // again until its cooldown has passed; until then
                     // prepare fails at once, unsent.
@@ -465,7 +492,11 @@ impl Shared {
         life.creating = None;
         match result {
             Ok(session) if !self.shut.load(Ordering::Acquire) => {
-                *life = Life::default();
+                *life = Life {
+                    up_at: Some(Instant::now()),
+                    cut_short: life.cut_short,
+                    ..Life::default()
+                };
                 tracing::info!(
                     bridge = %self.describe(),
                     destination = ?session.me.hash(),
@@ -832,6 +863,8 @@ impl TunnelProvider for I2pTunnelProvider {
     async fn retire_unused(&self) -> bool {
         let unused = Arc::strong_count(&self.shared.users) == 1;
         if unused {
+            // The leg's own doing: not a session the router cut short.
+            lock(&self.shared.life).up_at = None;
             self.shared.close();
         }
         unused
