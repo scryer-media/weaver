@@ -1956,6 +1956,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         connected: weaver_server_core::torrents::metrics::ConnectedPeers {
             tcp: 4,
             utp: 2,
+            i2p: 0,
             seeders: 3,
         },
         piece_steals: 8,
@@ -1966,7 +1967,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
                 DiskOp, DiskOpSnapshot, DiskStatsSnapshot, SocketSnapshot, Transport,
             };
             let mut disk = DiskStatsSnapshot {
-                upload_read_blocks: [64, 32],
+                upload_read_blocks: [64, 32, 0, 0],
                 permit_acquisitions: 50,
                 permit_waits: 7,
                 permit_wait_nanos: 250_000_000,

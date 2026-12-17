@@ -214,6 +214,28 @@ pub(crate) trait PeerTransport: Send + Sync {
     fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>>;
 }
 
+/// A transport the session has none of: it reaches no peer.
+#[derive(Debug)]
+pub(super) struct Absent;
+
+impl PeerTransport for Absent {
+    fn may_dial(&self, _to: PeerHandle, _transports: Transports) -> bool {
+        false
+    }
+
+    fn ready(&self) -> bool {
+        false
+    }
+
+    fn room(&self) -> bool {
+        false
+    }
+
+    fn dial<'a>(&'a self, _to: PeerHandle, _tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 /// TCP, through the route's factory.
 #[derive(Debug)]
 pub(super) struct TcpDialer {
@@ -712,6 +734,7 @@ mod tests {
                         ConnectionKind::Utp => {
                             Error::UtpConnect(weaver_utp::Error::StResetReceived)
                         }
+                        ConnectionKind::I2p | ConnectionKind::Rtc => Error::ConnectDisabled,
                     })?;
                 let (read, write) = halves(tokio::io::duplex(64).0);
                 Ok(Some(Link::new(
@@ -767,6 +790,7 @@ mod tests {
                 |kind| match kind {
                     ConnectionKind::Tcp => &self.tcp as &dyn PeerTransport,
                     ConnectionKind::Utp => &self.utp,
+                    ConnectionKind::I2p | ConnectionKind::Rtc => &super::Absent,
                 },
                 |kind| Tally {
                     stat: &self.stats[kind as usize],
@@ -1108,6 +1132,7 @@ mod tests {
             |kind| match kind {
                 ConnectionKind::Tcp => &tcp as &dyn PeerTransport,
                 ConnectionKind::Utp => &utp,
+                ConnectionKind::I2p | ConnectionKind::Rtc => &super::Absent,
             },
             |kind| Tally {
                 stat: &rig.stats[kind as usize],

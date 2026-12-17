@@ -518,7 +518,7 @@ impl Closing {
     // What carries the connection, once its handshake said.
     fn transport(&self) -> Option<Transport> {
         let at = usize::from(self.transport.load(Ordering::Relaxed)).checked_sub(1)?;
-        Transport::ALL.get(at).copied()
+        Transport::EVERY.get(at).copied()
     }
 }
 
@@ -1408,7 +1408,7 @@ struct Handler {
 impl Handler {
     fn transport(&self) -> Option<Transport> {
         let at = usize::from(self.transport.load(Ordering::Relaxed)).checked_sub(1)?;
-        Transport::ALL.get(at).copied()
+        Transport::EVERY.get(at).copied()
     }
 
     /// A peer named its DHT node: the DHT pings it and adds it on reply

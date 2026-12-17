@@ -357,7 +357,8 @@ impl Drop for Unended<'_> {
         }
     }
 }
-/// Outgoing connections: attempts by kind and family, and handshakes.
+/// Outgoing connections: attempts by kind and family, and handshakes. Only
+/// a kind over IP has a family: a link of another kind counts in neither.
 #[derive(Debug, Default)]
 pub struct ConnectStatsAtomic {
     pub kinds: ByKind<PerFamilyAtomic>,
@@ -391,9 +392,14 @@ impl serde::Serialize for ConnectStatsSnapshot {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
+        let over_ip = || {
+            self.kinds
+                .iter()
+                .filter(|(kind, _)| kind.capabilities().over_ip)
+        };
         let mut out =
-            serializer.serialize_struct("ConnectStatsSnapshot", ConnectionKind::COUNT + 1)?;
-        for (kind, family) in self.kinds.iter() {
+            serializer.serialize_struct("ConnectStatsSnapshot", over_ip().count() + 1)?;
+        for (kind, family) in over_ip() {
             out.serialize_field(kind.names().key, family)?;
         }
         out.serialize_field("encryption", &self.encryption)?;
@@ -711,6 +717,7 @@ impl StreamConnector {
         let noted = |kind| match kind {
             ConnectionKind::Tcp => &self.tcp as &dyn PeerTransport,
             ConnectionKind::Utp => &utp,
+            ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
         };
         match plan_of(
             order.unwrap_or(self.dial_orders().downloading),
@@ -728,6 +735,7 @@ impl StreamConnector {
                 let dialers = |kind| match kind {
                     ConnectionKind::Tcp => &tcp as &dyn PeerTransport,
                     ConnectionKind::Utp => &utp,
+                    ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
                 };
                 dial::race(DialPlan::UTP_FIRST, dialers, tally, to, transports, wants).await
             }

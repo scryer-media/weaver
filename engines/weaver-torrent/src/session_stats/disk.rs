@@ -416,7 +416,7 @@ mod tests {
         // Another kind of call is counted apart.
         assert_eq!(stats.snapshot().ops[DiskOp::PieceWrite.index()].calls, 0);
         stats.upload_read(Transport::Tcp, 32);
-        assert_eq!(stats.snapshot().upload_read_blocks, [32, 0]);
+        assert_eq!(stats.snapshot().upload_read_blocks, [32, 0, 0, 0]);
     }
 
     // Calls of one file that follow one another are not counted; one that
