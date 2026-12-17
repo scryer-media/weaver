@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // A schema of its own for `test_name` on the server WEAVER_TEST_POSTGRES_URL
 // names, as (admin pool, schema, URL of the schema); none when it names none.
-// The one place a test outside this module opens a PostgreSQL connection.
 pub async fn create_postgres_test_schema(
     test_name: &str,
 ) -> Option<(sqlx::PgPool, String, String)> {
@@ -23,12 +22,8 @@ pub async fn create_postgres_test_schema(
         .unwrap()
         .as_nanos();
     let schema = format!("weaver_test_{test_name}_{}_{}", std::process::id(), suffix);
-    crate::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url).await;
-    let admin_pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&base_url)
-        .await
-        .unwrap();
+    let admin_pool = connect_admin(&base_url).await;
+    crate::persistence::test_postgres::ensure_pg_trgm_in_public(&admin_pool).await;
     execute_schema_ddl(
         &admin_pool,
         format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
@@ -38,6 +33,16 @@ pub async fn create_postgres_test_schema(
 
     let target_url = postgres_url_for_schema(&base_url, &schema);
     Some((admin_pool, schema, target_url))
+}
+
+// One connection to the test server database `url` names. The one place a test
+// outside this module opens a PostgreSQL connection.
+pub async fn connect_admin(url: &str) -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(url)
+        .await
+        .unwrap()
 }
 
 pub async fn execute_schema_ddl(pool: &sqlx::PgPool, sql: String) {

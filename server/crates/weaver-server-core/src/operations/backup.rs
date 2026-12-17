@@ -71,12 +71,12 @@ async fn open_postgres_backup_test_db(test_name: &str) -> Option<(Database, sqlx
         std::process::id(),
         suffix
     );
-    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url).await;
     let admin = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&base_url)
         .await
         .unwrap();
+    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&admin).await;
     let create = format!("CREATE SCHEMA {schema}");
     crate::persistence::sql_runtime::SqlRuntime::execute(
         crate::persistence::sql_runtime::StoreDatastore::Postgres {

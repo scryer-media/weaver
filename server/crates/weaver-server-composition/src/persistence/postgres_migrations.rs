@@ -294,12 +294,12 @@ mod tests {
             .unwrap()
             .as_nanos();
         let schema = format!("weaver_mig_test_{}_{}", std::process::id(), suffix);
-        crate::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url).await;
         let admin_pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect(&base_url)
             .await
             .unwrap();
+        crate::persistence::test_postgres::ensure_pg_trgm_in_public(&admin_pool).await;
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin_pool)
             .await

@@ -700,12 +700,12 @@ async fn open_postgres_usage_test_db(
         .unwrap()
         .as_nanos();
     let schema = format!("weaver_usage_{test_name}_{}_{suffix}", std::process::id());
-    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url).await;
     let admin = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&base_url)
         .await
         .unwrap();
+    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&admin).await;
     let admin = StoreDatastore::Postgres { pool: admin };
     SqlRuntime::execute(admin.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
         .await
