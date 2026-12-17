@@ -418,7 +418,7 @@ async fn a_magnets_metadata_lands_whole() {
     assert_eq!(row.name, "magnet");
     assert_eq!(
         row.storage_dir.as_deref(),
-        Some(&*rig.dir.path().join("complete/magnet").to_string_lossy())
+        Some(&*rig.dir.path().join("complete").join("magnet").to_string_lossy())
     );
     assert_eq!(
         rig.db.torrent_file_priorities(magnet).unwrap(),
