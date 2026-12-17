@@ -495,6 +495,20 @@ fn staged(instance: &Instance, id: u64) -> bool {
     std::fs::read_dir(staging).is_ok_and(|mut entries| entries.next().is_some())
 }
 
+// The files a paused job staged are gone, so it needs room for all its
+// staging again however far it got before the pause.
+fn unstage(instance: &Instance, id: u64) {
+    let staging = crate::files::staging_dir(&instance.intermediate(), id);
+    for entry in std::fs::read_dir(staging).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
 fn memory_db() -> Database {
     Database::open_in_memory().unwrap()
 }
@@ -1391,6 +1405,7 @@ async fn a_resumed_job_short_of_room_on_its_disk_does_not_hold_back_a_new_one() 
     server.open();
     wait_status(&service, older.id, UploadStatus::Paused).await;
     service.shutdown().await;
+    unstage(&instance, older.id);
 
     // The folder the older job recorded lies on a disk with no room; the
     // intermediate root now lies on one with plenty.
@@ -1454,6 +1469,7 @@ async fn room_on_any_disk_a_job_waits_on_wakes_the_queue() {
     server.open();
     wait_status(&service, older.id, UploadStatus::Paused).await;
     service.shutdown().await;
+    unstage(&instance, older.id);
 
     // The folder the older job recorded lies on the complete root's disk,
     // which stays full; the intermediate root moves to a disk that is full
