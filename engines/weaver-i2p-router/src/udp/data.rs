@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! One SSU2 session, after authentication. Packet numbers are directional.
+//! Only the handshake may retransmit ciphertext: every retry here goes
+//! through the same allocator as fresh data and control packets.
+
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use weaver_i2p_proto::{
+    i2np::{Header, Message},
+    ssu2::packet::{self, Block},
+};
+
+use crate::budget::{Budget, Charge, Class};
+
+mod ack;
+mod assemble;
+mod send;
+#[cfg(test)]
+mod tests;
+
+use ack::Receiver;
+use assemble::Assembler;
+use send::Sender;
+
+// IPv6 minimum path MTU less the IP and UDP headers. The caller also
+// enforces the family minimum and the peer's advertised MTU.
+const MIN_UDP: usize = 1280 - 48;
+const MAX_UDP: usize = packet::MAX_PACKET;
+const OVERHEAD: usize = 16 + 16; // short header and tag
+const MAX_MESSAGE: usize = 65535;
+const MAX_LIFETIME_MS: u64 = 3 * 60_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid UDP payload limit")]
+    Limit,
+    #[error("SSU2 session packet numbers exhausted")]
+    Exhausted,
+    #[error("duplicate or old SSU2 packet")]
+    Replay,
+    #[error("invalid SSU2 block")]
+    Block,
+    #[error("invalid or expired I2NP message")]
+    Message,
+    #[error("SSU2 send queue full")]
+    Full,
+    #[error("SSU2 retransmissions exhausted")]
+    Timeout,
+    #[error(transparent)]
+    Budget(#[from] crate::budget::Error),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Output {
+    pub number: u32,
+    pub immediate: bool,
+    pub payload: Vec<u8>,
+    _charge: Charge,
+}
+
+pub struct Inbound {
+    /// A validated short-header I2NP message. The permit follows clones.
+    pub bytes: Bytes,
+}
+
+fn message(bytes: &[u8], wall_ms: u64) -> Result<Message<'_>> {
+    let msg = Message::parse(Header::Short, bytes, MAX_MESSAGE).map_err(|_| Error::Message)?;
+    if msg.expiration_ms <= wall_ms || msg.expiration_ms - wall_ms > MAX_LIFETIME_MS {
+        return Err(Error::Message);
+    }
+    Ok(msg)
+}
+
+pub struct Data {
+    budget: Budget,
+    limit: usize,
+    receive: Receiver,
+    send: Sender,
+    assembly: Assembler,
+    _charge: Charge,
+}
+
+impl Data {
+    pub fn new(
+        budget: Budget,
+        udp_limit: usize,
+        first_send: u32,
+        first_receive: u32,
+    ) -> Result<Self> {
+        if udp_limit < MIN_UDP {
+            return Err(Error::Limit);
+        }
+        // Ring, queues and duplicate ID cache retain their high-water
+        // capacity. Fragments and live packet entries are charged separately.
+        let charge = budget.charge(Class::Links, 32 * 1024)?;
+        Ok(Self {
+            budget,
+            limit: udp_limit.min(MAX_UDP),
+            receive: Receiver::new(first_receive),
+            send: Sender::new(first_send),
+            assembly: Assembler::default(),
+            _charge: charge,
+        })
+    }
+
+    pub fn reduce_limit(&mut self, udp_limit: usize) -> Result<()> {
+        if udp_limit < MIN_UDP {
+            return Err(Error::Limit);
+        }
+        if udp_limit < self.limit {
+            self.limit = udp_limit;
+            self.send.reduce();
+        }
+        Ok(())
+    }
+
+    pub fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
+        self.send.queue(
+            &self.budget,
+            message(&bytes, wall_ms)?,
+            &bytes,
+            now,
+            wall_ms,
+        )
+    }
+
+    /// Authenticate the whole packet first. The owner may handle other
+    /// blocks only on success, including path changes and token updates.
+    pub fn input(
+        &mut self,
+        number: u32,
+        immediate: bool,
+        blocks: &[Block<'_>],
+        now: Instant,
+        wall_ms: u64,
+    ) -> Result<Vec<Inbound>> {
+        if blocks.len() > packet::MAX_BLOCKS {
+            return Err(Error::Block);
+        }
+        let mut size = 0;
+        let mut eliciting = false;
+        for block in blocks {
+            size += block.wire_len();
+            if size > packet::MAX_PAYLOAD || (number != 0 && size > MAX_UDP - OVERHEAD) {
+                return Err(Error::Block);
+            }
+            if let Block::Ack {
+                through,
+                count,
+                ranges,
+            } = *block
+            {
+                self.send.validate_ack(through, count, ranges)?;
+            }
+            eliciting |= block.ack_eliciting();
+        }
+        self.receive
+            .accept(number, immediate, eliciting, now, self.send.delay())?;
+        self.assembly.expire(now);
+        let mut out = Vec::new();
+        for block in blocks {
+            match *block {
+                Block::Ack {
+                    through,
+                    count,
+                    ranges,
+                } => {
+                    self.send.acknowledge(through, count, ranges, now)?;
+                }
+                Block::First(_) | Block::Follow { .. } | Block::I2np(_) => {
+                    // A malformed or evicted message cannot suppress another
+                    // message or a valid ACK in the same datagram.
+                    if let Some(msg) = self.assembly.accept(&self.budget, *block, now, wall_ms) {
+                        out.push(msg);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Repeat ACK 0 after an authenticated Session Confirmed retransmit.
+    pub fn confirmed(&mut self, now: Instant) {
+        self.receive.confirmed(now);
+    }
+
+    pub fn discarded(&self) -> u64 {
+        self.assembly.dropped.saturating_add(self.send.dropped)
+    }
+
+    /// For owner-managed blocks such as path validation and peer tests.
+    /// Their response timers and retransmission policy belong to the owner.
+    pub fn control(&mut self, blocks: &[Block<'_>], now: Instant) -> Result<Output> {
+        if blocks.len() > packet::MAX_BLOCKS
+            || blocks.iter().map(Block::wire_len).sum::<usize>() > self.limit - OVERHEAD
+        {
+            return Err(Error::Limit);
+        }
+        let charge = self.budget.charge(Class::Control, MAX_UDP + 128)?;
+        let payload = packet::encode(blocks).map_err(|_| Error::Block)?;
+        let immediate = blocks.iter().any(Block::ack_eliciting);
+        let number = self.send.issue(now)?;
+        Ok(Output {
+            number,
+            immediate,
+            payload,
+            _charge: charge,
+        })
+    }
+
+    /// Drain until None after input, local sends and timer expiry.
+    pub fn output(&mut self, now: Instant, wall_ms: u64) -> Result<Option<Output>> {
+        self.assembly.expire(now);
+        self.send.expire(now, wall_ms)?;
+        let urgent = self.receive.due().is_some_and(|when| when <= now);
+        // Do not defer a required ACK behind a full window of fragments.
+        let piece = self
+            .send
+            .front()
+            .filter(|bytes| !urgent || bytes.len() + 8 <= self.limit - OVERHEAD);
+        if piece.is_none() && !urgent {
+            return Ok(None);
+        }
+        // A full links pool still has to send ACKs and flush queued data.
+        let charge = self.budget.charge(Class::Control, MAX_UDP + 128)?;
+        let mut payload = Vec::with_capacity(self.limit - OVERHEAD);
+        if let Some(bytes) = piece {
+            payload.extend_from_slice(bytes);
+        }
+        let reliable = !payload.is_empty();
+        let room = self.limit - OVERHEAD - payload.len();
+        if room >= 8 && self.receive.due().is_some() {
+            self.receive.append(&mut payload, room)?;
+        }
+        let number = self.send.issue(now)?;
+        let immediate = reliable && self.send.commit(number, now, payload.len() + OVERHEAD);
+        Ok(Some(Output {
+            number,
+            immediate,
+            payload,
+            _charge: charge,
+        }))
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        [self.receive.due(), self.send.due(), self.assembly.due()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+}

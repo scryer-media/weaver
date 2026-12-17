@@ -25,7 +25,7 @@ pub(crate) const I2P: GeneralPurpose = {
     GeneralPurpose::new(&alphabet, PAD)
 };
 
-fn key<const N: usize>(data: Option<&[u8]>) -> Result<[u8; N]> {
+pub(crate) fn key<const N: usize>(data: Option<&[u8]>) -> Result<[u8; N]> {
     let mut buf = [0; N];
     if I2P
         .decode_slice(data.ok_or(Error::Address)?, &mut buf)
@@ -37,7 +37,7 @@ fn key<const N: usize>(data: Option<&[u8]>) -> Result<[u8; N]> {
     Ok(buf)
 }
 
-fn number<T: std::str::FromStr>(data: &[u8]) -> Result<T> {
+pub(crate) fn number<T: std::str::FromStr>(data: &[u8]) -> Result<T> {
     std::str::from_utf8(data)
         .ok()
         .and_then(|s| s.parse().ok())

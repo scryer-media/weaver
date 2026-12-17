@@ -31,7 +31,25 @@ fn private_torrent_java() {
     run("java", "i2pd")
 }
 
+mod path;
+use crate::tunnels::Transport;
+
+#[test]
+#[ignore = "requires up-udp on the isolated lab"]
+fn private_udp_i2pd() {
+    exercise("i2pd", "java", Some(1360))
+}
+#[test]
+#[ignore = "requires up-udp on the isolated lab"]
+fn private_udp_java() {
+    exercise("java", "i2pd", Some(1280))
+}
+
 fn run(client: &'static str, floodfill: &'static str) {
+    exercise(client, floodfill, None)
+}
+
+fn exercise(client: &'static str, floodfill: &'static str, udp: Option<u16>) {
     let (_, record) = pipe::peer(floodfill);
     let directory = Verified::parse(record.into(), wall(&Lab).unwrap()).unwrap();
     let (net, wire) = pipe::peer(client);
@@ -45,6 +63,23 @@ fn run(client: &'static str, floodfill: &'static str) {
         .build()
         .unwrap();
     runtime.block_on(async {
+        let (net, stats) = if let Some(max) = udp {
+            let child = Command::new("python3")
+                .args(["-B", "tests/interop/lab.py", "udp", client])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let remote =
+                SocketAddr::from(([10, 77, 190, if client == "java" { 3 } else { 2 }], 19777));
+            let (net, stats) = crate::udp::fixture::route(remote, child, max)
+                .await
+                .unwrap();
+            (net, Some(stats))
+        } else {
+            (net, None)
+        };
         let budget = Budget::new(64).unwrap();
         let caps = net.capabilities();
         let generation = caps.borrow().generation;
@@ -55,6 +90,19 @@ fn run(client: &'static str, floodfill: &'static str) {
         tokio::select! {
             _=network(requests,net,peer,directory,budget)=>panic!("driver ended"),
             _=application(handle,client)=>{}
+        }
+        if let Some(stats) = stats {
+            assert!(
+                stats.sent() > 0
+                    && stats.received() > 0
+                    && stats.largest() <= usize::from(udp.unwrap())
+            );
+            eprintln!(
+                "{client} WireGuard datagrams sent {} received {} largest {}",
+                stats.sent(),
+                stats.received(),
+                stats.largest()
+            );
         }
     })
 }
@@ -69,27 +117,29 @@ async fn network(
     let mut env = Lab;
     let mut addr = requests.next(Lab).await.unwrap();
     let owner = addr.owner();
-    let (local, key) = identity(&mut env, None);
+    let caps = net.capabilities().borrow().clone();
+    let (local, key, keys) = crate::recovery::test_identity(&mut env, &caps);
     let tcp = Tcp::new(
         net,
         ROUTE,
         &env,
         budget.clone(),
         Limits::default(),
-        local,
+        local.clone(),
         key,
     )
     .await
     .unwrap();
-    let entropy = Entropy::draw(&mut env);
-    let mut link = tcp.connect_verified(&env, &peer, entropy).await.unwrap();
+    let mut link =
+        path::Path::open(&tcp, &peer, local, keys, caps.ipv4.unwrap().udp_payload_max).await;
     let mut dir = Directory::new(budget.clone()).unwrap();
     let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
     let inbound = pool
         .build(&mut env, owner, &[&peer], None, &mut link)
         .unwrap();
-    link.flush(&env).await.unwrap();
-    let raw = circuits::next(&mut link, MessageType::ShortTunnelBuild)
+    link.flush().await;
+    let raw = link
+        .next(MessageType::ShortTunnelBuild)
         .await
         .pop()
         .unwrap();
@@ -98,7 +148,7 @@ async fn network(
     let outbound = pool
         .build(&mut env, owner, &[&peer], Some(inbound), &mut link)
         .unwrap();
-    link.flush(&env).await.unwrap();
+    link.flush().await;
     dir.bootstrap(directory).unwrap();
     let mut setup = false;
     loop {
@@ -110,10 +160,10 @@ async fn network(
                 let mut cursor=out.packets(&pool,env.now()).unwrap();
                 while !cursor.is_empty(){
                     cursor.queue_next(&mut env,&mut link).unwrap();
-                    link.flush(&env).await.unwrap();
+                    link.flush().await;
                 }
             }
-            batch=circuits::next(&mut link,MessageType::TunnelData)=>{
+            batch=link.next(MessageType::TunnelData)=>{
                 for packet in batch{
                     let data=Message::parse(Header::Short,&packet,1037).unwrap();
                     let mut body:[u8;1028]=data.payload.try_into().unwrap();

@@ -24,6 +24,7 @@ pub mod record;
 pub mod router_store;
 pub mod routing;
 pub mod signature;
+pub mod ssu2;
 pub mod streaming;
 pub mod su3;
 pub mod tunnel;

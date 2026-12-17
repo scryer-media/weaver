@@ -89,7 +89,8 @@ pub fn decode<'a>(
     Ok(record)
 }
 
-fn inflate(gzip: &[u8], out: &mut [u8; ROUTER_INFO_MAX]) -> Result<usize, Error> {
+/// Expand exactly one RouterInfo member, shared by DatabaseStore and SSU2.
+pub fn inflate(gzip: &[u8], out: &mut [u8; ROUTER_INFO_MAX]) -> Result<usize, Error> {
     let mut reader = GzDecoder::new(gzip);
     let mut used = 0;
     while used < out.len() {

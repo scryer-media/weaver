@@ -31,6 +31,20 @@ use crate::{
 mod history;
 mod identity;
 #[cfg(test)]
+pub(crate) fn test_identity(
+    env: &mut impl Env,
+    caps: &Capabilities,
+) -> (Bytes, X25519, (X25519, [u8; 32])) {
+    let ms = wall(env).unwrap();
+    let id =
+        identity::prepare(None, env, caps.route.unwrap(), None, UnixSeconds(ms / 1000)).unwrap();
+    (
+        identity::sign(&id, ms, b"4", Some(caps)).unwrap(),
+        identity::static_key(&id).unwrap(),
+        identity::udp_keys(&id).unwrap(),
+    )
+}
+#[cfg(test)]
 mod tests;
 pub use history::Profile;
 
@@ -186,7 +200,7 @@ impl Recovery {
             .0
             .workers
             .run(generation, 8192, move || {
-                Ok(identity::sign(&sign, ms, families))
+                Ok(identity::sign(&sign, ms, families, Some(&current)))
             })
             .await
             .map_err(|_| Error::Worker)?
@@ -226,6 +240,20 @@ impl Running {
 
     pub fn local(&self) -> Bytes {
         self.local.clone()
+    }
+
+    pub(crate) fn udp_keys(&self) -> Result<(X25519, [u8; 32])> {
+        self.check()?;
+        identity::udp_keys(&self.identity)
+    }
+
+    pub(crate) fn signing_seed(&self) -> Result<&[u8; 32]> {
+        self.check()?;
+        self.identity
+            .keys
+            .get(32..64)
+            .and_then(|v| v.try_into().ok())
+            .ok_or(Error::Unreadable)
     }
 
     pub fn static_key(&self) -> Result<X25519> {

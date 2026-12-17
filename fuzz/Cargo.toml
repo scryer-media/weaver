@@ -97,6 +97,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "i2p_ssu2_handshake"
+path = "fuzz_targets/i2p_ssu2_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_packet"
+path = "fuzz_targets/i2p_ssu2_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "i2p_router_store"
 path = "fuzz_targets/i2p_router_store.rs"
 test = false

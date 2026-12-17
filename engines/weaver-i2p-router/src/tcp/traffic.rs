@@ -14,7 +14,7 @@ use std::{
 };
 use tokio::io::ReadBuf;
 
-pub(super) struct Meter {
+pub(crate) struct Meter {
     origin: Instant,
     rate: Option<u64>,
     due: AtomicU64,
@@ -40,7 +40,7 @@ impl Meter {
             .min(u128::from(u64::MAX)) as u64
     }
 
-    pub(super) fn delay(&self, now: Instant) -> Duration {
+    pub(crate) fn delay(&self, now: Instant) -> Duration {
         Duration::from_nanos(
             self.due
                 .load(Relaxed)
@@ -48,7 +48,22 @@ impl Meter {
         )
     }
 
-    fn spent(&self, now: Instant, bytes: usize) {
+    /// Number of bytes we can send before the last datagram in a batch.
+    /// The last write may run past this balance, as a TCP write may.
+    pub(crate) fn credit(&self, now: Instant) -> usize {
+        let Some(rate) = self.rate else {
+            return usize::MAX;
+        };
+        let ticks = self.ticks(now);
+        let available = ticks
+            .saturating_add(250_000_000)
+            .saturating_sub(self.due.load(Relaxed).max(ticks));
+        (u128::from(available) * u128::from(rate) / 1_000_000_000)
+            .try_into()
+            .unwrap_or(usize::MAX)
+    }
+
+    pub(crate) fn spent(&self, now: Instant, bytes: usize) {
         self.bytes.fetch_add(bytes as u64, Relaxed);
         if let Some(rate) = self.rate {
             let cost = (bytes as u64 * 1_000_000_000).div_ceil(rate);

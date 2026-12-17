@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::Env;
+use crate::sim::Simulation;
+use std::time::UNIX_EPOCH;
+use weaver_i2p_proto::i2np::MessageType;
+
+fn epoch() -> Instant {
+    Simulation::new(UNIX_EPOCH).env(1).now()
+}
+
+fn data(budget: &Budget) -> Data {
+    Data::new(budget.clone(), MAX_UDP, 0, 0).unwrap()
+}
+
+fn wire(id: u32, len: usize) -> Bytes {
+    let mut payload = (len as u32).to_be_bytes().to_vec();
+    payload.resize(len + 4, id as u8);
+    Message {
+        kind: MessageType::Data,
+        id,
+        payload: &payload,
+        expiration_ms: 120_000,
+    }
+    .encode(Header::Short, MAX_MESSAGE)
+    .unwrap()
+    .into()
+}
+
+fn transfer(target: &mut Data, out: &Output, now: Instant) -> Vec<Inbound> {
+    let blocks = packet::blocks(&out.payload).unwrap();
+    target
+        .input(out.number, out.immediate, &blocks, now, 0)
+        .unwrap()
+}
+
+#[test]
+fn session_confirmed_ack_zero_and_replay_have_no_side_effects() {
+    let budget = Budget::new(64).unwrap();
+    let mut a = Data::new(budget.clone(), MIN_UDP, 1, 0).unwrap();
+    let mut b = data(&budget);
+    let now = epoch();
+    b.input(0, true, &[Block::DateTime(0)], now, 0).unwrap();
+    let ack = b.output(now, 0).unwrap().unwrap();
+    assert_eq!(ack.number, 0);
+    assert_eq!(ack.payload, [12, 0, 5, 0, 0, 0, 0, 0]);
+    assert!(transfer(&mut a, &ack, now).is_empty());
+    assert!(a.next_deadline().is_none());
+    assert!(matches!(
+        b.input(0, true, &[Block::DateTime(0)], now, 0),
+        Err(Error::Replay)
+    ));
+    assert!(b.output(now, 0).unwrap().is_none());
+    b.confirmed(now);
+    let repeated = b.output(now, 0).unwrap().unwrap();
+    assert_eq!(repeated.payload, ack.payload);
+    assert_eq!(repeated.number, 1);
+}
+
+#[test]
+fn ack_ranges_match_the_specification_and_old_packets_stay_outside_the_window() {
+    let mut rx = data(&Budget::new(64).unwrap());
+    let now = epoch();
+    for n in [0, 1, 2, 5, 6, 8, 9, 10] {
+        rx.input(n, false, &[Block::RelayTagRequest], now, 0)
+            .unwrap();
+    }
+    let ack = rx.output(now, 0).unwrap().unwrap();
+    assert_eq!(ack.payload, [12, 0, 9, 0, 0, 0, 10, 2, 1, 2, 2, 3]);
+    for n in [511, 250, 127, 128] {
+        rx.input(n, true, &[Block::RelayTagRequest], now, 0)
+            .unwrap();
+        assert!(matches!(rx.input(n, true, &[], now, 0), Err(Error::Replay)));
+    }
+    assert!(matches!(
+        rx.input(1, false, &[], now, 0),
+        Err(Error::Replay)
+    ));
+    rx.input(1023, true, &[Block::RelayTagRequest], now, 0)
+        .unwrap();
+    assert!(matches!(
+        rx.input(511, false, &[], now, 0),
+        Err(Error::Replay)
+    ));
+    rx.input(512, true, &[Block::RelayTagRequest], now, 0)
+        .unwrap();
+    let ack = rx.output(now, 0).unwrap().unwrap();
+    assert_eq!(ack.payload, [12, 0, 9, 0, 0, 3, 255, 0, 255, 0, 255, 1]);
+}
+
+#[test]
+fn maximum_message_uses_bounded_authenticated_packets_and_leaves_room_for_ack_zero() {
+    let budget = Budget::new(64).unwrap();
+    let mut a = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
+    let mut b = Data::new(budget, MIN_UDP, 1, 0).unwrap();
+    let now = epoch();
+    let bytes = wire(12, MAX_MESSAGE - 13);
+    let key = packet::Data::new(&[1; 32], &[2; 32], &[3; 32]).unwrap();
+    a.input(0, true, &[], now, 0).unwrap();
+    a.queue(bytes.clone(), now, 0).unwrap();
+    let mut delivered = Vec::new();
+    let mut largest = 0;
+    while let Some(out) = a.output(now, 0).unwrap() {
+        let mut sealed = key
+            .seal_payload(4, out.number, out.immediate, &out.payload)
+            .unwrap();
+        largest = largest.max(sealed.len());
+        let opened = key.open(&mut sealed).unwrap();
+        if opened.number == 0 {
+            assert!(
+                opened
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block, Block::Ack { through: 0, .. }))
+            );
+        }
+        delivered.extend(
+            b.input(opened.number, opened.immediate, &opened.blocks, now, 0)
+                .unwrap(),
+        );
+        if let Some(ack) = b.output(now, 0).unwrap() {
+            transfer(&mut a, &ack, now);
+        }
+    }
+    assert_eq!(largest, MIN_UDP);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].bytes, bytes);
+    assert!(a.next_deadline().is_none());
+    assert!(b.next_deadline().is_none());
+}
+
+#[test]
+fn reordering_fast_retransmission_and_reduced_path_keep_fragment_boundaries() {
+    let budget = Budget::new(64).unwrap();
+    let mut a = data(&budget);
+    let mut b = data(&budget);
+    let now = epoch();
+    let bytes = wire(42, 5000);
+    a.queue(bytes.clone(), now, 0).unwrap();
+    let mut sent = Vec::new();
+    while let Some(out) = a.output(now, 0).unwrap() {
+        sent.push(out);
+    }
+    assert_eq!(sent.len(), 5);
+    for i in [4, 2, 3, 0] {
+        assert!(transfer(&mut b, &sent[i], now).is_empty());
+    }
+    let sack = b.output(now, 0).unwrap().unwrap();
+    assert_eq!(sack.payload, [12, 0, 7, 0, 0, 0, 4, 2, 1, 1]);
+    transfer(&mut a, &sack, now);
+    a.reduce_limit(MIN_UDP).unwrap();
+    let retry = a.output(now, 0).unwrap().unwrap();
+    assert!(retry.payload.len() + OVERHEAD <= MIN_UDP);
+    assert_eq!(retry.payload, sent[1].payload);
+    assert!(retry.number > sent[4].number);
+    let received = transfer(&mut b, &retry, now);
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].bytes, bytes);
+    assert!(transfer(&mut b, &sent[1], now).is_empty());
+    let final_ack = b.output(now, 0).unwrap().unwrap();
+    transfer(&mut a, &final_ack, now);
+    assert!(a.next_deadline().is_none());
+    assert!(b.next_deadline().is_none());
+    assert!(matches!(a.reduce_limit(MIN_UDP - 1), Err(Error::Limit)));
+    assert!(matches!(
+        a.control(&[Block::Padding(&[0; MIN_UDP])], now),
+        Err(Error::Limit)
+    ));
+    let retained = received[0].bytes.clone();
+    drop(received);
+    assert!(budget.used(Class::Reassembly) > 0);
+    drop(retained);
+    assert_eq!(budget.used(Class::Reassembly), 0);
+}
+
+#[test]
+fn retransmission_and_expiry_only_run_on_injected_deadlines() {
+    let mut a = data(&Budget::new(64).unwrap());
+    let mut now = epoch();
+    a.queue(wire(7, 50), now, 0).unwrap();
+    let first = a.output(now, 0).unwrap().unwrap();
+    for retry in 1..=5 {
+        assert!(a.output(now, 0).unwrap().is_none());
+        now = a.next_deadline().unwrap();
+        let sent = a.output(now, 0).unwrap().unwrap();
+        assert_eq!(sent.number, retry);
+        assert_eq!(sent.payload, first.payload);
+    }
+    now = a.next_deadline().unwrap();
+    assert!(matches!(a.output(now, 0), Err(Error::Timeout)));
+    assert!(a.next_deadline().is_none());
+    assert_eq!(a.discarded(), 1);
+    a.queue(wire(8, 50), now, 0).unwrap();
+    assert!(a.output(now, 120_000).unwrap().is_none());
+    assert_eq!(a.discarded(), 2);
+}
+
+#[test]
+fn partial_message_pressure_conflicts_and_expiry_release_memory() {
+    let budget = Budget::new(64).unwrap();
+    let mut b = data(&budget);
+    let now = epoch();
+    let follow = |id, data| Block::Follow {
+        id,
+        number: 1,
+        last: true,
+        data,
+    };
+    b.input(0, true, &[follow(1, b"1")], now, 0).unwrap();
+    let held = budget.used(Class::Reassembly);
+    let pressure = budget
+        .charge(Class::Reassembly, budget.limit(Class::Reassembly) - held)
+        .unwrap();
+    b.input(1, true, &[follow(2, b"2")], now, 0).unwrap();
+    assert_eq!(b.discarded(), 1);
+    drop(pressure);
+    assert_eq!(budget.used(Class::Reassembly), held);
+    b.input(2, true, &[follow(2, b"2")], now, 0).unwrap();
+    assert_eq!(budget.used(Class::Reassembly), held);
+    b.input(3, true, &[follow(2, b"3")], now, 0).unwrap();
+    assert_eq!(b.discarded(), 2);
+    assert_eq!(budget.used(Class::Reassembly), 0);
+    b.input(4, true, &[follow(3, b"4")], now, 0).unwrap();
+    b.output(now, 0).unwrap().unwrap();
+    assert!(b.output(b.next_deadline().unwrap(), 0).unwrap().is_none());
+    assert!(b.next_deadline().is_none());
+    assert_eq!(b.discarded(), 3);
+    assert_eq!(budget.used(Class::Reassembly), 0);
+}
+
+#[test]
+fn queue_and_ring_are_bounded_and_invalid_ack_cannot_retire_data() {
+    let budget = Budget::new(64).unwrap();
+    let mut a = data(&budget);
+    let now = epoch();
+    for id in 0..256 {
+        a.queue(wire(id, 1024), now, 0).unwrap();
+    }
+    assert!(matches!(a.queue(wire(257, 20), now, 0), Err(Error::Full)));
+    a.output(now, 0).unwrap().unwrap();
+    let due = a.next_deadline().unwrap();
+    for (through, count) in [(1, 0), (0, 1)] {
+        assert!(matches!(
+            a.input(
+                0,
+                false,
+                &[Block::Ack {
+                    through,
+                    count,
+                    ranges: &[]
+                }],
+                now,
+                0
+            ),
+            Err(Error::Block)
+        ));
+        assert_eq!(a.next_deadline(), Some(due));
+    }
+    for _ in 0..256 {
+        a.control(&[Block::DateTime(0)], now).unwrap();
+    }
+    assert!(a.next_deadline().is_none());
+    assert!(matches!(a.queue(wire(258, 20), now, 0), Err(Error::Full)));
+    let mut sent = 0;
+    while a.output(now, 0).unwrap().is_some() {
+        sent += 1;
+    }
+    assert!((1..256).contains(&sent));
+    drop(a);
+    assert_eq!(budget.used(Class::Links), 0);
+    let mut exhausted = Data::new(budget, MIN_UDP, u32::MAX, 0).unwrap();
+    assert!(matches!(
+        exhausted.control(&[Block::DateTime(0)], now),
+        Err(Error::Exhausted)
+    ));
+}

@@ -48,7 +48,7 @@ impl Pool {
     pub fn receive(
         &mut self,
         env: &impl Env,
-        link: &Link,
+        link: &impl Transport,
         packet: &mut [u8; 1028],
         mut deliver: impl FnMut(Owner, TunnelId, Message<'_>),
     ) -> Result<()> {
@@ -95,7 +95,7 @@ impl Packets<'_> {
         self.wire.is_empty()
     }
 
-    pub fn queue_next(&mut self, env: &mut impl Env, link: &mut Link) -> Result<()> {
+    pub fn queue_next(&mut self, env: &mut impl Env, link: &mut impl Transport) -> Result<()> {
         if link.generation() != self.pool.generation || link.peer() != self.path.gateway.router {
             return Err(Error::Scope);
         }
@@ -144,7 +144,7 @@ impl Packets<'_> {
         let wire = message
             .encode(Header::Short, 1037)
             .map_err(|_| Error::Message)?;
-        link.queue(&[Block::I2np(&wire)])?;
+        link.enqueue(env, wire)?;
         let used = match fragment {
             Fragment::First { data, .. } | Fragment::Follow { data, .. } => data.len(),
         };

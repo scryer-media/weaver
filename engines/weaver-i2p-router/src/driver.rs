@@ -32,6 +32,10 @@ pub enum Error {
     Tunnels(#[from] crate::tunnels::Error),
     #[error(transparent)]
     Link(#[from] tcp::Error),
+    #[error(transparent)]
+    Datagram(#[from] crate::udp::Error),
+    #[error(transparent)]
+    Reachability(#[from] crate::udp::reachability::Error),
     #[error("router route unavailable or changed")]
     Route,
     #[error("unavailable router")]
@@ -158,6 +162,46 @@ impl Router {
 }
 
 impl Active<'_> {
+    pub fn reachability(
+        &self,
+        family: crate::Family,
+    ) -> Result<crate::udp::reachability::Controller> {
+        check(&self.caps, self.generation)?;
+        let (_, intro) = self.run.udp_keys()?;
+        Ok(crate::udp::reachability::Controller::new(
+            &self.owner.budget,
+            self.generation,
+            family,
+            self.hash(),
+            self.run.signing_seed()?,
+            &intro,
+        )?)
+    }
+
+    /// Transfer ownership for a bounded signature operation. A result
+    /// cannot be returned to a driver on a replacement route.
+    pub async fn udp_control<T: Send + 'static>(
+        &self,
+        mut controller: crate::udp::reachability::Controller,
+        op: impl FnOnce(&mut crate::udp::reachability::Controller, Generation) -> T + Send + 'static,
+    ) -> Result<(crate::udp::reachability::Controller, T)> {
+        let route = &self.tcp.shared.route;
+        let generation = self.generation;
+        let done = route
+            .guard(self.owner.workers.run(generation, 32768, move || {
+                let result = op(&mut controller, generation);
+                Ok((controller, result))
+            }))
+            .await?;
+        Ok(route.take(done)?)
+    }
+
+    pub async fn udp(&self, family: crate::Family, links: u16) -> Result<Option<crate::udp::Hub>> {
+        check(&self.caps, self.generation)?;
+        let keys = self.run.udp_keys()?;
+        Ok(crate::udp::Hub::open(&self.tcp, family, links, self.run.local(), keys).await?)
+    }
+
     pub fn addresses(
         &mut self,
         limit: usize,

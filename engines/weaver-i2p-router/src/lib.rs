@@ -27,6 +27,7 @@ pub mod recovery;
 pub mod streaming;
 pub mod tcp;
 pub mod tunnels;
+pub mod udp;
 
 #[cfg(not(test))]
 const NETWORK: u8 = 2;

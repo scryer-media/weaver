@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-"""Private NTCP2 and SAM interop fixture. Requires three cached images.
+"""Private NTCP2, SSU2 and SAM interop fixture. Requires three cached images.
 
 Run lab.py up, then the ignored interop test, then lab.py down. Use lab.py
 refresh before rerunning with a new RouterInfo from the same running peers.
 The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
+Use up-udp to also enable SSU2 and udp [java|i2pd] for framed datagrams.
 """
 
 import base64
@@ -150,7 +151,7 @@ def check_network():
         sys.exit("Refusing a network with external access or DNS")
 
 
-def up():
+def up(udp=False):
     STATE.mkdir(parents=True, exist_ok=True)
     if any(STATE.glob("*.id")):
         sys.exit("Existing fixture records found. Use refresh or down.")
@@ -175,23 +176,41 @@ def up():
             sys.exit("Unexpected IPv4 route")
     i2pd, _ = owned("i2pd")
     java, _ = owned("java")
+    daemon = I2PD
+    router = JAVA
+    if udp:
+        daemon = daemon.replace("[ssu2]\nenabled=false", """[ssu2]
+enabled=true
+published=true
+port=19777
+mtu4=1484
+version=4""")
+        # Java advertises ML-KEM-768 when its IPv4 MTU permits it.
+        router = router.replace("i2np.udp.enable=false", """i2np.udp.enable=true
+i2np.udp.host=10.77.190.3
+i2np.udp.internalPort=19777
+i2np.udp.port=19777
+i2np.udp.fixedPort=true
+i2np.udp.allowDirect=true
+i2np.udp.bindInterface=10.77.190.3
+i2np.udp.ipv6=false""")
     pid = 'echo "$$" > /tmp/interop.pid\n'
-    podman("exec", "-d", i2pd, "sh", "-c", pid + I2PD)
-    refresh(("i2pd",))
+    podman("exec", "-d", i2pd, "sh", "-c", pid + daemon)
+    refresh(("i2pd",), udp)
     # Each router loads the other's signed public record at startup. Generate
     # the floodfill identity first, then restart just that process with its
     # original keys once the other identity exists.
     seed("i2pd", "java", "i2p")
     podman("exec", i2pd, "sh", "-ec",
            'pid=$(cat /tmp/interop.pid); test "$(cat /proc/$pid/comm)" = i2pd-daemon; kill -TERM "$pid"')
-    podman("exec", "-d", "--user", "i2p", java, "sh", "-c", pid + JAVA)
-    refresh(("java",))
+    podman("exec", "-d", "--user", "i2p", java, "sh", "-c", pid + router)
+    refresh(("java",), udp)
     while podman("exec", i2pd, "sh", "-ec",
                  'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
         pass
     seed("java", "i2pd", "i2pd")
-    podman("exec", "-d", i2pd, "sh", "-c", pid + I2PD)
-    refresh()
+    podman("exec", "-d", i2pd, "sh", "-c", pid + daemon)
+    refresh(udp=udp)
 
 
 def seed(source, target, user):
@@ -208,7 +227,36 @@ def seed(source, target, user):
                    input=info, check=True)
 
 
-def refresh(names=("i2pd", "java")):
+def udp_options(info, ip):
+    # Parse address mappings separately. In particular NTCP2 also has
+    # host, port, s and pq fields so a whole-record search is ambiguous.
+    cursor = 387 + int.from_bytes(info[385:387], "big") + 8
+    if not cursor < len(info) - 64 or len(info) > 3072:
+        sys.exit("Invalid RouterInfo size")
+    count = info[cursor]
+    cursor += 1
+    for _ in range(count):
+        cursor += 9  # cost and expiration
+        if cursor >= len(info) - 64:
+            sys.exit("Truncated address")
+        end = cursor + 1 + info[cursor]
+        style = info[cursor + 1:end]
+        cursor = end + 2 + int.from_bytes(info[end:end + 2], "big")
+        if cursor > len(info) - 64:
+            sys.exit("Truncated address options")
+        if style != b"SSU2":
+            continue
+        options = info[end + 2:cursor]
+        fields = (b"\x04host=\x0b" + ip + b";", b"\x04port=\x0519777;",
+                  b"\x01v=\x012;", b"\x01i=\x2c", b"\x01s=\x2c")
+        if all(field in options for field in fields):
+            for offered in (b"4", b"4,3"):
+                if b"\x02pq=" + bytes([len(offered)]) + offered + b";" in options:
+                    return offered.decode()
+    sys.exit("Missing published SSU2 address with hybrid version 4")
+
+
+def refresh(names=("i2pd", "java"), udp=False):
     check_network()
     # Read only the signed, public RouterInfo. Keys stay in the container.
     for name, user, ip in (("i2pd", "i2pd", b"10.77.190.2"), ("java", "i2p", b"10.77.190.3")):
@@ -223,6 +271,8 @@ if grep -q ':4D41 .* 0A ' /proc/net/tcp && grep -q ':1DE8 .* 0A ' /proc/net/tcp 
 else
     kill -0 "$(cat /tmp/interop.pid)"
 fi"""
+        if udp:
+            probe = probe.replace("if grep", "if grep -q ':4D41 ' /proc/net/udp && grep", 1)
         info = b""
         while not info:
             info = podman("exec", "--user", user, identity, "sh", "-c", probe)
@@ -231,8 +281,9 @@ fi"""
         if (not all(field in info for field in expected) or not caps
                 or b"f" not in caps[1:1 + caps[0]]):
             sys.exit(f"{name} is not ready. Inspect /tmp/interop/router.log and use refresh.")
+        extra = f" SSU2 19777 pq={udp_options(info, ip)}" if udp else ""
         (STATE / f"{name}.dat").write_bytes(info)
-        print(f"{name} listening on {ip.decode()} NTCP2 19777 SAM 7656, network 77")
+        print(f"{name} listening on {ip.decode()} NTCP2 19777{extra} SAM 7656, network 77")
 
 
 def down():
@@ -266,12 +317,12 @@ if __name__ == "__main__":
                 sys.exit("router log closed before publication")
             finally:
                 log.terminate()
-    if len(sys.argv) == 3 and sys.argv[1] == "peer" and sys.argv[2] in ("java", "i2pd"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp") and sys.argv[2] in ("java", "i2pd"):
         check_network()
         identity, _ = owned("pipe")
         os.execvp("podman", ["podman", "exec", "-i", identity, "python3", "-u", "-c",
-                            (HERE / "peer.py").read_text(), sys.argv[2]])
-    actions = {"up": up, "refresh": refresh, "down": down}
+                            (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
+    actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        sys.exit("expected up, refresh, down or peer [java|i2pd]")
+        sys.exit("expected up, up-udp, refresh, down or (peer|udp) [java|i2pd]")
     actions[sys.argv[1]]()

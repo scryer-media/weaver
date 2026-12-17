@@ -239,6 +239,13 @@ impl SymmetricState {
         &self.chain
     }
 
+    /// The second half of an SSU2 handshake header uses a labeled key
+    /// derived before either peer advances the Noise chaining key again.
+    pub(crate) fn ssu2_header(&self, label: &[u8]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        self.key.as_ref().ok_or(CryptoError)?;
+        hkdf_sha256(&self.chain[..], &[], label)
+    }
+
     /// Start the short build key schedule after authenticating the record.
     pub(crate) fn build_reply(&self) -> Result<Zeroizing<[u8; 64]>, CryptoError> {
         self.key.as_ref().ok_or(CryptoError)?;

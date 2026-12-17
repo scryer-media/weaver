@@ -96,14 +96,14 @@ impl Default for Limits {
     }
 }
 
-struct Route {
-    caps: watch::Receiver<Capabilities>,
-    generation: Generation,
+pub(crate) struct Route {
+    pub(crate) caps: watch::Receiver<Capabilities>,
+    pub(crate) generation: Generation,
     key: RouteKey,
 }
 
 impl Route {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         let caps = self.caps.borrow();
         if caps.generation != self.generation
             || caps.route != Some(self.key)
@@ -114,7 +114,7 @@ impl Route {
         Ok(())
     }
 
-    fn take<T>(&self, item: Routed<T>) -> Result<T> {
+    pub(crate) fn take<T>(&self, item: Routed<T>) -> Result<T> {
         self.check()?;
         if item.generation != self.generation {
             return Err(Error::Route);
@@ -122,7 +122,7 @@ impl Route {
         Ok(item.value)
     }
 
-    async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let mut watch = self.caps.clone();
         tokio::select! {
@@ -134,17 +134,17 @@ impl Route {
 }
 
 /// The generation and both byte meters follow every link.
-struct Shared {
-    route: Route,
-    budget: Budget,
-    input: Meter,
-    output: Meter,
+pub(crate) struct Shared {
+    pub(crate) route: Route,
+    pub(crate) budget: Budget,
+    pub(crate) input: Meter,
+    pub(crate) output: Meter,
 }
 
 pub struct Tcp {
-    shared: Arc<Shared>,
-    net: Arc<dyn RouterNet>,
-    workers: Arc<worker::Workers>,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) net: Arc<dyn RouterNet>,
+    pub(crate) workers: Arc<worker::Workers>,
     network: u8,
     local: Bytes,
     hash: RouterHash,
@@ -207,7 +207,7 @@ impl Admission {
     }
 }
 
-fn wall(env: &impl Env) -> Result<u64> {
+pub(crate) fn wall(env: &impl Env) -> Result<u64> {
     env.wall()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Date)?

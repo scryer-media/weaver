@@ -66,9 +66,47 @@ pub enum Error {
     Budget(#[from] crate::budget::Error),
     #[error(transparent)]
     Link(#[from] crate::tcp::Error),
+    #[error(transparent)]
+    Datagram(#[from] crate::udp::Error),
 }
 
 type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) mod sealed {
+    pub trait Authenticated {}
+}
+
+/// A tunnel never chooses or opens a socket. Both transports carry the
+/// same short I2NP header, with independent backpressure.
+pub trait Transport: sealed::Authenticated {
+    fn generation(&self) -> Generation;
+    fn peer(&self) -> RouterHash;
+    fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()>;
+}
+impl sealed::Authenticated for Link {}
+impl Transport for Link {
+    fn generation(&self) -> Generation {
+        self.generation()
+    }
+    fn peer(&self) -> RouterHash {
+        self.peer()
+    }
+    fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> Result<()> {
+        Ok(self.queue(&[Block::I2np(&wire)])?)
+    }
+}
+impl sealed::Authenticated for crate::udp::Link {}
+impl Transport for crate::udp::Link {
+    fn generation(&self) -> Generation {
+        self.generation()
+    }
+    fn peer(&self) -> RouterHash {
+        self.peer()
+    }
+    fn enqueue(&mut self, env: &impl Env, wire: Vec<u8>) -> Result<()> {
+        Ok(self.queue(env, wire.into())?)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TunnelId(NonZeroU32);
@@ -248,7 +286,7 @@ impl Pool {
         owner: Owner,
         peers: &[&Verified],
         via: Option<TunnelId>,
-        link: &mut Link,
+        link: &mut impl Transport,
     ) -> Result<TunnelId> {
         let now = env.now();
         self.expire(now);
@@ -340,7 +378,7 @@ impl Pool {
             _charge: state,
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
-        link.queue(&[Block::I2np(&wire)])?;
+        link.enqueue(env, wire)?;
         self.timers.insert((expires, id));
         if let Some(t) = tag {
             self.tags.insert(t, id);
@@ -362,7 +400,7 @@ impl Pool {
     pub fn finish(
         &mut self,
         env: &impl Env,
-        link: &Link,
+        link: &impl Transport,
         via: Option<TunnelId>,
         reply: &Message<'_>,
     ) -> Result<TunnelId> {

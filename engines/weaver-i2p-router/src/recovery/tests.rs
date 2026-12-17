@@ -212,8 +212,52 @@ impl Lab {
             UnixSeconds(NOW),
         )
         .unwrap();
-        let wire = identity::sign(&id, NOW * 1000, b"4").unwrap();
+        let wire = identity::sign(&id, NOW * 1000, b"4", None).unwrap();
         Verified::parse(wire, NOW * 1000).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn udp_identity_tracks_the_encrypted_identity_and_never_advertises_a_hidden_ip() {
+    let mut lab = Lab::new();
+    let mut previous = None;
+    for (route, max, rotates) in [(1, 1280, true), (1, 1400, false), (2, 1400, true)] {
+        let addr = SocketAddr::from(([192, 0, 2, route], 12000 + max));
+        let net = lab.sim.router(
+            addr,
+            RouteKey([route; 32]),
+            FamilyCaps {
+                udp_payload_max: Some(max),
+                ..caps(addr)
+            },
+        );
+        let run = lab
+            .recovery
+            .start(&mut lab.env, net.capabilities(), None, false)
+            .await
+            .unwrap();
+        let (udp, intro) = run.udp_keys().unwrap();
+        let key = udp.public_key().unwrap();
+        assert_ne!(key, run.static_key().unwrap().public_key().unwrap());
+        let ri = Verified::parse(run.local(), NOW * 1000).unwrap();
+        let advertised = ri
+            .view()
+            .addresses()
+            .find(|v| v.transport == b"SSU2")
+            .unwrap()
+            .options;
+        assert!(advertised.get(b"host").is_none() && advertised.get(b"port").is_none());
+        assert_eq!(
+            advertised.get(b"pq").unwrap(),
+            if max == 1280 { b"3" } else { b"4" }
+        );
+        assert_eq!(
+            crate::tcp::record::key(advertised.get(b"i")).unwrap(),
+            intro
+        );
+        assert_eq!(crate::tcp::record::key(advertised.get(b"s")).unwrap(), key);
+        assert_eq!(previous != Some((key, intro)), rotates);
+        previous = Some((key, intro));
     }
 }
 
