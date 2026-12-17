@@ -1301,7 +1301,7 @@ enum WhileChecking {
 // presence at its tracker at once: one `stopped`, to the tracker that
 // answered `started`, under the same peer id and key, while the check still
 // runs (libtorrent `torrent::abort` calls `stop_announcing`,
-// src/torrent.cpp:5412, RC_2_1; `torrent::do_pause` too). The check ending
+// src/torrent.cpp:5022, v2.0.15; `torrent::do_pause` too, :9921). The check ending
 // afterwards sends nothing more.
 async fn stopped_while_checking(name: &str, end: WhileChecking) -> anyhow::Result<()> {
     setup_test_logging();
@@ -1852,7 +1852,7 @@ fn magnet_opts(url: &str, byte: u8) -> AddTorrentOptions {
 
 // libtorrent `session_impl::add_torrent_impl` finds a torrent the session
 // has by its info hash and answers with it before any torrent or announce
-// of the add exists (src/session_impl.cpp:5327-5336, RC_2_1): a magnet for
+// of the add exists (src/session_impl.cpp:5104-5114, v2.0.15): a magnet for
 // a torrent the session runs says nothing to a tracker, and the running
 // torrent goes on under its own peer id and key.
 #[tokio::test(flavor = "multi_thread")]
@@ -1908,8 +1908,8 @@ async fn test_a_magnet_for_a_running_torrent_announces_nothing() -> anyhow::Resu
 }
 
 // Two adds of one magnet at once: the first to claim its ids is the add
-// (libtorrent `session_impl::add_torrent_impl`, src/session_impl.cpp:5327-5336,
-// RC_2_1); the other is refused, or answered with the torrent, before it
+// (libtorrent `session_impl::add_torrent_impl`, src/session_impl.cpp:5104-5114,
+// v2.0.15); the other is refused, or answered with the torrent, before it
 // announces. The tracker hears one `started` and no `stopped`.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_two_adds_of_one_magnet_at_once_start_it_once() -> anyhow::Result<()> {
@@ -3364,12 +3364,12 @@ async fn serve_metadata_then_a_block(
 // libtorrent reads a checking torrent's connections
 // (`peer_connection::can_read`), and counts a block no request asked for as
 // payload received (`bt_peer_connection::on_piece` into `received_bytes`,
-// src/bt_peer_connection.cpp:1066) and as redundant, at its whole length
+// src/bt_peer_connection.cpp:1097) and as redundant, at its whole length
 // (`peer_connection::incoming_piece`: `add_redundant_bytes(p.length,
-// waste_reason::piece_unknown)`, src/peer_connection.cpp:2911-2929,
-// RC_2_1). A magnet's announces carry on through a first check that is not
+// waste_reason::piece_unknown)`, src/peer_connection.cpp:2904-2930,
+// v2.0.15). A magnet's announces carry on through a first check that is not
 // a full one (`torrent::start_announcing` returns while announcing,
-// src/torrent.cpp:10784): the block counts in the first announce after the
+// src/torrent.cpp:10330): the block counts in the first announce after the
 // torrent goes live, and nowhere in `downloaded`.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_redundant()
@@ -3378,8 +3378,8 @@ async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_is_announced_red
 }
 
 // A full check stops the presence first (`torrent::on_resume_data_checked`,
-// src/torrent.cpp:2478-2486, RC_2_1), and the one started after it clears
-// the stats (`torrent::start_announcing`, :10802-10804): the block counts in
+// src/torrent.cpp:2367-2375, v2.0.15), and the one started after it clears
+// the stats (`torrent::start_announcing`, :10351-10353): the block counts in
 // the torrent's totals, and in no announce.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_block_a_kept_peer_sends_while_the_magnet_checks_in_full_is_announced_nowhere()
