@@ -25,14 +25,20 @@ pub(crate) enum PeerHandle {
     /// which holds its destination.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "made by the peer book, which no transport fills yet")
+        expect(
+            dead_code,
+            reason = "made by the peer book, which no transport fills yet"
+        )
     )]
     I2p(u32),
     /// A peer of the swarm over a WebRTC data channel, by its index in the
     /// session's peer book, which holds its peer id.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "made by the peer book, which no transport fills yet")
+        expect(
+            dead_code,
+            reason = "made by the peer book, which no transport fills yet"
+        )
     )]
     Rtc(u32),
 }
@@ -316,8 +322,16 @@ mod tests {
             PeerHandle::I2p(0),
             PeerHandle::Rtc(0),
         ] {
-            assert_eq!(handle.standing().has_host, handle.addr().is_some(), "{handle}");
-            assert_eq!(handle.standing().has_host, handle.ip().is_some(), "{handle}");
+            assert_eq!(
+                handle.standing().has_host,
+                handle.addr().is_some(),
+                "{handle}"
+            );
+            assert_eq!(
+                handle.standing().has_host,
+                handle.ip().is_some(),
+                "{handle}"
+            );
         }
     }
 
@@ -327,7 +341,13 @@ mod tests {
     fn book_peers_never_collide_with_each_other_or_web_seeds() {
         let set: std::collections::HashSet<_> = [0, 1, u32::MAX]
             .into_iter()
-            .flat_map(|i| [PeerHandle::WebSeed(i), PeerHandle::I2p(i), PeerHandle::Rtc(i)])
+            .flat_map(|i| {
+                [
+                    PeerHandle::WebSeed(i),
+                    PeerHandle::I2p(i),
+                    PeerHandle::Rtc(i),
+                ]
+            })
             .collect();
         assert_eq!(set.len(), 9);
     }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! How an outgoing connection to a peer is opened: one dialer per
-//! transport, raced in the order and with the delays a [`DialPlan`] gives.
+//! How an outgoing connection to a peer is opened: one [`PeerTransport`]
+//! per transport, raced in the order and with the delays a [`DialPlan`]
+//! gives.
 //!
 //! A dial is made once per connection attempt, never per message or
-//! packet: the dialers are reached through `&dyn PeerDialer`, and each step
-//! of the race is one boxed future for the attempt's life.
+//! packet: the transports are reached through `&dyn PeerTransport`, and
+//! each step of the race is one boxed future for the attempt's life.
 
 use std::{
     net::SocketAddr,
@@ -22,6 +23,7 @@ use super::{ConnectionKind, Failed, Failure, Link, SingleStatAtomic, Transports}
 use crate::{
     DialErrors, Error, Result,
     network::{SocketFactory, TcpRoom, TcpWant, UtpSocket},
+    peer_handle::PeerHandle,
 };
 
 /// The TCP want a torrent holds while it wants TCP room its route gives
@@ -168,13 +170,18 @@ impl Drop for Attempt<'_> {
     }
 }
 
-/// Opens links to peers over one transport, with sockets from the
-/// session's route only.
-pub(crate) trait PeerDialer: Send + Sync {
+/// One transport peers are reached over, with sockets from the session's
+/// route only: the links it opens to peers. The links that arrive to it
+/// are its acceptors' ([`crate::listen::PeerAcceptor`]), which feed the
+/// session's one incoming path. A peer is named by its [`PeerHandle`], so a
+/// transport whose peers have no IP address dials them as TCP and uTP dial
+/// an address.
+pub(crate) trait PeerTransport: Send + Sync {
     /// Whether a connection to `to` that may go over `transports` may go
     /// over this one, as the session set it up. It decides, not the peer
-    /// index: a later transport may need more than the address.
-    fn may_dial(&self, to: SocketAddr, transports: Transports) -> bool;
+    /// index: a transport may need more than the address, or a peer of
+    /// another kind.
+    fn may_dial(&self, to: PeerHandle, transports: Transports) -> bool;
 
     /// Whether its socket is held now, and not only bound when a dial
     /// wants it.
@@ -197,8 +204,9 @@ pub(crate) trait PeerDialer: Send + Sync {
     }
 
     /// A link to `to`, its attempt counted by `tally`; `None` when no socket
-    /// can be had for it now, and nothing was tried.
-    fn dial<'a>(&'a self, to: SocketAddr, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>>;
+    /// can be had for it now, or it reaches no such peer, and nothing was
+    /// tried.
+    fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>>;
 }
 
 /// TCP, through the route's factory.
@@ -208,22 +216,26 @@ pub(super) struct TcpDialer {
     pub sockets: std::sync::Arc<dyn SocketFactory>,
 }
 
-impl PeerDialer for TcpDialer {
-    fn may_dial(&self, _: SocketAddr, transports: Transports) -> bool {
-        self.enabled && transports != Transports::Utp
+impl PeerTransport for TcpDialer {
+    // An address alone is dialled over TCP.
+    fn may_dial(&self, to: PeerHandle, transports: Transports) -> bool {
+        self.enabled && transports != Transports::Utp && to.addr().is_some()
     }
 
     fn look(&self) -> TcpRoom {
         self.sockets.tcp_room()
     }
 
-    fn dial<'a>(&'a self, to: SocketAddr, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+    fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async move {
+            let Some(addr) = to.addr() else {
+                return Ok(None);
+            };
             let (read, write) = tally
-                .count(self.sockets.connect_tcp(to))
+                .count(self.sockets.connect_tcp(addr))
                 .await
                 .map_err(Error::TcpConnect)?;
-            debug!(addr = ?to, "connected over TCP");
+            debug!(?addr, "connected over TCP");
             Ok(Some(Link::new(ConnectionKind::Tcp, to, read, write, None)))
         })
     }
@@ -289,27 +301,30 @@ impl UtpDialer {
     }
 }
 
-impl PeerDialer for UtpDialer {
-    // A dial may go over uTP when the socket is bound, or a dial may bind it
-    // again; a holepunched peer is dialed over it alone.
-    fn may_dial(&self, _: SocketAddr, _: Transports) -> bool {
-        self.ready() || self.rebind.is_some()
+impl PeerTransport for UtpDialer {
+    // A dial to an address may go over uTP when the socket is bound, or a
+    // dial may bind it again; a holepunched peer is dialed over it alone.
+    fn may_dial(&self, to: PeerHandle, _: Transports) -> bool {
+        to.addr().is_some() && (self.ready() || self.rebind.is_some())
     }
 
     fn ready(&self) -> bool {
         self.socket.initialized()
     }
 
-    fn dial<'a>(&'a self, to: SocketAddr, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+    fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async move {
+            let Some(addr) = to.addr() else {
+                return Ok(None);
+            };
             let Some(socket) = self.socket().await else {
                 return Ok(None);
             };
             let stream = tally
-                .count(socket.connect(to))
+                .count(socket.connect(addr))
                 .await
                 .map_err(Error::UtpConnect)?;
-            debug!(addr = ?to, "connected over uTP");
+            debug!(?addr, "connected over uTP");
             let home = stream.home().cloned();
             let (read, write) = stream.split();
             Ok(Some(Link::new(
@@ -422,15 +437,15 @@ impl DialPlan<1> {
     };
 }
 
-/// A dialer whose failed dials are noted in `seen`: a uTP attempt that
+/// A transport whose failed dials are noted in `seen`: a uTP attempt that
 /// failed tells the peer's record so.
 pub(super) struct Noting<'a> {
-    pub inner: &'a dyn PeerDialer,
+    pub inner: &'a dyn PeerTransport,
     pub seen: &'a super::UtpSeen,
 }
 
-impl PeerDialer for Noting<'_> {
-    fn may_dial(&self, to: SocketAddr, transports: Transports) -> bool {
+impl PeerTransport for Noting<'_> {
+    fn may_dial(&self, to: PeerHandle, transports: Transports) -> bool {
         self.inner.may_dial(to, transports)
     }
 
@@ -446,7 +461,7 @@ impl PeerDialer for Noting<'_> {
         self.inner.look()
     }
 
-    fn dial<'a>(&'a self, to: SocketAddr, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+    fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async move {
             let dialed = self.inner.dial(to, tally).await;
             if dialed.is_err() {
@@ -457,16 +472,16 @@ impl PeerDialer for Noting<'_> {
     }
 }
 
-/// A dialer whose dial starts the connect time again in `started`: TCP
+/// A transport whose dial starts the connect time again in `started`: TCP
 /// after a failed uTP connect has the whole time for its own, as
 /// libtorrent's new connection to the peer has.
 pub(super) struct Fresh<'a> {
-    pub inner: &'a dyn PeerDialer,
+    pub inner: &'a dyn PeerTransport,
     pub started: &'a tokio::sync::Notify,
 }
 
-impl PeerDialer for Fresh<'_> {
-    fn may_dial(&self, to: SocketAddr, transports: Transports) -> bool {
+impl PeerTransport for Fresh<'_> {
+    fn may_dial(&self, to: PeerHandle, transports: Transports) -> bool {
         self.inner.may_dial(to, transports)
     }
 
@@ -482,7 +497,7 @@ impl PeerDialer for Fresh<'_> {
         self.inner.look()
     }
 
-    fn dial<'a>(&'a self, to: SocketAddr, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+    fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         self.started.notify_one();
         self.inner.dial(to, tally)
     }
@@ -493,8 +508,8 @@ impl PeerDialer for Fresh<'_> {
 // step's socket is held. What a look at TCP's room found goes to `wants`.
 fn tried<'d, const N: usize>(
     plan: DialPlan<N>,
-    dialers: impl Fn(ConnectionKind) -> &'d dyn PeerDialer,
-    to: SocketAddr,
+    dialers: impl Fn(ConnectionKind) -> &'d dyn PeerTransport,
+    to: PeerHandle,
     transports: Transports,
     wants: Option<&TcpWants>,
 ) -> [bool; N] {
@@ -525,9 +540,9 @@ fn tried<'d, const N: usize>(
 /// room.
 pub(super) async fn race<'d, const N: usize>(
     plan: DialPlan<N>,
-    dialers: impl Fn(ConnectionKind) -> &'d dyn PeerDialer,
+    dialers: impl Fn(ConnectionKind) -> &'d dyn PeerTransport,
     tally: impl Fn(ConnectionKind) -> Tally<'d>,
-    to: SocketAddr,
+    to: PeerHandle,
     transports: Transports,
     wants: Option<&TcpWants>,
 ) -> Result<Link> {
@@ -591,10 +606,10 @@ pub(super) async fn race<'d, const N: usize>(
 // passed, or at once when the attempt it waits behind fails first; only
 // then when `wait` is `Behind::ON_FAILURE`, with no timer.
 async fn attempt<'a>(
-    dialer: Option<&'a dyn PeerDialer>,
+    dialer: Option<&'a dyn PeerTransport>,
     tally: Tally<'a>,
     wait: Option<(Duration, &'a tokio::sync::Notify)>,
-    to: SocketAddr,
+    to: PeerHandle,
 ) -> Result<Option<Link>> {
     let Some(dialer) = dialer else {
         return Ok(None);
@@ -660,10 +675,10 @@ mod tests {
         began: mpsc::UnboundedSender<Began>,
     }
 
-    impl PeerDialer for Fake {
-        // Asked about the peer dialed, never another address.
-        fn may_dial(&self, to: SocketAddr, _: Transports) -> bool {
-            assert_eq!(to, TO);
+    impl PeerTransport for Fake {
+        // Asked about the peer dialed, never another.
+        fn may_dial(&self, to: PeerHandle, _: Transports) -> bool {
+            assert_eq!(to, PeerHandle::from(TO));
             self.may
         }
 
@@ -677,7 +692,7 @@ mod tests {
 
         fn dial<'a>(
             &'a self,
-            to: SocketAddr,
+            to: PeerHandle,
             tally: Tally<'a>,
         ) -> BoxFuture<'a, Result<Option<Link>>> {
             Box::pin(async move {
@@ -745,14 +760,14 @@ mod tests {
             super::race(
                 plan,
                 |kind| match kind {
-                    ConnectionKind::Tcp => &self.tcp as &dyn PeerDialer,
+                    ConnectionKind::Tcp => &self.tcp as &dyn PeerTransport,
                     ConnectionKind::Utp => &self.utp,
                 },
                 |kind| Tally {
                     stat: &self.stats[kind as usize],
                     expired: &self.expired,
                 },
-                TO,
+                PeerHandle::from(TO),
                 transports,
                 None,
             )
@@ -800,7 +815,10 @@ mod tests {
         );
         utp.send(Ok(())).unwrap();
         let link = race.await.unwrap();
-        assert_eq!((link.kind, link.remote), (ConnectionKind::Utp, TO));
+        assert_eq!(
+            (link.kind, link.peer.addr()),
+            (ConnectionKind::Utp, Some(TO))
+        );
         assert!(link.home.is_some());
         assert_eq!(rig.stat(ConnectionKind::Tcp), (1, 0, 0, 0, 1));
         assert_eq!(rig.stat(ConnectionKind::Utp), (1, 1, 0, 0, 0));
@@ -1083,14 +1101,14 @@ mod tests {
         let mut race = pin!(super::race(
             DialPlan::UTP_FIRST,
             |kind| match kind {
-                ConnectionKind::Tcp => &tcp as &dyn PeerDialer,
+                ConnectionKind::Tcp => &tcp as &dyn PeerTransport,
                 ConnectionKind::Utp => &utp,
             },
             |kind| Tally {
                 stat: &rig.stats[kind as usize],
                 expired: &rig.expired,
             },
-            TO,
+            PeerHandle::from(TO),
             Transports::Any,
             None,
         ));

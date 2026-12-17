@@ -1062,7 +1062,10 @@ async fn an_incoming_peer_that_sends_no_handshake_ends_at_the_handshake_timeout(
         let err = session
             .clone()
             .check_incoming_connection(
-                "127.0.0.1:6881".parse().unwrap(),
+                "127.0.0.1:6881"
+                    .parse::<std::net::SocketAddr>()
+                    .unwrap()
+                    .into(),
                 ConnectionKind::Tcp,
                 false,
                 reader,
@@ -3959,7 +3962,7 @@ async fn refused_dial_in(
     let checked = session
         .clone()
         .check_incoming_connection(
-            from,
+            from.into(),
             crate::stream_connect::ConnectionKind::Tcp,
             false,
             reader,
@@ -4328,7 +4331,7 @@ async fn a_peer_that_greets_a_magnet_by_the_hash_its_claim_grew_to_is_kept() {
             // Over uTP, from the port it listens on, so the torrent's list
             // has where to dial it.
             let checking = session.clone().check_incoming_connection(
-                from,
+                from.into(),
                 crate::stream_connect::ConnectionKind::Utp,
                 false,
                 reader,

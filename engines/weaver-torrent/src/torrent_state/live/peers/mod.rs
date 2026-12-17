@@ -1168,9 +1168,7 @@ impl PeerStates {
         let entries: Vec<_> = self
             .states
             .iter()
-            .filter(|e| {
-                e.key().is_saved() && !self.leaves_untracked(&leaving, *e.key(), e.value())
-            })
+            .filter(|e| e.key().is_saved() && !self.leaves_untracked(&leaving, *e.key(), e.value()))
             .filter_map(|e| resume_entry(e.value()))
             .collect();
         ResumePeers::of(

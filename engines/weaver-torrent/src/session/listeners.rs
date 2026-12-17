@@ -6,7 +6,6 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    net::SocketAddr,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -15,6 +14,7 @@ use crate::meter::Meter;
 use crate::tracker::Unreachable;
 use crate::{
     listen::PeerAcceptor,
+    peer_handle::PeerHandle,
     read_buf::ReadBuf,
     session_stats::incoming::{EncryptionEnd, IncomingEnd},
     stream_connect::{ConnectionKind, Link},
@@ -30,9 +30,12 @@ use super::{
 };
 
 impl Session {
+    /// The checks a link that arrived to one of the session's transports
+    /// passes before it goes to what it greets: every transport's incoming
+    /// links come here, `peer` being who is at the remote end.
     pub(super) async fn check_incoming_connection(
         self: Arc<Self>,
-        addr: SocketAddr,
+        peer: PeerHandle,
         kind: ConnectionKind,
         tls: bool,
         reader: BoxAsyncReadVectored,
@@ -41,6 +44,13 @@ impl Session {
         let handshake_timeout = self.peer_opts.handshake_timeout();
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
 
+        // What comes after the checks (the connection a torrent or a fetch
+        // takes, and the peer list it joins) is keyed by address: a link to
+        // a peer with no address of its own goes no further. No transport
+        // hands one over yet.
+        let Some(addr) = peer.addr() else {
+            bail!("incoming connection refused: {peer} has no address the session can take");
+        };
         // The session's one address rule, whichever direction the connection
         // goes (libtorrent `session_impl::incoming_connection` refuses a
         // filtered endpoint with `peer_blocked_alert::ip_filter`; it never
@@ -330,19 +340,19 @@ impl Session {
                 () = backoff.as_mut(), if resting => resting = false,
                 r = l.accept(), if !resting && futs.len() < max_pending_incoming_handshake_checks => {
                     match r {
-                        Ok(Link { remote: addr, read, write, home, .. }) => {
-                            trace!("accepted connection from {addr}");
+                        Ok(Link { peer, read, write, home, .. }) => {
+                            trace!("accepted connection from {peer}");
                             let session = session.upgrade().context("session is dead")?;
                             // Dropping the halves closes a connection past the
                             // session's cap and its slack.
                             let Some(slot) = session.connection_slots.try_accept() else {
-                                debug!(%addr, "at the session's connection limit, closing incoming connection");
+                                debug!(%peer, "at the session's connection limit, closing incoming connection");
                                 session.stats.incoming.ended(kind, IncomingEnd::SessionLimit);
                                 continue;
                             };
-                            let span = debug_span!(parent: session.rs(), "incoming", addr=%addr);
+                            let span = debug_span!(parent: session.rs(), "incoming", addr=%peer);
                             futs.push(
-                                session.check_incoming_connection(addr, kind, tls, read, write)
+                                session.check_incoming_connection(peer, kind, tls, read, write)
                                     .map_ok(|(live, checked)| (live, checked, slot, home))
                                     .map_err(|e| {
                                         debug!("error checking incoming connection: {e:#}");

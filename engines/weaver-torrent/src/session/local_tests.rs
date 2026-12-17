@@ -47,7 +47,7 @@ fn check_once(session: &std::sync::Arc<Session>, addr: &str) -> Option<String> {
     session
         .clone()
         .check_incoming_connection(
-            addr.parse().unwrap(),
+            addr.parse::<std::net::SocketAddr>().unwrap().into(),
             ConnectionKind::Tcp,
             false,
             reader,

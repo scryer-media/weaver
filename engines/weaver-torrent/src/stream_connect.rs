@@ -26,6 +26,7 @@ use crate::{
     mse::{self, Encryption, EncryptionPolicy},
     network::{SocketFactory, UtpSocket},
     peer_connection::with_timeout,
+    peer_handle::PeerHandle,
     ssl::SslTorrent,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
@@ -41,19 +42,23 @@ pub(crate) enum Guard<'a> {
 
 mod dial;
 mod kind;
+pub(crate) use dial::PeerTransport;
 pub(crate) use dial::TcpWants;
 pub(crate) use dial::UtpRebind;
-use dial::{DialPlan, Fresh, Noting, PeerDialer, Tally, TcpDialer, UtpDialer};
+use dial::{DialPlan, Fresh, Noting, Tally, TcpDialer, UtpDialer};
 pub use kind::{ByKind, Capabilities, ConnectionKind, Names};
 
 /// An open connection to a peer, as its transport hands it over, dialed or
-/// accepted: the bytes each way, the remote end, what the connection
-/// guarantees, and the thread the transport runs on when it has one of its
-/// own. The writing half is `W`: the transport's own, then whatever the
-/// connection's guard made of it.
+/// accepted: the bytes each way, the peer at the remote end, what the
+/// connection guarantees, and the thread the transport runs on when it has
+/// one of its own. The writing half is `W`: the transport's own, then
+/// whatever the connection's guard made of it.
 pub(crate) struct Link<W = BoxAsyncWrite> {
     pub kind: ConnectionKind,
-    pub remote: SocketAddr,
+    /// The peer at the remote end: its address over TCP and uTP, and a peer
+    /// of the session's peer book over a transport whose peers have none.
+    /// Its address, when it has one, is `peer.addr()`.
+    pub peer: PeerHandle,
     pub read: BoxAsyncReadVectored,
     pub write: W,
     /// The thread the transport runs on, when it has one of its own (a uTP
@@ -64,17 +69,17 @@ pub(crate) struct Link<W = BoxAsyncWrite> {
 }
 
 impl Link {
-    /// A link over `kind` to `remote`, with its kind's capabilities.
+    /// A link over `kind` to `peer`, with its kind's capabilities.
     pub fn new(
         kind: ConnectionKind,
-        remote: SocketAddr,
+        peer: impl Into<PeerHandle>,
         read: BoxAsyncReadVectored,
         write: BoxAsyncWrite,
         home: Option<tokio::runtime::Handle>,
     ) -> Self {
         Self {
             kind,
-            remote,
+            peer: peer.into(),
             read,
             write,
             home,
@@ -521,7 +526,7 @@ impl StreamConnector {
         let started = tokio::sync::Notify::new();
         let Link {
             kind,
-            remote,
+            peer,
             read: r,
             write: w,
             home,
@@ -551,7 +556,7 @@ impl StreamConnector {
         let (meter, r, mut w) = Meter::wrap(r, w);
         let link = |read, write| Link {
             kind,
-            remote,
+            peer,
             read,
             write,
             home,
@@ -693,6 +698,7 @@ impl StreamConnector {
         }
 
         let is_v6 = addr.is_ipv6();
+        let to = PeerHandle::from(addr);
         let tally = |kind| Tally {
             stat: self.get_stat(kind, is_v6),
             expired,
@@ -702,7 +708,7 @@ impl StreamConnector {
             seen,
         };
         let noted = |kind| match kind {
-            ConnectionKind::Tcp => &self.tcp as &dyn PeerDialer,
+            ConnectionKind::Tcp => &self.tcp as &dyn PeerTransport,
             ConnectionKind::Utp => &utp,
         };
         match plan_of(
@@ -711,7 +717,7 @@ impl StreamConnector {
             self.tcp.enabled,
         ) {
             Plan::TcpFirst => {
-                dial::race(DialPlan::DEFAULT, noted, tally, addr, transports, wants).await
+                dial::race(DialPlan::DEFAULT, noted, tally, to, transports, wants).await
             }
             Plan::UtpFirst => {
                 let tcp = Fresh {
@@ -719,13 +725,13 @@ impl StreamConnector {
                     started,
                 };
                 let dialers = |kind| match kind {
-                    ConnectionKind::Tcp => &tcp as &dyn PeerDialer,
+                    ConnectionKind::Tcp => &tcp as &dyn PeerTransport,
                     ConnectionKind::Utp => &utp,
                 };
-                dial::race(DialPlan::UTP_FIRST, dialers, tally, addr, transports, wants).await
+                dial::race(DialPlan::UTP_FIRST, dialers, tally, to, transports, wants).await
             }
-            Plan::Tcp => dial::race(DialPlan::TCP, noted, tally, addr, transports, wants).await,
-            Plan::Utp => dial::race(DialPlan::UTP, noted, tally, addr, transports, wants).await,
+            Plan::Tcp => dial::race(DialPlan::TCP, noted, tally, to, transports, wants).await,
+            Plan::Utp => dial::race(DialPlan::UTP, noted, tally, to, transports, wants).await,
         }
     }
 }
@@ -1623,9 +1629,38 @@ mod tests {
             .dial(addr, Transports::Any, &AtomicBool::new(false), None)
             .await
             .unwrap();
-        assert_eq!((link.kind, link.remote), (ConnectionKind::Tcp, addr));
+        assert_eq!(
+            (link.kind, link.peer.addr()),
+            (ConnectionKind::Tcp, Some(addr))
+        );
         assert!(link.home.is_none());
         assert_eq!(dialed.recv().await.unwrap().0, addr);
+    }
+
+    // TCP and uTP reach peers by address alone: a peer without one is never
+    // theirs to dial, and a dial to it tries nothing and counts nothing.
+    #[tokio::test(start_paused = true)]
+    async fn tcp_and_utp_never_dial_a_peer_without_an_address() {
+        let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
+        let expired = AtomicBool::new(false);
+        for peer in [PeerHandle::I2p(0), PeerHandle::Rtc(0)] {
+            for transport in [&connector.tcp as &dyn PeerTransport, &connector.utp] {
+                assert!(!transport.may_dial(peer, Transports::Any));
+                let tally = Tally {
+                    stat: connector.get_stat(ConnectionKind::Tcp, false),
+                    expired: &expired,
+                };
+                assert!(transport.dial(peer, tally).await.unwrap().is_none());
+            }
+        }
+        assert!(dialed.try_recv().is_err());
+        assert_eq!(
+            connector
+                .get_stat(ConnectionKind::Tcp, false)
+                .snapshot()
+                .attempts,
+            0
+        );
     }
 
     const HANDSHAKE: &[u8] = b"\x13BitTorrent protocol, and the rest";
