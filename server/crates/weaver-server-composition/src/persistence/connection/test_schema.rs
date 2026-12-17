@@ -23,6 +23,7 @@ pub async fn create_postgres_test_schema(
         .unwrap()
         .as_nanos();
     let schema = format!("weaver_test_{test_name}_{}_{}", std::process::id(), suffix);
+    crate::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url).await;
     let admin_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&base_url)
