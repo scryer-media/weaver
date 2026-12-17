@@ -30,7 +30,7 @@ use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
 use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure, failure_detail};
-use crate::sizing::{PlanSize, staging_left};
+use crate::sizing::{PlanSize, held_on_disk, staging_left};
 
 // What a look at the queue came to.
 enum Turn {
@@ -252,6 +252,43 @@ impl DiskWait {
             root_room |= waiting.wait.ring(capacity, rule);
         }
         path_room || root_room
+    }
+}
+
+// How often a running job's staging folder is measured, so its start's
+// promise on the disk is drawn down as the staging lands, not held whole
+// until the run ends while the disk's readings already show those bytes.
+const LANDED_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+// A run's promise on its staging disk, drawn down as its staging lands.
+pub(crate) struct Landing {
+    pub(crate) capacity: Arc<StorageCapacity>,
+    pub(crate) rule: StartRule,
+    // What is still promised.
+    pub(crate) promised: u64,
+    // What the folder held as the run began, and what landed past it, as
+    // last told to the disk.
+    pub(crate) from: u64,
+    pub(crate) seen: u64,
+}
+
+impl Landing {
+    // The folder holds `held` now: what grew since it was last measured
+    // landed, from the promise while it lasts and unpromised past it.
+    // Whether anything was told.
+    pub(crate) fn report(&mut self, held: u64) -> bool {
+        let now = held.saturating_sub(self.from);
+        let grew = now.saturating_sub(self.seen);
+        if grew == 0 {
+            return false;
+        }
+        self.seen = now;
+        let promised = grew.min(self.promised);
+        self.promised -= promised;
+        self.capacity
+            .ledger(self.rule.working)
+            .landed(promised, grew - promised);
+        true
     }
 }
 
@@ -724,6 +761,27 @@ async fn turn(
         }
     };
     inner.changed();
+    // The promise is drawn down as the staging lands, from what the folder
+    // held as the run began.
+    let mut landing = match &disk.capacity {
+        Some(capacity) if booked.0 > 0 => {
+            let dir = folders.staging.clone();
+            let from = tokio::task::spawn_blocking(move || held_on_disk(&dir))
+                .await
+                .unwrap_or(0);
+            Some(Landing {
+                capacity: Arc::clone(capacity),
+                rule,
+                promised: booked.0,
+                from,
+                seen: 0,
+            })
+        }
+        _ => None,
+    };
+    let mut measure = tokio::time::interval(LANDED_EVERY);
+    measure.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    measure.reset();
 
     let lanes = Arc::new(LiveLanes::new(
         Arc::clone(&inner.env.nntp),
@@ -751,6 +809,16 @@ async fn turn(
     let end = loop {
         tokio::select! {
             end = &mut running => break end,
+            _ = measure.tick(), if landing.is_some() => {
+                let dir = folders.staging.clone();
+                if let Ok(held) =
+                    tokio::task::spawn_blocking(move || held_on_disk(&dir)).await
+                    && let Some(landing) = &mut landing
+                    && landing.report(held)
+                {
+                    inner.landings.send_modify(|landings| *landings = landings.wrapping_add(1));
+                }
+            }
             moved = changed(nntp) => {
                 if moved {
                     lanes.notice();
@@ -779,7 +847,10 @@ async fn turn(
     {
         tracing::warn!(id, %error, "the posting settle task ended early");
     }
-    give_back(disk);
+    match landing {
+        Some(landing) => rule.give_back(&landing.capacity, landing.promised, booked.1),
+        None => give_back(disk),
+    }
     inner.changed();
     Turn::Again
 }

@@ -477,6 +477,9 @@ pub(crate) struct Inner {
     pub(crate) held_for_servers: AtomicBool,
     // Moves at the end of each look the runner takes at the queue.
     pub(crate) looks: watch::Sender<u64>,
+    // Moves each time a running job's start promise is drawn down by the
+    // staging that landed.
+    pub(crate) landings: watch::Sender<u64>,
     runner: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -579,6 +582,7 @@ impl PostingService {
                 changes: watch::channel(0).0,
                 held_for_servers: AtomicBool::new(false),
                 looks: watch::channel(0).0,
+                landings: watch::channel(0).0,
                 runner: Mutex::new(None),
             }),
         };

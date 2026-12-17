@@ -19,6 +19,7 @@ use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
+use weaver_server_disk::operations::start_rule::StartRule;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     NewUploadJob, PackagingSetting, PostingSettings, PostingStore, RecoverySetting, Settle,
@@ -1312,6 +1313,7 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
     let server = Server::start();
     let instance = Instance::new(memory_db(), Some(server.client()));
     let env = tight_env(&instance, 1000);
+    let capacity = Arc::clone(env.capacity.as_ref().unwrap());
     let db = instance.db.clone();
     blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
     let service = PostingService::start(instance.db.clone(), env, true).await;
@@ -1327,6 +1329,53 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
     assert_eq!(waiting.status, UploadStatus::Queued);
     assert!(waiting.started_at.is_none());
     service.shutdown().await;
+    // The run's promise is spent or given back whole.
+    for root in StorageRoot::ALL {
+        assert_eq!(capacity.ledger(root).promised(), 0);
+    }
+}
+
+// A run's promise on its staging disk is drawn down as its staging lands,
+// so a disk reading that already shows those bytes does not count them a
+// second time; what lands past the promise is told as unpromised.
+#[test]
+fn a_run_draws_its_staging_promise_down_as_the_staging_lands() {
+    let dir = temp();
+    let capacity = Arc::new(StorageCapacity::with_probe(
+        [0, 1, 2].map(|_| dir.path().to_path_buf()),
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(|_: &Path| {
+            Ok(DiskSpace {
+                total_bytes: 1 << 40,
+                available_bytes: 1 << 30,
+            })
+        }),
+    ));
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let rule = StartRule {
+        working: StorageRoot::Intermediate,
+        output: StorageRoot::Complete,
+        reserve: 0,
+    };
+    let ledger = capacity.ledger(rule.working);
+    ledger.promise(1000);
+    let mut landing = crate::runner::Landing {
+        capacity: Arc::clone(&capacity),
+        rule,
+        promised: 1000,
+        from: 300,
+        seen: 0,
+    };
+    // What the folder held as the run began is not new.
+    assert!(!landing.report(300));
+    assert!(landing.report(700));
+    assert_eq!(ledger.promised(), 600);
+    // A file removed lands nothing.
+    assert!(!landing.report(500));
+    assert!(landing.report(1600));
+    assert_eq!((ledger.promised(), landing.promised), (0, 0));
 }
 
 // A job stopped with its recovery set made needs no more staging for it: it

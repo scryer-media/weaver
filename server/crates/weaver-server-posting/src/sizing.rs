@@ -177,6 +177,26 @@ pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &P
 // The bytes of a file its disk holds: an archive is set to its whole length
 // before its members are written, and the part not yet written takes no
 // room where the filesystem keeps it as a hole.
+// The bytes the files under staging folder `dir` take on disk, its own
+// folders' included; a folder that is not there holds none. Links are not
+// followed.
+pub(crate) fn held_on_disk(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            if meta.is_dir() {
+                Some(held_on_disk(&entry.path()))
+            } else {
+                meta.is_file().then(|| on_disk(&meta))
+            }
+        })
+        .sum()
+}
+
 fn on_disk(meta: &std::fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
