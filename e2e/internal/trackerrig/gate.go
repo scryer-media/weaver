@@ -43,8 +43,8 @@ func (g *Rig) stage(name string) (*rig, error) {
 
 // MissingImages lists the images the profile's stages name in the compose
 // config that the engine does not hold and the run will not build
-// (PTR_REBUILD). The rig pulls nothing, so a flow checks this before its
-// first stage.
+// (PTR_REBUILD), after pulling each digest-pinned image it does not build.
+// A flow checks this before its first stage.
 func (g *Rig) MissingImages() ([]string, error) {
 	var missing []string
 	for _, seedGoals := range []bool{false, true} {

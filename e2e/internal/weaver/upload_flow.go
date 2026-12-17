@@ -60,7 +60,7 @@ func runWeaverUploadReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec,
 		return err
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("the %s flow needs images the engine does not hold: %s; a built one comes from PTR_REBUILD=1 (the vendored clones in PTR_VENDOR_DIR), a pulled one must be pulled first",
+		return fmt.Errorf("the %s flow needs images the engine does not hold: %s; a built one comes from PTR_REBUILD=1 (the vendored clones in PTR_VENDOR_DIR)",
 			spec.Name, strings.Join(missing, ", "))
 	}
 	if err := startWeaverReleaseStack(spec, datastore); err != nil {

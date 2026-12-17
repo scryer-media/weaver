@@ -61,8 +61,8 @@ var swarmFlowServices = []string{
 var swarmFlowLocalImages = []struct{ env, fallback, how string }{
 	{"PTR_QBITTORRENT_IMAGE", "ptr-qbittorrent:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
 	{"", "ptr-tools:local", "the ptr task targets or PTR_REBUILD=1 in a tracker flow"},
-	{"", swarmTransmissionImage, "pull it by its digest"},
-	{"", swarmNginxImage, "pull it by its digest"},
+	{"", swarmTransmissionImage, "pulled by its digest"},
+	{"", swarmNginxImage, "pulled by its digest"},
 }
 
 func swarmPublicReleaseFlow() weaverReleaseFlowSpec {
@@ -202,9 +202,10 @@ func (swarmHost) HostPort(service, containerPort string) (int, error) {
 	return inspectDockerHostPort(service, containerPort)
 }
 
-// swarmFlowImagesHeld fails, naming them, when the engine lacks an image
-// the flow runs and does not build. The gate asks before it starts the
-// flow's stack, so a missing image is named, not met as a compose error.
+// swarmFlowImagesHeld pulls each digest-pinned image the flow runs that the
+// engine lacks, and fails, naming them, when an image is still missing. The
+// gate asks before it starts the flow's stack, so a missing image is named,
+// not met as a compose error.
 func swarmFlowImagesHeld() error {
 	var missing []string
 	for _, image := range swarmFlowLocalImages {
@@ -213,6 +214,12 @@ func swarmFlowImagesHeld() error {
 			if value := strings.TrimSpace(os.Getenv(image.env)); value != "" {
 				name = value
 			}
+		}
+		if containerengine.Pinned(name) {
+			if err := containerengine.PullPinned(context.Background(), name); err != nil {
+				missing = append(missing, fmt.Sprintf("%s (pull failed: %v)", name, err))
+			}
+			continue
 		}
 		if !dockerImageExists(name) {
 			missing = append(missing, fmt.Sprintf("%s (%s)", name, image.how))

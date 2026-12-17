@@ -804,7 +804,9 @@ func (r *rig) stageImages(ctx context.Context) ([]stageImage, error) {
 }
 
 // missingImages lists, as "image (service; how it is made)", the images the
-// run's services need now that the engine does not hold.
+// run's services need now that the engine does not hold. A digest-pinned
+// image the rig does not build is pulled first, and listed only when the
+// pull fails.
 func (r *rig) missingImages(ctx context.Context) ([]string, error) {
 	images, err := r.stageImages(ctx)
 	if err != nil {
@@ -816,23 +818,28 @@ func (r *rig) missingImages(ctx context.Context) ([]string, error) {
 	}
 	var missing []string
 	for _, img := range imagesToHold(images, os.Getenv("PTR_REBUILD"), vendored, r.spec.buildServices) {
-		cmd := containerengine.CommandContext(ctx, "image", "inspect", "--format", "{{.Id}}", img.Image)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		built := slices.Contains(vendored, img.Image) || img.Build
+		if !built && containerengine.Pinned(img.Image) {
+			if err := containerengine.PullPinned(ctx, img.Image); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				missing = append(missing, fmt.Sprintf("%s (%s; pull failed: %v)", img.Image, img.Service, err))
 			}
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				return nil, fmt.Errorf("image inspect %s: %w", img.Image, err)
-			}
-			how := "pulled; the rig pulls nothing"
-			if slices.Contains(vendored, img.Image) || img.Build {
-				how = "built with PTR_REBUILD=1"
-			}
-			missing = append(missing, fmt.Sprintf("%s (%s; %s)", img.Image, img.Service, how))
+			continue
 		}
+		held, err := containerengine.Held(ctx, img.Image)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			continue
+		}
+		how := "pulled by digest; names none"
+		if built {
+			how = "built with PTR_REBUILD=1"
+		}
+		missing = append(missing, fmt.Sprintf("%s (%s; %s)", img.Image, img.Service, how))
 	}
 	return missing, nil
 }
