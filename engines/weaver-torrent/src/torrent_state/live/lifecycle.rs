@@ -105,7 +105,7 @@ impl TorrentStateLive {
             up_speed_estimator,
             rate_ticked: AtomicBool::new(false),
             cancellation_token,
-            storage_fence: RwLock::new(()),
+            storage_fence: parking_lot::RecursiveRwLock::new(()),
             tasks: TaskTracker::new(),
             session_stats,
             streams: paused.streams,
@@ -497,11 +497,11 @@ impl TorrentStateLive {
     /// find no turn and are dropped: no job of a run touches the storage
     /// once it is handed on (libtorrent's stop job is such a fence,
     /// `mmap_disk_io::async_stop_torrent`, mmap_disk_io.cpp:980, v2.0.15).
-    pub(super) fn storage_turn(&self) -> Option<RwLockReadGuard<'_, ()>> {
+    pub(super) fn storage_turn(&self) -> Option<parking_lot::RecursiveRwLockReadGuard<'_, ()>> {
         // Taken again by a check dropped under a turn already held, so the
         // read never waits behind the run's end; the end cannot starve, as
         // every turn asked for after it is cancelled is given back at once.
-        let turn = self.storage_fence.read_recursive();
+        let turn = self.storage_fence.read();
         (!self.cancellation_token.is_cancelled()).then_some(turn)
     }
 

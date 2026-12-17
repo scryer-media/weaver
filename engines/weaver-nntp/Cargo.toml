@@ -37,9 +37,9 @@ libc = { workspace = true }
 # 32-bit Android use the rustls/aws-lc backend instead. The same condition sets
 # the `rustls_tls` cfg in build.rs; the two must name the same targets.
 [target.'cfg(not(any(windows, all(target_os = "android", target_pointer_width = "32"))))'.dependencies]
-s2n-tls = "0.3.47"
-s2n-tls-sys = "0.3.47"
-s2n-tls-tokio = "0.3.47"
+s2n-tls = "0.3.50"
+s2n-tls-sys = "0.3.50"
+s2n-tls-tokio = "0.3.50"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

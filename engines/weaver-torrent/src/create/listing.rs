@@ -61,12 +61,8 @@ impl FileAttrs {
     }
 }
 
-pub(super) fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
-    let since = meta
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
+pub(super) fn modified_ms(modified: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+    let since = modified.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     i64::try_from(since.as_millis()).ok()
 }
 
@@ -120,7 +116,7 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
                 path: Vec::new(),
                 disk: source.to_path_buf(),
                 length: meta.len(),
-                modified_ms: modified_ms(&meta),
+                modified_ms: modified_ms(meta.modified()),
                 attrs: FileAttrs::of(&meta),
             }],
         });
@@ -174,7 +170,7 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
             path,
             disk: disk.to_path_buf(),
             length: meta.len(),
-            modified_ms: modified_ms(&meta),
+            modified_ms: modified_ms(meta.modified()),
             attrs: FileAttrs::default(),
         });
     }

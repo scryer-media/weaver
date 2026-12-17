@@ -316,6 +316,7 @@ mod tests {
             index: Some(index),
             oper_status: if_addrs::IfOperStatus::Up,
             is_p2p: false,
+            mac_addr: None,
             #[cfg(windows)]
             adapter_name: String::new(),
         }

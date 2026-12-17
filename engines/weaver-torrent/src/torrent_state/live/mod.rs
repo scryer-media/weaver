@@ -318,7 +318,7 @@ pub struct TorrentStateLive {
     // Held, read, by each write and check of the run while it touches the
     // storage, and passed once, written, by the run's end: see
     // `storage_turn`.
-    storage_fence: RwLock<()>,
+    storage_fence: parking_lot::RecursiveRwLock<()>,
     // Every task of the run, its connections' among them: once each has
     // ended after the run's end, every byte a closing connection drops has
     // been counted.
