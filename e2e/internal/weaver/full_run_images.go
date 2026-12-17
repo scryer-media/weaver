@@ -45,6 +45,17 @@ func fullPhaseRigImages(phase *fullPhaseContext) (needed, vendored bool) {
 	return needed, vendored
 }
 
+// fullRunRigComposeFiles are the files the image check reads, in the order
+// a tracker flow names them: the base file first, because the engine overlay
+// names every service of the base file and compose refuses a service that
+// has no image.
+func fullRunRigComposeFiles(dir string) []string {
+	return []string{
+		filepath.Join(dir, "docker-compose.yml"),
+		filepath.Join(dir, "docker-compose.private-tracker.yml"),
+	}
+}
+
 // fullRunRigImages checks, before any phase starts, the tracker rig images
 // the selected phases' flows run. It returns nil when no phase runs them,
 // the images to build otherwise, and an error naming each missing image
@@ -66,7 +77,7 @@ func fullRunRigImages(ctx context.Context, tempRoot string, phases []*fullPhaseC
 		// The project only names compose's config and build commands;
 		// nothing starts in it.
 		Project:      "weaver-e2e-rig-images",
-		ComposeFiles: []string{filepath.Join(dir, "docker-compose.private-tracker.yml")},
+		ComposeFiles: fullRunRigComposeFiles(dir),
 		RunDir:       filepath.Join(tempRoot, "rig-images"),
 	})
 	if err != nil {

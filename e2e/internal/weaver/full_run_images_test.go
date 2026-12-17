@@ -3,7 +3,13 @@
 
 package weaver
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+)
 
 // The full run checks the rig images for exactly the phases whose flows run
 // them, and the UNIT3D images built from vendored clones only for the
@@ -38,5 +44,33 @@ func TestFullPhasesThatRunTheTrackerRigImages(t *testing.T) {
 	}
 	if needed, _ := fullPhaseRigImages(&fullPhaseContext{Command: "release-gate", Args: []string{"no-such-flow"}}); needed {
 		t.Fatal("an unknown mode needs rig images")
+	}
+}
+
+// The image check reads the base file with the tracker rig's: every service
+// the Podman overlay names is then one the files define.
+func TestFullRunRigComposeFilesDefineEveryOverlayService(t *testing.T) {
+	files := fullRunRigComposeFiles(e2eDir())
+	if len(files) == 0 || filepath.Base(files[0]) != "docker-compose.yml" {
+		t.Fatalf("the base file is not first: %v", files)
+	}
+	defined := map[string]bool{}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, service := range containerengine.ParseComposeLayout(raw).Services {
+			defined[service] = true
+		}
+	}
+	base, err := os.ReadFile(filepath.Join(e2eDir(), "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range containerengine.ParseComposeLayout(base).Services {
+		if !defined[service] {
+			t.Errorf("the overlay names %s, which the image check's files do not define", service)
+		}
 	}
 }
