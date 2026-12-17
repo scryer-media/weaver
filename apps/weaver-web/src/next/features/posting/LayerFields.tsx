@@ -139,8 +139,17 @@ export function LayerFields({
     resolved?.recovery ??
     builtIn?.recovery ??
     null;
+  // Compression applies only to a 7z archive.
+  const packaging =
+    value.packaging ??
+    inheritedValue("packaging", profile, defaults) ??
+    resolved?.packaging ??
+    builtIn?.packaging ??
+    null;
   const offered = POSTING_FIELDS.filter(
-    (field) => field !== "recoveryPercent" || recovery !== "NONE",
+    (field) =>
+      (field !== "recoveryPercent" || recovery !== "NONE") &&
+      (field !== "compress" || packaging === "SEVEN_Z"),
   );
 
   const fields: FieldSpec[] = offered.map((field) => {
