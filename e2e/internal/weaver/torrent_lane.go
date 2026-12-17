@@ -606,7 +606,8 @@ func (lane *torrentLane) updateTorrentSettings(torrent map[string]any) error {
 		map[string]any{"input": map[string]any{"torrent": torrent}}, nil)
 }
 
-// waitTorrent polls the torrent until want accepts it.
+// waitTorrent polls the torrent until want accepts it. A torrent that has
+// left for history ends the wait with its history row's state and error.
 func (lane *torrentLane) waitTorrent(id int, describe string, want func(*torrentView) bool) (*torrentView, error) {
 	var seen *torrentView
 	err := waitUntil(describe, func() (bool, string, error) {
@@ -615,9 +616,32 @@ func (lane *torrentLane) waitTorrent(id int, describe string, want func(*torrent
 			return false, "", err
 		}
 		seen = view
+		if view == nil && !want(nil) {
+			if left, err := lane.historyEnd(id); err != nil || left != "" {
+				return false, "", errors.Join(err, fmt.Errorf("torrent %d left for history: %s", id, left))
+			}
+		}
 		return want(view), view.summary(), nil
 	})
 	return seen, err
+}
+
+// historyEnd is the state and error of job id's history row, or "" when it
+// has none.
+func (lane *torrentLane) historyEnd(id int) (string, error) {
+	var out struct {
+		HistoryItem *struct {
+			State string  `json:"state"`
+			Error *string `json:"error"`
+		} `json:"historyItem"`
+	}
+	if err := lane.gql(`query($id: Int!) { historyItem(id: $id) { state error } }`, map[string]any{"id": id}, &out); err != nil {
+		return "", err
+	}
+	if out.HistoryItem == nil {
+		return "", nil
+	}
+	return strings.TrimSpace(out.HistoryItem.State + " " + deref(out.HistoryItem.Error)), nil
 }
 
 func seeding(view *torrentView) bool {
