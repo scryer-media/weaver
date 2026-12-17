@@ -919,6 +919,66 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
     token.cancel();
 }
 
+// Observe the actual client frames at the far end of the test route.
+// The routing bridge has its own runtime. A successful write to it can
+// precede delivery to the tracker, especially on the last two stops.
+async fn observe_reference_stream(
+    mut client: tokio::net::TcpStream,
+    request: String,
+    port: u16,
+    expected: &[(char, &str, u64)],
+) {
+    use tokio::io::AsyncReadExt;
+    use tokio_tungstenite::tungstenite::WebSocket;
+
+    let (mut replies, mut upstream) =
+        crate::test_support::tcp((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+    upstream.write_all(request.as_bytes()).await.unwrap();
+    let (mut input, mut output) = client.split();
+    let mut frames = Vec::new();
+    let relay = async {
+        let mut block = [0; 4096];
+        loop {
+            let n = input.read(&mut block).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            assert!(frames.len() + n <= 6 * OUTGOING);
+            upstream.write_all(&block[..n]).await.unwrap();
+            frames.extend_from_slice(&block[..n]);
+        }
+    };
+    tokio::select! {
+        () = relay => (),
+        result = tokio::io::copy(&mut replies,&mut output) => panic!("tracker ended before the client: {result:?}"),
+    }
+    upstream.shutdown().await.unwrap();
+    let mut wire = WebSocket::from_raw_socket(std::io::Cursor::new(frames), Role::Server, None);
+    for &(hash, event, downloaded) in expected {
+        let frame = wire.read().unwrap();
+        let msg: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(msg["info_hash"], hash.to_string().repeat(20));
+        assert_eq!(msg["event"].as_str().unwrap_or("periodic"), event);
+        assert_eq!(msg["downloaded"], downloaded);
+        assert_eq!(
+            msg["numwant"],
+            if matches!(event, "started" | "periodic") {
+                10
+            } else {
+                0
+            }
+        );
+    }
+    assert!(matches!(
+        wire.read(),
+        Err(tokio_tungstenite::tungstenite::Error::Protocol(
+            tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+        ))
+    ));
+}
+
 #[tokio::test]
 #[ignore = "uses a reference tracker listening on the specified loopback port"]
 async fn local_reference_tracker_lifecycle() {
@@ -926,16 +986,40 @@ async fn local_reference_tracker_lifecycle() {
         .unwrap()
         .parse()
         .unwrap();
-    let url: Url = format!("ws://127.0.0.1:{port}/announce").parse().unwrap();
+    let (listener, mut url) = http_listener().await;
+    url.set_scheme("ws").unwrap();
+    let observed = tokio::spawn(async move {
+        let mut streams = Vec::new();
+        for events in [
+            &[
+                ('A', "started", 8),
+                ('B', "started", 8),
+                ('A', "stopped", 8),
+                ('B', "completed", 42),
+                ('B', "stopped", 42),
+            ][..],
+            &[('A', "periodic", 8)],
+            &[('A', "completed", 42), ('A', "stopped", 42)],
+        ] {
+            let (client, request) = read_request(&listener).await;
+            streams.push(tokio::spawn(observe_reference_stream(
+                client, request, port, events,
+            )));
+        }
+        for stream in streams {
+            stream.await.unwrap();
+        }
+    });
     let token = CancellationToken::new();
     let udp = UdpTrackerClient::new_with_socket(
         token.clone(),
         crate::test_support::loopback_udp().await,
         None,
     );
+    let clients = crate::test_support::loopback();
     let route = || {
         TrackerProtocols::new(TrackerNet {
-            http_clients: crate::test_support::loopback(),
+            http_clients: clients.clone(),
             reachable: reach_all(),
             udp_client: udp.clone(),
             http_announces: Default::default(),
@@ -1011,6 +1095,8 @@ async fn local_reference_tracker_lifecycle() {
     assert!(!shared.closed.is_cancelled());
     drop((moved, sibling));
     stopped.wait_idle().await;
+    observed.await.unwrap();
+    drop(clients);
     token.cancel();
 }
 
