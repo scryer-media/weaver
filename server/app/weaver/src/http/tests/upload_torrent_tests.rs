@@ -111,15 +111,21 @@ fn created_job(store: &PostingStore<Database>, path: &std::path::Path, bytes: &[
 
 // A made .torrent names its trackers: a key that only reads is refused. A
 // control key has it with its web seeds' secrets taken out, an admin key
-// whole; a file that no longer matches its record is refused.
+// whole, both opened from the sealed file kept on disk; a file that no
+// longer matches its record is refused.
 #[tokio::test]
 async fn a_made_torrent_is_read_with_a_control_key() {
     let db = Database::open_in_memory().unwrap();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("1.torrent");
-    std::fs::write(&path, MADE).unwrap();
+    let sealed = weaver_server_core::persistence::encryption::encrypt_bytes(
+        db.encryption_key().unwrap(),
+        MADE,
+    )
+    .unwrap();
+    std::fs::write(&path, &sealed).unwrap();
     let store = PostingStore::new(db.clone());
-    let id = created_job(&store, &path, MADE);
+    let id = created_job(&store, &path, &sealed);
     let app = upload_torrent_router(db);
     let uri = format!("/api/uploads/{id}/torrent");
 

@@ -1091,19 +1091,35 @@ fn seal_made(inner: &Inner, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 // The .torrent `made` records, read, checked against its length and hash,
 // and opened.
 fn read_made(inner: &Inner, id: u64, made: &MadeTorrent) -> Result<Bytes, TorrentCreateError> {
-    let unreadable = |text: String| TorrentCreateError::FileUnreadable(id, text);
+    read_made_torrent(inner.store.database(), made)
+        .map(Bytes::from)
+        .map_err(|error| TorrentCreateError::FileUnreadable(id, error.to_string()))
+}
+
+// Why a made .torrent could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum MadeUnreadable {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Refused(String),
+}
+
+// A made .torrent, read whole, checked against the length and hash its job
+// recorded, and opened with the instance key: what its downloads serve.
+pub fn read_made_torrent(db: &Database, made: &MadeTorrent) -> Result<Vec<u8>, MadeUnreadable> {
     if made.len > MAX_TORRENT_FILE_BYTES as u64 + SEALED_EXTRA {
-        return Err(unreadable(
+        return Err(MadeUnreadable::Refused(
             "its recorded length is over the bound".to_owned(),
         ));
     }
-    let stored = std::fs::read(&made.path).map_err(|error| unreadable(error.to_string()))?;
+    let stored = std::fs::read(&made.path)?;
     if stored.len() as u64 != made.len || *blake3::hash(&stored).as_bytes() != made.blake3 {
-        return Err(unreadable("it changed since it was made".to_owned()));
+        return Err(MadeUnreadable::Refused(
+            "it changed since it was made".to_owned(),
+        ));
     }
-    let bytes = sealed::open_metainfo(inner.store.database().encryption_key(), stored)
-        .map_err(unreadable)?;
-    Ok(Bytes::from(bytes))
+    sealed::open_metainfo(db.encryption_key(), stored).map_err(MadeUnreadable::Refused)
 }
 
 fn settle(

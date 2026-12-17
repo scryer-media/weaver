@@ -224,13 +224,13 @@ pub(super) async fn upload_torrent_download_handler(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .and_then(|torrent| torrent.made)
             .ok_or(StatusCode::NOT_FOUND)?;
-        if made.len > weaver_server_core::MAX_TORRENT_FILE_BYTES as u64 {
-            return Err(StatusCode::CONFLICT);
-        }
-        let bytes = std::fs::read(&made.path).map_err(io_status)?;
-        if bytes.len() as u64 != made.len || *blake3::hash(&bytes).as_bytes() != made.blake3 {
-            return Err(StatusCode::CONFLICT);
-        }
+        let bytes = weaver_server_core::torrent_create::read_made_torrent(store.database(), &made)
+            .map_err(|error| match error {
+                weaver_server_core::torrent_create::MadeUnreadable::Io(error) => io_status(error),
+                weaver_server_core::torrent_create::MadeUnreadable::Refused(_) => {
+                    StatusCode::CONFLICT
+                }
+            })?;
         let bytes = if admin {
             bytes
         } else {

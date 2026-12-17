@@ -14,11 +14,11 @@ mod snapshot;
 mod tests;
 
 pub use files::torrent_path;
-pub use service::hash_threads;
 pub use service::{
-    TorrentCreateEnv, TorrentCreateError, TorrentCreateService, TorrentPreview, TorrentRequest,
-    TrackerCopyOutcome,
+    MadeUnreadable, TorrentCreateEnv, TorrentCreateError, TorrentCreateService, TorrentPreview,
+    TorrentRequest, TrackerCopyOutcome,
 };
+pub use service::{hash_threads, read_made_torrent};
 pub use weaver_torrent::create::{CreateError, DEFAULT_FORMAT, TorrentFormat};
 
 // The error codes a torrent job settles with or a request is refused with,
