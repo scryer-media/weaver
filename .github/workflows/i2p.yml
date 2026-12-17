@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+name: Embedded I2P
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/i2p.yml"
+      - "ci/i2p-dependencies.py"
+      - "Cargo.*"
+      - "engines/weaver-i2p-*/**"
+      - "engines/weaver-tunnel/**"
+      - "server/crates/**/i2p*/**"
+      - "server/crates/**/network_*rs"
+permissions:
+  contents: read
+
+jobs:
+  router-checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      LAB: engines/weaver-i2p-router/tests/interop/lab.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.100.1"
+      - name: Prepare locked dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+          cargo fetch --locked
+      - name: Prepare digest-pinned lab images on request
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get install -y podman
+          python3 -B - <<'PY'
+          import os, runpy, subprocess
+          for image in runpy.run_path(os.environ["LAB"])["IMAGES"].values():
+              subprocess.run(["podman", "pull", image], check=True)
+          PY
+      - name: Check production dependency direction offline
+        run: python3 ci/i2p-dependencies.py
+      - name: Build offline before starting the private network
+        run: |
+          cargo test --frozen -p weaver-tunnel --lib i2p::built_in
+          cargo test --frozen -p weaver-i2p-router --features test-support --lib --no-run
+      - name: Run Java and i2pd multi-hop TCP and NAT tests on network 77
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -B "$LAB" up-multi
+          cargo test --frozen -p weaver-i2p-router --features test-support --lib tcp::tests::torrent::multi:: -- --ignored --test-threads=1 --nocapture
+      - name: Tear down owned fixtures
+        if: always() && github.event_name == 'workflow_dispatch'
+        run: python3 -B "$LAB" down
