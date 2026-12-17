@@ -97,9 +97,11 @@ impl Route {
                             .any(|part| part.trim().eq_ignore_ascii_case(value))
                     })
             };
+            if response.status() != 101 {
+                return Err(CloseReason::Http(response.status().as_u16()).into());
+            }
             anyhow::ensure!(
-                response.status() == 101
-                    && token("connection", "upgrade")
+                token("connection", "upgrade")
                     && token("upgrade", "websocket")
                     && headers.get_all("sec-websocket-accept").iter().count() == 1
                     && headers
@@ -107,7 +109,7 @@ impl Route {
                         .is_some_and(|v| v.as_bytes() == expected.as_bytes())
                     && !headers.contains_key("sec-websocket-extensions")
                     && !headers.contains_key("sec-websocket-protocol"),
-                "tracker refused WebSocket upgrade"
+                CloseReason::Upgrade
             );
             let io = response.upgrade().await.map_err(|e| e.without_url())?;
             let config = WebSocketConfig::default()

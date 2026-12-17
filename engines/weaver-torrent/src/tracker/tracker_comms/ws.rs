@@ -233,10 +233,7 @@ impl WsProtocol {
         } else {
             &socket.normal
         };
-        queue
-            .send(request)
-            .await
-            .map_err(|_| anyhow::anyhow!("tracker socket closed"))?;
+        queue.send(request).await.map_err(|_| socket.failure())?;
         // Mark cancellation synchronously. A retry can arrive before the
         // actor next polls the socket, even before it sees the first request.
         let mut waiting = AwaitingReply {
@@ -245,7 +242,7 @@ impl WsProtocol {
         };
         let reply = rx.await;
         waiting.socket = None;
-        let reply = reply.context("WebSocket tracker disconnected")??;
+        let reply = reply.map_err(|_| socket.failure())??;
         let mut accepted = Accepted::default();
         accepted.take(Leg::Unbound, event);
         Ok(Announced {
@@ -267,6 +264,14 @@ impl WsProtocol {
 impl TrackerProtocol for WsProtocol {
     fn kind(&self) -> TrackerKind {
         TrackerKind::WebSocket
+    }
+    fn classify(&self, cause: &(dyn std::error::Error + 'static)) -> Option<TrackerResult> {
+        Some(match cause.downcast_ref::<CloseReason>()? {
+            CloseReason::Timeout => TrackerResult::Timeout,
+            CloseReason::Unreadable => TrackerResult::BadReply,
+            CloseReason::Upgrade | CloseReason::Http(_) => TrackerResult::Refused,
+            _ => TrackerResult::Error,
+        })
     }
     fn supports_paused(&self) -> bool {
         false
@@ -343,7 +348,56 @@ struct Pool {
     available: std::collections::BTreeMap<u64, Arc<Socket>>,
     next: u64,
 }
+// Never carry a request, URL, response body or transport error into a
+// tracker row. Only the HTTP status and the failed operation are public.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub(super) enum CloseReason {
+    #[error("WebSocket tracker closed the connection")]
+    Closed,
+    #[error("WebSocket tracker timed out")]
+    Timeout,
+    #[error("WebSocket tracker sent an unreadable reply")]
+    Unreadable,
+    #[error("WebSocket tracker refused upgrade (HTTP {0})")]
+    Http(u16),
+    #[error("WebSocket tracker refused upgrade")]
+    Upgrade,
+    #[error("WebSocket tracker route or DNS lookup failed")]
+    Reach,
+    #[error("WebSocket tracker connection or TLS negotiation failed")]
+    Connect,
+    #[error("WebSocket tracker signalling budget full")]
+    Budget,
+}
+
+impl CloseReason {
+    fn from_error(error: &anyhow::Error) -> Self {
+        if let Some(reason) = error.downcast_ref::<Self>() {
+            *reason
+        } else if error.is::<tokio::time::error::Elapsed>() {
+            Self::Timeout
+        } else if let Some(e) = error.downcast_ref::<reqwest::Error>() {
+            if e.is_timeout() {
+                Self::Timeout
+            } else {
+                Self::Connect
+            }
+        } else if matches!(
+            error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+            Some(
+                tokio_tungstenite::tungstenite::Error::Capacity(_)
+                    | tokio_tungstenite::tungstenite::Error::Utf8(_)
+            )
+        ) {
+            Self::Unreadable
+        } else {
+            Self::Closed
+        }
+    }
+}
+
 struct Socket {
+    reason: std::sync::OnceLock<CloseReason>,
     number: u64,
     trust: NamedBy,
     cancel: CancellationToken,
@@ -399,6 +453,7 @@ impl Hub {
                 let (normal, regular) = mpsc::channel(MEMBERS);
                 pool.next += 1;
                 let s = Arc::new(Socket {
+                    reason: Default::default(),
                     number: pool.next,
                     trust: key.trust,
                     cancel: self.cancel.child_token(),
@@ -428,7 +483,12 @@ impl Hub {
                         rows: HashMap::new(),
                         answers: Default::default(),
                     };
-                    tokio::select! {biased; _=cancel.cancelled()=>{}, _=actor.run()=>{}}
+                    let result = tokio::select! {biased; _=cancel.cancelled()=>Ok(()), result=actor.run()=>result};
+                    if let Err(error) = result {
+                        let reason = CloseReason::from_error(&error);
+                        let _ = actor.socket.reason.set(reason);
+                        tracing::debug!(%reason, "WebSocket tracker connection ended");
+                    }
                     actor.retire();
                 });
                 s
@@ -446,6 +506,9 @@ impl Hub {
 }
 
 impl Socket {
+    fn failure(&self) -> CloseReason {
+        self.reason.get().copied().unwrap_or(CloseReason::Closed)
+    }
     fn leave(
         self: Arc<Self>,
         owner: Arc<TrackerComms>,
@@ -847,11 +910,19 @@ impl Actor {
         let _space = Space(Some(
             self.budget
                 .reserve_with_headroom(Class::Signalling, SOCKET_SPACE, INCOMING)
-                .context("tracker budget full")?,
+                .ok_or(CloseReason::Budget)?,
         ));
         let mut reading = None;
         let (mut stream, _client) =
-            tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.key)).await??;
+            tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.key))
+                .await?
+                .map_err(|error| {
+                    if error.is::<CloseReason>() || error.is::<reqwest::Error>() {
+                        CloseReason::from_error(&error)
+                    } else {
+                        CloseReason::Reach
+                    }
+                })?;
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
         let mut sweep = send_at + COMPLETION_TIMEOUT;
@@ -924,7 +995,7 @@ impl Actor {
                             && self.send(stop, &mut stream).await? { break }
                     } else {
                         bad += 1;
-                        if bad >= 10 { break }
+                        if bad >= 10 { return Err(CloseReason::Unreadable.into()) }
                     }
                 }
             }

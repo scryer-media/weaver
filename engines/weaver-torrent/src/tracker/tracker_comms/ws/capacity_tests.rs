@@ -156,6 +156,101 @@ async fn answers_follow_the_announce_and_address_the_offering_peer() {
     token.cancel();
 }
 
+#[derive(Clone, Copy)]
+enum Failure {
+    Status,
+    Upgrade,
+    Unreadable,
+    Closed,
+    Timeout,
+    Budget,
+}
+
+async fn tracker_failure(case: Failure, expected: &str) {
+    use super::super::tests::read_request;
+    use tokio::io::AsyncWriteExt;
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(0));
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint.clone(), downloading(), &token).await;
+    let _full = matches!(case, Failure::Budget).then(|| {
+        endpoint
+            .signalling
+            .budget
+            .reserve(Class::Signalling, 16 << 20)
+            .unwrap()
+    });
+    let mut held = None;
+    match case {
+        Failure::Budget => {}
+        Failure::Status | Failure::Upgrade => {
+            let (mut tcp, _) = tokio::select! {
+                _=peers.next()=>panic!("unexpected peer"),
+                r=read_request(&listener)=>r,
+            };
+            let code = if matches!(case, Failure::Status) {
+                "403 Forbidden"
+            } else {
+                "101 Switching Protocols"
+            };
+            tcp.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        _ => {
+            let mut stream = tokio::select! {
+                _=peers.next()=>panic!("unexpected peer"),
+                s=handshake(&listener)=>s,
+            };
+            assert_eq!(message(&mut stream).await["event"], "started");
+            match case {
+                Failure::Closed => stream.close(None).await.unwrap(),
+                Failure::Unreadable => {
+                    for _ in 0..10 {
+                        stream.send(Message::Text("{".into())).await.unwrap()
+                    }
+                }
+                Failure::Timeout => {
+                    tokio::time::pause();
+                    tokio::time::advance(COMPLETION_TIMEOUT).await;
+                }
+                _ => unreachable!(),
+            }
+            held = Some(stream);
+        }
+    }
+    let rows = table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
+    assert!(error.message.contains(expected), "{error}");
+    assert!(!error.message.contains("/announce"));
+    drop(held);
+    token.cancel();
+}
+#[tokio::test]
+async fn http_status_reaches_the_row() {
+    tracker_failure(Failure::Status, "403").await;
+}
+#[tokio::test]
+async fn refused_upgrade_reaches_the_row() {
+    tracker_failure(Failure::Upgrade, "upgrade").await;
+}
+#[tokio::test]
+async fn unreadable_reply_reaches_the_row() {
+    tracker_failure(Failure::Unreadable, "unreadable").await;
+}
+#[tokio::test]
+async fn peer_close_reaches_the_row() {
+    tracker_failure(Failure::Closed, "closed").await;
+}
+#[tokio::test]
+async fn timeout_reaches_the_row() {
+    tracker_failure(Failure::Timeout, "timed out").await;
+}
+#[tokio::test]
+async fn full_budget_reaches_the_row() {
+    tracker_failure(Failure::Budget, "budget").await;
+}
+
 #[tokio::test]
 async fn periodic_with_no_free_slots_still_announces() {
     full_route(false).await;

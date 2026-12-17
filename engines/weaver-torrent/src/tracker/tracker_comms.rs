@@ -3286,8 +3286,18 @@ impl TrackerComms {
                 started_at: &self.started_at,
             }),
         )
-        .await;
-        if result.as_ref().is_err_and(waiting_for_udp) {
+        .await
+        .map_err(|error| {
+            if protocol.kind() == TrackerKind::WebSocket && error.is::<Unanswered>() {
+                ws::CloseReason::Timeout.into()
+            } else {
+                error
+            }
+        });
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is::<crate::rtc::Unavailable>())
+        {
             return result.map_err(without_url);
         }
         self.counts.announced(
