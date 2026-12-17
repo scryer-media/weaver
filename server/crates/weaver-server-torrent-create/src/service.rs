@@ -1131,7 +1131,7 @@ async fn run(inner: Arc<Inner>) {
         while inner.on() && !inner.stopping.load(Ordering::Acquire) {
             let picked = {
                 let inner = Arc::clone(&inner);
-                blocking(move || Ok(inner.store.next_queued(UploadKind::Torrent, None)?)).await
+                blocking(move || Ok(inner.store.next_queued(UploadKind::Torrent, None, 0)?)).await
             };
             match picked {
                 Ok(Some(id)) => run_job(&inner, id).await,

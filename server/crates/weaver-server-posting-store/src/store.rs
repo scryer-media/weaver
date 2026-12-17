@@ -119,10 +119,12 @@ pub const MAX_TORRENT_TASKS: usize = 256;
 // queued jobs, then the oldest queued job, of all or of those that fit.
 pub const LEAST_QUEUED_STAGING_SQL: &str =
     "SELECT MIN(staging_bytes) AS least FROM upload_jobs WHERE kind = {} AND status = {}";
-pub const NEXT_QUEUED_SQL: &str =
-    "SELECT id FROM upload_jobs WHERE kind = {} AND status = {} ORDER BY id LIMIT 1";
+pub const NEXT_QUEUED_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
+     AND status = {} AND id > {} ORDER BY id LIMIT 1";
 pub const NEXT_QUEUED_FITTING_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
-     AND status = {} AND staging_bytes <= {} ORDER BY id LIMIT 1";
+     AND status = {} AND staging_bytes <= {} AND id > {} ORDER BY id LIMIT 1";
+pub const NEXT_QUEUED_STARTED_SQL: &str = "SELECT id FROM upload_jobs WHERE kind = {} \
+     AND status = {} AND staging_dir IS NOT NULL AND id > {} ORDER BY id LIMIT 1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -700,40 +702,56 @@ where
     // queue where nothing fits is answered without walking it; only when
     // one fits are the queued rows walked by id, the rows passed over
     // filtered in that range.
+    //
+    // The oldest queued job of `kind` after job `after`. With `fits`, of
+    // those a job that never started needs at most `fits` for, and every
+    // job that started: `fits` is the room on the disk a first start
+    // stages on, and a started job stages on the disk of the folder it
+    // recorded, which may be another.
     pub fn next_queued(
         &self,
         kind: UploadKind,
         fits: Option<u64>,
+        after: u64,
     ) -> Result<Option<u64>, StateError> {
         let kind_arg = SqlArg::I64(kind.code());
         let queued = SqlArg::I64(UploadStatus::Queued.code());
-        if let Some(fits) = fits {
-            let least = self.least_queued_staging(kind)?;
-            if least.is_none_or(|least| least > fits) {
-                return Ok(None);
-            }
-        }
+        let after_arg = SqlArg::I64(db_i64(after));
+        let Some(fits) = fits else {
+            return self.first_queued(NEXT_QUEUED_SQL, vec![kind_arg, queued, after_arg]);
+        };
+        let fitting = if self
+            .least_queued_staging(kind)?
+            .is_some_and(|least| least <= fits)
+        {
+            self.first_queued(
+                NEXT_QUEUED_FITTING_SQL,
+                vec![
+                    kind_arg.clone(),
+                    queued.clone(),
+                    SqlArg::I64(db_i64(fits)),
+                    after_arg.clone(),
+                ],
+            )?
+        } else {
+            None
+        };
+        let started =
+            self.first_queued(NEXT_QUEUED_STARTED_SQL, vec![kind_arg, queued, after_arg])?;
+        Ok(fitting.into_iter().chain(started).min())
+    }
+
+    fn first_queued(
+        &self,
+        sql: &'static str,
+        args: Vec<SqlArg>,
+    ) -> Result<Option<u64>, StateError> {
         let datastore = self.db.datastore();
         self.read_sql(async move {
-            let row = match fits {
-                None => {
-                    SqlRuntime::fetch_optional(
-                        datastore.read_exec(),
-                        NEXT_QUEUED_SQL,
-                        &[kind_arg, queued],
-                    )
-                    .await?
-                }
-                Some(fits) => {
-                    SqlRuntime::fetch_optional(
-                        datastore.read_exec(),
-                        NEXT_QUEUED_FITTING_SQL,
-                        &[kind_arg, queued, SqlArg::I64(db_i64(fits))],
-                    )
-                    .await?
-                }
-            };
-            row.map(|row| count(&row, "id")).transpose()
+            SqlRuntime::fetch_optional(datastore.read_exec(), sql, &args)
+                .await?
+                .map(|row| count(&row, "id"))
+                .transpose()
         })
     }
 

@@ -335,14 +335,17 @@ async fn turn(
     // the oldest after it that does: one that needs less than the room the
     // refusal showed, or less than the most the disk ever holds. Without a
     // fresh reading nothing starts. Once none fits, the queue waits for the
-    // disk.
+    // disk. A refusal bounds only the jobs that stage on its disk: one on
+    // the disk a first start stages on bounds the jobs that never started,
+    // and every job that started is looked at on its own disk.
     let mut fits = None::<u64>;
+    let mut after = 0;
     let mut first = true;
     let (ready, rule, booked) = loop {
         let picking = Arc::clone(inner);
-        let ready = match tokio::task::spawn_blocking(move || pick(&picking, fits)).await {
+        let ready = match tokio::task::spawn_blocking(move || pick(&picking, fits, after)).await {
             Ok(Ok(Pick::Ready(ready))) => *ready,
-            Ok(Ok(Pick::Idle)) if fits.is_some() => return Turn::WaitDisk,
+            Ok(Ok(Pick::Idle)) if !first => return Turn::WaitDisk,
             Ok(Ok(Pick::Idle)) => return Turn::Idle,
             Ok(Ok(Pick::Again)) => return Turn::Again,
             Ok(Err(error)) => {
@@ -376,6 +379,7 @@ async fn turn(
                 );
                 disk.kept(&capacity, &on, refused, first);
                 first = false;
+                after = ready.id;
                 // What a job that ran before still needs is known now: the
                 // pick passes it over by it until it starts again.
                 if need != ready.recorded {
@@ -389,6 +393,9 @@ async fn turn(
                         tracing::warn!(id, "a posting job's staging need could not be saved");
                         return Turn::WaitDisk;
                     }
+                }
+                if on != staging_disk(&capacity, None).await {
+                    continue;
                 }
                 let bound = match refused {
                     StartRefused::Short {
@@ -494,6 +501,13 @@ async fn turn(
             moved = changed(nntp) => {
                 if moved {
                     lanes.notice();
+                    // The change is spent here, not in the queue's wait:
+                    // jobs held for want of a server go back to the queue.
+                    if inner.enabled.load(Ordering::Acquire)
+                        && inner.held_for_servers.load(Ordering::Acquire)
+                    {
+                        requeue_held(inner).await;
+                    }
                 } else {
                     *nntp = None;
                 }
@@ -517,10 +531,11 @@ async fn turn(
     Turn::Again
 }
 
-// The oldest queued job, of those whose staging needs at most `fits` when
-// it is given, with what it runs over; or why none runs now.
-fn pick(inner: &Inner, fits: Option<u64>) -> Result<Pick, StateError> {
-    let Some(id) = inner.store.next_queued(UploadKind::Usenet, fits)? else {
+// The oldest queued job after job `after`, of those a first start's
+// staging needs at most `fits` for when it is given and those that started,
+// with what it runs over; or why none runs now.
+fn pick(inner: &Inner, fits: Option<u64>, after: u64) -> Result<Pick, StateError> {
+    let Some(id) = inner.store.next_queued(UploadKind::Usenet, fits, after)? else {
         return Ok(Pick::Idle);
     };
     let row = inner.store.job(id)?;

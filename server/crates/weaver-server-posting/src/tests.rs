@@ -1338,7 +1338,11 @@ async fn a_resumed_job_books_on_the_disk_of_its_recorded_staging() {
         ],
         Duration::from_secs(365 * 24 * 60 * 60),
         Arc::new(move |path: &Path| {
-            let room = if path.starts_with(&probed) { 0 } else { 1 << 40 };
+            let room = if path.starts_with(&probed) {
+                0
+            } else {
+                1 << 40
+            };
             Ok(DiskSpace {
                 total_bytes: 1 << 41,
                 available_bytes: RESERVE + room,
@@ -1364,6 +1368,70 @@ async fn a_resumed_job_books_on_the_disk_of_its_recorded_staging() {
         posted.staging_dir.as_deref(),
         crate::files::staging_dir(&instance.intermediate(), job.id).to_str()
     );
+    service.shutdown().await;
+}
+
+// A started job that waits for room on the disk of the folder it recorded
+// does not hold back a job that never started, which stages on the
+// intermediate root's disk and fits there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_job_short_of_room_on_its_disk_does_not_hold_back_a_new_one() {
+    const RESERVE: u64 = 1 << 20;
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    let server = Arc::new(Server::start());
+    server.hold_at(1);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let older = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    service.pause(older.id).await.unwrap();
+    server.open();
+    wait_status(&service, older.id, UploadStatus::Paused).await;
+    service.shutdown().await;
+
+    // The folder the older job recorded lies on a disk with no room; the
+    // intermediate root now lies on one with plenty.
+    let moved = temp();
+    let roomy = moved.path().join("intermediate");
+    std::fs::create_dir_all(&roomy).unwrap();
+    let recorded = instance.intermediate();
+    let probed = recorded.clone();
+    let capacity = StorageCapacity::with_probe(
+        [instance.data(), roomy.clone(), recorded],
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(move |path: &Path| {
+            let room = if path.starts_with(&probed) {
+                0
+            } else {
+                1 << 40
+            };
+            Ok(DiskSpace {
+                total_bytes: 1 << 41,
+                available_bytes: RESERVE + room,
+            })
+        }),
+    );
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let mut env = instance.env();
+    env.capacity = Some(Arc::new(capacity));
+    env.reserve = RESERVE;
+    let data = instance.data();
+    env.folders = Arc::new(move || PostingFolders {
+        intermediate: roomy.clone(),
+        data: data.clone(),
+    });
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    service.resume(older.id).await.unwrap();
+    let newer = service.create(request(root.path(), &files)).await.unwrap();
+    let posted = wait_status(&service, newer.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&posted), reference);
+    let waiting = service.job(older.id).await.unwrap().unwrap();
+    assert_eq!(waiting.status, UploadStatus::Queued);
     service.shutdown().await;
 }
 
@@ -1779,7 +1847,9 @@ fn only_par2_stage_names_are_residue() {
 #[test]
 fn the_disk_fit_pick_reads_by_index() {
     use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
-    use weaver_server_posting_store::store::{LEAST_QUEUED_STAGING_SQL, NEXT_QUEUED_FITTING_SQL};
+    use weaver_server_posting_store::store::{
+        LEAST_QUEUED_STAGING_SQL, NEXT_QUEUED_FITTING_SQL, NEXT_QUEUED_STARTED_SQL,
+    };
 
     let held = memory_db();
     let db = &*held;
@@ -1805,9 +1875,19 @@ fn the_disk_fit_pick_reads_by_index() {
             .any(|step| step.contains("COVERING INDEX upload_jobs_kind_status_staging")),
         "{least:?}"
     );
+    let started = plan(
+        NEXT_QUEUED_STARTED_SQL,
+        vec![usenet(), queued(), SqlArg::I64(0)],
+    );
+    assert!(
+        started
+            .iter()
+            .any(|step| step.contains("INDEX upload_jobs_started_queue")),
+        "{started:?}"
+    );
     let fitting = plan(
         NEXT_QUEUED_FITTING_SQL,
-        vec![usenet(), queued(), SqlArg::I64(1000)],
+        vec![usenet(), queued(), SqlArg::I64(1000), SqlArg::I64(0)],
     );
     assert!(
         fitting
@@ -1851,23 +1931,23 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     let smaller = create(40);
 
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, None).unwrap(),
+        store.next_queued(UploadKind::Usenet, None, 0).unwrap(),
         Some(large)
     );
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(39)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(39), 0).unwrap(),
         None
     );
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(45)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(45), 0).unwrap(),
         Some(smaller)
     );
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(60)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(60), 0).unwrap(),
         Some(small)
     );
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(100)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(100), 0).unwrap(),
         Some(large)
     );
 
@@ -1878,8 +1958,9 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     );
     assert_eq!(store.start(small, 2, "/second").unwrap(), None);
 
-    // A job that ran is looked at whatever room there is, until what it
-    // still needs is measured.
+    // A job that ran stages on the disk of the folder it recorded: it is
+    // looked at whatever the room on the disk a first start stages on, and
+    // passed over once looked at.
     let queue = |id| {
         store
             .set_status(id, &[UploadStatus::Preparing], UploadStatus::Queued, None)
@@ -1887,17 +1968,29 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
     };
     assert!(queue(small));
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(0)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(0), 0).unwrap(),
         Some(small)
     );
     store.set_staging_left(small, 30).unwrap();
     assert_eq!(store.job(small).unwrap().unwrap().staging_bytes, 30);
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(29)).unwrap(),
+        store.next_queued(UploadKind::Usenet, Some(29), 0).unwrap(),
+        Some(small)
+    );
+    assert_eq!(
+        store
+            .next_queued(UploadKind::Usenet, Some(29), small)
+            .unwrap(),
         None
     );
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(30)).unwrap(),
+        store
+            .next_queued(UploadKind::Usenet, Some(40), small)
+            .unwrap(),
+        Some(smaller)
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, None, large).unwrap(),
         Some(small)
     );
 }
@@ -3947,6 +4040,51 @@ async fn a_job_whose_chosen_server_may_not_post_holds_until_it_may() {
     let row = wait_status(&service, job.id, UploadStatus::Posted).await;
     assert_eq!(read_nzb(&row), reference);
     assert!(a.posted().is_empty());
+    no_repeats(&b.posted());
+    service.shutdown().await;
+}
+
+// A server that comes back while another job runs puts the job held for
+// want of it back in the queue, and it posts once the running job ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_back_during_a_run_queues_the_job_held_for_it() {
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+    let a = Arc::new(Server::start());
+    let b = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(Some(pair_client((&*a, 1), (&b, 1), false))));
+    let (changes, nntp_changes) = tokio::sync::watch::channel(0_u64);
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    env.nntp_changes = Some(nntp_changes);
+    env.server_ids = Arc::new(|| vec![SERVER_A, SERVER_B]);
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+
+    let held = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_B])))
+        .await
+        .unwrap();
+    wait_status(&service, held.id, UploadStatus::Held).await;
+    a.hold_at(1);
+    let running = service
+        .create(choosing(root.path(), &files, Some(vec![SERVER_A])))
+        .await
+        .unwrap();
+    wait_holding(&a).await;
+
+    // B may post now, while the other job runs.
+    *client.lock().unwrap() = Some(pair_client((&*a, 1), (&b, 1), true));
+    changes.send_modify(|count| *count += 1);
+    wait_status(&service, held.id, UploadStatus::Queued).await;
+    a.open();
+    wait_status(&service, running.id, UploadStatus::Posted).await;
+    let row = wait_status(&service, held.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&row), reference);
     no_repeats(&b.posted());
     service.shutdown().await;
 }

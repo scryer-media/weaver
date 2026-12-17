@@ -123,9 +123,12 @@ fn kind_scoped_statements_ignore_the_other_kind() {
         .unwrap();
     let queued_torrent = torrent_job(&store);
 
-    assert_eq!(store.next_queued(UploadKind::Usenet, None).unwrap(), None);
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, Some(10)).unwrap(),
+        store.next_queued(UploadKind::Usenet, None, 0).unwrap(),
+        None
+    );
+    assert_eq!(
+        store.next_queued(UploadKind::Usenet, Some(10), 0).unwrap(),
         None
     );
     assert!(!store.any_unsettled(UploadKind::Usenet).unwrap());
@@ -152,11 +155,11 @@ fn kind_scoped_statements_ignore_the_other_kind() {
     let usenet = store.create(job(UploadKind::Usenet)).unwrap();
     assert!(store.any_job_of(UploadKind::Usenet).unwrap());
     assert_eq!(
-        store.next_queued(UploadKind::Usenet, None).unwrap(),
+        store.next_queued(UploadKind::Usenet, None, 0).unwrap(),
         Some(usenet)
     );
     assert_eq!(
-        store.next_queued(UploadKind::Torrent, None).unwrap(),
+        store.next_queued(UploadKind::Torrent, None, 0).unwrap(),
         Some(queued_torrent)
     );
     let counts = store.unsettled_counts(UploadKind::Torrent).unwrap();
@@ -321,7 +324,10 @@ fn a_torrent_job_can_be_written_failed() {
     assert_eq!(row.error_code.as_deref(), Some("TORRENT_NO_FILES"));
     assert_eq!(row.error_text.as_deref(), Some("the source holds no files"));
     assert_eq!(store.load_state(id).unwrap(), None);
-    assert_eq!(store.next_queued(UploadKind::Torrent, None).unwrap(), None);
+    assert_eq!(
+        store.next_queued(UploadKind::Torrent, None, 0).unwrap(),
+        None
+    );
     assert_eq!(store.torrent(id).unwrap().unwrap().options, options());
     assert_eq!(prune_settled(&store, 7, 10 * DAY_MS).unwrap(), 1);
     assert_eq!(store.job(id).unwrap(), None);
