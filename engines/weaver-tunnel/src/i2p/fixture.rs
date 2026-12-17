@@ -5,8 +5,10 @@
 // SESSION CREATE, STREAM CONNECT, STREAM ACCEPT and NAMING LOOKUP, gives
 // each session a destination of its own, joins a STREAM CONNECT to a STREAM
 // ACCEPT waiting on the named destination, and answers lookups from a table
-// and from the sessions it holds. A test can make the next command of a
-// kind fail, or send a reply of its own, and can end every session.
+// and from the sessions it holds. A waiting STREAM ACCEPT whose client
+// closes it leaves the session's queue, as a router drops it. A test can make
+// the next command of a kind fail, or send a reply of its own, and can end
+// every session.
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -14,10 +16,14 @@ use std::{
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream},
-    sync::watch,
+    sync::{oneshot, watch},
 };
 
-use super::{Destination, DestinationHash, base64_encode};
+use super::{
+    Destination, DestinationHash, I2pSessionOptions, I2pTunnelProvider, SamBridge, TunnelShape,
+    base64_encode,
+    contract::{I2pNetwork, LegUnderTest},
+};
 use crate::{
     TunnelError,
     endpoint::{EndpointStream, EndpointTransport},
@@ -95,13 +101,21 @@ pub struct BridgeState {
     hold_sessions: bool,
     closed_after_refusal: usize,
     next_seed: u32,
+    next_accept: u64,
 }
 
 struct FakeSession {
     destination: Destination,
     private_keys: String,
-    accepts: VecDeque<BufReader<DuplexStream>>,
+    accepts: VecDeque<WaitingAccept>,
     ended: watch::Sender<bool>,
+}
+
+// A STREAM ACCEPT waiting for a peer. Its connection stays with the task
+// that watches it for a close, until a STREAM CONNECT claims it.
+struct WaitingAccept {
+    id: u64,
+    claim: oneshot::Sender<oneshot::Sender<BufReader<DuplexStream>>>,
 }
 
 impl BridgeState {
@@ -499,12 +513,35 @@ impl SamBridgeDouble {
             return;
         }
         // Waits for a STREAM CONNECT to the session, unless the session
-        // ended meanwhile.
+        // ends or the client closes the accept first.
+        let (claim, mut claimed) = oneshot::channel();
+        let mut waiting = None;
         self.state.send_modify(|state| {
+            state.next_accept += 1;
+            let at = state.next_accept;
             if let Some(session) = state.sessions.get_mut(id) {
-                session.accepts.push_back(conn);
+                session.accepts.push_back(WaitingAccept { id: at, claim });
+                waiting = Some(at);
             }
         });
+        let Some(at) = waiting else {
+            return;
+        };
+        let outcome = tokio::select! {
+            claim = &mut claimed => claim.ok(),
+            // The client sends nothing while it waits: any read is its close.
+            _ = conn.fill_buf() => None,
+        };
+        match outcome {
+            Some(reply) => {
+                let _ = reply.send(conn);
+            }
+            None => self.state.send_modify(|state| {
+                for session in state.sessions.values_mut() {
+                    session.accepts.retain(|waiting| waiting.id != at);
+                }
+            }),
+        }
     }
 
     async fn stream_connect(self, mut conn: BufReader<DuplexStream>, command: &str) {
@@ -550,17 +587,30 @@ impl SamBridgeDouble {
                 }
             }
         };
-        let mut accepted = None;
-        self.state.send_modify(|state| {
-            accepted = state
-                .sessions
-                .values_mut()
-                .find(|session| Some(&session.destination) == resolved.as_ref())
-                .and_then(|session| {
-                    let accept = session.accepts.pop_front()?;
-                    Some((accept, session.ended.subscribe()))
-                });
-        });
+        // The first waiting accept still open takes the stream.
+        let accepted = loop {
+            let mut next = None;
+            self.state.send_modify(|state| {
+                next = state
+                    .sessions
+                    .values_mut()
+                    .find(|session| Some(&session.destination) == resolved.as_ref())
+                    .and_then(|session| {
+                        let waiting = session.accepts.pop_front()?;
+                        Some((waiting, session.ended.subscribe()))
+                    });
+            });
+            let Some((waiting, to_end)) = next else {
+                break None;
+            };
+            let (reply, handed) = oneshot::channel();
+            if waiting.claim.send(reply).is_err() {
+                continue;
+            }
+            if let Ok(accept) = handed.await {
+                break Some((accept, to_end));
+            }
+        };
         let Some((mut accept, to_end)) = accepted else {
             let _ = conn
                 .get_mut()
@@ -646,5 +696,87 @@ impl EndpointTransport for DoubleTransport {
             stream: Box::new(client),
             source: None,
         })
+    }
+}
+
+/// The SAM leg on a bridge double, as the `I2pLeg` contract suite sees it.
+/// Each network is a bridge of its own.
+#[derive(Clone, Default)]
+pub struct SamNetwork {
+    pub bridge: SamBridgeDouble,
+}
+
+impl SamNetwork {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+// A SESSION CREATE's tunnel settings, as it named them.
+fn session_options(line: &str) -> Option<I2pSessionOptions> {
+    let number = |name: &str| field(line, name)?.parse::<i32>().ok();
+    Some(I2pSessionOptions {
+        inbound: TunnelShape::new(
+            number("inbound.quantity")?,
+            number("inbound.length")?,
+            number("inbound.lengthVariance")?,
+        )
+        .ok()?,
+        outbound: TunnelShape::new(
+            number("outbound.quantity")?,
+            number("outbound.length")?,
+            number("outbound.lengthVariance")?,
+        )
+        .ok()?,
+    })
+}
+
+#[async_trait::async_trait]
+impl I2pNetwork for SamNetwork {
+    fn leg(&self, options: I2pSessionOptions) -> LegUnderTest {
+        let leg = I2pTunnelProvider::new(
+            SamBridge {
+                host: "127.0.0.1".into(),
+                port: 7656,
+            },
+            options,
+            self.bridge.transport(),
+        );
+        LegUnderTest {
+            leg: Arc::new(leg.clone()),
+            route: Arc::new(leg),
+        }
+    }
+    fn hold_sessions(&self, hold: bool) {
+        self.bridge.set_hold_sessions(hold);
+    }
+    fn set_available(&self, available: bool) {
+        self.bridge.set_reachable(available);
+    }
+    fn add_name(&self, name: &str, destination: Destination) {
+        self.bridge.add_name(name, destination);
+    }
+    fn sessions_asked(&self) -> Vec<I2pSessionOptions> {
+        self.bridge.state(|state| {
+            state
+                .commands()
+                .iter()
+                .filter(|line| line.starts_with("SESSION CREATE "))
+                .map(|line| session_options(line).expect("a SESSION CREATE names its tunnels"))
+                .collect()
+        })
+    }
+    async fn accepting(&self, hash: DestinationHash) {
+        self.bridge
+            .wait_for(|state| state.waiting_accepts(hash) > 0)
+            .await;
+    }
+    async fn not_accepting(&self, hash: DestinationHash) {
+        self.bridge
+            .wait_for(|state| state.waiting_accepts(hash) == 0)
+            .await;
+    }
+    fn end_sessions(&self) {
+        self.bridge.drop_sessions();
     }
 }

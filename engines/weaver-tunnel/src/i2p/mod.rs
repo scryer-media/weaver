@@ -12,8 +12,12 @@ mod provider;
 mod sam;
 
 #[cfg(any(test, feature = "test-support"))]
+pub mod contract;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
 
+#[cfg(test)]
+mod contract_tests;
 #[cfg(test)]
 mod tests;
 
