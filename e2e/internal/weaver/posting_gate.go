@@ -323,8 +323,10 @@ func postingGateNetworkCandidates(phases []*weaverReleasePhase) []string {
 
 // Host parts of the fixed addresses in a group's subnet. Server A is
 // recreated before every case and must come back where Weaver last resolved
-// it; the proxy fixture is the address the route group saves as Weaver's
-// posting proxy.
+// it, under the same MAC address too: a new one would leave Weaver's
+// container sending to the old one until its neighbour entry expires. The
+// proxy fixture is the address the route group saves as Weaver's posting
+// proxy.
 const (
 	postingServerHost = 240
 	postingProxyHost  = 250
@@ -343,7 +345,8 @@ services:
     networks:
       default:
         ipv4_address: %s
-`, server)
+        mac_address: %s
+`, server, postingFixedMAC(server))
 	if p.Group == "route" {
 		proxy, err := postingSubnetAddress(p.Subnet, postingProxyHost)
 		if err != nil {
@@ -366,6 +369,13 @@ services:
 	}
 	_, writeErr := f.WriteString(addition)
 	return errors.Join(writeErr, f.Close())
+}
+
+// postingFixedMAC is the locally administered MAC address a fixed address
+// keeps across recreations: 02:00 and the address's four octets.
+func postingFixedMAC(ip net.IP) string {
+	v4 := ip.To4()
+	return fmt.Sprintf("02:00:%02x:%02x:%02x:%02x", v4[0], v4[1], v4[2], v4[3])
 }
 
 // postingSubnetAddress is the address with the given last octet in an IPv4

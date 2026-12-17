@@ -56,7 +56,7 @@ func TestPostingNetworkPinsServerAAndTheProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(p.Override)
-		if !strings.Contains(string(data), "  nntp:\n    networks:\n      default:\n        ipv4_address: 10.250.7.240\n") {
+		if !strings.Contains(string(data), "  nntp:\n    networks:\n      default:\n        ipv4_address: 10.250.7.240\n        mac_address: 02:00:0a:fa:07:f0\n") {
 			t.Fatalf("%s: server A not pinned:\n%s", group, data)
 		}
 		pinned := strings.Contains(string(data), "ipv4_address: 10.250.7.250") && strings.Contains(string(data), "PROXY_FIXTURE_IP: 10.250.7.250")
