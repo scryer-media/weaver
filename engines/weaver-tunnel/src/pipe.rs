@@ -186,6 +186,10 @@ pub enum Naming {
     },
     // Nothing may answer: every lookup fails, saying why.
     Refused(String),
+    // The proxy is handed every name, whatever the names of the route
+    // dialling it say, and only names ending in `suffix`. An address, or any
+    // other name, is refused before anything is sent or asked.
+    ProxyOnly { suffix: &'static str },
 }
 
 impl Naming {
@@ -226,6 +230,29 @@ impl Naming {
             sessions: Arc::new(sessions),
         }
     }
+    // Whether a dial of `target` may go through a hop of this naming: one
+    // that hands its proxy only certain names refuses an address pinned or
+    // named, and every other name, before anything is sent or asked.
+    pub(crate) fn admit(&self, target: &Target) -> Result<(), DialError> {
+        let Self::ProxyOnly { suffix } = self else {
+            return Ok(());
+        };
+        let named = target.addresses.is_empty()
+            && target.host.parse::<IpAddr>().is_err()
+            && crate::i2p::strip_suffix_ignore_case(&target.host, suffix).is_some();
+        if named {
+            return Ok(());
+        }
+        let refused = OutsideNaming {
+            host: target.host.clone(),
+            suffix,
+        };
+        record::failed(&target.host, LookupFailure::Other, || refused.to_string());
+        Err(DialError::Destination(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            refused,
+        )))
+    }
     // What `host` resolves to for a dial through `hop`, the hop of proxy
     // `proxy`, or `Unresolved` when the proxy is handed the name.
     pub(crate) async fn resolve(
@@ -235,6 +262,14 @@ impl Naming {
         host: &str,
         timeout: Duration,
     ) -> Result<Resolution, DialError> {
+        if let Self::ProxyOnly { .. } = self {
+            self.admit(&Target {
+                host: host.to_owned(),
+                port: 0,
+                purpose: Purpose::Probe,
+                addresses: Vec::new(),
+            })?;
+        }
         if let Ok(ip) = host.parse() {
             return Ok(Resolution::Addresses(vec![ip]));
         }
@@ -286,7 +321,7 @@ impl Naming {
     fn resolver<'a>(&'a self, hop: &'a dyn Dialer) -> Resolving<'a> {
         match self {
             Self::Host => Resolving::Host(HostResolver(())),
-            Self::Proxy => Resolving::Exit(ExitResolver),
+            Self::Proxy | Self::ProxyOnly { .. } => Resolving::Exit(ExitResolver),
             Self::Servers {
                 servers,
                 trust,
@@ -565,6 +600,15 @@ pub struct ResolutionFailed;
 #[error("{RESOLVE_TIMED_OUT}: {host}")]
 pub struct ResolveTimedOut {
     host: String,
+}
+
+// A dial a hop refused because its proxy reaches only names ending in
+// `suffix`, and `host` is an address or another name. Nothing was sent.
+#[derive(Debug, thiserror::Error)]
+#[error("{host} cannot be reached through this proxy: it reaches only {suffix} names")]
+pub struct OutsideNaming {
+    pub host: String,
+    pub suffix: &'static str,
 }
 
 impl ResolveTimedOut {
@@ -954,6 +998,11 @@ pub trait Dialer: Send + Sync {
     // listens on it. Only a WireGuard stage takes them: the hop at the top of
     // a path, so a chain listens at its last hop and only when that is one.
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
+        None
+    }
+    // The I2P leg a dial through this stage ends at, when it ends at one:
+    // the hop at the top of its path, as `inbound` finds it.
+    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
         None
     }
     // A datagram socket a direct leg's consumer sends from itself, bound on
@@ -1833,6 +1882,10 @@ impl SessionHop {
     // The naming a name dialled through this hop is resolved by: the names
     // of the route dialling, else the hop's own.
     fn naming_now(&self) -> Naming {
+        // A hop whose proxy reaches only names of its own hands it each one.
+        if let Naming::ProxyOnly { .. } = self.naming {
+            return self.naming.clone();
+        }
         match Names::current() {
             Some(names) => names.at_hop(
                 &self.describe(),
@@ -1871,6 +1924,19 @@ impl SessionHop {
         })
     }
 
+    // A wait on the hop that ran out: on a session still coming up, the
+    // provider's word for why; otherwise the wait's own.
+    fn ran_out(&self) -> DialError {
+        match self.provider.unready() {
+            Some(source) => DialError::Hop {
+                proxy: self.id,
+                source,
+            },
+            None => DialError::Timeout {
+                stage: self.describe(),
+            },
+        }
+    }
     // A WireGuard hop carried by the WireGuard session beneath it.
     fn is_carried(&self) -> bool {
         self.resolver.is_some() && !self.path.proxies.is_empty()
@@ -1955,6 +2021,7 @@ impl Dialer for SessionHop {
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
+        self.naming.admit(target)?;
         self.prepare_carrier().await?;
         // Resolving through the proxy dials it, so the name is resolved
         // before this dial holds the session. The lookup has a window of its
@@ -2029,9 +2096,7 @@ impl Dialer for SessionHop {
                 ),
             )
             .await
-            .map_err(|_| DialError::Timeout {
-                stage: self.describe(),
-            })
+            .map_err(|_| self.ran_out())
             .and_then(|result| result.map_err(|error| DialError::hop(self.id, error)));
             if connected.is_ok()
                 && let Ok(ip) = destination.parse()
@@ -2202,9 +2267,17 @@ impl Dialer for SessionHop {
             .inspect_err(|error| record::failed_saying(host, error))
             .map(Resolution::Addresses)
     }
+    // A session still coming up is the hop's word for now, before what its
+    // last attempt came to.
     fn failing_hop(&self) -> Option<FailingHop> {
         self.inner
             .failing_hop()
+            .or_else(|| {
+                self.provider.unready().map(|source| FailingHop {
+                    proxy: self.id,
+                    fault: crate::fault::classify(&source, self.timeout),
+                })
+            })
             .or_else(|| self.failure.of(self.id))
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
@@ -2250,10 +2323,17 @@ impl Dialer for SessionHop {
                 as Arc<dyn DatagramTransport>
         })
     }
+    // A WireGuard session's listener sits inside its tunnel; an I2P leg's
+    // at the session's destination, brought up through this hop first.
     fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
-        self.resolver
-            .is_some()
-            .then(|| Arc::new(inbound::SessionInbound::new(self)) as Arc<dyn Inbound>)
+        if self.resolver.is_some() {
+            return Some(Arc::new(inbound::SessionInbound::new(self)));
+        }
+        let inbound = self.provider.i2p()?;
+        Some(Arc::new(inbound::PreparedInbound { hop: self, inbound }))
+    }
+    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
+        self.provider.i2p()
     }
     fn budget(&self) -> Duration {
         self.inner
@@ -2604,6 +2684,11 @@ impl Dialer for Fallback {
             inbound,
             rung: index,
         }))
+    }
+    // The I2P leg of the first rung a dial would try.
+    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
+        let index = (0..self.rungs.len()).find(|index| self.allows_rung(*index, false))?;
+        Arc::clone(&self.rungs[index]).i2p()
     }
     // The failing hop of the first rung a dial would try, else of the first
     // rung that has one.

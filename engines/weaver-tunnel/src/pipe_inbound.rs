@@ -134,6 +134,36 @@ struct RungListener {
     rung: usize,
 }
 
+// A leg whose listener the provider holds itself, as an I2P leg's at its
+// session's destination: the hop brings the session up first, as its dial
+// does, so the hop's health and budget read the session the listener uses.
+// The listener keeps the session as the provider counts it.
+pub(super) struct PreparedInbound {
+    pub(super) hop: Arc<SessionHop>,
+    pub(super) inbound: Arc<crate::i2p::I2pTunnelProvider>,
+}
+
+#[async_trait::async_trait]
+impl Inbound for PreparedInbound {
+    async fn listen(
+        &self,
+        port: u16,
+        forwarded: bool,
+    ) -> Result<Box<dyn InboundListener>, TunnelError> {
+        self.hop.prepare().await.map_err(|error| match error {
+            DialError::Hop { source, .. } | DialError::Fatal(source) => source,
+            error => TunnelError::Engine(error.to_string()),
+        })?;
+        self.inbound.listen(port, forwarded).await
+    }
+    fn forwarding(&self) -> PortForwarding {
+        self.inbound.forwarding()
+    }
+    async fn bind_datagrams(&self, port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        self.inbound.bind_datagrams(port).await
+    }
+}
+
 #[async_trait::async_trait]
 impl InboundListener for RungListener {
     fn local_addr(&self) -> SocketAddr {

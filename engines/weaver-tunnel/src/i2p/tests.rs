@@ -430,11 +430,10 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
     dialer.session_ended().await;
     listener.session_ended().await;
 
-    // Nothing is dialled, accepted or looked up, and nothing reaches the
-    // bridge, until a prepare.
+    // Nothing is accepted or looked up, and nothing reaches the bridge,
+    // until a prepare. A dial prepares for itself.
     let before = connects(&bridge);
     assert!(dialer.local_destination().is_none());
-    assert!(dialer.dial("site.i2p", 80).await.is_err());
     assert!(dialer.lookup("other.i2p").await.is_err());
     assert!(listener.listen(0, false).await.is_err());
     assert_eq!(connects(&bridge), before);
@@ -1340,4 +1339,63 @@ async fn bytes_after_the_reply_stay_in_the_stream() {
     assert_eq!(bytes, b"first bytes");
     dialer.shutdown().await;
     listener.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dial_brings_the_session_up_and_a_session_coming_up_says_so() {
+    let bridge = SamBridgeDouble::new();
+    bridge.set_hold_sessions(true);
+    let leg = leg(&bridge);
+    assert!(leg.unready().is_none());
+    let dialing = tokio::spawn({
+        let leg = leg.clone();
+        async move { leg.dial("site.i2p", 80).await }
+    });
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("SESSION CREATE"))
+        })
+        .await;
+    let Some(unready) = leg.unready() else {
+        panic!("a session coming up is not ready");
+    };
+    assert!(unready.to_string().contains(SESSION_CREATING), "{unready}");
+    bridge.set_hold_sessions(false);
+    // No one is at the name: the dial reached the router, which said so.
+    let Err(TunnelError::Dial { .. }) = dialing.await.unwrap() else {
+        panic!("the dial did not reach the router");
+    };
+    assert!(leg.unready().is_none());
+    assert!(leg.local_destination().is_some());
+    assert_eq!(commands_like(&bridge, "STREAM CONNECT").len(), 1);
+    assert!(commands_like(&bridge, "NAMING LOOKUP NAME=site").is_empty());
+    leg.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_bridge_is_named_as_one_and_a_whole_destination_is_never_shown() {
+    let bridge = SamBridgeDouble::new();
+    bridge.set_reachable(false);
+    let leg = leg(&bridge);
+    let error = leg.prepare().await.unwrap_err();
+    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+    let error = leg.prepare().await.unwrap_err();
+    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+
+    bridge.set_reachable(true);
+    tokio::time::advance(retry(2)).await;
+    leg.prepare().await.unwrap();
+    let whole = destination(9).as_base64().to_owned();
+    bridge.script(
+        SamCommand::StreamConnect,
+        Scripted::Result("CANT_REACH_PEER".into()),
+    );
+    let Err(error) = leg.dial(&whole, 80).await else {
+        panic!("a refused stream dialled");
+    };
+    assert!(!error.to_string().contains(&whole), "{error}");
+    leg.shutdown().await;
 }

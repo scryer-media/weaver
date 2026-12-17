@@ -115,6 +115,7 @@ enum Named {
     Host,
     Proxy,
     Refused(String),
+    ProxyOnly(&'static str),
     AtEgress {
         servers: Vec<DnsServer>,
         trust: Trust,
@@ -158,6 +159,7 @@ fn seen(names: &Names, naming: Naming) -> Named {
         Naming::Host => Named::Host,
         Naming::Proxy => Named::Proxy,
         Naming::Refused(reason) => Named::Refused(reason),
+        Naming::ProxyOnly { suffix } => Named::ProxyOnly(suffix),
         Naming::Servers {
             servers,
             trust,
@@ -355,4 +357,38 @@ fn the_naming_policy_gives_each_cell_of_its_table() {
         }
     }
     assert_eq!(checked, 200);
+}
+
+#[test]
+fn a_naming_that_hands_its_proxy_only_its_own_names_refuses_the_rest() {
+    use crate::pipe::{DialError, OutsideNaming, Purpose, Target};
+    use std::{io, net::IpAddr};
+    let naming = Naming::ProxyOnly { suffix: ".i2p" };
+    let target = |host: &str, addresses: Vec<IpAddr>| Target {
+        host: host.into(),
+        port: 80,
+        purpose: Purpose::Probe,
+        addresses,
+    };
+    assert!(naming.admit(&target("site.i2p", Vec::new())).is_ok());
+    assert!(naming.admit(&target("SITE.I2P", Vec::new())).is_ok());
+    for refused in [
+        target("192.0.2.1", Vec::new()),
+        target("2001:db8::1", Vec::new()),
+        target("example.com", Vec::new()),
+        target("i2p", Vec::new()),
+        target("site.i2p", vec!["192.0.2.1".parse().unwrap()]),
+    ] {
+        let Err(DialError::Destination(error)) = naming.admit(&refused) else {
+            panic!("{} was let through", refused.host);
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.get_ref().is_some_and(|inner| inner.is::<OutsideNaming>()));
+    }
+    // Every other naming admits what it is handed.
+    assert!(
+        Naming::Proxy
+            .admit(&target("192.0.2.1", Vec::new()))
+            .is_ok()
+    );
 }

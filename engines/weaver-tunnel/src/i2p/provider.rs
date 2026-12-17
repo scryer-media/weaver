@@ -52,6 +52,12 @@ pub const FULL_DESTINATION: usize = 516;
 // Lookups waiting their turn on the control connection.
 const LOOKUP_QUEUE: usize = 64;
 
+// What an I2P leg's failures say of the bridge and the session, which
+// `fault::classify` reads back.
+pub(crate) const BRIDGE_UNREACHABLE: &str = "the SAM bridge could not be reached";
+pub(crate) const SESSION_FAILED: &str = "the I2P session failed";
+pub(crate) const SESSION_CREATING: &str = "the router is still building the I2P session's tunnels";
+
 /// The wait before a session is asked for again after one failed to come
 /// up. It doubles with each failure in a row, to ten times this, and starts
 /// over once a session is up.
@@ -154,6 +160,14 @@ struct Lookup {
     reply: oneshot::Sender<Result<Destination, SamError>>,
 }
 
+// What `error` says, without the engine's own prefix.
+fn cause(error: &TunnelError) -> String {
+    match error {
+        TunnelError::Engine(text) => text.clone(),
+        error => error.to_string(),
+    }
+}
+
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -182,6 +196,17 @@ fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
     Ok(host.to_ascii_lowercase())
 }
 
+// `host` as an error names it: a whole destination by what it is, never by
+// its base64.
+fn shown(host: &str) -> String {
+    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
+    if bare.len() < FULL_DESTINATION {
+        host.into()
+    } else {
+        "an I2P destination".into()
+    }
+}
+
 // What STREAM CONNECT names for `host`: a whole destination, bare or with
 // `.i2p` after it, as its base64; anything shorter as a checked name. Nothing
 // else is dialled.
@@ -191,7 +216,7 @@ fn connect_target(host: &str, port: u16) -> Result<String, TunnelError> {
         return checked_name(host, port);
     }
     let refused = |detail: String| TunnelError::Dial {
-        host: host.into(),
+        host: shown(host),
         port,
         detail,
     };
@@ -285,7 +310,7 @@ impl Shared {
 
     // A failure of the bridge itself, or of the session on it.
     fn bridge_error(&self, error: SamError) -> TunnelError {
-        TunnelError::Engine(format!("{}: {error}", self.describe()))
+        TunnelError::Engine(format!("{}: {SESSION_FAILED}: {error}", self.describe()))
     }
 
     // A failure to reach `host` through a working bridge: the destination's,
@@ -293,7 +318,7 @@ impl Shared {
     fn stream_error(&self, host: &str, port: u16, error: SamError) -> TunnelError {
         if error.is_unreachable() {
             TunnelError::Dial {
-                host: host.into(),
+                host: shown(host),
                 port,
                 detail: error.to_string(),
             }
@@ -303,7 +328,10 @@ impl Shared {
     }
 
     fn not_up(&self) -> TunnelError {
-        TunnelError::Engine(format!("{}: the I2P session is not up", self.describe()))
+        TunnelError::Engine(format!(
+            "{}: {SESSION_FAILED}: it is not up",
+            self.describe()
+        ))
     }
 
     fn shut_down(&self) -> TunnelError {
@@ -346,7 +374,14 @@ impl Shared {
         let opened = self
             .transport
             .connect(&self.bridge.host, self.bridge.port)
-            .await?;
+            .await
+            .map_err(|error| {
+                TunnelError::Engine(format!(
+                    "{}: {BRIDGE_UNREACHABLE}: {}",
+                    self.describe(),
+                    cause(&error)
+                ))
+            })?;
         let mut conn = sam::connection(opened.stream);
         sam::exchange(&mut conn, sam::HELLO, ("HELLO", "REPLY"))
             .await
@@ -380,9 +415,12 @@ impl Shared {
                     if let Some(at) = life.retry_at
                         && Instant::now() < at
                     {
+                        let last = life.last.as_ref().map_or_else(
+                            || format!("{}: {SESSION_FAILED}", self.describe()),
+                            cause,
+                        );
                         return Err(TunnelError::Engine(format!(
-                            "{}: the I2P session failed to come up; the next attempt is in {}s",
-                            self.describe(),
+                            "{last}; the next attempt is in {}s",
                             at.saturating_duration_since(Instant::now()).as_secs()
                         )));
                     }
@@ -536,7 +574,7 @@ impl Shared {
         let command = sam::stream_connect(&session.id, target);
         if command.len() > sam::MAX_COMMAND {
             return Err(TunnelError::Dial {
-                host: target.into(),
+                host: shown(target),
                 port,
                 detail: SamError::CommandTooLong.to_string(),
             });
@@ -759,12 +797,24 @@ impl TunnelProvider for I2pTunnelProvider {
     // CONNECT for the router to resolve; it never reaches a resolver. SAM
     // 3.1 streams carry no port, so `port` is not sent, as libtorrent's
     // `i2p_stream::async_connect` ignores its endpoint.
+    //
+    // A dial on a leg with no session brings one up first, as any tunnel's
+    // first dial does.
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let target = connect_target(host, port)?;
+        self.shared.prepare().await?;
         self.shared.connect(&target, port).await
     }
     fn kind(&self) -> Option<crate::metrics::TunnelKind> {
         Some(crate::metrics::TunnelKind::I2p)
+    }
+    fn unready(&self) -> Option<TunnelError> {
+        (*self.shared.state.borrow() == SessionState::Creating).then(|| {
+            TunnelError::Engine(format!("{}: {SESSION_CREATING}", self.shared.describe()))
+        })
+    }
+    fn i2p(&self) -> Option<Arc<I2pTunnelProvider>> {
+        Some(Arc::new(self.clone()))
     }
     fn describe(&self) -> String {
         self.shared.describe()

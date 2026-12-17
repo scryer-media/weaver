@@ -21,6 +21,8 @@ pub use codec::{
     base64_decode, base64_encode, sha256,
 };
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
+pub(crate) use codec::strip_suffix_ignore_case;
+pub(crate) use provider::{BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED};
 pub use provider::{
     ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME,
     SESSION_RETRY_FIRST, SamBridge, SessionState,

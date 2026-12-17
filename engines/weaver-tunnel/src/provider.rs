@@ -32,6 +32,15 @@ pub trait TunnelProvider: Send + Sync {
     fn source_address(&self) -> Option<std::net::SocketAddr> {
         None
     }
+    // Why the session cannot carry a stream yet while it is still coming
+    // up, for a wait that ran out on it. None while it is not coming up.
+    fn unready(&self) -> Option<TunnelError> {
+        None
+    }
+    // The I2P leg this provider is, when it is one.
+    fn i2p(&self) -> Option<std::sync::Arc<crate::i2p::I2pTunnelProvider>> {
+        None
+    }
     // Stop the owned session. Callers close their streams before awaiting this.
     async fn shutdown(&self) {}
     // Open a stream to `host:port`, resolving `host` **on the far side**.

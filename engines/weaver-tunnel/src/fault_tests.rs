@@ -693,3 +693,47 @@ fn params_carry_the_names_the_sentences_use() {
         vec![("status", Param::Number(405))]
     );
 }
+
+#[test]
+fn an_i2p_legs_bridge_and_session_are_told_apart() {
+    use crate::i2p::{BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED};
+    let engine = |text: String| TunnelError::Engine(text);
+    assert_eq!(
+        classify(
+            &engine(format!(
+                "i2p 127.0.0.1:7656: {BRIDGE_UNREACHABLE}: connection refused"
+            )),
+            WAIT
+        ),
+        ProxyFault::I2pBridgeUnreachable
+    );
+    assert_eq!(
+        classify(&engine(format!("i2p 127.0.0.1:7656: {SESSION_CREATING}")), WAIT),
+        ProxyFault::I2pSessionCreating
+    );
+    assert_eq!(
+        classify(
+            &engine(format!("i2p 127.0.0.1:7656: {SESSION_FAILED}: I2P_ERROR")),
+            WAIT
+        ),
+        ProxyFault::I2pSessionFailed
+    );
+    // What the path to the bridge said stays beneath the bridge's word.
+    assert_eq!(
+        classify(
+            &engine(format!(
+                "i2p 127.0.0.1:7656: {BRIDGE_UNREACHABLE}: the proxy refused the connection"
+            )),
+            WAIT
+        ),
+        ProxyFault::I2pBridgeUnreachable
+    );
+    for fault in [
+        ProxyFault::I2pBridgeUnreachable,
+        ProxyFault::I2pSessionCreating,
+        ProxyFault::I2pSessionFailed,
+    ] {
+        assert!(fault.params().is_empty());
+        assert!(fault.code().starts_with("I2P_"));
+    }
+}

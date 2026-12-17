@@ -80,6 +80,11 @@ pub enum ProxyFault {
     Http3HandshakeFailed,
     Http3Failed { detail: String },
 
+    // I2P.
+    I2pBridgeUnreachable,
+    I2pSessionCreating,
+    I2pSessionFailed,
+
     // Weaver's own routing.
     ProxyUnavailable,
     StreamFailed,
@@ -133,6 +138,9 @@ impl ProxyFault {
             Self::Http3Tls => "HTTP3_TLS",
             Self::Http3HandshakeFailed => "HTTP3_HANDSHAKE_FAILED",
             Self::Http3Failed { .. } => "HTTP3_FAILED",
+            Self::I2pBridgeUnreachable => "I2P_BRIDGE_UNREACHABLE",
+            Self::I2pSessionCreating => "I2P_SESSION_CREATING",
+            Self::I2pSessionFailed => "I2P_SESSION_FAILED",
             Self::ProxyUnavailable => "PROXY_UNAVAILABLE",
             Self::StreamFailed => "STREAM_FAILED",
             Self::TestNeedsDns => "TEST_NEEDS_DNS",
@@ -196,6 +204,9 @@ impl ProxyFault {
             | Self::WireGuardNoDns
             | Self::Http3Tls
             | Self::Http3HandshakeFailed
+            | Self::I2pBridgeUnreachable
+            | Self::I2pSessionCreating
+            | Self::I2pSessionFailed
             | Self::ProxyUnavailable
             | Self::StreamFailed
             | Self::TestNeedsDns => Vec::new(),
@@ -315,6 +326,15 @@ impl fmt::Display for ProxyFault {
                 "The QUIC handshake failed. Check the port and that the proxy serves HTTP/3.",
             ),
             Self::Http3Failed { detail } => write!(f, "HTTP/3 to the proxy failed: {detail}"),
+            Self::I2pBridgeUnreachable => f.write_str(
+                "The I2P router's SAM bridge could not be reached. Check that the router is running and its SAM bridge listens on this port.",
+            ),
+            Self::I2pSessionCreating => f.write_str(
+                "The I2P router is still building the session's tunnels. This can take a few minutes.",
+            ),
+            Self::I2pSessionFailed => {
+                f.write_str("The I2P router's SAM bridge refused or ended the session.")
+            }
             Self::ProxyUnavailable => f.write_str("The proxy is disabled or could not be set up."),
             Self::StreamFailed => {
                 f.write_str("The connection through the proxy failed after it opened.")
@@ -499,8 +519,13 @@ pub fn from_text(text: &str, wait: Duration) -> Option<ProxyFault> {
         })
 }
 
-// Weaver's own words, as the stream proxy adapters and the egress write them.
+// Weaver's own words, as the stream proxy adapters, the egress and the I2P
+// leg write them. An I2P leg's words come first: what it says of its bridge
+// wraps whatever the path to the bridge said.
 fn weaver(text: &str) -> Option<ProxyFault> {
+    if let Some(fault) = i2p(text) {
+        return Some(fault);
+    }
     if let Some(rest) = after(text, transport::HOP_BEFORE) {
         return reached(rest);
     }
@@ -551,6 +576,19 @@ fn weaver(text: &str) -> Option<ProxyFault> {
     Some(ProxyFault::NoRouteVia {
         via: via.split_once(": ").map_or(via, |(via, _)| via).into(),
     })
+}
+
+// What an I2P leg says of its bridge and its session.
+fn i2p(text: &str) -> Option<ProxyFault> {
+    use crate::i2p::{BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED};
+    [
+        (BRIDGE_UNREACHABLE, ProxyFault::I2pBridgeUnreachable),
+        (SESSION_CREATING, ProxyFault::I2pSessionCreating),
+        (SESSION_FAILED, ProxyFault::I2pSessionFailed),
+    ]
+    .into_iter()
+    .find(|(said, _)| text.contains(said))
+    .map(|(_, fault)| fault)
 }
 
 // What a proxy's answer about reaching `target` says, from the text after

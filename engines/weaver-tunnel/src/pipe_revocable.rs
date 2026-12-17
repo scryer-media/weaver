@@ -202,6 +202,14 @@ impl Dialer for Revocable {
             held: Arc::clone(&self.held),
         }))
     }
+    // The leg's I2P leg, while it is not revoked. What the handle opens is
+    // not the leg's: it does not end when the leg is revoked.
+    fn i2p(self: Arc<Self>) -> Option<Arc<crate::i2p::I2pTunnelProvider>> {
+        if self.is_revoked() {
+            return None;
+        }
+        Arc::clone(&self.inner).i2p()
+    }
     // The leg's own datagram socket, while it is not revoked. It stops
     // sending and receiving when the leg is revoked.
     fn bind_local_udp(&self, local: std::net::SocketAddr) -> Option<std::io::Result<LocalUdp>> {
