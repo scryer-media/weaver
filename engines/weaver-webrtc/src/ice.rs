@@ -86,7 +86,14 @@ impl Pair {
         self.consent.is_some_and(|until| until > now)
     }
 }
+pub(crate) enum Binding {
+    Dropped,
+    Handled,
+    Reply,
+}
+
 pub struct Ice {
+    pub(crate) retransmissions: u64,
     local: Description,
     remote: Description,
     username: String,
@@ -136,6 +143,7 @@ impl Ice {
             refresh: now,
             outstanding: [None; 8],
             seq: 0,
+            retransmissions: 0,
             budget,
             closed: false,
             admitted: false,
@@ -333,11 +341,12 @@ impl Ice {
             self.triggered.pop_front();
             self.pairs[i].pending = None;
         }
-        let tx = self.pairs[i]
-            .pending
-            .filter(|(_, n)| *n == nominate)
-            .map(|p| p.0)
-            .unwrap_or_else(|| self.nonce());
+        let tx = if let Some((tx, _)) = self.pairs[i].pending.filter(|(_, n)| *n == nominate) {
+            self.retransmissions = self.retransmissions.saturating_add(1);
+            tx
+        } else {
+            self.nonce()
+        };
         let pair = &mut self.pairs[i];
         pair.pending = Some((tx, nominate));
         pair.due = now + Duration::from_millis(500 << pair.attempt.min(6));
@@ -374,12 +383,22 @@ impl Ice {
     }
     /// A true result means a signed binding reply is ready in out.
     pub fn receive(&mut self, data: &[u8], addr: Allowed, now: Instant, out: &mut Vec<u8>) -> bool {
+        matches!(self.receive_binding(data, addr, now, out), Binding::Reply)
+    }
+
+    pub(crate) fn receive_binding(
+        &mut self,
+        data: &[u8],
+        addr: Allowed,
+        now: Instant,
+        out: &mut Vec<u8>,
+    ) -> Binding {
         self.timeout(now);
         if self.closed {
-            return false;
+            return Binding::Dropped;
         }
         let Some(tx) = stun::transaction(data) else {
-            return false;
+            return Binding::Dropped;
         };
         if data[..2] == [0, 1] {
             let Some(m) = stun::authenticate_if(data, &self.local.password, |m| {
@@ -388,23 +407,23 @@ impl Ice {
                         .budget
                         .request(addr.addr().ip(), self.selected(now) == Some(addr), now)
             }) else {
-                return false;
+                return Binding::Dropped;
             };
             if m.controlling.is_some() != m.priority.is_some()
                 || (m.nominate && m.controlling != Some(true))
             {
-                return false;
+                return Binding::Dropped;
             }
             if let Some(controlling) = m.controlling {
                 if controlling == self.controlling {
                     if controlling == (self.tie >= m.tie) {
                         stun::role_conflict(out, tx, &self.local.password);
-                        return true;
+                        return Binding::Reply;
                     }
                     self.switch_role(now);
                 }
                 let Some(i) = self.add(addr, now) else {
-                    return false;
+                    return Binding::Dropped;
                 };
                 self.trigger(i, now);
                 if m.nominate {
@@ -414,17 +433,17 @@ impl Ice {
                     self.pairs[i].nominated = true;
                     self.choose(i, now);
                     if self.closed {
-                        return false;
+                        return Binding::Dropped;
                     }
                 }
             } else if !self.pairs.iter().any(|p| p.addr == addr) {
-                return false;
+                return Binding::Dropped;
             }
             stun::reply(out, tx, addr.addr(), &self.local.password);
-            return true;
+            return Binding::Reply;
         }
         let Some(i) = self.pairs.iter().position(|p| p.addr == addr) else {
-            return false;
+            return Binding::Dropped;
         };
         let pending = self.pairs[i].pending.filter(|(id, _)| *id == tx);
         let refresh = self
@@ -433,10 +452,10 @@ impl Ice {
             .position(|slot| slot.is_some_and(|(id, until)| id == tx && until > now))
             .filter(|_| self.chosen == Some(i));
         if pending.is_none() && refresh.is_none() {
-            return false;
+            return Binding::Dropped;
         }
         let Some(m) = stun::authenticate(data, &self.remote.password) else {
-            return false;
+            return Binding::Dropped;
         };
         if m.kind == 0x111 && m.error == Some(487) {
             // Old-role transaction ids are retired together so a delayed
@@ -448,14 +467,14 @@ impl Ice {
             } else {
                 self.trigger(i, now);
             }
-            return false;
+            return Binding::Handled;
         }
         if m.kind == 0x111 && m.error == Some(403) {
             self.revoke();
-            return false;
+            return Binding::Handled;
         }
         if m.kind != 0x101 || m.mapped.is_none() || m.error.is_some() {
-            return false;
+            return Binding::Dropped;
         }
         if let Some(slot) = refresh {
             self.outstanding[slot] = None;
@@ -469,6 +488,6 @@ impl Ice {
         if pending.is_some_and(|(_, nom)| nom) || self.pairs[i].nominated {
             self.choose(i, now)
         }
-        false
+        Binding::Handled
     }
 }

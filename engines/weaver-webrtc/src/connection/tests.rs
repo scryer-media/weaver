@@ -261,6 +261,7 @@ fn migration_requires_consent_and_preserves_the_admitted_ip() {
     let mut net = Network::new(false);
     net.open();
     let username = format!("{}:{}", net.answer.ufrag(), net.offer.ufrag());
+    assert_eq!(net.b.counters().address_changes, 0);
     let mut packet = Vec::new();
     for (step, address) in [addr(1, 1001), addr(3, 1002)].into_iter().enumerate() {
         let old = net.b.remote();
@@ -274,6 +275,7 @@ fn migration_requires_consent_and_preserves_the_admitted_ip() {
         );
         net.b.receive(&mut packet, address, net.now);
         assert_eq!(net.b.remote(), old);
+        assert_eq!(net.b.counters().address_changes, step as u64);
         assert_eq!(net.b.transmit(&mut packet, net.now), Some(address));
         // The fresh nomination alone does not grant consent. Only the
         // successful response to our own check can activate a new pair.
@@ -285,6 +287,7 @@ fn migration_requires_consent_and_preserves_the_admitted_ip() {
         let tx = stun::transaction(&packet).unwrap();
         stun::reply(&mut packet, tx, net.from_b.addr(), &net.offer.password);
         net.b.receive(&mut packet, address, net.now);
+        assert_eq!(net.b.counters().address_changes, 1);
         if step == 0 {
             assert_eq!(net.b.remote(), Some(address.addr()));
             assert_eq!(net.b.state(), State::Open);
@@ -437,4 +440,71 @@ fn fast_reader_grows_receive_grant_to_two_mib() {
         }
     }
     assert_eq!(grant, MAX_RECEIVE);
+}
+
+#[test]
+fn counters_track_drops_and_actual_resends_through_close() {
+    let mut net = Network::new(false);
+    net.open();
+    // Finish the DCEP acknowledgements before isolating the DATA timer.
+    while Network::send(&mut net.a, &mut net.b, net.from_a, net.from_b, net.now)
+        || Network::send(&mut net.b, &mut net.a, net.from_b, net.from_a, net.now)
+    {}
+    let sent = net.a.counters();
+    let received = net.b.counters();
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    let mut packet = Vec::new();
+    assert_eq!(net.a.transmit(&mut packet, net.now), Some(net.from_b));
+    assert_eq!(packet[0], 23);
+    net.b.receive(&mut packet, addr(3, 3000), net.now);
+    let mut damaged = packet.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    net.b.receive(&mut damaged, net.from_a, net.now);
+    assert_eq!(
+        net.b.counters().dropped_packets,
+        received.dropped_packets + 2
+    );
+    assert!(net.b.read().is_none());
+    let retry = net.a.deadline().unwrap();
+    net.a.timeout(retry);
+    assert_eq!(net.a.counters(), sent);
+    assert_eq!(net.a.transmit(&mut packet, retry), Some(net.from_b));
+    assert_eq!(net.a.counters().retransmissions, sent.retransmissions + 1);
+    let mut duplicate = packet.clone();
+    net.b.receive(&mut packet, net.from_a, retry);
+    net.b.receive(&mut duplicate, net.from_a, retry);
+    assert_eq!(
+        net.b.counters().dropped_packets,
+        received.dropped_packets + 3
+    );
+    assert_eq!(net.b.read().unwrap().as_ref(), PAYLOAD);
+    for peer in [&mut net.a, &mut net.b] {
+        let live = peer.counters();
+        let expired = retry + Duration::from_secs(30);
+        peer.timeout(expired);
+        assert_eq!(peer.state(), State::Closed(Reason::Consent));
+        peer.receive(&mut [], net.from_a, expired);
+        assert_eq!(peer.counters(), live);
+    }
+}
+
+#[test]
+fn counters_distinguish_checks_and_handshake_retries() {
+    let mut net = Network::new(true);
+    let mut packet = Vec::new();
+    assert_eq!(net.a.check(&mut packet, net.now), Some(net.from_b));
+    assert_eq!(net.a.counters().retransmissions, 0);
+    let second = net.a.deadline().unwrap();
+    assert_eq!(net.a.check(&mut packet, second), Some(net.from_b));
+    assert_eq!(net.a.counters().retransmissions, 1);
+    net.b.receive(&mut packet, net.from_a, second);
+    assert_eq!(net.b.transmit(&mut packet, second), Some(net.from_a));
+    net.a.receive(&mut packet, net.from_b, second);
+    assert_eq!(net.a.transmit(&mut packet, second), Some(net.from_b));
+    assert_eq!(packet[0], 22);
+    assert_eq!(net.a.counters().retransmissions, 1);
+    let retry = second + Duration::from_secs(1);
+    net.a.timeout(retry);
+    assert_eq!(net.a.transmit(&mut packet, retry), Some(net.from_b));
+    assert_eq!(net.a.counters().retransmissions, 2);
 }

@@ -21,12 +21,14 @@ mod tests;
 pub(super) struct Flight {
     pub records: Vec<(u8, Zeroizing<Vec<u8>>)>,
     pub cursor: usize,
+    pub sent: usize,
 }
 
 impl Flight {
     pub fn clear(&mut self) {
         self.records.clear();
         self.cursor = 0;
+        self.sent = 0;
     }
 }
 

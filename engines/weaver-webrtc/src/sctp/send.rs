@@ -110,6 +110,7 @@ impl Path {
 }
 
 pub(super) struct Sender {
+    pub retransmissions: u64,
     pub first: Tsn,
     pub last: Tsn,
     pub sid: u16,
@@ -136,6 +137,7 @@ pub(super) struct Sender {
 impl Sender {
     pub fn new(first: Tsn, max_message: usize) -> Self {
         Self {
+            retransmissions: 0,
             first,
             last: first.prev(),
             sid: 0,
@@ -229,6 +231,7 @@ impl Sender {
                 self.flight += piece.bytes.len();
             }
             piece.retries = piece.retries.saturating_add(1);
+            self.retransmissions = self.retransmissions.saturating_add(1);
             piece.sent = now;
             if index == 0 {
                 self.deadline = Some(now + self.path.rto);

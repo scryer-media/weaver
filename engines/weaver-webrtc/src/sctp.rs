@@ -724,6 +724,10 @@ impl Association {
         }
     }
 
+    pub(crate) fn retransmissions(&self) -> u64 {
+        self.tx.retransmissions
+    }
+
     /// Write one plaintext packet. Drain until None after input, a timeout,
     /// a grant change or an application read/write. Use at least MTU bytes.
     pub fn transmit(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
@@ -752,6 +756,9 @@ impl Association {
         if let Some(f) = &mut self.flight
             && f.deadline.is_none()
         {
+            if f.tries > 0 {
+                self.tx.retransmissions = self.tx.retransmissions.saturating_add(1);
+            }
             return Some(f.transmit(now, self.header, out));
         }
         if let Some(reply) = self.replies.front() {

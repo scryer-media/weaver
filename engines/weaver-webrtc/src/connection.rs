@@ -18,7 +18,7 @@ use zeroize::Zeroize;
 use crate::{
     budget::{Budget, Class, Grant},
     dtls::{self, Dtls, Identity, Role},
-    ice::{Ice, SentOffer},
+    ice::{Binding, Ice, SentOffer},
     sctp::{self, Association},
     sdp::{self, Allowed, Description},
 };
@@ -171,7 +171,18 @@ enum Peer {
     Closed(Reason),
 }
 
-pub struct Connection(Peer);
+/// Monotonic totals for this connection, retained after transport shutdown.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Counters {
+    /// Inbound datagrams discarded without accepting any record or message.
+    pub dropped_packets: u64,
+    /// Repeated ICE checks, DTLS flight records and SCTP packets actually sent.
+    pub retransmissions: u64,
+    /// Changes from one usable remote address to another, including port moves.
+    pub address_changes: u64,
+}
+
+pub struct Connection(Peer, Counters);
 
 impl Connection {
     pub fn answer(
@@ -252,18 +263,33 @@ impl Connection {
             setup.budget.clone(),
             permit,
         );
-        Ok(Self(Peer::Live(Box::new(Live {
-            ice,
-            dtls,
-            association,
-            budget: setup.budget.clone(),
-            grants,
-            replies: VecDeque::new(),
-            path: None,
-            now,
-            expires,
-            alert: None,
-        }))))
+        Ok(Self(
+            Peer::Live(Box::new(Live {
+                ice,
+                dtls,
+                association,
+                budget: setup.budget.clone(),
+                grants,
+                replies: VecDeque::new(),
+                path: None,
+                now,
+                expires,
+                alert: None,
+            })),
+            Counters::default(),
+        ))
+    }
+
+    pub fn counters(&self) -> Counters {
+        let mut totals = self.1;
+        if let Peer::Live(peer) = &self.0 {
+            totals.retransmissions = peer
+                .ice
+                .retransmissions
+                .saturating_add(peer.dtls.retransmissions)
+                .saturating_add(peer.association.retransmissions());
+        }
+        totals
     }
 
     pub fn state(&self) -> State {
@@ -332,6 +358,7 @@ impl Connection {
     }
 
     fn finish(&mut self, reason: Reason) {
+        self.1 = self.counters();
         let Peer::Live(mut peer) = std::mem::replace(&mut self.0, Peer::Closed(reason)) else {
             return;
         };
@@ -366,7 +393,12 @@ impl Connection {
                 T::default()
             }
             Ok(result) => {
-                if let Err(reason) = peer.after() {
+                let old = peer.path;
+                let status = peer.after();
+                if old.is_some() && peer.path.is_some() && old != peer.path {
+                    self.1.address_changes = self.1.address_changes.saturating_add(1);
+                }
+                if let Err(reason) = status {
                     self.finish(reason);
                 }
                 result
@@ -375,7 +407,9 @@ impl Connection {
     }
 
     pub fn receive(&mut self, packet: &mut [u8], from: Allowed, now: Instant) {
-        self.drive(now, |peer| peer.receive(packet, from));
+        if matches!(self.0, Peer::Live(_)) && !self.drive(now, |peer| peer.receive(packet, from)) {
+            self.1.dropped_packets = self.1.dropped_packets.saturating_add(1);
+        }
     }
 
     /// Connectivity checks alone spend global pacing credit.
@@ -500,15 +534,19 @@ impl Live {
         Ok(())
     }
 
-    fn receive(&mut self, packet: &mut [u8], from: Allowed) -> Result<(), Reason> {
+    fn receive(&mut self, packet: &mut [u8], from: Allowed) -> Result<bool, Reason> {
         if packet.is_empty() || packet.len() > dtls::MAX_DATAGRAM || self.alert.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         match packet[0] {
             0 | 1 => {
                 let mut reply = Vec::new();
-                if self.ice.receive(packet, from, self.now, &mut reply)
-                    && self.replies.len() < MAX_REPLIES
+                match self.ice.receive_binding(packet, from, self.now, &mut reply) {
+                    Binding::Dropped => return Ok(false),
+                    Binding::Handled => return Ok(true),
+                    Binding::Reply => {}
+                }
+                if self.replies.len() < MAX_REPLIES
                     && let Some(grant) = self.budget.reserve(Class::Packet, reply.capacity())
                 {
                     self.replies.push_back(Reply {
@@ -516,11 +554,14 @@ impl Live {
                         packet: reply,
                         _grant: grant,
                     });
+                    return Ok(true);
                 }
+                Ok(false)
             }
             20..=26 if self.ice.accepts(from, self.now) => {
-                self.dtls
-                    .receive(packet, self.now, |data| {
+                let accepted = self
+                    .dtls
+                    .receive_packet(packet, self.now, |data| {
                         self.association.receive(data, self.now)
                     })
                     .map_err(Reason::Dtls)?;
@@ -529,10 +570,10 @@ impl Live {
                     self.alert = Some(Reason::PeerClosed);
                 }
                 self.grants.adjust(&mut self.association);
+                Ok(accepted)
             }
-            _ => (),
+            _ => Ok(false),
         }
-        Ok(())
     }
 
     fn stun(&mut self, out: &mut Vec<u8>) -> Option<Allowed> {

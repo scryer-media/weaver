@@ -70,6 +70,7 @@ pub struct Dtls {
     retry: Option<Instant>,
     rto: Duration,
     packets: u16,
+    pub(crate) retransmissions: u64,
 }
 
 impl Dtls {
@@ -92,6 +93,7 @@ impl Dtls {
             retry: None,
             rto: INITIAL_RTO,
             packets: 0,
+            retransmissions: 0,
         };
         if role == Role::Client {
             dtls.arm(now);
@@ -199,6 +201,12 @@ impl Dtls {
         } else {
             self.plain.write(out, *kind, body)?;
         }
+        // A retry may rewind a partially transmitted flight.
+        if self.flight.cursor <= self.flight.sent {
+            self.retransmissions = self.retransmissions.saturating_add(1);
+        } else {
+            self.flight.sent = self.flight.cursor;
+        }
         Ok(true)
     }
 
@@ -226,10 +234,20 @@ impl Dtls {
     /// plaintext, borrowed from this packet for the duration of the callback.
     pub fn receive(
         &mut self,
+        packet: &mut [u8],
+        now: Instant,
+        deliver: impl FnMut(&mut [u8]),
+    ) -> Result<(), Error> {
+        self.receive_packet(packet, now, deliver).map(|_| ())
+    }
+
+    /// A bundled datagram counts as dropped only if every record was ignored.
+    pub(crate) fn receive_packet(
+        &mut self,
         mut packet: &mut [u8],
         now: Instant,
         mut deliver: impl FnMut(&mut [u8]),
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         if matches!(self.state, State::Connecting(_)) {
             if now >= self.expires {
                 return self.fail(Error::Timeout);
@@ -240,15 +258,17 @@ impl Dtls {
             self.packets += 1;
         }
         if packet.len() > MAX_DATAGRAM {
-            return Ok(());
+            return Ok(false);
         }
+        let mut accepted = false;
         while let Some((record, tail)) = Record::take(packet) {
-            if let Err(e) = self.receive_one(record, now, &mut deliver) {
-                return self.fail(e);
+            match self.receive_one(record, now, &mut deliver) {
+                Ok(processed) => accepted |= processed,
+                Err(e) => return self.fail(e),
             }
             packet = tail;
         }
-        Ok(())
+        Ok(accepted)
     }
 
     fn receive_one(
@@ -256,19 +276,21 @@ impl Dtls {
         record: Record<'_>,
         now: Instant,
         deliver: &mut impl FnMut(&mut [u8]),
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let kind = record.kind;
         let protected = record.protected();
         let hs = match &mut self.state {
-            State::Closed | State::Closing(_) => return Ok(()),
+            State::Closed | State::Closing(_) => return Ok(false),
             State::Connected(keys) => {
                 let Some(bytes) = keys.open(record)? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 match kind {
                     // Only retire the final flight after it has left the
                     // server. SCTP recovers any data that overtook it.
-                    APPLICATION if self.flight.cursor < self.flight.records.len() => (),
+                    APPLICATION if self.flight.cursor < self.flight.records.len() => {
+                        return Ok(false);
+                    }
                     APPLICATION => {
                         self.flight.clear();
                         deliver(bytes);
@@ -283,19 +305,19 @@ impl Dtls {
                     }
                     _ => return Err(Error::Unexpected),
                 }
-                return Ok(());
+                return Ok(true);
             }
             State::Connecting(hs) => hs,
         };
         let bytes = if protected {
             if !hs.changed {
-                return Ok(());
+                return Ok(false);
             }
             let Some(keys) = hs.pending_keys() else {
-                return Ok(());
+                return Ok(false);
             };
             let Some(bytes) = keys.open(record)? else {
-                return Ok(());
+                return Ok(false);
             };
             bytes
         } else {
@@ -304,6 +326,7 @@ impl Dtls {
         match kind {
             CCS if !protected && bytes == [1] => hs.changed = true,
             ALERT if protected => return Err(Error::PeerAlert),
+            HANDSHAKE if bytes.is_empty() => return Ok(false),
             HANDSHAKE => {
                 let mut input = Reader(bytes);
                 while !input.0.is_empty() {
@@ -311,14 +334,14 @@ impl Dtls {
                         // Epoch zero has no record authentication. Discard a
                         // bad fragment without abandoning the current flight.
                         // The enclosing datagram has spent its packet credit.
-                        return if protected { Err(error) } else { Ok(()) };
+                        return if protected { Err(error) } else { Ok(false) };
                     }
                     while let Some((kind, seq, body)) = hs.fragments.pop() {
                         if let Some(keys) = hs.advance(&mut self.flight, kind, seq, &body)? {
                             input.end()?;
                             self.state = State::Connected(Box::new(keys));
                             self.retry = None;
-                            return Ok(());
+                            return Ok(true);
                         }
                         if matches!(kind, CLIENT_HELLO | VERIFY_REQUEST | SERVER_DONE) {
                             self.rto = INITIAL_RTO;
@@ -328,11 +351,11 @@ impl Dtls {
                 }
             }
             // Ignore data overtaking Finished. SCTP retransmits it.
-            APPLICATION => (),
+            APPLICATION => return Ok(false),
             // A plaintext alert or unsupported record cannot end negotiation.
-            _ if !protected => (),
+            _ if !protected => return Ok(false),
             _ => return Err(Error::Unexpected),
         }
-        Ok(())
+        Ok(true)
     }
 }
