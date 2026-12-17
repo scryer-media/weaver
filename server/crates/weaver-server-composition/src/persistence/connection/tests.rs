@@ -3384,3 +3384,24 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
         "cancelled"
     );
 }
+
+// Start-up sets the instance key after the writer took its own handle; a
+// queued write still runs with it.
+#[tokio::test]
+async fn a_key_set_after_open_reaches_queued_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Database::open(&dir.path().join("weaver.db")).unwrap();
+    assert!(db.encryption_key().is_none());
+    db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+    let committed = db
+        .try_queue_job_write_committed(
+            weaver_server_base::jobs::ids::JobId(1),
+            "reads_the_key",
+            |db| match db.encryption_key() {
+                Some(_) => Ok(()),
+                None => Err(StateError::Database("no key on the writer".to_owned())),
+            },
+        )
+        .unwrap();
+    committed.await.unwrap().unwrap();
+}
