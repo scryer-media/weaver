@@ -18,6 +18,9 @@
 
 pub mod ports;
 
+#[cfg(test)]
+mod sim;
+
 pub use ports::{
     BoxFuture,
     bootstrap::{Bootstrap, BootstrapError, SourceId},

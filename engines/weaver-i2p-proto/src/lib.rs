@@ -4,12 +4,20 @@
 //! I2P's wire formats and the cryptography they use.
 //!
 //! This crate reads bytes that strangers sent. It does no I/O, reads no
-//! clock and runs on no async runtime: bytes, times and randomness are its
-//! arguments. Every parser is given its input's length limit first.
+//! clock and runs on no async runtime. The caller supplies times and random
+//! input except for ML-KEM, which draws randomness inside AWS-LC.
+//! Every parser checks its input's size before decoding.
 
 #![deny(unsafe_code)]
 
+pub mod cipher;
+pub mod elligator;
+pub mod i2np;
 mod ids;
+pub mod noise;
+pub mod record;
+pub mod signature;
+pub mod su3;
 
 pub use ids::{DestHash, RouterHash};
 

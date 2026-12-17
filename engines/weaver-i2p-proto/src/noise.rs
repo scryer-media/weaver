@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! I2P Noise primitives shared by link and end-to-end handshakes.
+//! The pattern chooses which fields to mix and in what order.
+
+use aws_lc_rs::{aead, agreement, digest, hkdf};
+use zeroize::{Zeroize, Zeroizing};
+
+mod mlkem;
+pub use mlkem::{MlKem, MlKemKey};
+
+#[cfg(test)]
+mod tests;
+
+/// A rejected key, malformed input, failed authentication or provider error.
+/// No key material or peer-controlled bytes escape in diagnostics.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CryptoError;
+
+impl From<aws_lc_rs::error::Unspecified> for CryptoError {
+    fn from(_: aws_lc_rs::error::Unspecified) -> Self {
+        Self
+    }
+}
+
+impl From<aws_lc_rs::error::KeyRejected> for CryptoError {
+    fn from(_: aws_lc_rs::error::KeyRejected) -> Self {
+        Self
+    }
+}
+
+/// X25519 uses the caller's random bytes, including in deterministic tests.
+pub struct X25519(agreement::PrivateKey);
+
+impl X25519 {
+    pub fn new(secret: &[u8; 32]) -> Result<Self, CryptoError> {
+        Ok(Self(agreement::PrivateKey::from_private_key(
+            &agreement::X25519,
+            secret,
+        )?))
+    }
+
+    pub fn public_key(&self) -> Result<[u8; 32], CryptoError> {
+        self.0
+            .compute_public_key()?
+            .as_ref()
+            .try_into()
+            .map_err(|_| CryptoError)
+    }
+
+    /// The provider refuses an all-zero shared secret.
+    pub fn agree(&self, peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+        let public = agreement::UnparsedPublicKey::new(&agreement::X25519, peer);
+        agreement::agree(&self.0, public, CryptoError, |bytes| {
+            let mut secret = Zeroizing::new([0; 32]);
+            secret.copy_from_slice(bytes);
+            Ok(secret)
+        })
+    }
+}
+
+struct OutputLength(usize);
+
+impl hkdf::KeyType for OutputLength {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+
+/// RFC 5869 extract and expand. The output size is selected by the protocol.
+pub fn hkdf_sha256<const N: usize>(
+    salt: &[u8],
+    input: &[u8],
+    info: &[u8],
+) -> Result<Zeroizing<[u8; N]>, CryptoError> {
+    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, salt);
+    let prk = salt.extract(input);
+    let mut output = Zeroizing::new([0; N]);
+    prk.expand(&[info], OutputLength(N))?
+        .fill(&mut output[..])?;
+    Ok(output)
+}
+
+/// ChaCha20-Poly1305 with the IETF 96-bit nonce and a 16-byte tag.
+pub struct ChaChaPoly(aead::LessSafeKey);
+
+impl ChaChaPoly {
+    pub fn new(key: &[u8; 32]) -> Result<Self, CryptoError> {
+        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)?;
+        Ok(Self(aead::LessSafeKey::new(key)))
+    }
+
+    /// Appends the authentication tag. Each nonce must be unique under this key.
+    pub fn seal(&self, nonce: [u8; 12], aad: &[u8], data: &mut Vec<u8>) -> Result<(), CryptoError> {
+        self.0.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad),
+            data,
+        )?;
+        Ok(())
+    }
+
+    /// Wipes the buffer on failure, including any unauthenticated plaintext.
+    pub fn open(&self, nonce: [u8; 12], aad: &[u8], data: &mut Vec<u8>) -> Result<(), CryptoError> {
+        match self.0.open_in_place(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad),
+            data,
+        ) {
+            Ok(plaintext) => {
+                let len = plaintext.len();
+                data.truncate(len);
+                Ok(())
+            }
+            Err(_) => {
+                data.zeroize();
+                Err(CryptoError)
+            }
+        }
+    }
+}
+
+fn hash(prefix: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut context = digest::Context::new(&digest::SHA256);
+    context.update(prefix);
+    context.update(data);
+    context
+        .finish()
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 length")
+}
+
+/// The chaining key, handshake hash and current keyed cipher. Cleartext
+/// fields use mix_hash directly. Sealing and opening require a prior MixKey.
+pub struct SymmetricState {
+    chain: Zeroizing<[u8; 32]>,
+    hash: [u8; 32],
+    key: Option<ChaChaPoly>,
+    counter: u64,
+}
+
+impl SymmetricState {
+    /// I2P uses an empty prologue. The caller mixes the pre-message keys next.
+    pub fn new(protocol_name: &[u8]) -> Self {
+        let mut chain = Zeroizing::new([0; 32]);
+        if protocol_name.len() <= chain.len() {
+            chain[..protocol_name.len()].copy_from_slice(protocol_name);
+        } else {
+            *chain = hash(&[], protocol_name);
+        }
+        Self {
+            hash: hash(&chain[..], &[]),
+            chain,
+            key: None,
+            counter: 0,
+        }
+    }
+
+    pub fn handshake_hash(&self) -> &[u8; 32] {
+        &self.hash
+    }
+
+    pub fn mix_hash(&mut self, field: &[u8]) {
+        self.hash = hash(&self.hash, field);
+    }
+
+    pub fn mix_key(&mut self, secret: &[u8]) -> Result<(), CryptoError> {
+        // Both X25519 and each ML-KEM parameter set produce 32 bytes.
+        if secret.len() != 32 {
+            return Err(CryptoError);
+        }
+        let next = hkdf_sha256::<64>(&self.chain[..], secret, &[])?;
+        let key = ChaChaPoly::new(next[32..].try_into().map_err(|_| CryptoError)?)?;
+        self.chain.copy_from_slice(&next[..32]);
+        self.key = Some(key);
+        self.counter = 0;
+        Ok(())
+    }
+
+    fn nonce(&self) -> Result<[u8; 12], CryptoError> {
+        // Noise reserves the last nonce for Rekey.
+        if self.counter == u64::MAX {
+            return Err(CryptoError);
+        }
+        let mut nonce = [0; 12];
+        nonce[4..].copy_from_slice(&self.counter.to_le_bytes());
+        Ok(nonce)
+    }
+
+    pub fn encrypt_and_hash(&mut self, data: &mut Vec<u8>) -> Result<(), CryptoError> {
+        let key = self.key.as_ref().ok_or(CryptoError)?;
+        key.seal(self.nonce()?, &self.hash, data)?;
+        self.counter += 1;
+        self.mix_hash(data);
+        Ok(())
+    }
+
+    pub fn decrypt_and_hash(&mut self, data: &mut Vec<u8>) -> Result<(), CryptoError> {
+        let key = self.key.as_ref().ok_or(CryptoError)?;
+        let nonce = self.nonce()?;
+        // Hash ciphertext and tag before in-place decryption, but only commit
+        // that hash and consume a nonce once authentication succeeds.
+        let next = hash(&self.hash, data);
+        key.open(nonce, &self.hash, data)?;
+        self.counter += 1;
+        self.hash = next;
+        Ok(())
+    }
+
+    /// Initiator-to-responder key followed by responder-to-initiator key.
+    pub fn split(self) -> Result<Zeroizing<[u8; 64]>, CryptoError> {
+        self.key.ok_or(CryptoError)?;
+        hkdf_sha256(&self.chain[..], &[], &[])
+    }
+}
