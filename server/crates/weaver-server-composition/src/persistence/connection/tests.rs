@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::test_schema::{create_postgres_test_schema, execute_schema_ddl};
+use super::test_schema::{connect_admin, create_postgres_test_schema, execute_schema_ddl};
 use super::*;
 use crate::bandwidth::persistence::BandwidthPersistenceQueries;
 use crate::bandwidth::queries::BandwidthQueries;
@@ -3118,11 +3118,7 @@ async fn create_postgres_trgm_database(
         .unwrap()
         .as_nanos();
     let database = format!("weaver_test_{test_name}_{}_{suffix}", std::process::id());
-    let server = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&base_url)
-        .await
-        .unwrap();
+    let server = connect_admin(&base_url).await;
     execute_schema_ddl(&server, format!("CREATE DATABASE {database}")).await;
 
     let (head, query) = match base_url.split_once('?') {
@@ -3138,11 +3134,7 @@ async fn create_postgres_trgm_database(
         url.push('?');
         url.push_str(query);
     }
-    let admin = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .unwrap();
+    let admin = connect_admin(&url).await;
     for ddl in [
         "CREATE SCHEMA trgm_home",
         "CREATE EXTENSION pg_trgm SCHEMA trgm_home",
