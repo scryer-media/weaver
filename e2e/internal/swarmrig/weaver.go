@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -197,10 +198,41 @@ func (w *weaver) wait(ctx context.Context, id int, what string, want func(*wTorr
 		if err != nil {
 			return false, "", err
 		}
+		// A torrent no longer listed is gone: nothing brings it back, so
+		// the wait ends, with its history row when it has one.
+		if t == nil {
+			left, err := w.historyEnd(id)
+			if left == "" {
+				left = "no history row"
+			}
+			return false, "", settled(errors.Join(err, fmt.Errorf("torrent %d is gone: %s", id, left)))
+		}
 		seen = t
-		return t != nil && want(t), t.summary(), nil
+		return want(t), t.summary(), nil
 	})
 	return seen, err
+}
+
+// historyEnd is the state and error of job id's history row, or "" when it
+// has none.
+func (w *weaver) historyEnd(id int) (string, error) {
+	var out struct {
+		Item *struct {
+			State string  `json:"state"`
+			Error *string `json:"error"`
+		} `json:"historyItem"`
+	}
+	if err := w.gql(`query($id: Int!) { historyItem(id: $id) { state error } }`, map[string]any{"id": id}, &out); err != nil {
+		return "", err
+	}
+	if out.Item == nil {
+		return "", nil
+	}
+	end := out.Item.State
+	if out.Item.Error != nil {
+		end += " " + *out.Item.Error
+	}
+	return end, nil
 }
 
 // settings applies torrent settings.

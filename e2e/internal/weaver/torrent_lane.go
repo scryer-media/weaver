@@ -616,10 +616,14 @@ func (lane *torrentLane) waitTorrent(id int, describe string, want func(*torrent
 			return false, "", err
 		}
 		seen = view
+		// A torrent no longer listed is gone: nothing brings it back, so
+		// the wait ends, with its history row when it has one.
 		if view == nil && !want(nil) {
-			if left, err := lane.historyEnd(id); err != nil || left != "" {
-				return false, "", errors.Join(err, fmt.Errorf("torrent %d left for history: %s", id, left))
+			left, err := lane.historyEnd(id)
+			if left == "" {
+				left = "no history row"
 			}
+			return false, "", errors.Join(err, fmt.Errorf("torrent %d is gone: %s", id, left))
 		}
 		return want(view), view.summary(), nil
 	})
