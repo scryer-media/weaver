@@ -3158,6 +3158,12 @@ export const nextJa: LocaleDictionary = {
     "QUIC ハンドシェイクに失敗しました。ポートと、プロキシが HTTP/3 を提供していることを確認してください。",
   "next.proxyFault.HTTP3_FAILED":
     "プロキシへの HTTP/3 に失敗しました: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P ルーターの SAM ブリッジに接続できませんでした。",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P ルーターはセッションのトンネルをまだ構築中です。",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":

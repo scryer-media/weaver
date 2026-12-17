@@ -3243,6 +3243,12 @@ export const nextEl: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Η χειραψία QUIC απέτυχε. Ελέγξτε τη θύρα και ότι το proxy εξυπηρετεί HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "Το HTTP/3 προς το proxy απέτυχε: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Η γέφυρα SAM του δρομολογητή I2P δεν είναι προσβάσιμη.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Ο δρομολογητής I2P δημιουργεί ακόμη τις σήραγγες της συνεδρίας.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Η γέφυρα SAM του δρομολογητή I2P απέρριψε ή τερμάτισε τη συνεδρία.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Το proxy είναι απενεργοποιημένο ή δεν ήταν δυνατό να ρυθμιστεί.",
   "next.proxyFault.STREAM_FAILED":

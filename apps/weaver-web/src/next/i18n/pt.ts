@@ -3185,6 +3185,12 @@ export const nextPt: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "O handshake QUIC falhou. Verifique a porta e se o proxy oferece HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "O HTTP/3 até o proxy falhou: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Não foi possível alcançar a ponte SAM do roteador I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "O roteador I2P ainda está construindo os túneis da sessão.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "A ponte SAM do roteador I2P recusou ou encerrou a sessão.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "O proxy está desativado ou não pôde ser configurado.",
   "next.proxyFault.STREAM_FAILED":

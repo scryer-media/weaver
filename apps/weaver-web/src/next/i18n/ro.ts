@@ -3258,6 +3258,12 @@ export const nextRo: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Handshake-ul QUIC a eșuat. Verificați portul și că proxy-ul servește HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 către proxy a eșuat: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Puntea SAM a routerului I2P nu poate fi accesată.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Routerul I2P încă construiește tunelurile sesiunii.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":

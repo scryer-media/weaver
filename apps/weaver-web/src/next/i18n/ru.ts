@@ -3231,6 +3231,12 @@ export const nextRu: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Ошибка рукопожатия QUIC. Проверьте порт и что прокси работает по HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "Ошибка HTTP/3 с прокси: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Не удалось подключиться к мосту SAM маршрутизатора I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Маршрутизатор I2P ещё строит туннели сеанса.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Мост SAM маршрутизатора I2P отклонил или завершил сеанс.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси отключён или его не удалось настроить.",
   "next.proxyFault.STREAM_FAILED":

@@ -3193,6 +3193,12 @@ export const nextEs: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Falló la negociación QUIC. Comprueba el puerto y que el proxy sirva HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "Falló HTTP/3 hacia el proxy: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "No se pudo contactar con el puente SAM del router I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "El router I2P aún está construyendo los túneles de la sesión.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "El puente SAM del router I2P rechazó o cerró la sesión.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "El proxy está desactivado o no se pudo configurar.",
   "next.proxyFault.STREAM_FAILED":

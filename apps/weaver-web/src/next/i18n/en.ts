@@ -3093,6 +3093,12 @@ export const nextEn: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "The QUIC handshake failed. Check the port and that the proxy serves HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 to the proxy failed: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "The I2P router's SAM bridge could not be reached.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "The I2P router is still building the session's tunnels.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "The I2P router's SAM bridge refused or ended the session.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "The proxy is disabled or could not be set up.",
   "next.proxyFault.STREAM_FAILED":

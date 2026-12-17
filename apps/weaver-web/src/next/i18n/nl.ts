@@ -3186,6 +3186,12 @@ export const nextNl: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "De QUIC-handshake is mislukt. Controleer de poort en of de proxy HTTP/3 aanbiedt.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 naar de proxy is mislukt: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "De SAM-bridge van de I2P-router is niet bereikbaar.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "De I2P-router bouwt de tunnels van de sessie nog op.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "De SAM-bridge van de I2P-router heeft de sessie geweigerd of beëindigd.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "De proxy is uitgeschakeld of kon niet worden ingesteld.",
   "next.proxyFault.STREAM_FAILED":

@@ -3181,6 +3181,12 @@ export const nextFi: LocaleDictionary = {
     "QUIC-kättely epäonnistui. Tarkista portti ja että välityspalvelin tarjoaa HTTP/3:a.",
   "next.proxyFault.HTTP3_FAILED":
     "HTTP/3-yhteys välityspalvelimeen epäonnistui: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P-reitittimen SAM-siltaan ei saatu yhteyttä.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P-reititin rakentaa vielä istunnon tunneleita.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P-reitittimen SAM-silta hylkäsi tai päätti istunnon.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Välityspalvelin on pois käytöstä tai sitä ei voitu ottaa käyttöön.",
   "next.proxyFault.STREAM_FAILED":

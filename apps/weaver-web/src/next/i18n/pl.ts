@@ -3293,6 +3293,12 @@ export const nextPl: LocaleDictionary = {
     "Uzgadnianie QUIC nie powiodło się. Sprawdź port i czy proxy obsługuje HTTP/3.",
   "next.proxyFault.HTTP3_FAILED":
     "Połączenie HTTP/3 z proxy nie powiodło się: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Nie udało się połączyć z mostem SAM routera I2P.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Router I2P wciąż buduje tunele sesji.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Most SAM routera I2P odrzucił lub zakończył sesję.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy jest wyłączone lub nie udało się go skonfigurować.",
   "next.proxyFault.STREAM_FAILED":

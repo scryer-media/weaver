@@ -3198,6 +3198,12 @@ export const nextIt: LocaleDictionary = {
     "Handshake QUIC non riuscito. Controlla la porta e che il proxy offra HTTP/3.",
   "next.proxyFault.HTTP3_FAILED":
     "HTTP/3 verso il proxy non riuscito: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Il bridge SAM del router I2P non è raggiungibile.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Il router I2P sta ancora costruendo i tunnel della sessione.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Il bridge SAM del router I2P ha rifiutato o chiuso la sessione.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Il proxy è disattivato o non è stato possibile configurarlo.",
   "next.proxyFault.STREAM_FAILED":

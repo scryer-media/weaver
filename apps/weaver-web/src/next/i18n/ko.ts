@@ -3090,6 +3090,12 @@ export const nextKo: LocaleDictionary = {
     "QUIC 핸드셰이크에 실패했습니다. 포트와 프록시가 HTTP/3을 제공하는지 확인하세요.",
   "next.proxyFault.HTTP3_FAILED":
     "프록시로의 HTTP/3에 실패했습니다: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P 라우터의 SAM 브리지에 연결할 수 없습니다.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P 라우터가 아직 세션의 터널을 구축하고 있습니다.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P 라우터의 SAM 브리지가 세션을 거부하거나 종료했습니다.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "프록시가 비활성화되었거나 설정할 수 없습니다.",
   "next.proxyFault.STREAM_FAILED": "프록시를 통한 연결이 열린 뒤 실패했습니다.",

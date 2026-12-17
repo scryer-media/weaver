@@ -3131,6 +3131,12 @@ export const nextNb: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC-håndtrykket mislyktes. Kontroller porten og at proxyen tilbyr HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 til proxyen mislyktes: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P-ruterens SAM-bro kunne ikke nås.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P-ruteren bygger fortsatt øktens tunneler.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P-ruterens SAM-bro avviste eller avsluttet økten.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyen er deaktivert eller kunne ikke settes opp.",
   "next.proxyFault.STREAM_FAILED":

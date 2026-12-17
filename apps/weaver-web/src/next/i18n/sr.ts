@@ -3174,6 +3174,11 @@ export const nextSr: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC руковање није успело. Проверите порт и да ли прокси пружа HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 ка проксију није успео: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "SAM мост I2P рутера није доступан.",
+  "next.proxyFault.I2P_SESSION_CREATING": "I2P рутер још гради тунеле сесије.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "SAM мост I2P рутера је одбио или завршио сесију.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси је искључен или није могао да се постави.",
   "next.proxyFault.STREAM_FAILED": "Веза кроз прокси је пала након отварања.",

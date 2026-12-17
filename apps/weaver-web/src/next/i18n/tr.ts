@@ -3134,6 +3134,12 @@ export const nextTr: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC el sıkışması başarısız oldu. Bağlantı noktasını ve proksinin HTTP/3 sunduğunu denetleyin.",
   "next.proxyFault.HTTP3_FAILED": "Proksiye HTTP/3 başarısız oldu: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "I2P yönlendiricisinin SAM köprüsüne ulaşılamadı.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "I2P yönlendiricisi oturumun tünellerini hâlâ oluşturuyor.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P yönlendiricisinin SAM köprüsü oturumu reddetti veya sonlandırdı.",
   "next.proxyFault.PROXY_UNAVAILABLE": "Proksi devre dışı ya da kurulamadı.",
   "next.proxyFault.STREAM_FAILED":
     "Proksi üzerinden bağlantı açıldıktan sonra başarısız oldu.",

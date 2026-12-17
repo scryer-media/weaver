@@ -3176,6 +3176,12 @@ export const nextHu: LocaleDictionary = {
     "A QUIC-kézfogás sikertelen. Ellenőrizze a portot, és hogy a proxy HTTP/3-at szolgál-e ki.",
   "next.proxyFault.HTTP3_FAILED":
     "A HTTP/3 a proxy felé sikertelen: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Az I2P-router SAM-hídja nem érhető el.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Az I2P-router még építi a munkamenet alagútjait.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Az I2P-router SAM-hídja elutasította vagy lezárta a munkamenetet.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "A proxy le van tiltva, vagy nem sikerült beállítani.",
   "next.proxyFault.STREAM_FAILED":

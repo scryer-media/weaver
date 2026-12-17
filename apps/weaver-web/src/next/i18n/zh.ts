@@ -2912,6 +2912,10 @@ export const nextZh: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "QUIC 握手失败。请检查端口以及代理是否提供 HTTP/3。",
   "next.proxyFault.HTTP3_FAILED": "到代理的 HTTP/3 失败：{{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE": "无法连接 I2P 路由器的 SAM 桥接。",
+  "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立会话的隧道。",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "I2P 路由器的 SAM 桥接拒绝或结束了会话。",
   "next.proxyFault.PROXY_UNAVAILABLE": "代理已停用或无法设置。",
   "next.proxyFault.STREAM_FAILED": "经由代理的连接在打开后失败。",
   "next.proxyFault.TEST_NEEDS_DNS":

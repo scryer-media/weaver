@@ -3169,6 +3169,12 @@ export const nextCs: LocaleDictionary = {
   "next.proxyFault.HTTP3_HANDSHAKE_FAILED":
     "Handshake QUIC selhal. Zkontrolujte port a to, že proxy obsluhuje HTTP/3.",
   "next.proxyFault.HTTP3_FAILED": "HTTP/3 k proxy selhalo: {{detail}}",
+  "next.proxyFault.I2P_BRIDGE_UNREACHABLE":
+    "Most SAM routeru I2P není dosažitelný.",
+  "next.proxyFault.I2P_SESSION_CREATING":
+    "Router I2P ještě sestavuje tunely relace.",
+  "next.proxyFault.I2P_SESSION_FAILED":
+    "Most SAM routeru I2P relaci odmítl nebo ukončil.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy je vypnutá nebo ji nebylo možné nastavit.",
   "next.proxyFault.STREAM_FAILED": "Připojení přes proxy po otevření selhalo.",
