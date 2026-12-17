@@ -231,7 +231,11 @@ impl PeerTransport for Absent {
         false
     }
 
-    fn dial<'a>(&'a self, _to: PeerHandle, _tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
+    fn dial<'a>(
+        &'a self,
+        _to: PeerHandle,
+        _tally: Tally<'a>,
+    ) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async { Ok(None) })
     }
 }
@@ -443,6 +447,13 @@ impl DialPlan<2> {
 }
 
 impl DialPlan<1> {
+    /// `kind` alone.
+    pub const fn only(kind: ConnectionKind) -> Self {
+        Self {
+            steps: [DialStep { kind, behind: None }],
+        }
+    }
+
     /// TCP alone: under uTP first, a peer whose uTP connect failed and that
     /// never connected over uTP (libtorrent `torrent_peer::supports_utp` and
     /// `confirmed_supports_utp` both false).

@@ -271,7 +271,13 @@ impl Harness {
         let counters = self
             .live
             .peers
-            .add_incoming(addr, client_id(addr), tx.clone(), kind, 6881)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                client_id(addr),
+                tx.clone(),
+                kind,
+                6881,
+            )
             .unwrap();
         // The connection is live: its send buffer is bound, as the
         // handshake binds it.
@@ -548,7 +554,7 @@ impl Harness {
         let (tx, _rx) = unbounded_channel();
         self.peers
             .add_incoming(
-                addr.parse().unwrap(),
+                crate::peer_handle::PeerHandle::from(addr.parse::<std::net::SocketAddr>().unwrap()),
                 Id20::default(),
                 tx,
                 ConnectionKind::Tcp,
@@ -838,7 +844,7 @@ impl Harness {
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let checked = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: sock(addr),
+            peer: crate::peer_handle::PeerHandle::from(sock(addr)),
             reader,
             writer: writer.into(),
             read_buf: crate::read_buf::ReadBuf::new(),

@@ -399,7 +399,13 @@ fn a_peer_id_is_held_by_one_connection_until_it_closes() {
         let addr: SocketAddr = addr.parse().unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         peers
-            .add_incoming(addr, id, tx, ConnectionKind::Tcp, OUR_PORT)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                id,
+                tx,
+                ConnectionKind::Tcp,
+                OUR_PORT,
+            )
             .unwrap();
         (addr, rx)
     };

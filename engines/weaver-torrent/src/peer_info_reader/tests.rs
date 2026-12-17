@@ -674,7 +674,7 @@ async fn fetch_into(
         ..Default::default()
     };
     match read_metainfo_from_peer(
-        addr,
+        crate::peer_handle::PeerHandle::from(addr),
         no_peers(),
         Id20::new([1; 20]),
         fetch,
@@ -801,7 +801,7 @@ fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<Writ
     let (writer_tx, writer_rx) = mpsc::unbounded_channel();
     let handler = Handler {
         transport: Arc::default(),
-        addr: addr(1),
+        addr: crate::peer_handle::PeerHandle::from(addr(1)),
         peers: no_peers(),
         fetch: fetch.clone(),
         writer_tx,
@@ -830,7 +830,7 @@ fn naming(metadata_size: u32) -> ExtendedHandshake<ByteBuf<'static>> {
 /// returned is held.
 pub(crate) fn names_ut_metadata(fetch: &Arc<MetadataFetch>, addr: SocketAddr) -> impl Sized {
     let (mut peer, writes) = handler(fetch);
-    peer.addr = addr;
+    peer.addr = crate::peer_handle::PeerHandle::from(addr);
     peer.on_extended_handshake(&naming(40_000)).unwrap();
     (peer, writes)
 }
@@ -838,7 +838,7 @@ pub(crate) fn names_ut_metadata(fetch: &Arc<MetadataFetch>, addr: SocketAddr) ->
 /// A connection of `fetch`'s from a peer that connected to us from `from`.
 fn incoming(fetch: &Arc<MetadataFetch>, from: SocketAddr) -> (Handler, impl Sized) {
     let (mut peer, writes) = handler(fetch);
-    peer.addr = from;
+    peer.addr = crate::peer_handle::PeerHandle::from(from);
     peer.incoming = true;
     (peer, writes)
 }
@@ -891,7 +891,7 @@ async fn an_incoming_peer_naming_ut_metadata_keeps_where_it_listens_able() {
     for later in [false, true] {
         let fetch = MetadataFetch::new(metadata(10).1, None);
         let mut found_unable = fetch.unable.subscribe();
-        assert!(fetch.found_unable(listen));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(listen)));
         found_unable.borrow_and_update();
 
         let standing = incoming_names_ut_metadata(&fetch, from, listen.port(), later);
@@ -899,11 +899,11 @@ async fn an_incoming_peer_naming_ut_metadata_keeps_where_it_listens_able() {
         assert!(found_unable.borrow_and_update().is_empty());
 
         // A stale outgoing connection to where it listens fails: nothing.
-        assert!(!fetch.found_unable_by_failure(listen));
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
         assert!(!found_unable.has_changed().unwrap());
 
         drop(standing);
-        assert!(fetch.found_unable_by_failure(listen));
+        assert!(fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
         assert_eq!(*found_unable.borrow_and_update(), HashSet::from([listen]));
     }
 }
@@ -915,8 +915,8 @@ async fn an_incoming_peer_that_states_its_port_before_naming_ut_metadata_ends_th
     let from = SocketAddr::from(([10, 0, 0, 1], 50_123));
     let listen = SocketAddr::from(([10, 0, 0, 1], 6881));
     let fetch = MetadataFetch::new(metadata(10).1, None);
-    assert!(fetch.found_unable(listen));
-    assert!(fetch.found_unable(from));
+    assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(listen)));
+    assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(from)));
 
     let (peer, _writes) = incoming(&fetch, from);
     peer.on_extended_handshake(&stating(listen.port().into(), false))
@@ -925,8 +925,8 @@ async fn an_incoming_peer_that_states_its_port_before_naming_ut_metadata_ends_th
     assert_eq!(*fetch.unable.borrow(), HashSet::from([listen, from]));
     peer.on_extended_handshake(&naming(40_000)).unwrap();
     assert!(fetch.unable.borrow().is_empty());
-    assert!(!fetch.found_unable_by_failure(listen));
-    assert!(!fetch.found_unable_by_failure(from));
+    assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
+    assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(from)));
 }
 
 // The address kept able is the connection's IP on the stated port: a peer
@@ -940,20 +940,25 @@ async fn an_incoming_peer_keeps_able_only_its_own_ip_on_its_stated_port() {
     let other_ip = SocketAddr::from(([10, 0, 0, 2], 6881));
     let fetch = MetadataFetch::new(metadata(10).1, None);
     for marked in [from, shared, other_ip] {
-        assert!(fetch.found_unable(marked));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(marked)));
     }
     let _standing = incoming_names_ut_metadata(&fetch, from, shared.port(), false);
     assert_eq!(*fetch.unable.borrow(), HashSet::from([other_ip]));
-    assert!(fetch.found_unable_by_failure(SocketAddr::from(([10, 0, 0, 1], 6882))));
+    assert!(
+        fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(SocketAddr::from((
+            [10, 0, 0, 1],
+            6882
+        ))))
+    );
 
     let fetch = MetadataFetch::new(metadata(10).1, None);
-    assert!(fetch.found_unable(from));
+    assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(from)));
     let (peer, _writes) = incoming(&fetch, from);
     peer.on_extended_handshake(&stating(0, true)).unwrap();
     assert!(fetch.unable.borrow().is_empty());
-    assert!(!fetch.found_unable_by_failure(from));
+    assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(from)));
     for elsewhere in [shared, SocketAddr::from(([10, 0, 0, 1], 0))] {
-        assert!(fetch.found_unable_by_failure(elsewhere));
+        assert!(fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(elsewhere)));
     }
 }
 
@@ -1248,7 +1253,7 @@ fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Fou
     let fetch = MetadataFetch::new(hashes_of(info), None);
     let handler = Handler {
         transport: Arc::default(),
-        addr: addr(1),
+        addr: crate::peer_handle::PeerHandle::from(addr(1)),
         peers: no_peers(),
         standing: fetch.stand(),
         fetch,
@@ -1700,7 +1705,7 @@ async fn a_peer_without_ut_metadata_is_found_unable_at_its_handshake() {
     let mut unable = fetch.unable.subscribe();
 
     let (mut plain, _plain_writes) = handler(&fetch);
-    plain.addr = addr(1);
+    plain.addr = crate::peer_handle::PeerHandle::from(addr(1));
     let mut handshake = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
     handshake.reserved = 0;
     plain
@@ -1710,7 +1715,7 @@ async fn a_peer_without_ut_metadata_is_found_unable_at_its_handshake() {
     assert_eq!(*unable.borrow_and_update(), [addr(1)].into());
 
     let (mut no_ut, _no_ut_writes) = handler(&fetch);
-    no_ut.addr = addr(2);
+    no_ut.addr = crate::peer_handle::PeerHandle::from(addr(2));
     let extended = Handshake::new(Id20::new([2; 20]), Id20::new([3; 20]));
     assert!(extended.supports_extended());
     no_ut
@@ -1723,10 +1728,10 @@ async fn a_peer_without_ut_metadata_is_found_unable_at_its_handshake() {
     assert_eq!(*unable.borrow_and_update(), [addr(1), addr(2)].into());
 
     let (mut sized, _sized_writes) = handler(&fetch);
-    sized.addr = addr(3);
+    sized.addr = crate::peer_handle::PeerHandle::from(addr(3));
     sized.on_extended_handshake(&naming(40_000)).unwrap();
     let (mut unsized_peer, _unsized_writes) = handler(&fetch);
-    unsized_peer.addr = addr(4);
+    unsized_peer.addr = crate::peer_handle::PeerHandle::from(addr(4));
     unsized_peer
         .on_extended_handshake(&ExtendedHandshake::new())
         .unwrap();
@@ -1742,9 +1747,9 @@ async fn a_peer_that_names_ut_metadata_later_is_unable_no_more() {
     let fetch = MetadataFetch::new(metadata(10).1, None);
     let mut unable = fetch.unable.subscribe();
     let (mut peer, _writes) = handler(&fetch);
-    peer.addr = addr(1);
+    peer.addr = crate::peer_handle::PeerHandle::from(addr(1));
     let (mut other, _other_writes) = handler(&fetch);
-    other.addr = addr(2);
+    other.addr = crate::peer_handle::PeerHandle::from(addr(2));
     for peer in [&peer, &other] {
         let mut named = naming(40_000);
         named.m.ut_metadata = None;
@@ -1791,7 +1796,7 @@ async fn a_peer_with_no_metadata_size_that_rejects_is_unable_until_it_shows_it_c
             .unwrap();
         assert_eq!(requested(&peer), [0]);
         // Named ut_metadata: it keeps its address able.
-        assert!(!fetch.found_unable_by_failure(addr(1)));
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
         assert!(!unable.has_changed().unwrap());
 
         reject(&peer, 0).await;
@@ -1799,7 +1804,7 @@ async fn a_peer_with_no_metadata_size_that_rejects_is_unable_until_it_shows_it_c
         assert_eq!(*unable.borrow_and_update(), [addr(1)].into());
         // Marked, it shields nothing: a stale failure marks its address.
         assert!(fetch.found_able(addr(1)));
-        assert!(fetch.found_unable_by_failure(addr(1)));
+        assert!(fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
         unable.borrow_and_update();
         // A handshake naming no size: still marked.
         peer.on_extended_handshake(&ExtendedHandshake::new())
@@ -1818,7 +1823,7 @@ async fn a_peer_with_no_metadata_size_that_rejects_is_unable_until_it_shows_it_c
         assert!(unable.has_changed().unwrap(), "by piece {by_piece}");
         assert!(unable.borrow_and_update().is_empty(), "by piece {by_piece}");
         // Unmarked, it keeps its address able again.
-        assert!(!fetch.found_unable_by_failure(addr(1)));
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
         if by_piece {
             let (_, info_bytes) = result.await.unwrap().unwrap();
             assert_eq!(info_bytes.as_ref(), &info[..]);
@@ -1835,7 +1840,7 @@ async fn a_peer_that_named_a_size_is_not_marked_for_a_reject() {
     assert_eq!(requested(&peer), [0, 1]);
     reject(&peer, 0).await;
     assert!(fetch.unable.borrow().is_empty());
-    assert!(!fetch.found_unable_by_failure(addr(1)));
+    assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
 }
 
 // A peer that showed the extension bit and sent no extended handshake within
@@ -1857,12 +1862,12 @@ async fn a_peer_silent_past_the_bound_is_unable_until_its_extended_handshake_com
         assert!(fetch.found_silent(&peer.standing, peer.addr));
         assert_eq!(*fetch.unable.borrow(), [addr(1)].into());
         assert!(fetch.found_able(addr(1)));
-        assert!(fetch.found_unable_by_failure(addr(1)));
+        assert!(fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
 
         peer.on_extended_handshake(&late).unwrap();
         if withdrawn {
             assert!(fetch.unable.borrow().is_empty());
-            assert!(!fetch.found_unable_by_failure(addr(1)));
+            assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(addr(1))));
         } else {
             assert_eq!(*fetch.unable.borrow(), [addr(1)].into());
         }
@@ -1888,7 +1893,7 @@ async fn a_mark_spares_an_address_another_connection_keeps_able() {
     let fetch = MetadataFetch::new(metadata(10).1, None);
     let _able = incoming_names_ut_metadata(&fetch, from, listen.port(), false);
     let (mut silent, _writes) = handler(&fetch);
-    silent.addr = listen;
+    silent.addr = crate::peer_handle::PeerHandle::from(listen);
     assert!(!fetch.found_silent(&silent.standing, silent.addr));
     assert!(fetch.unable.borrow().is_empty());
 
@@ -2155,8 +2160,10 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
         panic!("no metadata");
     };
     assert_eq!(info_bytes.as_ref(), metadata.as_ref());
-    let kept: std::collections::HashSet<_> =
-        kept.iter().map(|kept| kept.handed.checked.addr).collect();
+    let kept: std::collections::HashSet<_> = kept
+        .iter()
+        .filter_map(|kept| kept.handed.checked.peer.addr())
+        .collect();
     assert_eq!(kept.len(), first.len());
     assert!(kept.contains(&newcomer));
     assert!(!kept.contains(&closed));

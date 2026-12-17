@@ -766,7 +766,7 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
         let addr: std::net::SocketAddr = addr.parse().unwrap();
         let checked = super::CheckedIncomingConnection {
             kind: crate::stream_connect::ConnectionKind::Tcp,
-            addr,
+            peer: crate::peer_handle::PeerHandle::from(addr),
             reader,
             writer: writer.into(),
             read_buf: crate::read_buf::ReadBuf::new(),
@@ -1203,7 +1203,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
             assert_eq!(reached, to);
         };
 
-        assert!(fetch.found_unable(peer));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
         reach(settled).await;
         assert!(fetch.found_able(peer));
         if discovery {
@@ -1213,7 +1213,7 @@ async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
             continue;
         }
         reach(Trackers).await;
-        assert!(fetch.found_unable(peer));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
         reach(Waiting).await;
         follow.abort();
     }
@@ -1261,7 +1261,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
             None,
         ));
 
-        assert!(fetch.found_unable(listen));
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(listen)));
         phase.wait_for(|now| *now == Waiting).await.unwrap();
         let standing = crate::peer_info_reader::tests::incoming_names_ut_metadata(
             &fetch,
@@ -1270,7 +1270,7 @@ async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_the
             later,
         );
         phase.wait_for(|now| *now == Trackers).await.unwrap();
-        assert!(!fetch.found_unable_by_failure(listen));
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
         let unable = fetch.unable.borrow().clone();
         assert!(unable.is_empty(), "later {later}");
         // With discovery to go on to, the fetch stays on its trackers too.
@@ -1313,7 +1313,7 @@ fn dial_for(
         ..Default::default()
     };
     tokio::spawn(crate::peer_info_reader::read_metainfo_from_peer(
-        addr,
+        crate::peer_handle::PeerHandle::from(addr),
         Arc::new(crate::torrent_state::live::peers::PeerStates::founded_on(
             crate::torrent_state::live::peers::PeerList::default(),
             Default::default(),

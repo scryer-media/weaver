@@ -233,7 +233,7 @@ async fn a_finished_torrent_still_dials_a_leecher_and_not_a_seed() {
 
     let due = tokio::time::Instant::now() + peer::MIN_RECONNECT_TIME;
     assert_eq!(
-        h.peers.connect_next(due).map(|(addr, ..)| addr),
+        h.peers.connect_next(due).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(h.peers.connect_next(due).is_none());
@@ -295,7 +295,8 @@ async fn a_local_peer_is_dialed_before_a_global_one() {
         .add_peer(sock("192.168.1.1:6881"), PeerSourceFlag::Tracker);
     let now = tokio::time::Instant::now();
     let dialed: Vec<_> =
-        std::iter::from_fn(|| h.peers.connect_next(now).map(|(addr, ..)| addr)).collect();
+        std::iter::from_fn(|| h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()))
+            .collect();
     assert_eq!(dialed, [sock("192.168.1.1:6881"), sock("1.1.1.1:6881")]);
 }
 
@@ -469,7 +470,10 @@ async fn an_incoming_connection_at_the_cap_replaces_the_oldest_connect_while_man
     let [(oldest, oldest_rx), (newer, newer_rx)] = &mut connects[..] else {
         unreachable!()
     };
-    assert_eq!(*oldest, sock("203.0.113.1:6881"));
+    assert_eq!(
+        *oldest,
+        crate::peer_handle::PeerHandle::from(sock("203.0.113.1:6881"))
+    );
     assert!(asked_to_close(oldest_rx));
     assert!(!asked_to_close(newer_rx));
     assert!(live.iter_mut().all(|rx| !asked_to_close(rx)));

@@ -30,31 +30,15 @@ use super::{
 };
 
 impl Session {
-    /// The checks a link that arrived to one of the session's transports
-    /// passes before it goes to what it greets: every transport's incoming
-    /// links come here, `peer` being who is at the remote end.
-    pub(super) async fn check_incoming_connection(
-        self: Arc<Self>,
-        peer: PeerHandle,
-        kind: ConnectionKind,
-        tls: bool,
-        reader: BoxAsyncReadVectored,
-        writer: BoxAsyncWrite,
-    ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
-        let handshake_timeout = self.peer_opts.handshake_timeout();
-        let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
-
-        // What comes after the checks (the connection a torrent or a fetch
-        // takes, and the peer list it joins) is keyed by address: a link to
-        // a peer with no address of its own goes no further. No transport
-        // hands one over yet.
-        let Some(addr) = peer.addr() else {
-            bail!("incoming connection refused: {peer} has no address the session can take");
-        };
-        // The session's one address rule, whichever direction the connection
-        // goes (libtorrent `session_impl::incoming_connection` refuses a
-        // filtered endpoint with `peer_blocked_alert::ip_filter`; it never
-        // sees one of a family it has no listen socket for).
+    // The session's one address rule, whichever direction the connection
+    // goes (libtorrent `session_impl::incoming_connection` refuses a
+    // filtered endpoint with `peer_blocked_alert::ip_filter`; it never sees
+    // one of a family it has no listen socket for).
+    fn address_rules(
+        &self,
+        addr: std::net::SocketAddr,
+        refused: &impl Fn(IncomingEnd),
+    ) -> anyhow::Result<()> {
         if let Err(why) = self.may_reach(addr.ip()) {
             if why == Unreachable::Filtered {
                 self.stats
@@ -72,6 +56,28 @@ impl Session {
         if self.refuses_port(addr.port()) {
             refused(IncomingEnd::PrivilegedPort);
             bail!("incoming connection refused: {addr} is on a privileged port");
+        }
+        Ok(())
+    }
+
+    /// The checks a link that arrived to one of the session's transports
+    /// passes before it goes to what it greets: every transport's incoming
+    /// links come here, `peer` being who is at the remote end.
+    pub(super) async fn check_incoming_connection(
+        self: Arc<Self>,
+        peer: PeerHandle,
+        kind: ConnectionKind,
+        tls: bool,
+        reader: BoxAsyncReadVectored,
+        writer: BoxAsyncWrite,
+    ) -> anyhow::Result<(CheckedFor, CheckedIncomingConnection)> {
+        let handshake_timeout = self.peer_opts.handshake_timeout_over(kind);
+        let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
+
+        // The address rules hold for a peer at an address; one with none
+        // (an I2P peer) has no IP to filter and no port to judge.
+        if let Some(addr) = peer.addr() {
+            self.address_rules(addr, &refused)?;
         }
 
         // Every byte from here on crossed the peer's socket for the torrent
@@ -153,7 +159,7 @@ impl Session {
             .await
             .inspect_err(|_| refused(IncomingEnd::Handshake))
             .context("error reading handshake")?;
-        trace!("received handshake from {addr}: {:?}", h);
+        trace!("received handshake from {peer}: {:?}", h);
 
         let target = self
             .db
@@ -162,7 +168,7 @@ impl Session {
             .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
         let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
-            addr,
+            peer,
             reader,
             writer,
             kind,
@@ -401,7 +407,7 @@ impl Session {
             CheckedFor::Live(live) => live,
             CheckedFor::Fetch(magnet) => return self.hand_to_fetch(&magnet, checked, slot, home),
         };
-        let (addr, kind) = (checked.addr, checked.kind);
+        let (addr, kind) = (checked.peer, checked.kind);
         let added = live.add_incoming_peer(checked, slot, home);
         self.stats.incoming.ended(kind, IncomingEnd::of(&added));
         if let Ok(AddIncomingPeerResult::AlreadyActive(already)) = &added {

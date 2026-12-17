@@ -86,6 +86,24 @@ pub struct Capabilities {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ByKind<T>([T; ConnectionKind::COUNT]);
 
+impl Capabilities {
+    /// The read timeout of a connection over it, `configured` being the
+    /// session's.
+    pub fn peer_timeout(&self, configured: Duration) -> Duration {
+        configured * self.timeout_factor
+    }
+
+    /// Its handshake timeout, `configured` being the session's.
+    pub fn handshake_timeout(&self, configured: Duration) -> Duration {
+        configured * self.handshake_factor
+    }
+
+    /// Its connect timeout, `configured` being the session's.
+    pub fn connect_timeout(&self, configured: Duration) -> Duration {
+        configured + self.connect_extra
+    }
+}
+
 impl<T> ByKind<T> {
     /// Each kind of [`ConnectionKind::ALL`] with its entry, in the table's
     /// order.

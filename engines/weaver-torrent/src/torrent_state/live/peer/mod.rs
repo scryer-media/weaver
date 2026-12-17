@@ -424,6 +424,11 @@ pub(crate) struct Peer {
     // Where the peer listens, when we know. We can connect to the peer when it
     // listens on the address it is listed under.
     pub outgoing_address: Option<SocketAddr>,
+    // A peer with no host of its own (an I2P destination) listens where it
+    // is listed: a source named it, or it said it accepts connections
+    // (libtorrent `torrent_peer::connectable`). An address peer reads
+    // `outgoing_address` instead.
+    listens_at_handle: bool,
     // Connections that failed in a row; one that delivers data clears it.
     failcount: u32,
     // What its last connection showed: it has every piece, or said it only
@@ -485,14 +490,14 @@ pub(crate) struct Peer {
 impl Peer {
     /// A peer that connected to us. The peer list counts it on admission.
     pub fn new_live_for_incoming_connection(
-        addr: SocketAddr,
+        addr: PeerHandle,
         peer_id: Id20,
         tx: PeerTx,
         connection_kind: ConnectionKind,
     ) -> Self {
         let stats = stats::atomic::PeerStats::default();
         Self {
-            addr: addr.into(),
+            addr,
             state: PeerState::Live(Box::new(LivePeerState::new(
                 peer_id,
                 tx,
@@ -501,7 +506,10 @@ impl Peer {
                 false,
             ))),
             stats,
-            outgoing_address: listen_address(addr, connection_kind),
+            outgoing_address: addr
+                .addr()
+                .and_then(|addr| listen_address(addr, connection_kind)),
+            listens_at_handle: false,
             failcount: 0,
             upload_only: false,
             maybe_upload_only: false,
@@ -527,6 +535,20 @@ impl Peer {
         Self::not_connected(addr.into(), Some(addr), sources)
     }
 
+    /// A peer `sources` named at `handle`, listening there: at its address,
+    /// or, with no host of its own, at the handle itself. None for a web
+    /// seed, which no source names.
+    pub fn named(handle: PeerHandle, sources: PeerSources) -> Option<Self> {
+        match handle.addr() {
+            Some(addr) => Some(Self::new_with_outgoing_address(addr, sources)),
+            None if handle.is_listed() => Some(Self {
+                listens_at_handle: true,
+                ..Self::not_connected(handle, None, sources)
+            }),
+            None => None,
+        }
+    }
+
     /// A peer under `addr` we are not connected to, dialled at
     /// `outgoing_address` when it has one: the one place a peer's fields
     /// begin, but for an incoming connection's.
@@ -538,6 +560,7 @@ impl Peer {
         Self {
             addr,
             outgoing_address,
+            listens_at_handle: false,
             stats: Default::default(),
             state: Default::default(),
             failcount: 0,
@@ -579,8 +602,21 @@ impl Peer {
     /// Whether the peer listens at the address it is listed under, so we
     /// can connect to it there.
     pub(crate) fn listens_where_listed(&self) -> bool {
-        self.outgoing_address
-            .is_some_and(|at| self.addr == PeerHandle::from(at))
+        match self.addr.addr() {
+            Some(addr) => self.outgoing_address == Some(addr),
+            None => self.listens_at_handle,
+        }
+    }
+
+    /// The live peer, with no host of its own, said it accepts connections:
+    /// it is dialled where it is listed (libtorrent sets
+    /// `torrent_peer::connectable` as the extended handshake names a port).
+    pub(crate) fn listens_at_its_handle(&mut self, peers: &PeerStates) {
+        if self.addr.addr().is_none() && !self.listens_at_handle {
+            self.listens_at_handle = true;
+            peers.pex_changed();
+            peers.reindex(self);
+        }
     }
 
     // The state of a peer we are not connected to. A banned peer is no
@@ -941,6 +977,7 @@ impl Peer {
             self.sources.insert(source);
         }
         self.supports_holepunch |= other.supports_holepunch;
+        self.listens_at_handle |= other.listens_at_handle;
         if other.listens_where_listed() && !self.listens_where_listed() {
             self.encrypt = other.encrypt;
             self.fast_reconnects = other.fast_reconnects;
@@ -1100,6 +1137,7 @@ impl Peer {
             state: PeerState::Dead,
             stats: Default::default(),
             outgoing_address: self.outgoing_address,
+            listens_at_handle: self.listens_at_handle,
             failcount: self.failcount,
             upload_only: self.upload_only,
             maybe_upload_only: self.maybe_upload_only,

@@ -742,7 +742,7 @@ mod tests {
         .await
         .unwrap();
         let connection = PeerConnection::new(
-            "127.0.0.1:6881".parse().unwrap(),
+            "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
             InfoHashes {
                 v1: Some(Id20::new(HASH)),
                 v2: None,
@@ -761,7 +761,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -998,7 +1000,7 @@ mod tests {
         .await
         .unwrap();
         let connection = PeerConnection::new(
-            "127.0.0.1:6881".parse().unwrap(),
+            "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
             InfoHashes {
                 v1: Some(Id20::new(HASH)),
                 v2: None,
@@ -1018,7 +1020,9 @@ mod tests {
         const KEY: &[u8] = b"an rc4 key for the test";
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: crate::mse::Outbound::rc4(writer, crate::mse::Rc4::new(KEY)),
             read_buf: ReadBuf::new(),

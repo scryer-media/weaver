@@ -224,7 +224,7 @@ fn index_run(seed: u64) {
                 } else {
                     ConnectionKind::Utp
                 };
-                peers.add_refused_incoming(a, kind);
+                peers.add_refused_incoming(crate::peer_handle::PeerHandle::from(a), kind);
             }
             3 => {
                 let flags = u8::try_from((r >> 8) & 0xff).unwrap()
@@ -521,7 +521,12 @@ fn a_failed_peer_waits_failcount_plus_one_reconnect_times() {
         assert!(peers.connect_next(due - Duration::from_millis(1)).is_none());
         failed = due;
     }
-    assert_eq!(peers.connect_next(failed).map(|(addr, ..)| addr), Some(a));
+    assert_eq!(
+        peers
+            .connect_next(failed)
+            .and_then(|(addr, ..)| addr.addr()),
+        Some(a)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -573,7 +578,10 @@ fn name_by_every_other_source(peers: &PeerStates, addr: SocketAddr) {
     ] {
         peers.add_peer(addr, source);
     }
-    peers.add_refused_incoming(addr, ConnectionKind::Utp);
+    peers.add_refused_incoming(
+        crate::peer_handle::PeerHandle::from(addr),
+        ConnectionKind::Utp,
+    );
 }
 
 // libtorrent `peer_list::update_peer`: "only trust this if it comes from
@@ -639,7 +647,13 @@ fn a_dropped_peer_is_revived_when_it_connects_to_us() {
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(a, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(a),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     assert_eq!(state_of(&peers, a), Some("live"));
 }
@@ -707,7 +721,10 @@ fn a_seed_we_let_go_is_due_at_once_when_wanted_again() {
     assert_eq!(peers.next_candidate(t0), NextCandidate::None);
 
     peers.requeue_not_needed();
-    assert_eq!(peers.connect_next(t0).map(|(addr, ..)| addr), Some(let_go));
+    assert_eq!(
+        peers.connect_next(t0).and_then(|(addr, ..)| addr.addr()),
+        Some(let_go)
+    );
     assert!(peers.connect_next(t0).is_none());
     assert_eq!(
         peers.next_candidate(t0),
@@ -965,7 +982,10 @@ fn seeded_list(
                     peers.connection_closed(peer, t0, r & 16 != 0, false);
                 });
             }
-            _ => peers.add_refused_incoming(addr, ConnectionKind::Tcp),
+            _ => peers.add_refused_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                ConnectionKind::Tcp,
+            ),
         }
         peers.with_peer_mut(addr.into(), "test", |peer| {
             if r & 32 != 0 {
@@ -1099,7 +1119,7 @@ fn a_later_entry_gives_a_listed_peer_where_it_listens() {
     let listen: SocketAddr = "10.0.0.1:6881".parse().unwrap();
     let incoming = || {
         Peer::new_live_for_incoming_connection(
-            from,
+            crate::peer_handle::PeerHandle::from(from),
             crate::core::hash_id::Id20::new([1; 20]),
             tokio::sync::mpsc::unbounded_channel().0,
             crate::stream_connect::ConnectionKind::Tcp,

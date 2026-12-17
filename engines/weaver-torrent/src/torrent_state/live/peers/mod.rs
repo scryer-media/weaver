@@ -413,10 +413,10 @@ impl PeerList {
     /// second one (libtorrent keeps a half-open connection on its
     /// `torrent_peer`, which is no connect candidate while it has one, and a
     /// close starts its wait to reconnect).
-    pub(crate) fn opening(mut self, opening: &[SocketAddr], now: Instant) -> Self {
+    pub(crate) fn opening(mut self, opening: &[PeerHandle], now: Instant) -> Self {
         if !opening.is_empty() {
             for peer in &mut self.peers {
-                if peer.addr.addr().is_some_and(|addr| opening.contains(&addr)) {
+                if opening.contains(&peer.addr) {
                     peer.opening_at(now);
                 }
             }
@@ -424,12 +424,12 @@ impl PeerList {
         self
     }
 
-    /// The addresses of the peers a tracker or the operator named.
-    pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<SocketAddr> {
+    /// The peers a tracker or the operator named.
+    pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<PeerHandle> {
         self.peers
             .iter()
             .filter(|peer| peer.tracker_or_operator_named())
-            .filter_map(|peer| peer.addr.addr())
+            .map(|peer| peer.addr)
             .collect()
     }
 
@@ -698,13 +698,13 @@ pub(crate) enum IncomingRefused {
     Banned,
 }
 
-// The address a peer at `handle` in `state` counts at among the connected
-// addresses: it has a connection, open or opening, and is at an address
-// (a web seed is at none).
-fn connected_addr(handle: PeerHandle, state: &PeerState) -> Option<SocketAddr> {
-    handle
-        .addr()
-        .filter(|_| matches!(state, PeerState::Connecting(_) | PeerState::Live(_)))
+// The peer at `handle` in `state`, counted among the connected peers of the
+// list: it has a connection, open or opening, and is on the list (a web
+// seed is on none).
+fn connected_peer(handle: PeerHandle, state: &PeerState) -> Option<PeerHandle> {
+    Some(handle).filter(|handle| {
+        handle.is_listed() && matches!(state, PeerState::Connecting(_) | PeerState::Live(_))
+    })
 }
 
 // Where `peer`, listed at `addr`, said it listens, when that is another
@@ -712,6 +712,12 @@ fn connected_addr(handle: PeerHandle, state: &PeerState) -> Option<SocketAddr> {
 fn listens_elsewhere(addr: SocketAddr, peer: &Peer) -> Option<SocketAddr> {
     peer.outgoing_address
         .filter(|listen| *listen != addr && listen.ip() == addr.ip())
+}
+
+// The port `handle` connected from or is listed at; 0 for a peer with no
+// host of its own.
+fn port_of(handle: PeerHandle) -> u16 {
+    handle.addr().map_or(0, |addr| addr.port())
 }
 
 impl Drop for PeerStates {
@@ -992,7 +998,7 @@ impl PeerStates {
 
     // Where the peer listed elsewhere that listens at `listen` is listed,
     // while peers at one address share one entry.
-    fn listed_listening_at(&self, listen: SocketAddr) -> Option<SocketAddr> {
+    fn listed_listening_at(&self, listen: SocketAddr) -> Option<PeerHandle> {
         if self
             .allow_multiple_connections_per_ip
             .load(Ordering::Relaxed)
@@ -1008,6 +1014,14 @@ impl PeerStates {
     pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
         self.states.contains_key(&PeerHandle::from(addr))
             || self.listed_listening_at(addr).is_some()
+    }
+
+    /// The peer at `handle`, with no host of its own and connected, said it
+    /// accepts connections; see [`Peer::listens_at_its_handle`].
+    pub(crate) fn listens_at_its_handle(&self, handle: PeerHandle) {
+        self.with_peer_mut(handle, "listens at its handle", |peer| {
+            peer.listens_at_its_handle(self);
+        });
     }
 
     /// The peer at `handle`, connected, said it listens at `listen`
@@ -1142,7 +1156,7 @@ impl PeerStates {
     // entry that listens at its address, if one does
     // ([`Self::join_connected`]). Called under the admission lock.
     fn join_where_listened(&self, handle: PeerHandle) -> Option<(PeerHandle, PeerHandle)> {
-        let live = PeerHandle::from(self.listed_listening_at(handle.addr()?)?);
+        let live = self.listed_listening_at(handle.addr()?)?;
         if live == handle || !self.with_peer(live, |peer| peer.connected_out().is_some())? {
             return None;
         }
@@ -1341,10 +1355,7 @@ impl PeerStates {
             None,
             true,
             |known| known.rediscovered(source, self),
-            || {
-                let addr = peer.addr()?;
-                Some(Peer::new_with_outgoing_address(addr, source.into()))
-            },
+            || Peer::named(peer, source.into()),
         );
         self.candidates_changed.notify_one();
     }
@@ -1426,9 +1437,9 @@ impl PeerStates {
     /// it no failure (libtorrent `peer_list::new_connection` leaves the
     /// failcount), and one we can connect back to joins as a connect
     /// candidate.
-    pub fn add_refused_incoming(&self, addr: SocketAddr, kind: ConnectionKind) {
+    pub fn add_refused_incoming(&self, addr: PeerHandle, kind: ConnectionKind) {
         self.admit(
-            addr.into(),
+            addr,
             Displace::EraseCandidates,
             None,
             false,
@@ -1437,12 +1448,16 @@ impl PeerStates {
                 peer.rediscovered(PeerSourceFlag::Incoming, self);
             },
             || {
-                listen_address(addr, kind).map(|listen| {
-                    let peer =
-                        Peer::new_with_outgoing_address(listen, PeerSourceFlag::Incoming.into());
-                    atomic_inc(&peer.stats.counters.incoming_connections);
-                    peer
-                })
+                addr.addr()
+                    .and_then(|addr| listen_address(addr, kind))
+                    .map(|listen| {
+                        let peer = Peer::new_with_outgoing_address(
+                            listen,
+                            PeerSourceFlag::Incoming.into(),
+                        );
+                        atomic_inc(&peer.stats.counters.incoming_connections);
+                        peer
+                    })
             },
         );
         self.candidates_changed.notify_one();
@@ -1452,14 +1467,14 @@ impl PeerStates {
     /// slot. Returns its counters.
     pub fn add_incoming(
         &self,
-        addr: SocketAddr,
+        addr: PeerHandle,
         peer_id: Id20,
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
         let admitted = self.admit(
-            addr.into(),
+            addr,
             Displace::AnyIdle,
             Some(our_port),
             false,
@@ -1469,7 +1484,12 @@ impl PeerStates {
                 peer.incoming_connection(peer_id, tx.clone(), self, kind)
                     .map(|()| peer.stats.counters.clone())
                     .map_err(|IncomingConnectionResult::AlreadyActive| {
-                        Already::new(held.unwrap_or(Held::Dialling), our_port, addr.port(), true)
+                        Already::new(
+                            held.unwrap_or(Held::Dialling),
+                            our_port,
+                            port_of(addr),
+                            true,
+                        )
                     })
             },
             || {
@@ -1497,18 +1517,18 @@ impl PeerStates {
     /// on the list, or is connecting or connected already.
     pub(crate) fn add_handed_outgoing(
         &self,
-        addr: SocketAddr,
+        addr: PeerHandle,
         tx: PeerTx,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
         let admitted = self.admit(
-            addr.into(),
+            addr,
             Displace::AnyIdle,
             None,
             false,
             |peer| {
                 let held = peer.held();
                 if let Some(held) = held {
-                    return Err(Already::new(held, 0, addr.port(), true));
+                    return Err(Already::new(held, 0, port_of(addr), true));
                 }
                 peer.set_state(PeerState::Connecting(tx), self);
                 Ok(peer.stats.counters.clone())
@@ -1554,18 +1574,17 @@ impl PeerStates {
         {
             return Admitted::Refused;
         }
-        // The list's index is keyed by address: a peer with none of its own
-        // is not taken yet.
-        let Some(addr) = handle.addr() else {
-            return Admitted::Refused;
-        };
-        if self.is_banned(addr) {
-            return Admitted::Banned;
-        }
-        if let Some(our_port) = our_port
-            && let Err(already) = self.keeps_incoming(addr, our_port)
-        {
-            return Admitted::Duplicate(already);
+        // Bans and the one connection per address read a peer's host; a
+        // peer with none of its own is one peer at its handle.
+        if let Some(addr) = handle.addr() {
+            if self.is_banned(addr) {
+                return Admitted::Banned;
+            }
+            if let Some(our_port) = our_port
+                && let Err(already) = self.keeps_incoming(addr, our_port)
+            {
+                return Admitted::Duplicate(already);
+            }
         }
         let mut known = Some(known);
         let mut known_at = |at: PeerHandle| {
@@ -1576,8 +1595,9 @@ impl PeerStates {
             return Admitted::Known(r);
         }
         if named
+            && let Some(addr) = handle.addr()
             && let Some(listed) = self.listed_listening_at(addr)
-            && let Some(r) = known_at(listed.into())
+            && let Some(r) = known_at(listed)
         {
             return Admitted::Known(r);
         }
@@ -1618,7 +1638,7 @@ impl PeerStates {
             .lock()
             .connected_at(addr.ip())
             .iter()
-            .copied()
+            .filter_map(|other| other.addr())
             .filter(|other| *other != addr)
             .collect::<Vec<_>>();
         let Some((other, held)) = others
@@ -1705,13 +1725,14 @@ impl PeerStates {
     /// held or the peer not yet on the list. A change that moves nothing
     /// takes no lock unless the peer is a connect candidate.
     pub(super) fn reindex(&self, peer: &mut Peer) {
-        // The index holds the peers on the list, by address.
-        let Some(addr) = peer.addr.addr().filter(|_| peer.addr.is_listed()) else {
+        // The index holds the peers on the list.
+        let addr = peer.addr;
+        if !addr.is_listed() {
             return;
-        };
+        }
         let erase = peer.connected_out().is_none().then(|| erase_rank(peer));
         let candidate = peer.is_connect_candidate();
-        let listen = listens_elsewhere(addr, peer);
+        let listen = addr.addr().and_then(|at| listens_elsewhere(at, peer));
         let filed = peer.indexed();
         if !candidate && !filed.candidate && erase == filed.erase && listen == filed.listen {
             return;
@@ -1741,10 +1762,8 @@ impl PeerStates {
     // even when the index holds one it thinks current.
     fn refile(&self, peer: &mut Peer) {
         let filed = peer.indexed();
-        if filed.candidate
-            && let Some(addr) = peer.addr.addr()
-        {
-            self.index.lock().file(addr, None);
+        if filed.candidate {
+            self.index.lock().file(peer.addr, None);
             peer.set_indexed(Indexed {
                 candidate: false,
                 ..filed
@@ -1756,10 +1775,7 @@ impl PeerStates {
     // `peer`, at `handle`, left the table: it leaves the index.
     fn unindex(&self, handle: PeerHandle, peer: &Peer) {
         let filed = peer.indexed();
-        // Only a peer at an address is filed.
-        let Some(addr) = handle.addr() else {
-            return;
-        };
+        let addr = handle;
         if !filed.candidate && filed.erase.is_none() && filed.listen.is_none() {
             return;
         }
@@ -1858,7 +1874,7 @@ impl PeerStates {
             return true;
         }
         let victims = self.index.lock().erase_victims(displace, excess);
-        for addr in victims.into_iter().map(PeerHandle::from) {
+        for addr in victims {
             if let Some((_, peer)) = self
                 .states
                 .remove_if(&addr, |_, peer| peer.connected_out().is_none())
@@ -1872,7 +1888,7 @@ impl PeerStates {
     /// The `n` peers [`Self::erase_to`] forgets first of those `displace`
     /// allows, as the index holds them.
     #[cfg(test)]
-    fn erase_victims(&self, displace: Displace, n: usize) -> BTreeSet<SocketAddr> {
+    fn erase_victims(&self, displace: Displace, n: usize) -> BTreeSet<PeerHandle> {
         self.index
             .lock()
             .erase_victims(displace, n)
@@ -2032,7 +2048,7 @@ impl PeerStates {
     /// grown to its low watermark first forgets erase candidates,
     /// lowest-ranked first, until it is under it (libtorrent
     /// `peer_list::find_connect_candidates`).
-    pub fn connect_next(&self, now: Instant) -> Option<(SocketAddr, PeerRx, PeerTx)> {
+    pub fn connect_next(&self, now: Instant) -> Option<(PeerHandle, PeerRx, PeerTx)> {
         let _admission = self.admission.lock();
         self.erase_to(Displace::EraseCandidates, PEERLIST_LOW_WATERMARK);
         loop {
@@ -2040,7 +2056,7 @@ impl PeerStates {
             // The index is let go before the entry is taken. A peer it holds
             // that is not due after all, or is gone, is filed again from
             // what it is, so the next pick does not choose it again.
-            match self.with_peer_mut(addr.into(), "connect_next", |peer| {
+            match self.with_peer_mut(addr, "connect_next", |peer| {
                 let connecting = peer.connect_if_due(now, self);
                 if connecting.is_none() {
                     self.refile(peer);
@@ -2056,7 +2072,7 @@ impl PeerStates {
 
     // The candidate [`Self::connect_next`] connects to at `now`, as the
     // index holds it.
-    fn connect_pick(&self, now: Instant) -> Option<SocketAddr> {
+    fn connect_pick(&self, now: Instant) -> Option<PeerHandle> {
         self.rebase();
         self.index.lock().first_due(now)
     }
@@ -2064,7 +2080,7 @@ impl PeerStates {
     /// The candidate [`Self::connect_next`] connects to at `now`, without
     /// connecting.
     #[cfg(test)]
-    pub(crate) fn connect_pick_indexed(&self, now: Instant) -> Option<SocketAddr> {
+    pub(crate) fn connect_pick_indexed(&self, now: Instant) -> Option<PeerHandle> {
         self.connect_pick(now)
     }
 
@@ -2249,7 +2265,7 @@ impl PeerStates {
         for counter in [&*self.session_stats, &*self.stats] {
             counter.inc(state);
         }
-        if let Some(at) = connected_addr(addr, state) {
+        if let Some(at) = connected_peer(addr, state) {
             self.index.lock().connection_opened(at);
         }
         if matches!(state, PeerState::Connecting(_)) && addr.is_listed() {
@@ -2272,7 +2288,7 @@ impl PeerStates {
         for counter in [&*self.session_stats, &*self.stats] {
             counter.dec(state);
         }
-        if let Some(at) = connected_addr(addr, state) {
+        if let Some(at) = connected_peer(addr, state) {
             self.index.lock().connection_closed(at);
         }
         // A dial that ends, live or not, wakes the connect loop: one waiting

@@ -282,7 +282,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     let connectable: SocketAddr = "127.0.0.3:6881".parse().unwrap();
     let (tx, _rx) = unbounded_channel();
     h.peers
-        .add_incoming(connectable, Id20::default(), tx, ConnectionKind::Utp, 6881)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(connectable),
+            Id20::default(),
+            tx,
+            ConnectionKind::Utp,
+            6881,
+        )
         .unwrap();
     let banned: SocketAddr = "127.0.0.4:6881".parse().unwrap();
     h.peers.ban(banned.ip());
@@ -646,7 +652,7 @@ impl Harness {
             .peers
             .connect_next(tokio::time::Instant::now())
             .unwrap();
-        assert_eq!(dialled, addr);
+        assert_eq!(dialled, crate::peer_handle::PeerHandle::from(addr));
         let counters = self
             .peers
             .with_peer(addr.into(), |p| p.stats.counters.clone())
@@ -720,7 +726,7 @@ async fn a_dial_the_runs_end_cancels_is_dialled_at_once_by_the_next_run() {
     // alone.
     let now = tokio::time::Instant::now();
     assert_eq!(
-        next.connect_next(now).map(|(addr, ..)| addr),
+        next.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(next.connect_next(now).is_none());

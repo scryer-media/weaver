@@ -953,7 +953,7 @@ pub fn read_local_file_including_stdin(filename: &str) -> anyhow::Result<Vec<u8>
 
 pub(crate) struct CheckedIncomingConnection {
     pub kind: ConnectionKind,
-    pub addr: SocketAddr,
+    pub peer: crate::peer_handle::PeerHandle,
     pub reader: BoxAsyncReadVectored,
     pub writer: crate::mse::Outbound,
     pub read_buf: ReadBuf,
@@ -1385,7 +1385,7 @@ pub(crate) struct ResolveMagnetResult {
     /// Its connections still opening as the metadata came in, and their
     /// peers.
     pub opening: crate::dht_utils::Openings,
-    pub opening_at: Vec<SocketAddr>,
+    pub opening_at: Vec<crate::peer_handle::PeerHandle>,
     /// The torrent's peer options over the session's.
     pub peer_opts: PeerConnectionOptions,
 }

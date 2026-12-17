@@ -45,7 +45,13 @@ fn add_live_peer(peers: &PeerStates, addr: &str) -> (SocketAddr, PeerRx) {
     let addr: SocketAddr = addr.parse().unwrap();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(addr),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .unwrap();
     (addr, rx)
 }
@@ -131,7 +137,13 @@ fn never_failed(peers: &PeerStates, addr: SocketAddr) {
 fn connected_to_us(peers: &PeerStates, addr: SocketAddr) -> Result<PeerRx, IncomingRefused> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     peers
-        .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(addr),
+            Id20::default(),
+            tx,
+            ConnectionKind::Tcp,
+            OUR_PORT,
+        )
         .map(|_| rx)
 }
 
@@ -171,7 +183,13 @@ fn the_list_takes_only_the_kinds_its_networks_hold() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     assert!(
         on_i2p
-            .add_incoming(addr, Id20::default(), tx, ConnectionKind::Tcp, OUR_PORT)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(addr),
+                Id20::default(),
+                tx,
+                ConnectionKind::Tcp,
+                OUR_PORT
+            )
             .is_err()
     );
     assert!(on_i2p.with_peer(addr.into(), |_| ()).is_none());

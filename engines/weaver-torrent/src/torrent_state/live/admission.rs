@@ -68,7 +68,7 @@ impl TorrentStateLive {
     pub(crate) fn admit_fetch_connections(self: &Arc<Self>, kept: Vec<KeptConnection>) {
         for kept in kept {
             let (handed, slot, home, end) = kept.into_parts();
-            let addr = handed.checked.addr;
+            let addr = handed.checked.peer;
             match self.admit_connection(handed.checked, Some(handed.resumed), slot, home) {
                 Ok(AddIncomingPeerResult::Added) => end.taken(),
                 Ok(_) => {
@@ -93,10 +93,10 @@ impl TorrentStateLive {
         // incoming connection to remember.
         let opened_by_peer = resumed.is_none_or(|resumed| resumed.opened_by_peer);
         if !self.wants_peers() {
-            debug!(addr = %checked_peer.addr, "finished with upload closed, refusing incoming peer");
+            debug!(addr = %checked_peer.peer, "finished with upload closed, refusing incoming peer");
             return Ok(AddIncomingPeerResult::NotWanted);
         }
-        let handle = PeerHandle::from(checked_peer.addr);
+        let handle = checked_peer.peer;
         let (tx, rx) = unbounded_channel();
         // Held until the newcomer holds its place, so the connection it
         // displaces keeps its own until then.
@@ -108,9 +108,9 @@ impl TorrentStateLive {
                 None => {
                     drop(places);
                     debug!("limit of live peers reached, keeping incoming peer for later");
-                    if opened_by_peer && self.may_connect_to(checked_peer.addr) {
-                        self.peers
-                            .add_refused_incoming(checked_peer.addr, checked_peer.kind);
+                    if opened_by_peer && handle.addr().is_none_or(|addr| self.may_connect_to(addr))
+                    {
+                        self.peers.add_refused_incoming(handle, checked_peer.kind);
                     }
                     return Ok(AddIncomingPeerResult::ConcurrencyLimitReached);
                 }
@@ -126,21 +126,20 @@ impl TorrentStateLive {
             .map_or(0, |a| a.port());
         let added = if opened_by_peer {
             self.peers.add_incoming(
-                checked_peer.addr,
+                checked_peer.peer,
                 checked_peer.handshake.peer_id,
                 tx.clone(),
                 checked_peer.kind,
                 our_port,
             )
         } else {
-            self.peers
-                .add_handed_outgoing(checked_peer.addr, tx.clone())
+            self.peers.add_handed_outgoing(handle, tx.clone())
         };
         let counters = match added {
             Ok(counters) => counters,
             Err(IncomingRefused::AlreadyActive(already)) => {
                 debug!(
-                    addr = %checked_peer.addr,
+                    addr = %checked_peer.peer,
                     kind = %checked_peer.kind,
                     "peer already active, ignoring incoming connection"
                 );
@@ -148,13 +147,13 @@ impl TorrentStateLive {
             }
             Err(IncomingRefused::ListFull) => {
                 debug!(
-                    addr = %checked_peer.addr,
+                    addr = %checked_peer.peer,
                     "peer list holds only connected peers, dropping incoming peer"
                 );
                 return Ok(AddIncomingPeerResult::PeerListFull);
             }
             Err(IncomingRefused::Banned) => {
-                debug!(addr = %checked_peer.addr, "peer is banned, dropping incoming peer");
+                debug!(addr = %checked_peer.peer, "peer is banned, dropping incoming peer");
                 return Ok(AddIncomingPeerResult::Banned);
             }
         };
@@ -203,11 +202,11 @@ impl TorrentStateLive {
             debug_span!(
                 parent: self.shared.span.clone(),
                 "manage_incoming_peer",
-                addr = %checked_peer.addr
+                addr = %checked_peer.peer
             ),
             format!(
                 "[{}][addr={}]manage_incoming_peer",
-                self.shared.id, checked_peer.addr
+                self.shared.id, checked_peer.peer
             ),
             aframe!(self.clone().task_manage_incoming_peer(
                 checked_peer,
@@ -231,7 +230,7 @@ impl TorrentStateLive {
         let _token_guard = handler.cancel_token.clone().drop_guard();
         let options = self.shared.options.peer_opts;
         let peer_connection = PeerConnection::new(
-            checked_peer.addr,
+            checked_peer.peer,
             self.shared.info_hashes,
             self.shared.peer_id,
             &*handler,
@@ -261,7 +260,7 @@ impl TorrentStateLive {
 
     async fn task_manage_outgoing_peer(
         self: Arc<Self>,
-        addr: SocketAddr,
+        addr: PeerHandle,
         rx: PeerRx,
         tx: PeerTx,
         _held: Held,
@@ -269,7 +268,7 @@ impl TorrentStateLive {
         let state = self;
         let options = state.shared.options.peer_opts;
         let base_timeout = options.connect_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT);
-        let handle = PeerHandle::from(addr);
+        let handle = addr;
         let (counters, transports, connect_timeout) = state
             .peers
             .with_peer(handle, |p| {
@@ -401,7 +400,7 @@ impl TorrentStateLive {
     /// The connection to `addr` an outgoing peer's task runs.
     fn outgoing_connection<'a>(
         &self,
-        addr: SocketAddr,
+        addr: PeerHandle,
         handler: &'a PeerHandler,
         options: PeerConnectionOptions,
         transports: crate::stream_connect::Transports,
@@ -520,7 +519,7 @@ impl TorrentStateLive {
                 continue;
             };
             slots.begin_connect().await;
-            let held = state.hold_place(addr.into(), &tx, permit, slot);
+            let held = state.hold_place(addr, &tx, permit, slot);
             state.spawn(
                 debug_span!(parent: state.shared.span.clone(), "manage_peer", peer = ?addr),
                 format!("[{}][addr={addr}]manage_peer", state.shared.id),

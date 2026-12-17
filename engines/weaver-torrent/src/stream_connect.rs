@@ -6,7 +6,6 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -26,7 +25,7 @@ use crate::{
     mse::{self, Encryption, EncryptionPolicy},
     network::{SocketFactory, UtpSocket},
     peer_connection::with_timeout,
-    peer_handle::PeerHandle,
+    peer_handle::{Network, PeerHandle},
     ssl::SslTorrent,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
 };
@@ -397,8 +396,7 @@ impl serde::Serialize for ConnectStatsSnapshot {
                 .iter()
                 .filter(|(kind, _)| kind.capabilities().over_ip)
         };
-        let mut out =
-            serializer.serialize_struct("ConnectStatsSnapshot", over_ip().count() + 1)?;
+        let mut out = serializer.serialize_struct("ConnectStatsSnapshot", over_ip().count() + 1)?;
         for (kind, family) in over_ip() {
             out.serialize_field(kind.names().key, family)?;
         }
@@ -508,20 +506,22 @@ impl StreamConnector {
     /// tries what `encrypt` says then. The returned halves carry the peer's
     /// reply, the meter counts every byte they move, the encryption handshake
     /// and ours included, and the [`Encryption`] says how the handshake went.
-    /// The connection comes as the [`Link`] it is: with the peer's address
+    /// The connection comes as the [`Link`] it is: with the peer it reaches
     /// and the thread its transport runs on when it has one of its own, a
-    /// uTP stream's.
+    /// uTP stream's. `connect_timeout` and `handshake_timeout` are the
+    /// session's; the kind dialled and the kind that connects stretch them
+    /// as its [`Capabilities`] say.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn connect_link(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         guard: Guard<'_>,
         info_hash: &Id20,
         handshake: &[u8],
         encrypt: impl FnOnce(bool) -> bool,
         connect_timeout: Duration,
-        rw_timeout: Duration,
+        handshake_timeout: Duration,
         wants: Option<&TcpWants>,
         seen: &UtpSeen,
         order: Option<DialOrder>,
@@ -531,6 +531,7 @@ impl StreamConnector {
         // dropped. TCP behind a failed uTP connect starts the time again.
         let expired = AtomicBool::new(false);
         let started = tokio::sync::Notify::new();
+        let connect_timeout = dialled(to).capabilities().connect_timeout(connect_timeout);
         let Link {
             kind,
             peer,
@@ -539,7 +540,7 @@ impl StreamConnector {
             home,
             caps,
         } = {
-            let dial = self.dial_noting(addr, transports, &expired, wants, seen, &started, order);
+            let dial = self.dial_noting(to, transports, &expired, wants, seen, &started, order);
             tokio::pin!(dial);
             let deadline = tokio::time::sleep(connect_timeout);
             tokio::pin!(deadline);
@@ -560,6 +561,7 @@ impl StreamConnector {
         if kind == ConnectionKind::Utp {
             seen.opened();
         }
+        let rw_timeout = caps.handshake_timeout(handshake_timeout);
         let (meter, r, mut w) = Meter::wrap(r, w);
         let link = |read, write| Link {
             kind,
@@ -579,7 +581,7 @@ impl StreamConnector {
                     .await
                     .map_err(|_| Error::ConnectTimeout("TLS handshake"))
                     .and_then(|tls| tls.map_err(Error::TlsConnect))
-                    .inspect_err(|e| debug!(?addr, "TLS handshake failed: {e:#}"))?;
+                    .inspect_err(|e| debug!(?to, "TLS handshake failed: {e:#}"))?;
                 with_timeout(
                     "writing",
                     rw_timeout,
@@ -621,7 +623,7 @@ impl StreamConnector {
         unended.0 = None;
         let established = established.inspect_err(|e| {
             stats.failures(1);
-            debug!(?addr, "encrypted handshake failed: {e:#}");
+            debug!(?to, "encrypted handshake failed: {e:#}");
         })?;
         let encryption = established.encryption;
         if encryption == Encryption::Rc4 {
@@ -650,21 +652,21 @@ impl StreamConnector {
         self.utp.rebound()
     }
 
-    // Open a link to the peer at `addr` over `transports`, the first step of
+    // Open a link to `to` over `transports`, the first step of
     // `connect_link`. An attempt dropped unfinished counts as timed out when
     // `expired` is set by then, and as failed otherwise. The torrent that
     // dials holds its TCP want in `wants`.
     #[cfg(test)]
     async fn dial(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
         wants: Option<&TcpWants>,
     ) -> Result<Link> {
         let started = tokio::sync::Notify::new();
         self.dial_noting(
-            addr,
+            to,
             transports,
             expired,
             wants,
@@ -681,7 +683,7 @@ impl StreamConnector {
     #[allow(clippy::too_many_arguments)]
     async fn dial_noting(
         &self,
-        addr: SocketAddr,
+        to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
         wants: Option<&TcpWants>,
@@ -689,6 +691,9 @@ impl StreamConnector {
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
     ) -> Result<Link> {
+        let Some(addr) = to.addr() else {
+            return self.dial_hostless(to, transports, expired).await;
+        };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
             return Err(Error::Anyhow(anyhow::anyhow!(
@@ -743,6 +748,49 @@ impl StreamConnector {
             Plan::Utp => dial::race(DialPlan::UTP, noted, tally, to, transports, wants).await,
         }
     }
+
+    // A dial to a peer with no address: over the one kind that reaches it,
+    // when the session has a transport of that kind. It has no address
+    // family, so it counts in none of the connect counts.
+    async fn dial_hostless(
+        &self,
+        to: PeerHandle,
+        transports: Transports,
+        expired: &AtomicBool,
+    ) -> Result<Link> {
+        let uncounted = SingleStatAtomic::default();
+        dial::race(
+            DialPlan::only(dialled(to)),
+            |kind| self.transport(kind),
+            |_| Tally {
+                stat: &uncounted,
+                expired,
+            },
+            to,
+            transports,
+            None,
+        )
+        .await
+    }
+
+    // The session's transport of `kind`; one it has none of reaches no one.
+    fn transport(&self, kind: ConnectionKind) -> &dyn PeerTransport {
+        match kind {
+            ConnectionKind::Tcp => &self.tcp,
+            ConnectionKind::Utp => &self.utp,
+            ConnectionKind::I2p | ConnectionKind::Rtc => &dial::Absent,
+        }
+    }
+}
+
+// The kind a dial to `to` starts on: TCP for a peer at an address, whose
+// plan may go on to uTP, else the one kind that reaches its network.
+const fn dialled(to: PeerHandle) -> ConnectionKind {
+    match to.network() {
+        Some(Network::I2p) => ConnectionKind::I2p,
+        Some(Network::Rtc) => ConnectionKind::Rtc,
+        Some(Network::Ip) | None => ConnectionKind::Tcp,
+    }
 }
 
 // The plan a dial in `order` to a peer whose record says `transports` runs,
@@ -777,7 +825,7 @@ mod mapped_endpoint_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use super::*;
     use crate::network::BoxFuture;
@@ -796,9 +844,14 @@ mod tests {
             addr: SocketAddr,
             transports: Transports,
         ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
-            self.dial(addr, transports, &AtomicBool::new(false), None)
-                .await
-                .map(|link| (link.kind, link.read, link.write))
+            self.dial(
+                crate::peer_handle::PeerHandle::from(addr),
+                transports,
+                &AtomicBool::new(false),
+                None,
+            )
+            .await
+            .map(|link| (link.kind, link.read, link.write))
         }
 
         /// [`StreamConnector::connect_link`], as the parts of the link.
@@ -821,7 +874,7 @@ mod tests {
             Encryption,
         )> {
             self.connect_link(
-                addr,
+                crate::peer_handle::PeerHandle::from(addr),
                 transports,
                 guard,
                 info_hash,
@@ -1387,7 +1440,15 @@ mod tests {
         );
         let (accepted, connected) = tokio::join!(
             theirs.accept(),
-            connector.dial_noting(addr, Transports::Any, &expired, None, &seen, &started, None)
+            connector.dial_noting(
+                crate::peer_handle::PeerHandle::from(addr),
+                Transports::Any,
+                &expired,
+                None,
+                &seen,
+                &started,
+                None
+            )
         );
         assert_eq!(seen.get(), None);
         accepted.unwrap();
@@ -1418,8 +1479,15 @@ mod tests {
             AtomicBool::new(false),
             tokio::sync::Notify::new(),
         );
-        let dial =
-            connector.dial_noting(addr, Transports::Any, &expired, None, &seen, &started, None);
+        let dial = connector.dial_noting(
+            crate::peer_handle::PeerHandle::from(addr),
+            Transports::Any,
+            &expired,
+            None,
+            &seen,
+            &started,
+            None,
+        );
         tokio::pin!(dial);
         let dialed = tokio::select! {
             dialed = made.recv() => dialed.unwrap(),
@@ -1482,7 +1550,7 @@ mod tests {
             );
             let error = connector
                 .dial_noting(
-                    addr,
+                    crate::peer_handle::PeerHandle::from(addr),
                     transports,
                     &expired,
                     None,
@@ -1564,7 +1632,7 @@ mod tests {
         let (accepted, dialed) = tokio::join!(
             listener.accept(),
             connector.dial_noting(
-                addr,
+                crate::peer_handle::PeerHandle::from(addr),
                 Transports::Any,
                 &expired,
                 None,
@@ -1635,7 +1703,12 @@ mod tests {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
         let addr: SocketAddr = (Ipv4Addr::LOCALHOST, 6881).into();
         let link = connector
-            .dial(addr, Transports::Any, &AtomicBool::new(false), None)
+            .dial(
+                crate::peer_handle::PeerHandle::from(addr),
+                Transports::Any,
+                &AtomicBool::new(false),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(

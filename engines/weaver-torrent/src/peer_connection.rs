@@ -6,7 +6,6 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -45,6 +44,7 @@ use tokio::time::timeout;
 use tracing::{Instrument, debug, trace, trace_span};
 
 use crate::mse::{Encryption, EncryptionPolicy};
+use crate::peer_handle::PeerHandle;
 use crate::session_stats::{Transport, disk::DiskOp};
 use crate::{
     file_ops::HeldPiece,
@@ -483,13 +483,28 @@ impl PeerConnectionOptions {
         self.encryption.unwrap_or(session)
     }
 
+    /// The handshake timeout configured.
     pub(crate) fn handshake_timeout(&self) -> Duration {
         self.handshake_timeout.unwrap_or(DEFAULT_HANDSHAKE_TIMEOUT)
     }
 
+    /// The handshake timeout of a connection over `kind`: the configured
+    /// one, stretched as the kind says.
+    pub(crate) fn handshake_timeout_over(&self, kind: ConnectionKind) -> Duration {
+        kind.capabilities()
+            .handshake_timeout(self.handshake_timeout())
+    }
+
+    /// The read and write timeout configured.
     pub(crate) fn read_write_timeout(&self) -> Duration {
         self.read_write_timeout
             .unwrap_or(DEFAULT_READ_WRITE_TIMEOUT)
+    }
+
+    /// The read and write timeout of a connection over `kind`: the
+    /// configured one, stretched as the kind says.
+    pub(crate) fn read_write_timeout_over(&self, kind: ConnectionKind) -> Duration {
+        kind.capabilities().peer_timeout(self.read_write_timeout())
     }
 
     /// A keepalive goes out once nothing has been sent for half the read
@@ -499,6 +514,14 @@ impl PeerConnectionOptions {
     pub(crate) fn keep_alive_interval(&self) -> Duration {
         self.keep_alive_interval
             .unwrap_or_else(|| self.read_write_timeout() / 2)
+    }
+
+    /// [`Self::keep_alive_interval`] for a connection over `kind`: half its
+    /// stretched read timeout when none is configured (libtorrent's
+    /// `timeout()` is the quadrupled one for an I2P peer).
+    pub(crate) fn keep_alive_interval_over(&self, kind: ConnectionKind) -> Duration {
+        self.keep_alive_interval
+            .unwrap_or_else(|| self.read_write_timeout_over(kind) / 2)
     }
 }
 
@@ -530,7 +553,7 @@ mod optional_seconds {
 
 pub(crate) struct PeerConnection<H> {
     handler: H,
-    addr: SocketAddr,
+    peer: PeerHandle,
     info_hashes: InfoHashes,
     peer_id: Id20,
     options: PeerConnectionOptions,
@@ -986,7 +1009,7 @@ impl<H: PeerConnectionHandler> Drop for Unread<'_, H> {
 
 impl<H: PeerConnectionHandler> PeerConnection<H> {
     pub fn new(
-        addr: SocketAddr,
+        peer: impl Into<PeerHandle>,
         info_hashes: InfoHashes,
         peer_id: Id20,
         handler: H,
@@ -996,7 +1019,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
     ) -> Self {
         PeerConnection {
             handler,
-            addr,
+            peer: peer.into(),
             info_hashes,
             peer_id,
             spawner,
@@ -1076,7 +1099,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
             with_timeout(
                 "writing handshake",
-                self.options.handshake_timeout(),
+                self.options.handshake_timeout_over(incoming.kind),
                 incoming
                     .writer
                     .write_all(&mut write_buf[..hlen])
@@ -1140,6 +1163,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
     /// Connects to the peer and sends our handshake.
     pub(crate) async fn connect_outgoing(&self) -> Result<Connected> {
+        // The session's: the kind dialled and the kind that connects
+        // stretch them.
         let handshake_timeout = self.options.handshake_timeout();
         let connect_timeout = self
             .options
@@ -1165,7 +1190,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let connected = self
             .connector
             .connect_link(
-                self.addr,
+                self.peer,
                 self.transports,
                 match &self.ssl {
                     Some(ssl) => Guard::Tls(ssl),
@@ -1235,7 +1260,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             write_buf,
             greeting,
         } = connected;
-        let handshake_timeout = self.options.handshake_timeout();
+        let handshake_timeout = self.options.handshake_timeout_over(ckind);
         #[cfg(test)]
         count_on_utp_thread(true);
         async move {
@@ -1348,7 +1373,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             unread.buf.keep_frames();
         }
 
-        let rwtimeout = self.options.read_write_timeout();
+        let link_kind = opened.kind;
+        let rwtimeout = self.options.read_write_timeout_over(link_kind);
 
         // The handshakes, and the encryption handshake before them, crossed
         // already: protocol bytes, and a debt each quota pays first. On a
@@ -1404,7 +1430,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         if supports_extended {
             let mut my_extended = ExtendedHandshake::new();
             my_extended.v = Some(ByteBuf(self.handler.client_name_and_version().as_bytes()));
-            my_extended.yourip = Some(self.addr.ip().into());
+            // Where we see the peer, when it is at an address and its kind
+            // says to tell it (libtorrent 2.0 sends none to an I2P peer,
+            // src/bt_peer_connection.cpp:2455-2459).
+            my_extended.yourip = self
+                .peer
+                .ip()
+                .filter(|_| link_kind.capabilities().sends_yourip)
+                .map(Into::into);
             self.handler
                 .update_my_extended_handshake(&mut my_extended)
                 .map_err(Error::Anyhow)?;
@@ -1450,18 +1483,16 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         } else {
             None
         };
-        let transport = if on_utp {
-            Transport::Utp
-        } else {
-            Transport::Tcp
-        };
+        let transport = link_kind;
         let stats = self.spawner.stats().clone();
         let stats = &*stats;
         // The headers each read and write is taken to cost, by the peer's
-        // address family.
-        let family = usize::from(self.addr.is_ipv6());
+        // address family; none for a peer with no address.
+        let family = self.peer.addr().map(|addr| usize::from(addr.is_ipv6()));
         let written_overhead = move |bytes: usize| {
-            crate::read_buf::ip_packets(bytes)[family] * crate::read_buf::IP_HEADER[family]
+            family.map_or(0, |family| {
+                crate::read_buf::ip_packets(bytes)[family] * crate::read_buf::IP_HEADER[family]
+            })
         };
         // The extended handshake went out before the transport was known
         // here, in one buffer. The handshakes that open a connection, the
@@ -1492,7 +1523,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         }
 
         let writer = async move {
-            let keep_alive_interval = self.options.keep_alive_interval();
+            let keep_alive_interval = self.options.keep_alive_interval_over(link_kind);
 
             if let Some(len) = self
                 .handler
@@ -1884,8 +1915,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 // once.
                 if let Some(reads) = reading.take_socket_reads() {
                     stats.received(transport, reads.calls);
-                    self.handler
-                        .on_ip_overhead(reads.packets[family] * crate::read_buf::IP_HEADER[family]);
+                    if let Some(family) = family {
+                        self.handler.on_ip_overhead(
+                            reads.packets[family] * crate::read_buf::IP_HEADER[family],
+                        );
+                    }
                     if reads.growths > 0 {
                         stats.read_buffers_grew(reads.growths);
                     }
@@ -2033,7 +2067,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             return Ok(HandOver::RecordFull);
         };
         read_buf.put_back(&kept);
-        let addr = self.addr;
+        let peer = self.peer;
         let sent = meter.sent();
         let Opened {
             kind,
@@ -2044,7 +2078,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         Ok(HandOver::Kept(Box::new(HandedOver {
             checked: CheckedIncomingConnection {
                 kind,
-                addr,
+                peer,
                 reader: read,
                 writer: write,
                 read_buf,
@@ -2151,7 +2185,7 @@ mod tests {
             ..Default::default()
         };
         let connection = PeerConnection::new(
-            "127.0.0.1:6881".parse().unwrap(),
+            "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
             InfoHashes {
                 v1: Some(Id20::new(HASH)),
                 v2: None,
@@ -2409,7 +2443,9 @@ mod tests {
         let (reader, writer) = halves(ours);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -2499,7 +2535,7 @@ mod tests {
         let stats = spawner.stats().clone();
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &ledger,
@@ -2512,7 +2548,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -2627,7 +2665,7 @@ mod tests {
         let handler = WithoutPex::default();
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &handler,
@@ -2640,7 +2678,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -2746,7 +2786,7 @@ mod tests {
         };
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &answering,
@@ -2759,7 +2799,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -2876,7 +2918,7 @@ mod tests {
         };
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &stalling,
@@ -2891,7 +2933,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -3008,7 +3052,7 @@ mod tests {
         let picky = Picky;
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &picky,
@@ -3021,7 +3065,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -3173,7 +3219,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -3187,7 +3235,7 @@ mod tests {
     async fn connection_for(handler: &Cut) -> PeerConnection<&Cut> {
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             handler,
@@ -3525,7 +3573,7 @@ mod tests {
         let recorder = Recorder::default();
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &recorder,
@@ -3547,7 +3595,9 @@ mod tests {
         };
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer,
             read_buf: ReadBuf::new(),
@@ -3845,7 +3895,7 @@ mod tests {
         use tokio::io::AsyncReadExt;
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             recorder,
@@ -3863,7 +3913,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -4101,7 +4153,7 @@ mod tests {
         let shook = Shook::default();
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &shook,
@@ -4114,7 +4166,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),
@@ -4253,7 +4307,7 @@ mod tests {
         let handing = Handing::default();
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
         let connection = PeerConnection::new(
-            connection.addr,
+            connection.peer,
             connection.info_hashes,
             connection.peer_id,
             &handing,
@@ -4266,7 +4320,9 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
             kind: ConnectionKind::Tcp,
-            addr: "127.0.0.1:6881".parse().unwrap(),
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
             reader,
             writer: writer.into(),
             read_buf: ReadBuf::new(),

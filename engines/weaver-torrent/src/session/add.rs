@@ -670,11 +670,12 @@ impl Session {
                 // opens. An SSL torrent takes no plain connection: those
                 // attempts are let go, and their peers are dialled under its
                 // identity at once.
-                let opening: &[SocketAddr] = if metadata.info.info().ssl_cert.is_some() {
-                    &[]
-                } else {
-                    &resolved_magnet.opening_at
-                };
+                let opening: &[crate::peer_handle::PeerHandle] =
+                    if metadata.info.info().ssl_cert.is_some() {
+                        &[]
+                    } else {
+                        &resolved_magnet.opening_at
+                    };
                 let (kept, peers) = carried_over(
                     resolved_magnet.kept,
                     resolved_magnet
@@ -1150,7 +1151,7 @@ impl Session {
         self: &Arc<Self>,
         managed_torrent: &crate::torrent_state::ManagedTorrentHandle,
         opening: crate::dht_utils::Openings,
-        named: Option<std::collections::HashSet<std::net::SocketAddr>>,
+        named: Option<std::collections::HashSet<crate::peer_handle::PeerHandle>>,
     ) {
         let session = Arc::downgrade(self);
         let torrent = Arc::downgrade(managed_torrent);
@@ -1291,7 +1292,7 @@ fn carried_over(
     } else if info.private {
         let named = peers.tracker_or_operator_named();
         kept.retain(|kept| {
-            kept.handed.resumed.opened_by_peer || named.contains(&kept.handed.checked.addr)
+            kept.handed.resumed.opened_by_peer || named.contains(&kept.handed.checked.peer)
         });
     }
     let peers = if info.private {

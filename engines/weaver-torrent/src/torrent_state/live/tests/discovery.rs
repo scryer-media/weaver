@@ -946,7 +946,13 @@ async fn our_pex_message_lists_each_connected_peer_where_it_listens_flagged_for_
     let utp = |addr: &str| {
         let (tx, rx) = unbounded_channel();
         h.peers
-            .add_incoming(sock(addr), Id20::default(), tx, ConnectionKind::Utp, 6881)
+            .add_incoming(
+                crate::peer_handle::PeerHandle::from(sock(addr)),
+                Id20::default(),
+                tx,
+                ConnectionKind::Utp,
+                6881,
+            )
             .unwrap();
         rx
     };

@@ -552,7 +552,7 @@ fn incoming(
     let addr: std::net::SocketAddr = addr.parse().unwrap();
     let checked = super::CheckedIncomingConnection {
         kind: crate::stream_connect::ConnectionKind::Tcp,
-        addr,
+        peer: crate::peer_handle::PeerHandle::from(addr),
         reader,
         writer: writer.into(),
         read_buf: crate::read_buf::ReadBuf::new(),
@@ -637,7 +637,7 @@ async fn an_incoming_connection_in_the_slack_replaces_one_of_the_fullest_torrent
     assert!(slots.exceeds_limit(&slot));
     assert!(slots.try_accept().is_none());
     let (checked, _newcomer_end) = incoming("127.0.0.3:6881", other.info_hash());
-    let newcomer = checked.addr;
+    let newcomer = checked.peer;
     let added = other_live.add_incoming_peer(checked, slot, None).unwrap();
     assert!(matches!(added, AddIncomingPeerResult::Added));
     session.settle_over_limit(&other_live, newcomer.into());
