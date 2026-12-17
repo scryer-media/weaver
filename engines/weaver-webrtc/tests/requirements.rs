@@ -1,16 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Evidence for the WebTorrent subset. Each row names one behavior checked by
-//! a unit test or the reason a facility is out of scope.
-//! These integration tests catch stale references and changes to ignored status.
-//! They do not run the referenced tests or certify complete RFC conformance.
-//! Independent peer trials and a complete audit of normative clauses are pending.
+//! RFC numbers and section numbers refer to the published RFC Editor texts.
+//! Exercise runs a wire assertion here. Unit and Explicit check references to
+//! ordinary and opt-in unit tests respectively. Run those separately for results.
+//! Outside explains an inapplicable scenario. Gap identifies missing evidence
+//! or an unmet requirement, including deliberate limits of the single-channel
+//! profile. A passing reference check does not establish full RFC conformance.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use weaver_webrtc::{
+    budget::Budget,
+    dtls::{Dtls, Identity, Role},
+    ice::{Ice, SentOffer},
+    sctp::{Association, Config, MTU},
+    sdp::{Allowed, Description, Setup},
+    stun,
+};
 
 enum Evidence {
+    Exercise(fn()),
     Unit(&'static str),
+    Gap(&'static str),
     Explicit(&'static str),
     Outside(&'static str),
 }
@@ -19,7 +35,277 @@ use Evidence::*;
 
 type Requirement = (&'static str, &'static str, Evidence);
 
+// Read independent wire offsets here, keeping the encoder out of the assertions.
+fn fields(mut input: &[u8]) -> BTreeMap<u16, &[u8]> {
+    let mut result = BTreeMap::new();
+    while !input.is_empty() {
+        let kind = u16::from_be_bytes([input[0], input[1]]);
+        let len = usize::from(u16::from_be_bytes([input[2], input[3]]));
+        // STUN lengths exclude the four-byte header.
+        assert!(result.insert(kind, &input[4..4 + len]).is_none());
+        input = &input[4 + len.next_multiple_of(4)..];
+    }
+    result
+}
+
+fn endpoints() -> (Allowed, Allowed) {
+    let address = |n| Allowed::check(([11, 0, 0, n], 5000).into(), |_| true).unwrap();
+    (address(1), address(2))
+}
+
+fn peers(now: Instant) -> (Ice, Ice) {
+    let (left, right) = endpoints();
+    let offer = Description::local([1; 24], [3; 32], None, &[left]);
+    let answer = Description::local([2; 24], [4; 32], Some(&offer), &[right]);
+    let pool = Arc::new(Budget::default());
+    (
+        Ice::new(
+            SentOffer::new(offer.clone()),
+            answer.clone(),
+            true,
+            [5; 32],
+            now,
+            pool.clone(),
+            |_| true,
+        ),
+        Ice::new(
+            SentOffer::new(answer),
+            offer,
+            false,
+            [6; 32],
+            now,
+            pool,
+            |_| true,
+        ),
+    )
+}
+
+fn binding_format() {
+    let now = Instant::now();
+    let (mut client, mut server) = peers(now);
+    let (from, to) = endpoints();
+    let (mut request, mut response) = (Vec::new(), Vec::new());
+    assert_eq!(client.check(&mut request, now), Some(to));
+    assert_eq!(&request[..2], &[0, 1]);
+    assert_eq!(&request[4..8], &0x2112_a442u32.to_be_bytes());
+    assert_eq!(
+        usize::from(u16::from_be_bytes([request[2], request[3]])),
+        request.len() - 20
+    );
+    let attrs = fields(&request[20..]);
+    assert_eq!(attrs[&6], b"0202020202020202:0101010101010101");
+    assert_eq!(attrs[&0x24].len(), 4);
+    assert_eq!(attrs[&0x802a].len(), 8);
+    assert!(!attrs.contains_key(&0x8029));
+    assert!(!attrs.contains_key(&0x25));
+    assert_eq!(attrs[&8].len(), 20);
+    let end = request.len() - 8;
+    assert_eq!(&request[end..end + 4], &[0x80, 0x28, 0, 4]);
+    assert_eq!(
+        &request[end + 4..],
+        &(crc32fast::hash(&request[..end]) ^ 0x5354_554e).to_be_bytes()
+    );
+    assert!(server.receive(&request, from, now, &mut response));
+    assert_eq!(&response[..2], &[1, 1]);
+    assert_eq!(&response[8..20], &request[8..20]);
+    let mapped = fields(&response[20..])[&0x20];
+    assert_eq!(&mapped[..2], &[0, 1]);
+    assert_eq!(&mapped[2..4], &(5000u16 ^ 0x2112).to_be_bytes());
+    assert_eq!(&mapped[4..], &(0x0b00_0001u32 ^ 0x2112_a442).to_be_bytes());
+}
+
+fn consent_schedule() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = peers(now);
+    let (from, to) = endpoints();
+    let (mut request, mut response) = (Vec::new(), Vec::new());
+    for nominate in [false, true] {
+        assert_eq!(a.check(&mut request, now), Some(to));
+        assert_eq!(fields(&request[20..]).contains_key(&0x25), nominate);
+        assert!(b.receive(&request, from, now, &mut response));
+        a.receive(&response, to, now, &mut request);
+        assert_eq!(a.selected(now), nominate.then_some(to));
+        if !nominate {
+            now = a.deadline(now).unwrap();
+        }
+    }
+    let mut transactions = BTreeSet::new();
+    let mut intervals = BTreeSet::new();
+    for _ in 0..16 {
+        let due = a.deadline(now).unwrap();
+        let interval = due.duration_since(now);
+        assert!((Duration::from_secs(4)..=Duration::from_secs(6)).contains(&interval));
+        intervals.insert(interval);
+        now = due;
+        assert_eq!(a.consent(&mut request, now), Some(to));
+        assert!(transactions.insert(stun::transaction(&request).unwrap()));
+        assert!(b.receive(&request, from, now, &mut response));
+        a.receive(&response, to, now, &mut request);
+        assert_eq!(a.consent(&mut request, now), None);
+    }
+    // Fixed input seeds make this deterministic. This checks variation
+    // and interval bounds, without claiming a statistical distribution.
+    assert!(intervals.len() > 1);
+}
+
+fn dtls_first_flight() {
+    let now = Instant::now();
+    let id = Identity::generate(1_800_000_000).unwrap();
+    let mut client = Dtls::new(Role::Client, &id, [2; 32], now, [3; 32]).unwrap();
+    let mut record = Vec::new();
+    assert!(client.transmit(&mut record).unwrap());
+    assert_eq!(&record[..3], &[22, 0xfe, 0xfd]);
+    assert_eq!(&record[3..11], &[0; 8]);
+    assert_eq!(record[13], 1);
+    assert_eq!(&record[17..22], &[0; 5]);
+    assert_eq!(&record[14..17], &record[22..25]);
+    assert_eq!(&record[25..27], &[0xfe, 0xfd]);
+    assert_eq!(&record[27..59], &[3; 32]);
+    assert_eq!(&record[59..67], &[0, 0, 0, 2, 0xc0, 0x2b, 1, 0]);
+    let first = client.deadline().unwrap();
+    assert_eq!(first.duration_since(now), Duration::from_secs(1));
+    client.timeout(first).unwrap();
+    assert_eq!(
+        client.deadline().unwrap().duration_since(first),
+        Duration::from_secs(2)
+    );
+}
+
+fn init_parameters() {
+    let now = Instant::now();
+    let mut association = Association::new(
+        Config {
+            offerer: true,
+            dtls_client: true,
+            local_port: 5000,
+            remote_port: 5001,
+            max_message_size: 65536,
+            entropy: [7; 24],
+        },
+        now,
+    )
+    .unwrap();
+    let mut buf = [0; MTU];
+    let n = association.transmit(&mut buf, now).unwrap();
+    assert_eq!(&buf[..8], &[0x13, 0x88, 0x13, 0x89, 0, 0, 0, 0]);
+    assert_eq!(buf[12], 1);
+    assert_ne!(&buf[16..20], &[0; 4]);
+    assert_ne!(&buf[24..26], &[0; 2]);
+    assert_ne!(&buf[26..28], &[0; 2]);
+    let mut params = &buf[32..n];
+    let mut seen = BTreeSet::new();
+    while !params.is_empty() {
+        let kind = u16::from_be_bytes([params[0], params[1]]);
+        let size = usize::from(u16::from_be_bytes([params[2], params[3]]));
+        assert!(seen.insert(kind));
+        match kind {
+            0x8008 => assert_eq!(&params[4..size], &[130, 192]),
+            0x8001 => assert_eq!(&params[4..size], &1u32.to_be_bytes()),
+            0xc000 => assert_eq!(size, 4),
+            5 | 6 | 12 => panic!("address parameter in DTLS-encapsulated INIT"),
+            _ => (),
+        }
+        params = &params[size.next_multiple_of(4)..];
+    }
+    assert!(seen.is_superset(&BTreeSet::from([0x8008, 0x8001, 0xc000])));
+}
+
+fn initial_offer_answer() {
+    let offer = Description::local([7; 24], [9; 32], None, &[]);
+    assert_eq!(offer.setup, Setup::ActPass);
+    let answer = Description::local([8; 24], [10; 32], Some(&offer), &[]);
+    assert_eq!(answer.setup, Setup::Active);
+    let text = answer.encode();
+    assert!(text.contains("m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"));
+    let parsed = Description::parse(&text, true).unwrap();
+    assert_eq!(parsed.max_message_size, 262144);
+    assert_eq!(parsed.port, 5000);
+    assert_eq!(parsed.fingerprint, answer.fingerprint);
+    let absent = text.replace("a=max-message-size:262144\r\n", "");
+    assert_eq!(
+        Description::parse(&absent, true).unwrap().max_message_size,
+        65536
+    );
+    assert!(Description::parse(&text.replace("a=sctp-port:5000\r\n", ""), true).is_err());
+    assert!(Description::parse(&text.replace("setup:active", "setup:holdconn"), true).is_err());
+}
+
 const SCTP: &[Requirement] = &[
+    (
+        "9260 §§3.1, 3.3.2, 8261 §6.1, 8831 §6.1, 9653 §§4–5.1",
+        "Inspect INIT ports, tags, streams, address omission and extension declarations",
+        Exercise(init_parameters),
+    ),
+    (
+        "9260 §6.2.1",
+        "Restore flight accounting when the last gap disappears",
+        Unit("withdrawn_last_gap"),
+    ),
+    (
+        "9260 §6.3.2",
+        "Back off T3 while the first outstanding TSN remains missing",
+        Unit("retransmit_and_backoff"),
+    ),
+    (
+        "9260 §§6.5, 6.9",
+        "Keep one stream sequence number through the final fragment",
+        Unit("peer_message_limit"),
+    ),
+    (
+        "9260 §7.2.5.2",
+        "Retain outstanding DATA without sampling the previous path",
+        Unit("path_change_retains_data_without_sampling_the_old_path"),
+    ),
+    (
+        "9260 §9.2",
+        "Deliver buffered bytes on clean EOF",
+        Unit("clean_eof_drains_bytes_and_releases_the_receive_grant"),
+    ),
+    (
+        "9260 §9.2",
+        "Enforce the shutdown guard before sending more data",
+        Unit("overdue_shutdown_aborts_before_pending_data"),
+    ),
+    (
+        "6525 §5.1.1",
+        "Serialize reset requests for distinct refused channels",
+        Unit("overlapping_channel_refusals_are_serialized"),
+    ),
+    (
+        "9260 §5.1.1",
+        "Negotiate asymmetric stream counts",
+        Gap("The crossed-start fixture offers identical stream counts on both endpoints"),
+    ),
+    (
+        "9260 §§5.1.3–5.1.5",
+        "Check cookie lifetime and stale-cookie handling",
+        Gap("An association-local cookie equality test does not exercise expiration"),
+    ),
+    (
+        "9260 §6.10",
+        "Validate bundling restrictions for INIT, INIT ACK and SHUTDOWN COMPLETE",
+        Gap("The normal startup and shutdown fixtures use single chunks"),
+    ),
+    (
+        "9260 §8.5.1",
+        "Handle reflected verification tags on ABORT and SHUTDOWN COMPLETE",
+        Gap("The wrong-tag DATA case does not exercise the reflected-tag bit"),
+    ),
+    (
+        "8261 §§4, 6.2, 8831 §5",
+        "Discover a path MTU without depending on ICMP",
+        Gap("A fixed conservative send size does not exercise padded path probes"),
+    ),
+    (
+        "9260 §6.4",
+        "Fail over among SCTP destinations",
+        Outside("ICE selects the single path below the association"),
+    ),
+    (
+        "9653 §5.2",
+        "Retain CRC for ASCONF packets",
+        Outside("The single-address profile does not send ASCONF"),
+    ),
     (
         "9260 §6.3.3",
         "Recover a lost window after one expiry",
@@ -171,7 +457,7 @@ const SCTP: &[Requirement] = &[
         Unit("retransmit_and_backoff"),
     ),
     (
-        "9260 §7",
+        "9260 §7.2.4",
         "Fast retransmit after distinct missing reports",
         Unit("retransmit_and_backoff"),
     ),
@@ -202,17 +488,17 @@ const SCTP: &[Requirement] = &[
         Unit("simultaneous_shutdown_tolerates_one_lost_ack"),
     ),
     (
-        "8261 §3",
+        "8261 §6.1",
         "Negotiate additional SCTP addresses",
         Outside("One association uses a single ICE-selected DTLS path"),
     ),
     (
-        "8261 §5",
+        "8261 §3",
         "Carry one SCTP packet per DTLS application record",
         Unit("each_sctp_fragment_occupies_one_application_record"),
     ),
     (
-        "9653 §5",
+        "9653 §5.2",
         "Retain CRC on INIT and COOKIE ECHO",
         Unit("crossed_starts_and_cookies"),
     ),
@@ -227,7 +513,7 @@ const SCTP: &[Requirement] = &[
         Unit("pion_init_and_checksum"),
     ),
     (
-        "9653 §5",
+        "9653 §5.3",
         "Verify every nonzero checksum after negotiation",
         Unit("ports_crc_and_empty_data"),
     ),
@@ -260,6 +546,53 @@ const SCTP: &[Requirement] = &[
 
 const CHANNEL: &[Requirement] = &[
     (
+        "8841 §§4–6, 8842 §§5.1–5.3",
+        "Emit one data format, require the SCTP port, default the size and select active",
+        Exercise(initial_offer_answer),
+    ),
+    (
+        "8841 §9.3",
+        "Both peers initiate one association on the negotiated ports",
+        Unit("crossed_starts_and_cookies"),
+    ),
+    (
+        "8831 §6.1",
+        "Support multiple simultaneous streams and partial-reliability policies",
+        Gap("The WebTorrent profile only opens a single ordered reliable channel"),
+    ),
+    (
+        "8831 §6.6",
+        "Use an empty binary PPID for a zero-length application message",
+        Gap(
+            "The receive fixture covers this encoding, while the API has no empty-message send operation",
+        ),
+    ),
+    (
+        "8832 §6",
+        "Send OPEN with PPID 50",
+        Unit("crossed_starts_and_cookies"),
+    ),
+    (
+        "8832 §6",
+        "Reset a second stream without changing the first",
+        Unit("overlapping_channel_refusals_are_serialized"),
+    ),
+    (
+        "8832 §6",
+        "Reject an OPEN on an already open stream without sending another ACK",
+        Gap("The refused-stream test uses a different identifier"),
+    ),
+    (
+        "8832 §5.1",
+        "Ignore the reliability parameter of an incoming reliable OPEN",
+        Gap("The test OPEN has a zero reliability parameter"),
+    ),
+    (
+        "8831 §6.5",
+        "Negotiate a channel externally",
+        Outside("Both endpoints use in-band DCEP"),
+    ),
+    (
         "8831 §6.2",
         "Reset congestion state when the selected path changes",
         Unit("path_change_retains_data_without_sampling_the_old_path"),
@@ -286,8 +619,8 @@ const CHANNEL: &[Requirement] = &[
     ),
     (
         "8831 §6.6",
-        "Send empty user messages",
-        Outside("Zero-length byte-stream writes have no message semantics"),
+        "Preserve application message boundaries on receive",
+        Gap("The byte-stream API verifies ordering but does not expose message boundaries"),
     ),
     (
         "8831 §6.6",
@@ -300,43 +633,43 @@ const CHANNEL: &[Requirement] = &[
         Unit("reset_then_shutdown"),
     ),
     (
-        "8832 §5",
+        "8832 §§4, 6",
         "Choose the opening stream by DTLS parity",
         Unit("crossed_starts_and_cookies"),
     ),
     (
-        "8832 §5",
+        "8832 §6",
         "Refuse a peer opening the wrong parity",
         Unit("fragmented_open"),
     ),
     (
-        "8832 §5",
+        "8832 §6",
         "Send DCEP OPEN first and answer it with ACK",
         Unit("crossed_starts_and_cookies"),
     ),
     (
-        "8832 §5",
+        "8832 §6",
         "Reject data received before OPEN",
         Unit("channel_requires_open_and_exact_ack"),
     ),
     (
-        "8832 §5",
+        "8832 §5.1",
         "Refuse a partially reliable channel",
         Unit("fragmented_open"),
     ),
-    ("8832 §5", "Reject unordered DATA", Unit("fragmented_open")),
+    ("8832 §6", "Reject unordered DATA", Unit("fragmented_open")),
     (
-        "8832 §6",
+        "8832 §5.1",
         "Accept a UTF-8 label fragmented across code points",
         Unit("fragmented_open"),
     ),
     (
-        "8832 §6",
+        "8832 §5.1",
         "Validate label and protocol lengths and UTF-8",
         Unit("channel_requires_open_and_exact_ack"),
     ),
     (
-        "8832 §6",
+        "8832 §5.2",
         "Validate ACK type and length",
         Unit("channel_requires_open_and_exact_ack"),
     ),
@@ -348,6 +681,56 @@ const CHANNEL: &[Requirement] = &[
 ];
 
 const DTLS: &[Requirement] = &[
+    (
+        "6347 §§4.1, 4.2.2, 4.2.4.1, 8827 §6.5",
+        "Start at epoch and sequence zero, advertise DTLS 1.2 with C02B and double the initial timer",
+        Exercise(dtls_first_flight),
+    ),
+    (
+        "6347 §4.1.1",
+        "Keep a sealed application record within one datagram",
+        Unit("application_record_must_fit_the_datagram"),
+    ),
+    (
+        "6347 §4.2.6",
+        "Use the cookie-adjusted transcript for certificate and Finished processing",
+        Unit("cookie_transcript_and_extended_master_secret"),
+    ),
+    (
+        "6347 §4.2.7",
+        "Handle close_notify in a datagram that also completes the handshake",
+        Unit("closing_alert_bundled_with_finished_ends_setup"),
+    ),
+    (
+        "6347 §4.2.4",
+        "Start retransmission timing on the validated path",
+        Unit("slow_ice_does_not_spend_the_first_dtls_retry"),
+    ),
+    (
+        "5246 §§7.4.4, 7.4.5",
+        "Require a compatible CertificateRequest followed by an empty ServerHelloDone",
+        Gap("Successful mutual authentication covers valid messages only"),
+    ),
+    (
+        "5246 §7.4.7",
+        "Verify the structure and length of the client key exchange",
+        Gap("The point tests do not cover trailing fields in a complete client flight"),
+    ),
+    (
+        "6347 §4.2.4",
+        "Recover from independent loss in every handshake flight",
+        Gap("Direct loss tests cover the initial hello and final response"),
+    ),
+    (
+        "6347 §4.2.8",
+        "Start a second association on an occupied tuple",
+        Outside("A socket maps each peer tuple to at most one association"),
+    ),
+    (
+        "5246 §7.4.1",
+        "Resume an existing session",
+        Outside("Each WebTorrent connection uses a fresh full handshake"),
+    ),
     (
         "6347 §4.1.2.7",
         "Discard plaintext alerts",
@@ -414,27 +797,27 @@ const DTLS: &[Requirement] = &[
         Outside("This endpoint accepts handshakes only on an ICE-validated path"),
     ),
     (
-        "6347 §4.2.2",
+        "6347 §4.2.3",
         "Reassemble reversed and overlapping fragments",
         Unit("fragments"),
     ),
     (
-        "6347 §4.2.2",
+        "6347 §4.2.3",
         "Reject conflicting overlaps and truncated fragment fields",
         Unit("reject_conflicting_overlap_and_malformed_lengths"),
     ),
     (
-        "6347 §4.2.2",
+        "6347 §4.2.3",
         "Bound allocation before accepting a declared length",
         Unit("fragments"),
     ),
     (
-        "6347 §4.2",
+        "6347 §4.2.4",
         "Retransmit a flight with new record numbers",
         Unit("lost_flight"),
     ),
     (
-        "6347 §4.2",
+        "6347 §4.2.4",
         "Recover loss of the final server flight",
         Unit("lost_flight"),
     ),
@@ -444,7 +827,7 @@ const DTLS: &[Requirement] = &[
         Unit("handshake_bounds"),
     ),
     (
-        "6347 §4.2",
+        "6347 §4.2.5",
         "Do not accept Finished before ChangeCipherSpec",
         Unit("finished_before_change_cipher_spec_waits_for_retry"),
     ),
@@ -608,6 +991,7 @@ fn check(rows: &[Requirement], source: &str) {
     let tests = test_names(source);
     for &(reference, rule, ref evidence) in rows {
         match evidence {
+            Exercise(run) => run(),
             Unit(name) | Explicit(name) => {
                 let expected = matches!(evidence, Explicit(_));
                 assert_eq!(
@@ -616,7 +1000,7 @@ fn check(rows: &[Requirement], source: &str) {
                     "{reference} {rule} cites missing or incorrectly classified test {name}"
                 );
             }
-            Outside(reason) => {
+            Gap(reason) | Outside(reason) => {
                 assert!(
                     !reason.trim().is_empty(),
                     "{reference} {rule} has no explanation"
@@ -628,6 +1012,81 @@ fn check(rows: &[Requirement], source: &str) {
 
 #[test]
 fn ice_and_consent_references() {
+    check(
+        &[
+            (
+                "8489 §§5, 6.3.1.1, 14.2, 14.5, 14.7 and 8445 §§7.1, 7.2.2",
+                "Inspect Binding lengths, credentials, role, priority, fingerprint and response transaction",
+                Exercise(binding_format),
+            ),
+            (
+                "8445 §8.1.1 and 7675 §5.1",
+                "Nominate after success and use fresh transactions at varying four-to-six second intervals",
+                Exercise(consent_schedule),
+            ),
+            (
+                "8489 §6.3.1",
+                "Return an error for an unknown mandatory attribute",
+                Gap("The request vector does not exercise the 420 response"),
+            ),
+            (
+                "8489 §9.1.4",
+                "Reject a success response authenticated with the wrong key",
+                Gap("The wrong-password vector exercises the request direction"),
+            ),
+            (
+                "8489 §9.2",
+                "Use the long-term credential mechanism",
+                Outside("The ICE Binding exchange uses short-term credentials"),
+            ),
+            (
+                "8489 §6.2.2",
+                "Frame STUN messages on a byte stream",
+                Outside("The transport accepts UDP datagrams only"),
+            ),
+            (
+                "8445 §5.1.3",
+                "Retain distinct usable remote candidates",
+                Unit("only_distinct_public_addresses_spend_candidate_slots"),
+            ),
+            (
+                "8842 §§5.2–5.4",
+                "Accept a passive answer but reject actpass in an answer",
+                Unit("offer_and_passive_answer"),
+            ),
+            (
+                "8445 §§5.1.1.2, 7.2.1",
+                "Maintain relay allocations and permissions",
+                Outside("The local agent does not gather TURN candidates"),
+            ),
+            (
+                "8445 §6.1.2.3",
+                "Calculate full local and remote pair priorities",
+                Gap("Remote candidate ordering alone does not test pair-priority arithmetic"),
+            ),
+            (
+                "8445 §7.3.2",
+                "Act as an ICE-lite agent",
+                Outside("Both roles initiate their own connectivity checks"),
+            ),
+            (
+                "8445 §9",
+                "Restart ICE and replace credentials on the existing connection",
+                Outside("The driver creates a new peer connection for a new exchange"),
+            ),
+            (
+                "7675 §5.2",
+                "Revoke consent immediately on an authenticated 403",
+                Gap("A 487 role-conflict response does not exercise consent revocation"),
+            ),
+            (
+                "7675 §6",
+                "Keep consent and data traffic in the same Diffserv class",
+                Gap("Packet scheduling tests do not observe socket traffic classes"),
+            ),
+        ],
+        include_str!("../src/sdp.rs"),
+    );
     check(
         &[
             (
@@ -651,7 +1110,7 @@ fn ice_and_consent_references() {
                 Unit("inbound_check_preempts_backoff_but_respects_pacing"),
             ),
             (
-                "8445 §7.3.1.1",
+                "8445 §§7.2.5.1, 7.3.1.1",
                 "Resolve crossed roles with a signed 487",
                 Unit("conflicting_roles_use_signed_487_and_switch_the_losing_peer"),
             ),
@@ -664,6 +1123,26 @@ fn ice_and_consent_references() {
                 "Plan 191",
                 "Renew consent with a peer requiring priority and role",
                 Unit("consent_keeps_a_role_requiring_peer_open_for_over_a_minute"),
+            ),
+            (
+                "8445 §7.2.5.2.1",
+                "Disregard a successful response from a different address",
+                Unit("incoming_checks_cannot_refresh_consent"),
+            ),
+            (
+                "8445 §7.3.1.3",
+                "Learn a peer-reflexive address from an authenticated inbound check",
+                Unit("full_checklist_allows_rebinding_only_after_a_fresh_check"),
+            ),
+            (
+                "8445 §7.3.1.5",
+                "Delay selection of a peer-nominated address until our check succeeds",
+                Unit("full_checklist_allows_rebinding_only_after_a_fresh_check"),
+            ),
+            (
+                "7675 §5.1",
+                "Answer role-free Binding requests without extending our consent",
+                Unit("incoming_checks_cannot_refresh_consent"),
             ),
             (
                 "8445 §7",
@@ -709,7 +1188,17 @@ fn ice_and_consent_references() {
     check(
         &[
             (
-                "7675 §5",
+                "8445 §12.2",
+                "Ignore an application datagram from an unverified source",
+                Unit("unverified_sender_cannot_consume_record"),
+            ),
+            (
+                "7675 §5.2",
+                "Process authenticated DTLS closure during setup",
+                Unit("closing_alert_bundled_with_finished_ends_setup"),
+            ),
+            (
+                "7675 §5.1",
                 "Stop transmitting on expiry",
                 Unit("consent_expiry_stops_every_transmission"),
             ),
@@ -719,7 +1208,7 @@ fn ice_and_consent_references() {
                 Unit("migration_requires_consent_and_preserves_the_admitted_ip"),
             ),
             (
-                "8841 §6",
+                "8842 §§5.2–5.4",
                 "Negotiate both DTLS roles",
                 Unit("encrypted_channel_in_both_dtls_roles_and_orderly_shutdown"),
             ),
@@ -748,7 +1237,9 @@ fn dtls_references() {
         concat!(
             include_str!("../src/dtls/tests.rs"),
             "\n",
-            include_str!("../src/dtls/handshake/tests.rs")
+            include_str!("../src/dtls/handshake/tests.rs"),
+            "\n",
+            include_str!("../src/connection/tests.rs")
         ),
     );
     check(RECORD, include_str!("../src/dtls/record.rs"));
