@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! A minimum-budget router under sustained queue and fragment pressure.
-//! All peers and clocks are simulated. The observations are charged bytes,
-//! excluding resident memory, allocator overhead, CPU and wire throughput.
+//! All peers and clocks are simulated. Measure CPU and resident memory
+//! externally, separately from the budget's charged bytes.
 
 use crate::{
     AddressSource, Env, FamilyCaps, RouteKey, RouterNet,
@@ -31,7 +31,6 @@ use weaver_i2p_proto::{
 
 const NOW: u64 = 1_800_000_000_000;
 const MIB: usize = 1024 * 1024;
-const ROUNDS: u32 = 256;
 
 fn check(snapshot: &Snapshot) -> usize {
     let mut total = 0;
@@ -45,8 +44,11 @@ fn check(snapshot: &Snapshot) -> usize {
 }
 
 fn message(id: u32) -> Bytes {
-    let mut payload = vec![0x52; 65535 - Header::Short.size()];
-    let size = payload.len() - 4;
+    sized_message(id, 65535 - Header::Short.size() - 4)
+}
+
+fn sized_message(id: u32, size: usize) -> Bytes {
+    let mut payload = vec![0x52; size + 4];
     payload[..4].copy_from_slice(&(size as u32).to_be_bytes());
     Message {
         kind: MessageType::Data,
@@ -59,9 +61,52 @@ fn message(id: u32) -> Bytes {
     .into()
 }
 
+// Count only complete, verified I2NP messages. Both ends of the SSU2
+// data session run here, including authenticated ACKs, without socket I/O.
+#[test]
+#[ignore = "cross-platform CPU and throughput measurement"]
+fn authenticated_delivery_profile() {
+    const MESSAGES: u32 = 65_536;
+    const PAYLOAD: usize = 2800;
+    let budget = Budget::new(64).unwrap();
+    let now = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW))
+        .env(1)
+        .now();
+    let mut sender = Data::new(budget.clone(), 1232, 1, 1).unwrap();
+    let mut receiver = Data::new(budget, 1232, 1, 1).unwrap();
+    let forward = packet::Data::new(&[1; 32], &[2; 32], &[3; 32]).unwrap();
+    let reverse = packet::Data::new(&[4; 32], &[5; 32], &[6; 32]).unwrap();
+    let deliver = |target: &mut Data, key: &packet::Data, out: data::Output| {
+        let mut wire = key
+            .seal_payload(7, out.number, out.immediate, &out.payload)
+            .unwrap();
+        let packet = key.open(&mut wire).unwrap();
+        target
+            .input(packet.number, packet.immediate, &packet.blocks, now, NOW)
+            .unwrap()
+    };
+    for id in 1..=MESSAGES {
+        let bytes = sized_message(id, PAYLOAD);
+        sender.queue(bytes.clone(), now, NOW).unwrap();
+        let mut received = 0;
+        while let Some(out) = sender.output(now, NOW).unwrap() {
+            for msg in deliver(&mut receiver, &forward, out) {
+                assert_eq!(msg.bytes, bytes);
+                received += 1;
+            }
+        }
+        assert_eq!(received, 1);
+        let ack = receiver.output(now, NOW).unwrap().unwrap();
+        assert!(deliver(&mut sender, &reverse, ack).is_empty());
+    }
+    assert!(sender.next_deadline().is_none());
+    assert_eq!(sender.discarded() + receiver.discarded(), 0);
+    eprintln!("verified={MESSAGES} payload_bytes_per_message={PAYLOAD}");
+}
+
 // Enqueue complete messages, then exercise ordinary refusal and reclamation
 // across links. Each full message occupies 55 of a link's 256 packet slots.
-fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
+fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env, rounds: u32) -> Snapshot {
     let new_link = || Data::new(budget.clone(), 1232, 1, 1).unwrap();
     // Exercise both per-peer admission and the shared hub's oldest-first
     // eviction. One peer alone is capped well below the reassembly pool.
@@ -96,7 +141,7 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
     let mut numbers = [1u32; PEERS];
     let mut accepted = queued;
     let mut wire = message(1).to_vec();
-    for round in 0..ROUNDS {
+    for round in 0..rounds {
         sim.advance(Duration::from_millis(1));
         let now = env.now();
         let wall = NOW + u64::from(round) + 1;
@@ -187,6 +232,18 @@ fn pressure(budget: &Budget, sim: &Simulation, env: &impl Env) -> Snapshot {
 
 #[tokio::test]
 async fn sustained_pressure_keeps_control_available_then_releases_all_classes() {
+    exercise(256).await;
+}
+
+// Use the same fixed workload for external CPU and peak RSS measurements
+// on each target. Each round processes 54 fragments and emits one ACK.
+#[tokio::test]
+#[ignore = "longer run for cross-platform pressure measurements"]
+async fn sustained_pressure_profile() {
+    exercise(65_536).await;
+}
+
+async fn exercise(rounds: u32) {
     let budget = Budget::new(64).unwrap();
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
     let mut env = sim.env(63);
@@ -258,7 +315,7 @@ async fn sustained_pressure_keeps_control_available_then_releases_all_classes() 
                 .1
         })
         .collect();
-    let measured = pressure(&budget, &sim, &env);
+    let measured = pressure(&budget, &sim, &env, rounds);
     assert_eq!(budget.snapshot().get(Class::Links).used, 0);
     streams.revoke();
     drop((handles, streams, directory, relay, tcp, destination));

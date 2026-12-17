@@ -20,7 +20,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            memory_mib: 128,
+            // The 64 MiB pressure profile on ARM64 Android retained control
+            // capacity and released every class after 65,536 rounds.
+            memory_mib: if cfg!(target_os = "android") { 64 } else { 128 },
             udp_links: 128,
             addresses: 8,
             ipv4: true,
