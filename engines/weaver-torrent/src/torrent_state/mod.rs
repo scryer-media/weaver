@@ -138,6 +138,16 @@ pub(crate) struct ManagedTorrentLocked {
     pub(crate) trackers: Option<crate::tracker::TrackerStatus>,
 }
 
+// The live run that just ended stops announcing before the torrent's lock
+// is let go, so no later start of the torrent announces ahead of its
+// `stopped` (see `TrackerStatus::stop`). Called after the run's pause, which
+// names what the `stopped` waits for before it reads the counters.
+fn stop_announcing(g: &ManagedTorrentLocked) {
+    if let Some(trackers) = &g.trackers {
+        trackers.stop();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ManagedTorrentOptions {
     pub force_tracker_interval: Option<Duration>,
@@ -1071,6 +1081,7 @@ impl ManagedTorrent {
                         "error pausing live torrent during fatal error handling: {err:#}",
                     );
                 }
+                stop_announcing(&g);
             }
             ManagedTorrentState::Error(e) => {
                 warn!(
@@ -1547,7 +1558,11 @@ impl ManagedTorrent {
     fn forget(&self, g: &mut ManagedTorrentLocked) -> anyhow::Result<()> {
         let peers = match &g.state {
             ManagedTorrentState::Initializing(init) => init.take_peers(),
-            ManagedTorrentState::Live(live) => live.pause()?.peers,
+            ManagedTorrentState::Live(live) => {
+                let peers = live.pause()?.peers;
+                stop_announcing(g);
+                peers
+            }
             ManagedTorrentState::Paused(_) => g.state.take().assert_paused().peers,
             ManagedTorrentState::Error(_) => Default::default(),
             ManagedTorrentState::None => bail!("bug: torrent is in empty state"),
@@ -1743,6 +1758,7 @@ impl ManagedTorrent {
         let mut g = self.locked.write();
         if let ManagedTorrentState::Live(live) = &g.state {
             let paused = live.pause()?;
+            stop_announcing(&g);
             g.state = ManagedTorrentState::Paused(Box::new(paused));
             self.state_change_notify.notify_waiters();
         }
@@ -1762,6 +1778,7 @@ impl ManagedTorrent {
         match &g.state {
             ManagedTorrentState::Live(live) => {
                 let paused = live.pause()?;
+                stop_announcing(&g);
                 g.state = ManagedTorrentState::Paused(Box::new(paused));
                 g.paused = true;
                 self.state_change_notify.notify_waiters();
