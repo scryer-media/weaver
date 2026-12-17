@@ -9,6 +9,16 @@ const STANDARD: &str = "1489abcdef0000011f71fb04cb0007d000000003616263";
 const SHORT: &str = "1489abcdef499602d200000003616263";
 
 #[test]
+fn accept_skew_once_without_modifying_the_wire_expiration() {
+    let wire = hex::decode(SHORT).unwrap();
+    let msg = Message::parse(Header::Short, &wire, wire.len()).unwrap();
+    assert!(!expired(msg.expiration_ms, msg.expiration_ms + 60_000));
+    assert!(expired(msg.expiration_ms, msg.expiration_ms + 60_001));
+    assert_eq!(msg.encode(Header::Short, wire.len()).unwrap(), wire);
+    assert_eq!(deadline_ms(u64::MAX - 1), u64::MAX);
+}
+
+#[test]
 fn exact_frames_borrow_payload_and_round_trip() {
     for (header, fixture, expiration_ms) in [
         (Header::Standard, STANDARD, 1_234_567_890_123),

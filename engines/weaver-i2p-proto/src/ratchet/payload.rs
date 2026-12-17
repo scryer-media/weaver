@@ -55,6 +55,22 @@ pub(super) fn check(data: &[u8], stage: Stage) -> Result<Option<u32>> {
     scan(data, stage, |_| {})
 }
 
+/// Build and directory replies permit one local clove only. Unknown
+/// extensions count towards the block limit but carry no instructions.
+pub(crate) fn single_local(data: &[u8]) -> Result<(Option<u32>, Message<'_>)> {
+    let mut message = None;
+    let mut invalid = false;
+    let date = scan(data, Stage::Reply, |block| match block {
+        Block::Clove(m) if message.is_none() => message = Some(m),
+        Block::DateTime(_) | Block::Unknown(..) | Block::Padding(_) => {}
+        _ => invalid = true,
+    })?;
+    if invalid {
+        return Err(Error::Payload);
+    }
+    Ok((date, message.ok_or(Error::Payload)?))
+}
+
 pub(super) fn scan<'a>(
     mut data: &'a [u8],
     stage: Stage,
@@ -67,6 +83,7 @@ pub(super) fn scan<'a>(
     let mut terminated = false;
     let mut keys = [false; 2];
     let mut count = 0;
+    let mut known = false;
     while !data.is_empty() {
         if count == MAX_BLOCKS {
             return Err(Error::Length);
@@ -77,13 +94,13 @@ pub(super) fn scan<'a>(
         if (*kind == 254 && !tail.is_empty()) || (terminated && *kind != 254) {
             return Err(Error::Payload);
         }
-        if stage != Stage::Existing && !matches!(*kind, 0 | 5 | 11 | 254) {
+        if stage != Stage::Existing && matches!(*kind, 4 | 6..=9) {
             return Err(Error::Payload);
         }
         let block = match *kind {
             0 => {
                 // i2pd also prepends DateTime to NSR messages.
-                if date.is_some() || (stage != Stage::Existing && count != 0) {
+                if date.is_some() || (stage != Stage::Existing && known) {
                     return Err(Error::Payload);
                 }
                 let value = u32::from_be_bytes(body.try_into().map_err(|_| Error::Payload)?);
@@ -114,6 +131,7 @@ pub(super) fn scan<'a>(
             4 | 8 | 9 => return Err(Error::Payload),
             other => Block::Unknown(other, body),
         };
+        known |= !matches!(block, Block::Unknown(..));
         visit(block);
         data = tail;
         count += 1;

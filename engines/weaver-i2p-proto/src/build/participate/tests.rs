@@ -222,8 +222,14 @@ fn encrypted_minutes_and_outer_expiration_are_independent() {
     }
     let wire = encrypted(&body());
     let request = open(&wire).unwrap();
+    assert!(
+        open(&wire)
+            .unwrap()
+            .respond(0, &[0; 199], NOW + 75_000)
+            .is_ok()
+    );
     assert!(matches!(
-        request.respond(0, &[0; 199], NOW + 15_000),
+        request.respond(0, &[0; 199], NOW + 75_001),
         Err(Error::Expired)
     ));
     let msg = message(MessageType::ShortTunnelBuild, 19, &wire);

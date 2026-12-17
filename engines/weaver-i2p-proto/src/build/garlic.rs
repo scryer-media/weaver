@@ -26,7 +26,7 @@ pub fn wrap_inbound(
     if message.kind != MessageType::ShortTunnelBuild {
         return Err(Error::InvalidPath);
     }
-    if message.expiration_ms / 1000 <= now_secs {
+    if crate::i2np::expired(message.expiration_ms, now_secs.saturating_mul(1000)) {
         return Err(Error::Expired);
     }
     let date = u32::try_from(now_secs).map_err(|_| Error::InvalidPath)?;
@@ -64,22 +64,11 @@ impl Garlic {
 
 /// Permit an optional DateTime, one local I2NP clove, then optional padding.
 /// Request identity and both I2NP expirations are checked by the caller.
-pub(super) fn clove(mut data: &[u8]) -> Result<Message<'_>, Error> {
-    let mut message = None;
-    let mut dated = false;
-    while !data.is_empty() {
-        let ([kind, hi, lo], rest) = data.split_first_chunk().ok_or(Error::InvalidReply)?;
-        let len = usize::from(u16::from_be_bytes([*hi, *lo]));
-        let (block, tail) = rest.split_at_checked(len).ok_or(Error::InvalidReply)?;
-        match kind {
-            0 if !dated && message.is_none() && len == 4 => dated = true,
-            11 if message.is_none() && block.first() == Some(&0) => {
-                message = Some(Message::parse(Header::Short, &block[1..], SHORT_MAX)?);
-            }
-            254 if tail.is_empty() => break,
-            _ => return Err(Error::InvalidReply),
-        }
-        data = tail;
+pub(super) fn clove(data: &[u8]) -> Result<Message<'_>, Error> {
+    let (_, message) =
+        crate::ratchet::payload::single_local(data).map_err(|_| Error::InvalidReply)?;
+    if message.payload.len() > SHORT_MAX - Header::Short.size() {
+        return Err(Error::InvalidReply);
     }
-    message.ok_or(Error::InvalidReply)
+    Ok(message)
 }

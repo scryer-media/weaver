@@ -25,6 +25,32 @@ fn compressed(wire: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn signed_initial_syn_accepts_omitted_hash_but_rejects_partial_hashes() {
+    let local = local();
+    let peer = DestHash::new([11; 32]);
+    let syn = Packet {
+        receive_id: 2,
+        syn: true,
+        ..Default::default()
+    };
+    let data = local.encode(&syn, peer, 0, 0, 3).unwrap();
+    for words in [0usize, 1, 7, 8] {
+        let mut wire = decode(&data).unwrap().wire;
+        wire[16] = words as u8;
+        wire.drain(17 + 4 * words..49);
+        let start = wire.len() - 64;
+        wire[start..].fill(0);
+        let sig = local.key.try_sign(&wire).unwrap();
+        wire[start..].copy_from_slice(sig.as_ref());
+        let frame = decode(&compressed(&wire)).unwrap();
+        assert_eq!(
+            frame.verify(local.hash(), peer, None, 0).is_ok(),
+            matches!(words, 0 | 8)
+        );
+    }
+}
+
+#[test]
 fn data_header_and_plain_ack_are_network_order() {
     let local = local();
     let packet = Packet {

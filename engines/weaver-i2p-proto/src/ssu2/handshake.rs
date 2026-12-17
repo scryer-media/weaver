@@ -176,30 +176,29 @@ fn validate(kind: u8, bytes: &[u8], now: Option<u64>) -> Result<()> {
         return Err(Error::Length);
     }
     let blocks = packet::blocks(bytes)?;
-    if kind == CONFIRMED {
-        if !matches!(
+    if kind == CONFIRMED
+        && !matches!(
             blocks.first(),
             Some(Block::RouterInfo {
                 flags: 0..=3,
                 fragment: 1,
                 ..
             })
-        ) {
-            return Err(Error::Payload);
-        }
-    } else {
-        let Some(Block::DateTime(time)) = blocks.first() else {
-            return Err(Error::Payload);
-        };
-        // Java's establishment states permit two minutes in either direction.
-        if now.is_some_and(|now| now.abs_diff(u64::from(*time)) > 120) {
-            return Err(Error::ClockSkew);
-        }
+        )
+    {
+        return Err(Error::Payload);
     }
     let mut address = false;
+    let mut dated = false;
     for (i, block) in blocks.iter().enumerate() {
         match block {
-            Block::DateTime(_) if i == 0 && kind != CONFIRMED => {}
+            Block::Unknown { .. } => {}
+            Block::DateTime(time) if !dated && kind != CONFIRMED => {
+                if now.is_some_and(|now| now.abs_diff(u64::from(*time)) > 120) {
+                    return Err(Error::ClockSkew);
+                }
+                dated = true;
+            }
             Block::Padding(_) if i + 1 == blocks.len() => {}
             Block::Options(_) if kind != TOKEN => {}
             Block::Address(_) if matches!(kind, RETRY | CREATED) && !address => address = true,
@@ -220,7 +219,7 @@ fn validate(kind: u8, bytes: &[u8], now: Option<u64>) -> Result<()> {
             _ => return Err(Error::Payload),
         }
     }
-    if matches!(kind, RETRY | CREATED) && !address {
+    if (kind != CONFIRMED && !dated) || (matches!(kind, RETRY | CREATED) && !address) {
         return Err(Error::Payload);
     }
     Ok(())

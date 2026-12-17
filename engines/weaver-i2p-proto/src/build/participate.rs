@@ -14,8 +14,8 @@ use super::{
     ChaChaPoly, Error, Garlic, Layer, MAX, Message, MessageType, NOISE_N, Pending, RouterHash,
     SymmetricState, WIDTH, X25519, derive,
 };
-use crate::i2np::Header;
-use crate::ratchet::payload::{Block, decode};
+use crate::i2np::{self, Header};
+use crate::ratchet::payload::single_local;
 use aws_lc_rs::digest::{SHA256, digest};
 use zeroize::Zeroizing;
 
@@ -68,7 +68,7 @@ impl Request {
         secret: &X25519,
         now_ms: u64,
     ) -> Result<Self, Error> {
-        if message.expiration_ms <= now_ms {
+        if i2np::expired(message.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
         if message.kind != MessageType::Garlic {
@@ -81,24 +81,18 @@ impl Request {
             return Err(Error::InvalidPath);
         }
         let (_, plain) = decrypt(&wire[4..], secret)?;
-        let blocks = decode(&plain).map_err(|_| Error::InvalidPath)?;
-        let (date, inner) = match blocks.as_slice() {
-            [Block::DateTime(date), Block::Clove(inner)]
-            | [
-                Block::DateTime(date),
-                Block::Clove(inner),
-                Block::Padding(_),
-            ] => (u64::from(*date) * 1000, inner),
-            _ => return Err(Error::InvalidPath),
-        };
+        let (date, inner) = single_local(&plain).map_err(|_| Error::InvalidPath)?;
+        let date = u64::from(date.ok_or(Error::InvalidPath)?) * 1000;
         if date.saturating_sub(now_ms) > 2 * MINUTE || now_ms.saturating_sub(date) > 5 * MINUTE {
             return Err(Error::Expired);
         }
-        let mut request = Self::record(inner, local, secret, now_ms)?;
+        let mut request = Self::record(&inner, local, secret, now_ms)?;
         if request.role != Role::Gateway {
             return Err(Error::InvalidPath);
         }
-        request.deadline = request.deadline.min(message.expiration_ms);
+        request.deadline = request
+            .deadline
+            .min(i2np::deadline_ms(message.expiration_ms));
         Ok(request)
     }
 
@@ -108,7 +102,7 @@ impl Request {
         secret: &X25519,
         now_ms: u64,
     ) -> Result<Self, Error> {
-        if message.expiration_ms <= now_ms {
+        if i2np::expired(message.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
         let (layout, records) = Layout::parse(message)?;
@@ -154,8 +148,8 @@ impl Request {
         // The encrypted time is in whole minutes. Java permits eight
         // minutes of age and five of positive skew, both inclusive.
         let created = u64::from(word(&fields[4..])?);
-        let deadline = message.expiration_ms.min((created + 9) * MINUTE);
-        if now_ms >= deadline || created > now_ms / MINUTE + 5 {
+        let deadline = i2np::deadline_ms(message.expiration_ms).min((created + 9) * MINUTE - 1);
+        if now_ms > deadline || created > now_ms / MINUTE + 5 {
             return Err(Error::Expired);
         }
         let bandwidth = Bandwidth::parse(options, role)?;
@@ -227,7 +221,7 @@ impl Request {
         now_ms: u64,
         available_kbps: u32,
     ) -> Result<Forward, Error> {
-        if now_ms >= self.deadline {
+        if now_ms > self.deadline {
             return Err(Error::Expired);
         }
         if !matches!(code, 0 | 30) {

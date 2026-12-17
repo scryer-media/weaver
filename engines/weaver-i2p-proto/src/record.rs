@@ -16,6 +16,11 @@ const ED25519: u16 = 7;
 const X25519: u16 = 4;
 const ADDRESS_MAX: u8 = 16;
 
+/// Permit up to two minutes of clock difference on signed router records.
+pub fn too_new(published_ms: u64, now_ms: u64) -> bool {
+    published_ms > now_ms.saturating_add(120_000)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     TooLong,
@@ -160,7 +165,10 @@ impl<'a> Mapping<'a> {
 
     fn read(input: &mut Reader<'a>) -> Result<Self, Error> {
         let len = input.short()?;
-        let bytes = input.take(len.into())?;
+        Self::parse(input.take(len.into())?)
+    }
+
+    fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
         let mut pairs = Reader(bytes);
         let mut previous = None;
         while !pairs.0.is_empty() {
@@ -189,21 +197,22 @@ pub struct Address<'a> {
 }
 
 impl<'a> Address<'a> {
-    fn read(input: &mut Reader<'a>) -> Result<Self, Error> {
+    /// An invalid field can disqualify one address only after its complete
+    /// extent is known. Truncated envelopes still invalidate the record.
+    fn read(input: &mut Reader<'a>) -> Result<Option<Self>, Error> {
         let cost = input.byte()?;
-        if *input.fixed::<8>()? != [0; 8] {
-            return Err(Error::Address);
-        }
+        let expiration = input.fixed::<8>()?;
         let transport = input.string()?;
-        if transport.is_empty() {
-            return Err(Error::Address);
+        let len = input.short()?;
+        let raw = input.take(len.into())?;
+        if *expiration != [0; 8] || transport.is_empty() {
+            return Ok(None);
         }
-        let options = Mapping::read(input)?;
-        Ok(Self {
+        Ok(Mapping::parse(raw).ok().map(|options| Self {
             cost,
             transport,
             options,
-        })
+        }))
     }
 }
 
@@ -312,6 +321,46 @@ impl<'a> VerifiedRouterInfo<'a> {
     }
     pub fn addresses(&self) -> impl Iterator<Item = Address<'a>> + use<'a> {
         let mut addresses = Reader(self.0.addresses);
-        std::iter::from_fn(move || Address::read(&mut addresses).ok())
+        std::iter::from_fn(move || Address::read(&mut addresses).ok()).flatten()
     }
+}
+
+#[test]
+fn skip_only_bad_addresses_with_a_known_end_inside_the_signed_record() {
+    let mut buf = [0; ROUTER_INFO_MAX];
+    let mut wire = LocalRouterInfo {
+        encryption_key: &[5; 32],
+        padding: &[6; 32],
+        published_ms: 12,
+        addresses: &[
+            LocalAddress {
+                cost: 1,
+                transport: b"SSU2",
+                options: &[(b"bad", b"x")],
+            },
+            LocalAddress {
+                cost: 2,
+                transport: b"NTCP2",
+                options: &[(b"v", b"2")],
+            },
+        ],
+        options: &[(b"netId", b"77")],
+    }
+    .sign(&[7; 32], &mut buf)
+    .unwrap()
+    .to_vec();
+    let offset = wire.windows(4).position(|v| v == b"bad=").unwrap();
+    wire[offset + 3] = b'?';
+    let parse = |data: &[u8]| {
+        RouterInfo::parse(data, ROUTER_INFO_MAX)
+            .and_then(RouterInfo::verify)
+            .map(|ri| ri.addresses().map(|a| a.cost).collect::<Vec<_>>())
+    };
+    assert!(matches!(parse(&wire), Err(Error::Signature)));
+    let (body, sig) = wire.split_last_chunk_mut::<64>().unwrap();
+    let key = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    sig.copy_from_slice(key.try_sign(body).unwrap().as_ref());
+    assert_eq!(parse(&wire).unwrap(), [2]);
+    wire[offset - 3..offset - 1].copy_from_slice(&u16::MAX.to_be_bytes());
+    assert!(matches!(parse(&wire), Err(Error::Truncated)));
 }

@@ -39,6 +39,35 @@ fn response() -> Vec<u8> {
     .unwrap()
 }
 
+#[test]
+fn extensions_and_reordered_datetime_preserve_mandatory_fields_and_time_checks() {
+    let extension = Block::Unknown {
+        kind: 99,
+        data: &[3, 4],
+    };
+    let date = Block::DateTime(NOW as u32);
+    let addr = Block::Address(([192, 0, 2, 1], 443).into());
+    let bytes = packet::encode(&[extension, addr, date, Block::Padding(&[])]).unwrap();
+    validate(CREATED, &bytes, Some(NOW)).unwrap();
+    assert!(matches!(
+        validate(RETRY, &bytes, Some(NOW + 121)),
+        Err(Error::ClockSkew)
+    ));
+    for fields in [
+        vec![extension, addr],
+        vec![date, addr, date],
+        vec![date, extension],
+    ] {
+        assert!(validate(CREATED, &packet::encode(&fields).unwrap(), Some(NOW)).is_err());
+    }
+    let mut confirmed = info(16);
+    confirmed.extend(packet::encode(&[extension]).unwrap());
+    validate(CONFIRMED, &confirmed, None).unwrap();
+    let mut misplaced = packet::encode(&[extension]).unwrap();
+    misplaced.extend(confirmed);
+    assert!(validate(CONFIRMED, &misplaced, None).is_err());
+}
+
 fn info(n: usize) -> Vec<u8> {
     packet::encode(&[Block::RouterInfo {
         flags: 0,

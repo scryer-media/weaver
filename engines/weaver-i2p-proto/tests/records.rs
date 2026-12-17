@@ -70,15 +70,24 @@ fn strict_lengths_counts_and_types() {
         (388, 0, Error::SigningType),
         (390, 0, Error::EncryptionType),
         (399, 17, Error::TooManyAddresses),
-        (401, 1, Error::Address),
     ] {
         let save = std::mem::replace(&mut wire[i], bad);
         assert_eq!(RouterInfo::parse(&wire, wire.len()).err(), Some(reason));
         wire[i] = save;
     }
+    // Address errors are local. The signature still covers every byte.
     let pos = wire.windows(3).position(|w| w == b"\x01v=").unwrap();
+    for (offset, bad) in [(401, 1), (pos + 1, b's'), (pos + 1, b'a')] {
+        let save = std::mem::replace(&mut wire[offset], bad);
+        assert!(matches!(
+            RouterInfo::parse(&wire, wire.len()).unwrap().verify(),
+            Err(Error::Signature)
+        ));
+        wire[offset] = save;
+    }
+    let pos = wire.windows(7).position(|w| w == b"\x05netId=").unwrap();
     for k in *b"sa" {
-        wire[pos + 1] = k;
+        wire[pos + 6] = k;
         assert!(matches!(
             RouterInfo::parse(&wire, wire.len()),
             Err(Error::Mapping)

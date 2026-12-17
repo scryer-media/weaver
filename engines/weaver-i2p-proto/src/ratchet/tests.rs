@@ -287,6 +287,18 @@ fn directed_and_local_cloves_are_distinct_and_strictly_bounded() {
     }
     let keys = payload::encode(&[Block::AckRequest]).unwrap();
     assert!(payload::check(&keys, payload::Stage::Reply).is_err());
+    let extensions = payload::encode(&[
+        Block::Unknown(128, &[1, 2]),
+        Block::DateTime(NOW),
+        Block::Clove(message),
+        Block::Unknown(129, &[]),
+    ])
+    .unwrap();
+    for stage in [payload::Stage::New, payload::Stage::Reply] {
+        assert_eq!(payload::check(&extensions, stage).unwrap(), Some(NOW));
+    }
+    assert!(payload::single_local(&extensions).unwrap().1 == message);
+    assert!(payload::single_local(&wire).is_err());
     assert!(payload::check(&wire[7..], payload::Stage::New).is_err());
     assert!(payload::decode(&[5, 0, 0].repeat(payload::MAX_BLOCKS + 1)).is_err());
     assert!(payload::encode(&[Block::Padding(&vec![0; MAX_WIRE])]).is_err());

@@ -328,8 +328,15 @@ fn authenticated_one_time_replies_reject_modified_or_forwarded_cloves() {
         Some(Error::Crypto)
     );
     assert_eq!(
-        open_reply(&outer, &[3; 32], &[5; 8], NOW + 30).err(),
+        open_reply(&outer, &[3; 32], &[5; 8], NOW + 91).err(),
         Some(Error::Expired)
+    );
+    let mut extended = vec![88, 0, 1, 22];
+    extended.extend_from_slice(&blocks);
+    let wrapped = sealed_reply(&extended);
+    assert_eq!(
+        open_reply(&standard(&wrapped), &[3; 32], &[5; 8], NOW + 90).unwrap(),
+        store
     );
     let mut payload = outer.payload.to_vec();
     payload[15] ^= 1;

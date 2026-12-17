@@ -268,13 +268,14 @@ fn wrap(request: &Request, inner: &Message<'_>) -> Vec<u8> {
 
 #[test]
 fn authenticates_outer_garlic_and_checks_inner_id_kind_and_expiration() {
-    for case in 0..8 {
+    for case in 0..9 {
         let (request, payload) = exchange(OUT, 2, 4, 0);
         let mut inner = message(MessageType::OutboundTunnelBuildReply, &payload);
         match case {
             1 => inner.id ^= 1,
             2 => inner.kind = MessageType::ShortTunnelBuild,
-            3 => inner.expiration_ms = NOW * 1000,
+            3 => inner.expiration_ms = (NOW - 61) * 1000,
+            8 => inner.expiration_ms = (NOW - 60) * 1000,
             _ => {}
         }
         let mut wire = wrap(&request, &inner);
@@ -286,11 +287,13 @@ fn authenticates_outer_garlic_and_checks_inner_id_kind_and_expiration() {
         }
         let mut outer = message(MessageType::Garlic, &wire);
         outer.id = 1234;
-        if case == 7 {
-            outer.expiration_ms = NOW * 1000;
+        match case {
+            7 => outer.expiration_ms = NOW * 1000 - 60_001,
+            8 => outer.expiration_ms = NOW * 1000 - 60_000,
+            _ => {}
         }
         let result = request.finish(&outer, NOW * 1000);
-        assert_eq!(result.is_ok(), case == 0);
+        assert_eq!(result.is_ok(), matches!(case, 0 | 8));
     }
 }
 
@@ -305,6 +308,12 @@ fn wraps_an_inbound_build_with_date_and_local_delivery() {
     assert_eq!(body[..3], [0, 0, 4]);
     assert_eq!(body[3..7], (NOW as u32).to_be_bytes());
     assert!(garlic::clove(&body).unwrap() == inner);
+    let mut extended = vec![99, 0, 1, 23];
+    extended.extend_from_slice(&body);
+    extended.extend_from_slice(&[100, 0, 0]);
+    assert!(garlic::clove(&extended).unwrap() == inner);
+    extended.push(100);
+    assert!(garlic::clove(&extended).is_err());
     let mut duplicate = body.clone();
     duplicate.extend_from_slice(&body[7..]);
     assert!(garlic::clove(&duplicate).is_err());

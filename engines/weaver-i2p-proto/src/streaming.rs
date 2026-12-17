@@ -211,7 +211,7 @@ impl Frame {
         let mut nacks = Vec::new();
         if syn {
             if send_id == 0 {
-                if &head[17..17 + 4 * count] != local.as_bytes() {
+                if count != 0 && &head[17..17 + 4 * count] != local.as_bytes() {
                     return Err(Error::Peer);
                 }
             } else if count != 0 {

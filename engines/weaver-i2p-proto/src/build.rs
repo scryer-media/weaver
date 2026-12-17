@@ -208,7 +208,7 @@ impl Request {
     /// in a type 11 one-time garlic message. The inner ID names the request.
     /// Return authenticated AES keys in the original path order.
     pub fn finish(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
-        if reply.expiration_ms <= now_ms {
+        if crate::i2np::expired(reply.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
         if reply.kind == MessageType::Garlic {
@@ -227,7 +227,7 @@ impl Request {
         } else {
             MessageType::ShortTunnelBuild
         };
-        if reply.expiration_ms <= now_ms {
+        if crate::i2np::expired(reply.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
         if reply.id != self.reply_id

@@ -99,7 +99,8 @@ pub fn open_reply(
     if msg.kind != MessageType::Garlic || msg.payload.len() > REPLY_LIMIT {
         return Err(Error::Message);
     }
-    if msg.expiration_ms <= u64::from(now) * 1000 {
+    let now_ms = u64::from(now) * 1000;
+    if crate::i2np::expired(msg.expiration_ms, now_ms) {
         return Err(Error::Expired);
     }
     let mut input = Reader(msg.payload);
@@ -109,42 +110,20 @@ pub fn open_reply(
     let mut blocks = Zeroizing::new(input.0.to_vec());
     ChaChaPoly::new(key)?.open([0; 12], tag, &mut blocks)?;
 
-    let mut input = Reader(&blocks);
-    let mut clove = None;
-    let mut first = true;
-    while !input.0.is_empty() {
-        let kind = input.byte()?;
-        let body = input.section()?;
-        match kind {
-            DATETIME if first && body.len() == 4 => {
-                if Reader(body).integer()?.abs_diff(now) > SKEW {
-                    return Err(Error::Time);
-                }
-            }
-            CLOVE if clove.is_none() => {
-                let local = body.strip_prefix(&[0]).ok_or(Error::Reply)?;
-                let message = Message::parse(Header::Short, local, REPLY_LIMIT)
-                    .map_err(|_| Error::Message)?;
-                if !matches!(
-                    message.kind,
-                    MessageType::DatabaseStore
-                        | MessageType::DatabaseSearchReply
-                        | MessageType::DeliveryStatus
-                ) {
-                    return Err(Error::Reply);
-                }
-                if message.expiration_ms <= u64::from(now) * 1000 {
-                    return Err(Error::Expired);
-                }
-                clove = Some(message);
-            }
-            PADDING if input.0.is_empty() => {}
-            _ => return Err(Error::Reply),
-        }
-        first = false;
+    let (date, clove) = crate::ratchet::payload::single_local(&blocks).map_err(|_| Error::Reply)?;
+    if date.is_some_and(|sent| sent.abs_diff(now) > SKEW) {
+        return Err(Error::Time);
+    }
+    if !matches!(
+        clove.kind,
+        MessageType::DatabaseStore | MessageType::DatabaseSearchReply | MessageType::DeliveryStatus
+    ) {
+        return Err(Error::Reply);
+    }
+    if crate::i2np::expired(clove.expiration_ms, now_ms) {
+        return Err(Error::Expired);
     }
     clove
-        .ok_or(Error::Reply)?
         .encode(Header::Standard, REPLY_LIMIT)
         .map_err(|_| Error::Message)
 }

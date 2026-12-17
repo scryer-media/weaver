@@ -8,6 +8,16 @@
 
 use aws_lc_rs::digest::{SHA256, digest};
 
+/// Latest local acceptance time for a peer's I2NP expiration. Keep the
+/// original wire date when forwarding so another hop cannot extend it.
+pub fn deadline_ms(expiration_ms: u64) -> u64 {
+    expiration_ms.saturating_add(60_000)
+}
+
+pub fn expired(expiration_ms: u64, now_ms: u64) -> bool {
+    deadline_ms(expiration_ms) < now_ms
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Header {
     /// Nested I2NP, with a two-byte payload length and a one-byte checksum.

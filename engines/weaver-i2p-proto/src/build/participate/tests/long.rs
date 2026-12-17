@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::cipher::Aes256;
-use crate::ratchet::payload::encode;
+use crate::ratchet::payload::{Block, encode};
 use records::LONG;
 
 fn explicit_keys(flags: u8) -> [u8; 464] {
