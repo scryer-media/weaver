@@ -141,6 +141,7 @@ impl NamespaceWriter {
             scratch_later: BTreeMap::new(),
             unwritten: false,
             internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+            gone: std::cell::Cell::new(false),
             members: BTreeMap::new(),
             homes: BTreeMap::new(),
             usage: RefCell::default(),

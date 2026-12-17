@@ -22,9 +22,10 @@ use crate::pipeline::tests::direct_store::{
 };
 use sevenz_turbo::EncoderMethod;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
-    CheckpointView, LateAtStop, SECRET, member_check_bytes, repairs_and_end, run_frozen_after_lend,
-    run_restarted_once_done, run_restarted_while_repairing, run_restarting_with_checkpoints,
-    run_shut_down_while_repairing, with_par2, with_par3,
+    CheckpointView, LateAtStop, SECRET, member_check_bytes, repairs_and_end,
+    run_folder_gone_while_repairing, run_frozen_after_lend, run_restarted_once_done,
+    run_restarted_while_repairing, run_restarting_with_checkpoints, run_shut_down_while_repairing,
+    with_par2, with_par3,
 };
 pub(super) use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
     Down, assert_restarted, restart_row, run_restarting, run_restarting_at,
@@ -921,6 +922,25 @@ async fn a_job_restarted_while_its_repair_is_out_lends_the_stopped_repair_again_
         repairs_and_end(&restarted.events),
         ["RepairComplete 1", "JobCompleted"]
     );
+}
+
+// The job's internal folder is not a folder when its repair begins, as a
+// mount that says it exists and then that it is not there leaves it. The
+// repair stops at once with no shutdown and no stop: the job fails, and the
+// repair is not lent again.
+#[tokio::test]
+async fn a_repair_that_finds_the_working_folder_gone_fails_the_job_once() {
+    let body = payload(9 * ARTICLE + 21, 71);
+    let posts = with_par2(vec![Post::plain("ember.bin", body)], 2);
+    let (status, lent) = run_folder_gone_while_repairing(&Scenario::new(posts).damaged(0, 3)).await;
+    let Some(JobStatus::Failed { error }) = status else {
+        panic!("the job did not fail: {status:?}");
+    };
+    assert!(
+        error.contains(weaver_graph::names::INTERNAL_DIR),
+        "the failure names the internal folder: {error}"
+    );
+    assert_eq!(lent, 1, "the repair was lent again");
 }
 
 // The pipeline is stopped while a repair is out, as a stop during
