@@ -2041,3 +2041,130 @@ pub(super) fn refuse(dht: &std::sync::Arc<DhtState>, request: &super::WorkerSend
     )
     .unwrap();
 }
+
+// A DHT whose IP filter blocks 4.0.0.0/8 while the flag is set.
+fn filtered_dht() -> (
+    Arc<DhtState>,
+    tokio::sync::mpsc::UnboundedReceiver<super::WorkerSendRequest>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let (mut state, sent) = fixture_state();
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    state.blocked = Some({
+        let on = on.clone();
+        Arc::new(move |ip| {
+            on.load(std::sync::atomic::Ordering::Relaxed)
+                && matches!(ip, std::net::IpAddr::V4(ip) if ip.octets()[0] == 4)
+        })
+    });
+    (Arc::new(state), sent, on)
+}
+
+// Nothing a blocked address sends is read: a query gets no answer and its
+// node is not heard of, and a reply ends no query of ours. The filter is
+// read at each datagram (libtorrent v2.1.2 dht_tracker.cpp:513-521, and its
+// test `dht_tracker_ip_filter`).
+#[tokio::test(start_paused = true)]
+async fn a_datagram_from_a_blocked_address_is_not_read() {
+    use crate::session_stats::dht::DhtIgnored;
+
+    const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+    let (dht, mut sent, on) = filtered_dht();
+    let blocked = SocketAddr::from(([4, 4, 4, 4], 6881));
+    let ignored = |dht: &DhtState| dht.counted().ignored[DhtIgnored::Filtered as usize];
+
+    assert!(dht.read_datagram(PING, blocked).is_none());
+    assert_eq!(ignored(&dht), 1);
+    assert!(
+        dht.read_datagram(PING, SocketAddr::from(([5, 5, 5, 5], 6881)))
+            .is_some()
+    );
+    assert_eq!(ignored(&dht), 1);
+
+    // A reply to a query sent before its address was blocked.
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    let ask = tokio::spawn({
+        let dht = dht.clone();
+        async move { dht.request(super::Request::Ping, blocked).await }
+    });
+    let query = sent.recv().await.unwrap();
+    on.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        dht.read_datagram(&answer_datagram(&query), blocked)
+            .is_none()
+    );
+    assert_eq!(ignored(&dht), 2);
+    assert!(matches!(
+        ask.await.unwrap(),
+        Err(crate::dht::Error::ResponseTimeout(_))
+    ));
+
+    // Unblocked, it is read again.
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(dht.read_datagram(PING, blocked).is_some());
+    assert_eq!(ignored(&dht), 2);
+}
+
+// A search neither asks nor hears of a node an answer names at a blocked
+// address (libtorrent v2.1.2 traversal_algorithm.cpp:291), and still asks a
+// blocked router (583-585).
+#[tokio::test(start_paused = true)]
+async fn a_search_asks_no_blocked_node_an_answer_names_but_asks_a_blocked_router() {
+    use crate::core::hash_id::Id20;
+    use std::{collections::HashSet, net::SocketAddrV4, task::Poll};
+
+    let (dht, mut sent, _on) = filtered_dht();
+    let router = SocketAddr::from(([4, 1, 1, 1], 6881));
+    let first = SocketAddr::from(([5, 5, 5, 5], 6881));
+    let blocked = SocketAddrV4::new(Ipv4Addr::new(4, 4, 4, 4), 6881);
+    let open = SocketAddrV4::new(Ipv4Addr::new(6, 6, 6, 6), 6881);
+    dht.routers.write().insert(router);
+    let named = [
+        (Id20::new([0x40; 20]), blocked),
+        (Id20::new([0x41; 20]), open),
+    ];
+
+    let req = get_peers_search(&dht);
+    let mut search =
+        std::pin::pin!(req.search(true, [(Some(Id20::new([0x30; 20])), first)].into_iter()));
+    let mut asked = HashSet::new();
+    loop {
+        if let Poll::Ready(outcome) = futures::poll!(search.as_mut()) {
+            outcome.unwrap();
+            break;
+        }
+        while let Ok(request) = sent.try_recv() {
+            asked.insert(request.addr);
+            let nodes: &[_] = if request.addr == first { &named } else { &[] };
+            answer(&dht, &request, Id20::new([0x50; 20]), None, nodes);
+        }
+    }
+    assert_eq!(asked, HashSet::from([router, first, open.into()]));
+
+    // Nor does the table hold it among the nodes to ask.
+    let mut table = dht.routing_table_v4.write();
+    let mut refreshed = HashSet::new();
+    while let Some(next) = table.next_refresh(super::now()) {
+        table.mark_outgoing_request(&next.id, super::now());
+        if !refreshed.insert(next.addr) {
+            break;
+        }
+    }
+    assert!(!refreshed.is_empty());
+    assert!(!refreshed.contains(&blocked.into()), "{refreshed:?}");
+}
+
+// A node a peer names (BEP 5 PORT) at a blocked address is not pinged
+// (libtorrent v2.1.2 node.cpp:410-415, and its test
+// `dht_node_add_node_ip_filter`).
+#[tokio::test(start_paused = true)]
+async fn a_blocked_node_a_peer_names_is_not_pinged() {
+    let (dht, mut sent, _on) = filtered_dht();
+    let open = SocketAddr::from(([5, 5, 5, 5], 6881));
+    dht.add_node(SocketAddr::from(([4, 4, 4, 4], 6881)));
+    // The same address written as IPv6.
+    dht.add_node("[::ffff:4.4.4.4]:6881".parse().unwrap());
+    dht.add_node(open);
+    assert_eq!(sent.recv().await.unwrap().addr, open);
+    assert!(sent.try_recv().is_err());
+}

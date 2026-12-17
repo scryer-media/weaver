@@ -38,6 +38,8 @@ counted! {
     DhtIgnored {
         /// Not shaped like a message, or one that does not parse.
         Malformed => "malformed",
+        /// The IP filter blocks its source.
+        Filtered => "filtered",
         /// Its source sends too many.
         SourceLimit => "source_limit",
         /// A reply to no query of ours that still waits.

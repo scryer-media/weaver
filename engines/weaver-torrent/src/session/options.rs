@@ -9,7 +9,7 @@ use super::peer_sources::MetadataFetch;
 use std::{
     borrow::Cow,
     collections::HashSet,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
@@ -45,6 +45,7 @@ use crate::{
 };
 use anyhow::Context;
 use bytes::Bytes;
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -538,7 +539,8 @@ impl SharedLimits {
 #[derive(Clone)]
 pub struct IpFilter {
     /// The address ranges no peer is taken from or dialed at, and no web
-    /// seed is asked at (libtorrent's `ip_filter`).
+    /// seed is asked at (libtorrent's `ip_filter`). The DHT is held to them
+    /// too (libtorrent v2.1.2 `apply_filter_to_dht`, on by default).
     pub blocked: Arc<IpRanges>,
     /// No peer on a port below 1024 is dialed or kept (libtorrent
     /// `no_connect_privileged_ports`). Off by default.
@@ -574,6 +576,21 @@ impl PartialEq for IpFilter {
         Arc::ptr_eq(&self.blocked, &other.blocked)
             && self.no_privileged_ports == other.no_privileged_ports
             && self.trackers == other.trackers
+    }
+}
+
+/// The session's IP filter and its allowlist, as the one filter both are
+/// (libtorrent's `ip_filter`): what the session and its DHT judge an address
+/// by, read at each judgment.
+pub(crate) struct AddressFilter {
+    pub(super) held: RwLock<IpFilter>,
+    pub(super) allowlist: Option<IpRanges>,
+}
+
+impl AddressFilter {
+    /// Whether `ip` is on the blocklist or off the allowlist.
+    pub(crate) fn blocks(&self, ip: IpAddr) -> bool {
+        self.held.read().blocked.has(ip) || self.allowlist.as_ref().is_some_and(|l| !l.has(ip))
     }
 }
 

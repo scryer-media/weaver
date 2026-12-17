@@ -5,8 +5,8 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use super::options::SessionOptions;
 use super::options::SessionPersistenceConfig;
+use super::options::{AddressFilter, SessionOptions};
 use super::ports::AnnouncePort;
 use super::ports::port_map_requests;
 use std::{
@@ -200,6 +200,22 @@ impl Session {
                 .take()
                 .unwrap_or_else(|| Arc::new(NoClients::over(Arc::clone(&opts.socket_factory))));
 
+            let allowlist = if let Some(allowlist_url) = opts.allowlist_url.take() {
+                info!(url = allowlist_url, "loading p2p allowlist");
+                let al = IpRanges::load_from_url(&*http_clients, &allowlist_url)
+                    .await
+                    .with_context(|| format!("error reading allowlist from {allowlist_url}"))?;
+                info!(len = al.len(), "loaded allowlist");
+                Some(al)
+            } else {
+                None
+            };
+
+            let filter = Arc::new(AddressFilter {
+                held: RwLock::new(std::mem::take(&mut opts.ip_filter)),
+                allowlist,
+            });
+
             let mut dht_on_listener = false;
             let dht = if let Some(dht_config) = opts.dht.take() {
                 // The IPv6 node waits for an IPv6 address of the route that
@@ -234,6 +250,10 @@ impl Session {
                         .await
                         .context("error binding DHT socket through socket factory")?,
                 });
+                let blocked: crate::dht::Blocked = {
+                    let filter = Arc::clone(&filter);
+                    Arc::new(move |ip| filter.blocks(ip))
+                };
                 let dht = if let Some(persistence_config) = dht_config.persistence {
                     PersistentDht::create_from_config(
                         persistence_config,
@@ -249,6 +269,7 @@ impl Session {
                             tasks: Some(swarm_tasks.clone()),
                             ipv6_waits,
                             ipv6_proving,
+                            blocked: Some(blocked),
                             ..Default::default()
                         },
                     )
@@ -267,6 +288,7 @@ impl Session {
                         tasks: Some(swarm_tasks.clone()),
                         ipv6_waits,
                         ipv6_proving,
+                        blocked: Some(blocked),
                         ..Default::default()
                     })
                     .await
@@ -337,17 +359,6 @@ impl Session {
                 .context("error creating stream connector")?,
             );
             stream_connector.set_dial_orders(opts.dial_orders);
-
-            let allowlist = if let Some(allowlist_url) = opts.allowlist_url {
-                info!(url = allowlist_url, "loading p2p allowlist");
-                let al = IpRanges::load_from_url(&*http_clients, &allowlist_url)
-                    .await
-                    .with_context(|| format!("error reading allowlist from {allowlist_url}"))?;
-                info!(len = al.len(), "loaded allowlist");
-                Some(al)
-            } else {
-                None
-            };
 
             let udp_tracker_client = {
                 let addr: SocketAddr = if opts.ipv4_only {
@@ -468,8 +479,7 @@ impl Session {
                     opts.allow_multiple_connections_per_ip,
                 )),
                 allow_idna: opts.allow_idna,
-                ip_filter: RwLock::new(opts.ip_filter),
-                allowlist,
+                filter,
                 lsd,
                 #[cfg(test)]
                 handed_out: Default::default(),
