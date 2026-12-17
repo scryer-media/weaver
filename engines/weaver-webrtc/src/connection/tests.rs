@@ -28,9 +28,11 @@ struct Network {
 
 impl Network {
     fn new(passive: bool) -> Self {
+        Self::with_addresses(passive, addr(1, 1000), addr(2, 2000))
+    }
+
+    fn with_addresses(passive: bool, from_a: Allowed, from_b: Allowed) -> Self {
         let now = Instant::now();
-        let from_a = addr(1, 1000);
-        let from_b = addr(2, 2000);
         let pool = Arc::new(Budget::default());
         let left = Identity::generate(1_800_000_000).unwrap();
         let right = Identity::generate(1_800_000_000).unwrap();
@@ -124,6 +126,35 @@ impl Network {
         self.a.admitted();
         self.b.admitted();
     }
+}
+
+#[test]
+fn ipv6_candidates_keep_consent_and_carry_encrypted_data() {
+    let v6 = |host, port| {
+        let address = SocketAddr::from(([0x2001, 0x200, 1, 2, 3, 4, 5, host], port));
+        Allowed::check(address, |addr| addr.is_ipv6()).unwrap()
+    };
+    let mut net = Network::with_addresses(false, v6(1, 1000), v6(2, 2000));
+    net.open();
+    // Drive the consent transactions past the original pair's expiry.
+    let original_expiry = net.now + Duration::from_secs(30);
+    while net.now <= original_expiry {
+        net.step();
+        assert_eq!(net.a.remote(), Some(net.from_b.addr()));
+        assert_eq!(net.b.remote(), Some(net.from_a.addr()));
+    }
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    let received = loop {
+        net.step();
+        assert_eq!(net.a.state(), State::Open);
+        assert_eq!(net.b.state(), State::Open);
+        if let Some(data) = net.b.read() {
+            break data;
+        }
+    };
+    assert_eq!(received.as_ref(), PAYLOAD);
+    assert_eq!(net.a.counters().address_changes, 0);
+    assert_eq!(net.b.counters().address_changes, 0);
 }
 
 #[test]
