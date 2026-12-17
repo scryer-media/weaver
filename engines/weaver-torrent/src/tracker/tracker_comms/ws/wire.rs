@@ -29,6 +29,34 @@ struct Signal {
     kind: String,
 }
 #[derive(Serialize)]
+struct Answer {
+    action: &'static str,
+    info_hash: String,
+    peer_id: String,
+    to_peer_id: String,
+    offer_id: String,
+    left: u64,
+    answer: Signal,
+}
+
+pub(super) fn answer(hash: Id20, ours: Id20, reply: &OutgoingAnswer, left: u64) -> Option<String> {
+    let text = serde_json::to_string(&Answer {
+        action: "announce",
+        info_hash: binary(&hash.0),
+        peer_id: binary(&ours.0),
+        to_peer_id: binary(&reply.to.0),
+        offer_id: binary(&reply.offer_id.0),
+        left,
+        answer: Signal {
+            kind: "answer".into(),
+            sdp: reply.description.encode().to_string(),
+        },
+    })
+    .ok()?;
+    (text.len() <= OUTGOING).then_some(text)
+}
+
+#[derive(Serialize)]
 struct Announce {
     action: &'static str,
     downloaded: u64,

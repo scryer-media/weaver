@@ -54,7 +54,14 @@ impl RtcEndpoint for Endpoint {
         &self.signalling
     }
     fn watch_udp(&self, _: ListenPort) {}
-    fn end(&self, _: Id20) {}
+    fn offered(&self, _: Id20, _: &Url, offer: Remote) -> Option<weaver_webrtc::sdp::Description> {
+        Some(weaver_webrtc::sdp::Description::local(
+            [4; 24],
+            [5; 32],
+            Some(&offer.description),
+            &[],
+        ))
+    }
 }
 
 async fn start(
@@ -106,6 +113,47 @@ fn answer(sent: &serde_json::Value) -> Message {
         .to_string()
         .into(),
     )
+}
+
+#[tokio::test]
+async fn answers_follow_the_announce_and_address_the_offering_peer() {
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(1));
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint, downloading(), &token).await;
+    let mut stream = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        s = handshake(&listener) => s,
+    };
+    let first = message(&mut stream).await;
+    assert_eq!(first["event"], "started");
+    let offer = &first["offers"][0];
+    let incoming = serde_json::json!({
+        "action":"announce","info_hash":first["info_hash"],"peer_id":"abcdefghijklmnopqrst",
+        "offer_id":offer["offer_id"],"offer":offer["offer"]
+    });
+    stream
+        .send(Message::Text(incoming.to_string().into()))
+        .await
+        .unwrap();
+    stream.send(answer(&first)).await.unwrap();
+    table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
+    assert!(status.reannounce(Duration::ZERO, None, true));
+    let response = tokio::select! {
+        _ = peers.next() => panic!("unexpected peer"),
+        m = message(&mut stream) => m,
+    };
+    assert_eq!(response["to_peer_id"], incoming["peer_id"]);
+    assert_eq!(response["peer_id"], first["peer_id"]);
+    assert_eq!(response["info_hash"], first["info_hash"]);
+    assert_eq!(response["offer_id"], incoming["offer_id"]);
+    assert_eq!(response["left"], 42);
+    assert_eq!(response["answer"]["type"], "answer");
+    assert!(
+        weaver_webrtc::sdp::Description::parse(response["answer"]["sdp"].as_str().unwrap(), true)
+            .is_ok()
+    );
+    token.cancel();
 }
 
 #[tokio::test]

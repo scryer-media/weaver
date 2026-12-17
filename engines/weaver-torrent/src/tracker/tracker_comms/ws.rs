@@ -426,6 +426,7 @@ impl Hub {
                         urgent,
                         regular,
                         rows: HashMap::new(),
+                        answers: Default::default(),
                     };
                     tokio::select! {biased; _=cancel.cancelled()=>{}, _=actor.run()=>{}}
                     actor.retire();
@@ -512,6 +513,14 @@ struct Row {
     pending: Option<oneshot::Sender<Result<Reply, Refused>>>,
     sent: Instant,
 }
+struct OutgoingAnswer {
+    hash: Id20,
+    to: Id20,
+    offer_id: Id20,
+    description: weaver_webrtc::sdp::Description,
+    _space: Space,
+}
+
 struct Actor {
     key: Key,
     route: upgrade::Route,
@@ -522,6 +531,7 @@ struct Actor {
     urgent: mpsc::Receiver<Request>,
     regular: mpsc::Receiver<Request>,
     rows: HashMap<Id20, Row>,
+    answers: std::collections::VecDeque<OutgoingAnswer>,
 }
 impl Actor {
     fn remove(&mut self, hash: Id20) -> bool {
@@ -753,11 +763,58 @@ impl Actor {
                 };
                 if answer {
                     endpoint.answered(hash, &self.key.url, signal);
-                } else if endpoint.capacity().is_some_and(|room| room > 0) {
-                    let _ = endpoint.offered(hash, &self.key.url, signal);
+                } else if self.answers.len() < MEMBERS
+                    && endpoint.capacity().is_some_and(|room| room > 0)
+                    && owner.stats.peers_wanted() > 0
+                {
+                    let space = self.budget.reserve_with_headroom(
+                        Class::Signalling,
+                        OUTGOING,
+                        INCOMING + SOCKET_SPACE,
+                    )?;
+                    let to = signal.peer;
+                    let description = endpoint.offered(hash, &self.key.url, signal)?;
+                    self.answers.push_back(OutgoingAnswer {
+                        hash,
+                        to,
+                        offer_id,
+                        description,
+                        _space: Space(Some(space)),
+                    });
                 }
             }
             wire::Incoming::Unassigned => self.counts.unassigned_refusal(),
+        }
+        None
+    }
+    fn next_answer(&mut self) -> Option<String> {
+        // A row is installed only after our first announce was flushed.
+        // Revalidate here since a stop can overtake the queued answer.
+        while let Some(reply) = self.answers.pop_front() {
+            let Some(row) = self.rows.get(&reply.hash) else {
+                continue;
+            };
+            let Some(owner) = row.owner.upgrade() else {
+                continue;
+            };
+            if row.departure.is_none()
+                && owner.list.lock().announcing
+                && Self::registered(&owner, &self.key)
+                && owner
+                    .status
+                    .0
+                    .protocols
+                    .rtc()
+                    .is_some_and(|rtc| rtc.ready().is_ok())
+                && let Some(text) = wire::answer(
+                    reply.hash,
+                    row.peer,
+                    &reply,
+                    owner.stats.get().announced_left(),
+                )
+            {
+                return Some(text);
+            }
         }
         None
     }
@@ -800,6 +857,7 @@ impl Actor {
         let mut sweep = send_at + COMPLETION_TIMEOUT;
         let mut read_at = send_at;
         let mut bad = 0;
+        let mut prefer_answer = true;
         loop {
             // A cancelled next() can leave a partial frame in the codec.
             // Retain its credit until the complete message has been handled.
@@ -826,11 +884,19 @@ impl Actor {
                     tokio::time::timeout(COMPLETION_TIMEOUT, write).await??;
                     ping = Instant::now() + FLOOR;
                 }
+                _ = tokio::time::sleep_until(send_at), if !self.answers.is_empty() && (prefer_answer || self.regular.is_empty()) => {
+                    if let Some(text) = self.next_answer() {
+                        tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
+                        send_at = Instant::now() + Duration::from_millis(50);
+                        prefer_answer = false;
+                    }
+                }
                 Some(req) = async {
                     if send_at > Instant::now() { tokio::time::sleep_until(send_at).await }
                     self.regular.recv().await
                 } => {
                     if self.send(req, &mut stream).await? { break }
+                    prefer_answer = true;
                     send_at = Instant::now() + Duration::from_millis(50);
                 }
                 _ = READ_SPACE.notified(), if reading.is_none() => continue,
