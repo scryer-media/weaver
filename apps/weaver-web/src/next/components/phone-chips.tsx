@@ -16,7 +16,7 @@ export const CHIP_IDLE = `${CHIP} border-wv-control text-wv-secondary`;
  * A list's tabs as a row of chips, for a phone: `lead` before them, such as a
  * filter in force, and `sort` at the end. `name` keys the test ids, as the
  * wide tabs' do. The chips scroll and the sort stays put at the row's end, so
- * it is in reach however narrow the list.
+ * it is in reach however narrow the list; the chips fade out ahead of it.
  */
 export function PhoneChips<Id extends string>({
   name,
@@ -80,7 +80,9 @@ export function PhoneChips<Id extends string>({
     </div>
   ) : (
     <div className={cn("flex flex-none items-center gap-2 pr-4", className)}>
-      <div className="wv-xscroll -my-1 flex min-w-0 flex-1 items-center gap-2 py-1 pr-1 pl-4">
+      {/* The chips fade out where they pass under the sort, and the last
+          one has room to scroll clear of the fade. */}
+      <div className="wv-xscroll -my-1 flex min-w-0 flex-1 items-center gap-2 [mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] py-1 pr-7 pl-4">
         {chips}
       </div>
       {sort}
@@ -88,12 +90,11 @@ export function PhoneChips<Id extends string>({
   );
 }
 
-/** The sort at the end of a phone's chips: the order in force, opening a menu of orders. */
+/** The sort at the end of a phone's chips: an icon opening a menu of orders, the one in force marked. */
 export function PhoneSortChip<Value extends string>({
   open,
   onOpen,
   label,
-  value,
   menuLabel,
   options,
   selected,
@@ -103,7 +104,6 @@ export function PhoneSortChip<Value extends string>({
   onOpen: (open: boolean) => void;
   /** The chip's accessible name: the order in force, in words. */
   label: string;
-  value: string;
   menuLabel: string;
   options: readonly { value: Value; label: string }[];
   selected: Value;
@@ -118,10 +118,9 @@ export function PhoneSortChip<Value extends string>({
         aria-expanded={open}
         aria-label={label}
         onClick={() => onOpen(!open)}
-        className={CHIP_IDLE}
+        className={cn(CHIP_IDLE, "w-9 justify-center px-0")}
       >
         <Icon name="priority" size={16} />
-        {value}
       </button>
       <Menu
         open={open}

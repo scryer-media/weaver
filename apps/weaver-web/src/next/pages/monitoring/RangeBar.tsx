@@ -89,8 +89,9 @@ export function UsageRangeBar({
       <Segmented
         label={t("next.usage.range")}
         // Six segments are about a 320px phone's width: tighter there, and
-        // scrolled inside their own bounds if a language still runs over.
-        className="wv-xscroll min-w-0 max-w-full max-sm:[&>button]:px-1.5"
+        // scrolled inside their own bounds if a language still runs over. On
+        // a touch screen they share the whole row.
+        className="wv-xscroll min-w-0 max-w-full max-sm:[&>button]:px-1.5 wv-touch:w-full wv-touch:[&>button]:flex-1 wv-touch:[&>button]:justify-center"
         value={period}
         onChange={setPeriod}
         options={PERIODS.map((value) => ({

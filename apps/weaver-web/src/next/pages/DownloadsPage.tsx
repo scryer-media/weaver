@@ -1626,7 +1626,6 @@ export function DownloadsPage() {
                   open={phoneMenu === "sort"}
                   onOpen={(open) => setPhoneMenu(open ? "sort" : null)}
                   label={`${t("next.downloads.sortBy")} ${sortLabel}`}
-                  value={sortLabel}
                   menuLabel={t("next.downloads.sortMenu")}
                   options={SORT_OPTIONS.map((option) => ({
                     value: option.value,

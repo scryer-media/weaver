@@ -1158,7 +1158,6 @@ export function HistoryPage() {
                 open={phoneMenu === "sort"}
                 onOpen={(open) => setPhoneMenu(open ? "sort" : null)}
                 label={t(sortOption.label)}
-                value={t(sortOption.label)}
                 menuLabel={t("next.completed.sortMenu")}
                 options={SORT_OPTIONS.map((option) => ({
                   value: option.value,

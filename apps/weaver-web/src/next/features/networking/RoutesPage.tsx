@@ -276,9 +276,6 @@ export function RoutesPage({
             label={
               sortOptions.find((option) => option.value === sortValue)!.label
             }
-            value={
-              sortOptions.find((option) => option.value === sortValue)!.label
-            }
             menuLabel={t("next.networking.routes.title")}
             options={sortOptions}
             selected={sortValue}
