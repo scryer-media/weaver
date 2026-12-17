@@ -327,6 +327,34 @@ mod tests {
     }
 
     #[test]
+    fn binding_checks_preserve_credentials_across_all_attribute_alignments() {
+        let mut packet = Vec::new();
+        for length in 4..=256 {
+            let user = format!("{}:local", "x".repeat(length));
+            for (controlling, nominate) in [(false, false), (true, false), (true, true)] {
+                let tie = u64::MAX - length as u64;
+                let tx = [length as u8; 12];
+                request(
+                    &mut packet,
+                    tx,
+                    &user,
+                    PASSWORD,
+                    Some((controlling, tie)),
+                    nominate,
+                );
+                assert_eq!(transaction(&packet), Some(tx));
+                assert!(packet.len().is_multiple_of(4));
+                let decoded = authenticate(&packet, PASSWORD).unwrap();
+                assert_eq!(decoded.username, Some(user.as_str()));
+                assert_eq!(decoded.controlling, Some(controlling));
+                assert_eq!(decoded.nominate, nominate);
+                assert_eq!(decoded.tie, tie);
+                assert_eq!(decoded.priority, Some(REFLEXIVE_PRIORITY));
+            }
+        }
+    }
+
+    #[test]
     fn mapped_ipv4_and_ipv6() {
         for value in ["8.8.8.8:9000", "[2606:4700:4700::1111]:5555"] {
             let addr = value.parse().unwrap();

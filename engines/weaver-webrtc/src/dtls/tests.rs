@@ -176,6 +176,30 @@ fn missing_ems() {
 }
 
 #[test]
+fn application_plaintext_round_trips_at_every_datagram_size() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let data: Vec<_> = (0..MAX_DATAGRAM - OVERHEAD).map(|i| i as u8).collect();
+    for len in 1..=data.len() {
+        let (sender, receiver) = if len.is_multiple_of(2) {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        let mut packet = seal(sender, &data[..len]);
+        assert_eq!(packet.len(), len + OVERHEAD);
+        let mut delivered = 0;
+        receiver
+            .receive(&mut packet, now, |bytes| {
+                assert_eq!(bytes, &data[..len]);
+                delivered += 1;
+            })
+            .unwrap();
+        assert_eq!(delivered, 1);
+    }
+}
+
+#[test]
 fn encrypted_records() {
     let now = Instant::now();
     let (mut client, mut server) = pair(now);

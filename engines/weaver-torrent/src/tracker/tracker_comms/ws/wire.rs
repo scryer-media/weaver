@@ -217,6 +217,60 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
 mod tests {
     use super::*;
     #[test]
+    fn relayed_answers_preserve_every_identifier_octet_and_candidate() {
+        use weaver_webrtc::sdp::{Allowed, Description};
+        let addresses: Vec<_> = (1..=8)
+            .map(|i| {
+                let addr = if i % 2 == 0 {
+                    ([11, 0, 0, i], 5000).into()
+                } else {
+                    ([0x2600, 0, 0, 0, 0, 0, 0, u16::from(i)], 5001).into()
+                };
+                Allowed::check(addr, |_| true).unwrap()
+            })
+            .collect();
+        for byte in 0..=u8::MAX {
+            let hash = Id20::new([byte; 20]);
+            let ours = Id20::new([byte.wrapping_add(1); 20]);
+            let to = Id20::new([byte.wrapping_add(2); 20]);
+            let offer_id = Id20::new([byte.wrapping_add(3); 20]);
+            let offer = Description::local([7; 24], [8; 32], None, &[]);
+            let candidates = &addresses[..usize::from(byte) % 9];
+            let reply = OutgoingAnswer {
+                hash,
+                to,
+                offer_id,
+                description: Description::local([byte; 24], [byte; 32], Some(&offer), candidates),
+                _space: Space(None),
+            };
+            let text = answer(hash, ours, &reply, 31).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(json["left"], 31);
+            assert_eq!(id(json["to_peer_id"].as_str().unwrap()), Some(to));
+            let Some(Incoming::Signal {
+                hash: got_hash,
+                peer,
+                offer_id: got_id,
+                answer: true,
+                sdp,
+            }) = decode(&text)
+            else {
+                panic!("answer lost in relay")
+            };
+            assert_eq!((got_hash, peer, got_id), (hash, ours, offer_id));
+            let parsed = Description::parse(&sdp, true).unwrap();
+            assert_eq!(parsed.fingerprint, [byte; 32]);
+            assert!(
+                parsed
+                    .candidates
+                    .iter()
+                    .map(|c| c.address)
+                    .eq(candidates.iter().map(|a| a.addr()))
+            );
+        }
+    }
+
+    #[test]
     fn relay_is_not_an_acknowledgement() {
         let hash = [0xff; 20];
         assert_eq!(id(&binary(&hash)).unwrap().0, hash);
