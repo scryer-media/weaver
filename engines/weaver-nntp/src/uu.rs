@@ -656,7 +656,7 @@ impl UuDecoder {
 #[inline]
 fn decode_kernel(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTES]) {
     // Exactly one of the four blocks below survives `cfg` on any given target.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if dispatch_x86_ssse3() {
             // SAFETY: the dispatcher returned true only after detecting SSSE3.
@@ -682,7 +682,12 @@ fn decode_kernel(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTE
         }
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         decode_kernel_scalar(input, output);
     }
@@ -710,7 +715,7 @@ fn decode_kernel_scalar(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERN
 
 // Resolve the x86 tier once per process rather than once per line, the same
 // shape the yEnc dispatcher uses.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 fn dispatch_x86_ssse3() -> bool {
     use std::sync::OnceLock;
@@ -725,9 +730,12 @@ fn dispatch_x86_ssse3() -> bool {
 // into 12-bit halves, `madd` folds those into a 24-bit group, and one shuffle
 // pulls the three bytes out of each 32-bit lane in big-endian order. uuencode
 // needs no lookup table in front of it because its alphabet is contiguous.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "ssse3")]
 unsafe fn decode_kernel_ssse3(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTES]) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     unsafe {
@@ -1649,7 +1657,7 @@ mod tests {
     fn kernels_under_test() -> Vec<LabelledKernel> {
         let mut kernels: Vec<LabelledKernel> = vec![("dispatched", decode_kernel)];
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if is_x86_feature_detected!("ssse3") {
             fn ssse3(input: &[u8; UU_KERNEL_CHARS], output: &mut [u8; UU_KERNEL_BYTES]) {
                 // SAFETY: guarded by the detection check above.
@@ -1705,7 +1713,7 @@ mod tests {
         #[cfg(target_arch = "arm")]
         eprintln!("uu kernels under test: {labels:?}");
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         assert_eq!(
             labels.contains(&"ssse3"),
             dispatch_x86_ssse3(),

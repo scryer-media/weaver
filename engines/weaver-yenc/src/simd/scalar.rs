@@ -292,7 +292,12 @@ pub(super) fn decode_scalar_step(
 // the two bounds tests (the run length is fixed up front). This is the shape
 // of rapidyenc's scalar tail (decoder.cc:13-146) for the common byte.
 #[cfg_attr(
-    not(any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "arm")),
+    not(any(
+        target_arch = "aarch64",
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm"
+    )),
     allow(dead_code)
 )]
 #[inline(always)]

@@ -987,7 +987,7 @@ pub fn cpu_has_aes_acceleration() -> bool {
 }
 
 fn detect_cpu_aes_acceleration() -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         std::arch::is_x86_feature_detected!("aes")
     }
@@ -1008,6 +1008,7 @@ fn detect_cpu_aes_acceleration() -> bool {
         features & BOTH == BOTH
     }
     #[cfg(not(any(
+        target_arch = "x86",
         target_arch = "x86_64",
         target_arch = "aarch64",
         all(target_arch = "arm", target_os = "android")

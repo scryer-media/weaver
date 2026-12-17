@@ -173,19 +173,19 @@ fn detect_physical_cores() -> Option<usize> {
 
 fn detect_simd() -> SimdSupport {
     SimdSupport {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         sse42: std::arch::is_x86_feature_detected!("sse4.2"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         sse42: false,
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         avx2: std::arch::is_x86_feature_detected!("avx2"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         avx2: false,
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         avx512: std::arch::is_x86_feature_detected!("avx512f"),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         avx512: false,
 
         #[cfg(target_arch = "aarch64")]

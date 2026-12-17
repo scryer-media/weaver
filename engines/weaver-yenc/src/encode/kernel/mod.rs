@@ -67,20 +67,27 @@ mod tables;
 
 #[cfg(target_arch = "arm")]
 mod arm;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx2;
 #[cfg(target_arch = "x86_64")]
 mod avx512vbmi2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod sse2;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod ssse3;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86_common;
+
+// The x86 intrinsics module for this target, so the SSE and AVX tiers
+// compile unchanged for 32-bit and 64-bit x86.
+#[cfg(target_arch = "x86")]
+use std::arch::x86 as x86_arch;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64 as x86_arch;
 
 #[cfg(test)]
 mod tests;
@@ -247,7 +254,7 @@ impl fmt::Display for EncoderTier {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn x86_supported(tier: EncoderTier) -> bool {
     use std::arch::is_x86_feature_detected as has;
     match tier {
@@ -257,6 +264,10 @@ fn x86_supported(tier: EncoderTier) -> bool {
         EncoderTier::Avx2 => {
             has!("avx2") && has!("bmi1") && has!("bmi2") && has!("popcnt") && has!("lzcnt")
         }
+        // The AVX-512 tier is built for x86-64 only.
+        #[cfg(target_arch = "x86")]
+        EncoderTier::Avx512Vbmi2 => false,
+        #[cfg(target_arch = "x86_64")]
         EncoderTier::Avx512Vbmi2 => {
             has!("avx512vbmi2")
                 && has!("avx512vl")
@@ -272,7 +283,7 @@ fn x86_supported(tier: EncoderTier) -> bool {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 fn x86_supported(_tier: EncoderTier) -> bool {
     false
 }
@@ -309,23 +320,26 @@ fn raw_fn(tier: EncoderTier) -> Option<RawEncodeFn> {
         EncoderTier::Neon => Some(arm::encode_raw as RawEncodeFn),
         #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
         EncoderTier::Neon => None,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         EncoderTier::Sse2 => Some(sse2::encode_raw as RawEncodeFn),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         EncoderTier::Sse2 => None,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         EncoderTier::Ssse3 => Some(ssse3::encode_raw as RawEncodeFn),
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         EncoderTier::Avx => Some(avx::encode_raw as RawEncodeFn),
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         EncoderTier::Ssse3 | EncoderTier::Avx => None,
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         EncoderTier::Avx2 => Some(avx2::encode_raw as RawEncodeFn),
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        EncoderTier::Avx2 => None,
         #[cfg(target_arch = "x86_64")]
         // The tier's loop for this CPU, chosen once (see `encode_fn`).
         EncoderTier::Avx512Vbmi2 => Some(avx512vbmi2::encode_fn()),
+        // The AVX-512 tier is built for x86-64 only.
         #[cfg(not(target_arch = "x86_64"))]
-        EncoderTier::Avx2 | EncoderTier::Avx512Vbmi2 => None,
+        EncoderTier::Avx512Vbmi2 => None,
     }
 }
 

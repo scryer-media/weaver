@@ -34,6 +34,13 @@ pub mod segment;
 pub mod simd;
 pub mod types;
 
+// The x86 intrinsics module for this target, so the SSE and AVX kernels
+// compile unchanged for 32-bit and 64-bit x86.
+#[cfg(target_arch = "x86")]
+pub(crate) use std::arch::x86 as x86_arch;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use std::arch::x86_64 as x86_arch;
+
 // Convenience re-exports.
 pub use crc::{Crc32Combine, crc32_combine};
 pub use decode::{

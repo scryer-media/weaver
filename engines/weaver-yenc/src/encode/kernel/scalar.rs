@@ -22,6 +22,13 @@ use super::tables::{END_ENC, START_ENC};
 // Lines shorter than this skip the SIMD main loop entirely and run the scalar
 // encoder (rapidyenc src/encoder_common.h:25-28). A tier frame must keep it:
 // rapidyenc's output for these sizes comes from `do_encode_generic`.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 pub(super) const SIMD_MIN_LINE_SIZE: usize = 12;
 
 // Write one byte and advance the cursor.
@@ -319,6 +326,13 @@ unsafe fn fix_trailing_whitespace(dst: *mut u8, p: &mut *mut u8, col: &mut isize
 // # Safety
 //
 // The `RawEncodeFn` contract, with `len >= 1`.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[inline(never)]
 unsafe fn encode_short_lines(
     line_size: usize,
@@ -352,6 +366,13 @@ unsafe fn encode_short_lines(
 // The `RawEncodeFn` contract, and the main loop must keep it: `consumed <=
 // len`, every byte it reports written initialised, and no write outside the
 // budget above.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[inline(always)]
 pub(super) unsafe fn encode_simd_frame<F>(
     line_size: usize,
@@ -389,6 +410,13 @@ where
 // initialised, and `start + written >= 1` whenever `is_end` may look back at
 // the last written byte (true whenever `len >= 1`: either the main loop wrote
 // something or the tail will).
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) unsafe fn encode_tail(

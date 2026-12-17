@@ -20,7 +20,7 @@ fn scalar_body_with_state(
     (output, state)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn sse2_block_with_state(
     input: &[u8],
     initial_state: DecoderState,
@@ -50,7 +50,7 @@ unsafe fn sse2_block_with_state(
     Some((output, state))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn ssse3_block_with_state(
     input: &[u8],
     initial_state: DecoderState,
@@ -84,7 +84,7 @@ unsafe fn ssse3_block_with_state(
     Some((output, state))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn sse41_block_with_state(
     input: &[u8],
     initial_state: DecoderState,
@@ -118,7 +118,7 @@ unsafe fn sse41_block_with_state(
     Some((output, state))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn avx_block_with_state(
     input: &[u8],
     initial_state: DecoderState,
@@ -156,7 +156,7 @@ unsafe fn avx_block_with_state(
     Some((output, state))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn avx2_block_with_state(
     input: &[u8],
     initial_state: DecoderState,
@@ -217,7 +217,7 @@ unsafe fn avx512_vbmi2_block_with_state(
     Some((output, state))
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 unsafe fn assert_x86_blocks_produce(
     input: &[u8; 64],
     initial_state: DecoderState,
@@ -252,6 +252,7 @@ unsafe fn assert_x86_blocks_produce(
     check("avx2", unsafe {
         avx2_block_with_state(input, initial_state, dot_unstuffing)
     });
+    #[cfg(target_arch = "x86_64")]
     check("avx512-vbmi2", unsafe {
         avx512_vbmi2_block_with_state(input, initial_state, dot_unstuffing)
     });
@@ -557,7 +558,7 @@ fn body_kernel_reports_trailing_escape() {
     assert!(matches!(result, Err(YencError::MalformedEscape(2))));
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn fix_eq_mask_keeps_alternating_escape_starts() {
     assert_eq!(fix_eq_mask(0b1111, 0b11110), 0b0101);
@@ -565,7 +566,7 @@ fn fix_eq_mask_keeps_alternating_escape_starts() {
     assert_eq!(fix_eq_mask(0b1010, 0b10100), 0b1010);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_dispatch_guardrails_match_reference_model_lists() {
     for model in [
@@ -584,14 +585,14 @@ fn x86_dispatch_guardrails_match_reference_model_lists() {
     assert!(!x86_family_model_prefers_ssse3_over_sse41(6, 0x3c));
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_cpu_family_model_uses_extended_amd_family_bits() {
     let eax = (0xf << 8) | (0x5 << 20);
     assert_eq!(x86_cpu_family_model_from_eax(eax), (0x5f, 0));
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_blocks_consume_clean_window() {
     let input = [b'A'; 64];
@@ -608,7 +609,7 @@ fn x86_blocks_consume_clean_window() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_blocks_carry_trailing_escape() {
     let mut input = [b'A'; 64];
@@ -626,7 +627,7 @@ fn x86_blocks_carry_trailing_escape() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_blocks_carry_line_start_trailing_escape() {
     let mut input = [b'A'; 64];
@@ -646,7 +647,7 @@ fn x86_blocks_carry_line_start_trailing_escape() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_blocks_carry_line_start_trailing_dot() {
     let mut input = [b'A'; 64];
@@ -666,7 +667,7 @@ fn x86_blocks_carry_line_start_trailing_dot() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn x86_blocks_decode_entry_escape_carry() {
     let input = [b'C'; 64];
@@ -684,7 +685,7 @@ fn x86_blocks_decode_entry_escape_carry() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx2_block_compacts_escapes_and_line_breaks() {
     let mut input = [b'A'; 64];
@@ -710,7 +711,7 @@ fn avx2_block_compacts_escapes_and_line_breaks() {
     assert_eq!(avx_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse2_block_compacts_escapes_and_line_breaks() {
     let mut input = [b'A'; 64];
@@ -736,7 +737,7 @@ fn sse2_block_compacts_escapes_and_line_breaks() {
     assert_eq!(sse_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse2_block_handles_dot_stuffed_line_start() {
     let mut input = [b'A'; 64];
@@ -758,7 +759,7 @@ fn sse2_block_handles_dot_stuffed_line_start() {
     assert_eq!(sse_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse2_block_preserves_trailing_cr_state() {
     let mut input = [b'A'; 64];
@@ -775,7 +776,7 @@ fn sse2_block_preserves_trailing_cr_state() {
     assert_eq!(sse_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn ssse3_block_compacts_escapes_and_line_breaks() {
     let mut input = [b'A'; 64];
@@ -801,7 +802,7 @@ fn ssse3_block_compacts_escapes_and_line_breaks() {
     assert_eq!(ssse3_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn ssse3_block_handles_dot_stuffed_line_start() {
     let mut input = [b'A'; 64];
@@ -823,7 +824,7 @@ fn ssse3_block_handles_dot_stuffed_line_start() {
     assert_eq!(ssse3_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn ssse3_block_preserves_trailing_cr_state() {
     let mut input = [b'A'; 64];
@@ -840,7 +841,7 @@ fn ssse3_block_preserves_trailing_cr_state() {
     assert_eq!(ssse3_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse41_block_compacts_escapes_and_line_breaks() {
     let mut input = [b'A'; 64];
@@ -866,7 +867,7 @@ fn sse41_block_compacts_escapes_and_line_breaks() {
     assert_eq!(sse41_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse41_block_handles_dot_stuffed_line_start() {
     let mut input = [b'A'; 64];
@@ -888,7 +889,7 @@ fn sse41_block_handles_dot_stuffed_line_start() {
     assert_eq!(sse41_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn sse41_block_preserves_trailing_cr_state() {
     let mut input = [b'A'; 64];
@@ -905,7 +906,7 @@ fn sse41_block_preserves_trailing_cr_state() {
     assert_eq!(sse41_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx_block_compacts_escapes_and_line_breaks() {
     let mut input = [b'A'; 64];
@@ -931,7 +932,7 @@ fn avx_block_compacts_escapes_and_line_breaks() {
     assert_eq!(avx_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx_block_handles_dot_stuffed_line_start() {
     let mut input = [b'A'; 64];
@@ -953,7 +954,7 @@ fn avx_block_handles_dot_stuffed_line_start() {
     assert_eq!(avx_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx_block_preserves_trailing_cr_state() {
     let mut input = [b'A'; 64];
@@ -970,7 +971,7 @@ fn avx_block_preserves_trailing_cr_state() {
     assert_eq!(avx_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx2_block_handles_dot_stuffed_line_start() {
     let mut input = [b'A'; 64];
@@ -992,7 +993,7 @@ fn avx2_block_handles_dot_stuffed_line_start() {
     assert_eq!(avx_state, scalar_state);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn avx2_block_preserves_trailing_cr_state() {
     let mut input = [b'A'; 64];
@@ -1634,7 +1635,7 @@ fn dispatch_kernel_handles_boundary_specials_like_scalar() {
 // Diagnostic (run with `--ignored --nocapture`): dumps the first byte
 // where the AVX2 kernel diverges from the scalar oracle across the same
 // boundary corpus, with surrounding context, to pinpoint port bugs.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 #[ignore = "diagnostic; run explicitly"]
 fn dump_avx2_divergence() {
@@ -1683,7 +1684,7 @@ fn dump_avx2_divergence() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 #[ignore = "requires an AVX2 CPU or Intel SDE"]
 fn avx2_active_kernel_required_matches_scalar() {
@@ -1828,7 +1829,7 @@ fn vbmi2_active_kernel_required_matches_scalar() {
     eprintln!("{VBMI2_TRIPWIRE_ACTIVE}");
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[test]
 fn forced_tier_kernels_match_scalar_with_line_hints() {
     // Every x86 tier kernel (not just the one dispatch picks on this
@@ -1867,6 +1868,7 @@ fn forced_tier_kernels_match_scalar_with_line_hints() {
             is_x86_feature_detected!("avx2"),
             decode_kernel_avx2 as KernelFn,
         ),
+        #[cfg(target_arch = "x86_64")]
         (
             "avx512-vbmi2",
             vbmi2_tier_available(),
@@ -2426,7 +2428,7 @@ type TierKernelFn = unsafe fn(
 // the x86 legs compile (and stay meaningful under SDE/Rosetta/CI) on a machine
 // that can only run the NEON leg, and vice versa.
 fn forced_tier_kernels() -> Vec<(&'static str, bool, TierKernelFn)> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         vec![
             (
@@ -2457,6 +2459,7 @@ fn forced_tier_kernels() -> Vec<(&'static str, bool, TierKernelFn)> {
                 is_x86_feature_detected!("avx2"),
                 decode_kernel_avx2 as TierKernelFn,
             ),
+            #[cfg(target_arch = "x86_64")]
             (
                 "avx512-vbmi2",
                 vbmi2_tier_available(),
@@ -2476,7 +2479,12 @@ fn forced_tier_kernels() -> Vec<(&'static str, bool, TierKernelFn)> {
             decode_kernel_neon as TierKernelFn,
         )]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         Vec::new()
     }

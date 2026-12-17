@@ -271,7 +271,7 @@ fn the_operators_bans_are_refused_past_the_bound() {
     let refused = Err(TooManyBans {
         limit: MAX_OPERATOR_BANS,
     });
-    let two = [ip(usize::MAX >> 40), ip((usize::MAX >> 40) - 256)];
+    let two = [ip(0xFF_FFFF), ip(0xFF_FFFF - 256)];
     assert_eq!(bans.operator_room(&two), refused);
     assert_eq!(bans.operator_room(&[two[0], two[0], first[0]]), Ok(()));
     let held = bans.held();

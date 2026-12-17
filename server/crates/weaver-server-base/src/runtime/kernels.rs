@@ -161,6 +161,11 @@ fn yenc_decode_ladder() -> Vec<&'static str> {
             SCALAR,
         ]
     }
+    // 32-bit x86 has no AVX-512 tier.
+    #[cfg(target_arch = "x86")]
+    {
+        vec!["AVX2", "AVX", "SSE4.1", "SSSE3", "SSE2", SCALAR]
+    }
     #[cfg(target_arch = "aarch64")]
     {
         vec!["NEON"]
@@ -169,7 +174,12 @@ fn yenc_decode_ladder() -> Vec<&'static str> {
     {
         vec!["NEON", SCALAR]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         vec![SCALAR]
     }
@@ -214,7 +224,11 @@ fn crc_ladder() -> Vec<&'static str> {
     {
         vec![CRC_PMULL_SHA3, CRC_PMULL, CRC_TABLES]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "x86")]
+    {
+        vec![CRC_PCLMUL_128, CRC_TABLES]
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")))]
     {
         vec![CRC_TABLES]
     }
@@ -256,6 +270,13 @@ fn crc_kernel(read_env: bool) -> &'static str {
             return CRC_VPCLMUL_256;
         }
         if pclmul {
+            return CRC_PCLMUL_128;
+        }
+    }
+    // 32-bit x86 has the one PCLMULQDQ tier.
+    #[cfg(target_arch = "x86")]
+    {
+        if is_x86_feature_detected!("sse4.1") && is_x86_feature_detected!("pclmulqdq") {
             return CRC_PCLMUL_128;
         }
     }
@@ -444,7 +465,12 @@ fn md5_ladder() -> Vec<&'static str> {
     {
         vec!["NEON × 8 lanes"]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // 32-bit x86 has no AVX-512 kernel.
+    #[cfg(target_arch = "x86")]
+    {
+        vec!["AVX2 × 8 lanes", "SSE2 × 4 lanes", SCALAR]
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")))]
     {
         vec![SCALAR]
     }
@@ -454,9 +480,9 @@ fn md5_kernel(_read_env: bool) -> &'static str {
     match par2_rs::md5_simd::max_lanes() {
         #[cfg(target_arch = "x86_64")]
         32 => "AVX-512 × 32 lanes",
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         8 => "AVX2 × 8 lanes",
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         4 => "SSE2 × 4 lanes",
         // Two 4-lane NEON sets per pass.
         #[cfg(target_arch = "aarch64")]
@@ -539,7 +565,7 @@ fn sha1_kernel(_read_env: bool) -> &'static str {
 // --- AES (RAR decryption) ------------------------------------------------
 
 fn aes_ladder() -> Vec<&'static str> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         vec!["AES-NI", "VPAES SSSE3", "Constant-time software"]
     }
@@ -551,7 +577,12 @@ fn aes_ladder() -> Vec<&'static str> {
     {
         vec!["ARMv8 AES", "VPAES NEON", "Constant-time software"]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         vec!["Constant-time software"]
     }
@@ -560,7 +591,7 @@ fn aes_ladder() -> Vec<&'static str> {
 // AWS-LC's own CPU capability dispatch: the hardware AES instructions, then
 // the vector-permutation AES, then its constant-time software AES.
 fn aes_kernel(_read_env: bool) -> &'static str {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("aes") {
             "AES-NI"
@@ -591,7 +622,12 @@ fn aes_kernel(_read_env: bool) -> &'static str {
             "VPAES NEON"
         }
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         "Constant-time software"
     }
