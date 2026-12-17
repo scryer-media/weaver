@@ -2185,7 +2185,26 @@ fn networking_renders_leg_egress_pool_and_tunnel_families() {
         &rendered,
         "weaver_tunnel_session_prepares_total",
         "kind",
-        &["http3_connect", "ssh", "wireguard"],
+        &["http3_connect", "ssh", "wireguard", "i2p"],
+    );
+    assert_label_set(
+        &rendered,
+        "weaver_tunnel_session_retirements_total",
+        "kind",
+        &["http3_connect", "ssh", "wireguard", "i2p"],
+    );
+    assert_label_set(
+        &rendered,
+        "weaver_tunnel_streams_total",
+        "kind",
+        &[
+            "http_connect",
+            "http3_connect",
+            "socks5",
+            "ssh",
+            "wireguard",
+            "i2p",
+        ],
     );
     assert_label_set(
         &rendered,

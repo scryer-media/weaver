@@ -29,7 +29,7 @@ mod sockets;
 mod socks5_udp;
 pub use buffers::{USENET_SEND_BYTES, set_usenet_receive_bytes, socket_buffers};
 pub use inbound::{
-    Inbound, InboundListener, LISTEN_BACKLOG, PortForwarding, PortMapping, gateway_of,
+    Inbound, InboundListener, LISTEN_BACKLOG, PeerIdentity, PortForwarding, PortMapping, gateway_of,
 };
 pub use sockets::{
     Demand, Refused, SIDE_CLASSES, SIDES, SessionSockets, SocketBudget, SocketClass, SocketDivider,
@@ -1929,6 +1929,8 @@ impl Dialer for SessionHop {
         // may retire it only when every channel on the canonical path is idle.
         self.retire_idle().await;
     }
+    // False when the session is busy, or its leg keeps it.
+    //
     // What the session keeps open for later is not activity: a kept
     // connection lets the session's activity go while it is kept, so it never
     // holds up a session that would otherwise retire. It is closed only when
@@ -1936,10 +1938,14 @@ impl Dialer for SessionHop {
     async fn retire_idle(&self) -> bool {
         if let Ok(_activity) = self.activity.try_write() {
             self.sockets.keeper().cut();
+            // A leg that keeps its session keeps it on this hop: the hop's
+            // identity and capacity stay with it.
+            if !self.provider.retire_unused().await {
+                return false;
+            }
             if let Some(kind) = self.provider.kind() {
                 crate::metrics::record_session_retirement(kind);
             }
-            self.provider.retire().await;
             identity::release(self);
             self.capacity.release();
             true
