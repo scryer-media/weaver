@@ -139,7 +139,7 @@ fn selection(
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 fn env_is(read_env: bool, name: &str, value: &str) -> bool {
     read_env && std::env::var_os(name).is_some_and(|set| set == value)
 }
@@ -224,9 +224,10 @@ fn crc_ladder() -> Vec<&'static str> {
     {
         vec![CRC_PMULL_SHA3, CRC_PMULL, CRC_TABLES]
     }
+    // 32-bit x86 has no AVX-512 tier.
     #[cfg(target_arch = "x86")]
     {
-        vec![CRC_PCLMUL_128, CRC_TABLES]
+        vec![CRC_VPCLMUL_256, CRC_PCLMUL_128, CRC_TABLES]
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86")))]
     {
@@ -239,7 +240,7 @@ fn crc_turbo_kernel() -> &'static str {
     match crc_turbo::get_calculator_target(crc_turbo::CrcAlgorithm::Crc32IsoHdlc).as_str() {
         "x86_64-avx512-vpclmulqdq" => CRC_VPCLMUL_512,
         "x86_64-avx512-pclmulqdq" => CRC_PCLMUL_512,
-        "x86_64-avx2-vpclmulqdq" => CRC_VPCLMUL_256,
+        "x86_64-avx2-vpclmulqdq" | "x86-avx2-vpclmulqdq" => CRC_VPCLMUL_256,
         "x86_64-sse-pclmulqdq" | "x86-sse-pclmulqdq" => CRC_PCLMUL_128,
         "aarch64-neon-pmull-sha3" => CRC_PMULL_SHA3,
         "aarch64-neon-pmull" => CRC_PMULL,
@@ -273,10 +274,13 @@ fn crc_kernel(read_env: bool) -> &'static str {
             return CRC_PCLMUL_128;
         }
     }
-    // 32-bit x86 has the one PCLMULQDQ tier.
     #[cfg(target_arch = "x86")]
     {
-        if is_x86_feature_detected!("sse4.1") && is_x86_feature_detected!("pclmulqdq") {
+        let pclmul = is_x86_feature_detected!("sse4.1") && is_x86_feature_detected!("pclmulqdq");
+        if pclmul && is_x86_feature_detected!("vpclmulqdq") && is_x86_feature_detected!("avx2") {
+            return CRC_VPCLMUL_256;
+        }
+        if pclmul {
             return CRC_PCLMUL_128;
         }
     }
@@ -300,23 +304,23 @@ fn crc_kernel(read_env: bool) -> &'static str {
 const GF_XOR_JIT: &str = "XOR-JIT AVX2";
 #[cfg(target_arch = "x86_64")]
 const GF_FOLDED_GFNI_512: &str = "Folded GFNI AVX-512";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_FOLDED_GFNI_256: &str = "Folded GFNI AVX2";
 #[cfg(target_arch = "x86_64")]
 const GF_FOLDED_SHUFFLE_512: &str = "Folded shuffle AVX-512";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_FOLDED_SHUFFLE_256: &str = "Folded shuffle AVX2";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_FOLDED_SHUFFLE_128: &str = "Folded shuffle SSSE3";
 #[cfg(target_arch = "x86_64")]
 const GF_GFNI_512: &str = "GFNI AVX-512";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_GFNI_256: &str = "GFNI AVX2";
 #[cfg(target_arch = "x86_64")]
 const GF_SHUFFLE_512: &str = "Shuffle AVX-512";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_SHUFFLE_256: &str = "Shuffle AVX2";
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const GF_SHUFFLE_128: &str = "Shuffle SSSE3";
 #[cfg(target_arch = "aarch64")]
 const GF_PMULL_SHA3: &str = "PMULL + SHA3";
@@ -338,11 +342,21 @@ fn gf16_repair_ladder() -> Vec<&'static str> {
             SCALAR,
         ]
     }
+    // 32-bit x86 has neither the XOR-JIT nor the AVX-512 kernels.
+    #[cfg(target_arch = "x86")]
+    {
+        vec![
+            GF_FOLDED_GFNI_256,
+            GF_FOLDED_SHUFFLE_256,
+            GF_FOLDED_SHUFFLE_128,
+            SCALAR,
+        ]
+    }
     #[cfg(target_arch = "aarch64")]
     {
         vec![GF_PMULL_SHA3, GF_PMULL, GF_NEON_SHUFFLE]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         vec![SCALAR]
     }
@@ -384,6 +398,24 @@ fn gf16_repair_kernel(read_env: bool) -> &'static str {
     }
 }
 
+// 32-bit x86 repair: the folded controller, as on x86-64 without the XOR-JIT
+// and the AVX-512 kernels.
+#[cfg(target_arch = "x86")]
+fn gf16_repair_kernel(read_env: bool) -> &'static str {
+    if !par2_rs::gf_simd::altmap_supported() {
+        return SCALAR;
+    }
+    let wide = is_x86_feature_detected!("avx2")
+        && !(env_is(read_env, "WEAVER_GF16_ALTMAP_SSE", "1") && is_x86_feature_detected!("ssse3"));
+    if !wide {
+        GF_FOLDED_SHUFFLE_128
+    } else if is_x86_feature_detected!("gfni") {
+        GF_FOLDED_GFNI_256
+    } else {
+        GF_FOLDED_SHUFFLE_256
+    }
+}
+
 // aarch64 repair batches multiply through PMULL once a group has more than
 // three inputs, unless `WEAVER_GF16_CLMUL_BATCH=0` keeps the NEON shuffle.
 #[cfg(target_arch = "aarch64")]
@@ -397,7 +429,7 @@ fn gf16_repair_kernel(read_env: bool) -> &'static str {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 fn gf16_repair_kernel(_read_env: bool) -> &'static str {
     SCALAR
 }
@@ -414,11 +446,15 @@ fn gf16_region_ladder() -> Vec<&'static str> {
             SCALAR,
         ]
     }
+    #[cfg(target_arch = "x86")]
+    {
+        vec![GF_GFNI_256, GF_SHUFFLE_256, GF_SHUFFLE_128, SCALAR]
+    }
     #[cfg(target_arch = "aarch64")]
     {
         vec![GF_NEON_SHUFFLE]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         vec![SCALAR]
     }
@@ -444,11 +480,23 @@ fn gf16_region_kernel(_read_env: bool) -> &'static str {
             SCALAR
         }
     }
+    #[cfg(target_arch = "x86")]
+    {
+        if is_x86_feature_detected!("gfni") && is_x86_feature_detected!("avx2") {
+            GF_GFNI_256
+        } else if is_x86_feature_detected!("avx2") {
+            GF_SHUFFLE_256
+        } else if is_x86_feature_detected!("ssse3") {
+            GF_SHUFFLE_128
+        } else {
+            SCALAR
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     {
         GF_NEON_SHUFFLE
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         SCALAR
     }
@@ -497,7 +545,7 @@ const SHA1_HW_ENV: &str = "UNRAR_RS_SHA1_HW";
 const SHA1_X86_ENV: &str = "UNRAR_RS_SHA1_X86";
 
 fn sha1_ladder() -> Vec<&'static str> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         vec!["SHA-NI", "SSSE3", "AVX2", SCALAR]
     }
@@ -505,7 +553,7 @@ fn sha1_ladder() -> Vec<&'static str> {
     {
         vec!["ARMv8 SHA", SCALAR]
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
         vec![SCALAR]
     }
@@ -513,7 +561,7 @@ fn sha1_ladder() -> Vec<&'static str> {
 
 // SHA-NI first; without it the measured-faster SSSE3 kernel ahead of AVX2.
 // `UNRAR_RS_SHA1_X86` names a vector tier (or `0`) and stands SHA-NI down.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn sha1_kernel(read_env: bool) -> &'static str {
     let hw_off = env_is(read_env, SHA1_HW_ENV, "0");
     let forced = if read_env {
@@ -557,7 +605,7 @@ fn sha1_kernel(read_env: bool) -> &'static str {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
 fn sha1_kernel(_read_env: bool) -> &'static str {
     SCALAR
 }
