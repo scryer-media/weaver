@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! One owner for a route, identity, storage and verified router records.
+use crate::{
+    Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore, SourceId,
+    bootstrap::{self, Failure, Signer},
+    budget::{self, Budget},
+    directory::{self, Directory},
+    recovery::{self, Recovery, Running},
+    tcp::{self, Entropy, Limits, Link, Tcp, worker::Workers},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+
+const MIN_KNOWN: usize = 50;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Budget(#[from] budget::Error),
+    #[error(transparent)]
+    Storage(#[from] recovery::Error),
+    #[error(transparent)]
+    Bootstrap(#[from] bootstrap::Error),
+    #[error(transparent)]
+    Directory(#[from] directory::Error),
+    #[error(transparent)]
+    Link(#[from] tcp::Error),
+    #[error("router route unavailable or changed")]
+    Route,
+    #[error("unavailable router")]
+    Unknown,
+    #[error("invalid clock")]
+    Clock,
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Router {
+    net: Arc<dyn RouterNet>,
+    port: Arc<dyn Bootstrap>,
+    recovery: Recovery,
+    workers: Arc<Workers>,
+    budget: Budget,
+}
+
+pub struct Active<'a> {
+    owner: &'a mut Router,
+    caps: watch::Receiver<Capabilities>,
+    generation: Generation,
+    run: Running,
+    directory: Directory,
+    tcp: Tcp,
+    retry: Retry,
+}
+
+#[derive(Default)]
+struct Retry {
+    at: Option<Instant>,
+    failures: u8,
+    complete: bool,
+}
+
+impl Retry {
+    fn failed(&mut self, now: Instant) {
+        let backoff = Duration::from_secs((30u64 << self.failures.min(6)).min(1800));
+        self.at = now.checked_add(backoff);
+        self.failures = self.failures.saturating_add(1);
+    }
+}
+
+#[derive(Debug)]
+pub enum Seed {
+    Ready,
+    Waiting(Instant),
+    Imported {
+        added: usize,
+        single_source: bool,
+        failures: Vec<(SourceId, Failure)>,
+    },
+}
+
+fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result<()> {
+    let current = caps.borrow();
+    if current.route.is_none() || current.generation != generation || caps.has_changed().is_err() {
+        return Err(Error::Route);
+    }
+    Ok(())
+}
+
+impl Router {
+    pub fn new(
+        net: Arc<dyn RouterNet>,
+        port: Arc<dyn Bootstrap>,
+        store: Arc<dyn RouterStore>,
+        budget: Budget,
+    ) -> Result<Self> {
+        let workers = Arc::new(Workers::new(budget.clone())?);
+        let recovery = Recovery::new(store, budget.clone(), workers.clone());
+        Ok(Self {
+            net,
+            port,
+            recovery,
+            workers,
+            budget,
+        })
+    }
+
+    /// Start hidden. No listener or bootstrap fetch happens implicitly.
+    /// A second start, including a reset, needs the prior run to end.
+    pub async fn start(
+        &mut self,
+        env: &mut impl Env,
+        limits: Limits,
+        reset: bool,
+    ) -> Result<Active<'_>> {
+        let caps = self.net.capabilities();
+        let initial = caps.borrow().clone();
+        let generation = initial.generation;
+        let key = initial.route.ok_or(Error::Route)?;
+        let mut directory = Directory::new(self.budget.clone())?;
+        let mut run = self.recovery.start(env, caps.clone(), None, reset).await?;
+        check(&caps, generation)?;
+        run.restore(&mut directory, env).await?;
+        check(&caps, generation)?;
+        let tcp = Tcp::with_workers(
+            self.net.clone(),
+            key,
+            env,
+            (self.budget.clone(), self.workers.clone()),
+            limits,
+            run.local(),
+            run.static_key()?,
+        )
+        .await?;
+        check(&caps, generation)?;
+        Ok(Active {
+            owner: self,
+            caps,
+            generation,
+            run,
+            directory,
+            tcp,
+            retry: Retry::default(),
+        })
+    }
+}
+
+impl Active<'_> {
+    pub fn hash(&self) -> RouterHash {
+        self.tcp.hash()
+    }
+    pub fn known(&self) -> usize {
+        self.directory.len()
+    }
+    pub fn generation(&self) -> Generation {
+        self.generation
+    }
+    pub fn directory(&mut self) -> &mut Directory {
+        &mut self.directory
+    }
+
+    pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {
+        check(&self.caps, self.generation)?;
+        self.run.clear(&mut self.directory, scope).await?;
+        if matches!(scope, recovery::Clear::Routers) {
+            self.retry = Retry::default();
+        }
+        Ok(())
+    }
+
+    pub async fn seed(&mut self, env: &impl Env, signers: &[Signer]) -> Result<Seed> {
+        check(&self.caps, self.generation)?;
+        let now_ms = env
+            .wall()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Clock)?
+            .as_millis()
+            .try_into()
+            .map_err(|_| Error::Clock)?;
+        self.directory.expire(now_ms);
+        if self.directory.len() >= MIN_KNOWN || (self.retry.complete && !self.directory.is_empty())
+        {
+            return Ok(Seed::Ready);
+        }
+        if let Some(at) = self.retry.at
+            && at > env.now()
+        {
+            return Ok(Seed::Waiting(at));
+        }
+        let fetched = bootstrap::fetch(
+            self.owner.net.as_ref(),
+            self.owner.port.as_ref(),
+            signers,
+            &self.owner.workers,
+            &self.owner.budget,
+            now_ms,
+        )
+        .await;
+        check(&self.caps, self.generation)?;
+        let mut batch = match fetched {
+            Ok(batch) if batch.generation == self.generation => batch.value,
+            Ok(_) | Err(bootstrap::Error::Route) => return Err(Error::Route),
+            Err(error) => {
+                if matches!(error, bootstrap::Error::Failed(_)) {
+                    self.retry.failed(env.now())
+                }
+                return Err(error.into());
+            }
+        };
+        let single_source = batch.single_source;
+        let failures = std::mem::take(&mut batch.failures);
+        let mut added = Ok(0);
+        batch.apply(|record| {
+            if let Ok(count) = added {
+                added = self
+                    .directory
+                    .bootstrap(record)
+                    .map(|changed| count + usize::from(changed));
+            }
+        });
+        let added = added?;
+        check(&self.caps, self.generation)?;
+        self.retry.complete = true;
+        Ok(Seed::Imported {
+            added,
+            single_source,
+            failures,
+        })
+    }
+
+    pub async fn connect(
+        &self,
+        env: &impl Env,
+        peer: RouterHash,
+        entropy: Entropy,
+    ) -> Result<Link> {
+        check(&self.caps, self.generation)?;
+        let target = self.directory.get(&peer).ok_or(Error::Unknown)?;
+        Ok(self.tcp.connect_verified(env, target, entropy).await?)
+    }
+
+    pub async fn save_due(&mut self, env: &impl Env) -> Result<()> {
+        check(&self.caps, self.generation)?;
+        self.run.save_due(&mut self.directory, env).await?;
+        Ok(())
+    }
+
+    pub async fn shutdown(mut self, env: &impl Env) -> Result<()> {
+        self.run.shutdown(&mut self.directory, env).await?;
+        Ok(())
+    }
+}

@@ -8,11 +8,11 @@ mod handshake;
 mod link;
 #[cfg(test)]
 mod pipe;
-mod record;
+pub(crate) mod record;
 #[cfg(test)]
 mod tests;
 mod traffic;
-mod worker;
+pub mod worker;
 
 pub use handshake::{Accepted, Entropy, Incoming};
 pub use link::Link;
@@ -144,7 +144,7 @@ struct Shared {
 pub struct Tcp {
     shared: Arc<Shared>,
     net: Arc<dyn RouterNet>,
-    workers: worker::Workers,
+    workers: Arc<worker::Workers>,
     network: u8,
     local: Bytes,
     hash: RouterHash,
@@ -233,10 +233,21 @@ impl Tcp {
         local: Bytes,
         key: X25519,
     ) -> Result<Self> {
-        #[cfg(not(test))]
-        let network = 2;
-        #[cfg(test)]
-        let network = 77;
+        let workers = Arc::new(worker::Workers::new(budget.clone())?);
+        Self::with_workers(net, route, env, (budget, workers), limits, local, key).await
+    }
+
+    pub(crate) async fn with_workers(
+        net: Arc<dyn RouterNet>,
+        route: RouteKey,
+        env: &impl Env,
+        resources: (Budget, Arc<worker::Workers>),
+        limits: Limits,
+        local: Bytes,
+        key: X25519,
+    ) -> Result<Self> {
+        let (budget, workers) = resources;
+        let network = crate::NETWORK;
         if !(8..=2000).contains(&limits.links) {
             return Err(Error::Limits);
         }
@@ -252,7 +263,6 @@ impl Tcp {
         };
         route.check()?;
         let control = budget.charge(Class::Control, 384 * 1024)?;
-        let workers = worker::Workers::new(budget.clone())?;
         let now = wall(env)?;
         let public = key.public_key().map_err(|_| Error::Identity)?;
         let wire = local.clone();

@@ -19,6 +19,7 @@ pub mod noise;
 pub mod ntcp2;
 pub mod record;
 pub mod router_store;
+pub mod routing;
 pub mod signature;
 pub mod su3;
 

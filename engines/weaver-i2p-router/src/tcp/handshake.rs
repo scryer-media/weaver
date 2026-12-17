@@ -123,13 +123,34 @@ impl Tcp {
         })
     }
 
+    /// A cached signature remains valid. Age, route and endpoint admission
+    /// must be checked again on each dial.
+    pub async fn connect_verified(
+        &self,
+        env: &impl Env,
+        remote: &crate::directory::Verified,
+        entropy: Entropy,
+    ) -> Result<Link> {
+        let age = wall(env)?
+            .checked_sub(remote.published_ms())
+            .ok_or(Error::Date)?;
+        if age > crate::directory::MAX_AGE_SECS * 1000 {
+            return Err(Error::Date);
+        }
+        let peer = record::dial(
+            &remote.view(),
+            self.network,
+            &self.shared.route.caps.borrow(),
+        )?;
+        self.open(env, entropy, async { Ok(peer) }).await
+    }
+
     pub async fn connect(&self, env: &impl Env, remote: Bytes, entropy: Entropy) -> Result<Link> {
         if remote.len() > ROUTER_INFO_MAX {
             return Err(Error::Signature);
         }
-        let (slot, _charge) = self.admit(env.now())?;
         let route = &self.shared.route;
-        let work = async {
+        self.open(env, entropy, async {
             let network = self.network;
             let now = wall(env)?;
             let caps = route.caps.borrow().clone();
@@ -140,7 +161,21 @@ impl Tcp {
                     record::dial(&ri, network, &caps)
                 })
                 .await?;
-            let peer = route.take(result)?;
+            route.take(result)
+        })
+        .await
+    }
+
+    async fn open(
+        &self,
+        env: &impl Env,
+        entropy: Entropy,
+        endpoint: impl Future<Output = Result<record::Endpoint>>,
+    ) -> Result<Link> {
+        let (slot, _charge) = self.admit(env.now())?;
+        let route = &self.shared.route;
+        let work = async {
+            let peer = endpoint.await?;
             let hash = RouterHash::new(peer.target.hash);
             if hash == self.hash {
                 return Err(Error::Identity);

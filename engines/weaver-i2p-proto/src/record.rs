@@ -214,7 +214,7 @@ pub struct RouterInfo<'a> {
     published_ms: u64,
     addresses: &'a [u8],
     options: Mapping<'a>,
-    signed: &'a [u8],
+    wire: &'a [u8],
     signature: &'a [u8; 64],
 }
 
@@ -245,7 +245,6 @@ impl<'a> RouterInfo<'a> {
             return Err(Error::PeerCount);
         }
         let options = Mapping::read(&mut input)?;
-        let signed = &wire[..wire.len() - input.0.len()];
         let signature = input.fixed()?;
         input.end()?;
         Ok(Self {
@@ -254,7 +253,7 @@ impl<'a> RouterInfo<'a> {
             published_ms,
             addresses,
             options,
-            signed,
+            wire,
             signature,
         })
     }
@@ -267,15 +266,38 @@ impl<'a> RouterInfo<'a> {
     /// Run on a verification worker. Freshness, network, transport key and
     /// socket admission checks are required independently by the consumer.
     pub fn verify(self) -> Result<VerifiedRouterInfo<'a>, Error> {
-        signature::ed25519(self.signing, self.signed, self.signature)
-            .map_err(|_| Error::Signature)?;
+        let signed = &self.wire[..self.wire.len() - self.signature.len()];
+        signature::ed25519(self.signing, signed, self.signature).map_err(|_| Error::Signature)?;
         Ok(VerifiedRouterInfo(self))
     }
 }
 
 pub struct VerifiedRouterInfo<'a>(RouterInfo<'a>);
 
+/// Keep the exact authenticated bytes, detached from the incoming buffer.
+/// Only the enforcing parser can construct or mutate this proof.
+pub struct SignedRecord(bytes::Bytes);
+
+impl SignedRecord {
+    pub fn wire(&self) -> &bytes::Bytes {
+        &self.0
+    }
+
+    pub fn view(&self) -> VerifiedRouterInfo<'_> {
+        VerifiedRouterInfo(
+            RouterInfo::parse(&self.0, ROUTER_INFO_MAX).expect("immutable verified record"),
+        )
+    }
+}
+
 impl<'a> VerifiedRouterInfo<'a> {
+    pub fn retain(&self) -> SignedRecord {
+        SignedRecord(bytes::Bytes::copy_from_slice(self.wire()))
+    }
+
+    pub fn wire(&self) -> &'a [u8] {
+        self.0.wire
+    }
     pub fn hash(&self) -> RouterHash {
         self.0.hash()
     }

@@ -6754,6 +6754,7 @@ version = "0.18.0"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
+ "bytes",
  "dsa",
  "ed25519-dalek",
  "fiat-crypto 0.3.0",
@@ -6775,6 +6776,7 @@ dependencies = [
  "tokio",
  "weaver-i2p-proto",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

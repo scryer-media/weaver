@@ -11,6 +11,7 @@ repository.workspace = true
 aws-lc-rs = { workspace = true }
 # Keep the raw ChaCha20 call on the same native library as aws-lc-rs.
 aws-lc-sys = { version = "=0.48.0", default-features = false }
+bytes = { workspace = true }
 dsa = { version = "0.7.0", default-features = false }
 ed25519-dalek = { workspace = true }
 fiat-crypto = { version = "0.3.0", default-features = false }

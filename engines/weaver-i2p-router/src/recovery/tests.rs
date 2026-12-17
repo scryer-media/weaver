@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::{
+    collections::BTreeMap,
+    ops::Bound::{Excluded, Unbounded},
+    sync::Mutex as Lock,
+    task::{Context, Waker},
+};
+
+use super::*;
+use crate::{
+    AddressSource, BoxFuture, Delta, FamilyCaps, HistoryBytes, RouteKey, RouterInfoBytes,
+    RouterNet, StoredHistory, StoredRouter,
+    sim::{SimEnv, SimNet, Simulation},
+};
+
+const NOW: u64 = 1_700_000_000;
+
+#[derive(Default)]
+struct Rows {
+    id: Option<Identity>,
+    unreadable: bool,
+    fail_commit: bool,
+    fail_save: bool,
+    commits: usize,
+    saves: usize,
+    router_pages: usize,
+    history_pages: usize,
+    routers: BTreeMap<RouterHash, StoredRouter>,
+    history: BTreeMap<RouterHash, StoredHistory>,
+}
+
+#[derive(Default)]
+struct Fake(Lock<Rows>);
+
+fn page<T: Clone>(
+    rows: &BTreeMap<RouterHash, T>,
+    after: Option<RouterHash>,
+    limit: usize,
+) -> Page<T> {
+    assert_eq!(limit, PAGE);
+    let mut iter = rows.range((after.map_or(Unbounded, Excluded), Unbounded));
+    let rows = iter
+        .by_ref()
+        .take(limit)
+        .map(|(_, row)| row.clone())
+        .collect();
+    Page {
+        rows,
+        more: iter.next().is_some(),
+    }
+}
+
+impl RouterStore for Fake {
+    fn load_identity(&self) -> BoxFuture<'_, std::result::Result<Option<Identity>, IdentityError>> {
+        Box::pin(async {
+            let db = self.0.lock().unwrap();
+            if db.unreadable {
+                return Err(IdentityError::Unreadable);
+            }
+            Ok(db.id.clone())
+        })
+    }
+
+    fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
+        Box::pin(async {
+            let mut db = self.0.lock().unwrap();
+            if db.fail_commit {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            db.id = Some(id.clone());
+            db.commits += 1;
+            db.unreadable = false;
+            Ok(())
+        })
+    }
+
+    fn load_routers(
+        &self,
+        after: Option<RouterHash>,
+        limit: usize,
+    ) -> BoxFuture<'_, io::Result<Page<StoredRouter>>> {
+        Box::pin(async move {
+            let mut db = self.0.lock().unwrap();
+            db.router_pages += 1;
+            Ok(page(&db.routers, after, limit))
+        })
+    }
+
+    fn load_history(
+        &self,
+        after: Option<RouterHash>,
+        limit: usize,
+    ) -> BoxFuture<'_, io::Result<Page<StoredHistory>>> {
+        Box::pin(async move {
+            let mut db = self.0.lock().unwrap();
+            db.history_pages += 1;
+            Ok(page(&db.history, after, limit))
+        })
+    }
+
+    fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async move {
+            assert!(!delta.is_empty());
+            let mut db = self.0.lock().unwrap();
+            if db.fail_save {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            db.saves += 1;
+            for row in delta.routers {
+                db.routers.insert(row.hash, row);
+            }
+            for hash in delta.routers_removed {
+                db.routers.remove(&hash);
+            }
+            for row in delta.history {
+                db.history.insert(row.hash, row);
+            }
+            for hash in delta.history_removed {
+                db.history.remove(&hash);
+            }
+            Ok(())
+        })
+    }
+
+    fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
+        Box::pin(async move {
+            let mut db = self.0.lock().unwrap();
+            // A small batch makes a clear span several transactions.
+            let mut left = 16;
+            let mut batch = || {
+                if left == 0 {
+                    return true;
+                }
+                left -= 1;
+                false
+            };
+            let mut more = false;
+            db.routers.retain(|_, row| {
+                if prune.routers_kept == 0 || row.published_at < prune.routers_before {
+                    let keep = batch();
+                    more |= keep;
+                    keep
+                } else {
+                    true
+                }
+            });
+            db.history.retain(|_, row| {
+                if prune.history_kept == 0 || row.last_used_at < prune.history_before {
+                    let keep = batch();
+                    more |= keep;
+                    keep
+                } else {
+                    true
+                }
+            });
+            Ok(more)
+        })
+    }
+}
+
+struct Lab {
+    sim: Simulation,
+    env: SimEnv,
+    net: SimNet,
+    db: Arc<Fake>,
+    recovery: Recovery,
+    dir: Directory,
+}
+
+fn caps(addr: SocketAddr) -> FamilyCaps {
+    FamilyCaps {
+        udp_payload_max: None,
+        inbound: Some((addr, AddressSource::Configured)),
+    }
+}
+
+impl Lab {
+    fn new() -> Self {
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(NOW));
+        let addr = SocketAddr::from(([192, 0, 2, 1], 17777));
+        let net = sim.router(addr, RouteKey([1; 32]), caps(addr));
+        let env = sim.env(91);
+        let budget = Budget::new(64).unwrap();
+        let dir = Directory::new(budget.clone()).unwrap();
+        let db = Arc::new(Fake::default());
+        let workers = Arc::new(Workers::new(budget.clone()).unwrap());
+        let recovery = Recovery::new(db.clone(), budget, workers);
+        Self {
+            sim,
+            env,
+            net,
+            db,
+            recovery,
+            dir,
+        }
+    }
+
+    async fn start(&mut self, reset: bool) -> Result<Running> {
+        self.recovery
+            .start(&mut self.env, self.net.capabilities(), None, reset)
+            .await
+    }
+
+    fn peer(&mut self) -> Verified {
+        let id = identity::prepare(
+            None,
+            &mut self.env,
+            RouteKey([2; 32]),
+            None,
+            UnixSeconds(NOW),
+        )
+        .unwrap();
+        let wire = identity::sign(&id, NOW * 1000, b"4").unwrap();
+        Verified::parse(wire, NOW * 1000).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn crash_and_clean_restart_keep_the_identity_and_link_key() {
+    let mut lab = Lab::new();
+    let run = lab.start(false).await.unwrap();
+    let local = Verified::parse(run.local(), NOW * 1000).unwrap();
+    let key = run.static_key().unwrap().public_key().unwrap();
+    let port = run.listen_port();
+    assert!(lab.db.0.lock().unwrap().id.is_some());
+    drop(run);
+    lab.sim.advance(Duration::from_secs(7));
+    let mut run = lab.start(false).await.unwrap();
+    assert_eq!(run.listen_port(), port);
+    assert_eq!(run.static_key().unwrap().public_key().unwrap(), key);
+    assert_eq!(run.last_stopped_at(), UnixSeconds(NOW + 7));
+    assert_eq!(
+        Verified::parse(run.local(), wall(&lab.env).unwrap())
+            .unwrap()
+            .hash(),
+        local.hash()
+    );
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    assert!(matches!(run.static_key(), Err(Error::Stale)));
+    lab.sim.advance(Duration::from_secs(5));
+    let resumed = lab.start(false).await.unwrap();
+    assert_eq!(resumed.last_stopped_at(), UnixSeconds(NOW + 7));
+    let rows = lab.db.0.lock().unwrap();
+    assert_eq!(rows.commits, 3);
+    assert_eq!(rows.id.as_ref().unwrap().last_shutdown_at, None);
+}
+
+#[tokio::test]
+async fn route_or_ip_change_rotates_but_a_port_change_does_not() {
+    let mut lab = Lab::new();
+    let key = RouteKey([7; 32]);
+    let mut previous = None;
+    for (host, port, route, rotates) in [
+        (1, 12000, key, true),
+        (1, 12001, key, false),
+        (2, 12001, key, true),
+        (2, 12002, RouteKey([9; 32]), true),
+    ] {
+        let addr = SocketAddr::from(([192, 0, 2, host], port));
+        let net = lab.sim.router(addr, route, caps(addr));
+        let run = lab
+            .recovery
+            .start(&mut lab.env, net.capabilities(), Some(addr), false)
+            .await
+            .unwrap();
+        let signed = weaver_i2p_proto::record::RouterInfo::parse(&run.local, ROUTER_INFO_MAX)
+            .unwrap()
+            .verify()
+            .unwrap();
+        assert!(
+            signed
+                .addresses()
+                .all(|addr| addr.options.get(b"host").is_none())
+        );
+        assert_eq!(previous != Some(signed.hash()), rotates);
+        previous = Some(signed.hash());
+        net.change(None);
+        assert!(matches!(run.static_key(), Err(Error::Stale)));
+    }
+}
+
+#[tokio::test]
+async fn unreadable_identity_and_failed_commit_never_replace_keys() {
+    let mut lab = Lab::new();
+    drop(lab.start(false).await.unwrap());
+    let initial = lab.db.0.lock().unwrap().id.clone();
+    lab.db.0.lock().unwrap().unreadable = true;
+    assert!(matches!(lab.start(false).await, Err(Error::Unreadable)));
+    lab.db.0.lock().unwrap().fail_commit = true;
+    assert!(matches!(lab.start(true).await, Err(Error::Store(_))));
+    assert_eq!(lab.db.0.lock().unwrap().id, initial);
+    {
+        let mut db = lab.db.0.lock().unwrap();
+        db.unreadable = false;
+        db.fail_commit = false;
+        db.id.as_mut().unwrap().keys.truncate(1);
+    }
+    assert!(matches!(lab.start(false).await, Err(Error::Unreadable)));
+    drop(lab.start(true).await.unwrap());
+    assert_ne!(lab.db.0.lock().unwrap().id, initial);
+}
+
+#[tokio::test]
+async fn reset_fences_the_periodic_save_queued_behind_it() {
+    let mut lab = Lab::new();
+    let mut old = lab.start(false).await.unwrap();
+    let peer = lab.peer();
+    lab.dir.direct(peer).unwrap();
+    lab.sim.advance(SAVE_INTERVAL);
+    let gate = lab.recovery.0.writer.lock().await;
+    let mut reset_env = lab.sim.env(202);
+    let mut reset =
+        Box::pin(
+            lab.recovery
+                .start(&mut reset_env, lab.net.capabilities(), None, true),
+        );
+    let mut save = Box::pin(old.save_due(&mut lab.dir, &lab.env));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(reset.as_mut().poll(&mut cx).is_pending());
+    assert!(save.as_mut().poll(&mut cx).is_pending());
+    drop(gate);
+    let _new = reset.await.unwrap();
+    assert!(matches!(save.await, Err(Error::Stale)));
+    assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+}
+
+#[tokio::test]
+async fn changed_rows_are_retried_and_history_expires_after_inactivity() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    let peer = lab.peer();
+    let hash = peer.hash();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), None).unwrap();
+    assert_eq!(run.profile(&hash, UnixSeconds(NOW)), None);
+    lab.dir.direct(peer).unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(42))
+        .unwrap();
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), None).unwrap();
+    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(lab.db.0.lock().unwrap().saves, 0);
+    lab.sim.advance(SAVE_INTERVAL);
+    lab.db.0.lock().unwrap().fail_save = true;
+    assert!(run.save_due(&mut lab.dir, &lab.env).await.is_err());
+    lab.db.0.lock().unwrap().fail_save = false;
+    lab.sim.advance(SAVE_INTERVAL);
+    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    lab.sim.advance(SAVE_INTERVAL);
+    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(lab.db.0.lock().unwrap().saves, 1);
+    drop(run);
+    lab.dir.clear();
+    let mut run = lab.start(false).await.unwrap();
+    run.restore(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(
+        run.profile(&hash, UnixSeconds(NOW)),
+        Some(Profile {
+            successes: 1,
+            failures: 1,
+            last_response_ms: Some(42),
+        })
+    );
+    lab.sim.advance(Duration::from_secs(history::AGE));
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    let rows = lab.db.0.lock().unwrap();
+    assert!(rows.history.is_empty());
+    assert!(rows.routers.contains_key(&hash));
+}
+
+#[tokio::test]
+async fn restore_pages_validate_metadata_and_clears_never_recreate_old_rows() {
+    let mut lab = Lab::new();
+    let mut run = lab.start(false).await.unwrap();
+    for _ in 0..=PAGE {
+        let peer = lab.peer();
+        let hash = peer.hash();
+        lab.dir.direct(peer).unwrap();
+        run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(1))
+            .unwrap();
+    }
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    drop(run);
+    lab.dir.clear();
+    {
+        let mut db = lab.db.0.lock().unwrap();
+        let mut peers = db.routers.values_mut();
+        peers.next().unwrap().published_at.0 -= 1;
+        peers.next().unwrap().info = RouterInfoBytes::new(Bytes::from_static(b"bad")).unwrap();
+        peers.next().unwrap().published_at.0 -= MAX_AGE_SECS + 1;
+        db.history.values_mut().next().unwrap().history = HistoryBytes::new(Bytes::new()).unwrap();
+    }
+    // Keep both lists over a page after pruning one stale row.
+    let extra = lab.peer();
+    let hash = extra.hash();
+    lab.db.0.lock().unwrap().routers.insert(
+        hash,
+        StoredRouter {
+            hash,
+            info: RouterInfoBytes::new(extra.wire().clone()).unwrap(),
+            format_version: 1,
+            published_at: UnixSeconds(NOW),
+        },
+    );
+    let mut run = lab.start(false).await.unwrap();
+    run.restore(&mut lab.dir, &lab.env).await.unwrap();
+    assert_eq!(lab.dir.len(), PAGE - 1);
+    lab.sim.advance(SAVE_INTERVAL);
+    run.save_due(&mut lab.dir, &lab.env).await.unwrap();
+    {
+        let db = lab.db.0.lock().unwrap();
+        assert_eq!((db.router_pages, db.history_pages), (2, 2));
+        assert_eq!(db.routers.len(), PAGE - 1);
+        assert_eq!(db.history.len(), PAGE);
+    }
+    run.observe(&lab.dir, hash, UnixSeconds(NOW), Some(2))
+        .unwrap();
+    run.clear(&mut lab.dir, Clear::Routers).await.unwrap();
+    assert!(lab.dir.is_empty());
+    assert!(run.profile(&hash, UnixSeconds(NOW)).is_some());
+    let peer = lab.peer();
+    let kept = peer.hash();
+    lab.dir.direct(peer).unwrap();
+    run.clear(&mut lab.dir, Clear::History).await.unwrap();
+    run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
+    let db = lab.db.0.lock().unwrap();
+    assert!(db.history.is_empty());
+    assert_eq!(db.routers.len(), 1);
+    assert!(db.routers.contains_key(&kept));
+}
+
+#[test]
+fn history_is_capped_even_under_churn_between_saves() {
+    let mut history = history::History::default();
+    for i in 0..history::LIMIT * 2 {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        history.observe(RouterHash::new(id), UnixSeconds(NOW), Some(10));
+    }
+    let mut delta = Delta::default();
+    history.changes(&mut delta);
+    assert_eq!(delta.history.len(), history::LIMIT);
+    assert!(delta.history_removed.is_empty());
+    assert_eq!(
+        history.get(&RouterHash::new([0; 32]), UnixSeconds(NOW)),
+        None
+    );
+}
+
+mod driver;

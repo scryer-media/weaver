@@ -16,9 +16,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bootstrap;
 pub mod budget;
+pub mod directory;
+pub mod driver;
 pub mod ports;
+pub mod recovery;
 pub mod tcp;
+
+#[cfg(not(test))]
+const NETWORK: u8 = 2;
+#[cfg(test)]
+const NETWORK: u8 = 77;
 
 #[cfg(test)]
 mod sim;

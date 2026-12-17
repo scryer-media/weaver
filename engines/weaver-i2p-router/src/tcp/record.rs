@@ -16,7 +16,7 @@ use weaver_i2p_proto::{
     record::{RouterInfo, VerifiedRouterInfo},
 };
 
-pub(super) const I2P: GeneralPurpose = {
+pub(crate) const I2P: GeneralPurpose = {
     let Ok(alphabet) =
         Alphabet::new("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-~")
     else {

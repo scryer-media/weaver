@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-pub(super) struct Workers {
+pub struct Workers {
     queues: [SyncSender<Job>; 2],
     budget: Budget,
 }

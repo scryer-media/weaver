@@ -15,12 +15,20 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 weaver-i2p-proto = { path = "../engines/weaver-i2p-proto" }
+weaver-i2p-router = { path = "../engines/weaver-i2p-router" }
 weaver-nzb = { path = "../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../engines/weaver-yenc", default-features = false }
 
 [[bin]]
 name = "i2p_elligator"
 path = "fuzz_targets/i2p_elligator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_reseed"
+path = "fuzz_targets/i2p_reseed.rs"
 test = false
 doc = false
 bench = false
