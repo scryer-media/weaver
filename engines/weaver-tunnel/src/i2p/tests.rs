@@ -204,7 +204,7 @@ async fn session_create_sends_exactly_libtorrents_line() {
             "HELLO VERSION MIN=3.1 MAX=3.1".to_string(),
             format!(
                 "SESSION CREATE STYLE=STREAM ID={id} DESTINATION=TRANSIENT SIGNATURE_TYPE=7 \
-                 i2cp.leaseSetEncType=4,0 inbound.quantity=2 outbound.quantity=4 \
+                 i2cp.leaseSetEncType=6,4,0 inbound.quantity=2 outbound.quantity=4 \
                  inbound.length=1 outbound.length=5 inbound.lengthVariance=-1 \
                  outbound.lengthVariance=2"
             ),
@@ -469,28 +469,96 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
 #[tokio::test(start_paused = true)]
 async fn a_failed_session_backs_off_before_trying_again() {
     let bridge = SamBridgeDouble::new();
-    bridge.script(
-        SamCommand::SessionCreate,
-        Scripted::Result("I2P_ERROR".into()),
-    );
+    // The hybrid list is refused, and then the list without it.
+    for _ in 0..2 {
+        bridge.script(
+            SamCommand::SessionCreate,
+            Scripted::Result("I2P_ERROR".into()),
+        );
+    }
     let leg = leg(&bridge);
     let error = leg.prepare().await.unwrap_err();
     assert!(error.to_string().contains("I2P_ERROR"), "{error}");
-    assert_eq!(connects(&bridge), 1);
+    assert_eq!(connects(&bridge), 2);
     // The bridge kept its end open; the leg closed its own.
     bridge
-        .wait_for(|state| state.closed_after_refusal() == 1)
+        .wait_for(|state| state.closed_after_refusal() == 2)
         .await;
 
     // Within the cooldown, prepare fails at once and sends nothing.
     assert!(leg.prepare().await.is_err());
     tokio::time::advance(retry(1) / 2).await;
     assert!(leg.prepare().await.is_err());
-    assert_eq!(connects(&bridge), 1);
+    assert_eq!(connects(&bridge), 2);
 
+    // One cooldown, as for one failure; the next session goes straight to
+    // the list without the hybrid type.
     tokio::time::advance(retry(1)).await;
     leg.prepare().await.unwrap();
+    assert_eq!(connects(&bridge), 3);
+    assert_eq!(
+        commands_like(&bridge, "SESSION CREATE")
+            .iter()
+            .map(|line| line.contains(" i2cp.leaseSetEncType=6,4,0 "))
+            .collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    leg.shutdown().await;
+}
+
+// A bridge that refuses the hybrid list is asked once more without it, and
+// the leg never asks it for the hybrid type again.
+#[tokio::test]
+async fn a_bridge_that_refuses_the_hybrid_type_is_asked_without_it_from_then_on() {
+    let bridge = SamBridgeDouble::new();
+    bridge.script(
+        SamCommand::SessionCreate,
+        Scripted::Result("I2P_ERROR".into()),
+    );
+    let leg = leg(&bridge);
+    let mut state = leg.session_state();
+    leg.prepare().await.unwrap();
+    let session = up(&mut state).await;
+    assert!(!session.hybrid_requested);
     assert_eq!(connects(&bridge), 2);
+
+    leg.retire().await;
+    bridge
+        .wait_for(|state| state.session_ids().is_empty())
+        .await;
+    leg.prepare().await.unwrap();
+    assert!(!up(&mut state).await.hybrid_requested);
+    let creates = commands_like(&bridge, "SESSION CREATE");
+    assert_eq!(creates.len(), 3);
+    assert!(creates[0].contains(" i2cp.leaseSetEncType=6,4,0 "));
+    for create in &creates[1..] {
+        assert!(create.contains(" i2cp.leaseSetEncType=4,0 "), "{create}");
+    }
+    leg.shutdown().await;
+}
+
+// A bridge that fails the connection while the hybrid list is asked is not
+// asked again without it: that is no refusal of the list.
+#[tokio::test(start_paused = true)]
+async fn a_connection_lost_on_the_hybrid_list_is_not_asked_again_without_it() {
+    let bridge = SamBridgeDouble::new();
+    bridge.script(SamCommand::SessionCreate, Scripted::Raw(Vec::new()));
+    let leg = leg(&bridge);
+    assert!(leg.prepare().await.is_err());
+    assert_eq!(connects(&bridge), 1);
+    assert_eq!(commands_like(&bridge, "SESSION CREATE").len(), 1);
+
+    tokio::time::advance(retry(1)).await;
+    let mut state = leg.session_state();
+    leg.prepare().await.unwrap();
+    assert!(up(&mut state).await.hybrid_requested);
+    let creates = commands_like(&bridge, "SESSION CREATE");
+    assert_eq!(creates.len(), 2);
+    assert!(
+        creates
+            .iter()
+            .all(|create| create.contains(" i2cp.leaseSetEncType=6,4,0 "))
+    );
     leg.shutdown().await;
 }
 
@@ -665,7 +733,14 @@ async fn the_session_private_keys_are_never_kept_or_shown() {
         format!("SESSION STATUS DESTINATION={secret}"),
     ] {
         let bridge = SamBridgeDouble::new();
-        bridge.script(SamCommand::SessionCreate, Scripted::Raw(reply.into_bytes()));
+        // A refusal is asked again without the hybrid type, and refused
+        // again.
+        for _ in 0..2 {
+            bridge.script(
+                SamCommand::SessionCreate,
+                Scripted::Raw(reply.clone().into_bytes()),
+            );
+        }
         let leg = leg_with(&bridge, I2pSessionOptions::default());
         let error = leg.prepare().await.unwrap_err();
         assert!(!error.to_string().contains(&secret[..64]), "{error}");
@@ -1043,7 +1118,10 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
         (SamCommand::SessionCreate, "DUPLICATED_DEST"),
     ] {
         let bridge = SamBridgeDouble::new();
-        bridge.script(command, Scripted::Result(code.into()));
+        // A refused create is asked again without the hybrid type.
+        for _ in 0..2 {
+            bridge.script(command, Scripted::Result(code.into()));
+        }
         let error = leg(&bridge).prepare().await.unwrap_err();
         assert!(matches!(error, TunnelError::Engine(_)), "{error}");
         assert!(error.to_string().contains(code), "{error}");

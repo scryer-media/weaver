@@ -74,6 +74,10 @@ pub const ACCEPT_RETRY_FIRST: Duration = Duration::from_secs(1);
 pub struct LocalSession {
     pub generation: u64,
     pub destination: Destination,
+    /// Whether the session was asked for with the post-quantum hybrid
+    /// encryption type first. A router without it leaves it out unsaid, so
+    /// this is what was asked, not what the router uses.
+    pub hybrid_requested: bool,
 }
 
 /// Where a leg's session stands.
@@ -115,6 +119,9 @@ struct Shared {
     // `retire` keeps the session.
     users: Arc<()>,
     shut: AtomicBool,
+    // Set once the bridge refused a session asked for with the hybrid
+    // encryption type: every later session is asked for without it.
+    hybrid_refused: AtomicBool,
 }
 
 #[derive(Default)]
@@ -128,8 +135,16 @@ struct Life {
     creating: Option<AbortHandle>,
 }
 
+// Why one SESSION CREATE did not come up: the bridge was not reached, or
+// it was and the exchange failed.
+enum Attempt {
+    Open(TunnelError),
+    Sam(SamError),
+}
+
 struct Session {
     generation: u64,
+    hybrid: bool,
     id: String,
     me: Destination,
     lookups: mpsc::Sender<Lookup>,
@@ -247,6 +262,7 @@ impl I2pTunnelProvider {
                 generations: AtomicU64::new(0),
                 users: Arc::new(()),
                 shut: AtomicBool::new(false),
+                hybrid_refused: AtomicBool::new(false),
             }),
         }
     }
@@ -452,6 +468,7 @@ impl Shared {
                 let up = LocalSession {
                     generation: session.generation,
                     destination: session.me.clone(),
+                    hybrid_requested: session.hybrid,
                 };
                 *lock(&self.current) = Some(session);
                 self.state.send_replace(SessionState::Up(up));
@@ -472,6 +489,27 @@ impl Shared {
         }
     }
 
+    // HELLO and SESSION CREATE on a new control connection, the session's
+    // encryption types led by the hybrid one when `hybrid`. The reply's
+    // DESTINATION is the session's private keys. It is not read, kept or
+    // logged; the public destination is asked for next.
+    async fn create_session(&self, hybrid: bool) -> Result<(Connection, String), Attempt> {
+        let mut conn = self.open().await.map_err(Attempt::Open)?;
+        // libtorrent's session id: 20 random bytes in hex.
+        let id: String = random_bytes::<20>()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        sam::exchange(
+            &mut conn,
+            &sam::session_create(&id, &self.options, hybrid),
+            ("SESSION", "STATUS"),
+        )
+        .await
+        .map_err(Attempt::Sam)?;
+        Ok((conn, id))
+    }
+
     // HELLO, SESSION CREATE, then NAMING LOOKUP NAME=ME for the session's
     // own destination, all on the control connection, as libtorrent's
     // `i2p_connection::open` and `on_sam_connect` do. No timeout: the router
@@ -481,21 +519,21 @@ impl Shared {
     // refused a command and kept its end open holds nothing of the leg.
     async fn establish(&self) -> Result<Arc<Session>, TunnelError> {
         let generation = self.generations.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut conn = self.open().await?;
-        // libtorrent's session id: 20 random bytes in hex.
-        let id: String = random_bytes::<20>()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        // The reply's DESTINATION is the session's private keys. It is not
-        // read, kept or logged; the public destination is asked for next.
-        sam::exchange(
-            &mut conn,
-            &sam::session_create(&id, &self.options),
-            ("SESSION", "STATUS"),
-        )
-        .await
-        .map_err(|error| self.bridge_error(error))?;
+        let hybrid = !self.hybrid_refused.load(Ordering::Acquire);
+        let (created, hybrid) = match self.create_session(hybrid).await {
+            // A bridge that answers the hybrid list with an error is asked
+            // once more without it, on a new connection, and never again
+            // with it.
+            Err(Attempt::Sam(SamError::Refused(_))) if hybrid => {
+                self.hybrid_refused.store(true, Ordering::Release);
+                (self.create_session(false).await, false)
+            }
+            created => (created, hybrid),
+        };
+        let (mut conn, id) = created.map_err(|attempt| match attempt {
+            Attempt::Open(error) => error,
+            Attempt::Sam(error) => self.bridge_error(error),
+        })?;
         let me = lookup_on(&mut conn, "ME")
             .await
             .map_err(|error| self.bridge_error(error))?;
@@ -510,6 +548,7 @@ impl Shared {
             tokio::spawn(control(conn, requests, alive, ended, self.describe())).abort_handle();
         Ok(Arc::new(Session {
             generation,
+            hybrid,
             id,
             me,
             lookups,
