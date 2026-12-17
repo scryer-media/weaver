@@ -19,6 +19,10 @@ PORT="${I2PD_PORT:-21000}"
 SAM_PORT="${I2PD_SAM_PORT:-7656}"
 HOST="${I2PD_HOST:-$(hostname -i | cut -d' ' -f1)}"
 BIN="${I2PD_BIN:-/usr/local/bin/i2pd}"
+# I2PD_TRANSIT=false makes a router no other router's tunnel or lookup goes
+# through, so stopping it disturbs its own clients alone.
+TRANSIT="${I2PD_TRANSIT:-true}"
+if [ "$TRANSIT" = true ]; then NOTRANSIT=false; else NOTRANSIT=true; fi
 
 mkdir -p "$DATA"
 
@@ -35,7 +39,8 @@ ipv4 = true
 ipv6 = false
 host = $HOST
 port = $PORT
-floodfill = true
+floodfill = $TRANSIT
+notransit = $NOTRANSIT
 bandwidth = X
 share = 100
 [reseed]
