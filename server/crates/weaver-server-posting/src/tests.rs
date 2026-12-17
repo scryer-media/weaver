@@ -1300,6 +1300,73 @@ async fn a_resumed_job_asks_no_room_for_the_staging_it_holds() {
     service.shutdown().await;
 }
 
+// A resumed job's staging is judged on the disk its recorded folder lies
+// on, not on the intermediate root's: with the intermediate folder moved to
+// a full disk after the job first started, it still resumes in the folder
+// it recorded, which has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_job_books_on_the_disk_of_its_recorded_staging() {
+    const RESERVE: u64 = 1 << 20;
+    let root = temp();
+    let files = inputs(root.path());
+    let reference = reference_nzb(root.path(), &files).await;
+
+    // Paused at its first post, before its recovery set is whole, the job
+    // still needs room for it.
+    let server = Arc::new(Server::start());
+    server.hold_at(1);
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let job = service.create(request(root.path(), &files)).await.unwrap();
+    wait_holding(&server).await;
+    service.pause(job.id).await.unwrap();
+    server.open();
+    wait_status(&service, job.id, UploadStatus::Paused).await;
+    service.shutdown().await;
+
+    // The intermediate root now lies on a disk with no room; the folder
+    // the job recorded, and the complete root, on one with plenty.
+    let moved = temp();
+    let full = moved.path().join("intermediate");
+    std::fs::create_dir_all(&full).unwrap();
+    let probed = full.clone();
+    let capacity = StorageCapacity::with_probe(
+        [
+            instance.data(),
+            full.clone(),
+            instance.work.path().to_path_buf(),
+        ],
+        Duration::from_secs(365 * 24 * 60 * 60),
+        Arc::new(move |path: &Path| {
+            let room = if path.starts_with(&probed) { 0 } else { 1 << 40 };
+            Ok(DiskSpace {
+                total_bytes: 1 << 41,
+                available_bytes: RESERVE + room,
+            })
+        }),
+    );
+    for root in StorageRoot::ALL {
+        capacity.wait_for_probes(root, 1);
+    }
+    let mut env = instance.env();
+    env.capacity = Some(Arc::new(capacity));
+    env.reserve = RESERVE;
+    let data = instance.data();
+    env.folders = Arc::new(move || PostingFolders {
+        intermediate: full.clone(),
+        data: data.clone(),
+    });
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    service.resume(job.id).await.unwrap();
+    let posted = wait_status(&service, job.id, UploadStatus::Posted).await;
+    assert_eq!(read_nzb(&posted), reference);
+    assert_eq!(
+        posted.staging_dir.as_deref(),
+        crate::files::staging_dir(&instance.intermediate(), job.id).to_str()
+    );
+    service.shutdown().await;
+}
+
 // The folders are read at each job start: a job made after they change
 // writes its NZB under the new data folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
