@@ -1606,7 +1606,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 163);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 164);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3707,6 +3707,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(row, (None, false, false));
+        pool.close().await;
+    }
+
+    // Migration 164 adds the I2P mark to every torrent, off for a torrent
+    // kept before it: its trackers mark it again as it is restored.
+    #[tokio::test]
+    async fn sqlite_migration_164_adds_the_i2p_mark_off() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-i2p-mark.db");
+        let pool = open_test_pool(&db_path).await;
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(163), true)
+            .await
+            .unwrap();
+        assert_eq!(pragma_column_count(&pool, "torrents", &["i2p"]).await, 0);
+        sqlx::query(
+            "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+             VALUES (7, ?, 'kept', 'metainfo', 1, 'queued')",
+        )
+        .bind(vec![7_u8; 20])
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        assert_eq!(pragma_column_count(&pool, "torrents", &["i2p"]).await, 1);
+        let i2p: bool = sqlx::query_scalar("SELECT i2p FROM torrents WHERE job_id = 7")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!i2p);
         pool.close().await;
     }
 

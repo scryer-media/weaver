@@ -745,7 +745,9 @@ impl TorrentService {
             if !stored {
                 return Err(ActionError::NotFound(job_id));
             }
-            self.take_trackers(torrent, trackers);
+            if self.take_trackers(torrent, trackers) {
+                self.mark_i2p(&mut live, vec![job_id]).await;
+            }
         }
         self.apply_queue().await;
         self.publish().await;
@@ -840,10 +842,13 @@ impl TorrentService {
                         return outcome;
                     }
                 };
+            let mut marked = Vec::new();
             for (job_id, trackers) in edits {
                 match live.get_mut(&job_id) {
                     Some(torrent) if stored.contains(&job_id) => {
-                        self.take_trackers(torrent, trackers);
+                        if self.take_trackers(torrent, trackers) {
+                            marked.push(job_id);
+                        }
                         outcome.insert(job_id, Ok(()));
                     }
                     _ => {
@@ -851,6 +856,7 @@ impl TorrentService {
                     }
                 }
             }
+            self.mark_i2p(&mut live, marked).await;
         }
         if outcome.values().any(Result::is_ok) {
             self.apply_queue().await;
@@ -860,13 +866,53 @@ impl TorrentService {
     }
 
     // The torrent lists `trackers`, as written: the rule they match is
-    // picked again, and its session announces to them.
-    fn take_trackers(&self, torrent: &mut super::Live, trackers: Vec<TrackerEntry>) {
+    // picked again, and its session announces to them. Whether that put it
+    // on I2P where its row does not say so yet: its session's mark, or, with
+    // none, the same test of its trackers.
+    fn take_trackers(&self, torrent: &mut super::Live, trackers: Vec<TrackerEntry>) -> bool {
         torrent.rule_id = self.rule_id(&trackers);
-        if let Some(attached) = &torrent.attached {
-            attached.handle.replace_trackers(tracker_tiers(&trackers));
-        }
+        let on_i2p = match &torrent.attached {
+            Some(attached) => {
+                attached.handle.replace_trackers(tracker_tiers(&trackers));
+                attached.handle.is_i2p()
+            }
+            None => super::on_i2p(&trackers),
+        };
         torrent.trackers = in_table_order(trackers);
+        on_i2p && !torrent.record.i2p
+    }
+
+    // Save that `job_ids` are on I2P, in one write off the runtime, with
+    // their list still held; none, no write. Their rows keep it from here,
+    // so a restart puts them back on I2P after the tracker that put them
+    // there is gone. A write that fails leaves the mark unsaved, for the
+    // next edit to save.
+    async fn mark_i2p(
+        &self,
+        live: &mut std::collections::BTreeMap<JobId, super::Live>,
+        job_ids: Vec<JobId>,
+    ) {
+        if job_ids.is_empty() {
+            return;
+        }
+        let db = self.inner.db.clone();
+        let marked = job_ids.clone();
+        let written = tokio::task::spawn_blocking(move || db.mark_torrents_i2p(&marked))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result.map_err(state_error));
+        match written {
+            Ok(()) => {
+                for job_id in job_ids {
+                    if let Some(torrent) = live.get_mut(&job_id) {
+                        torrent.record.i2p = true;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
+            }
+        }
     }
 
     /// Announce to every tracker now, past the floor each set (libtorrent

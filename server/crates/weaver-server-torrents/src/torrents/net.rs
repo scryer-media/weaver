@@ -54,10 +54,12 @@ pub struct LegSockets {
     forwarded: Arc<Forwarded>,
     // The I2P leg the dialer's exit is, when it is one, and the one endpoint
     // the session reaches it through, made the first time it is asked for.
-    i2p: Option<(
-        Arc<dyn weaver_tunnel::i2p::I2pLeg>,
-        std::sync::OnceLock<Arc<i2p::LegI2p>>,
-    )>,
+    i2p: Option<I2pExit>,
+}
+
+struct I2pExit {
+    leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
+    endpoint: std::sync::OnceLock<Arc<LegI2p>>,
 }
 
 // The port the provider at the leg's tunnel forwards, for the one uTP
@@ -100,9 +102,10 @@ impl Forwarded {
 
 impl LegSockets {
     pub fn new(dialer: Arc<dyn Dialer>, kind: &LegKind) -> Self {
-        let i2p = Arc::clone(&dialer)
-            .i2p()
-            .map(|leg| (leg, std::sync::OnceLock::new()));
+        let i2p = Arc::clone(&dialer).i2p().map(|leg| I2pExit {
+            leg,
+            endpoint: std::sync::OnceLock::new(),
+        });
         Self {
             dialer,
             source: kind.listen_ip(),
@@ -496,8 +499,10 @@ impl SocketFactory for LegSockets {
     // The leg's I2P endpoint, when its exit is an I2P hop: one for the leg,
     // however often it is asked for.
     fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
-        let (leg, endpoint) = self.i2p.as_ref()?;
-        let endpoint = endpoint.get_or_init(|| Arc::new(i2p::LegI2p::new(Arc::clone(leg))));
+        let exit = self.i2p.as_ref()?;
+        let endpoint = exit
+            .endpoint
+            .get_or_init(|| Arc::new(LegI2p::new(Arc::clone(&exit.leg))));
         Some(Arc::clone(endpoint) as Arc<dyn weaver_torrent::network::I2pEndpoint>)
     }
 }

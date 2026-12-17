@@ -84,7 +84,7 @@ pub use options::{
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
-pub(crate) use peer_sources::{Networks, a_tracker_answered};
+pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
 use external_ip::ExternalIps;
 
