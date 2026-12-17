@@ -775,7 +775,10 @@ where
                 &[SqlArg::I64(kind.code())],
             )
             .await?;
-            Ok(row.map(|row| row.i64("found")).transpose()?.unwrap_or(0) != 0)
+            Ok(row
+                .map(|row| row.bool("found"))
+                .transpose()?
+                .unwrap_or(false))
         })
     }
 
@@ -790,7 +793,10 @@ where
                 &[SqlArg::I64(kind.code())],
             )
             .await?;
-            Ok(row.map(|row| row.i64("found")).transpose()?.unwrap_or(0) != 0)
+            Ok(row
+                .map(|row| row.bool("found"))
+                .transpose()?
+                .unwrap_or(false))
         })
     }
 
