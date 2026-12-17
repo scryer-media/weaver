@@ -21,6 +21,7 @@ import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import media.scryer.weaver.R
 import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.CrashBackoff
@@ -171,9 +172,21 @@ class WeaverService : Service() {
         return builder.start()
     }
 
+    /**
+     * Ends a child nobody will supervise. A launch can finish after
+     * [onDestroy] has shut the worker down; the child is then ended here.
+     */
+    private fun discard(child: Process) {
+        try {
+            worker.execute { child.destroyForcibly() }
+        } catch (_: RejectedExecutionException) {
+            child.destroyForcibly()
+        }
+    }
+
     private fun attach(run: Int, host: String, started: Result<Process>) {
         if (run != generation) {
-            started.getOrNull()?.let { orphan -> worker.execute { orphan.destroyForcibly() } }
+            started.getOrNull()?.let(::discard)
             return
         }
         val child = started.getOrElse { error ->
@@ -187,7 +200,7 @@ class WeaverService : Service() {
             return
         }
         if (stopping) {
-            worker.execute { child.destroyForcibly() }
+            discard(child)
             finishStopped()
             return
         }

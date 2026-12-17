@@ -762,6 +762,89 @@ pub async fn run_restarted_while_repairing(scenario: &Scenario) -> (RestartedDon
     (done, lent_again)
 }
 
+// The job served as `run` serves it, with its working directory's internal
+// folder turned into a plain file the first time a repair of the job is
+// out, before the repair reads: what a mount that says the folder exists,
+// and then that it is not there, leaves. The job's status, and how many
+// times a repair of it was lent.
+pub async fn run_folder_gone_while_repairing(scenario: &Scenario) -> (Option<JobStatus>, usize) {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _complete_dir) =
+        new_direct_pipeline_with_backlog(&temp_dir, backlog_base_bytes(), 1).await;
+    scenario.prepare(&mut pipeline);
+    insert_active_job(&mut pipeline, JOB, scenario.spec()).await;
+    let hold = pipeline
+        .graph_jobs
+        .get_mut(&JOB)
+        .expect("the job is a graph job")
+        .hold_next_repair();
+    let mut lent = 0usize;
+    let mut let_go = false;
+    let mut quiet = 0;
+    let mut asked = 0usize;
+    loop {
+        while let Some(work) = next_work(&mut pipeline, scenario) {
+            let article = (
+                work.segment_id.file_id.file_index,
+                work.segment_id.segment_number,
+            );
+            asked += 1;
+            serve(&mut pipeline, scenario, article).await;
+        }
+        if finished(&pipeline) {
+            break;
+        }
+        let before = asked;
+        if pipeline.jobs.contains_key(&JOB) {
+            pipeline.check_job_completion(JOB).await;
+        }
+        pump_pipeline_runtime_queues(&mut pipeline).await;
+        if finished(&pipeline) {
+            break;
+        }
+        let (awaits_mail, repair_out) = pipeline
+            .graph_jobs
+            .get(&JOB)
+            .map_or((false, false), |job| (job.awaits_mail(), job.repair_out()));
+        if repair_out && !let_go {
+            let internal = pipeline.jobs[&JOB]
+                .working_dir
+                .join(weaver_graph::names::INTERNAL_DIR);
+            std::fs::remove_dir_all(&internal).unwrap();
+            std::fs::write(&internal, b"").unwrap();
+            hold.let_go();
+            let_go = true;
+        }
+        if awaits_mail {
+            let said = pipeline.graph_runs.recv().await.expect("a live run speaks");
+            // Each repair lent comes back once.
+            if matches!(
+                said.heard,
+                crate::pipeline::graph::engine::Heard::Repaired(_)
+            ) {
+                lent += 1;
+                assert!(lent < 3, "the repair was lent again and again");
+            }
+            pipeline.graph_run_said(said);
+            continue;
+        }
+        if asked == before {
+            quiet += 1;
+            assert!(
+                quiet < 3,
+                "job stalled at {:?}",
+                job_status_for_assert(&pipeline, JOB)
+            );
+        } else {
+            quiet = 0;
+        }
+    }
+    let status = job_status_for_assert(&pipeline, JOB);
+    pipeline.db.flush_write_queue().await.unwrap();
+    retire_pipeline_database(pipeline).await;
+    (status, lent)
+}
+
 // What a job stopped while its repair was out came to.
 pub struct ShutWhileRepairing {
     pub status: Option<JobStatus>,

@@ -26,6 +26,8 @@ use weaver_server_torrents::torrents::sessions::{Routes, Sessions};
 use weaver_torrent::create::{self, HashRun, TorrentFormat, TorrentMeta};
 use weaver_torrent::storage::ReadTurns;
 
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+
 use super::service::*;
 use super::snapshot;
 use super::{TorrentCreateEnv, TorrentCreateService, codes, torrent_path};
@@ -764,6 +766,43 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
             .unwrap()
             .made
             .is_none()
+    );
+    assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
+}
+
+// A job whose saved trackers do not decode fails with the same code, and
+// the runner goes on to the next job.
+#[tokio::test]
+async fn a_job_whose_saved_trackers_are_unreadable_fails_and_the_next_runs() {
+    let rig = rig(true).await;
+    let source = rig.source("Trackers");
+    let broken = stored_job(rig.service.store(), &source, b"never read".to_vec());
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "test.break_trackers", |tx| {
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE upload_torrent_texts SET trackers = {} WHERE job_id = {}",
+                        &[
+                            SqlArg::Text("not a list".to_owned()),
+                            SqlArg::I64(i64::try_from(broken).unwrap()),
+                        ],
+                    )
+                    .await
+                })
+            })
+            .await
+        })
+        .unwrap();
+    let other = rig.source("Next");
+    // Making a job rings the runner, which takes the oldest first.
+    let next = rig.service.create(request(&other)).await.unwrap();
+
+    let row = rig.settled(broken).await;
+    assert_eq!(
+        (row.status, row.error_code.as_deref()),
+        (UploadStatus::Failed, Some(codes::TORRENT_STATE_UNREADABLE))
     );
     assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
 }

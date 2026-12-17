@@ -2247,9 +2247,7 @@ impl Announced {
 async fn tracker(
     peer: Option<SocketAddr>,
 ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
-    use crate::tests::e2e_tracker_announces::{
-        answer_with_peer, read_announce_query, respond_bytes,
-    };
+    use crate::tests::e2e_tracker_announces::{answer_with_peer, next_announce, respond_bytes};
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -2260,7 +2258,7 @@ async fn tracker(
     };
     let (tx, rx) = unbounded_channel();
     tokio::spawn(async move {
-        while let Ok((conn, query)) = read_announce_query(&listener).await {
+        while let Ok((conn, query)) = next_announce(&listener).await {
             if tx.send(query).is_err() {
                 return;
             }

@@ -29,7 +29,9 @@ use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind
 
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
-use crate::service::{Inner, LiveJob, StopReason, delete_staging, failure, failure_detail};
+use crate::service::{
+    Inner, LiveJob, StopReason, delete_staging, failure, failure_detail, staging_of,
+};
 use crate::sizing::{PlanSize, held_on_disk, staging_left};
 
 // What a look at the queue came to.
@@ -915,6 +917,11 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
         Err(text) => {
             let control = inner.control();
             let counters = row.as_ref().map(|row| row.counters).unwrap_or_default();
+            // The settle drops the job's state, so the staging it names goes
+            // first, from whatever part of that state still decodes.
+            if let Some(staging) = row.as_ref().and_then(staging_of) {
+                delete_staging(inner, id, &staging);
+            }
             inner.store.settle(
                 id,
                 Settle {

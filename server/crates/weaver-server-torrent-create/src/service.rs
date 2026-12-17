@@ -1174,7 +1174,11 @@ async fn run(inner: Arc<Inner>) {
                 blocking(move || Ok(inner.store.next_queued(UploadKind::Torrent, None, 0)?)).await
             };
             match picked {
-                Ok(Some(id)) => run_job(&inner, id).await,
+                Ok(Some(id)) => {
+                    if !run_job(&inner, id).await {
+                        break;
+                    }
+                }
                 Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(%error, "the torrent job queue could not be read");
@@ -1205,15 +1209,17 @@ enum Begun {
         Option<Snapshot>,
         Arc<LiveJob>,
     ),
-    // Its saved listing could not be read back: it failed, and the next job
-    // is picked.
+    // Its saved listing or trackers could not be read back: it failed, and
+    // the next job is picked.
     Unreadable,
     // Nothing to start: gone, no longer queued, or the runner is stopping
     // or torrents went off since it was picked.
     Not,
 }
 
-async fn run_job(inner: &Arc<Inner>, id: u64) {
+// Run the picked job to its end. False when it could not be started and is
+// still queued: the turn ends there, and the next wake looks again.
+async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
     let begun = {
         let inner = Arc::clone(inner);
         blocking(move || {
@@ -1230,24 +1236,29 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };
-            let texts = inner.store.torrent_texts_of(id)?.unwrap_or_default();
+            let unreadable = |what: &str, text: String| {
+                let row = inner.torrent_job(id)?;
+                let failure = (
+                    codes::TORRENT_STATE_UNREADABLE.to_owned(),
+                    format!("the job's saved {what} could not be read back: {text}"),
+                );
+                inner.store.settle_torrent(
+                    id,
+                    settle(&inner, &row, UploadStatus::Failed, Some(failure)),
+                    None,
+                    None,
+                )?;
+                Ok(Begun::Unreadable)
+            };
+            let texts = match inner.store.torrent_texts_read(id)? {
+                None => TorrentTexts::default(),
+                Some(Ok(texts)) => texts,
+                Some(Err(text)) => return unreadable("trackers", text),
+            };
             let kept = match inner.store.load_state(id)? {
                 Some(state) => match snapshot::decode(state.plan_format, &state.plan) {
                     Ok(kept) => Some(kept),
-                    Err(text) => {
-                        let row = inner.torrent_job(id)?;
-                        let failure = (
-                            codes::TORRENT_STATE_UNREADABLE.to_owned(),
-                            format!("the job's saved listing could not be read back: {text}"),
-                        );
-                        inner.store.settle_torrent(
-                            id,
-                            settle(&inner, &row, UploadStatus::Failed, Some(failure)),
-                            None,
-                            None,
-                        )?;
-                        return Ok(Begun::Unreadable);
-                    }
+                    Err(text) => return unreadable("listing", text),
                 },
                 None => None,
             };
@@ -1265,12 +1276,12 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
         Ok(Begun::Running(torrent, kept, live)) => (*torrent, kept, live),
         Ok(Begun::Unreadable) => {
             inner.changed();
-            return;
+            return true;
         }
-        Ok(Begun::Not) => return,
+        Ok(Begun::Not) => return true,
         Err(error) => {
             tracing::warn!(job = id, %error, "a torrent job could not be started");
-            return;
+            return false;
         }
     };
     inner.changed();
@@ -1325,6 +1336,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) {
         seed(inner, id, &torrent.options, bytes, made, &live).await;
     }
     inner.changed();
+    true
 }
 
 // The read-ahead a hash asks of the system for the files it reads.
