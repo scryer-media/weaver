@@ -702,6 +702,16 @@ const DTLS: &[Requirement] = &[
         Unit("recorded_peer_handshakes_verify_both_signatures"),
     ),
     (
+        "5246 §7.4.9, 6347 §4.2.6, 8261 §4",
+        "Authenticate both recorded Finished messages and answer each peer's encrypted SCTP INIT",
+        Unit("recorded_peer_handshakes_verify_both_signatures"),
+    ),
+    (
+        "6347 §4.2.1",
+        "Exclude repeated cookie challenges and superseded ClientHello messages from the transcript",
+        Unit("repeated_cookie_challenges_use_only_the_final_client_hello"),
+    ),
+    (
         "6347 §§4.1, 4.2.2, 4.2.4.1, 8827 §6.5",
         "Start at epoch and sequence zero, advertise DTLS 1.2 with C02B and double the initial timer",
         Exercise(dtls_first_flight),

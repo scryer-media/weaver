@@ -34,21 +34,21 @@ fn reference_ems(exchange: &ServerExchange, point: &[u8], transcript: &[u8]) -> 
 }
 
 // Loopback data-channel handshakes with libdatachannel 0.25.0 and
-// Pion WebRTC v4.2.30 as clients. Replay the signed public flights through
-// CertificateVerify. Neither endpoint's private key is needed for this.
+// Pion WebRTC v4.2.30 as clients. The isolated fixture generator used
+// a fixed test-only server ECDH scalar. Signing keys are not retained.
 #[test]
 fn recorded_peer_handshakes_verify_both_signatures() {
     use crate::dtls::record::Record;
     for (capture, server_pin, client_pin) in [
         (
             include_bytes!("libdatachannel.dtls").as_slice(),
-            "68a91da5a41b330de31c1d8a8cc8ac4a29c11bc39a5b22efd5774b64fe094ee5",
-            "7f43134f8538f3164e7fdfa47da4bd51c0379ac0bc47c3bbe55c9a8ed5ed0788",
+            "bb8a64aec74f203c11fffbc3d0172d04ad3b82ba3ab8b031550fac963547c745",
+            "a8865e6196aafde9b5fe28910d2ebe658f348cde7b9a0c42c85e88c3e0db92cf",
         ),
         (
             include_bytes!("pion.dtls").as_slice(),
-            "7e122c382bba84f3552a79587931ab44f87833fcdd7f0738a1642b02ecee027b",
-            "c9afe3380bfac45d15186559872bec96363526d9a6a91205d2a875cf692bb85c",
+            "577b199b059e22f4692c34c3af62bd8ddb0011d9dff59ee04fe531ffb55b27c5",
+            "682ee7b724d2f4c7cff362982d73b8a5e335aee82bcebef6ede238d7643fa4de",
         ),
     ] {
         let pin = |text: &str| {
@@ -95,17 +95,69 @@ fn recorded_peer_handshakes_verify_both_signatures() {
         let client = peer_key(&next(CERTIFICATE, 1).0, &pin(client_pin)).unwrap();
         let exchange = next(CLIENT_EXCHANGE, 2).0;
         let mut body = Reader(&exchange);
-        point(body.vec8().unwrap()).unwrap();
+        let client_point = point(body.vec8().unwrap()).unwrap();
         body.end().unwrap();
         let (proof, hash) = next(CERTIFICATE_VERIFY, 3);
         client.verify(&hash, signature(&proof).unwrap()).unwrap();
-        // The recorded Finished records are protected. Their contents are
-        // verified in live runs, not inferred from the ciphertext here.
+        let key =
+            agreement::PrivateKey::from_private_key(&agreement::ECDH_P256, &[0x42; 32]).unwrap();
+        assert_eq!(key.compute_public_key().unwrap().as_ref(), &params[4..69]);
+        // The EMS transcript ends just before CertificateVerify.
+        let master = randoms.master(key, &client_point, hash).unwrap();
+        let mut client_keys = Keys::derive(
+            Role::Client,
+            &master.secret,
+            &master.randoms.client,
+            &master.randoms.server,
+        )
+        .unwrap();
+        let mut waiting = master.authenticated(Role::Server).unwrap();
         let (change, tail) = Record::take(rest).unwrap();
         assert_eq!((change.kind, &*change.body), (CCS, [1].as_slice()));
         let (first, tail) = Record::take(tail).unwrap();
+        assert_eq!(first.kind, HANDSHAKE);
+        let finished = waiting.keys.open(first).unwrap().unwrap();
+        assert_eq!(finished[..12], message_header(FINISHED, 4, 12));
+        assert_eq!(
+            &finished[12..],
+            waiting.verify_data(Role::Client, &tx).unwrap().as_ref()
+        );
+        tx.receive(FINISHED, 4, &finished[12..]);
+        let (change, tail) = Record::take(tail).unwrap();
+        assert_eq!((change.kind, &*change.body), (CCS, [1].as_slice()));
         let (second, tail) = Record::take(tail).unwrap();
-        assert!(first.protected() && second.protected() && tail.is_empty());
+        assert_eq!(second.kind, HANDSHAKE);
+        let finished = client_keys.open(second).unwrap().unwrap();
+        assert_eq!(finished[..12], message_header(FINISHED, 5, 12));
+        assert_eq!(
+            &finished[12..],
+            waiting.verify_data(Role::Server, &tx).unwrap().as_ref()
+        );
+        let (data, tail) = Record::take(tail).unwrap();
+        assert!(tail.is_empty());
+        assert_eq!(data.kind, crate::dtls::record::APPLICATION);
+        let init = waiting.keys.open(data).unwrap().unwrap();
+        assert_eq!(init[12], 1);
+        let now = std::time::Instant::now();
+        let mut assoc = crate::sctp::Association::new(
+            crate::sctp::Config {
+                offerer: true,
+                dtls_client: false,
+                local_port: 5000,
+                remote_port: 5000,
+                max_message_size: 0,
+                entropy: [42; 24],
+            },
+            now,
+        )
+        .unwrap();
+        assoc.receive(init, now);
+        let mut packet = [0; crate::sctp::MTU];
+        assoc.transmit(&mut packet, now).unwrap();
+        assert_eq!(packet[12], 1);
+        assoc.transmit(&mut packet, now).unwrap();
+        assert_eq!(packet[12], 2);
+        assert_eq!(packet[4..8], init[16..20]);
     }
 }
 
