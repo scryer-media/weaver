@@ -3,7 +3,11 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_tunnel::i2p::fixture::SamBridgeDouble;
+use weaver_tunnel::i2p::{
+    Destination, DestinationHash, I2pLeg, I2pSessionOptions, I2pTunnelProvider, SamBridge,
+};
 
 use super::{FakeRoutes, any_port, env, ladder, loopback_proxy};
 use crate::{
@@ -86,4 +90,302 @@ async fn a_session_on_an_i2p_leg_opens_with_no_utp_and_no_datagrams() {
     assert!(lines.of("a route's session could not be opened").is_empty());
     sessions.stop_all().await;
     network.shutdown().await;
+}
+
+// A route of its own for the default scope through the I2P proxy at
+// `bridge`, and the sessions over it.
+struct I2pSide {
+    sessions: Arc<Sessions>,
+    network: Arc<NetworkRuntime>,
+    session: Arc<weaver_torrent::Session>,
+    _dir: tempfile::TempDir,
+}
+
+async fn i2p_side(bridge: std::net::SocketAddr) -> I2pSide {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    routes.through_legs.store(true, Ordering::SeqCst);
+    let db = Database::open_in_memory().unwrap();
+    db.save_proxy_profile(&ProxyProfile {
+        kind: ProxyKind::I2p,
+        timeout_seconds: 300,
+        ..loopback_proxy(bridge.port())
+    })
+    .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::Default),
+        &RoutingPolicy {
+            legs: vec![RouteLeg {
+                egress_id: SYSTEM_EGRESS_ID,
+                weight: 100,
+                path: ladder(1),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let network = NetworkRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
+    routes.route(TorrentScope::Default, 1);
+    *routes.network.lock().unwrap() = Some(Arc::clone(&network));
+    let sessions = Arc::new(Sessions::new(
+        routes.clone(),
+        env(dir.path()),
+        Database::open_in_memory().unwrap(),
+    ));
+    sessions.set_config(any_port());
+    let plan = routes.plan(TorrentScope::Default);
+    let session = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    I2pSide {
+        sessions,
+        network,
+        session,
+        _dir: dir,
+    }
+}
+
+// A tracker on I2P: it keeps the hash of each destination an announce
+// names in `ip=`, and answers each announce with all but the asker's.
+fn serve_tracker(
+    listener: Box<dyn weaver_tunnel::pipe::InboundListener>,
+    announced: Arc<tokio::sync::watch::Sender<Vec<DestinationHash>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Ok(accepted) = listener.accept().await {
+            let weaver_tunnel::pipe::DialedStream::Tunnel(stream) = accepted.stream else {
+                panic!("an I2P stream is a tunnel's");
+            };
+            let announced = Arc::clone(&announced);
+            tokio::spawn(answer_announce(stream, announced));
+        }
+    })
+}
+
+async fn answer_announce(
+    mut stream: Box<dyn weaver_tunnel::TunnelStream>,
+    announced: Arc<tokio::sync::watch::Sender<Vec<DestinationHash>>>,
+) {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => head.extend_from_slice(&buf[..read]),
+        }
+    }
+    let head = String::from_utf8_lossy(&head).into_owned();
+    let named = ["?ip=", "&ip="].iter().find_map(|key| {
+        let at = head.find(key)? + key.len();
+        let value = head[at..].split(['&', ' ']).next()?;
+        let bare = value.strip_suffix(".i2p")?;
+        Destination::from_base64(bare).ok()
+    });
+    let asker = named.as_ref().map(Destination::hash);
+    if let Some(destination) = named {
+        announced.send_if_modified(|all| {
+            let new = !all.contains(&destination.hash());
+            if new {
+                all.push(destination.hash());
+            }
+            new
+        });
+    }
+    let mut body = b"d8:intervali1800e5:peers".to_vec();
+    let peers: Vec<u8> = announced
+        .borrow()
+        .iter()
+        .filter(|hash| Some(**hash) != asker)
+        .flat_map(|hash| hash.0)
+        .collect();
+    body.extend_from_slice(format!("{}:", peers.len()).as_bytes());
+    body.extend_from_slice(&peers);
+    body.push(b'e');
+    let mut answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(&body);
+    let _ = stream.write_all(&answer).await;
+    let _ = stream.shutdown().await;
+}
+
+// Every name the host's resolver answered or held for the routing layer.
+fn host_lookups() -> u64 {
+    let metrics = weaver_tunnel::metrics::snapshot();
+    let resolved: u64 = metrics
+        .resolutions
+        .iter()
+        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
+        .map(|(_, ok, failed)| ok + failed)
+        .sum();
+    let held: u64 = metrics
+        .cache
+        .iter()
+        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
+        .map(|(.., count)| count)
+        .sum();
+    resolved + held
+}
+
+// The outgoing connections a session tried over IP, TCP and uTP.
+fn ip_attempts(session: &weaver_torrent::Session) -> u64 {
+    fn sum(value: &serde_json::Value) -> u64 {
+        match value {
+            serde_json::Value::Number(number) => number.as_u64().unwrap_or(0),
+            serde_json::Value::Object(fields) => fields.values().map(sum).sum(),
+            serde_json::Value::Array(items) => items.iter().map(sum).sum(),
+            _ => 0,
+        }
+    }
+    let connections = serde_json::to_value(session.stats_snapshot().connections).unwrap();
+    ["tcp", "utp"]
+        .iter()
+        .map(|kind| connections.get(*kind).map_or(0, sum))
+        .sum()
+}
+
+// Two Weaver sessions, each on its own route through an I2P proxy at the
+// same router's SAM bridge. A torrent whose only tracker is a `.i2p` name
+// seeds on one and downloads on the other: the tracker is reached by its
+// name, handed to the router, the peers meet over I2P alone, and neither
+// session dials, listens or looks up anything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_with_an_i2p_tracker_downloads_between_two_routes_over_i2p() {
+    use weaver_torrent::{AddTorrent, AddTorrentOptions, CreateTorrentOptions};
+    use weaver_tunnel::TunnelProvider;
+
+    let lookups = host_lookups();
+    let bridge = SamBridgeDouble::new();
+    let (seeder_port, leecher_port) = (bridge.listen().await, bridge.listen().await);
+
+    // The tracker: a session of its own on the router, named tracker.i2p.
+    let tracker = I2pTunnelProvider::new(
+        SamBridge {
+            host: "127.0.0.1".into(),
+            port: 7656,
+        },
+        I2pSessionOptions::default(),
+        bridge.transport(),
+    );
+    tracker.prepare().await.unwrap();
+    bridge.add_name("tracker.i2p", tracker.local_destination().unwrap());
+    let announced = Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
+    let serving = serve_tracker(
+        I2pLeg::listen(&tracker).await.unwrap(),
+        Arc::clone(&announced),
+    );
+
+    let content = tempfile::tempdir().unwrap();
+    let file = content.path().join("payload.bin");
+    let bytes: Vec<u8> = (0..(3 * 16 * 1024 + 777u32))
+        .map(|at| (at * 13 % 251) as u8)
+        .collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let created = weaver_torrent::create_torrent(
+        weaver_torrent::SourceReads::InOrder,
+        &file,
+        CreateTorrentOptions {
+            format: weaver_torrent::TorrentFormat::V1,
+            meta: weaver_torrent::TorrentMeta {
+                trackers: vec![vec!["http://tracker.i2p/announce".into()]],
+                ..Default::default()
+            },
+            piece_length: Some(16 * 1024),
+            ..Default::default()
+        },
+        &weaver_torrent::spawn_utils::BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap();
+    let metainfo = created.torrent_bytes();
+
+    let seeder = i2p_side(seeder_port.addr).await;
+    let leecher = i2p_side(leecher_port.addr).await;
+
+    let seeding = seeder
+        .session
+        .add_torrent(
+            AddTorrent::from_bytes(metainfo.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(content.path().display().to_string()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    seeding.wait_until_completed().await.unwrap();
+    // The seeder's announce reaches the tracker first, so the leecher's
+    // answer names it.
+    announced
+        .subscribe()
+        .wait_for(|all| !all.is_empty())
+        .await
+        .unwrap();
+
+    let fetched = tempfile::tempdir().unwrap();
+    let leeching = leecher
+        .session
+        .add_torrent(
+            AddTorrent::from_bytes(metainfo),
+            Some(AddTorrentOptions {
+                output_folder: Some(fetched.path().display().to_string()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    leeching.wait_until_completed().await.unwrap();
+
+    assert_eq!(
+        std::fs::read(fetched.path().join("payload.bin")).unwrap(),
+        bytes
+    );
+    // Two seeds part, so the link is gone by now: what it ran over is read
+    // from the bridge below and from the sessions' IP dial counts.
+    for side in [&seeder, &leecher] {
+        assert_eq!(side.session.listen_addr(), None);
+        assert!(side.session.get_dht().is_none());
+        assert_eq!(ip_attempts(&side.session), 0);
+    }
+    assert_eq!(host_lookups(), lookups);
+    // Each route reached only the router's SAM bridge, at its own port, and
+    // named the tracker to it as `tracker.i2p`.
+    let (seeder_at, leecher_at) = (seeder_port.addr, leecher_port.addr);
+    bridge.state(|state| {
+        for (host, port) in state.connects() {
+            let at = (host.as_str(), *port);
+            assert!(
+                at == ("127.0.0.1", 7656)
+                    || at == ("127.0.0.1", seeder_at.port())
+                    || at == ("127.0.0.1", leecher_at.port()),
+                "{at:?}"
+            );
+        }
+        let named = state
+            .commands()
+            .iter()
+            .filter(|line| {
+                line.starts_with("STREAM CONNECT ") && line.ends_with(" DESTINATION=tracker.i2p")
+            })
+            .count();
+        assert!(named >= 2, "{named}");
+        let peered = state
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with("STREAM CONNECT ") && line.ends_with(".b32.i2p"))
+            .count();
+        assert!(peered >= 1, "{peered}");
+    });
+
+    for side in [seeder, leecher] {
+        side.sessions.stop_all().await;
+        side.network.shutdown().await;
+    }
+    serving.abort();
+    tracker.shutdown().await;
 }
