@@ -97,15 +97,21 @@ impl Default for Limits {
 }
 
 pub(crate) struct Route {
+    retired: watch::Sender<bool>,
     pub(crate) caps: watch::Receiver<Capabilities>,
     pub(crate) generation: Generation,
     key: RouteKey,
 }
 
 impl Route {
+    pub(crate) fn retire(&self) {
+        self.retired.send_replace(true);
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         let caps = self.caps.borrow();
-        if caps.generation != self.generation
+        if *self.retired.borrow()
+            || caps.generation != self.generation
             || caps.route != Some(self.key)
             || self.caps.has_changed().is_err()
         {
@@ -125,8 +131,10 @@ impl Route {
     pub(crate) async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let mut watch = self.caps.clone();
+        let mut retired = self.retired.subscribe();
         tokio::select! {
             biased;
+            _ = retired.wait_for(|closed| *closed) => Err(Error::Route),
             _ = watch.wait_for(|c| c.generation != self.generation || c.route != Some(self.key)) => Err(Error::Route),
             result = op => {self.check()?; result}
         }
@@ -135,6 +143,9 @@ impl Route {
 
 /// The generation and both byte meters follow every link.
 pub(crate) struct Shared {
+    pub(crate) udp_slots: Arc<Semaphore>,
+    pub(crate) sockets: [Arc<Semaphore>; 2],
+    pub(crate) metrics: crate::driver::metrics::Links,
     pub(crate) route: Route,
     pub(crate) budget: Budget,
     pub(crate) input: Meter,
@@ -257,6 +268,7 @@ impl Tcp {
         let caps = net.capabilities();
         let snapshot = caps.borrow().clone();
         let route = Route {
+            retired: watch::channel(false).0,
             caps,
             generation: snapshot.generation,
             key: route,
@@ -276,6 +288,9 @@ impl Tcp {
             .await?;
         let (hash, incoming) = route.take(result)?;
         let shared = Arc::new(Shared {
+            udp_slots: Arc::new(Semaphore::new(4000)),
+            sockets: std::array::from_fn(|_| Arc::new(Semaphore::new(1))),
+            metrics: Default::default(),
             route,
             budget,
             input: Meter::new(env.now(), limits.inbound_kib)?,

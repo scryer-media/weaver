@@ -250,7 +250,7 @@ impl Data {
         let len = body.len() - TAG;
         if self
             .cipher
-            .open_in_place(nonce(number), Aad::from(&*header), body)
+            .open_in_place(nonce(number), Aad::from(header), body)
             .is_err()
         {
             body.zeroize();

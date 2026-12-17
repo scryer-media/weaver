@@ -117,7 +117,7 @@ impl TunnelId {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Owner {
     Router,
     Address(DestHash),
@@ -147,12 +147,57 @@ struct Pending {
     _charge: Charge,
 }
 
+/// Creator-side counts for this pool's lifetime. Each build call contributes
+/// one attempt, pending until success, timeout, peer rejection or another
+/// error (including explicit cancellation). Expiring a live path only
+/// changes the active counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub attempted: u64,
+    pub success: u64,
+    pub timeout: u64,
+    pub rejected: u64,
+    pub other_errors: u64,
+    /// Timeouts and authenticated refusals since the last success.
+    /// Local errors and cancellations leave this count unchanged.
+    pub consecutive_failures: u64,
+    pub inbound: usize,
+    pub outbound: usize,
+    pub pending: usize,
+}
+
+impl Snapshot {
+    fn failed(&mut self, error: &Error) {
+        let outcome = match error {
+            // Only the local monotonic deadline establishes timeout.
+            // The reply's own expiration is supplied by the peer.
+            Error::Expired => &mut self.timeout,
+            Error::Build(build::Error::Rejected { .. }) => &mut self.rejected,
+            _ => {
+                self.other_errors = self.other_errors.saturating_add(1);
+                return;
+            }
+        };
+        *outcome = outcome.saturating_add(1);
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+    }
+}
+
+#[derive(Default)]
+struct Directions {
+    inbound: usize,
+    outbound: usize,
+}
+
 pub struct Pool {
     local: RouterHash,
     generation: Generation,
     limit: usize,
     budget: Budget,
     active: HashMap<TunnelId, Path>,
+    owners: HashMap<Owner, Directions>,
+    stats: Snapshot,
+    pub(crate) upkeep: crate::driver::metrics::Totals,
     transit: HashSet<TunnelId>,
     pending: HashMap<TunnelId, Pending>,
     replies: HashMap<u32, TunnelId>,
@@ -194,13 +239,18 @@ impl Pool {
         if !(1..=4096).contains(&limit) {
             return Err(Error::Full);
         }
-        let indices = budget.charge(Class::Control, limit * 512 + MAX_PENDING * 1024)?;
+        // Reserve for a distinct owner per active path, including hash
+        // table slack. The last path removal prunes its owner entry.
+        let indices = budget.charge(Class::Control, limit * (512 + 128) + MAX_PENDING * 1024)?;
         Ok(Self {
             local,
             generation,
             limit,
             budget,
             active: HashMap::new(),
+            owners: HashMap::new(),
+            stats: Snapshot::default(),
+            upkeep: Default::default(),
             transit: HashSet::new(),
             pending: HashMap::new(),
             replies: HashMap::new(),
@@ -236,6 +286,20 @@ impl Pool {
     pub fn active_count(&self) -> usize {
         self.active.len()
     }
+
+    /// Constant-time view as of the last expiry pass.
+    pub fn snapshot(&self) -> Snapshot {
+        self.stats
+    }
+
+    /// Both directions must be active for the same owner. As with the
+    /// snapshot, run expire at the driver's current time before reading.
+    pub fn ready(&self, owner: Owner) -> bool {
+        self.owners
+            .get(&owner)
+            .is_some_and(|counts| counts.inbound != 0 && counts.outbound != 0)
+    }
+
     pub fn dropped_messages(&self) -> u64 {
         self.fragments.dropped
     }
@@ -253,12 +317,13 @@ impl Pool {
             if when > now {
                 break;
             }
-            self.remove(id);
+            self.retire(id, true);
         }
     }
 
     fn take(&mut self, id: TunnelId) -> Option<Pending> {
         let p = self.pending.remove(&id)?;
+        self.stats.pending = self.pending.len();
         self.replies.remove(&p.request.reply_id());
         if let Some(tag) = p.request.garlic_tag() {
             self.tags.remove(&tag);
@@ -267,12 +332,44 @@ impl Pool {
         Some(p)
     }
 
+    fn install(&mut self, id: TunnelId, path: Path) {
+        let counts = self.owners.entry(path.owner).or_default();
+        if path.inbound {
+            counts.inbound += 1;
+            self.stats.inbound += 1;
+        } else {
+            counts.outbound += 1;
+            self.stats.outbound += 1;
+        }
+        self.timers.insert((path.until, id));
+        self.active.insert(id, path);
+    }
+
     pub fn remove(&mut self, id: TunnelId) {
+        self.retire(id, false);
+    }
+
+    fn retire(&mut self, id: TunnelId, expired: bool) {
         if let Some(path) = self.active.remove(&id) {
+            let counts = self.owners.get_mut(&path.owner).expect("active owner");
+            if path.inbound {
+                counts.inbound -= 1;
+                self.stats.inbound -= 1;
+            } else {
+                counts.outbound -= 1;
+                self.stats.outbound -= 1;
+            }
+            if counts.inbound == 0 && counts.outbound == 0 {
+                self.owners.remove(&path.owner);
+            }
             self.timers.remove(&(path.until, id));
             self.fragments.remove(id);
-        } else {
-            self.take(id);
+        } else if self.take(id).is_some() {
+            if expired {
+                self.stats.failed(&Error::Expired);
+            } else {
+                self.stats.other_errors = self.stats.other_errors.saturating_add(1);
+            }
         }
     }
 
@@ -305,6 +402,22 @@ impl Pool {
     /// Supply hops in forwarding order. An outbound build returns via a
     /// live inbound path belonging to this same owner.
     pub fn build(
+        &mut self,
+        env: &mut impl Env,
+        owner: Owner,
+        peers: &[&Verified],
+        via: Option<TunnelId>,
+        link: &mut impl Transport,
+    ) -> Result<TunnelId> {
+        self.stats.attempted = self.stats.attempted.saturating_add(1);
+        let result = self.start(env, owner, peers, via, link);
+        if result.is_err() {
+            self.stats.other_errors = self.stats.other_errors.saturating_add(1);
+        }
+        result
+    }
+
+    fn start(
         &mut self,
         env: &mut impl Env,
         owner: Owner,
@@ -404,7 +517,9 @@ impl Pool {
             _charge: state,
         };
         let expires = now.checked_add(BUILD_LIMIT).ok_or(Error::Clock)?;
+        let bytes = wire.len();
         link.enqueue(env, wire)?;
+        self.upkeep.queued(bytes);
         self.timers.insert((expires, id));
         if let Some(t) = tag {
             self.tags.insert(t, id);
@@ -420,6 +535,7 @@ impl Pool {
                 _charge: work,
             },
         );
+        self.stats.pending = self.pending.len();
         Ok(id)
     }
 
@@ -461,23 +577,38 @@ impl Pool {
         if link.peer() != last {
             return Err(Error::Scope);
         }
-        let mut pending = self.take(id).ok_or(Error::Unknown)?;
-        if pending.expires <= now {
+        // Only a scoped reply that consumes a pending entry can complete
+        // an attempt. An unmatched or duplicate reply changes no counter.
+        let pending = self.take(id).ok_or(Error::Unknown)?;
+        let header = if via.is_some() {
+            Header::Standard
+        } else {
+            Header::Short
+        };
+        self.upkeep.received(header.size() + reply.payload.len());
+        let path = pending
+            .authenticate(env, now, reply)
+            .inspect_err(|error| self.stats.failed(error))?;
+        self.install(id, path);
+        self.stats.success = self.stats.success.saturating_add(1);
+        self.stats.consecutive_failures = 0;
+        Ok(id)
+    }
+}
+
+impl Pending {
+    fn authenticate(mut self, env: &impl Env, now: Instant, reply: &Message<'_>) -> Result<Path> {
+        if self.expires <= now {
             return Err(Error::Expired);
         }
-        let keys = pending
+        let keys = self
             .request
             .finish(reply, wall(env)?)
             .map_err(Error::Build)?;
         for k in keys.iter().rev() {
-            pending
-                .path
-                .layers
-                .push(Layer::new(&k.layer_key, &k.iv_key)?);
+            self.path.layers.push(Layer::new(&k.layer_key, &k.iv_key)?);
         }
-        self.timers.insert((pending.path.until, id));
-        self.active.insert(id, pending.path);
-        Ok(id)
+        Ok(self.path)
     }
 }
 

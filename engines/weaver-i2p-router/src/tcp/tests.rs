@@ -287,9 +287,11 @@ async fn handshake_records_and_revocation() {
         .unwrap();
     assert_eq!(client.sent_bytes(), server.accepted_bytes());
     assert_eq!(server.sent_bytes(), client.accepted_bytes());
+    assert_eq!(client.shared.metrics.tcp.count(), 1);
     let (err, ()) = tokio::join!(biased; out.receive(&env,|_|()), async {one.change(None)});
     assert!(matches!(err, Err(Error::Route)));
     assert!(matches!(out.queue(&[]), Err(Error::Route)));
+    assert_eq!(client.shared.metrics.tcp.count(), 0);
     drop(out);
     assert_eq!(budget.used(Class::Links), 0);
 }

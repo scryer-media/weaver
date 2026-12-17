@@ -56,6 +56,7 @@ pub enum Error {
 type Result<T> = std::result::Result<T, Error>;
 
 pub struct Output {
+    pub(super) resent: bool,
     pub number: u32,
     pub immediate: bool,
     pub payload: Vec<u8>,
@@ -206,6 +207,7 @@ impl Data {
         let immediate = blocks.iter().any(Block::ack_eliciting);
         let number = self.send.issue(now)?;
         Ok(Output {
+            resent: false,
             number,
             immediate,
             payload,
@@ -238,8 +240,13 @@ impl Data {
             self.receive.append(&mut payload, room)?;
         }
         let number = self.send.issue(now)?;
-        let immediate = reliable && self.send.commit(number, now, payload.len() + OVERHEAD);
+        let (immediate, resent) = if reliable {
+            self.send.commit(number, now, payload.len() + OVERHEAD)
+        } else {
+            (false, false)
+        };
         Ok(Some(Output {
+            resent,
             number,
             immediate,
             payload,

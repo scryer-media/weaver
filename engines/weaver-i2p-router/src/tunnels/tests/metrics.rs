@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::sim::Simulation;
+use bytes::Bytes;
+use weaver_i2p_proto::{
+    build::participate,
+    noise::X25519,
+    record::{LocalAddress, LocalRouterInfo},
+};
+
+const NOW: u64 = 1_800_000_000_000;
+const ADDRESS: Owner = Owner::Address(DestHash::new([3; 32]));
+
+struct Peer {
+    hash: RouterHash,
+    key: X25519,
+    wire: Vec<u8>,
+    blocked: bool,
+}
+
+impl sealed::Authenticated for Peer {}
+
+impl Transport for Peer {
+    fn generation(&self) -> Generation {
+        Generation(1)
+    }
+
+    fn peer(&self) -> RouterHash {
+        self.hash
+    }
+
+    fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> Result<()> {
+        if self.blocked {
+            return Err(Error::Full);
+        }
+        self.wire = wire;
+        Ok(())
+    }
+}
+
+impl Peer {
+    fn fixture() -> (Verified, Self) {
+        let key = X25519::new(&[45; 32]).unwrap();
+        let mut buf = [0; crate::ROUTER_INFO_MAX];
+        let signed = LocalRouterInfo {
+            encryption_key: &key.public_key().unwrap(),
+            padding: &[27; 32],
+            published_ms: NOW,
+            addresses: &[LocalAddress {
+                cost: 3,
+                transport: b"NTCP2",
+                options: &[(b"host", b"192.0.2.1"), (b"port", b"19777"), (b"v", b"2")],
+            }],
+            options: &[
+                (b"caps", b"XR"),
+                (b"netId", b"77"),
+                (b"router.version", b"0.9.71"),
+            ],
+        }
+        .sign(&[73; 32], &mut buf)
+        .unwrap();
+        let record = Verified::parse(Bytes::copy_from_slice(signed), NOW).unwrap();
+        let link = Self {
+            hash: record.hash(),
+            key,
+            wire: Vec::new(),
+            blocked: false,
+        };
+        (record, link)
+    }
+
+    fn reply(&self, code: u8) -> Vec<u8> {
+        let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
+        let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
+            .unwrap()
+            .respond(code, &[23; 199], NOW)
+            .unwrap();
+        Message {
+            kind: output.kind,
+            id: output.id,
+            expiration_ms: NOW + 120_000,
+            payload: &output.payload,
+        }
+        .encode(Header::Short, 2048)
+        .unwrap()
+    }
+}
+
+fn msg(bytes: &[u8]) -> Message<'_> {
+    Message::parse(Header::Short, bytes, 2048).unwrap()
+}
+
+#[test]
+fn active_directions_are_scoped_to_one_owner_and_pruned_at_expiry() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(54);
+    let mut pool = pool();
+    let (record, mut link) = Peer::fixture();
+    let mut establish = |pool: &mut Pool, owner, via| {
+        let id = pool
+            .build(&mut env, owner, &[&record], via, &mut link)
+            .unwrap();
+        assert_eq!(pool.snapshot().pending, 1);
+        let reply = link.reply(0);
+        assert!(pool.finish(&env, &link, via, &msg(&reply)).unwrap() == id);
+        assert!(matches!(
+            pool.finish(&env, &link, via, &msg(&reply)),
+            Err(Error::Unknown)
+        ));
+        id
+    };
+    let inbound = establish(&mut pool, ADDRESS, None);
+    establish(&mut pool, ADDRESS, Some(inbound));
+    establish(&mut pool, Owner::Router, None);
+    let second = establish(&mut pool, ADDRESS, None);
+    assert!(pool.ready(ADDRESS));
+    assert!(!pool.ready(Owner::Router));
+    assert_eq!(
+        pool.snapshot(),
+        Snapshot {
+            attempted: 4,
+            success: 4,
+            inbound: 3,
+            outbound: 1,
+            ..Snapshot::default()
+        }
+    );
+    pool.remove(second);
+    assert!(pool.ready(ADDRESS));
+    pool.remove(inbound);
+    assert_eq!(pool.snapshot().inbound, 1);
+    assert_eq!(pool.snapshot().outbound, 1);
+    assert!(!pool.ready(Owner::Router));
+    assert!(!pool.ready(ADDRESS));
+    sim.advance(LIFETIME);
+    pool.expire(env.now());
+    assert!(pool.owners.is_empty());
+    assert_eq!(
+        pool.snapshot(),
+        Snapshot {
+            attempted: 4,
+            success: 4,
+            ..Snapshot::default()
+        }
+    );
+}
+
+#[test]
+fn immediate_failures_cancel_and_both_expiry_paths_count_once() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(91);
+    let mut pool = pool();
+    let baseline = pool.budget.used(Class::Control);
+    let (record, mut link) = Peer::fixture();
+    let mut start =
+        |pool: &mut Pool, link: &mut Peer| pool.build(&mut env, ADDRESS, &[&record], None, link);
+    link.blocked = true;
+    assert!(matches!(start(&mut pool, &mut link), Err(Error::Full)));
+    link.blocked = false;
+    let cancelled = start(&mut pool, &mut link).unwrap();
+    let old = link.reply(0);
+    pool.remove(cancelled);
+    pool.remove(cancelled);
+    start(&mut pool, &mut link).unwrap();
+    start(&mut pool, &mut link).unwrap();
+    let late = link.reply(0);
+    assert_eq!(pool.snapshot().pending, 2);
+    assert!(matches!(
+        pool.finish(&env, &link, None, &msg(&old)),
+        Err(Error::Unknown)
+    ));
+    sim.advance(BUILD_LIMIT);
+    assert!(matches!(
+        pool.finish(&env, &link, None, &msg(&late)),
+        Err(Error::Expired)
+    ));
+    pool.expire(env.now());
+    pool.expire(env.now());
+    assert_eq!(pool.next_expiry(), None);
+    assert_eq!(pool.budget.used(Class::Control), baseline);
+    assert_eq!(
+        pool.snapshot(),
+        Snapshot {
+            attempted: 4,
+            timeout: 2,
+            other_errors: 2,
+            consecutive_failures: 2,
+            ..Snapshot::default()
+        }
+    );
+}
+
+#[test]
+fn peer_expiration_cannot_advance_the_local_timeout_counter() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(9);
+    let mut pool = pool();
+    let (record, mut link) = Peer::fixture();
+    pool.build(&mut env, ADDRESS, &[&record], None, &mut link)
+        .unwrap();
+    let wire = link.reply(0);
+    let mut reply = msg(&wire);
+    reply.expiration_ms = NOW;
+    assert!(matches!(
+        pool.finish(&env, &link, None, &reply),
+        Err(Error::Build(build::Error::Expired))
+    ));
+    assert_eq!(
+        pool.snapshot(),
+        Snapshot {
+            attempted: 1,
+            other_errors: 1,
+            ..Snapshot::default()
+        }
+    );
+}
+
+#[test]
+fn only_verified_refusals_count_as_rejections() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(43);
+    let mut pool = pool();
+    let (record, mut link) = Peer::fixture();
+    for altered in [false, true] {
+        let id = pool
+            .build(&mut env, ADDRESS, &[&record], None, &mut link)
+            .unwrap();
+        let mut wire = link.reply(30);
+        assert!(matches!(
+            pool.finish(&env, &link, Some(id), &msg(&wire)),
+            Err(Error::Scope)
+        ));
+        assert_eq!(pool.snapshot().pending, 1);
+        if altered {
+            // Keep the I2NP framing valid and corrupt every build record.
+            for slot in wire[Header::Short.size() + 1..].as_chunks_mut::<218>().0 {
+                slot[217] ^= 1;
+            }
+        }
+        let Err(error) = pool.finish(&env, &link, None, &msg(&wire)) else {
+            panic!("unexpected acceptance");
+        };
+        assert_eq!(
+            matches!(error, Error::Build(build::Error::Rejected { .. })),
+            !altered
+        );
+        pool.remove(id);
+    }
+    assert_eq!(
+        pool.snapshot(),
+        Snapshot {
+            attempted: 2,
+            rejected: 1,
+            other_errors: 1,
+            consecutive_failures: 1,
+            ..Snapshot::default()
+        }
+    );
+    pool.build(&mut env, ADDRESS, &[&record], None, &mut link)
+        .unwrap();
+    pool.finish(&env, &link, None, &msg(&link.reply(0)))
+        .unwrap();
+    assert_eq!(pool.snapshot().consecutive_failures, 0);
+    assert_eq!(pool.snapshot().rejected, 1);
+    assert_eq!(pool.snapshot().success, 1);
+}

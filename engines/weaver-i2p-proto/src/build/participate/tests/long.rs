@@ -78,7 +78,12 @@ fn full_and_counted_ecies_reply_uses_zero_nonce_and_independent_cbc_masks() {
             }
             let start = usize::from(count.is_some());
             let aes = Aes256::cbc(&[12; 32]).unwrap();
-            for (i, slot) in result.payload[start..].chunks_exact(LONG).enumerate() {
+            for (i, slot) in result.payload[start..]
+                .as_chunks::<LONG>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 let mut clear = slot.to_vec();
                 if i == 2 {
                     ChaChaPoly::new(state.ratchet_root())

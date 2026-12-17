@@ -24,7 +24,7 @@ pub fn ack_ranges(
     }
     let first = through.checked_sub(u32::from(count)).ok_or(Error::Ack)?;
     let mut remaining = first;
-    for pair in ranges.chunks_exact(2) {
+    for pair in ranges.as_chunks::<2>().0 {
         let span = u32::from(pair[0]) + u32::from(pair[1]);
         if span == 0 {
             return Err(Error::Ack);
@@ -32,7 +32,7 @@ pub fn ack_ranges(
         remaining = remaining.checked_sub(span).ok_or(Error::Ack)?;
     }
     let mut next = first;
-    let tail = ranges.chunks_exact(2).filter_map(move |pair| {
+    let tail = ranges.as_chunks::<2>().0.iter().filter_map(move |pair| {
         next -= u32::from(pair[0]);
         let end = next;
         next -= u32::from(pair[1]);

@@ -5,6 +5,7 @@
 //! and background verification until the last owner drops it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,12 +20,70 @@ pub enum Class {
     Relay,
 }
 
-const SHARES: [usize; 7] = [10, 25, 30, 10, 5, 10, 10];
+impl Class {
+    pub const ALL: [Self; 7] = [
+        Self::Control,
+        Self::Links,
+        Self::Streams,
+        Self::Sessions,
+        Self::Reassembly,
+        Self::Directory,
+        Self::Relay,
+    ];
+}
+
+const SHARES: [usize; Class::ALL.len()] = [10, 25, 30, 10, 5, 10, 10];
+
+/// Byte counts for issued permits, excluding queued waiters. A refusal
+/// counts an unsuccessful request, including one retried after eviction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    pub class: Class,
+    pub used: usize,
+    pub limit: usize,
+    pub high_water: usize,
+    pub refusals: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub classes: [Usage; Class::ALL.len()],
+}
+
+impl Snapshot {
+    pub fn get(&self, class: Class) -> Usage {
+        self.classes[class as usize]
+    }
+}
+
+struct Pool {
+    limit: usize,
+    permits: Arc<Semaphore>,
+    issued: AtomicUsize,
+    high_water: AtomicUsize,
+    refusals: AtomicU64,
+}
+
+impl Pool {
+    fn issued(self: &Arc<Self>, permit: OwnedSemaphorePermit) -> Charge {
+        let bytes = permit.num_permits();
+        let used = self.issued.fetch_add(bytes, Relaxed) + bytes;
+        self.high_water.fetch_max(used, Relaxed);
+        Charge {
+            pool: self.clone(),
+            permit,
+        }
+    }
+
+    fn refused(&self, class: Class) -> Error {
+        self.refusals.fetch_add(1, Relaxed);
+        Error::Exhausted(class)
+    }
+}
 
 #[derive(Clone)]
 pub struct Budget {
-    pools: [Arc<Semaphore>; 7],
-    limits: [usize; 7],
+    pools: [Arc<Pool>; Class::ALL.len()],
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -37,7 +96,17 @@ pub enum Error {
 
 #[must_use]
 pub struct Charge {
-    _permit: OwnedSemaphorePermit,
+    pool: Arc<Pool>,
+    permit: OwnedSemaphorePermit,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        // Subtract before the semaphore hands the capacity to a waiter.
+        self.pool
+            .issued
+            .fetch_sub(self.permit.num_permits(), Relaxed);
+    }
 }
 
 impl Budget {
@@ -50,37 +119,71 @@ impl Budget {
             return Err(Error::InvalidLimit);
         }
         Ok(Self {
-            pools: limits.map(|n| Arc::new(Semaphore::new(n))),
-            limits,
+            pools: limits.map(|limit| {
+                Arc::new(Pool {
+                    limit,
+                    permits: Arc::new(Semaphore::new(limit)),
+                    issued: AtomicUsize::new(0),
+                    high_water: AtomicUsize::new(0),
+                    refusals: AtomicU64::new(0),
+                })
+            }),
         })
     }
 
+    /// Unavailable capacity, including reservations for pending waiters.
     pub fn used(&self, class: Class) -> usize {
-        self.limits[class as usize] - self.pools[class as usize].available_permits()
+        let pool = &self.pools[class as usize];
+        pool.limit - pool.permits.available_permits()
     }
 
     pub fn limit(&self, class: Class) -> usize {
-        self.limits[class as usize]
+        self.pools[class as usize].limit
+    }
+
+    /// Sample each class independently, in Class::ALL order. Peaks and
+    /// refusal counts persist for the shared budget's lifetime.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            classes: Class::ALL.map(|class| {
+                let pool = &self.pools[class as usize];
+                let used = pool.issued.load(Relaxed);
+                Usage {
+                    class,
+                    used,
+                    limit: pool.limit,
+                    high_water: pool.high_water.load(Relaxed).max(used),
+                    refusals: pool.refusals.load(Relaxed),
+                }
+            }),
+        }
     }
 
     pub fn charge(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
-        let count = u32::try_from(bytes).map_err(|_| Error::Exhausted(class))?;
-        self.pools[class as usize]
+        let pool = &self.pools[class as usize];
+        if bytes > pool.limit {
+            return Err(pool.refused(class));
+        }
+        pool.permits
             .clone()
-            .try_acquire_many_owned(count)
-            .map(|p| Charge { _permit: p })
-            .map_err(|_| Error::Exhausted(class))
+            .try_acquire_many_owned(bytes as u32)
+            .map(|permit| pool.issued(permit))
+            .map_err(|_| pool.refused(class))
     }
 
     pub async fn wait(&self, class: Class, bytes: usize) -> Result<Charge, Error> {
-        if bytes > self.limit(class) {
-            return Err(Error::Exhausted(class));
+        let pool = &self.pools[class as usize];
+        if bytes > pool.limit {
+            return Err(pool.refused(class));
         }
-        self.pools[class as usize]
+        pool.permits
             .clone()
             .acquire_many_owned(bytes as u32)
             .await
-            .map(|p| Charge { _permit: p })
-            .map_err(|_| Error::Exhausted(class))
+            .map(|permit| pool.issued(permit))
+            .map_err(|_| pool.refused(class))
     }
 }
+
+#[cfg(test)]
+mod tests;

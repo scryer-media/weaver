@@ -75,8 +75,8 @@ impl Filter {
         let mut current = true;
         let mut previous = true;
         let mut locations = [(0usize, 0u64); 8];
-        for (pos, bytes) in locations.iter_mut().zip(tag.as_ref().chunks_exact(4)) {
-            let n = u32::from_be_bytes(bytes.try_into().unwrap()) as usize;
+        for (pos, bytes) in locations.iter_mut().zip(tag.as_ref().as_chunks::<4>().0) {
+            let n = u32::from_be_bytes(*bytes) as usize;
             let index = (n >> 6) % self.current.len();
             let bit = 1 << (n & 63);
             current &= self.current[index] & bit != 0;

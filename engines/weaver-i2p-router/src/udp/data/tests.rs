@@ -181,10 +181,12 @@ fn retransmission_and_expiry_only_run_on_injected_deadlines() {
     let mut now = epoch();
     a.queue(wire(7, 50), now, 0).unwrap();
     let first = a.output(now, 0).unwrap().unwrap();
+    assert!(!first.resent);
     for retry in 1..=5 {
         assert!(a.output(now, 0).unwrap().is_none());
         now = a.next_deadline().unwrap();
         let sent = a.output(now, 0).unwrap().unwrap();
+        assert!(sent.resent);
         assert_eq!(sent.number, retry);
         assert_eq!(sent.payload, first.payload);
     }

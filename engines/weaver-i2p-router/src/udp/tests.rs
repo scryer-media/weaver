@@ -287,6 +287,9 @@ async fn published_peer_retries_lost_token_negotiates_and_rejects_forgery_and_re
     assert_eq!(b.hub.id(a.info.hash()), Some(right));
     assert_eq!(a.hub.link(left).unwrap().observed(), Some(address(1)));
     assert_eq!(a.hub.link(left).unwrap().version(), 4);
+    let metrics = &a.hub.link(left).unwrap().shared.metrics;
+    assert_eq!(metrics.udp.count(), 1);
+    assert_eq!(metrics.resends(), 1);
     assert_eq!(b.hub.link(right).unwrap().version(), 4);
     assert_eq!(a.hub.link(left).unwrap().peer(), b.info.hash());
     assert_eq!(b.hub.link(right).unwrap().remote(), address(1));
@@ -371,6 +374,10 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
     let b = Node::new(&sim, 2, 1280, false).await;
     let mut sender = Socket::open(&a.tcp, Family::V4).await.unwrap().unwrap();
     let mut receiver = Socket::open(&b.tcp, Family::V4).await.unwrap().unwrap();
+    assert!(matches!(
+        Socket::open(&b.tcp, Family::V4).await,
+        Err(Error::Full)
+    ));
     let valid = Outgoing {
         to: address(2),
         payload: &[1; 1280],
@@ -401,6 +408,7 @@ async fn socket_filters_batches_debits_only_accepted_packets_and_wakes_on_revoca
         1
     );
     assert_eq!(receiver.discarded_bytes(), 40);
+    assert_eq!(b.tcp.shared.metrics.discarded(), 40);
     assert_eq!(b.tcp.accepted_bytes(), 1280);
     struct Signal(AtomicBool);
     impl Wake for Signal {

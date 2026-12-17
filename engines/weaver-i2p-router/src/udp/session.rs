@@ -40,7 +40,9 @@ pub enum Event {
 }
 
 pub struct Link {
-    shared: Arc<Shared>,
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    live: Option<crate::driver::metrics::Live>,
+    pub(super) shared: Arc<Shared>,
     ids: Ids,
     endpoint: Endpoint,
     tx: packet::Data,
@@ -86,6 +88,9 @@ impl Link {
         if wire.len() > self.limit().bytes() {
             return Err(Error::Packet);
         }
+        if item.resent {
+            self.shared.metrics.resend(1);
+        }
         Ok(Bytes::from(wire))
     }
 }
@@ -97,7 +102,7 @@ struct Flight {
     deadline: Instant,
     due: Instant,
     backoff: Duration,
-    _charge: Charge,
+    _charge: (Charge, tokio::sync::OwnedSemaphorePermit),
 }
 
 enum Stage {

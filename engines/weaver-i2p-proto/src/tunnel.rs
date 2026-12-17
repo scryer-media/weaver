@@ -201,7 +201,7 @@ pub fn pack(
     let mut entropy = [0; 256];
     for chunk in body[PREFIX..PREFIX + space].chunks_mut(128) {
         fill(&mut entropy[..chunk.len() * 2]);
-        for (byte, pair) in chunk.iter_mut().zip(entropy.chunks_exact(2)) {
+        for (byte, pair) in chunk.iter_mut().zip(entropy.as_chunks::<2>().0) {
             *byte = (u16::from_le_bytes([pair[0], pair[1]]) % 255) as u8 + 1;
         }
     }

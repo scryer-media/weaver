@@ -218,7 +218,7 @@ impl Frame {
                 return Err(Error::Ack);
             }
         } else {
-            for value in head[17..17 + count * 4].chunks_exact(4) {
+            for value in head[17..17 + count * 4].as_chunks::<4>().0 {
                 let n = integer(value);
                 if n >= ack || nacks.last().is_some_and(|last| *last >= n) {
                     return Err(Error::Ack);

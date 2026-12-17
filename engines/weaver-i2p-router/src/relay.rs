@@ -54,7 +54,7 @@ pub enum Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Counters {
     pub accepted: u64,
     pub refused: u64,
@@ -84,13 +84,17 @@ impl Default for Options {
     }
 }
 impl Options {
-    pub(crate) fn endpoint(self, caps: &Capabilities) -> Result<SocketAddr> {
+    pub(crate) fn validate(self) -> Result<()> {
         if !(10..=90).contains(&self.share_percent)
             || self.max_tunnels > 25000
             || self.stop_after > LIFE
         {
             return Err(Error::Limits);
         }
+        Ok(())
+    }
+    pub(crate) fn endpoint(self, caps: &Capabilities) -> Result<SocketAddr> {
+        self.validate()?;
         let family = caps.family(self.family).ok_or(Error::Route)?;
         let (addr, _) = family.inbound.ok_or(Error::Route)?;
         if caps.route.is_none()

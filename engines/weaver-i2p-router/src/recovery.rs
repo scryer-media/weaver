@@ -448,6 +448,10 @@ impl Running {
         self.check()
     }
 
+    pub(crate) fn next_save(&self) -> Instant {
+        self.last_save + SAVE_INTERVAL
+    }
+
     pub async fn save_due(&mut self, dir: &mut Directory, env: &impl Env) -> Result<()> {
         self.check()?;
         let now = env.now();

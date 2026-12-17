@@ -151,7 +151,7 @@ impl Sender {
         Ok(number)
     }
 
-    pub fn commit(&mut self, number: u32, now: Instant, size: usize) -> bool {
+    pub fn commit(&mut self, number: u32, now: Instant, size: usize) -> (bool, bool) {
         let fragment = self.queued.pop_front().expect("selected data packet");
         let rto = self
             .smoothed
@@ -169,7 +169,10 @@ impl Sender {
             sent: now,
             due,
         }));
-        resent || self.queued.is_empty() || self.inflight * 3 >= self.window * 2
+        (
+            resent || self.queued.is_empty() || self.inflight * 3 >= self.window * 2,
+            resent,
+        )
     }
 
     fn take(&mut self, number: u32) -> Option<Box<Sent>> {

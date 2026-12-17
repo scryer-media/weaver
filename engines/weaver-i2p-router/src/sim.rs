@@ -39,9 +39,17 @@ struct World {
 
 struct Node {
     caps: watch::Sender<Capabilities>,
+    only: Option<SocketAddr>,
+    refused: Counts,
     listener: Option<Backlog>,
     udp: Option<Inbox>,
     next_packet: Option<Duration>,
+}
+
+#[derive(Default, Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) struct Counts {
+    pub(crate) tcp: usize,
+    pub(crate) udp: usize,
 }
 
 #[derive(Default)]
@@ -128,6 +136,8 @@ impl Simulation {
         assert_ne!(addr.port(), 0);
         let node = Node {
             caps: watch::Sender::new(capabilities(addr, Generation(1), Some((key, caps)))),
+            only: None,
+            refused: Counts::default(),
             listener: None,
             udp: None,
             next_packet: Some(Duration::ZERO),
@@ -195,6 +205,34 @@ pub(crate) struct SimNet {
 }
 
 impl SimNet {
+    /// Allow one destination on this simulated route. The check precedes
+    /// any lookup of the peer, including for every member of a UDP batch.
+    pub(crate) fn allow_only(&self, destination: SocketAddr) {
+        self.sim.world().nodes.get_mut(&self.addr).unwrap().only = Some(destination);
+    }
+
+    pub(crate) fn refused(&self) -> Counts {
+        self.sim.world().nodes[&self.addr].refused
+    }
+
+    pub(crate) fn queued(&self) -> Counts {
+        let world = self.sim.world();
+        let node = &world.nodes[&self.addr];
+        Counts {
+            tcp: node.listener.as_ref().map_or(0, |l| l.queue.len()),
+            udp: node.udp.as_ref().map_or(0, |u| u.queue.len()),
+        }
+    }
+
+    pub(crate) fn bindings(&self) -> Counts {
+        let world = self.sim.world();
+        let node = &world.nodes[&self.addr];
+        Counts {
+            tcp: usize::from(node.listener.is_some()),
+            udp: usize::from(node.udp.is_some()),
+        }
+    }
+
     /// Set the fate of the next outgoing datagram. None loses it.
     /// Delaying one packet lets subsequent ones overtake it.
     pub(crate) fn next_packet(&self, delay: Option<Duration>) {
@@ -274,7 +312,12 @@ impl RouterNet for SimNet {
             if Family::of(&to) != Family::of(&self.addr) {
                 return Err(ErrorKind::NetworkUnreachable.into());
             }
-            let source = world.nodes[&self.addr].caps.subscribe();
+            let node = world.nodes.get_mut(&self.addr).unwrap();
+            if node.only.is_some_and(|allowed| allowed != to) {
+                node.refused.tcp += 1;
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            let source = node.caps.subscribe();
             let peer = world
                 .nodes
                 .get_mut(&to)
@@ -385,6 +428,10 @@ impl Datagrams for Socket {
         let mut wake = Vec::new();
         for packet in batch {
             let source = world.nodes.get_mut(&from).unwrap();
+            if source.only.is_some_and(|allowed| allowed != packet.to) {
+                source.refused.udp += 1;
+                continue;
+            }
             let Some(delay) = source.next_packet.replace(Duration::ZERO) else {
                 continue;
             };

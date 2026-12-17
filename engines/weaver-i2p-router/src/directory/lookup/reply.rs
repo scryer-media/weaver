@@ -82,11 +82,12 @@ impl Handle {
                 if count > MAX_RESULTS || !bytes.ends_with(request.peer.as_bytes()) {
                     return Err(Error::Unsolicited);
                 }
-                let charge = request.budget.charge(Class::Directory, count * 32 + 128)?;
+                let charge = request.budget.charge(Class::Directory, count * 128 + 256)?;
                 let mut peers = Vec::with_capacity(count);
-                for hash in bytes[33..].chunks_exact(32).take(count) {
-                    let hash = RouterHash::new(hash.try_into().map_err(|_| Error::Record)?);
-                    if hash != request.peer && !peers.contains(&hash) {
+                let mut seen = std::collections::HashSet::with_capacity(count);
+                for &hash in bytes[33..].as_chunks::<32>().0.iter().take(count) {
+                    let hash = RouterHash::new(hash);
+                    if hash != request.peer && seen.insert(hash) {
                         peers.push(hash);
                     }
                 }

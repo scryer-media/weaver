@@ -2,6 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! One owner for a route, identity, storage and verified router records.
+pub(crate) mod metrics;
+mod settings;
+pub use settings::{Configured, Settings};
+mod status;
 use crate::{
     Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore, SourceId,
     bootstrap::{self, Failure, Signer},
@@ -10,6 +14,8 @@ use crate::{
     recovery::{self, Recovery, Running},
     tcp::{self, Entropy, Limits, Link, Tcp, worker::Workers},
 };
+pub use metrics::{BootstrapTotals, MessageBytes, Reason};
+pub use status::{Demand, Diagnostics, State};
 use std::{
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -20,6 +26,8 @@ const MIN_KNOWN: usize = 50;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("invalid router settings or route capabilities")]
+    Settings,
     #[error(transparent)]
     Budget(#[from] budget::Error),
     #[error(transparent)]
@@ -49,6 +57,7 @@ pub enum Error {
 type Result<T> = std::result::Result<T, Error>;
 
 pub struct Router {
+    settings: Option<Settings>,
     net: Arc<dyn RouterNet>,
     port: Arc<dyn Bootstrap>,
     recovery: Recovery,
@@ -70,6 +79,8 @@ pub struct Active<'a> {
     tunnels: crate::tunnels::Pool,
     addresses: Option<watch::Sender<()>>,
     retry: Retry,
+    progress: metrics::Progress,
+    counts: Arc<metrics::AddressBytes>,
 }
 
 #[derive(Default)]
@@ -116,6 +127,7 @@ impl Router {
         let workers = Arc::new(Workers::new(budget.clone())?);
         let recovery = Recovery::new(store, budget.clone(), workers.clone());
         Ok(Self {
+            settings: None,
             net,
             port,
             recovery,
@@ -148,6 +160,13 @@ impl Router {
         let initial = caps.borrow().clone();
         let generation = initial.generation;
         let key = initial.route.ok_or(Error::Route)?;
+        if initial.ipv4.is_none() && initial.ipv6.is_none() {
+            return Err(Error::Settings);
+        }
+        if let Some(settings) = self.settings {
+            settings.check_route(&initial)?;
+        }
+        let udp_links = self.settings.map_or(128, |s| s.udp_links);
         let mut directory = Directory::new(self.budget.clone())?;
         let endpoint = policy.map(|p| p.endpoint(&initial)).transpose()?;
         let mut run = self
@@ -172,14 +191,21 @@ impl Router {
         )
         .await?;
         check(&caps, generation)?;
-        let tunnels = crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), 128)?;
+        let addresses = self.settings.map_or(8, |s| usize::from(s.addresses));
+        let paths = (32 * (addresses + 1) * 2).min(4096);
+        let tunnels =
+            crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), paths)?;
+        tcp.shared
+            .udp_slots
+            .forget_permits(4000 - usize::from(udp_links));
         let relay =
             crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
         let (listener, incoming_udp) = if let Some(p) = policy {
             let listener = tcp.listen().await?.listener;
-            let mut udp = crate::udp::Hub::open(&tcp, p.family, 128, run.local(), run.udp_keys()?)
-                .await?
-                .ok_or(Error::Route)?;
+            let mut udp =
+                crate::udp::Hub::open(&tcp, p.family, udp_links, run.local(), run.udp_keys()?)
+                    .await?
+                    .ok_or(Error::Route)?;
             udp.allow_incoming(true);
             (Some(listener), Some(udp))
         } else {
@@ -199,6 +225,8 @@ impl Router {
             directory,
             tcp,
             retry: Retry::default(),
+            progress: Default::default(),
+            counts: Arc::default(),
         })
     }
 }
@@ -289,6 +317,9 @@ impl<'a> Active<'a> {
 
     pub async fn udp(&self, family: crate::Family, links: u16) -> Result<Option<crate::udp::Hub>> {
         check(&self.caps, self.generation)?;
+        if self.owner.settings.is_some_and(|s| links > s.udp_links) {
+            return Err(Error::Settings);
+        }
         if self
             .incoming_udp
             .as_ref()
@@ -307,11 +338,18 @@ impl<'a> Active<'a> {
         crate::address::RouterHandle,
         crate::address::transport::Requests,
     )> {
+        if self
+            .owner
+            .settings
+            .is_some_and(|s| limit > usize::from(s.addresses))
+        {
+            return Err(crate::address::Error::Settings);
+        }
         if self.addresses.is_some() || self.relay.draining() {
             return Err(crate::address::Error::Busy);
         }
         let (running, rx) = watch::channel(());
-        let pair = crate::address::transport::Requests::bind(
+        let mut pair = crate::address::transport::Requests::bind(
             self.owner.budget.clone(),
             self.caps.clone(),
             self.generation,
@@ -319,6 +357,7 @@ impl<'a> Active<'a> {
             self.owner.workers.clone(),
             rx,
         )?;
+        pair.1.counts = self.counts.clone();
         self.addresses = Some(running);
         Ok(pair)
     }
@@ -345,6 +384,7 @@ impl<'a> Active<'a> {
         self.run.clear(&mut self.directory, scope).await?;
         if matches!(scope, recovery::Clear::Routers) {
             self.retry = Retry::default();
+            self.progress.blocked = None;
         }
         Ok(())
     }
@@ -361,6 +401,8 @@ impl<'a> Active<'a> {
         self.directory.expire(now_ms);
         if self.directory.len() >= MIN_KNOWN || (self.retry.complete && !self.directory.is_empty())
         {
+            self.retry.at = None;
+            self.progress.blocked = None;
             return Ok(Seed::Ready);
         }
         if let Some(at) = self.retry.at
@@ -382,6 +424,7 @@ impl<'a> Active<'a> {
             Ok(batch) if batch.generation == self.generation => batch.value,
             Ok(_) | Err(bootstrap::Error::Route) => return Err(Error::Route),
             Err(error) => {
+                self.progress.failed(&error);
                 if matches!(error, bootstrap::Error::Failed(_)) {
                     self.retry.failed(env.now())
                 }
@@ -401,7 +444,11 @@ impl<'a> Active<'a> {
         });
         let added = added?;
         check(&self.caps, self.generation)?;
-        self.retry.complete = true;
+        self.retry = Retry {
+            complete: true,
+            ..Default::default()
+        };
+        self.progress.imported(added, failures.len(), single_source);
         Ok(Seed::Imported {
             added,
             single_source,
@@ -432,7 +479,16 @@ impl<'a> Active<'a> {
         }
         self.listener = None;
         self.incoming_udp = None;
+        self.tcp.shared.route.retire();
         self.run.shutdown(&mut self.directory, env).await?;
         Ok(Shutdown::Stopped)
+    }
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        // Links and outbound UDP hubs can be owned by the caller. Even
+        // a cancelled shutdown must fence them on an unchanged route.
+        self.tcp.shared.route.retire();
     }
 }

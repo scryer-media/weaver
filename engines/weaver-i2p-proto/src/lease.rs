@@ -213,11 +213,15 @@ pub struct LeaseSet<'a> {
 }
 
 fn entries(bytes: &[u8]) -> impl Iterator<Item = Lease> {
-    bytes.chunks_exact(LEASE_BYTES).map(|entry| Lease {
-        gateway: RouterHash::new(*entry.first_chunk().unwrap()),
-        tunnel: u32::from_be_bytes(entry[32..36].try_into().unwrap()),
-        expires: u32::from_be_bytes(*entry.last_chunk().unwrap()),
-    })
+    bytes
+        .as_chunks::<LEASE_BYTES>()
+        .0
+        .iter()
+        .map(|entry| Lease {
+            gateway: RouterHash::new(*entry.first_chunk().unwrap()),
+            tunnel: u32::from_be_bytes(entry[32..36].try_into().unwrap()),
+            expires: u32::from_be_bytes(*entry.last_chunk().unwrap()),
+        })
 }
 
 impl<'a> LeaseSet<'a> {

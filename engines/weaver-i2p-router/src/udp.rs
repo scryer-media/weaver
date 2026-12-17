@@ -101,6 +101,7 @@ impl Limit {
 }
 
 pub struct Socket {
+    _slot: tokio::sync::OwnedSemaphorePermit,
     socket: Option<Box<dyn Datagrams>>,
     shared: Arc<Shared>,
     limit: Limit,
@@ -123,6 +124,10 @@ impl Socket {
         else {
             return Ok(None);
         };
+        let slot = shared.sockets[usize::from(family == Family::V6)]
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Full)?;
         let charge = shared.budget.charge(Class::Links, BATCH * MAX + 4096)?;
         let bound = route
             .guard(async { Ok(tcp.net.udp(family).await?) })
@@ -131,6 +136,7 @@ impl Socket {
         let Some(item) = bound else { return Ok(None) };
         let socket = route.take(item).map_err(|_| Error::Route)?;
         Ok(Some(Self {
+            _slot: slot,
             socket: Some(socket),
             shared,
             limit,
@@ -194,6 +200,7 @@ impl Socket {
                 self.shared.input.spent(now, item.len);
                 accepted += 1;
             } else {
+                self.shared.metrics.discard(item.len);
                 self.discarded = self.discarded.saturating_add(item.len as u64);
             }
         }

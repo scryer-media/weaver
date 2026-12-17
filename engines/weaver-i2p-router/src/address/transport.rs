@@ -28,6 +28,7 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 pub struct Requests {
+    pub(crate) counts: Arc<crate::driver::metrics::AddressBytes>,
     handle: RouterHandle,
     opens: mpsc::Receiver<Open>,
     workers: Arc<Workers>,
@@ -47,6 +48,7 @@ impl Requests {
         Ok((
             handle.clone(),
             Self {
+                counts: Arc::default(),
                 handle,
                 opens,
                 workers,
@@ -63,6 +65,7 @@ impl Requests {
         let (pump, port) = Pump::start(open, env, &self.handle, self.workers.clone()).await?;
         let task = tokio::spawn(pump.run());
         Ok(Transport {
+            counts: self.counts.clone(),
             port,
             options,
             route: route.clone(),
@@ -84,6 +87,7 @@ struct Query {
 }
 
 pub struct Transport {
+    counts: Arc<crate::driver::metrics::AddressBytes>,
     port: Port,
     options: Options,
     route: Route,
@@ -256,6 +260,7 @@ impl Transport {
                 gateway: packet.gateway.gateway,
                 id: packet.gateway.tunnel,
             };
+            self.counts.streams.queued(packet.wire.len());
             return Ok(Outgoing {
                 via,
                 owner,
@@ -352,6 +357,7 @@ impl Transport {
         if published.is_some() {
             self.published = published;
         }
+        self.counts.directory.queued(wire.len());
         Ok(Outgoing {
             via,
             owner,
@@ -381,7 +387,11 @@ impl Transport {
         }
         if msg.kind == MessageType::DeliveryStatus {
             let (token, path, until) = self.published.ok_or(Error::Unreachable)?;
-            if id != path || until <= env.now() || !msg.payload.starts_with(&token.to_be_bytes()) {
+            if id != path
+                || until <= env.now()
+                || msg.payload.len() != 12
+                || !msg.payload.starts_with(&token.to_be_bytes())
+            {
                 return Err(Error::Unreachable);
             }
             self.port
@@ -389,6 +399,9 @@ impl Transport {
                 .try_send(Input::Published)
                 .map_err(admission)?;
             self.published = None;
+            self.counts
+                .directory
+                .received(msg.payload.len() + Header::Standard.size());
             return Ok(());
         }
         if msg.kind != MessageType::Garlic {
@@ -432,6 +445,9 @@ impl Transport {
                 .try_send(Input::Lookup(query.target, result))
                 .map_err(admission)?;
             self.lookups.remove(&tag);
+            self.counts
+                .directory
+                .received(msg.payload.len() + Header::Standard.size());
             return Ok(());
         }
         let charge = self
@@ -444,6 +460,10 @@ impl Transport {
         self.port
             .input
             .try_send(Input::Packet(wire.into(), charge))
-            .map_err(admission)
+            .map_err(admission)?;
+        self.counts
+            .streams
+            .received(msg.payload.len() + Header::Standard.size());
+        Ok(())
     }
 }

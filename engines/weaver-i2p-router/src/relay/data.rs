@@ -278,16 +278,16 @@ impl Data {
             let message = standard(wire, ms)?;
             // An outbound endpoint can itself be selected as the next
             // inbound gateway. Only the build dispatcher may consume this.
-            if matches!(delivery, Delivery::Local) || delivery == Delivery::Router(self.local) {
-                if !matches!(
+            if (matches!(delivery, Delivery::Local) || delivery == Delivery::Router(self.local))
+                && !matches!(
                     message.kind,
                     MessageType::ShortTunnelBuild
                         | MessageType::VariableTunnelBuild
                         | MessageType::TunnelBuild
                         | MessageType::Garlic
-                ) {
-                    return Err(Error::Delivery);
-                }
+                )
+            {
+                return Err(Error::Delivery);
             }
             self.replay.message(env, receive_id, wire)?;
             result.push(match delivery {

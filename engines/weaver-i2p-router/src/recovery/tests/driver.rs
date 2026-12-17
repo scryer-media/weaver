@@ -164,3 +164,116 @@ async fn threshold_and_retry_use_the_injected_clock() {
     active.directory().direct(lab.peer()).unwrap();
     assert!(matches!(active.seed(&lab.env, &[]).await, Ok(Seed::Ready)));
 }
+
+#[tokio::test]
+async fn configured_idle_stop_debt_blocked_and_revoked_states() {
+    use crate::driver::{Configured, Demand, Reason, Settings, State};
+    use crate::tunnels::Owner;
+    let mut lab = Lab::new();
+    let config = Settings {
+        addresses: 1,
+        udp_links: 8,
+        ..Default::default()
+    };
+    let mut owner = Configured::new(
+        Arc::new(lab.net.clone()),
+        Arc::new(Files(&[])),
+        lab.db.clone(),
+        config,
+    )
+    .unwrap();
+    let idle = Demand::default();
+    assert_eq!(State::requested(false, idle, false), State::Off);
+    assert_eq!(State::requested(true, idle, false), State::Idle);
+    assert!(
+        owner
+            .activate(&mut lab.env, idle, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(lab.db.0.lock().unwrap().commits, 0);
+    let stop = Demand {
+        outstanding_stops: 1,
+        ..idle
+    };
+    assert!(Demand { seeding: 1, ..idle }.active());
+    let mut run = owner
+        .activate(&mut lab.env, stop, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let who = Owner::Router;
+    assert_eq!(run.diagnostics(who).state, State::Bootstrapping);
+    assert!(matches!(
+        run.addresses(2),
+        Err(crate::address::Error::Settings)
+    ));
+    assert!(matches!(
+        run.udp(crate::Family::V4, 9).await,
+        Err(Error::Settings)
+    ));
+    assert!(matches!(
+        run.seed(&lab.env, &[]).await,
+        Err(Error::Bootstrap(bootstrap::Error::NoSources))
+    ));
+    let blocked = run.diagnostics(who);
+    assert_eq!(blocked.state, State::Blocked(Reason::NeedsSources));
+    assert_eq!(blocked.bootstrap.failed, 1);
+    assert!(!format!("{blocked:?}").contains("192.0.2."));
+    assert!(run.begin_stop(&lab.env));
+    assert_eq!(run.diagnostics(who).state, State::Stopping);
+    assert!(run.next_maintenance().is_none());
+    lab.net.change(None);
+    assert_eq!(run.diagnostics(who).state, State::RouteDown);
+}
+
+#[test]
+fn settings_validate_before_acquiring_any_resources() {
+    use crate::driver::Settings;
+    let base = Settings::default();
+    assert_eq!(base.socket_ceiling(), 196);
+    assert!(base.relay.is_none());
+    assert!(base.validate().is_ok());
+    for bad in [
+        Settings {
+            memory_mib: 63,
+            ..base
+        },
+        Settings {
+            addresses: 65,
+            ..base
+        },
+        Settings {
+            udp_links: 4001,
+            ..base
+        },
+        Settings {
+            ipv4: false,
+            ..base
+        },
+        Settings {
+            limits: Limits {
+                inbound_kib: Some(0),
+                ..base.limits
+            },
+            ..base
+        },
+        Settings {
+            limits: Limits {
+                outbound_kib: Some(10_000_001),
+                ..base.limits
+            },
+            ..base
+        },
+        Settings {
+            relay: Some(crate::relay::Options {
+                share_percent: 91,
+                ..Default::default()
+            }),
+            ..base
+        },
+    ] {
+        assert!(bad.validate().is_err());
+    }
+}

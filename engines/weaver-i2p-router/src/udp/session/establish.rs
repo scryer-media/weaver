@@ -8,9 +8,11 @@ const SECOND: Duration = Duration::from_secs(1);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const TOKEN_TTL: Duration = Duration::from_secs(30);
 
+type Token = (u64, Instant, Option<(Ids, u64)>);
+
 #[derive(Default)]
 pub(super) struct Admission {
-    tokens: HashMap<SocketAddr, (u64, Instant, Option<(Ids, u64)>)>,
+    tokens: HashMap<SocketAddr, Token>,
     expiry: VecDeque<(Instant, SocketAddr)>,
     seen: HashSet<[u8; 32]>,
     replay: VecDeque<(Instant, [u8; 32])>,
@@ -62,7 +64,11 @@ impl Core {
             self.take(addr);
         }
     }
-    fn capacity(&self, id: u64, addr: SocketAddr) -> Result<Charge> {
+    fn capacity(
+        &self,
+        id: u64,
+        addr: SocketAddr,
+    ) -> Result<(Charge, tokio::sync::OwnedSemaphorePermit)> {
         if self.events.len() >= BATCH
             || self.links.len() + self.flights.len() >= self.max
             || self.flights.len() >= 32
@@ -72,7 +78,13 @@ impl Core {
         {
             return Err(Error::Full);
         }
-        Ok(self.shared.budget.charge(Class::Control, 32 * 1024)?)
+        let slot = self
+            .shared
+            .udp_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Full)?;
+        Ok((self.shared.budget.charge(Class::Control, 32 * 1024)?, slot))
     }
     fn schedule(&mut self, addr: SocketAddr, f: Flight) {
         self.retry.insert((f.due, addr));
@@ -98,17 +110,21 @@ impl Core {
                 });
                 continue;
             }
+            if f.backoff > SECOND {
+                self.shared.metrics.resend(f.wire.len());
+            }
             self.out.extend(f.wire.iter().cloned().map(|w| (addr, w)));
             f.due = (now + f.backoff).min(f.deadline);
             f.backoff *= 2;
             self.schedule(addr, f);
         }
     }
-    fn install(&mut self, link: Link, inbound: Option<Verified>) -> Result<()> {
+    fn install(&mut self, mut link: Link, inbound: Option<Verified>) -> Result<()> {
         let id = link.ids.local;
         if self.peers.contains_key(&link.peer()) {
             return Err(Error::Full);
         }
+        link.live = Some(self.shared.metrics.udp.open());
         self.peers.insert(link.peer(), id);
         self.links.insert(id, link);
         self.ready.insert(id);
@@ -248,6 +264,8 @@ impl Hub {
         )?;
         let charge = shared.budget.charge(Class::Links, 4096)?;
         Ok(Link {
+            slot: None,
+            live: None,
             shared,
             ids,
             endpoint: peer,
@@ -321,6 +339,7 @@ impl Hub {
                         f.state = state;
                         f.wire = vec![packet.into()];
                         f.due = now;
+                        f.backoff = SECOND;
                     }
                     self.core.schedule(addr, f);
                     return Ok(());
@@ -370,6 +389,7 @@ impl Hub {
                         return Err(Error::Closed(reason));
                     }
                 }
+                link.slot = Some(f._charge.1);
                 self.core.install(*link, None)?;
                 self.core.controls(ids.local, &msg.blocks, msg.payload, now);
                 if !batch.is_empty() {
@@ -414,6 +434,7 @@ impl Hub {
                 let blocks = packet::blocks(&confirmed.payload).map_err(packet_error)?;
                 let batch = link.data.input(0, true, &blocks, now, ms)?;
                 link.confirmed = Some(wire);
+                link.slot = Some(f._charge.1);
                 self.core.install(link, Some(ri))?;
                 self.core
                     .controls(ids.local, &blocks[1..], &confirmed.payload, now);

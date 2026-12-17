@@ -11,23 +11,31 @@ use weaver_i2p_proto::tunnel::Delivery;
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_i2pd() {
-    circuit("i2pd")
+    circuit("i2pd", false)
 }
 
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_java() {
-    circuit("java")
+    circuit("java", false)
 }
 
-fn circuit(name: &'static str) {
+mod measure;
+
+#[test]
+#[ignore = "manual paired measurements on isolated network 77"]
+fn private_measure_i2pd() {
+    circuit("i2pd", true)
+}
+
+fn circuit(name: &'static str, measure: bool) {
     let (net, wire) = pipe::peer(name);
     let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(exercise(name, net, peer));
+    runtime.block_on(exercise(name, net, peer, measure));
 }
 
 pub(super) async fn next(link: &mut Link, kind: MessageType) -> Vec<Vec<u8>> {
@@ -76,7 +84,7 @@ async fn tunneled(pool: &mut Pool, link: &mut Link, inbound: TunnelId) -> Vec<u8
     result.unwrap()
 }
 
-async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified) {
+async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified, measure: bool) {
     let mut env = Lab;
     let (local, key) = identity(&mut env, None);
     let budget = Budget::new(64).unwrap();
@@ -119,6 +127,9 @@ async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified) {
         gateway: back.router,
         id: back.tunnel.get().get(),
     };
+    if measure {
+        return measure::run(&mut pool, &mut link, inbound, back.tunnel).await;
+    }
     let mut payload = [0; 12];
     env.fill(&mut payload[..4]);
     payload[4..].copy_from_slice(&wall(&env).unwrap().to_be_bytes());

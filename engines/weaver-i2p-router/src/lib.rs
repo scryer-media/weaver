@@ -36,6 +36,10 @@ const NETWORK: u8 = 2;
 const NETWORK: u8 = 77;
 
 #[cfg(test)]
+mod acceptance;
+#[cfg(test)]
+mod pressure;
+#[cfg(test)]
 mod sim;
 
 pub use ports::{

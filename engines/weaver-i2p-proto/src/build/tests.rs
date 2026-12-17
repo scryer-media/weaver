@@ -67,7 +67,9 @@ fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, 
     for (i, hop) in path.iter().enumerate() {
         let records = &mut payload[1..];
         let slot = records
-            .chunks_exact(218)
+            .as_chunks::<218>()
+            .0
+            .iter()
             .position(|record| record[..16] == hop.hash.as_bytes()[..16])
             .unwrap();
         let (state, body) = decrypt(peer(i), &records[218 * slot..][16..218]);
@@ -94,7 +96,7 @@ fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, 
         }
         let material = state.build_reply().unwrap();
         let key = material.last_chunk::<32>().unwrap();
-        for (j, record) in records.chunks_exact_mut(218).enumerate() {
+        for (j, record) in records.as_chunks_mut::<218>().0.iter_mut().enumerate() {
             let mut iv = [0; 12];
             iv[4] = j as u8;
             if j == slot {
@@ -115,7 +117,9 @@ fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, 
     if inbound {
         assert!(
             payload[1..]
-                .chunks_exact(218)
+                .as_chunks::<218>()
+                .0
+                .iter()
                 .any(|rec| rec[..16] == END.as_bytes()[..16])
         );
     }
@@ -171,7 +175,9 @@ fn inbound_requires_an_intact_creator_record_in_its_original_slot() {
     for offset in [0, 15, 16, 47, 48, WIDTH - 1] {
         let (request, mut payload) = exchange(IN, 3, 5, 0);
         let creator = payload[1..]
-            .chunks_exact_mut(WIDTH)
+            .as_chunks_mut::<WIDTH>()
+            .0
+            .iter_mut()
             .find(|slot| slot[..16] == END.as_bytes()[..16])
             .unwrap();
         creator[offset] ^= 1;

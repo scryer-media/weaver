@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! The route supplies the enabled families, listener and DNS policy.
+//! Only the Bootstrap port may supply accepted sources.
+use super::*;
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub limits: Limits,
+    pub memory_mib: u32,
+    pub udp_links: u16,
+    pub addresses: u8,
+    pub ipv4: bool,
+    pub ipv6: bool,
+    pub relay: Option<crate::relay::Options>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            memory_mib: 128,
+            udp_links: 128,
+            addresses: 8,
+            ipv4: true,
+            ipv6: false,
+            relay: None,
+        }
+    }
+}
+
+impl Settings {
+    /// Resolve inherited limits before starting. None means unlimited.
+    pub fn validate(&self) -> Result<()> {
+        if !(self.ipv4 || self.ipv6)
+            || !(64..=4096).contains(&self.memory_mib)
+            || !(1..=64).contains(&self.addresses)
+            || !(8..=4000).contains(&self.udp_links)
+            || !(8..=2000).contains(&self.limits.links)
+            || [self.limits.inbound_kib, self.limits.outbound_kib]
+                .into_iter()
+                .flatten()
+                .any(|k| !(5..=10_000_000).contains(&k))
+        {
+            return Err(Error::Settings);
+        }
+        if let Some(p) = self.relay {
+            p.validate()?;
+            if !match p.family {
+                crate::Family::V4 => self.ipv4,
+                crate::Family::V6 => self.ipv6,
+            } {
+                return Err(Error::Settings);
+            }
+        }
+        Ok(())
+    }
+    pub fn socket_ceiling(&self) -> u32 {
+        u32::from(self.limits.links) + u32::from(self.udp_links) + 4
+    }
+    pub(super) fn check_route(&self, caps: &Capabilities) -> Result<()> {
+        // Disabled families must be absent at the provider, including
+        // bootstrap and every socket obtained after an edit.
+        if (caps.ipv4.is_some() && !self.ipv4) || (caps.ipv6.is_some() && !self.ipv6) {
+            return Err(Error::Settings);
+        }
+        Ok(())
+    }
+}
+
+pub struct Configured {
+    router: Router,
+    settings: Settings,
+}
+
+impl Configured {
+    pub fn new(
+        net: Arc<dyn RouterNet>,
+        port: Arc<dyn Bootstrap>,
+        store: Arc<dyn RouterStore>,
+        settings: Settings,
+    ) -> Result<Self> {
+        settings.validate()?;
+        let mut router = Router::new(net, port, store, Budget::new(settings.memory_mib)?)?;
+        router.settings = Some(settings);
+        Ok(Self { router, settings })
+    }
+
+    /// Staying idle opens no sockets, fetches no source and performs no
+    /// database writes. Resets are explicit even with no active torrents.
+    pub async fn activate(
+        &mut self,
+        env: &mut impl Env,
+        demand: Demand,
+        reset: bool,
+    ) -> Result<Option<Active<'_>>> {
+        let s = self.settings;
+        if !reset && !demand.active() && s.relay.is_none() {
+            return Ok(None);
+        }
+        self.router
+            .start_with_relay(env, s.limits, reset, s.relay)
+            .await
+            .map(Some)
+    }
+}

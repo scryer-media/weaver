@@ -59,6 +59,7 @@ impl Read {
 /// One outstanding frame per direction. A cancelled read or flush resumes
 /// at its exact byte offset, including either byte of the masked length.
 pub struct Link {
+    live: Option<crate::driver::metrics::Live>,
     io: Arc<Shared>,
     stream: Option<Stream>,
     peer: RouterHash,
@@ -81,6 +82,7 @@ impl Link {
         io.route.check()?;
         let state = io.budget.charge(Class::Links, 4096)?;
         Ok(Self {
+            live: Some(io.metrics.tcp.open()),
             io,
             stream: Some(stream),
             peer,
@@ -176,6 +178,7 @@ impl Link {
     }
 
     fn close(&mut self) {
+        self.live = None;
         self.stream = None;
         self.read = Read::default();
         self.write = None;

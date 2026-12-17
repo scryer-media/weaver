@@ -4,6 +4,8 @@
 use super::*;
 use tunnel::Fragment;
 
+mod metrics;
+
 fn pool() -> Pool {
     Pool::new(
         RouterHash::new([1; 32]),
@@ -137,7 +139,7 @@ fn scope_cancellation_and_ten_minute_lifetime() {
     for n in 1..=2 {
         let tunnel = id(n);
         let until = now + LIFETIME;
-        pool.active.insert(
+        pool.install(
             tunnel,
             Path {
                 owner,
@@ -152,8 +154,9 @@ fn scope_cancellation_and_ten_minute_lifetime() {
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
             },
         );
-        pool.timers.insert((until, tunnel));
     }
+    assert_eq!(pool.snapshot().inbound, 2);
+    assert!(!pool.ready(owner));
     assert!(matches!(
         pool.gateway(id(1), Owner::Router, now),
         Err(Error::Scope)
@@ -168,5 +171,7 @@ fn scope_cancellation_and_ten_minute_lifetime() {
     assert_eq!(pool.active_count(), 1);
     pool.expire(now + Duration::from_secs(600));
     assert_eq!(pool.active_count(), 0);
+    assert_eq!(pool.snapshot(), Snapshot::default());
+    assert!(pool.owners.is_empty());
     assert_eq!(pool.budget.used(Class::Control), baseline);
 }
