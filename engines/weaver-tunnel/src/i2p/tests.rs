@@ -31,6 +31,17 @@ fn retry(failures: u32) -> std::time::Duration {
     crate::pipe::cooldown_from(SESSION_RETRY_FIRST, failures)
 }
 
+async fn up(state: &mut tokio::sync::watch::Receiver<SessionState>) -> LocalSession {
+    match &*state
+        .wait_for(|state| matches!(state, SessionState::Up(_)))
+        .await
+        .unwrap()
+    {
+        SessionState::Up(session) => session.clone(),
+        _ => unreachable!(),
+    }
+}
+
 fn connects(bridge: &SamBridgeDouble) -> usize {
     bridge.state(|state| state.connects().len())
 }
@@ -246,11 +257,12 @@ async fn a_stream_carries_bytes_both_ways_and_the_acceptor_learns_the_hash() {
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
-    // The port is not carried; only the destination is.
+    // The name goes to the router in STREAM CONNECT, unlooked-up, and the
+    // port is not carried.
     let connects_sent = commands_like(&bridge, "STREAM CONNECT");
-    let them_base64 = listener.local_destination().unwrap();
     assert_eq!(connects_sent.len(), 1);
-    assert!(connects_sent[0].ends_with(&format!(" DESTINATION={}", them_base64.as_base64())));
+    assert!(connects_sent[0].ends_with(&format!(" DESTINATION={}", them.b32_host())));
+    assert_eq!(commands_like(&bridge, "NAMING LOOKUP").len(), 2);
     // Nothing but the bridge was ever dialled.
     bridge.state(|state| {
         assert!(
@@ -268,7 +280,7 @@ async fn a_stream_carries_bytes_both_ways_and_the_acceptor_learns_the_hash() {
 }
 
 #[tokio::test]
-async fn names_are_looked_up_at_the_router_and_answers_cached() {
+async fn names_are_looked_up_at_the_router() {
     let bridge = SamBridgeDouble::new();
     let tracker = destination(77);
     bridge.add_name("tracker.i2p", tracker.clone());
@@ -277,9 +289,10 @@ async fn names_are_looked_up_at_the_router_and_answers_cached() {
 
     assert_eq!(leg.lookup("Tracker.I2P").await.unwrap(), tracker);
     assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), tracker);
+    // Nothing is cached: each lookup asks.
     assert_eq!(
         commands_like(&bridge, "NAMING LOOKUP NAME=tracker.i2p").len(),
-        1
+        2
     );
     // A `.b32.i2p` name resolves too.
     assert_eq!(
@@ -287,7 +300,7 @@ async fn names_are_looked_up_at_the_router_and_answers_cached() {
         tracker
     );
 
-    // A failure is not cached, and leaves the session up.
+    // A failure leaves the session up.
     for _ in 0..2 {
         assert!(matches!(
             leg.lookup("missing.i2p").await,
@@ -300,8 +313,7 @@ async fn names_are_looked_up_at_the_router_and_answers_cached() {
     );
     assert!(leg.local_destination().is_some());
 
-    // An answer that does not hash to the `.b32.i2p` name asked is refused,
-    // and not cached.
+    // An answer that does not hash to the `.b32.i2p` name asked is refused.
     let forged = destination(5).hash().b32_host();
     bridge.add_name(&forged, destination(6));
     assert!(leg.lookup(&forged).await.is_err());
@@ -370,7 +382,7 @@ async fn an_over_long_line_fails_the_connection() {
     assert!(error.to_string().contains("malformed"), "{error}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_accepted_peer_that_is_not_a_destination_is_dropped() {
     let bridge = SamBridgeDouble::new();
     let (dialer, listener) = (leg(&bridge), leg(&bridge));
@@ -400,7 +412,7 @@ async fn an_accepted_peer_that_is_not_a_destination_is_dropped() {
     listener.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_dropped_session_fails_closed_until_prepared_again() {
     let bridge = SamBridgeDouble::new();
     let (dialer, listener) = (leg(&bridge), leg(&bridge));
@@ -424,24 +436,30 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
     assert!(dialer.local_destination().is_none());
     assert!(dialer.dial("site.i2p", 80).await.is_err());
     assert!(dialer.lookup("other.i2p").await.is_err());
-    assert!(listening.accept().await.is_err());
-    assert!(listening.accept().await.is_err());
     assert!(listener.listen(0, false).await.is_err());
     assert_eq!(connects(&bridge), before);
+    // The listener outlives the session: its accept waits for the next
+    // one, asking nothing until then.
+    let next = tokio::spawn(async move {
+        let accepted = listening.accept().await.map(|dialed| dialed.stream);
+        (listening, accepted)
+    });
+    assert_eq!(connects(&bridge), before);
 
-    // Prepare brings a new session up, under a new destination.
+    // Prepare brings a new session up, under a new destination, and the
+    // same listener accepts on it.
     dialer.prepare().await.unwrap();
     listener.prepare().await.unwrap();
     let new = bridge.state(|state| state.session_ids());
     assert!(new.iter().all(|id| !old.contains(id)), "{old:?} {new:?}");
     let them = listener.local_hash().unwrap();
-    let listening = listener.listen(0, false).await.unwrap();
     bridge
         .wait_for(|state| state.waiting_accepts(them) == 1)
         .await;
     let mut outgoing = dialer.dial(&them.b32_host(), 80).await.unwrap();
     outgoing.write_all(b"again").await.unwrap();
-    let mut incoming = listening.accept().await.unwrap().stream;
+    let (_listening, accepted) = next.await.unwrap();
+    let mut incoming = accepted.unwrap();
     let mut again = [0u8; 5];
     incoming.read_exact(&mut again).await.unwrap();
     assert_eq!(&again, b"again");
@@ -591,7 +609,11 @@ fn replies_are_read_as_libtorrent_reads_them() {
         ("TIMEOUT", SamResult::Timeout),
         ("KEY_NOT_FOUND", SamResult::KeyNotFound),
         ("DUPLICATED_ID", SamResult::DuplicatedId),
-        ("PEER_NOT_FOUND", SamResult::Unknown),
+        ("DUPLICATED_DEST", SamResult::DuplicatedDest),
+        ("PEER_NOT_FOUND", SamResult::PeerNotFound),
+        ("LEASESET_NOT_FOUND", SamResult::LeasesetNotFound),
+        ("NOVERSION", SamResult::NoVersion),
+        ("SOMETHING_ELSE", SamResult::Unknown),
     ] {
         let line = format!("STREAM STATUS RESULT={result} MESSAGE=\"no route\"");
         match Reply::parse(&line, ("STREAM", "STATUS")) {
@@ -628,7 +650,7 @@ async fn the_session_private_keys_are_never_kept_or_shown() {
     for shown in [
         format!("{mine:?}"),
         format!("{:?}", leg.local_hash()),
-        format!("{:?}", *leg.destination_changes().borrow()),
+        format!("{:?}", *leg.session_state().borrow()),
         leg.describe(),
     ] {
         assert!(!shown.contains(&private), "{shown}");
@@ -769,33 +791,29 @@ async fn lookups_wait_their_turn_and_fail_alone() {
 async fn a_new_session_publishes_its_new_destination() {
     let bridge = SamBridgeDouble::new();
     let leg = leg(&bridge);
-    let mut changes = leg.destination_changes();
-    assert!(changes.borrow_and_update().is_none());
+    let mut changes = leg.session_state();
+    assert_eq!(*changes.borrow_and_update(), SessionState::Down);
     leg.prepare().await.unwrap();
-    let first = changes
-        .wait_for(Option::is_some)
-        .await
-        .unwrap()
-        .clone()
-        .unwrap();
+    let first = up(&mut changes).await;
     assert_eq!(Some(first.destination.clone()), leg.local_destination());
 
     bridge.drop_sessions();
-    changes.wait_for(Option::is_none).await.unwrap();
+    changes
+        .wait_for(|state| *state == SessionState::Down)
+        .await
+        .unwrap();
 
     leg.prepare().await.unwrap();
-    let second = changes
-        .wait_for(Option::is_some)
-        .await
-        .unwrap()
-        .clone()
-        .unwrap();
+    let second = up(&mut changes).await;
     assert_ne!(first.destination, second.destination);
     assert!(second.generation > first.generation);
     assert_eq!(Some(second.destination), leg.local_destination());
 
     leg.retire().await;
-    changes.wait_for(Option::is_none).await.unwrap();
+    changes
+        .wait_for(|state| *state == SessionState::Down)
+        .await
+        .unwrap();
     leg.shutdown().await;
 }
 
@@ -970,13 +988,10 @@ async fn a_late_end_of_a_replaced_session_leaves_the_new_one_alone() {
         .wait_for(|state| state.session_ids().iter().all(|id| !old.contains(id)))
         .await;
     leg.prepare().await.unwrap();
-    let new = leg.destination_changes().borrow().clone().unwrap();
+    let new = up(&mut leg.session_state()).await;
     // The old session's lookup ends, and nothing of it reaches the new one.
     assert!(held.await.unwrap().is_err());
-    assert_eq!(
-        leg.destination_changes().borrow().clone(),
-        Some(new.clone())
-    );
+    assert_eq!(*leg.session_state().borrow(), SessionState::Up(new.clone()));
     assert_eq!(leg.local_destination(), Some(new.destination.clone()));
     bridge.add_name("next.i2p", destination(80));
     assert_eq!(leg.lookup("next.i2p").await.unwrap(), destination(80));
@@ -996,4 +1011,333 @@ async fn an_over_long_lookup_fails_alone() {
     assert!(commands_like(&bridge, "NAMING LOOKUP NAME=aaaa").is_empty());
     assert!(leg.local_destination().is_some());
     leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_not() {
+    for (code, unreachable) in [
+        ("PEER_NOT_FOUND", true),
+        ("LEASESET_NOT_FOUND", true),
+        ("NOVERSION", false),
+        ("DUPLICATED_DEST", false),
+        ("DUPLICATED_ID", false),
+    ] {
+        let bridge = SamBridgeDouble::new();
+        let leg = leg(&bridge);
+        leg.prepare().await.unwrap();
+        bridge.script(SamCommand::StreamConnect, Scripted::Result(code.into()));
+        let Err(error) = leg.dial(&destination(9).hash().b32_host(), 80).await else {
+            panic!("{code} dialled");
+        };
+        assert_eq!(
+            matches!(error, TunnelError::Dial { .. }),
+            unreachable,
+            "{code}: {error}"
+        );
+        assert!(error.to_string().contains(code), "{error}");
+        leg.shutdown().await;
+    }
+    // A bridge that does not speak 3.1, or will not create the session,
+    // fails the session.
+    for (command, code) in [
+        (SamCommand::Hello, "NOVERSION"),
+        (SamCommand::SessionCreate, "DUPLICATED_DEST"),
+    ] {
+        let bridge = SamBridgeDouble::new();
+        bridge.script(command, Scripted::Result(code.into()));
+        let error = leg(&bridge).prepare().await.unwrap_err();
+        assert!(matches!(error, TunnelError::Engine(_)), "{error}");
+        assert!(error.to_string().contains(code), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
+    let bridge = SamBridgeDouble::new();
+    let (dialer, listener) = (leg(&bridge), leg(&bridge));
+    dialer.prepare().await.unwrap();
+    listener.prepare().await.unwrap();
+    let them = listener.local_destination().unwrap();
+    bridge.add_name("site.i2p", them.clone());
+    // The control connection is busy with a lookup that is never answered.
+    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
+    let held = tokio::spawn({
+        let dialer = dialer.clone();
+        async move { dialer.lookup("slow.i2p").await }
+    });
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
+        })
+        .await;
+
+    // Three accepts wait, and three dials go at once, each on its own
+    // connection, none behind the held lookup.
+    let listening = listener.listen(0, false).await.unwrap();
+    let mut accepted = Vec::new();
+    let accepting = tokio::spawn(async move {
+        for _ in 0..3 {
+            accepted.push(listening.accept_identified().await.unwrap().1);
+        }
+        accepted
+    });
+    let dials = [
+        "Site.I2P".to_string(),
+        them.hash().b32_host(),
+        format!("{}.i2p", them.as_base64()),
+    ];
+    let mut opened = Vec::new();
+    for (index, host) in dials.iter().enumerate() {
+        bridge
+            .wait_for(|state| state.waiting_accepts(them.hash()) == 1)
+            .await;
+        let dialer = dialer.clone();
+        let host = host.clone();
+        opened.push(tokio::spawn(async move { dialer.dial(&host, 80).await }));
+        bridge
+            .wait_for(|state| {
+                state
+                    .commands()
+                    .iter()
+                    .filter(|line| line.starts_with("STREAM CONNECT"))
+                    .count()
+                    == index + 1
+            })
+            .await;
+    }
+    for dial in opened {
+        dial.await.unwrap().unwrap();
+    }
+    let peers = accepting.await.unwrap();
+    assert!(
+        peers
+            .iter()
+            .all(|peer| *peer == Some(PeerIdentity::I2p(dialer.local_hash().unwrap())))
+    );
+    let sent: Vec<_> = commands_like(&bridge, "STREAM CONNECT")
+        .iter()
+        .map(|line| line.rsplit_once("DESTINATION=").unwrap().1.to_owned())
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            "site.i2p".to_string(),
+            them.hash().b32_host(),
+            them.as_base64().to_owned(),
+        ]
+    );
+    // The only lookups were the two sessions' own and the held one.
+    assert_eq!(commands_like(&bridge, "NAMING LOOKUP").len(), 3);
+    assert!(!held.is_finished());
+
+    // A dial by hash names its `.b32.i2p` address.
+    listener.shutdown().await;
+    let error = match dialer.connect_hash(them.hash()).await {
+        Ok(_) => panic!("the listener is gone"),
+        Err(error) => error,
+    };
+    assert!(matches!(error, TunnelError::Dial { .. }), "{error}");
+    assert!(
+        commands_like(&bridge, "STREAM CONNECT")
+            .last()
+            .unwrap()
+            .ends_with(&format!("DESTINATION={}", them.hash().b32_host()))
+    );
+    dialer.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn accepts_failing_after_their_ok_back_off() {
+    let bridge = SamBridgeDouble::new();
+    let (dialer, listener) = (leg(&bridge), leg(&bridge));
+    dialer.prepare().await.unwrap();
+    listener.prepare().await.unwrap();
+    let them = listener.local_hash().unwrap();
+    bridge.set_fail_accepts(true);
+    let started = tokio::time::Instant::now();
+    let listening = listener.listen(0, false).await.unwrap();
+    let accepting = tokio::spawn(async move {
+        let accepted = listening.accept_identified().await.map(|(_, peer)| peer);
+        (listening, accepted)
+    });
+    // Each failure waits longer before the next accept is opened.
+    let failures = 6;
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .filter(|line| line.starts_with("STREAM ACCEPT"))
+                .count()
+                == failures
+        })
+        .await;
+    let waited: std::time::Duration = (1..failures as u32)
+        .map(|failures| crate::pipe::cooldown_from(ACCEPT_RETRY_FIRST, failures))
+        .sum();
+    assert!(started.elapsed() >= waited, "{:?}", started.elapsed());
+    // One connection per accept and nothing else; the session stayed up.
+    assert_eq!(connects(&bridge), 2 + failures);
+    assert!(listener.local_destination().is_some());
+
+    bridge.set_fail_accepts(false);
+    bridge
+        .wait_for(|state| state.waiting_accepts(them) == 1)
+        .await;
+    let _outgoing = dialer.dial(&them.b32_host(), 0).await.unwrap();
+    let (_listening, peer) = accepting.await.unwrap();
+    assert_eq!(
+        peer.unwrap(),
+        Some(PeerIdentity::I2p(dialer.local_hash().unwrap()))
+    );
+    dialer.shutdown().await;
+    listener.shutdown().await;
+}
+
+#[tokio::test]
+async fn callers_share_one_session_create_and_never_abandon_it() {
+    let bridge = SamBridgeDouble::new();
+    bridge.set_hold_sessions(true);
+    let leg = leg(&bridge);
+    let mut state = leg.session_state();
+    let preparing: Vec<_> = (0..3)
+        .map(|_| {
+            let leg = leg.clone();
+            tokio::spawn(async move { leg.prepare().await })
+        })
+        .collect();
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("SESSION CREATE"))
+        })
+        .await;
+    assert_eq!(*state.borrow_and_update(), SessionState::Creating);
+    // A caller that gives up leaves the attempt running.
+    let mut preparing = preparing.into_iter();
+    let gave_up = preparing.next().unwrap();
+    gave_up.abort();
+    assert!(gave_up.await.unwrap_err().is_cancelled());
+    assert_eq!(*state.borrow_and_update(), SessionState::Creating);
+
+    bridge.set_hold_sessions(false);
+    for waiting in preparing {
+        waiting.await.unwrap().unwrap();
+    }
+    let session = up(&mut state).await;
+    assert_eq!(Some(session.destination), leg.local_destination());
+    assert_eq!(commands_like(&bridge, "SESSION CREATE").len(), 1);
+    assert_eq!(connects(&bridge), 1);
+
+    // A session asked for by a caller that left still comes up.
+    let bridge = SamBridgeDouble::new();
+    bridge.set_hold_sessions(true);
+    let leg = super::tests::leg(&bridge);
+    let gave_up = tokio::spawn({
+        let leg = leg.clone();
+        async move { leg.prepare().await }
+    });
+    bridge
+        .wait_for(|state| {
+            state
+                .commands()
+                .iter()
+                .any(|line| line.starts_with("SESSION CREATE"))
+        })
+        .await;
+    gave_up.abort();
+    bridge.set_hold_sessions(false);
+    up(&mut leg.session_state()).await;
+    leg.prepare().await.unwrap();
+    assert_eq!(commands_like(&bridge, "SESSION CREATE").len(), 1);
+    leg.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_listener_or_an_open_stream_keeps_the_session_through_retire() {
+    let bridge = SamBridgeDouble::new();
+    let (dialer, listener) = (leg(&bridge), leg(&bridge));
+    dialer.prepare().await.unwrap();
+    listener.prepare().await.unwrap();
+    let them = listener.local_hash().unwrap();
+    let listening = listener.listen(0, false).await.unwrap();
+    bridge
+        .wait_for(|state| state.waiting_accepts(them) == 1)
+        .await;
+
+    // A listener with no stream keeps its destination.
+    listener.retire().await;
+    assert_eq!(listener.local_hash(), Some(them));
+
+    let outgoing = dialer.dial(&them.b32_host(), 0).await.unwrap();
+    let incoming = listening.accept().await.unwrap();
+    // An open stream keeps the dialer's session, and the accepted one the
+    // listener's once the listener is gone.
+    let me = dialer.local_hash();
+    dialer.retire().await;
+    assert_eq!(dialer.local_hash(), me);
+    drop(listening);
+    listener.retire().await;
+    assert_eq!(listener.local_hash(), Some(them));
+
+    // With none left, retire lets each go.
+    drop(incoming);
+    drop(outgoing);
+    listener.retire().await;
+    dialer.retire().await;
+    assert!(listener.local_hash().is_none());
+    assert!(dialer.local_hash().is_none());
+    dialer.shutdown().await;
+    listener.shutdown().await;
+}
+
+#[tokio::test]
+async fn bytes_after_the_reply_stay_in_the_stream() {
+    // On connect: the OK and the peer's first bytes in one write.
+    let bridge = SamBridgeDouble::new();
+    let (dialer, listener) = (leg(&bridge), leg(&bridge));
+    dialer.prepare().await.unwrap();
+    listener.prepare().await.unwrap();
+    let them = listener.local_hash().unwrap();
+    let listening = listener.listen(0, false).await.unwrap();
+    bridge
+        .wait_for(|state| state.waiting_accepts(them) == 1)
+        .await;
+    bridge.script(
+        SamCommand::StreamConnect,
+        Scripted::Line("STREAM STATUS RESULT=OK\nearly".into()),
+    );
+    let mut outgoing = dialer.dial(&them.b32_host(), 0).await.unwrap();
+    let mut early = [0u8; 6];
+    outgoing.read_exact(&mut early).await.unwrap();
+    assert_eq!(&early, b"early\n");
+    // The stream carries on past them.
+    let mut incoming = listening.accept().await.unwrap().stream;
+    incoming.write_all(b"later").await.unwrap();
+    let mut later = [0u8; 5];
+    outgoing.read_exact(&mut later).await.unwrap();
+    assert_eq!(&later, b"later");
+    bridge
+        .wait_for(|state| state.waiting_accepts(them) == 1)
+        .await;
+    drop(listening);
+
+    // On accept: the OK, the peer's line and its first bytes in one write.
+    let peer = destination(40);
+    let mut reply = format!("STREAM STATUS RESULT=OK\n{}\n", peer.as_base64()).into_bytes();
+    reply.extend_from_slice(b"first bytes");
+    bridge.script(SamCommand::StreamAccept, Scripted::Raw(reply));
+    let listening = listener.listen(0, false).await.unwrap();
+    let (mut accepted, identity) = listening.accept_identified().await.unwrap();
+    assert_eq!(identity, Some(PeerIdentity::I2p(peer.hash())));
+    let mut bytes = Vec::new();
+    accepted.stream.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, b"first bytes");
+    dialer.shutdown().await;
+    listener.shutdown().await;
 }

@@ -58,6 +58,14 @@ pub enum SamResult {
     KeyNotFound,
     #[error("DUPLICATED_ID")]
     DuplicatedId,
+    #[error("DUPLICATED_DEST")]
+    DuplicatedDest,
+    #[error("PEER_NOT_FOUND")]
+    PeerNotFound,
+    #[error("LEASESET_NOT_FOUND")]
+    LeasesetNotFound,
+    #[error("NOVERSION")]
+    NoVersion,
     /// Any other RESULT.
     #[error("an unknown result")]
     Unknown,
@@ -74,6 +82,10 @@ impl SamResult {
             "TIMEOUT" => Self::Timeout,
             "KEY_NOT_FOUND" => Self::KeyNotFound,
             "DUPLICATED_ID" => Self::DuplicatedId,
+            "DUPLICATED_DEST" => Self::DuplicatedDest,
+            "PEER_NOT_FOUND" => Self::PeerNotFound,
+            "LEASESET_NOT_FOUND" => Self::LeasesetNotFound,
+            "NOVERSION" => Self::NoVersion,
             _ => Self::Unknown,
         })
     }
@@ -118,6 +130,8 @@ impl SamError {
                     | SamResult::Timeout
                     | SamResult::InvalidKey
                     | SamResult::KeyNotFound
+                    | SamResult::PeerNotFound
+                    | SamResult::LeasesetNotFound
             )
         )
     }
@@ -235,11 +249,10 @@ pub(crate) fn session_create(id: &str, options: &super::I2pSessionOptions) -> St
     )
 }
 
-pub(crate) fn stream_connect(id: &str, destination: &Destination) -> String {
-    format!(
-        "STREAM CONNECT ID={id} DESTINATION={}\n",
-        destination.as_base64()
-    )
+// `destination` is a whole destination in base64, or a checked `.i2p` or
+// `.b32.i2p` name the router resolves itself.
+pub(crate) fn stream_connect(id: &str, destination: &str) -> String {
+    format!("STREAM CONNECT ID={id} DESTINATION={destination}\n")
 }
 
 pub(crate) fn stream_accept(id: &str) -> String {
@@ -253,8 +266,14 @@ pub(crate) fn naming_lookup(name: &str) -> String {
 
 // The peer an accepted stream's first line names: its first word. SAM 3.1
 // sends the destination alone; a later bridge appends `FROM_PORT=` and
-// `TO_PORT=`, which are not part of it.
+// `TO_PORT=`, which are not part of it. A bridge may instead send a
+// `STREAM STATUS` line with an error (the specification's "Errors After
+// OK") and close: that is the bridge's failure, not a peer's.
 pub(crate) fn accepted_peer(line: &str) -> Result<Destination, SamError> {
+    if line.starts_with("STREAM STATUS") {
+        Reply::parse(line, ("STREAM", "STATUS"))?;
+        return Err(SamError::Malformed);
+    }
     let (destination, _) = split(line, ' ');
     Ok(Destination::from_base64(destination)?)
 }

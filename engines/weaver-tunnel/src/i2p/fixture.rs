@@ -91,6 +91,8 @@ pub struct BridgeState {
     scripted: Vec<(SamCommand, Scripted)>,
     unreachable: bool,
     quoted: bool,
+    fail_accepts: bool,
+    hold_sessions: bool,
     closed_after_refusal: usize,
     next_seed: u32,
 }
@@ -219,6 +221,19 @@ impl SamBridgeDouble {
     /// a bridge may.
     pub fn set_quoted(&self, quoted: bool) {
         self.state.send_modify(|state| state.quoted = quoted);
+    }
+
+    /// While true, every STREAM ACCEPT is answered OK and then, in place
+    /// of a peer, `STREAM STATUS RESULT=I2P_ERROR`, and closed: the
+    /// specification's error after OK.
+    pub fn set_fail_accepts(&self, fail: bool) {
+        self.state.send_modify(|state| state.fail_accepts = fail);
+    }
+
+    /// While true, SESSION CREATE is not answered, as a router building
+    /// the session's tunnels keeps it waiting; the answer goes once false.
+    pub fn set_hold_sessions(&self, hold: bool) {
+        self.state.send_modify(|state| state.hold_sessions = hold);
     }
 
     /// Refuses new connections while false.
@@ -355,6 +370,11 @@ impl SamBridgeDouble {
         private.extend_from_slice(&[0x5a; 256 + 32]);
         let private_keys = base64_encode(&private);
         let fields = format!("RESULT=OK DESTINATION={private_keys}");
+        let _ = self
+            .state
+            .subscribe()
+            .wait_for(|state| !state.hold_sessions)
+            .await;
         if !self
             .answer(
                 &mut conn,
@@ -441,6 +461,13 @@ impl SamBridgeDouble {
         {
             return;
         }
+        if self.state(|state| state.fail_accepts) {
+            let _ = conn
+                .get_mut()
+                .write_all(b"STREAM STATUS RESULT=I2P_ERROR MESSAGE=\"session closed\"\n")
+                .await;
+            return;
+        }
         // Waits for a STREAM CONNECT to the session, unless the session
         // ended meanwhile.
         self.state.send_modify(|state| {
@@ -466,12 +493,39 @@ impl SamBridgeDouble {
                 .await;
             return;
         };
+        // A scripted refusal needs no peer.
+        let refused = self.state(|state| {
+            state.scripted.iter().any(|(kind, script)| {
+                *kind == SamCommand::StreamConnect && matches!(script, Scripted::Result(_))
+            })
+        });
+        if refused {
+            self.answer(&mut conn, SamCommand::StreamConnect, "STREAM STATUS", "")
+                .await;
+            return;
+        }
+        // A name or a `.b32.i2p` address is resolved here, as a router
+        // does; anything else must be a whole destination.
+        let resolved = if target.contains(".i2p") {
+            self.state(|state| state.lookup(target, None))
+        } else {
+            match Destination::from_base64(target) {
+                Ok(destination) => Some(destination),
+                Err(_) => {
+                    let _ = conn
+                        .get_mut()
+                        .write_all(b"STREAM STATUS RESULT=INVALID_KEY\n")
+                        .await;
+                    return;
+                }
+            }
+        };
         let mut accepted = None;
         self.state.send_modify(|state| {
             accepted = state
                 .sessions
                 .values_mut()
-                .find(|session| session.destination.as_base64() == target)
+                .find(|session| Some(&session.destination) == resolved.as_ref())
                 .and_then(|session| {
                     let accept = session.accepts.pop_front()?;
                     Some((accept, session.ended.subscribe()))

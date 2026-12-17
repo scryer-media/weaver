@@ -3,8 +3,8 @@
 // streams out, `Inbound` for streams in).
 //
 // The bridge is reached through the transport the leg is given, as an SSH
-// leg reaches its server. Only `.i2p` names are dialled, and they are looked
-// up at the router.
+// leg reaches its server. Only `.i2p` names and whole destinations are
+// dialled, and names are resolved by the router.
 mod codec;
 mod options;
 mod provider;
@@ -22,7 +22,7 @@ pub use codec::{
 };
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
 pub use provider::{
-    FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME, NAME_CACHE, SESSION_RETRY_FIRST,
-    SamBridge,
+    ACCEPT_RETRY_FIRST, FULL_DESTINATION, I2pTunnelProvider, LocalSession, MAX_NAME,
+    SESSION_RETRY_FIRST, SamBridge, SessionState,
 };
 pub use sam::{MAX_COMMAND, MAX_LINE, SamResult};
