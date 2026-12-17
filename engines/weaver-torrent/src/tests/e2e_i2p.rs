@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Two sessions joined by fake I2P endpoints, with a tracker reached by its
+//! `.i2p` name through the route: a torrent on I2P downloads over I2P alone,
+//! and a torrent off it neither dials nor takes an I2P peer.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use parking_lot::Mutex;
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::e2e_tracker_announces::{read_announce_query, respond_bytes};
+use super::embedder_util::{MemoryStorageFactory, TestTorrent};
+use crate::core::net::{ClientShape, HttpClients, HttpTarget};
+use crate::i2p::fake::{FakeEndpoint, FakeI2p};
+use crate::network::{
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint, I2pHash,
+    SocketFactory, StreamListener,
+};
+use crate::peer_protocol::Handshake;
+use crate::storage::StorageFactory;
+use crate::stream_connect::ConnectionKind;
+use crate::{
+    AddTorrent, AddTorrentOptions, ListenerMode, ListenerOptions, Session, SessionOptions,
+    torrent_state::ManagedTorrentHandle,
+};
+
+const TRACKER: &str = "http://tracker.i2p/announce";
+
+/// A route with an I2P endpoint, its TCP and UDP from the kernel on
+/// loopback, counting the TCP connections it is asked for.
+struct I2pRoute {
+    endpoint: Arc<FakeEndpoint>,
+    connect_tcp: AtomicUsize,
+}
+
+impl SocketFactory for I2pRoute {
+    fn connect_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+        self.connect_tcp.fetch_add(1, Ordering::SeqCst);
+        Box::pin(crate::test_support::tcp(addr))
+    }
+
+    fn listen_tcp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<Box<dyn StreamListener>>> {
+        Box::pin(async move { crate::test_support::sockets().listen_tcp(addr).await })
+    }
+
+    fn bind_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, std::io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(crate::test_support::udp_at(addr))
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+        Some(Arc::clone(&self.endpoint) as Arc<dyn I2pEndpoint>)
+    }
+}
+
+/// HTTP clients that reach `.i2p` names alone, each at the test's tracker,
+/// and record every host they were asked for.
+struct ToTracker {
+    tracker: SocketAddr,
+    asked: Mutex<Vec<String>>,
+}
+
+impl HttpClients for ToTracker {
+    fn client(
+        &self,
+        target: Option<HttpTarget<'_>>,
+        shape: &ClientShape,
+    ) -> anyhow::Result<reqwest::Client> {
+        let target = target.expect("a tracker's client is held to its target");
+        self.asked.lock().push(target.host.to_owned());
+        anyhow::ensure!(
+            crate::core::net::is_i2p_name(target.host),
+            "the route reaches I2P names alone"
+        );
+        let builder = shape.apply(
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none()),
+        )?;
+        Ok(weaver_tunnel::test_support::http_client::pinned_client_at(
+            builder,
+            target.host,
+            target.port,
+            self.tracker,
+        )?)
+    }
+}
+
+/// A tracker that answers every announce with `seeder`'s destination hash.
+async fn tracker(seeder: I2pHash) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut body = b"d8:intervali1800e5:peers32:".to_vec();
+    body.extend_from_slice(&seeder.0);
+    body.push(b'e');
+    let task = tokio::spawn(async move {
+        while let Ok((conn, _)) = read_announce_query(&listener).await {
+            let _ = respond_bytes(conn, &body).await;
+        }
+    });
+    (addr, task)
+}
+
+/// A session over `route`, its trackers spoken to through `clients`,
+/// listening on loopback TCP, with no DHT and no local discovery.
+async fn session(dir: &TempDir, route: &Arc<I2pRoute>, clients: &Arc<ToTracker>) -> Arc<Session> {
+    Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            dht: None,
+            persistence: None,
+            disable_trackers: false,
+            disable_local_service_discovery: true,
+            listen: Some(ListenerOptions {
+                mode: ListenerMode::TcpOnly,
+                listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+                ..Default::default()
+            }),
+            socket_factory: Arc::clone(route) as Arc<dyn SocketFactory>,
+            http_client: Some(Arc::clone(clients) as Arc<dyn HttpClients>),
+            ..crate::test_support::session_options()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Adds `torrent` to `session`, held in memory, with `options`.
+async fn add(
+    session: &Arc<Session>,
+    torrent: &TestTorrent,
+    storage: &MemoryStorageFactory,
+    options: AddTorrentOptions,
+) -> ManagedTorrentHandle {
+    session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(storage.clone_box()),
+                ..options
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap()
+}
+
+/// What a peer that dials `to` from `from` and greets torrent `info_hash`
+/// with a plain handshake reads back before the link closes.
+async fn greeted(
+    from: &FakeEndpoint,
+    to: I2pHash,
+    info_hash: crate::core::hash_id::Id20,
+) -> Vec<u8> {
+    let (mut read, mut write) = from.connect(to).await.unwrap();
+    let mut ours = [0; 68];
+    let len = Handshake::new(info_hash, crate::core::hash_id::Id20::new([0xab; 20]))
+        .serialize_unchecked_len(&mut ours);
+    write.write_all(&ours[..len]).await.unwrap();
+    let mut answer = vec![0; 68];
+    match read.read_exact(&mut answer).await {
+        Ok(_) => answer,
+        Err(_) => Vec::new(),
+    }
+}
+
+// A torrent with a tracker on I2P announces to it through the route by
+// name, finds the seeder's destination there, and downloads over I2P with
+// no TCP connection made by either side. A torrent off I2P downloads over
+// TCP from the same pair of sessions, and an I2P peer that greets it is
+// turned away before a byte of ours is written; one that greets the torrent
+// on I2P is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
+    let net = FakeI2p::default();
+    let (seeder_end, leecher_end, probe) = (net.endpoint(1), net.endpoint(2), net.endpoint(3));
+    let seeder_hash = seeder_end.hash().unwrap();
+    let (tracker_addr, tracker_task) = tracker(seeder_hash).await;
+    let route = |endpoint: &Arc<FakeEndpoint>| {
+        Arc::new(I2pRoute {
+            endpoint: Arc::clone(endpoint),
+            connect_tcp: AtomicUsize::new(0),
+        })
+    };
+    let clients = || {
+        Arc::new(ToTracker {
+            tracker: tracker_addr,
+            asked: Mutex::default(),
+        })
+    };
+    let (seeder_route, leecher_route) = (route(&seeder_end), route(&leecher_end));
+    let (seeder_clients, leecher_clients) = (clients(), clients());
+    let (seeder_dir, leecher_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let seeder = session(&seeder_dir, &seeder_route, &seeder_clients).await;
+    let leecher = session(&leecher_dir, &leecher_route, &leecher_clients).await;
+
+    let on_i2p = TestTorrent::new("e2e_i2p_on", 16 * 1024, 1024)
+        .await
+        .unwrap();
+    let on_i2p_options = || AddTorrentOptions {
+        trackers: Some(vec![TRACKER.to_owned()]),
+        ..Default::default()
+    };
+    let held = MemoryStorageFactory::holding(vec![on_i2p.content.clone()]);
+    let seeding = add(&seeder, &on_i2p, &held, on_i2p_options()).await;
+    seeding.wait_until_completed().await.unwrap();
+    let fetched = MemoryStorageFactory::default();
+    let leeching = add(&leecher, &on_i2p, &fetched, on_i2p_options()).await;
+    leeching.wait_until_completed().await.unwrap();
+
+    assert_eq!(fetched.log.file_contents(0), on_i2p.content);
+    assert!(leecher_end.connects.load(Ordering::SeqCst) >= 1);
+    assert!(seeder_end.accepted.load(Ordering::SeqCst) >= 1);
+    assert_eq!(leecher_route.connect_tcp.load(Ordering::SeqCst), 0);
+    assert_eq!(seeder_route.connect_tcp.load(Ordering::SeqCst), 0);
+    for clients in [&seeder_clients, &leecher_clients] {
+        let asked = clients.asked.lock().clone();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|host| host == "tracker.i2p"), "{asked:?}");
+    }
+
+    let off_i2p = TestTorrent::new("e2e_i2p_off", 16 * 1024, 1024)
+        .await
+        .unwrap();
+    let held = MemoryStorageFactory::holding(vec![off_i2p.content.clone()]);
+    let seeding_off = add(&seeder, &off_i2p, &held, AddTorrentOptions::default()).await;
+    seeding_off.wait_until_completed().await.unwrap();
+    let fetched = MemoryStorageFactory::default();
+    let leeching_off = add(
+        &leecher,
+        &off_i2p,
+        &fetched,
+        AddTorrentOptions {
+            initial_peers: Some(vec![seeder.listen_addr().unwrap()]),
+            ..Default::default()
+        },
+    )
+    .await;
+    leeching_off.wait_until_completed().await.unwrap();
+    assert_eq!(fetched.log.file_contents(0), off_i2p.content);
+    assert!(leecher_route.connect_tcp.load(Ordering::SeqCst) >= 1);
+    for peer in seeding_off.peers().iter().chain(&leeching_off.peers()) {
+        assert_ne!(peer.connection, ConnectionKind::I2p, "{peer:?}");
+    }
+
+    assert!(
+        greeted(&probe, seeder_hash, seeding_off.info_hash())
+            .await
+            .is_empty()
+    );
+    let answer = greeted(&probe, seeder_hash, seeding.info_hash()).await;
+    assert!(answer.starts_with(b"\x13BitTorrent protocol"), "{answer:?}");
+
+    seeder.stop().await;
+    leecher.stop().await;
+    tracker_task.abort();
+}
