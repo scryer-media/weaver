@@ -252,7 +252,7 @@ impl AddTorrentOptions {
     /// and trackers become, and a tracker on I2P added later sets it.
     ///
     /// [`ManagedTorrentOptions::i2p`]: crate::torrent_state::ManagedTorrentOptions::i2p
-    pub(crate) fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
+    pub fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
         tiers
             .iter()
             .flatten()

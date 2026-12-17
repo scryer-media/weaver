@@ -484,6 +484,12 @@ fn in_table_order(mut trackers: Vec<TrackerEntry>) -> Arc<[TrackerEntry]> {
     trackers.into()
 }
 
+// Whether `trackers` put a torrent on I2P, as its session marks it: one of
+// them is on I2P.
+fn on_i2p(trackers: &[TrackerEntry]) -> bool {
+    AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
+}
+
 // The tiers of `trackers`, listed by tier, as a session announces to them,
 // each with who named it.
 fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<Tracker>> {

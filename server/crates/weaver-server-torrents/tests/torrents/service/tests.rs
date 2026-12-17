@@ -1033,6 +1033,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         sequential: false,
         first_last_piece_first: false,
         super_seeding: false,
+        i2p: false,
         save_path: None,
         content_layout: None,
         files_dir: None,

@@ -2297,3 +2297,39 @@ async fn stored_pins(service: &TorrentService, db: &Database, jobs: &[JobId]) ->
         })
         .collect()
 }
+
+// A torrent on I2P moved to another route stays on I2P there, with the
+// tracker that put it there gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_category_move_keeps_a_torrent_on_i2p() {
+    let hidden = "http://tracker.i2p/announce";
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("moved", 1))))
+        .await
+        .unwrap();
+    rig.service
+        .add_trackers(job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    rig.service
+        .remove_trackers(job_id, &[hidden.into()])
+        .await
+        .unwrap();
+    let first = handle_of(&rig.service, job_id).await;
+    assert!(first.is_i2p());
+
+    rig.routes.route(TorrentScope::Category(1), 9);
+    rig.service
+        .set_category(job_id, Some("tv".into()))
+        .await
+        .unwrap();
+    rig.service.opened(job_id).await;
+    let moved = handle_of(&rig.service, job_id).await;
+    assert!(!Arc::ptr_eq(&first, &moved));
+    assert!(moved.is_i2p());
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    rig.service.stop().await;
+}

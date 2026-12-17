@@ -2479,3 +2479,141 @@ async fn a_torrent_whose_secrets_do_not_decrypt_is_held_with_why() {
     assert_eq!(rig.db.list_torrent_trackers(job_id).unwrap(), kept);
     again.stop().await;
 }
+
+// Each change of a torrent's I2P mark in its row, counted by a trigger: a
+// statement that changes no row's mark counts none.
+fn count_i2p_writes(db: &Database) {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TABLE i2p_writes (job_id INTEGER NOT NULL)",
+            &[],
+        )
+        .await?;
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TRIGGER count_i2p_writes AFTER UPDATE OF i2p ON torrents \
+             BEGIN INSERT INTO i2p_writes (job_id) VALUES (NEW.job_id); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn i2p_writes(db: &Database) -> i64 {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        let row = SqlRuntime::fetch_optional(
+            datastore.read_exec(),
+            "SELECT COUNT(*) AS n FROM i2p_writes",
+            &[],
+        )
+        .await?
+        .expect("a count");
+        Ok(row.i64("n")?)
+    })
+    .unwrap()
+}
+
+// A tracker on I2P an edit adds puts the torrent on I2P in its row, once;
+// an edit that leaves the mark as it is writes nothing. Restarted after
+// that tracker is removed, it joins its session on I2P all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_put_on_i2p_by_a_tracker_edit_stays_on_it_across_a_restart() {
+    let a = "http://a.invalid/announce";
+    let b = "http://b.invalid/announce";
+    let hidden = "http://tracker.i2p/announce";
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(announcing(&plain("marked", 3), a)))
+        })
+        .await
+        .unwrap();
+    count_i2p_writes(&rig.db);
+    let marked = || rig.db.get_torrent(job_id).unwrap().unwrap().i2p;
+    assert!(!marked());
+
+    // A tracker off I2P leaves it off.
+    rig.service
+        .add_trackers(job_id, vec![vec![b.into()]])
+        .await
+        .unwrap();
+    assert!(!handle_of(&rig.service, job_id).await.is_i2p());
+    assert!(!marked());
+    assert_eq!(i2p_writes(&rig.db), 0);
+
+    rig.service
+        .add_trackers(job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    assert!(handle_of(&rig.service, job_id).await.is_i2p());
+    assert!(marked());
+    assert_eq!(i2p_writes(&rig.db), 1);
+
+    // Marked already, neither edit writes it again.
+    rig.service
+        .remove_trackers(job_id, &[hidden.into()])
+        .await
+        .unwrap();
+    rig.service
+        .add_trackers_many(&[job_id], &[vec!["http://other.i2p/announce".into()]])
+        .await;
+    rig.service
+        .remove_trackers_many(&[job_id], &["http://other.i2p/announce".into()])
+        .await;
+    assert!(marked());
+    assert_eq!(i2p_writes(&rig.db), 1);
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    let listed: Vec<String> = listed_trackers(&again, job_id)
+        .await
+        .into_iter()
+        .map(|(_, url, _)| url)
+        .collect();
+    assert_eq!(listed, [a, b]);
+    assert!(handle_of(&again, job_id).await.is_i2p());
+    again.stop().await;
+}
+
+// Edits of many torrents put on I2P only those a tracker on I2P reached,
+// in one write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tracker_edit_of_many_marks_only_the_torrents_it_puts_on_i2p() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let mut job_ids = Vec::new();
+    for seed in [4, 5] {
+        job_ids.push(
+            rig.service
+                .add_opened(AddRequest {
+                    paused: true,
+                    ..request(AddSource::Metainfo(plain(&format!("many{seed}"), seed)))
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    count_i2p_writes(&rig.db);
+    let outcome = rig
+        .service
+        .add_trackers_many(&job_ids[..1], &[vec!["http://tracker.i2p/announce".into()]])
+        .await;
+    assert_eq!(outcome.get(&job_ids[0]), Some(&Ok(())));
+    assert!(rig.db.get_torrent(job_ids[0]).unwrap().unwrap().i2p);
+    assert!(!rig.db.get_torrent(job_ids[1]).unwrap().unwrap().i2p);
+    assert_eq!(i2p_writes(&rig.db), 1);
+    rig.service.stop().await;
+}

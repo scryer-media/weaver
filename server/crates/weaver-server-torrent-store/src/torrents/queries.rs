@@ -19,7 +19,7 @@ pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custo
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
      policy_override, unpack, unpack_in_force, upload_limit, download_limit, \
      sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
-     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause";
+     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause, i2p";
 
 pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
     StateError::Database(format!("stored torrent {what} is not valid: {value}"))
@@ -277,6 +277,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         sequential: row.bool("sequential")?,
         first_last_piece_first: row.bool("first_last_piece_first")?,
         super_seeding: row.bool("super_seeding")?,
+        i2p: row.bool("i2p")?,
         save_path: row.opt_text("save_path")?,
         content_layout: row
             .opt_text("content_layout")?
