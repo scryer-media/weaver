@@ -62,6 +62,10 @@ impl SentOffer {
         {
             return false;
         }
+        if !m.unknown.is_empty() {
+            stun::unknown_attributes(out, tx, &self.description.password, &m.unknown);
+            return true;
+        }
         if !self.early.iter().any(|(a, _)| *a == from) {
             if self.early.len() >= MAX_PAIRS {
                 return false;
@@ -409,6 +413,10 @@ impl Ice {
             }) else {
                 return Binding::Dropped;
             };
+            if !m.unknown.is_empty() {
+                stun::unknown_attributes(out, tx, &self.local.password, &m.unknown);
+                return Binding::Reply;
+            }
             if m.controlling.is_some() != m.priority.is_some()
                 || (m.nominate && m.controlling != Some(true))
             {

@@ -21,6 +21,68 @@ fn pair(now: Instant) -> (Ice, Ice) {
     )
 }
 #[test]
+fn unknown_mandatory_attributes_get_a_signed_420() {
+    let now = Instant::now();
+    let (mut a, b) = pair(now);
+    let tx = [7; 12];
+    let attrs = [
+        (6, b.username.as_bytes()),
+        (0x7777, &[][..]),
+        (0xfefe, &[][..]),
+        (0x7778, &[][..]),
+    ];
+    let mut response = Vec::new();
+    for password in ["wrong", a.local.password.as_str()].map(str::to_owned) {
+        let packet = stun::signed_fixture(1, tx, &attrs, &password);
+        assert_eq!(
+            a.receive(&packet, candidate(2), now, &mut response),
+            password != "wrong"
+        );
+    }
+    assert_eq!(stun::transaction(&response), Some(tx));
+    assert_eq!(
+        stun::authenticate(&response, &a.local.password)
+            .unwrap()
+            .error,
+        Some(420)
+    );
+    assert!(
+        response
+            .windows(8)
+            .any(|b| b == [0, 10, 0, 4, 0x77, 0x77, 0x77, 0x78])
+    );
+    assert!(a.selected(now).is_none());
+}
+
+#[test]
+fn consent_revocation_requires_authenticated_matching_response() {
+    let now = Instant::now();
+    let (mut a, _) = pair(now);
+    let mut packet = Vec::new();
+    a.pairs[0].consent = Some(now + EXPIRY);
+    a.choose(0, now);
+    let at = now + Duration::from_secs(7);
+    let addr = candidate(2);
+    assert_eq!(a.consent(&mut packet, at), Some(addr));
+    let tx = stun::transaction(&packet).unwrap();
+    let mut response = Vec::new();
+    stun::reply(&mut response, tx, addr.addr(), "wrong");
+    a.receive(&response, addr, at, &mut packet);
+    assert_eq!(a.pairs[0].consent, Some(now + EXPIRY));
+    let password = a.remote.password.to_string();
+    for (id, key, closed) in [
+        ([1; 12], password.as_str(), false),
+        (tx, "wrong", false),
+        (tx, password.as_str(), true),
+    ] {
+        let forbidden = stun::signed_fixture(0x111, id, &[(9, b"\x00\x00\x04\x03Forbidden")], key);
+        a.receive(&forbidden, addr, at, &mut packet);
+        assert_eq!(a.closed(), closed);
+    }
+    assert_eq!(a.selected(at), None);
+}
+
+#[test]
 fn consent_keeps_a_role_requiring_peer_open_for_over_a_minute() {
     let now = Instant::now();
     let (a, b) = pair(now);

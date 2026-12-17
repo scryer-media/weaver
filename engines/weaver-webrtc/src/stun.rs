@@ -30,6 +30,7 @@ pub(crate) struct Message<'a> {
     pub priority: Option<u32>,
     pub mapped: Option<SocketAddr>,
     pub error: Option<u16>,
+    pub unknown: Vec<u8>,
 }
 fn address(bytes: &[u8], mask: &[u8]) -> Option<SocketAddr> {
     let mut decoded = [0; 16];
@@ -94,8 +95,14 @@ pub(crate) fn authenticate_if<'a>(
                 }
                 fingerprint = true;
             }
-            0x8029 | 0x802a | FINGERPRINT => return None,
+            10 if m.kind == 0x111 && len.is_multiple_of(2) => {}
+            6 | INTEGRITY | 9 | 10 | 0x20 | 0x24 | 0x25 | 0x8029 | 0x802a | FINGERPRINT => {
+                return None;
+            }
             0x8000.. => {}
+            // At most two bytes for each four-byte header in a bounded
+            // datagram. Do not send a 420 until integrity has been checked.
+            _ if m.kind == 1 => m.unknown.extend_from_slice(&kind.to_be_bytes()),
             _ => return None,
         }
         offset += 4 + len.next_multiple_of(4);
@@ -163,6 +170,13 @@ pub(crate) fn request(
     }
     sign(buf, password)
 }
+pub(crate) fn unknown_attributes(buf: &mut Vec<u8>, tx: Tx, password: &str, types: &[u8]) {
+    start(buf, 0x111, tx);
+    attr(buf, 9, b"\x00\x00\x04\x14Unknown Attribute");
+    attr(buf, 10, types);
+    sign(buf, password);
+}
+
 pub(crate) fn role_conflict(buf: &mut Vec<u8>, tx: Tx, password: &str) {
     start(buf, 0x111, tx);
     attr(buf, 9, b"\x00\x00\x04\x57Role Conflict");
@@ -182,6 +196,22 @@ pub(crate) fn reply(buf: &mut Vec<u8>, tx: Tx, from: SocketAddr, password: &str)
     }
     attr(buf, 0x20, &value);
     sign(buf, password)
+}
+
+#[cfg(test)]
+pub(crate) fn signed_fixture(
+    kind: u16,
+    tx: Tx,
+    attributes: &[(u16, &[u8])],
+    password: &str,
+) -> Vec<u8> {
+    let mut bytes = vec![];
+    start(&mut bytes, kind, tx);
+    for &(code, value) in attributes {
+        attr(&mut bytes, code, value);
+    }
+    sign(&mut bytes, password);
+    bytes
 }
 
 #[cfg(test)]
