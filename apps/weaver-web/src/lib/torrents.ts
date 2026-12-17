@@ -156,12 +156,15 @@ export interface TorrentTrackerData {
   announcedPeers: number | null;
 }
 
+/** The transport a peer connection runs over. */
+export type TorrentPeerConnection = "TCP" | "UTP" | "I2P" | "RTC";
+
 /** One connection to a peer of a torrent. */
 export interface TorrentPeerData {
   address: string;
   client: string;
   /** The transport the connection runs over. */
-  connection: "TCP" | "UTP";
+  connection: TorrentPeerConnection;
   /** The share of the torrent's pieces the peer has, from 0 to 1. */
   progress: number;
   downloadBps: number;
