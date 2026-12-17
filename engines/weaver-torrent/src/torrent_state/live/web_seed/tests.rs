@@ -602,7 +602,7 @@ async fn an_error_status_loses_the_file_and_the_seed_waits_retry_after() {
 
     let interesting = |l: &Lacks| layout.bitfield(l).any();
     assert_eq!(has(&layout, &lacking(&[2], &[])), [true, true, false]);
-    let due = |at| seeds.due(at, interesting, false).len();
+    let due = |at| seeds.due(at, interesting, false, Hosts::Ip).len();
     assert_eq!(due(now + Duration::from_secs(119)), 0);
     assert_eq!(due(now + Duration::from_secs(120)), 1);
 
@@ -1513,7 +1513,12 @@ fn a_bad_piece_loses_the_seed_its_file_or_itself() {
     assert_eq!(has(&padded, &lacking(&[0], &[])), [false, false, true]);
     assert_eq!(
         seeds
-            .due(Instant::now(), |l| padded.bitfield(l).any(), false)
+            .due(
+                Instant::now(),
+                |l| padded.bitfield(l).any(),
+                false,
+                Hosts::Ip
+            )
             .len(),
         1
     );
@@ -1544,7 +1549,12 @@ fn a_bad_piece_loses_the_seed_its_file_or_itself() {
     assert_eq!(entry(&seeds, |e| e.lacks.clone()), lacking(&[2], &[0]));
     assert!(
         seeds
-            .due(Instant::now(), |l| spans.bitfield(l).any(), false)
+            .due(
+                Instant::now(),
+                |l| spans.bitfield(l).any(),
+                false,
+                Hosts::Ip
+            )
             .is_empty()
     );
 
@@ -1591,19 +1601,19 @@ fn a_seed_banned_after_it_was_found_due_is_not_connected_to() {
     };
 
     let banned_before_link = seeds();
-    let due = banned_before_link.due(now, any, false);
+    let due = banned_before_link.due(now, any, false, Hosts::Ip);
     assert_eq!(due.len(), 1);
     assert!(banned_before_link.ban(PeerHandle::WebSeed(due[0].id)));
     assert!(banned_before_link.link(due[0].id).is_none());
 
     let banned_after_link = seeds();
-    let due = banned_after_link.due(now, any, false);
+    let due = banned_after_link.due(now, any, false, Hosts::Ip);
     let link = banned_after_link.link(due[0].id).unwrap();
     assert!(!link.cancel.is_cancelled());
     assert!(banned_after_link.ban(link.handle()));
     assert!(link.cancel.is_cancelled());
     drop(link);
-    assert!(banned_after_link.due(now, any, false).is_empty());
+    assert!(banned_after_link.due(now, any, false, Hosts::Ip).is_empty());
     assert!(banned_after_link.link(due[0].id).is_none());
 }
 
@@ -1621,17 +1631,17 @@ fn which_seeds_are_due() {
     let seeds = Arc::new(WebSeeds::new(
         (0..5).map(|i| seed(&format!("http://h{i}.example/"))),
     ));
-    let due = seeds.due(now, any, false);
+    let due = seeds.due(now, any, false, Hosts::Ip);
     assert_eq!(due.len(), MAX_WEB_SEED_CONNECTIONS);
     assert!(due.iter().all(|d| d.endpoint.is_none()));
     let _link = seeds.link(due[0].id).unwrap();
     assert!(seeds.link(due[0].id).is_none());
     assert_eq!(
-        seeds.due(now, any, false).len(),
+        seeds.due(now, any, false, Hosts::Ip).len(),
         MAX_WEB_SEED_CONNECTIONS - 1
     );
     // A seed with no piece to give is not counted.
-    assert_eq!(seeds.due(now, |_| false, false).len(), 0);
+    assert_eq!(seeds.due(now, |_| false, false, Hosts::Ip).len(), 0);
 
     // (url, banned, listed afterwards, disabled afterwards, endpoint)
     let cases = [
@@ -1671,7 +1681,7 @@ fn which_seeds_are_due() {
         if banned {
             assert!(seeds.ban(PeerHandle::WebSeed(0)));
         }
-        let due = seeds.due(now, any, false);
+        let due = seeds.due(now, any, false, Hosts::Ip);
         assert_eq!(seeds.list().len(), usize::from(listed), "{url}");
         let present = seeds.with_entry(0, |e| e.disabled);
         assert_eq!(present.unwrap_or(false), disabled, "{url}");
@@ -1686,7 +1696,7 @@ fn which_seeds_are_due() {
         "http://b\u{fc}cher.example/f",
     ] {
         let seeds = WebSeeds::new([seed(url)]);
-        assert_eq!(seeds.due(now, any, true).len(), 1, "{url}");
+        assert_eq!(seeds.due(now, any, true, Hosts::Ip).len(), 1, "{url}");
         assert_eq!(seeds.with_entry(0, |e| e.disabled), Some(false), "{url}");
     }
 
@@ -1696,9 +1706,9 @@ fn which_seeds_are_due() {
     {
         let _capture = lines.capture();
         let disabled = WebSeeds::new([seed("ftp://h.example/0123passkey/f?pk=s3cret")]);
-        disabled.due(now, any, false);
+        disabled.due(now, any, false, Hosts::Ip);
         let removed = WebSeeds::new([seed("http://h.example:0/0123passkey/f?pk=s3cret")]);
-        removed.due(now, any, false);
+        removed.due(now, any, false, Hosts::Ip);
         let bad = WebSeeds::new([seed("https://u:pw@h.example:8443/0123passkey/?pk=s3cret")]);
         let single = layout(&[("f", 70000, false)]);
         let piece = single.lengths.validate_piece_index(0).unwrap();
@@ -1734,6 +1744,230 @@ fn which_seeds_are_due() {
 // A torrent whose only source is a web seed downloads from it, the
 // seed's bytes counted as any peer's; the seed is listed, added and
 // removed through the torrent, and a magnet link names it as `ws`.
+// A torrent on I2P asks only its web seeds on I2P, and one not on I2P none
+// on I2P. A seed passed over takes none of the places, is not disabled,
+// and stays listed.
+#[test]
+fn a_torrent_asks_only_the_web_seeds_its_row_reaches() {
+    let now = Instant::now();
+    let any = |_: &Lacks| true;
+    let seed = |url: &str| WebSeed {
+        url: url.into(),
+        kind: WebSeedKind::Url,
+        named_by: NamedBy::Torrent,
+    };
+    // In this order: the seeds off I2P come first.
+    let seeds = WebSeeds::default();
+    for i in 0..MAX_WEB_SEED_CONNECTIONS {
+        assert!(seeds.add(seed(&format!("http://h{i}.example/"))));
+    }
+    assert!(seeds.add(seed("http://seed.i2p/")));
+    let urls = |due: Vec<Due>| -> Vec<String> {
+        due.iter()
+            .map(|d| seeds.with_entry(d.id, |e| e.seed.url.clone()).unwrap())
+            .collect()
+    };
+
+    assert_eq!(
+        urls(seeds.due(now, any, false, Hosts::I2p)),
+        ["http://seed.i2p/"]
+    );
+    let off = urls(seeds.due(now, any, false, Hosts::Ip));
+    assert_eq!(off.len(), MAX_WEB_SEED_CONNECTIONS);
+    assert!(off.iter().all(|url| !url.contains(".i2p")), "{off:?}");
+
+    assert_eq!(seeds.list().len(), MAX_WEB_SEED_CONNECTIONS + 1);
+    assert!(seeds.inner.lock().seeds.iter().all(|e| !e.disabled));
+    assert!(!seeds.none_reached(Hosts::I2p));
+
+    let off_only = WebSeeds::new([seed("http://h.example/")]);
+    assert!(off_only.none_reached(Hosts::I2p));
+    assert!(off_only.due(now, any, false, Hosts::I2p).is_empty());
+    assert_eq!(off_only.list().len(), 1);
+    assert!(!off_only.none_reached(Hosts::Ip));
+}
+
+// A resolver that records each name it is asked and finds none.
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+impl Resolver for Asked {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        _: u16,
+    ) -> crate::core::net::BoxFuture<'a, std::io::Result<Resolved>> {
+        self.0.lock().push(host.to_owned());
+        Box::pin(async { Err(std::io::ErrorKind::NotFound.into()) })
+    }
+}
+
+fn on_i2p() -> Hosts {
+    Hosts::I2p
+}
+
+// A torrent on I2P asks its seed on I2P by name: no resolver is asked, and
+// its client is handed the name with no address.
+#[tokio::test(start_paused = true)]
+async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
+    let f = content(100, 21);
+    let server = Server::start(move |head| Reply::ranged(&f, head));
+    let url = format!("http://seed.i2p:{}/f", server.addr.port());
+    let layout = layout(&[("f", 100, false)]);
+    let (_seeds, link) = one_seed(url, WebSeedKind::Url);
+    let clients = Wired::new(server.addr);
+    let asked = Arc::new(Asked::default());
+    let conn = WebSeedConnection::new(clients.clone(), asked.clone(), ALL, &layout, &link, UA)
+        .reaching(&on_i2p);
+    drive(&conn, &Fake::default(), &blocks(&layout, 0..1), 1)
+        .await
+        .unwrap();
+    assert_eq!(server.seen().len(), 1);
+    assert!(asked.0.lock().is_empty());
+    assert!(clients.built().is_empty(), "{:?}", clients.built());
+    let pinned: Vec<_> = conn.pinned.lock().keys().cloned().collect();
+    assert_eq!(pinned, [("seed.i2p".to_owned(), server.addr.port(), None)]);
+}
+
+// A seed on I2P that moves a file off I2P loses the file: the new host is
+// not looked up and is sent nothing. A seed off I2P that moves a file onto
+// I2P loses it the same way.
+#[tokio::test(start_paused = true)]
+async fn a_move_on_or_off_i2p_is_refused_before_the_new_host_is_asked() {
+    let port = Arc::new(Mutex::new(0u16));
+    let location = port.clone();
+    let server = Server::start(move |head| match head.target.as_str() {
+        "/on/f" => Reply::status(302).header(
+            "Location",
+            format!("http://other.example:{}/moved/f", location.lock()),
+        ),
+        "/off/f" => Reply::status(302).header(
+            "Location",
+            format!("http://other.i2p:{}/moved/f", location.lock()),
+        ),
+        _ => Reply::status(404),
+    });
+    *port.lock() = server.addr.port();
+    let layout = layout(&[("f", 100, false)]);
+    let requests = blocks(&layout, 0..1);
+    let off_i2p = || Hosts::Ip;
+    for (url, hosts) in [
+        (
+            format!("http://seed.i2p:{}/on/f", server.addr.port()),
+            &on_i2p as &(dyn Fn() -> Hosts + Send + Sync),
+        ),
+        (
+            format!("http://127.0.0.1:{}/off/f", server.addr.port()),
+            &off_i2p,
+        ),
+    ] {
+        let before = server.seen().len();
+        let (seeds, link) = one_seed(url, WebSeedKind::Url);
+        let asked = Arc::new(Asked::default());
+        let conn = WebSeedConnection::new(
+            Wired::new(server.addr),
+            asked.clone(),
+            ALL,
+            &layout,
+            &link,
+            UA,
+        )
+        .reaching(hosts);
+        assert!(drive(&conn, &Fake::default(), &requests, 1).await.is_err());
+        let seen: Vec<_> = server.seen()[before..]
+            .iter()
+            .map(|h| h.target.clone())
+            .collect();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(!seen[0].starts_with("/moved"), "{seen:?}");
+        assert!(asked.0.lock().is_empty());
+        assert_eq!(entry(&seeds, |e| e.lacks.files.clone()), HashSet::from([0]));
+        assert!(entry(&seeds, |e| e.redirects.is_empty()));
+    }
+}
+
+// A move saved while the torrent was off I2P is not followed once it is
+// on I2P: the file is lost to the seed, and nothing is sent.
+#[tokio::test(start_paused = true)]
+async fn a_move_saved_before_the_mark_is_not_followed_after_it() {
+    let server = Server::start(|_| Reply::status(404));
+    let layout = layout(&[("f", 100, false)]);
+    let (seeds, link) = one_seed(
+        format!("http://seed.i2p:{}/", server.addr.port()),
+        WebSeedKind::Url,
+    );
+    link.redirected(
+        0,
+        Redirect {
+            url: format!("http://127.0.0.1:{}/moved/f", server.addr.port()),
+            named_by: NamedBy::Operator,
+        },
+    );
+    let asked = Arc::new(Asked::default());
+    let conn = WebSeedConnection::new(
+        Wired::new(server.addr),
+        asked.clone(),
+        ALL,
+        &layout,
+        &link,
+        UA,
+    )
+    .reaching(&on_i2p);
+    assert!(
+        drive(&conn, &Fake::default(), &blocks(&layout, 0..1), 1)
+            .await
+            .is_err()
+    );
+    assert!(server.seen().is_empty());
+    assert!(asked.0.lock().is_empty());
+    assert_eq!(entry(&seeds, |e| e.lacks.files.clone()), HashSet::from([0]));
+}
+
+// A torrent put on I2P while a connection to a seed off I2P is open ends
+// it: it sends that seed no request after the mark, and what it delivered
+// stays.
+#[tokio::test(start_paused = true)]
+async fn the_mark_ends_an_open_connection_to_a_seed_off_i2p() {
+    let f = content(40000, 22);
+    let served = f.clone();
+    let server = Server::start(move |head| Reply::ranged(&served, head));
+    let layout = layout(&[("f", 40000, false)]);
+    let (seeds, link) = one_seed(server.url("/f"), WebSeedKind::Url);
+    let marked = Arc::new(AtomicBool::new(false));
+    let row = {
+        let marked = marked.clone();
+        move || {
+            if marked.load(Ordering::SeqCst) {
+                Hosts::I2p
+            } else {
+                Hosts::Ip
+            }
+        }
+    };
+    let conn = WebSeedConnection::new(direct(), names(&[]), ALL, &layout, &link, UA).reaching(&row);
+    let fake = Fake::default();
+    drive(&conn, &fake, &blocks(&layout, 0..1), 2)
+        .await
+        .unwrap();
+    let asked = server.seen().len();
+    assert_eq!(fake.pieces.lock().len(), 2);
+
+    marked.store(true, Ordering::SeqCst);
+    seeds.reach_only(Hosts::I2p);
+    assert!(link.cancel.is_cancelled());
+    let more = Fake::default();
+    drive(&conn, &more, &blocks(&layout, 1..2), 1)
+        .await
+        .unwrap();
+    assert_eq!(server.seen().len(), asked);
+    assert!(more.pieces.lock().is_empty());
+    assert_eq!(fake.pieces.lock().len(), 2);
+    // A seed on I2P keeps its connection at the mark.
+    let (on, on_link) = one_seed("http://seed.i2p/".into(), WebSeedKind::Url);
+    on.reach_only(Hosts::I2p);
+    assert!(!on_link.cancel.is_cancelled());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_torrent_downloads_from_its_web_seed_alone() -> anyhow::Result<()> {
     use crate::{
@@ -2208,7 +2442,7 @@ fn a_round_removes_and_disables_the_seeds_it_reaches_that_never_fetch() {
     ];
     for (round, (want_due, want_left)) in rounds.into_iter().enumerate() {
         let got: Vec<(u32, Option<SocketAddr>)> = seeds
-            .due(now, interesting, false)
+            .due(now, interesting, false, Hosts::Ip)
             .into_iter()
             .map(|due| (due.id, due.endpoint))
             .collect();

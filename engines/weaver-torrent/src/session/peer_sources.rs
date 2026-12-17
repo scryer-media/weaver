@@ -81,7 +81,9 @@ pub(crate) struct Networks {
     /// It may hold peers over WebRTC data channels.
     rtc: bool,
     /// Which of its trackers it announces to.
-    trackers: TrackerHosts,
+    trackers: Hosts,
+    /// Which of its web seeds it asks for data.
+    web_seeds: Hosts,
     /// It announces to the trackers the operator named for every torrent,
     /// beside its own.
     session_trackers: bool,
@@ -95,25 +97,37 @@ pub(crate) struct Networks {
     i2p_pex: bool,
 }
 
-/// The trackers a torrent announces to, by their host.
+/// The hosts a torrent reaches by URL, its trackers' and its web seeds'.
+///
+/// Trackers: a torrent with a tracker on I2P is on I2P itself (see
+/// [`AddTorrentOptions::networks`]), so [`Self::Ip`] leaves out only the
+/// session's own trackers on I2P, and a torrent not on I2P never tells its
+/// destination to one. libtorrent 2.0 `torrent::announce_with_tracker`
+/// skips every tracker of an I2P torrent not on I2P (src/torrent.cpp:3246,
+/// through `i2p_compatible_tracker`, 2984-2988).
+///
+/// Web seeds: a torrent on I2P asks only those on I2P, and one not on I2P
+/// none on I2P, so an I2P torrent's download never leaves I2P. libtorrent
+/// 2.0.15 connects an I2P torrent to a web seed on any host
+/// (`torrent::connect_to_url_seed`, src/torrent.cpp:6427-6595, has no I2P
+/// check); I2PSnark uses web seeds on `.i2p` hosts alone (`WebPeer`'s
+/// constructor takes an http URL with a `.i2p` host, WebPeer.java:66-69;
+/// `TrackerClient.getWebPeers`, TrackerClient.java:774-806, skips every URL
+/// `getHostHash`, 1074-1108, finds no `.i2p` host in). Weaver does as
+/// I2PSnark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TrackerHosts {
-    /// Those not on I2P. A torrent with a tracker on I2P is on I2P itself
-    /// (see [`AddTorrentOptions::networks`]), so this leaves out only the
-    /// session's own trackers on I2P: a torrent not on I2P never tells its
-    /// destination to one.
+pub(crate) enum Hosts {
+    /// Those not on I2P.
     #[default]
     Ip,
-    /// Those on I2P alone, whose host is a `.i2p` name (libtorrent 2.0
-    /// `torrent::announce_with_tracker` skips every other tracker of an I2P
-    /// torrent, src/torrent.cpp:3246, through `i2p_compatible_tracker`,
-    /// 2984-2988).
+    /// Those on I2P alone, whose host is a `.i2p` name.
     I2p,
 }
 
-impl TrackerHosts {
-    /// Whether a tracker at `url` is announced to.
-    pub(crate) fn announces_to(self, url: &url::Url) -> bool {
+impl Hosts {
+    /// Whether the host of `url` is reached: a `.i2p` name, or any other
+    /// host.
+    pub(crate) fn reaches(self, url: &url::Url) -> bool {
         match self {
             Self::Ip => !url.host_str().is_some_and(crate::core::net::is_i2p_name),
             Self::I2p => url.host_str().is_some_and(crate::core::net::is_i2p_name),
@@ -127,7 +141,8 @@ impl Networks {
         ip: true,
         i2p: false,
         rtc: false,
-        trackers: TrackerHosts::Ip,
+        trackers: Hosts::Ip,
+        web_seeds: Hosts::Ip,
         session_trackers: true,
         dht: true,
         lsd: true,
@@ -157,7 +172,8 @@ impl Networks {
     pub(crate) const I2P: Self = Self {
         ip: false,
         i2p: true,
-        trackers: TrackerHosts::I2p,
+        trackers: Hosts::I2p,
+        web_seeds: Hosts::I2p,
         ..Self::PRIVATE
     };
 
@@ -186,8 +202,13 @@ impl Networks {
     }
 
     /// Which of its trackers it announces to.
-    pub(crate) const fn trackers(&self) -> TrackerHosts {
+    pub(crate) const fn trackers(&self) -> Hosts {
         self.trackers
+    }
+
+    /// Which of its web seeds it asks for data.
+    pub(crate) const fn web_seeds(&self) -> Hosts {
+        self.web_seeds
     }
 
     /// Whether it announces to the trackers the operator named for every
@@ -253,10 +274,7 @@ impl AddTorrentOptions {
     ///
     /// [`ManagedTorrentOptions::i2p`]: crate::torrent_state::ManagedTorrentOptions::i2p
     pub fn on_i2p(tiers: &[Vec<Tracker>]) -> bool {
-        tiers
-            .iter()
-            .flatten()
-            .any(|t| TrackerHosts::I2p.announces_to(&t.url))
+        tiers.iter().flatten().any(|t| Hosts::I2p.reaches(&t.url))
     }
 
     /// The networks a torrent added is on, `private` or not, on I2P or not
@@ -484,7 +502,7 @@ impl Session {
         );
         let hosts = networks.trackers();
         for tier in &mut tiers {
-            tier.retain(|t| hosts.announces_to(&t.url));
+            tier.retain(|t| hosts.reaches(&t.url));
         }
         tiers.retain(|tier| !tier.is_empty());
         tiers
@@ -777,11 +795,11 @@ fn tracker_stats(
 
 #[cfg(test)]
 mod networks_tests {
-    use super::{Networks, TrackerHosts};
+    use super::{Hosts, Networks};
     use crate::peer_handle::Network;
 
     // Each row of the networks table, read whole: what it holds, where it
-    // looks, and which trackers it announces to.
+    // looks, and which trackers and web seeds it reaches.
     #[test]
     fn each_row_holds_and_looks_where_it_says() {
         let rows = [
@@ -793,6 +811,7 @@ mod networks_tests {
             (
                 [Network::Ip, Network::I2p, Network::Rtc].map(|k| n.holds(k)),
                 n.trackers(),
+                n.web_seeds(),
                 n.session_trackers(),
                 n.discovery(false, false),
                 n.speaks_pex(true, false),
@@ -807,7 +826,8 @@ mod networks_tests {
                     "public",
                     (
                         [true, false, false],
-                        TrackerHosts::Ip,
+                        Hosts::Ip,
+                        Hosts::Ip,
                         true,
                         d(true, true),
                         true
@@ -817,7 +837,8 @@ mod networks_tests {
                     "private",
                     (
                         [true, false, false],
-                        TrackerHosts::Ip,
+                        Hosts::Ip,
+                        Hosts::Ip,
                         false,
                         d(false, false),
                         false
@@ -827,7 +848,8 @@ mod networks_tests {
                     "i2p",
                     (
                         [false, true, false],
-                        TrackerHosts::I2p,
+                        Hosts::I2p,
+                        Hosts::I2p,
                         false,
                         d(false, false),
                         false
@@ -841,7 +863,8 @@ mod networks_tests {
         let public_i2p = Networks::of(false, true);
         assert_eq!(read(public_i2p).0, [false, true, false]);
         assert!(public_i2p.session_trackers());
-        assert_eq!(public_i2p.trackers(), TrackerHosts::I2p);
+        assert_eq!(public_i2p.trackers(), Hosts::I2p);
+        assert_eq!(public_i2p.web_seeds(), Hosts::I2p);
         assert_eq!(public_i2p.discovery(false, false), d(false, false));
         assert!(!public_i2p.speaks_pex(true, false));
         // I2P peer exchange: the public I2P row alone, and only while peer
@@ -867,12 +890,12 @@ mod networks_tests {
     #[test]
     fn an_i2p_row_announces_to_i2p_trackers_alone() {
         let url = |s: &str| url::Url::parse(s).unwrap();
-        let i2p = TrackerHosts::I2p;
-        assert!(i2p.announces_to(&url("http://tracker.i2p/announce")));
-        assert!(i2p.announces_to(&url("http://TRACKER.I2P./a")));
-        assert!(!i2p.announces_to(&url("http://tracker.example.org/announce")));
-        assert!(!i2p.announces_to(&url("http://192.0.2.1/announce")));
-        assert!(TrackerHosts::Ip.announces_to(&url("http://tracker.example.org/announce")));
-        assert!(!TrackerHosts::Ip.announces_to(&url("http://tracker.i2p/announce")));
+        let i2p = Hosts::I2p;
+        assert!(i2p.reaches(&url("http://tracker.i2p/announce")));
+        assert!(i2p.reaches(&url("http://TRACKER.I2P./a")));
+        assert!(!i2p.reaches(&url("http://tracker.example.org/announce")));
+        assert!(!i2p.reaches(&url("http://192.0.2.1/announce")));
+        assert!(Hosts::Ip.reaches(&url("http://tracker.example.org/announce")));
+        assert!(!Hosts::Ip.reaches(&url("http://tracker.i2p/announce")));
     }
 }

@@ -892,7 +892,7 @@ async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
         torrent
             .shared
             .web_seeds
-            .due(tokio::time::Instant::now(), |_| true, false)
+            .due(tokio::time::Instant::now(), |_| true, false, crate::session::Hosts::Ip)
             .len()
     };
     assert!(a.web_seeds().is_empty());
@@ -922,7 +922,7 @@ async fn a_banned_web_seed_stays_banned_across_a_pause() {
     assert!(torrent.web_seeds().is_empty());
     assert!(
         seeds
-            .due(tokio::time::Instant::now(), |_| true, false)
+            .due(tokio::time::Instant::now(), |_| true, false, crate::session::Hosts::Ip)
             .is_empty()
     );
     assert!(seeds.link(0).is_none());

@@ -194,6 +194,7 @@ async fn the_web_seed_of_a_single_file_torrent_that_fails_a_piece_is_banned() {
         tokio::time::Instant::now(),
         |lacks| h.web_layout.bitfield(lacks).any(),
         false,
+        crate::session::Hosts::Ip,
     );
     assert!(due.is_empty());
 }
