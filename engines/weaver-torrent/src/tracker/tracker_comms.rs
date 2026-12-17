@@ -83,6 +83,9 @@ pub struct TrackerComms {
     /// Names this hash's run as the one that last wrote every row of the
     /// table (see [`RowIndex::writer`]).
     run: u64,
+    /// Held until the run stops (see [`Self::stop`]); whoever takes it
+    /// stops the run, once.
+    running: Mutex<Option<RunningGuard>>,
 }
 
 /// A run id no other run of the process has had.
@@ -571,6 +574,10 @@ struct Entry {
     min_announce: Instant,
     /// An announce to it is waiting for its answer.
     updating: bool,
+    /// Its `started` waits for what an earlier presence of the torrent
+    /// still has out to it (see [`TrackerComms::refresh_holds`]): not
+    /// ready yet, as an entry waiting for its answer is not, and no failure.
+    held: bool,
     /// The listen ports our last announce to it carried; one that differs
     /// from the current ports is due at once (libtorrent
     /// `session_impl::reopen_listen_sockets` forces every tracker's request
@@ -590,6 +597,7 @@ impl Entry {
             next_announce: now,
             min_announce: now,
             updating: false,
+            held: false,
             port: ToldPorts::default(),
             start_sent: Legs::default(),
             complete_sent: false,
@@ -604,11 +612,18 @@ impl Entry {
 
     /// libtorrent `announce_infohash::can_announce`, with no fail limit: due,
     /// past its `min interval` unless it is owed `completed`, and not
-    /// waiting for an answer. A second of slack takes trackers due together.
+    /// waiting for an answer, its own or an earlier presence's (`held`). A
+    /// second of slack takes trackers due together.
     fn can_announce(&self, now: Instant, seed: bool, port: ToldPorts) -> bool {
         let due = now + Duration::from_secs(1) >= self.next_announce
             && (now >= self.min_announce || (seed && !self.complete_sent));
-        (due || self.port != port) && !self.updating
+        (due || self.port != port) && !self.waits()
+    }
+
+    /// Waiting for an answer: to its own announce, or to what an earlier
+    /// presence still has out to it.
+    fn waits(&self) -> bool {
+        self.updating || self.held
     }
 }
 
@@ -643,6 +658,8 @@ struct TrackerList {
     /// wrote every row of the table, other than by an answer written
     /// since: the next write writes every row.
     unpublished: bool,
+    /// Some tracker is held (see [`Entry::held`]).
+    holding: bool,
 }
 
 impl TrackerList {
@@ -672,6 +689,7 @@ impl TrackerList {
             handed_over: false,
             shape,
             unpublished: false,
+            holding: false,
         }
     }
 
@@ -916,19 +934,24 @@ impl TrackerList {
     /// When the next regular announce may come due, None while every
     /// tracker it could go to waits for an answer (libtorrent
     /// `torrent::update_tracker_timer`). As in the walk, each tier counts up
-    /// to its first working tracker, or the one waiting for an answer.
+    /// to its first working tracker, or the one waiting for an answer. A
+    /// held tracker waits as one waiting for its answer does: its release
+    /// wakes the run, no timer. None once the run has stopped announcing.
     fn next_due(&self) -> Option<Instant> {
+        if !self.announcing {
+            return None;
+        }
         let mut next: Option<Instant> = None;
         let mut settled = None;
         for entry in &self.entries {
             if settled == Some(entry.tier) {
                 continue;
             }
-            if !entry.updating {
+            if !entry.waits() {
                 let due = entry.next_announce.max(entry.min_announce);
                 next = Some(next.map_or(due, |next| next.min(due)));
             }
-            if entry.updating || entry.is_working() {
+            if entry.waits() || entry.is_working() {
                 settled = Some(entry.tier);
             }
         }
@@ -1021,7 +1044,9 @@ impl TrackerList {
     /// The trackers passed over because their announce waits are returned
     /// apart, as [`Stopping::waiting`]: each is owed `stopped` after all if
     /// that announce is cut, as at the session's shutdown, since the
-    /// announce that would have told it more never comes.
+    /// announce that would have told it more never comes. Every tracker
+    /// with an announce of any kind waiting is returned as
+    /// [`Stopping::out`] too.
     fn stop(&mut self) -> Stopping {
         self.announcing = false;
         let mut stopping = Stopping::default();
@@ -1036,6 +1061,12 @@ impl TrackerList {
                 false => stopping.owed.push(owed),
             }
         }
+        stopping.out = self
+            .entries
+            .iter()
+            .filter(|e| e.updating)
+            .map(|e| e.tracker.clone())
+            .collect();
         stopping
     }
 }
@@ -1048,6 +1079,9 @@ struct Stopping {
     /// Accepted `started`, and their last announce still waits for its
     /// answer: sent `stopped` only if that announce is cut.
     waiting: StartedTrackers,
+    /// Every tracker an announce of the run, of any kind, still waits on:
+    /// a later presence's `started` to it waits for that announce to end.
+    out: Vec<SupportedTracker>,
 }
 
 /// Whether the torrent may yet become a seed during this run, so its
@@ -1512,6 +1546,22 @@ impl TrackerStatus {
         announcing.then_some(started)
     }
 
+    /// Every hash's run stops announcing now (see [`TrackerComms::stop`]),
+    /// as the torrent pauses, is checked again or is removed: libtorrent
+    /// `torrent::do_pause` calls `stop_announcing` before it returns
+    /// (torrent.cpp:9921, v2.0.15). So the holds a `stopped` makes are in
+    /// place before any later start of the torrent, however late the run's
+    /// task ends. A run that a route move handed over sends nothing. Outside
+    /// a runtime the runs stop as their task ends, as before.
+    pub(crate) fn stop(&self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        for comms in self.runs() {
+            comms.stop();
+        }
+    }
+
     /// The trackers become `tiers`, each with who named it: the table lists
     /// them in order, a tracker kept keeping its row, and a
     /// running task announces to them from now on. An announce waiting on a
@@ -1772,7 +1822,7 @@ impl TrackerTask {
             comms.send_stopped(
                 Stopping {
                     owed: gone,
-                    waiting: Vec::new(),
+                    ..Default::default()
                 },
                 FuturesUnordered::new(),
                 comms.stopped.register(),
@@ -1924,6 +1974,101 @@ pub struct StoppedAnnounces {
     // stops is dropped, not waited for.
     shutting_down: tokio_util::sync::CancellationToken,
     running: Arc<tokio::sync::watch::Sender<usize>>,
+    // What the runs that stopped still have out to each tracker, as the
+    // tracker knows the peer: a later presence's `started` there waits.
+    outstanding: Arc<Mutex<Outstanding>>,
+}
+
+/// A torrent as a tracker tells its peers apart: the hash it announces
+/// under, its peer id and its key.
+type PeerOf = (Id20, Id20, u32);
+
+/// The announces stopped runs still have out, by peer, then by tracker as
+/// announced to. An entry lives while a [`Hold`] on it does, at most the
+/// stop's bound, so nothing accumulates.
+#[derive(Default)]
+struct Outstanding {
+    by_peer: HashMap<PeerOf, HashMap<Url, Out>>,
+    /// Bumped at each change, and at each turn of a run that holds or
+    /// is held, for the tests to wait on.
+    #[cfg(test)]
+    seen: tokio::sync::watch::Sender<u64>,
+    /// The turns of runs that hold or are held.
+    #[cfg(test)]
+    turns: u64,
+}
+
+/// The announces out to one tracker for one peer, and the runs whose
+/// `started` waits for them.
+#[derive(Default)]
+struct Out {
+    holds: usize,
+    waiting: Vec<std::sync::Weak<TrackerComms>>,
+}
+
+impl Outstanding {
+    /// Whether `tracker` has an announce out for `peer`; if so, `run` is
+    /// woken once it has none.
+    fn wait(&mut self, peer: PeerOf, tracker: &Url, run: &std::sync::Weak<TrackerComms>) -> bool {
+        let Some(out) = self
+            .by_peer
+            .get_mut(&peer)
+            .and_then(|by| by.get_mut(tracker))
+        else {
+            return false;
+        };
+        if !out.waiting.iter().any(|w| w.ptr_eq(run)) {
+            out.waiting.push(run.clone());
+            self.changed();
+        }
+        true
+    }
+
+    #[cfg(test)]
+    fn changed(&self) {
+        self.seen.send_modify(|seen| *seen += 1);
+    }
+
+    #[cfg(not(test))]
+    fn changed(&self) {}
+}
+
+/// One announce a stopped run has out to a tracker: dropping it, however
+/// the announce ended, wakes the runs waiting on the tracker once it has
+/// none left out.
+struct Hold {
+    outstanding: Arc<Mutex<Outstanding>>,
+    peer: PeerOf,
+    tracker: Url,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let woken = {
+            let mut outstanding = self.outstanding.lock();
+            let Some(by) = outstanding.by_peer.get_mut(&self.peer) else {
+                return;
+            };
+            let Some(out) = by.get_mut(&self.tracker) else {
+                return;
+            };
+            out.holds -= 1;
+            if out.holds > 0 {
+                return;
+            }
+            let woken = by.remove(&self.tracker).map(|out| out.waiting);
+            if by.is_empty() {
+                outstanding.by_peer.remove(&self.peer);
+            }
+            outstanding.changed();
+            woken
+        };
+        for run in woken.into_iter().flatten() {
+            if let Some(run) = run.upgrade() {
+                run.poke.notify_one();
+            }
+        }
+    }
 }
 
 impl Default for StoppedAnnounces {
@@ -1951,6 +2096,7 @@ impl StoppedAnnounces {
             withheld: Default::default(),
             shutting_down: Default::default(),
             running: Arc::new(tokio::sync::watch::channel(0).0),
+            outstanding: Default::default(),
         }
     }
 
@@ -2011,10 +2157,58 @@ impl StoppedAnnounces {
         RunningGuard(self.running.clone())
     }
 
+    /// One announce out to `tracker` for `peer`, until the hold is dropped.
+    fn hold(&self, peer: PeerOf, tracker: &Url) -> Hold {
+        let mut outstanding = self.outstanding.lock();
+        outstanding
+            .by_peer
+            .entry(peer)
+            .or_default()
+            .entry(tracker.clone())
+            .or_default()
+            .holds += 1;
+        outstanding.changed();
+        Hold {
+            outstanding: self.outstanding.clone(),
+            peer,
+            tracker: tracker.clone(),
+        }
+    }
+
     // The tracker tasks and `stopped` announces that hold these settings.
     #[cfg(test)]
     fn running(&self) -> usize {
         *self.running.borrow()
+    }
+
+    // The peers with an announce still out from a stopped run.
+    #[cfg(test)]
+    pub(crate) fn outstanding(&self) -> usize {
+        self.outstanding.lock().by_peer.len()
+    }
+
+    // The runs waiting on those announces.
+    #[cfg(test)]
+    pub(crate) fn waiting_runs(&self) -> usize {
+        let outstanding = self.outstanding.lock();
+        let by_tracker = outstanding.by_peer.values().flat_map(|by| by.values());
+        by_tracker.map(|out| out.waiting.len()).sum()
+    }
+
+    // The turns of runs that hold or are held so far.
+    #[cfg(test)]
+    pub(crate) fn turns(&self) -> u64 {
+        self.outstanding.lock().turns
+    }
+
+    // Waits until `holds` is true of these announces.
+    #[cfg(test)]
+    pub(crate) async fn until(&self, holds: impl Fn(&Self) -> bool) {
+        let mut seen = self.outstanding.lock().seen.subscribe();
+        while !holds(self) {
+            // The sender lives in `self`, so this can't fail.
+            let _ = seen.changed().await;
+        }
     }
 }
 
@@ -2026,56 +2220,14 @@ impl Drop for RunningGuard {
     }
 }
 
-/// Lives inside the peer stream. When the stream is dropped (the torrent was
-/// paused, removed or the session is stopping), the run stops announcing,
-/// and every tracker that accepted `started` is sent `stopped` with the
-/// final counters, each recorded in the table as any announce is, unless
-/// the stopped announces may take no time at all: then none is sent
-/// (libtorrent `torrent::announce_with_tracker` with
-/// `stop_tracker_timeout <= 0`).
-///
-/// An announce still waiting for its answer is not cut off: it finishes,
-/// and is recorded, within the same bound, as libtorrent's
-/// `torrent::stop_announcing` leaves a request already sent to finish
-/// (torrent.cpp:10815-10826; only `session_impl::abort` and `pause`,
-/// through `tracker_manager::abort_all_requests`, abort one). So a
-/// `completed` on its way when the run stops still reaches its tracker. A
-/// run whose announces a route move handed over, or one with no time left
-/// for its stop, abandons them, as does one stopped while its session
-/// shuts down (see [`StoppedAnnounces::shut_down`]).
-struct StopOnDrop {
-    comms: Arc<TrackerComms>,
-    running: Option<RunningGuard>,
-}
-
-impl StopOnDrop {
-    fn new(comms: Arc<TrackerComms>) -> Self {
-        let running = Some(comms.stopped.register());
-        Self { comms, running }
-    }
-}
+/// Lives inside the peer stream, and stops the run (see
+/// [`TrackerComms::stop`]) when the stream is dropped, unless the torrent
+/// stopped it already.
+struct StopOnDrop(Arc<TrackerComms>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        let (mut stopping, handed_over) = {
-            let mut list = self.comms.list.lock();
-            (list.stop(), list.handed_over)
-        };
-        let in_flight = std::mem::take(&mut *self.comms.in_flight.lock());
-        self.comms.publish(Instant::now(), SystemTime::now());
-        if let Some(running) = self.running.take() {
-            // Stopped while its session shuts down: the announces in flight
-            // are cut now, so the trackers they leave are owed `stopped`.
-            let in_flight = match handed_over || self.comms.stopped.is_shutting_down() {
-                true => {
-                    let waiting = std::mem::take(&mut stopping.waiting);
-                    stopping.owed.extend(waiting);
-                    FuturesUnordered::new()
-                }
-                false => in_flight,
-            };
-            self.comms.send_stopped(stopping, in_flight, running);
-        }
+        self.0.stop();
     }
 }
 
@@ -2302,17 +2454,14 @@ impl TrackerComms {
                     counts: counts.clone(),
                     in_flight: Default::default(),
                     run: next_run(),
+                    running: Mutex::new(Some(stopped.register())),
                 })
             })
             .collect::<Vec<_>>();
         drop(tx);
         drop(grow);
         *status.0.runs.lock() = comms.iter().map(Arc::downgrade).collect();
-        let stop_on_drop = comms
-            .iter()
-            .cloned()
-            .map(StopOnDrop::new)
-            .collect::<Vec<_>>();
+        let stop_on_drop = comms.iter().cloned().map(StopOnDrop).collect::<Vec<_>>();
 
         let s = async_stream::stream! {
             use futures::StreamExt;
@@ -2329,7 +2478,7 @@ impl TrackerComms {
                         }
                     }
                     Some(comms) = grown.recv() => {
-                        stop_on_drop.push(StopOnDrop::new(comms.clone()));
+                        stop_on_drop.push(StopOnDrop(comms.clone()));
                         futures.push(comms.running());
                     }
                     e = futures.next(), if !futures.is_empty() => {
@@ -2371,6 +2520,62 @@ impl TrackerComms {
         self.poke.notify_one();
     }
 
+    /// How its trackers tell this peer apart from others.
+    fn peer(&self) -> PeerOf {
+        (
+            self.info_hash,
+            self.identity.peer_id,
+            self.identity.tracker_key,
+        )
+    }
+
+    /// Holds each tracker not yet sent `started` while an earlier presence
+    /// of this peer (same hash, peer id and key) still has an announce out
+    /// to it: the `stopped` its stop sent, or any announce left waiting for
+    /// its answer then. A held tracker is not ready, as one waiting for its
+    /// answer is not: it is no failure, it still stands for its tier, so the
+    /// trackers after it in the tier wait as they would, and the other
+    /// tiers announce as ever. The run is woken as the last of them ends,
+    /// and the `started` goes at once.
+    ///
+    /// libtorrent keeps one `announce_infohash` per tracker for the torrent
+    /// across its presences: `start_announcing` resets its `start_sent`
+    /// (torrent.cpp:10346, `announce_entry.cpp:231-236`) but not its
+    /// `updating`, which the `stopped` set as it was queued
+    /// (torrent.cpp:3381), and `can_announce` refuses while it is set
+    /// (`announce_entry.cpp:263-266`, asked at torrent.cpp:3308, v2.0.15).
+    /// So its `started` waits for the `stopped`, and is then due only after
+    /// the interval of the `stopped`'s answer (torrent.cpp:3616). Here it
+    /// waits the same, then goes at once: the answer's interval is not
+    /// taken on, and a `stopped` that failed is no failure of this run's.
+    /// A torrent removed and added again under the same identity waits
+    /// too, which libtorrent, whose new torrent starts afresh, does not:
+    /// Weaver's own, by the operator's ruling of 2026-12-17. Once the
+    /// session shuts down a held tracker stays held: it is sent nothing
+    /// more.
+    fn refresh_holds(self: &Arc<Self>, list: &mut TrackerList) {
+        let shutting_down = self.stopped.is_shutting_down();
+        let mut outstanding = self.stopped.outstanding.lock();
+        let peer = self.peer();
+        if !list.holding && !outstanding.by_peer.contains_key(&peer) {
+            return;
+        }
+        let run = Arc::downgrade(self);
+        let mut holding = false;
+        for entry in &mut list.entries {
+            entry.held = !entry.start_sent.any()
+                && ((entry.held && shutting_down)
+                    || outstanding.wait(peer, &entry.tracker.url, &run));
+            holding |= entry.held;
+        }
+        list.holding = holding;
+        #[cfg(test)]
+        {
+            outstanding.turns += 1;
+            outstanding.changed();
+        }
+    }
+
     /// Announces under `info_hash` too, to `tiers`, as one more hash of this
     /// torrent: the same key, identity, counters and peer stream, in the
     /// same task, stopped with it.
@@ -2401,11 +2606,53 @@ impl TrackerComms {
             counts: self.counts.clone(),
             in_flight: Default::default(),
             run: next_run(),
+            running: Mutex::new(Some(self.stopped.register())),
         });
         if self.grow.send(comms.clone()).is_err() {
             return;
         }
         self.status.0.runs.lock().push(Arc::downgrade(&comms));
+    }
+
+    /// The run stops announcing, once, whoever asks first: the torrent as it
+    /// pauses, is checked again or is removed (see [`TrackerStatus::stop`]),
+    /// or the drop of its peer stream. Every tracker that accepted `started`
+    /// is sent `stopped` with the final counters, each recorded in the table
+    /// as any announce is, unless the stopped announces may take no time at
+    /// all: then none is sent (libtorrent `torrent::announce_with_tracker`
+    /// with `stop_tracker_timeout <= 0`). From here the run sends nothing
+    /// more, whenever its task ends.
+    ///
+    /// An announce still waiting for its answer is not cut off: it finishes,
+    /// and is recorded, within the same bound, as libtorrent's
+    /// `torrent::stop_announcing` leaves a request already sent to finish
+    /// (torrent.cpp:10363-10385, v2.0.15; only `session_impl::abort` and
+    /// `pause`, through `tracker_manager::abort_all_requests`, abort one).
+    /// So a `completed` on its way when the run stops still reaches its
+    /// tracker. A run whose announces a route move handed over, or one with
+    /// no time left for its stop, abandons them, as does one stopped while
+    /// its session shuts down (see [`StoppedAnnounces::shut_down`]).
+    fn stop(self: &Arc<Self>) {
+        let Some(running) = self.running.lock().take() else {
+            return;
+        };
+        let (mut stopping, handed_over) = {
+            let mut list = self.list.lock();
+            (list.stop(), list.handed_over)
+        };
+        let in_flight = std::mem::take(&mut *self.in_flight.lock());
+        self.publish(Instant::now(), SystemTime::now());
+        // Stopped while its session shuts down: the announces in flight are
+        // cut now, so the trackers they leave are owed `stopped`.
+        let in_flight = match handed_over || self.stopped.is_shutting_down() {
+            true => {
+                let waiting = std::mem::take(&mut stopping.waiting);
+                stopping.owed.extend(waiting);
+                FuturesUnordered::new()
+            }
+            false => in_flight,
+        };
+        self.send_stopped(stopping, in_flight, running);
     }
 
     /// Sends `stopped` to the trackers `stopping` owes it now, over the legs
@@ -2421,6 +2668,12 @@ impl TrackerComms {
     /// `stopped`, within the same bound, beside the others. Each send reads
     /// the bound as it starts, so none goes once the announces are withheld,
     /// however late. `running` is held until they all end.
+    ///
+    /// Before anything is sent, each tracker owed `stopped` and each the
+    /// run still has an announce out to is held for this peer (see
+    /// [`Self::refresh_holds`]), so no later start can miss it. Each hold
+    /// goes as its announce ends, however it ends: answered, failed, timed
+    /// out at its bound, withheld, or dropped by the shutdown.
     fn send_stopped(
         self: &Arc<Self>,
         stopping: Stopping,
@@ -2430,6 +2683,7 @@ impl TrackerComms {
         let Stopping {
             owed: trackers,
             mut waiting,
+            out,
         } = stopping;
         let timeout = self.stopped.timeout();
         if timeout.is_zero() || (trackers.is_empty() && in_flight.is_empty()) {
@@ -2438,6 +2692,18 @@ impl TrackerComms {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             debug!("no runtime to send the stopped announce on");
             return;
+        };
+        let peer = self.peer();
+        let owed_holds: HashMap<Url, Hold> = trackers
+            .iter()
+            .map(|(tracker, _)| (tracker.url.clone(), self.stopped.hold(peer, &tracker.url)))
+            .collect();
+        let mut out_holds: HashMap<Url, Hold> = match in_flight.is_empty() {
+            true => HashMap::new(),
+            false => out
+                .iter()
+                .map(|tracker| (tracker.url.clone(), self.stopped.hold(peer, &tracker.url)))
+                .collect(),
         };
         let comms = self.clone();
         let run_end = self.stopped.run_end;
@@ -2451,12 +2717,14 @@ impl TrackerComms {
                 // Owns the announces in flight, so they are dropped, their
                 // connections with them, as soon as the session shuts down.
                 // Gives back the trackers of `waiting` they leave owed a
-                // `stopped`: none unless the shutdown cut them.
+                // `stopped`: none unless the shutdown cut them. Each tracker's
+                // hold goes as its announce ends, the rest with this.
                 let answers = async move {
                     let all = async {
                         while let Some(answered) = in_flight.next().await {
                             if let Ok((tracker, _)) = answered {
                                 waiting.retain(|(owed, _)| *owed != tracker);
+                                drop(out_holds.remove(&tracker.url));
                             }
                         }
                     };
@@ -2492,7 +2760,7 @@ impl TrackerComms {
                             comms.stats.get()
                         }
                     };
-                    comms.stopped_to(trackers, stats).await;
+                    comms.stopped_to(trackers, stats, owed_holds).await;
                 };
                 // The trackers the shutdown cut hear `stopped` as soon as it
                 // does, beside the ones owed it already, so neither waits on
@@ -2502,7 +2770,9 @@ impl TrackerComms {
                     if !cut.is_empty() {
                         // The session's connections close with it; the
                         // counters go as they stand.
-                        comms.stopped_to(cut, comms.stats.get()).await;
+                        comms
+                            .stopped_to(cut, comms.stats.get(), HashMap::new())
+                            .await;
                     }
                 };
                 tokio::join!(stopped, cut);
@@ -2513,15 +2783,26 @@ impl TrackerComms {
 
     /// Sends `stopped` to each of `trackers` with `stats`, recorded, within
     /// the stopped announces' bound as it is now; none once they are
-    /// withheld, which may have happened since the run stopped.
-    async fn stopped_to(self: &Arc<Self>, trackers: StartedTrackers, stats: TrackerCommsStats) {
+    /// withheld, which may have happened since the run stopped. The hold
+    /// on each tracker in `holds` goes as its `stopped` ends.
+    async fn stopped_to(
+        self: &Arc<Self>,
+        trackers: StartedTrackers,
+        stats: TrackerCommsStats,
+        mut holds: HashMap<Url, Hold>,
+    ) {
         let timeout = self.stopped.timeout();
         if timeout.is_zero() {
             debug!("the stopped announces are withheld: none is sent");
             return;
         }
         let announces = trackers.into_iter().map(|(tracker, started)| {
-            self.announce_recorded(tracker, Events::stopped(started), stats)
+            let hold = holds.remove(&tracker.url);
+            async move {
+                self.announce_recorded(tracker, Events::stopped(started), stats)
+                    .await;
+                drop(hold);
+            }
         });
         if tokio::time::timeout(timeout, futures::future::join_all(announces))
             .await
@@ -2587,8 +2868,10 @@ impl TrackerComms {
             });
             let stats = self.stats.get();
             // Read under the list's lock, which a switch of the port takes
-            // too: the list and the port it is due by are one.
-            let due = {
+            // too: the list and the port it is due by are one. The announces
+            // join those in flight under it too, so a stop (which takes it
+            // first) finds every one the list marks as waiting.
+            {
                 let mut list = self.list.lock();
                 let shared = self.announce_port.lock();
                 if !shared.same_channel(&port) {
@@ -2596,18 +2879,26 @@ impl TrackerComms {
                 }
                 drop(shared);
                 let current = *port.borrow_and_update();
-                list.start_due(Instant::now(), current, &stats)
-            };
-            for (tracker, events) in due {
-                // Owned, so that it may outlive the run (see `StopOnDrop`).
-                let comms = self.clone();
-                let announced = tracker.clone();
-                let (announce, abort) = futures::future::abortable(
-                    async move { comms.announce_recorded(announced, events, stats).await }
-                        .in_current_span(),
-                );
-                aborts.insert(tracker, abort);
-                self.in_flight.lock().push(announce.boxed());
+                // A stopped run sends nothing more, though its task may run
+                // on until its peer stream is dropped.
+                let due = match list.announcing {
+                    false => Vec::new(),
+                    true => {
+                        self.refresh_holds(&mut list);
+                        list.start_due(Instant::now(), current, &stats)
+                    }
+                };
+                for (tracker, events) in due {
+                    // Owned, so that it may outlive the run (see `stop`).
+                    let comms = self.clone();
+                    let announced = tracker.clone();
+                    let (announce, abort) = futures::future::abortable(
+                        async move { comms.announce_recorded(announced, events, stats).await }
+                            .in_current_span(),
+                    );
+                    aborts.insert(tracker, abort);
+                    self.in_flight.lock().push(announce.boxed());
+                }
             }
             let answered = futures::future::poll_fn(|cx| self.in_flight.lock().poll_next_unpin(cx));
             let next_due = self.list.lock().next_due();
@@ -3127,6 +3418,8 @@ fn write_rows<'a, E>(
     modified
 }
 
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]

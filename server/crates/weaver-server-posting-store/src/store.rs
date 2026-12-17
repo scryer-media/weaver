@@ -393,6 +393,33 @@ fn texts_from_row(
     ))
 }
 
+// A texts row with its lists opened: the outer error when a column could
+// not be read or opened, the inner one when an opened list does not decode.
+fn texts_read_from_row(
+    key: Option<&EncryptionKey>,
+    row: &SqlRow,
+) -> Result<Result<TorrentTexts, String>, StateError> {
+    let open = |what: &str, stored: String| match key {
+        Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error)),
+        None => Ok(stored),
+    };
+    let trackers = open("trackers", row.text("trackers")?)?;
+    let web_seeds = open("web seeds", row.text("web_seeds")?)?;
+    let comment = row.opt_text("comment")?;
+    let source = row.opt_text("source")?;
+    let decoded = (|| {
+        Ok(TorrentTexts {
+            trackers: serde_json::from_str(&trackers)
+                .map_err(|error| format!("stored posting trackers is not valid: {error}"))?,
+            web_seeds: serde_json::from_str(&web_seeds)
+                .map_err(|error| format!("stored posting web seeds is not valid: {error}"))?,
+            comment,
+            source,
+        })
+    })();
+    Ok(decoded)
+}
+
 fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
     Ok(RemovedFiles {
         id: count(row, "id")?,
@@ -1472,6 +1499,20 @@ where
 
     // The text torrent job `id` writes into its .torrent, by its key.
     pub fn torrent_texts_of(&self, id: u64) -> Result<Option<TorrentTexts>, StateError> {
+        match self.torrent_texts_read(id)? {
+            None => Ok(None),
+            Some(Ok(texts)) => Ok(Some(texts)),
+            Some(Err(text)) => Err(StateError::Database(text)),
+        }
+    }
+
+    // As [`Self::torrent_texts_of`], telling a row the database returned
+    // and opened but whose lists do not decode (the inner error, which no
+    // later try reads) from one it could not return or open.
+    pub fn torrent_texts_read(
+        &self,
+        id: u64,
+    ) -> Result<Option<Result<TorrentTexts, String>>, StateError> {
         let datastore = self.db.datastore();
         let key = self.db.encryption_key().cloned();
         self.read_sql(async move {
@@ -1484,7 +1525,7 @@ where
             )
             .await?
             .as_ref()
-            .map(|row| texts_from_row(key.as_ref(), row).map(|(_, texts)| texts))
+            .map(|row| texts_read_from_row(key.as_ref(), row))
             .transpose()
         })
     }

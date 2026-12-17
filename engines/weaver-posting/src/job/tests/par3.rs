@@ -463,14 +463,18 @@ fn a_par3_job_stopped_mid_post_resumes_to_the_same_nzb() {
             let mut plan = plan.clone();
             plan.settings.keep_staging = keep_staging;
             let staging = dir("staging");
-            // The sets are made while the payload posts: stopped once a
-            // checkpoint lists the PAR3 set.
+            // The sets are made while the payload posts. Each is on disk
+            // before a save lists it, and the PAR3 set may be listed first:
+            // stopped once a checkpoint lists both.
+            let lists = |state: &PostCheckpoint, name: &str| {
+                state.staging.iter().any(|file| file.name == name)
+            };
             let (server, state) =
                 stopped_at_reply(&plan, &staging.0, reply, Settle::Now, |state| {
-                    state.staging.iter().any(|file| file.name == "set.par3")
+                    lists(state, "set.par2") && lists(state, "set.par3")
                 });
             let listed = &state.staging;
-            assert!(listed.iter().any(|file| file.name == "set.par3"));
+            assert!(lists(&state, "set.par2") && lists(&state, "set.par3"));
             let posting = &state;
             let delivered: u32 = posting
                 .files

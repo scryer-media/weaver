@@ -41,6 +41,7 @@ fn listed_new(tiers: &[Vec<SupportedTracker>], now: Instant) -> TrackerList {
         handed_over: false,
         shape: &crate::tracker::AnnounceShape::WEAVER,
         unpublished: false,
+        holding: false,
     }
 }
 

@@ -24,6 +24,7 @@ fn bare(dir: &std::path::Path) -> Lent {
         scratch_later: BTreeMap::new(),
         unwritten: false,
         internal: dir.to_path_buf(),
+        gone: std::cell::Cell::new(false),
         members: BTreeMap::new(),
         homes: BTreeMap::new(),
         usage: RefCell::default(),
