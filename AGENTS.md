@@ -65,7 +65,7 @@ When you touch code that breaks one of these rules, fix that site in the same ch
 
 A private tracker bans an account for a client that leaks a torrent, reports wrong numbers or looks unlike the client it claims to be. A mistake here costs the operator an account, not a download. These rules apply to every change under `engines/weaver-torrent` and `torrents/` in the server, and to review of every such change.
 
-- **libtorrent is the reference for correct behaviour.** Events, counters, intervals, handshake and extensions follow libtorrent 2.0, because that is what trackers are built against. A difference from it needs the operator's ruling, with both behaviours stated from source.
+- **libtorrent is the reference for correct behaviour.** Events, counters, intervals, handshake and extensions follow libtorrent 2.1, because that is what trackers are built against. A difference from it needs the operator's ruling, with both behaviours stated from source.
 - **Weaver is its own client.** The goal is for trackers to accept Weaver under its own name. The qBittorrent announce shape exists only until they do: it lives in one place that can be updated or deleted in one edit, and nothing outside it may depend on it. "It looks like qBittorrent" is never a reason for a behaviour; "it is correct, and a tracker can rely on it" is.
 - **A private torrent uses its trackers only.** No DHT, no peer exchange, no local discovery, in either direction, and no peer from any other source. Its metadata is never served to a peer. This holds before the metadata is known: a magnet asks its trackers first and never announces itself to the DHT. An exported magnet link carries no trackers.
 - **Events are exact.**
