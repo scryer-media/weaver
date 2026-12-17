@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use super::*;
+use crate::{
+    AddressSource, FamilyCaps, Generation, RouteKey, RouterNet,
+    sim::{SimEnv, Simulation},
+    tunnels::sealed,
+};
+use std::time::UNIX_EPOCH;
+use weaver_i2p_proto::build::{self, Direction, Hop, Request};
+
+const NOW: u64 = 1_800_000_000;
+const PEER: RouterHash = RouterHash::new([9; 32]);
+#[derive(Default)]
+struct Capture {
+    writes: Vec<Vec<u8>>,
+    busy: bool,
+}
+
+impl sealed::Authenticated for Capture {}
+impl Transport for Capture {
+    fn peer(&self) -> RouterHash {
+        PEER
+    }
+    fn generation(&self) -> Generation {
+        Generation(1)
+    }
+    fn enqueue(
+        &mut self,
+        _: &impl Env,
+        wire: Vec<u8>,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        if self.busy {
+            return Err(crate::tunnels::Error::Full);
+        }
+        self.writes.push(wire);
+        Ok(())
+    }
+}
+
+struct Lab {
+    sim: Simulation,
+    env: SimEnv,
+    pool: Pool,
+    relay: Relay,
+    link: Capture,
+    signed: Bytes,
+    _tcp: Tcp,
+}
+impl Lab {
+    async fn new(policy: Option<Options>) -> Self {
+        let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(NOW));
+        let mut env = sim.env(853);
+        let addr = SocketAddr::from(([192, 0, 2, 1], 13131));
+        let route = RouteKey([3; 32]);
+        let net = Arc::new(sim.router(
+            addr,
+            route,
+            FamilyCaps {
+                udp_payload_max: Some(1400),
+                inbound: Some((addr, AddressSource::Forwarded)),
+            },
+        ));
+        let caps = net.capabilities().borrow().clone();
+        let (signed, key, secret) = crate::recovery::relay_identity(&mut env, &caps);
+        let limits = Limits {
+            links: 8,
+            inbound_kib: Some(5),
+            outbound_kib: Some(5),
+        };
+        let budget = Budget::new(64).unwrap();
+        let tcp = Tcp::new(
+            net,
+            route,
+            &env,
+            budget.clone(),
+            limits,
+            signed.clone(),
+            key,
+        )
+        .await
+        .unwrap();
+        let relay = Relay::new(&tcp, secret, policy, limits, env.now()).unwrap();
+        let pool = Pool::new(tcp.hash(), relay.shared.route.generation, budget, 8).unwrap();
+        Self {
+            sim,
+            env,
+            pool,
+            relay,
+            link: Capture::default(),
+            signed,
+            _tcp: tcp,
+        }
+    }
+    async fn request(&mut self, id: u32, accepted: bool) {
+        let mut rng = [0; build::ENTROPY_LEN];
+        self.env.fill(&mut rng);
+        let hop = Hop {
+            hash: self.relay.local,
+            receive_id: id,
+            public_key: self.relay.key.public_key().unwrap(),
+        };
+        let (request, payload) = Request::create(
+            &[hop],
+            Direction::Inbound {
+                local: PEER,
+                receive_id: 72,
+            },
+            NOW,
+            233,
+            4,
+            &rng,
+        )
+        .unwrap();
+        let msg = Message {
+            kind: MessageType::ShortTunnelBuild,
+            id: 221,
+            expiration_ms: NOW * 1000 + 60_000,
+            payload: &payload,
+        };
+        assert_eq!(
+            self.relay
+                .request(&mut self.env, &mut self.pool, &self.link, &msg)
+                .await
+                .unwrap(),
+            accepted
+        );
+        if accepted {
+            assert!(matches!(
+                self.relay
+                    .request(&mut self.env, &mut self.pool, &self.link, &msg)
+                    .await,
+                Err(Error::Duplicate)
+            ));
+        }
+        assert!(self.relay.send(&self.env, &mut self.link).unwrap());
+        let bytes = self.link.writes.pop().unwrap();
+        let reply = Message::parse(Header::Short, &bytes, 2048).unwrap();
+        let result = request.finish(&reply, NOW * 1000);
+        if accepted {
+            assert!(result.is_ok())
+        } else {
+            assert!(matches!(
+                result,
+                Err(build::Error::Rejected { hop: 0, code: 30 })
+            ))
+        }
+    }
+}
+
+#[tokio::test]
+async fn hidden_refuses_without_publication_or_relay_memory() {
+    let mut l = Lab::new(None).await;
+    l.request(21, false).await;
+    assert_eq!(
+        l.relay
+            .publish(&mut l.env, l.signed, &[PEER])
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(l.relay.next(l.env.now()).is_none());
+    assert_eq!(l.relay.shared.budget.used(Class::Relay), 0);
+    assert_eq!((l.relay.active(), l.relay.stats.refused), (0, 1));
+    l.relay.begin_stop(l.env.now());
+    assert!(l.relay.stopped());
+}
+
+#[tokio::test]
+async fn publish_signed_record_and_drain_only_to_operator_limit() {
+    let policy = Options {
+        max_tunnels: 1,
+        stop_after: Duration::from_secs(12),
+        ..Default::default()
+    };
+    let mut l = Lab::new(Some(policy)).await;
+    assert_eq!(
+        l.relay
+            .publish(&mut l.env, l.signed.clone(), &[PEER])
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!l.relay.publication_due(l.env.now()));
+    assert!(l.relay.publication_due(l.env.now() + REFRESH));
+    l.relay.send(&l.env, &mut l.link).unwrap();
+    let publication = l.link.writes.pop().unwrap();
+    let msg = Message::parse(Header::Short, &publication, 4096).unwrap();
+    let mut record = [0; crate::ROUTER_INFO_MAX];
+    assert_eq!(
+        weaver_i2p_proto::router_store::decode(&msg, &mut record)
+            .unwrap()
+            .verify()
+            .unwrap()
+            .wire(),
+        l.signed
+    );
+    let retry = l.env.now() + Duration::from_secs(60);
+    assert!(l.relay.publication_due(retry));
+    let mut payload = [0; 12];
+    let status = |bytes| Message {
+        kind: MessageType::DeliveryStatus,
+        id: 111,
+        expiration_ms: NOW * 1000 + 10_000,
+        payload: bytes,
+    };
+    assert!(
+        !l.relay
+            .acknowledge(&l.env, &l.link, &status(&[0; 12]))
+            .unwrap()
+    );
+    payload[..4].copy_from_slice(&msg.payload[33..37]);
+    assert!(
+        l.relay
+            .acknowledge(&l.env, &l.link, &status(&payload))
+            .unwrap()
+    );
+    assert!(
+        !l.relay
+            .acknowledge(&l.env, &l.link, &status(&payload))
+            .unwrap()
+    );
+    assert!(!l.relay.publication_due(retry));
+    l.request(71, true).await;
+    l.request(72, false).await;
+    l.relay.begin_stop(l.env.now());
+    assert!(!l.relay.publication_due(l.env.now() + REFRESH));
+    l.request(73, false).await;
+    l.sim.advance(Duration::from_secs(11));
+    l.relay.tick(&mut l.pool, l.env.now());
+    assert_eq!(l.relay.active(), 1);
+    l.sim.advance(Duration::from_secs(1));
+    l.relay.tick(&mut l.pool, l.env.now());
+    assert!(l.relay.stopped());
+    assert!(
+        l.pool
+            .reserve_transit(l.relay.local, l.link.generation(), 71)
+    );
+}
+
+#[tokio::test]
+async fn pressure_drops_transit_before_own_and_control_keeps_priority() {
+    let mut l = Lab::new(Some(Options::default())).await;
+    l.request(7, true).await;
+    let now = l.env.now();
+    let relay = &mut l.relay;
+    let payload = [0; 12];
+    let encode = |id| {
+        Bytes::from(
+            Message {
+                kind: MessageType::DeliveryStatus,
+                id,
+                expiration_ms: NOW * 1000 + 10_000,
+                payload: &payload,
+            }
+            .encode(Header::Short, 1024)
+            .unwrap(),
+        )
+    };
+    for _ in 0..256 {
+        relay
+            .queues
+            .push(now, Priority::Transit, PEER, Bytes::from(vec![0; 1037]))
+            .unwrap();
+    }
+    assert!(matches!(
+        relay.queues.push(now, Priority::Transit, PEER, encode(3)),
+        Err(Error::Full)
+    ));
+    relay.enqueue(&l.env, PEER, false, encode(2)).unwrap();
+    relay.enqueue(&l.env, PEER, true, encode(1)).unwrap();
+    for _ in 0..3 {
+        assert!(relay.send(&l.env, &mut l.link).unwrap());
+    }
+    assert_eq!(l.link.writes[0], encode(1));
+    assert_eq!(l.link.writes[1], encode(2));
+    while relay.send(&l.env, &mut l.link).unwrap() {}
+    assert_eq!(relay.stats.sent, 1037);
+    assert_eq!(relay.stats.dropped, 255);
+    l.sim.advance(Duration::from_secs(1));
+    l.link.busy = true;
+    relay
+        .queues
+        .push(l.env.now(), Priority::Transit, PEER, encode(3))
+        .unwrap();
+    relay.send(&l.env, &mut l.link).unwrap();
+    assert_eq!(relay.stats.dropped, 256);
+    l.sim.advance(LIFE);
+    relay.tick(&mut l.pool, l.env.now());
+    assert_eq!(relay.active(), 0);
+}

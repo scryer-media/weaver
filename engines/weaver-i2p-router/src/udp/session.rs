@@ -204,6 +204,9 @@ impl Hub {
             _charge: charge,
         }))
     }
+    pub(crate) fn family(&self) -> Family {
+        self.core.limit.family
+    }
     pub fn generation(&self) -> Generation {
         self.socket.generation()
     }
@@ -212,6 +215,9 @@ impl Hub {
     }
     pub fn discarded_bytes(&self) -> u64 {
         self.socket.discarded_bytes()
+    }
+    pub(crate) fn refresh(&mut self, signed: Bytes) {
+        self.local.signed = signed;
     }
     pub fn allow_incoming(&mut self, enabled: bool) {
         self.core.accept = enabled

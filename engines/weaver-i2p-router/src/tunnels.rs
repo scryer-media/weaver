@@ -153,6 +153,7 @@ pub struct Pool {
     limit: usize,
     budget: Budget,
     active: HashMap<TunnelId, Path>,
+    transit: HashSet<TunnelId>,
     pending: HashMap<TunnelId, Pending>,
     replies: HashMap<u32, TunnelId>,
     tags: HashMap<[u8; 8], TunnelId>,
@@ -200,6 +201,7 @@ impl Pool {
             limit,
             budget,
             active: HashMap::new(),
+            transit: HashSet::new(),
             pending: HashMap::new(),
             replies: HashMap::new(),
             tags: HashMap::new(),
@@ -207,6 +209,28 @@ impl Pool {
             _indices: indices,
             fragments: Default::default(),
         })
+    }
+
+    pub(crate) fn reserve_transit(
+        &mut self,
+        local: RouterHash,
+        generation: Generation,
+        id: u32,
+    ) -> bool {
+        let Some(n) = NonZeroU32::new(id) else {
+            return false;
+        };
+        let id = TunnelId(n);
+        self.local == local
+            && self.generation == generation
+            && !self.active.contains_key(&id)
+            && !self.pending.contains_key(&id)
+            && self.transit.insert(id)
+    }
+    pub(crate) fn release_transit(&mut self, id: u32) {
+        if let Some(n) = NonZeroU32::new(id) {
+            self.transit.remove(&TunnelId(n));
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -324,7 +348,9 @@ impl Pool {
         }
         let id = TunnelId(random(env, |n| {
             let t = TunnelId(NonZeroU32::new(n).unwrap());
-            !self.active.contains_key(&t) && !self.pending.contains_key(&t)
+            !self.active.contains_key(&t)
+                && !self.pending.contains_key(&t)
+                && !self.transit.contains(&t)
         })?);
         let direction = match via {
             Some(tunnel) => {

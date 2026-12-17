@@ -200,6 +200,7 @@ fn private_java() {
 }
 
 mod circuits;
+mod relay;
 mod torrent;
 
 #[tokio::test]

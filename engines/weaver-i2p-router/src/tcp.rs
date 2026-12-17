@@ -300,6 +300,10 @@ impl Tcp {
         self.hash
     }
 
+    pub(crate) fn refresh(&mut self, signed: Bytes) {
+        self.local = signed;
+    }
+
     pub fn accepted_bytes(&self) -> u64 {
         self.shared.input.bytes.load(Ordering::Relaxed)
     }

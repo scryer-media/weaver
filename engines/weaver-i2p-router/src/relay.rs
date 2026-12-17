@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! A single generation's transit tunnels and outgoing messages.
+mod build;
+mod data;
+mod queue;
+#[cfg(test)]
+mod tests;
+use crate::{
+    Capabilities, Env, Family, RouterHash,
+    budget::{Budget, Charge, Class},
+    tcp::{self, Limits, Shared, Tcp, worker::Workers},
+    tunnels::{Pool, Transport},
+    udp::Limit,
+};
+use bytes::Bytes;
+pub use queue::Priority;
+use queue::{Bucket, Queues};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use weaver_i2p_proto::{
+    build::participate::Role,
+    i2np::{Header, Message, MessageType},
+    noise::X25519,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("relay requires an inbound address and a usable datagram route")]
+    Route,
+    #[error("invalid relay limits")]
+    Limits,
+    #[error("relay capacity exhausted")]
+    Full,
+    #[error("relay peer mismatch")]
+    Peer,
+    #[error("invalid transit message")]
+    Invalid,
+    #[error("duplicate tunnel request")]
+    Duplicate,
+    #[error("relay stopped")]
+    Stopped,
+    #[error(transparent)]
+    Budget(#[from] crate::budget::Error),
+    #[error(transparent)]
+    Link(#[from] tcp::Error),
+    #[error(transparent)]
+    Transit(#[from] data::Error),
+}
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Default, Clone, Copy)]
+pub struct Counters {
+    pub accepted: u64,
+    pub refused: u64,
+    pub dropped: u64,
+    pub received: u64,
+    pub sent: u64,
+}
+
+const LIFE: Duration = Duration::from_secs(600);
+const REFRESH: Duration = Duration::from_secs(39 * 60);
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub family: Family,
+    pub share_percent: u8,
+    pub max_tunnels: u16,
+    pub stop_after: Duration,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            family: Family::V4,
+            share_percent: 80,
+            max_tunnels: 1000,
+            stop_after: LIFE,
+        }
+    }
+}
+impl Options {
+    pub(crate) fn endpoint(self, caps: &Capabilities) -> Result<SocketAddr> {
+        if !(10..=90).contains(&self.share_percent)
+            || self.max_tunnels > 25000
+            || self.stop_after > LIFE
+        {
+            return Err(Error::Limits);
+        }
+        let family = caps.family(self.family).ok_or(Error::Route)?;
+        let (addr, _) = family.inbound.ok_or(Error::Route)?;
+        if caps.route.is_none()
+            || Family::of(&addr) != self.family
+            || addr.port() == 0
+            || family
+                .udp_payload_max
+                .and_then(|n| Limit::route(self.family, n))
+                .is_none()
+        {
+            return Err(Error::Route);
+        }
+        Ok(addr)
+    }
+    fn share(self, limit: Option<u32>) -> Option<u64> {
+        limit.map(|k| u64::from(k) * 1024 * u64::from(self.share_percent) / 100)
+    }
+    fn available(self, limits: Limits) -> u32 {
+        let cap = limits
+            .inbound_kib
+            .into_iter()
+            .chain(limits.outbound_kib)
+            .min();
+        self.share(cap).map_or(u32::MAX, |n| (n / 1024) as u32)
+    }
+    pub(crate) fn tier(self, limits: Limits) -> u8 {
+        if self.max_tunnels < 20 {
+            return b'L';
+        }
+        match self.available(limits) {
+            0..12 => b'K',
+            12..=48 => b'L',
+            49..=64 => b'M',
+            65..=128 => b'N',
+            129..=256 => b'O',
+            257..=2000 => b'P',
+            _ => b'X',
+        }
+    }
+}
+struct Transit {
+    from: RouterHash,
+    until: Instant,
+    hop: data::Hop,
+    limit: Bucket,
+    _charge: Charge,
+}
+pub struct Relay {
+    shared: Arc<Shared>,
+    workers: Arc<Workers>,
+    local: RouterHash,
+    key: Arc<X25519>,
+    policy: Option<Options>,
+    available: u32,
+    table: HashMap<u32, Transit>,
+    expiry: BTreeSet<(Instant, u32)>,
+    duplicate: HashSet<[u8; 32]>,
+    recent: VecDeque<(Instant, [u8; 32], Charge)>,
+    starts: VecDeque<Instant>,
+    data: Option<data::Data>,
+    input: Bucket,
+    queues: Queues,
+    stats: Counters,
+    shutdown: Option<Instant>,
+    publish: Option<Instant>,
+    pending: [Option<(RouterHash, u32)>; 3],
+}
+
+impl Relay {
+    pub(crate) fn new(
+        tcp: &Tcp,
+        key: X25519,
+        policy: Option<Options>,
+        limits: Limits,
+        now: Instant,
+    ) -> Result<Self> {
+        let shared = tcp.shared.clone();
+        let budget = shared.budget.clone();
+        let data = if let Some(p) = policy {
+            p.endpoint(&shared.route.caps.borrow())?;
+            Some(data::Data::new(budget.clone(), tcp.hash())?)
+        } else {
+            None
+        };
+        let queues = Queues::new(
+            budget,
+            Bucket::new(now, policy.and_then(|p| p.share(limits.outbound_kib))),
+        );
+        Ok(Self {
+            local: tcp.hash(),
+            shared,
+            workers: tcp.workers.clone(),
+            key: Arc::new(key),
+            policy,
+            available: policy.map_or(0, |p| p.available(limits)),
+            table: HashMap::new(),
+            expiry: BTreeSet::new(),
+            duplicate: HashSet::new(),
+            recent: VecDeque::new(),
+            starts: VecDeque::new(),
+            data,
+            input: Bucket::new(now, policy.and_then(|p| p.share(limits.inbound_kib))),
+            queues,
+            stats: Default::default(),
+            shutdown: None,
+            publish: policy.map(|_| now),
+            pending: [None; 3],
+        })
+    }
+    pub fn counters(&self) -> Counters {
+        self.stats
+    }
+    pub fn active(&self) -> usize {
+        self.table.len()
+    }
+    #[cfg(test)]
+    pub(crate) fn has_role(&self, role: Role) -> bool {
+        self.table.values().any(|v| v.hop.role == role)
+    }
+    pub fn publication_due(&self, now: Instant) -> bool {
+        self.publish.is_some_and(|at| at <= now)
+    }
+    pub fn next_deadline(&self) -> Option<Instant> {
+        [
+            self.expiry.first().map(|v| v.0),
+            self.data.as_ref().and_then(|d| d.next_deadline()),
+            self.publish,
+            self.shutdown,
+            self.recent.front().map(|v| v.0),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    pub fn begin_stop(&mut self, now: Instant) {
+        self.publish = None;
+        self.pending.fill(None);
+        self.shutdown
+            .get_or_insert(now + self.policy.map_or(Duration::ZERO, |p| p.stop_after));
+    }
+    pub(crate) fn draining(&self) -> bool {
+        self.shutdown.is_some()
+    }
+    pub fn stopped(&self) -> bool {
+        self.shutdown.is_some() && self.table.is_empty()
+    }
+    pub fn tick(&mut self, pool: &mut Pool, now: Instant) {
+        let force = self.shutdown.is_some_and(|d| d <= now) || self.shared.route.check().is_err();
+        if force {
+            self.publish = None;
+            self.shutdown = Some(now);
+        }
+        while let Some(&(at, id)) = self.expiry.first() {
+            if at > now && !force {
+                break;
+            }
+            self.expiry.pop_first();
+            self.table.remove(&id);
+            pool.release_transit(id);
+            if let Some(data) = &mut self.data {
+                self.stats.dropped += data.remove(id) as u64;
+            }
+        }
+        while self.recent.front().is_some_and(|r| r.0 <= now) {
+            let (_, key, _) = self.recent.pop_front().unwrap();
+            self.duplicate.remove(&key);
+        }
+        if let Some(d) = &mut self.data {
+            self.stats.dropped += d.expire(now) as u64;
+        }
+        if self.table.is_empty() {
+            self.stats.dropped += self.queues.clear_transit() as u64;
+        }
+    }
+    pub fn enqueue(
+        &mut self,
+        env: &impl Env,
+        peer: RouterHash,
+        control: bool,
+        bytes: Bytes,
+    ) -> Result<()> {
+        self.shared.route.check()?;
+        let msg = Message::parse(Header::Short, &bytes, 65535).map_err(|_| Error::Invalid)?;
+        if msg.expiration_ms <= tcp::wall(env)? {
+            return Err(Error::Invalid);
+        }
+        self.queues.push(
+            env.now(),
+            if control {
+                Priority::Control
+            } else {
+                Priority::Own
+            },
+            peer,
+            bytes,
+        )
+    }
+    pub fn next(&mut self, now: Instant) -> Option<(Priority, RouterHash)> {
+        self.queues.first(now, &mut self.stats)
+    }
+    pub fn send(&mut self, env: &impl Env, link: &mut impl Transport) -> Result<bool> {
+        self.shared.route.check()?;
+        if link.generation() != self.shared.route.generation {
+            return Err(Error::Route);
+        }
+        self.queues.send(env, &mut self.stats, link)
+    }
+    pub async fn forward(
+        &mut self,
+        env: &mut impl Env,
+        pool: &mut Pool,
+        link: &impl Transport,
+        message: &Message<'_>,
+    ) -> Result<()> {
+        self.shared.route.check()?;
+        if link.generation() != self.shared.route.generation {
+            return Err(Error::Route);
+        }
+        let now = env.now();
+        let n = message.payload.len() + Header::Short.size();
+        if !self.input.admit(now, n + 64) {
+            self.stats.dropped += 1;
+            return Ok(());
+        }
+        self.stats.received += n as u64;
+        for wire in self.process(env, link.peer(), message)? {
+            let nested = Message::parse(Header::Short, &wire, 4352).map_err(|_| Error::Invalid)?;
+            self.build(env, pool, link, &nested, true).await?;
+        }
+        Ok(())
+    }
+    fn process(
+        &mut self,
+        env: &mut impl Env,
+        from: RouterHash,
+        message: &Message<'_>,
+    ) -> Result<Vec<Bytes>> {
+        let now = env.now();
+        let id = u32::from_be_bytes(*message.payload.first_chunk().ok_or(Error::Invalid)?);
+        let entry = self.table.get_mut(&id).ok_or(Error::Invalid)?;
+        if self.shutdown.is_some_and(|t| t <= now) || entry.until <= now {
+            return Err(Error::Stopped);
+        }
+        if entry.hop.role != Role::Gateway && from != entry.from {
+            return Err(Error::Peer);
+        }
+        if !entry.limit.admit(now, message.payload.len() + 9) {
+            self.stats.dropped += 1;
+            return Ok(Vec::new());
+        }
+        let mut builds = Vec::new();
+        let batch = self
+            .data
+            .as_mut()
+            .ok_or(Error::Stopped)?
+            .process(env, &entry.hop, message)?;
+        for item in batch {
+            if item.to == self.local {
+                // A local reply tunnel may be reached only via its gateway.
+                let nested =
+                    Message::parse(Header::Short, &item.wire, 65535).map_err(|_| Error::Invalid)?;
+                if from == self.local {
+                    return Err(Error::Invalid);
+                }
+                if matches!(
+                    nested.kind,
+                    MessageType::ShortTunnelBuild
+                        | MessageType::VariableTunnelBuild
+                        | MessageType::TunnelBuild
+                        | MessageType::Garlic
+                ) {
+                    builds.push(item.wire);
+                    continue;
+                }
+                if nested.kind != MessageType::TunnelGateway {
+                    return Err(Error::Invalid);
+                }
+                self.process(env, self.local, &nested)?;
+            } else if self
+                .queues
+                .push(now, Priority::Transit, item.to, item.wire)
+                .is_err()
+            {
+                self.stats.dropped += 1;
+            }
+        }
+        Ok(builds)
+    }
+}
+
+impl Relay {
+    /// Floodfills acknowledge nonzero tokens directly to this router.
+    /// Never use an address owner or address directory for publication.
+    pub(crate) async fn publish(
+        &mut self,
+        env: &mut impl Env,
+        signed: Bytes,
+        targets: &[RouterHash],
+    ) -> Result<usize> {
+        if !self.publication_due(env.now()) {
+            return Ok(0);
+        }
+        let route = &self.shared.route;
+        route.check()?;
+        let compressed = route
+            .guard(self.workers.run(route.generation, 65536, move || {
+                weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
+                    .map_err(|_| tcp::Error::Signature)
+            }))
+            .await?;
+        let gzip = route.take(compressed)?;
+        let now = env.now();
+        let ms = tcp::wall(env)?;
+        let mut queued = 0;
+        self.publish = Some(now + Duration::from_secs(60));
+        self.pending.fill(None);
+        for &target in targets.iter().take(3) {
+            if target == self.local {
+                continue;
+            }
+            let mut rng = [0; 8];
+            env.fill(&mut rng);
+            let mut body = Vec::with_capacity(gzip.len() + 75);
+            body.extend_from_slice(self.local.as_bytes());
+            body.push(0);
+            let token = u32::from_be_bytes(*rng.first_chunk().unwrap()).max(1);
+            body.extend_from_slice(&token.to_be_bytes());
+            body.extend_from_slice(&[0; 4]);
+            body.extend_from_slice(self.local.as_bytes());
+            body.extend_from_slice(&(gzip.len() as u16).to_be_bytes());
+            body.extend_from_slice(&gzip);
+            let wire = Message {
+                kind: MessageType::DatabaseStore,
+                id: u32::from_be_bytes(*rng.last_chunk().unwrap()),
+                expiration_ms: ms.saturating_add(30_000),
+                payload: &body,
+            }
+            .encode(Header::Short, 8192)
+            .map_err(|_| Error::Invalid)?;
+            self.enqueue(env, target, true, wire.into())?;
+            self.pending[queued] = Some((target, token));
+            queued += 1;
+        }
+        Ok(queued)
+    }
+
+    /// Retry on the short deadline until a selected floodfill confirms
+    /// this exact publication on the authenticated route.
+    pub fn acknowledge(
+        &mut self,
+        env: &impl Env,
+        link: &impl Transport,
+        message: &Message<'_>,
+    ) -> Result<bool> {
+        self.shared.route.check()?;
+        if link.generation() != self.shared.route.generation {
+            return Err(Error::Route);
+        }
+        let now = env.now();
+        if message.kind != MessageType::DeliveryStatus
+            || message.payload.len() != 12
+            || message.expiration_ms <= tcp::wall(env)?
+            || self.publish.is_none_or(|due| now >= due)
+        {
+            return Ok(false);
+        }
+        let token = u32::from_be_bytes(*message.payload.first_chunk().unwrap());
+        if !self.pending.contains(&Some((link.peer(), token))) {
+            return Ok(false);
+        }
+        self.pending.fill(None);
+        self.publish = Some(now + REFRESH);
+        Ok(true)
+    }
+}

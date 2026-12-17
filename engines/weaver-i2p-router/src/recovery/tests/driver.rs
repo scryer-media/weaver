@@ -25,6 +25,62 @@ fn driver(lab: &Lab, sources: &'static [u32], store: Arc<Fake>) -> Router {
 }
 
 #[tokio::test]
+async fn relay_requires_both_route_capabilities_and_binds_on_the_saved_generation() {
+    use crate::{AddressSource, FamilyCaps, RouteKey, relay::Options};
+    let mut lab = Lab::new();
+    let mut router = driver(&lab, &[], lab.db.clone());
+    let enabled = Some(Options::default());
+    assert!(matches!(
+        router
+            .start_with_relay(&mut lab.env, Limits::default(), false, enabled)
+            .await,
+        Err(Error::Relay(_))
+    ));
+    let addr = ([192, 0, 2, 1], 17777).into();
+    let key = RouteKey([1; 32]);
+    for (payload, inbound) in [
+        (1400, None),
+        (1279, Some((addr, AddressSource::Configured))),
+    ] {
+        lab.net.change(Some((
+            key,
+            FamilyCaps {
+                udp_payload_max: Some(payload),
+                inbound,
+            },
+        )));
+        assert!(matches!(
+            router
+                .start_with_relay(&mut lab.env, Limits::default(), false, enabled)
+                .await,
+            Err(Error::Relay(_))
+        ));
+    }
+    lab.net.change(Some((
+        key,
+        FamilyCaps {
+            udp_payload_max: Some(1280),
+            inbound: Some((addr, AddressSource::Configured)),
+        },
+    )));
+    let mut active = router
+        .start_with_relay(&mut lab.env, Limits::default(), false, enabled)
+        .await
+        .unwrap();
+    let generation = active.generation();
+    let (relay, _, udp) = active.relay().unwrap();
+    assert_eq!(udp.unwrap().generation(), generation);
+    assert!(relay.publication_due(crate::Env::now(&lab.env)));
+    assert_eq!(active.publish_due(&mut lab.env).await.unwrap(), 0);
+    lab.net.change(None);
+    assert!(matches!(
+        active.publish_due(&mut lab.env).await,
+        Err(Error::Route)
+    ));
+    assert!(matches!(active.relay(), Err(Error::Route)));
+}
+
+#[tokio::test]
 async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
     let mut lab = Lab::new();
     lab.sim
@@ -48,7 +104,10 @@ async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
         first.seed(&lab.env, &[]).await.unwrap(),
         Seed::Ready
     ));
-    first.shutdown(&lab.env).await.unwrap();
+    assert!(matches!(
+        first.shutdown(&lab.env).await.unwrap(),
+        crate::driver::Shutdown::Stopped
+    ));
     assert_eq!(lab.db.0.lock().unwrap().routers.len(), 2);
     let mut second = router
         .start(&mut lab.env, Limits::default(), false)
@@ -58,7 +117,10 @@ async fn signed_bootstrap_to_clean_restart_and_independent_resets() {
     assert_eq!(second.known(), 2);
     second.clear(Clear::History).await.unwrap();
     assert_eq!(second.known(), 2);
-    second.shutdown(&lab.env).await.unwrap();
+    assert!(matches!(
+        second.shutdown(&lab.env).await.unwrap(),
+        crate::driver::Shutdown::Stopped
+    ));
     let mut reset = router
         .start(&mut lab.env, Limits::default(), true)
         .await

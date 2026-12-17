@@ -96,7 +96,7 @@ impl<E: Env> Socket<'_, E> {
 
 pub struct Incoming<'a> {
     tcp: &'a Tcp,
-    listener: Box<dyn Listener>,
+    pub(crate) listener: Box<dyn Listener>,
 }
 
 pub struct Accepted<'a> {
@@ -217,16 +217,24 @@ impl Tcp {
 
 impl<'a> Incoming<'a> {
     pub async fn accept(&self, env: &impl Env) -> Result<Accepted<'a>> {
+        self.tcp.accept_on(env, self.listener.as_ref()).await
+    }
+}
+impl Tcp {
+    pub(crate) async fn accept_on(
+        &self,
+        env: &impl Env,
+        listener: &dyn Listener,
+    ) -> Result<Accepted<'_>> {
         let (stream, addr) = self
-            .tcp
             .shared
             .route
-            .guard(async { Ok(self.listener.accept().await?) })
+            .guard(async { Ok(listener.accept().await?) })
             .await?;
-        let target = self.tcp.incoming[usize::from(addr.is_ipv6())].ok_or(Error::Address)?;
-        let (slot, charge) = self.tcp.admit(env.now())?;
+        let target = self.incoming[usize::from(addr.is_ipv6())].ok_or(Error::Address)?;
+        let (slot, charge) = self.admit(env.now())?;
         Ok(Accepted {
-            tcp: self.tcp,
+            tcp: self,
             stream,
             addr,
             target,

@@ -24,6 +24,7 @@ pub mod driver;
 pub mod names;
 pub mod ports;
 pub mod recovery;
+pub mod relay;
 pub mod streaming;
 pub mod tcp;
 pub mod tunnels;

@@ -36,6 +36,8 @@ pub enum Error {
     Datagram(#[from] crate::udp::Error),
     #[error(transparent)]
     Reachability(#[from] crate::udp::reachability::Error),
+    #[error(transparent)]
+    Relay(#[from] crate::relay::Error),
     #[error("router route unavailable or changed")]
     Route,
     #[error("unavailable router")]
@@ -61,6 +63,10 @@ pub struct Active<'a> {
     run: Running,
     directory: Directory,
     tcp: Tcp,
+    relay: crate::relay::Relay,
+    listener: Option<Box<dyn crate::Listener>>,
+    incoming_udp: Option<crate::udp::Hub>,
+    tier: Option<u8>,
     tunnels: crate::tunnels::Pool,
     addresses: Option<watch::Sender<()>>,
     retry: Retry,
@@ -126,13 +132,33 @@ impl Router {
         limits: Limits,
         reset: bool,
     ) -> Result<Active<'_>> {
+        self.start_with_relay(env, limits, reset, None).await
+    }
+
+    /// A reachable record cannot leave this driver until both of the
+    /// advertised transports are bound on the saved route.
+    pub async fn start_with_relay(
+        &mut self,
+        env: &mut impl Env,
+        limits: Limits,
+        reset: bool,
+        policy: Option<crate::relay::Options>,
+    ) -> Result<Active<'_>> {
         let caps = self.net.capabilities();
         let initial = caps.borrow().clone();
         let generation = initial.generation;
         let key = initial.route.ok_or(Error::Route)?;
         let mut directory = Directory::new(self.budget.clone())?;
-        let mut run = self.recovery.start(env, caps.clone(), None, reset).await?;
+        let endpoint = policy.map(|p| p.endpoint(&initial)).transpose()?;
+        let mut run = self
+            .recovery
+            .start(env, caps.clone(), endpoint, reset)
+            .await?;
         check(&caps, generation)?;
+        let tier = policy.map(|p| p.tier(limits));
+        if let Some(band) = tier {
+            run.publishable(env, band).await?;
+        }
         run.restore(&mut directory, env).await?;
         check(&caps, generation)?;
         let tcp = Tcp::with_workers(
@@ -147,7 +173,23 @@ impl Router {
         .await?;
         check(&caps, generation)?;
         let tunnels = crate::tunnels::Pool::new(tcp.hash(), generation, self.budget.clone(), 128)?;
+        let relay =
+            crate::relay::Relay::new(&tcp, run.encryption_key()?, policy, limits, env.now())?;
+        let (listener, incoming_udp) = if let Some(p) = policy {
+            let listener = tcp.listen().await?.listener;
+            let mut udp = crate::udp::Hub::open(&tcp, p.family, 128, run.local(), run.udp_keys()?)
+                .await?
+                .ok_or(Error::Route)?;
+            udp.allow_incoming(true);
+            (Some(listener), Some(udp))
+        } else {
+            (None, None)
+        };
         Ok(Active {
+            relay,
+            listener,
+            incoming_udp,
+            tier,
             addresses: None,
             tunnels,
             owner: self,
@@ -161,7 +203,56 @@ impl Router {
     }
 }
 
-impl Active<'_> {
+#[must_use = "continue driving a draining router until shutdown completes"]
+pub enum Shutdown<'a> {
+    Stopped,
+    Draining(Box<Active<'a>>),
+}
+
+impl<'a> Active<'a> {
+    pub fn relay(
+        &mut self,
+    ) -> Result<(
+        &mut crate::relay::Relay,
+        &mut crate::tunnels::Pool,
+        Option<&mut crate::udp::Hub>,
+    )> {
+        check(&self.caps, self.generation)?;
+        Ok((
+            &mut self.relay,
+            &mut self.tunnels,
+            self.incoming_udp.as_mut(),
+        ))
+    }
+    pub async fn accept(&self, env: &impl Env) -> Result<tcp::Accepted<'_>> {
+        let listener = self.listener.as_deref().ok_or(Error::Route)?;
+        Ok(self.tcp.accept_on(env, listener).await?)
+    }
+    pub async fn publish_due(&mut self, env: &mut impl Env) -> Result<usize> {
+        check(&self.caps, self.generation)?;
+        let Some(tier) = self.tier else { return Ok(0) };
+        if !self.relay.publication_due(env.now()) {
+            return Ok(0);
+        }
+        let ms = tcp::wall(env)?;
+        let peers =
+            self.directory
+                .closest(self.tcp.hash().as_bytes(), crate::UnixSeconds(ms / 1000), 3)?;
+        let signed = self.run.publishable(env, tier).await?;
+        self.tcp.refresh(signed.clone());
+        if let Some(port) = self.incoming_udp.as_mut() {
+            port.refresh(signed.clone());
+        }
+        Ok(self.relay.publish(env, signed, &peers).await?)
+    }
+    /// After tracker shutdown the owner continues driving the relay until
+    /// this returns true or the route is revoked.
+    pub fn begin_stop(&mut self, env: &impl Env) -> bool {
+        self.addresses.take();
+        self.relay.begin_stop(env.now());
+        self.relay.tick(&mut self.tunnels, env.now());
+        self.relay.stopped()
+    }
     pub fn reachability(
         &self,
         family: crate::Family,
@@ -198,6 +289,13 @@ impl Active<'_> {
 
     pub async fn udp(&self, family: crate::Family, links: u16) -> Result<Option<crate::udp::Hub>> {
         check(&self.caps, self.generation)?;
+        if self
+            .incoming_udp
+            .as_ref()
+            .is_some_and(|hub| hub.family() == family)
+        {
+            return Err(Error::Route);
+        }
         let keys = self.run.udp_keys()?;
         Ok(crate::udp::Hub::open(&self.tcp, family, links, self.run.local(), keys).await?)
     }
@@ -209,7 +307,7 @@ impl Active<'_> {
         crate::address::RouterHandle,
         crate::address::transport::Requests,
     )> {
-        if self.addresses.is_some() {
+        if self.addresses.is_some() || self.relay.draining() {
             return Err(crate::address::Error::Busy);
         }
         let (running, rx) = watch::channel(());
@@ -328,8 +426,13 @@ impl Active<'_> {
         Ok(())
     }
 
-    pub async fn shutdown(mut self, env: &impl Env) -> Result<()> {
+    pub async fn shutdown(mut self, env: &impl Env) -> Result<Shutdown<'a>> {
+        if !self.begin_stop(env) {
+            return Ok(Shutdown::Draining(Box::new(self)));
+        }
+        self.listener = None;
+        self.incoming_udp = None;
         self.run.shutdown(&mut self.directory, env).await?;
-        Ok(())
+        Ok(Shutdown::Stopped)
     }
 }

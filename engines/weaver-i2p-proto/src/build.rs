@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Initiator side of short tunnel builds. The caller selects distinct peers,
-//! supplies fresh random input per build, and owns reply dispatch and timeouts.
+//! Short tunnel builds. Callers select distinct peers, supply fresh random
+//! input per build, and own reply dispatch, replay prevention and timeouts.
 
+use aws_lc_rs::digest::{Digest, SHA256, digest};
 use zeroize::Zeroizing;
 
 use crate::RouterHash;
@@ -12,6 +13,7 @@ use crate::i2np::{self, Message, MessageType};
 use crate::noise::{ChaChaPoly, CryptoError, SymmetricState, X25519, hkdf_sha256};
 
 mod garlic;
+pub mod participate;
 pub use garlic::wrap_inbound;
 
 const WIDTH: usize = 218;
@@ -87,12 +89,14 @@ pub struct Request {
     count: u8,
     hops: Vec<Pending>,
     garlic: Option<Garlic>,
+    creator: Option<(u8, Digest)>,
 }
 
 impl Request {
     /// Build the payload of I2NP type 25. Both directions take the path in
     /// delivery order, starting with the peer that receives this message.
-    /// Normally reserve room for the creator and pad to 4, 5 or 8 slots.
+    /// Inbound builds require one extra slot for the creator. Pad both
+    /// directions to 4, 5 or 8 slots to conceal the direction and length.
     pub fn create(
         path: &[Hop],
         direction: Direction,
@@ -106,7 +110,8 @@ impl Request {
             Direction::Inbound { local, receive_id } => (local, receive_id),
             Direction::Outbound { gateway, tunnel_id } => (gateway, tunnel_id),
         };
-        if path.is_empty() || path.len() > count || count > MAX || target_id == 0 {
+        let reserve = usize::from(matches!(direction, Direction::Inbound { .. }));
+        if path.is_empty() || path.len() + reserve > count || count > MAX || target_id == 0 {
             return Err(Error::InvalidPath);
         }
         let minutes = u32::try_from(now_secs / 60).map_err(|_| Error::InvalidPath)?;
@@ -115,6 +120,7 @@ impl Request {
             count: record_count,
             hops: Vec::with_capacity(path.len()),
             garlic: None,
+            creator: None,
         };
         let mut payload = vec![0; 1 + count * WIDTH];
         payload[0] = record_count;
@@ -138,6 +144,7 @@ impl Request {
                     let fake = X25519::new(seed[16..48].try_into().map_err(|_| Error::Crypto)?)?;
                     record[16..48].copy_from_slice(&fake.public_key()?);
                     record[48..].copy_from_slice(&seed[48..]);
+                    request.creator = Some((slot, digest(&SHA256, record)));
                     mask(record, slot, &request.hops)?;
                 } else {
                     record.copy_from_slice(seed);
@@ -244,6 +251,16 @@ impl Request {
             let code = body[201];
             if code != 0 {
                 rejection.get_or_insert(Error::Rejected { hop: index, code });
+            }
+        }
+        // Each participant has removed one mask from the creator's
+        // apparent hop. Reject any marking by the last participant,
+        // including changes to the visible router hash prefix.
+        if let Some((slot, expected)) = self.creator {
+            let start = 1 + usize::from(slot) * WIDTH;
+            let actual = digest(&SHA256, &reply.payload[start..start + WIDTH]);
+            if actual.as_ref() != expected.as_ref() {
+                return Err(Error::InvalidReply);
             }
         }
         if let Some(error) = rejection {

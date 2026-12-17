@@ -124,9 +124,6 @@ fn finish(
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 // A RouterInfo TLV cannot be split interoperably. Use ordinary I2NP
 // fragmentation of a direct DatabaseStore with no reply token instead.
 fn store(env: &mut impl Env, hash: RouterHash, gzip: &[u8]) -> Result<Vec<u8>> {
@@ -183,3 +180,6 @@ fn send_store(
     }
     Err(Error::Packet)
 }
+
+#[cfg(test)]
+mod tests;

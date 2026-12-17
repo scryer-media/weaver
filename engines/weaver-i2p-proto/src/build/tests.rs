@@ -112,7 +112,7 @@ fn exchange(direction: Direction, n: usize, count: u8, status: u8) -> (Request, 
             }
         }
     }
-    if inbound && n < usize::from(count) {
+    if inbound {
         assert!(
             payload[1..]
                 .chunks_exact(218)
@@ -130,7 +130,10 @@ fn routes_through_all_hops_in_both_directions_and_ignores_cover_slots() {
                 Direction::Inbound { .. } => MessageType::ShortTunnelBuild,
                 Direction::Outbound { .. } => MessageType::OutboundTunnelBuildReply,
             };
-            let n = usize::from(count);
+            let n = usize::from(count) - usize::from(matches!(dir, Direction::Inbound { .. }));
+            if n == 0 {
+                continue;
+            }
             let (request, payload) = exchange(dir, n, count, 0);
             assert_eq!(
                 request
@@ -155,6 +158,32 @@ fn routes_through_all_hops_in_both_directions_and_ignores_cover_slots() {
 }
 
 #[test]
+fn inbound_requires_an_intact_creator_record_in_its_original_slot() {
+    for count in [1, 4, 8] {
+        let hops = path(usize::from(count));
+        assert!(matches!(
+            Request::create(&hops, IN, NOW, REPLY, count, &entropy()),
+            Err(Error::InvalidPath)
+        ));
+    }
+    // Modify only the creator slot after all real participants have
+    // authenticated their replies. Cover prefix, public key and padding.
+    for offset in [0, 15, 16, 47, 48, WIDTH - 1] {
+        let (request, mut payload) = exchange(IN, 3, 5, 0);
+        let creator = payload[1..]
+            .chunks_exact_mut(WIDTH)
+            .find(|slot| slot[..16] == END.as_bytes()[..16])
+            .unwrap();
+        creator[offset] ^= 1;
+        let reply = message(MessageType::ShortTunnelBuild, &payload);
+        assert!(matches!(
+            request.finish(&reply, NOW * 1000),
+            Err(Error::InvalidReply)
+        ));
+    }
+}
+
+#[test]
 fn independent_key_schedule() {
     // RFC 7748 section 6.1 inputs. Expected outputs computed independently
     // by applying RFC 5869 HMAC-SHA256 to the published shared secret.
@@ -171,7 +200,7 @@ fn independent_key_schedule() {
     )
     .unwrap();
     let (outbound, _) = Request::create(&path, OUT, NOW, REPLY, 1, &seed).unwrap();
-    let (inbound, _) = Request::create(&path, IN, NOW, REPLY, 1, &seed).unwrap();
+    let (inbound, _) = Request::create(&path, IN, NOW, REPLY, 2, &seed).unwrap();
     let endpoint = &outbound.hops[0];
     let garlic = outbound.garlic.as_ref().unwrap();
     assert_eq!(

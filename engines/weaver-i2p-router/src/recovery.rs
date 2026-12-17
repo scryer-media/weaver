@@ -31,6 +31,24 @@ use crate::{
 mod history;
 mod identity;
 #[cfg(test)]
+pub(crate) fn relay_identity(env: &mut impl Env, caps: &Capabilities) -> (Bytes, X25519, X25519) {
+    let ms = wall(env).unwrap();
+    let addr = caps.ipv4.as_ref().unwrap().inbound.unwrap().0;
+    let id = identity::prepare(
+        None,
+        env,
+        caps.route.unwrap(),
+        Some(addr),
+        UnixSeconds(ms / 1000),
+    )
+    .unwrap();
+    (
+        identity::reachable(&id, ms, caps, b'O').unwrap(),
+        identity::static_key(&id).unwrap(),
+        identity::encryption_key(&id).unwrap(),
+    )
+}
+#[cfg(test)]
 pub(crate) fn test_identity(
     env: &mut impl Env,
     caps: &Capabilities,
@@ -240,6 +258,30 @@ impl Running {
 
     pub fn local(&self) -> Bytes {
         self.local.clone()
+    }
+
+    pub(crate) fn encryption_key(&self) -> Result<X25519> {
+        self.check()?;
+        identity::encryption_key(&self.identity)
+    }
+
+    pub(crate) async fn publishable(&mut self, env: &impl Env, tier: u8) -> Result<Bytes> {
+        self.check()?;
+        let id = self.identity.clone();
+        let caps = self.caps.borrow().clone();
+        let ms = wall(env)?;
+        let signed = self
+            .shared
+            .workers
+            .run(self.generation, 8192, move || {
+                Ok(identity::reachable(&id, ms, &caps, tier))
+            })
+            .await
+            .map_err(|_| Error::Worker)?
+            .value?;
+        self.check()?;
+        self.local = signed.clone();
+        Ok(signed)
     }
 
     pub(crate) fn udp_keys(&self) -> Result<(X25519, [u8; 32])> {

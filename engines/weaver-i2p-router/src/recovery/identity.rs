@@ -149,3 +149,94 @@ pub(super) fn sign(
     .map_err(|_| Error::Unreadable)?;
     Ok(Bytes::copy_from_slice(record))
 }
+
+pub(super) fn encryption_key(id: &Identity) -> Result<X25519> {
+    X25519::new(
+        id.keys
+            .get(96..128)
+            .and_then(|b| b.try_into().ok())
+            .ok_or(Error::Unreadable)?,
+    )
+    .map_err(|_| Error::Unreadable)
+}
+
+/// Publish exactly the endpoint committed for this route. Addresses
+/// reported by peers never supply either host or port here.
+pub(super) fn reachable(
+    id: &Identity,
+    published_ms: u64,
+    caps: &crate::Capabilities,
+    tier: u8,
+) -> Result<Bytes> {
+    let addr = id.published.ok_or(Error::Route)?;
+    let family = crate::Family::of(&addr);
+    let leg = caps
+        .family(family)
+        .filter(|f| f.inbound.map(|p| p.0) == Some(addr))
+        .ok_or(Error::Route)?;
+    if caps.route != Some(id.route) || addr.port() == 0 {
+        return Err(Error::Route);
+    }
+    let limit = leg
+        .udp_payload_max
+        .and_then(|n| crate::udp::Limit::route(family, n))
+        .ok_or(Error::Route)?;
+    let [_, signing, padding, _] = id.keys.as_chunks::<32>().0 else {
+        return Err(Error::Unreadable);
+    };
+    let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Unreadable);
+    let ntcp = I2P.encode(public(&static_key(id)?)?);
+    let iv = I2P.encode(
+        weaver_i2p_proto::noise::hkdf_sha256::<16>(&[], &id.keys, b"Weaver I2P NTCP2 IV v1")
+            .map_err(|_| Error::Unreadable)?
+            .as_slice(),
+    );
+    let (udp, intro) = udp_keys(id)?;
+    let key = I2P.encode(public(&udp)?);
+    let intro = I2P.encode(intro);
+    let host = addr.ip().to_string();
+    let port = addr.port().to_string();
+    let mtu = limit.mtu().to_string();
+    let pq = if limit.bytes() >= 1290 { b"4" } else { b"3" };
+    let mut wire = [0; ROUTER_INFO_MAX];
+    let signed = LocalRouterInfo {
+        published_ms,
+        encryption_key: &public(&encryption_key(id)?)?,
+        padding,
+        addresses: &[
+            LocalAddress {
+                transport: b"NTCP2",
+                cost: 3,
+                options: &[
+                    (b"host", host.as_bytes()),
+                    (b"i", iv.as_bytes()),
+                    (b"port", port.as_bytes()),
+                    (b"pq", b"4"),
+                    (b"s", ntcp.as_bytes()),
+                    (b"v", b"2"),
+                ],
+            },
+            LocalAddress {
+                transport: b"SSU2",
+                cost: 8,
+                options: &[
+                    (b"host", host.as_bytes()),
+                    (b"i", intro.as_bytes()),
+                    (b"mtu", mtu.as_bytes()),
+                    (b"port", port.as_bytes()),
+                    (b"pq", pq),
+                    (b"s", key.as_bytes()),
+                    (b"v", b"2"),
+                ],
+            },
+        ],
+        options: &[
+            (b"caps", &[tier, b'R']),
+            (b"netId", NETWORK.to_string().as_bytes()),
+            (b"router.version", b"0.9.71"),
+        ],
+    }
+    .sign(signing, &mut wire)
+    .map_err(|_| Error::Unreadable)?;
+    Ok(Bytes::copy_from_slice(signed))
+}
