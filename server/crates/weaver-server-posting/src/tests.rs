@@ -638,6 +638,51 @@ async fn a_sevenz_job_plans_stages_and_posts_one_archive() {
     service.shutdown().await;
 }
 
+// A 7z job stopped before its checkpoint listed its recovery set still
+// names the set's files for deletion, as a direct one does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sevenz_job_without_a_checkpoint_names_its_recovery_files() {
+    use weaver_posting::{JobSeed, encode_plan, plan_job};
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let preview = service
+        .plan(CreateRequest {
+            inputs: vec![root.path().join("show")],
+            overrides: PostingSettings {
+                packaging: Some(PackagingSetting::SevenZ),
+                ..PostingSettings::default()
+            },
+            ..request(root.path(), &files)
+        })
+        .await
+        .unwrap();
+    service.shutdown().await;
+    let plan = plan_job(
+        "show",
+        root.path(),
+        &[PathBuf::from("show")],
+        preview
+            .settings
+            .job_settings(JobSeed([7; 32]), DATE.as_secs()),
+    )
+    .unwrap();
+    let shape = plan.par2.clone().expect("the 7z job makes a PAR2 set");
+    assert!(plan.archive.is_some());
+
+    let names = crate::service::staged_names(weaver_server_posting_store::SavedState {
+        plan_format: 0,
+        plan: encode_plan(&plan).unwrap(),
+        checkpoint: None,
+    });
+    assert!(names.contains(&"show.7z".to_owned()), "{names:?}");
+    for name in weaver_posting::par2_names(&plan.name, &shape) {
+        assert!(names.contains(&name), "{name} missing from {names:?}");
+    }
+}
+
 // A PAR2-and-PAR3 job plans its empty entries into the PAR3 set, stages no
 // more than its plan booked, and posts the PAR3 set after the PAR2 set.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

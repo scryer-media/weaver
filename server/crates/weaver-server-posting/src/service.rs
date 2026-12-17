@@ -1137,11 +1137,10 @@ pub(crate) fn staging_of(row: &UploadJobRow) -> Option<PathBuf> {
 }
 
 // The names a job's files in staging may have. The archive's name and the
-// recovery files' names in direct mode come from the plan, so ones a stopped
-// run left part-written, before its checkpoint listed them, go too. In 7z
-// mode the run sizes the set again over the archive; its names are in the
-// checkpoint.
-fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
+// recovery files' names come from the plan, in 7z mode as in direct mode,
+// so ones a stopped run left part-written, before its checkpoint listed
+// them, go too.
+pub(crate) fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
     let Ok(plan) = decode_plan(&saved.plan) else {
         return Vec::new();
     };
@@ -1149,13 +1148,11 @@ fn staged_names(saved: weaver_server_posting_store::SavedState) -> Vec<String> {
     if let Some(archive) = &plan.archive {
         names.insert(archive.name.clone());
     }
-    if plan.archive.is_none() {
-        if let Some(shape) = &plan.par2 {
-            names.extend(par2_names(&plan.name, shape));
-        }
-        if let Some(shape) = &plan.par3 {
-            names.extend(par3_names(&plan.name, shape));
-        }
+    if let Some(shape) = &plan.par2 {
+        names.extend(par2_names(&plan.name, shape));
+    }
+    if let Some(shape) = &plan.par3 {
+        names.extend(par3_names(&plan.name, shape));
     }
     if let Some((_, bytes)) = &saved.checkpoint
         && let Ok(checkpoint) = PostCheckpoint::decode(bytes, &plan)
