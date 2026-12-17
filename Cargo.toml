@@ -38,6 +38,8 @@ members = [
     "engines/weaver-torrent",
     "engines/weaver-utp",
     "engines/weaver-dnssec",
+    "engines/weaver-i2p-proto",
+    "engines/weaver-i2p-router",
 ]
 exclude = ["fuzz"]
 resolver = "2"

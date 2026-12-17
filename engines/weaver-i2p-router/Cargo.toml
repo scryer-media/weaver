@@ -1,0 +1,16 @@
+[package]
+name = "weaver-i2p-router"
+description = "An embedded I2P router over caller-supplied sockets and storage"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+weaver-i2p-proto = { path = "../weaver-i2p-proto" }
+bytes = { workspace = true }
+thiserror = { workspace = true }
+# The stream traits and the watch channel only: the router opens no socket.
+tokio = { workspace = true }
+zeroize = { workspace = true }

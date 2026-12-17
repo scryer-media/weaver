@@ -6697,6 +6697,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-i2p-proto"
+version = "0.18.0"
+
+[[package]]
+name = "weaver-i2p-router"
+version = "0.18.0"
+dependencies = [
+ "bytes",
+ "thiserror 2.0.21",
+ "tokio",
+ "weaver-i2p-proto",
+ "zeroize",
+]
+
+[[package]]
 name = "weaver-log-throttle"
 version = "0.18.0"
 dependencies = [
