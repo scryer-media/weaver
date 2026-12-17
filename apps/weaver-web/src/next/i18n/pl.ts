@@ -3825,8 +3825,8 @@ export const nextPl: LocaleDictionary = {
   "next.posting.stage.SENDING": "Wysyłanie artykułu",
   "next.posting.stage.AWAITING_REPLY": "Oczekiwanie na odpowiedź",
   "next.posting.stage.CHECK": "Sprawdzanie",
-  "next.posting.serverPostingRoute": "Trasa publikowania: {{name}}",
-  "next.posting.serverDownloadRoute": "Trasa pobierania: {{name}}",
+  "next.posting.serverPostingRoute": "Własna trasa wysyłania",
+  "next.posting.serverDownloadRoute": "Ta sama trasa co pobieranie",
   "next.posting.noPostingServers": "Na żadnym serwerze nie można publikować.",
   "next.posting.allPostingServers":
     "Wszystkie serwery zezwalające na publikowanie",

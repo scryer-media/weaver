@@ -3696,8 +3696,8 @@ export const nextCs: LocaleDictionary = {
   "next.posting.stage.SENDING": "Odesílání článku",
   "next.posting.stage.AWAITING_REPLY": "Čekání na odpověď",
   "next.posting.stage.CHECK": "Kontrola",
-  "next.posting.serverPostingRoute": "Trasa publikování: {{name}}",
-  "next.posting.serverDownloadRoute": "Trasa stahování: {{name}}",
+  "next.posting.serverPostingRoute": "Vlastní trasa pro odesílání",
+  "next.posting.serverDownloadRoute": "Stejná trasa jako stahování",
   "next.posting.noPostingServers": "Na žádný server nelze publikovat.",
   "next.posting.allPostingServers":
     "Všechny servery, které povolují publikování",

@@ -3681,8 +3681,8 @@ export const nextFr: LocaleDictionary = {
   "next.posting.planPayload": "Données utiles",
   "next.posting.planRecovery": "Récupération",
   "next.posting.planStaging": "Espace de préparation",
-  "next.posting.serverPostingRoute": "Route de publication : {{name}}",
-  "next.posting.serverDownloadRoute": "Route de téléchargement : {{name}}",
+  "next.posting.serverPostingRoute": "Route de publication propre",
+  "next.posting.serverDownloadRoute": "Même route que les téléchargements",
   "next.posting.noPostingServers": "Aucun serveur ne peut publier.",
   "next.posting.allPostingServers":
     "Tous les serveurs qui autorisent la publication",

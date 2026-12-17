@@ -619,16 +619,14 @@ export interface PostingServerChoice {
   postingAllowed: boolean;
 }
 
-/** The route a server's posts take, by the name the networking pages give it: its posting route, or its download route, named by its host. */
+/** Whether a server's posts take a route of their own or the one its downloads take. */
 export function postingRouteText(
   t: Translate,
   server: PostingServerRoute,
 ): string {
   return server.routeKind === "POSTING_ROUTE"
-    ? t("next.posting.serverPostingRoute", {
-        name: t("next.networking.postingRoute", { name: server.host }),
-      })
-    : t("next.posting.serverDownloadRoute", { name: server.host });
+    ? t("next.posting.serverPostingRoute")
+    : t("next.posting.serverDownloadRoute");
 }
 
 /** The path the posted NZB downloads from. */

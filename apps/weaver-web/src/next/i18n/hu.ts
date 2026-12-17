@@ -3708,8 +3708,9 @@ export const nextHu: LocaleDictionary = {
   "next.posting.stage.SENDING": "A cikk küldése",
   "next.posting.stage.AWAITING_REPLY": "Várakozás a válaszra",
   "next.posting.stage.CHECK": "Ellenőrzés",
-  "next.posting.serverPostingRoute": "Posztolási útvonal: {{name}}",
-  "next.posting.serverDownloadRoute": "Letöltési útvonal: {{name}}",
+  "next.posting.serverPostingRoute": "Saját feltöltési útvonal",
+  "next.posting.serverDownloadRoute":
+    "Ugyanaz az útvonal, mint a letöltéseknél",
   "next.posting.noPostingServers": "Egyik szerverre sem lehet posztolni.",
   "next.posting.allPostingServers": "Minden posztolást engedélyező szerver",
   "next.posting.useProfileServers": "A profil szervereinek használata",

@@ -3782,8 +3782,8 @@ export const nextEl: LocaleDictionary = {
   "next.posting.stage.SENDING": "Αποστολή του άρθρου",
   "next.posting.stage.AWAITING_REPLY": "Αναμονή για την απάντηση",
   "next.posting.stage.CHECK": "Έλεγχος",
-  "next.posting.serverPostingRoute": "Διαδρομή δημοσίευσης: {{name}}",
-  "next.posting.serverDownloadRoute": "Διαδρομή λήψης: {{name}}",
+  "next.posting.serverPostingRoute": "Δική της διαδρομή αποστολής",
+  "next.posting.serverDownloadRoute": "Ίδια διαδρομή με τις λήψεις",
   "next.posting.noPostingServers":
     "Κανένας διακομιστής δεν επιτρέπει δημοσίευση.",
   "next.posting.allPostingServers":

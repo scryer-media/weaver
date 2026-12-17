@@ -3701,8 +3701,8 @@ export const nextSr: LocaleDictionary = {
   "next.posting.stage.SENDING": "Слање чланка",
   "next.posting.stage.AWAITING_REPLY": "Чекање одговора",
   "next.posting.stage.CHECK": "Провера",
-  "next.posting.serverPostingRoute": "Рута објављивања: {{name}}",
-  "next.posting.serverDownloadRoute": "Рута преузимања: {{name}}",
+  "next.posting.serverPostingRoute": "Sopstvena ruta za slanje",
+  "next.posting.serverDownloadRoute": "Ista ruta kao za preuzimanja",
   "next.posting.noPostingServers":
     "Ни на један сервер не може да се објављује.",
   "next.posting.allPostingServers": "Сви сервери који дозвољавају објављивање",

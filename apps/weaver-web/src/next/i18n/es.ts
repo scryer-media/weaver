@@ -3651,8 +3651,8 @@ export const nextEs: LocaleDictionary = {
   "next.posting.planPayload": "Datos útiles",
   "next.posting.planRecovery": "Recuperación",
   "next.posting.planStaging": "Espacio de preparación",
-  "next.posting.serverPostingRoute": "Ruta de publicación: {{name}}",
-  "next.posting.serverDownloadRoute": "Ruta de descarga: {{name}}",
+  "next.posting.serverPostingRoute": "Ruta de publicación propia",
+  "next.posting.serverDownloadRoute": "Misma ruta que las descargas",
   "next.posting.noPostingServers": "Ningún servidor puede publicar.",
   "next.posting.allPostingServers":
     "Todos los servidores que permiten publicar",
