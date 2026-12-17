@@ -415,9 +415,10 @@ impl Scheme {
         }
     }
 
-    // Whether Weaver announces to a tracker of this scheme.
+    // Whether Weaver announces to a tracker of this scheme: the tracker
+    // protocol table's list.
     pub fn announces(self) -> bool {
-        matches!(self, Self::Http | Self::Https | Self::Udp)
+        crate::tracker::announces_over(self.as_str())
     }
 }
 

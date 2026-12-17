@@ -170,6 +170,27 @@ impl AnnounceContributions {
 /// switch (see [`super::TrackerTask::switch_to`]).
 pub(super) type HttpClientsSlot = Arc<RwLock<Arc<dyn HttpClients>>>;
 
+/// A protocol of the table, by what speaks it.
+#[derive(Clone, Copy)]
+enum Spoken {
+    Http,
+    Udp,
+}
+
+/// The schemes the session announces over, each with the protocol that
+/// speaks it: the one list [`TrackerProtocols::new`] and a torrent's
+/// analysis ([`crate::analysis::Scheme::announces`]) read.
+const SCHEMES: [(&str, Spoken); 3] = [
+    ("http", Spoken::Http),
+    ("https", Spoken::Http),
+    ("udp", Spoken::Udp),
+];
+
+/// Whether the session announces to a tracker of `scheme`.
+pub(crate) fn announces_over(scheme: &str) -> bool {
+    SCHEMES.iter().any(|(named, _)| *named == scheme)
+}
+
 /// The protocols a torrent's trackers are spoken to over, by URL scheme.
 /// Clones share the protocols.
 #[derive(Clone)]
@@ -189,9 +210,19 @@ impl TrackerProtocols {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
         let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
         let udp: Arc<dyn TrackerProtocol> = Arc::new(UdpTracker::new(&net));
+        let rows = SCHEMES
+            .iter()
+            .map(|&(scheme, spoken)| {
+                let protocol = match spoken {
+                    Spoken::Http => http.clone(),
+                    Spoken::Udp => udp.clone(),
+                };
+                (scheme, protocol)
+            })
+            .collect();
         Self {
             http_clients: Some(clients),
-            ..Self::from_rows(vec![("http", http.clone()), ("https", http), ("udp", udp)])
+            ..Self::from_rows(rows)
         }
     }
 
@@ -229,6 +260,29 @@ mod tests {
         fn http_args(&self, _: &Url, args: &mut AnnounceArgs<'_>) {
             args.push("ip", b"a b.i2p");
         }
+    }
+
+    // The table and the analysis read one list: every scheme the analysis
+    // says is announced to has a row, and none other.
+    #[test]
+    fn the_table_and_the_analysis_read_one_scheme_list() {
+        use crate::analysis::Scheme;
+        for scheme in [
+            Scheme::Http,
+            Scheme::Https,
+            Scheme::Udp,
+            Scheme::Ws,
+            Scheme::Wss,
+            Scheme::Other,
+            Scheme::Invalid,
+        ] {
+            assert_eq!(
+                scheme.announces(),
+                announces_over(scheme.as_str()),
+                "{scheme:?}"
+            );
+        }
+        assert_eq!(SCHEMES.map(|(scheme, _)| scheme), ["http", "https", "udp"]);
     }
 
     // With no transport that adds to it, an announce's query is the shape's
