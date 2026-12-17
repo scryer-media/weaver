@@ -222,7 +222,7 @@ mod tests {
 
     // A PAR3-only plan's recovery figure is the sizes of the PAR3 set the
     // plan holds, so the files it states carry the recovery count creation
-    // is given: the PAR2 rule's recovery bytes, in article-sized blocks.
+    // is given: the recovery percentage of its article-sized blocks.
     #[test]
     fn a_par3_plan_states_the_recovery_count_it_creates() {
         let root = tempfile::tempdir().unwrap();
@@ -238,9 +238,9 @@ mod tests {
         .unwrap();
         assert_eq!(plan.par2, None);
         let shape = plan.par3.clone().unwrap();
-        let par2 = weaver_posting::par2_shape(&sizes, MIN_ARTICLE_BYTES).unwrap();
-        let wanted =
-            (u64::from(par2.recovery_blocks) * par2.slice_bytes).div_ceil(MIN_ARTICLE_BYTES);
+        let wanted = (shape.input_blocks * u64::from(plan.settings.recovery_percent))
+            .div_ceil(100)
+            .max(1);
         assert_eq!(
             shape.recovery_blocks,
             wanted.div_ceil(shape.cohorts) * shape.cohorts

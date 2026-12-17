@@ -3378,10 +3378,6 @@ export const nextEn: LocaleDictionary = {
     "Choose between 1 and {{max}} different servers.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posting is off. Turn it on in Settings.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Give at least one newsgroup, for this job, its profile or your defaults.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Give a From address, for this job, its profile or your defaults.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3526,7 +3522,6 @@ export const nextEn: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "Waiting for the reply",
   "next.posting.stage.CHECK": "Checking",
   "next.posting.elapsed": "Elapsed",
-  "next.posting.firstRunTitle": "Before the first job",
   "next.posting.saveAsDefaults": "Save as my defaults",
   "next.posting.saveAsProfile": "Save as profile",
   "next.posting.savedDefaults": "Defaults saved.",
@@ -3615,6 +3610,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.field.check": "Check articles",
   "next.posting.field.checkDelayMs": "Check delay",
   "next.posting.field.recovery": "Recovery",
+  "next.posting.field.recoveryPercent": "Recovery %",
   "next.posting.field.packaging": "Packaging",
   "next.posting.field.compress": "Compress",
   "next.posting.field.laneCount": "Connections",
@@ -3624,6 +3620,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Default",
   "next.posting.everyConnection": "Every connection",
   "next.posting.notSet": "Not set",
+  "next.posting.randomFrom": "Random",
   "next.posting.inherit": "Inherit ({{value}})",
   "next.posting.on": "On",
   "next.posting.off": "Off",

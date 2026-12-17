@@ -5,9 +5,8 @@
 // recovery volume sizes.
 //
 // The slice is a whole number of articles, the smallest that keeps the set
-// at or under 4,000 input blocks. Recovery blocks follow ParPar's `-r1n*1.2`
-// curve, `ceil(1.2 * s / max(1, log2 s))` for `s` input blocks, computed in
-// integers so every platform gives the same count. Volumes hold 1, 2, 4, ...
+// at or under 4,000 input blocks. Recovery blocks are the job's recovery
+// percentage of the input blocks, rounded up, and at least one. Volumes hold 1, 2, 4, ...
 // blocks, the last holding the remainder.
 
 use thiserror::Error;
@@ -18,6 +17,10 @@ use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES, check_article_bytes}
 pub const TARGET_INPUT_BLOCKS: u64 = 4_000;
 // The most input blocks a set may have.
 pub const MAX_INPUT_BLOCKS: u64 = 32_768;
+// The recovery a job makes, as a percentage of its input blocks.
+pub const DEFAULT_RECOVERY_PERCENT: u32 = 15;
+pub const MIN_RECOVERY_PERCENT: u32 = 1;
+pub const MAX_RECOVERY_PERCENT: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Par2Shape {
@@ -45,7 +48,7 @@ pub enum Par2SizingError {
 }
 
 // Size the PAR2 set over files of `file_sizes` bytes, posted in articles of
-// `article_bytes`.
+// `article_bytes`, with `recovery_percent` of its input blocks in recovery.
 //
 // The slice multiple `k` is found by binary search between a bound from the
 // total bytes (the set can be no smaller than `total / slice` blocks) and the
@@ -54,7 +57,11 @@ pub enum Par2SizingError {
 //
 // When the files outnumber 4,000, no slice brings the set under it; the
 // slice is then the smallest that makes every file one block.
-pub fn par2_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par2Shape, Par2SizingError> {
+pub fn par2_shape(
+    file_sizes: &[u64],
+    article_bytes: u64,
+    recovery_percent: u32,
+) -> Result<Par2Shape, Par2SizingError> {
     check_article_bytes(article_bytes)
         .map_err(|_| Par2SizingError::ArticleBytes { article_bytes })?;
     if !article_bytes.is_multiple_of(4) {
@@ -97,7 +104,7 @@ pub fn par2_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par2Shape, P
         });
     }
     let input_blocks = blocks as u32;
-    let recovery_blocks = recovery_blocks(input_blocks);
+    let recovery_blocks = recovery_blocks(input_blocks, recovery_percent);
     Ok(Par2Shape {
         slice_bytes,
         input_blocks,
@@ -121,52 +128,10 @@ fn input_blocks(file_sizes: &[u64], slice: u128) -> u128 {
         .sum()
 }
 
-// `ceil(1.2 * s / max(1, log2 s))`, exactly.
-//
-// No floating point: `log2 s` is computed in fixed point with 62 fraction
-// bits by repeated squaring, every step rounding down, so the result `L`
-// satisfies `L <= log2 s < L + 8 * 2^-62`. The count is taken at both ends
-// of that interval in integer division; where the two agree (every `s` the
-// sizing can produce, checked by test) that is the exact count, and
-// otherwise the larger is used.
-pub fn recovery_blocks(input_blocks: u32) -> u32 {
-    let s = u128::from(input_blocks);
-    if s <= 2 {
-        // log2 s <= 1: ceil(6 * s / 5).
-        return (6 * s).div_ceil(5) as u32;
-    }
-    let (low, high) = log2_bounds(input_blocks);
-    let numerator = (6 * s) << LOG2_FRACTION_BITS;
-    let at_high = numerator.div_ceil(5 * high);
-    let at_low = numerator.div_ceil(5 * low);
-    debug_assert!(at_high <= at_low);
-    at_low as u32
-}
-
-const LOG2_FRACTION_BITS: u32 = 62;
-
-// `log2 x` in fixed point with `LOG2_FRACTION_BITS` fraction bits, as a
-// lower and an upper bound. Exact (equal bounds) for a power of two.
-fn log2_bounds(x: u32) -> (u128, u128) {
-    const F: u32 = LOG2_FRACTION_BITS;
-    let whole = 31 - x.leading_zeros();
-    let mut result = u128::from(whole) << F;
-    if x.is_power_of_two() {
-        return (result, result);
-    }
-    // x / 2^whole, in [1, 2).
-    let mut y = u128::from(x) << (F - whole);
-    let two = 2u128 << F;
-    for bit in 1..=F {
-        y = (y * y) >> F;
-        if y >= two {
-            y >>= 1;
-            result |= 1u128 << (F - bit);
-        }
-    }
-    // Each step's two truncations lose under 3 * 2^-62 of log2 in total,
-    // and the unread remainder is under 2^-62.
-    (result, result + 8)
+// `recovery_percent` of `input_blocks`, rounded up, and at least one.
+pub fn recovery_blocks(input_blocks: u32, recovery_percent: u32) -> u32 {
+    let blocks = (u64::from(input_blocks) * u64::from(recovery_percent)).div_ceil(100);
+    u32::try_from(blocks.max(1)).unwrap_or(u32::MAX)
 }
 
 pub(crate) fn volumes(recovery_blocks: u32) -> Vec<u32> {

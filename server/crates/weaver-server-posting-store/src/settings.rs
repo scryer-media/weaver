@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use weaver_posting::{
-    DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, IdentityPlan, JobSeed,
-    JobSettings, Obfuscation, Packaging, PostLimits, Recovery, SettingsError, SevenZSettings,
-    validate_settings,
+    DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, DEFAULT_RECOVERY_PERCENT,
+    IdentityPlan, JobSeed, JobSettings, Obfuscation, Packaging, PostLimits, Recovery,
+    SettingsError, SevenZSettings, validate_settings,
 };
 
 // The settings key the saved defaults are kept under.
@@ -29,6 +29,8 @@ pub const MAX_PROFILE_NAME_BYTES: usize = 128;
 // The built-in lane count: no cap of the job's own, so the connections of
 // the servers that may post bound it when a run starts.
 pub const BUILT_IN_LANES: usize = u32::MAX as usize;
+// The newsgroup a job posts to when no layer names one.
+pub const BUILT_IN_GROUP: &str = "alt.binaries.misc";
 // The most servers a profile or a job may choose: as many as Weaver takes.
 pub const MAX_CHOSEN_SERVERS: usize = 50;
 
@@ -114,6 +116,9 @@ pub struct PostingSettings {
     pub busy_retry_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoverySetting>,
+    // The recovery blocks of each set, as a percentage of its input blocks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_percent: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lane_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -265,7 +270,8 @@ pub struct Resolved<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSettings {
     pub groups: Resolved<Vec<String>>,
-    pub from: Resolved<String>,
+    // None: a From of the job's own, derived from its seed.
+    pub from: Resolved<Option<String>>,
     pub domain: Resolved<Option<String>>,
     pub obfuscation: Resolved<ObfuscationSetting>,
     pub article_bytes: Resolved<u64>,
@@ -280,18 +286,10 @@ pub struct ResolvedSettings {
     pub resends: Resolved<u32>,
     pub busy_retry_ms: Resolved<u64>,
     pub recovery: Resolved<RecoverySetting>,
+    pub recovery_percent: Resolved<u32>,
     pub lane_count: Resolved<u32>,
     pub packaging: Resolved<PackagingSetting>,
     pub compress: Resolved<bool>,
-}
-
-// Why a job's settings cannot resolve.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolveError {
-    #[error("no layer names a newsgroup: the job, its profile or the saved defaults must")]
-    NoGroups,
-    #[error("no layer names a From: the job, its profile or the saved defaults must")]
-    NoFrom,
 }
 
 fn pick<T: Clone>(
@@ -324,15 +322,13 @@ pub fn resolve(
     job: &PostingSettings,
     profile: &PostingSettings,
     defaults: &PostingSettings,
-) -> Result<ResolvedSettings, ResolveError> {
+) -> ResolvedSettings {
     let layers = [
         (job, Layer::Job),
         (profile, Layer::Profile),
         (defaults, Layer::Defaults),
     ];
     let limits = PostLimits::default();
-    let groups = pick(&layers, |s| s.groups.clone(), None).ok_or(ResolveError::NoGroups)?;
-    let from = pick(&layers, |s| s.from.clone(), None).ok_or(ResolveError::NoFrom)?;
     // Each `pick` below has a built-in value, so it always resolves.
     macro_rules! with_built_in {
         ($field:ident, $built_in:expr) => {
@@ -346,8 +342,12 @@ pub fn resolve(
         value: None,
         layer: Layer::BuiltIn,
     });
-    Ok(ResolvedSettings {
-        groups,
+    let from = pick(&layers, |s| s.from.clone().map(Some), Some(None)).unwrap_or(Resolved {
+        value: None,
+        layer: Layer::BuiltIn,
+    });
+    ResolvedSettings {
+        groups: with_built_in!(groups, vec![BUILT_IN_GROUP.to_owned()]),
         from,
         domain,
         obfuscation: with_built_in!(obfuscation, ObfuscationSetting::None),
@@ -363,27 +363,21 @@ pub fn resolve(
         resends: with_built_in!(resends, limits.resends),
         busy_retry_ms: with_built_in!(busy_retry_ms, millis(limits.busy_retry)),
         recovery: with_built_in!(recovery, RecoverySetting::Par2),
+        recovery_percent: with_built_in!(recovery_percent, DEFAULT_RECOVERY_PERCENT),
         lane_count: with_built_in!(lane_count, BUILT_IN_LANES as u32),
         packaging: with_built_in!(packaging, PackagingSetting::Direct),
         compress: with_built_in!(compress, false),
-    })
+    }
 }
 
 // Weaver's own value for every setting that has one, as `resolve` gives it
-// under empty layers. Newsgroups, From and the domain have none, and the lane
-// count has none to show: every connection is used.
+// under empty layers. The From and the domain have none: each job derives
+// its own. The lane count has none to show: every connection is used.
 pub fn built_in() -> PostingSettings {
-    let named = PostingSettings {
-        groups: Some(Vec::new()),
-        from: Some(String::new()),
-        ..PostingSettings::default()
-    };
     let empty = PostingSettings::default();
-    let Ok(resolved) = resolve(&named, &empty, &empty) else {
-        return empty;
-    };
+    let resolved = resolve(&empty, &empty, &empty);
     PostingSettings {
-        groups: None,
+        groups: Some(resolved.groups.value),
         from: None,
         domain: None,
         obfuscation: Some(resolved.obfuscation.value),
@@ -399,6 +393,7 @@ pub fn built_in() -> PostingSettings {
         resends: Some(resolved.resends.value),
         busy_retry_ms: Some(resolved.busy_retry_ms.value),
         recovery: Some(resolved.recovery.value),
+        recovery_percent: Some(resolved.recovery_percent.value),
         lane_count: None,
         packaging: Some(resolved.packaging.value),
         compress: Some(resolved.compress.value),
@@ -414,7 +409,11 @@ impl ResolvedSettings {
             identity: IdentityPlan {
                 seed,
                 obfuscation: self.obfuscation.value.into(),
-                from: self.from.value.clone(),
+                from: self
+                    .from
+                    .value
+                    .clone()
+                    .unwrap_or_else(|| IdentityPlan::random_from(seed)),
                 domain: self.domain.value.clone(),
             },
             groups: self.groups.value.clone(),
@@ -432,6 +431,7 @@ impl ResolvedSettings {
                 busy_retry: Duration::from_millis(self.busy_retry_ms.value),
             },
             recovery: self.recovery.value.into(),
+            recovery_percent: self.recovery_percent.value,
             // The service keeps a job's staging across a pause, a hold and
             // a restart, and deletes it when the job settles or goes.
             keep_staging: true,
@@ -450,16 +450,10 @@ impl ResolvedSettings {
 }
 
 // Whether the values `layer` sets can post, judged as the engine judges a
-// job's settings, with stand-ins for the groups and From it leaves unset.
+// job's settings.
 pub fn check_layer(layer: &PostingSettings) -> Result<(), SettingsError> {
-    let stand_in = PostingSettings {
-        groups: Some(vec!["alt.binaries.test".to_owned()]),
-        from: Some("poster@example.invalid".to_owned()),
-        ..PostingSettings::default()
-    };
-    let resolved = resolve(layer, &stand_in, &PostingSettings::default())
-        .expect("the stand-in names groups and a From");
-    validate_settings(&resolved.job_settings(JobSeed([0; 32]), 0))
+    let empty = PostingSettings::default();
+    validate_settings(&resolve(layer, &empty, &empty).job_settings(JobSeed([0; 32]), 0))
 }
 
 #[cfg(test)]
@@ -482,7 +476,7 @@ mod tests {
             from: Some("me@example.invalid".into()),
             ..PostingSettings::default()
         };
-        let resolved = resolve(&job, &profile, &defaults).unwrap();
+        let resolved = resolve(&job, &profile, &defaults);
         assert_eq!(resolved.article_bytes.value, 500_000);
         assert_eq!(resolved.article_bytes.layer, Layer::Job);
         assert_eq!(resolved.groups.value, vec!["alt.binaries.profile"]);
@@ -494,14 +488,30 @@ mod tests {
     }
 
     #[test]
-    fn groups_and_from_have_no_built_in_value() {
+    fn groups_and_from_have_built_in_values() {
         let empty = PostingSettings::default();
-        assert_eq!(resolve(&empty, &empty, &empty), Err(ResolveError::NoGroups));
-        let groups = PostingSettings {
-            groups: Some(vec!["alt.binaries.test".into()]),
+        let resolved = resolve(&empty, &empty, &empty);
+        assert_eq!(resolved.groups.value, vec![BUILT_IN_GROUP]);
+        assert_eq!(resolved.groups.layer, Layer::BuiltIn);
+        assert_eq!(resolved.from.value, None);
+        assert_eq!(resolved.from.layer, Layer::BuiltIn);
+        assert_eq!(resolved.recovery_percent.value, DEFAULT_RECOVERY_PERCENT);
+        // With no From set, each job posts under one of its own, the same
+        // for the same seed.
+        let one = resolved.job_settings(JobSeed([1; 32]), 0);
+        let again = resolved.job_settings(JobSeed([1; 32]), 0);
+        let other = resolved.job_settings(JobSeed([2; 32]), 0);
+        assert_eq!(one.identity.from, again.identity.from);
+        assert_ne!(one.identity.from, other.identity.from);
+        assert!(one.identity.from.contains('@'));
+        assert_eq!(validate_settings(&one), Ok(()));
+        // A From set by a layer is posted as it is.
+        let named = PostingSettings {
+            from: Some("me@example.invalid".into()),
             ..PostingSettings::default()
         };
-        assert_eq!(resolve(&groups, &empty, &empty), Err(ResolveError::NoFrom));
+        let set = resolve(&empty, &empty, &named).job_settings(JobSeed([1; 32]), 0);
+        assert_eq!(set.identity.from, "me@example.invalid");
     }
 
     #[test]
@@ -555,7 +565,7 @@ mod tests {
             ..PostingSettings::default()
         };
         let empty = PostingSettings::default();
-        let resolved = resolve(&base, &empty, &empty).unwrap();
+        let resolved = resolve(&base, &empty, &empty);
         assert_eq!(resolved.packaging.value, PackagingSetting::Direct);
         assert_eq!(
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
@@ -565,7 +575,7 @@ mod tests {
             packaging: Some(PackagingSetting::SevenZ),
             ..base.clone()
         };
-        let resolved = resolve(&job, &empty, &empty).unwrap();
+        let resolved = resolve(&job, &empty, &empty);
         assert_eq!(resolved.compress.layer, Layer::BuiltIn);
         assert_eq!(
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
@@ -575,7 +585,7 @@ mod tests {
             compress: Some(true),
             ..PostingSettings::default()
         };
-        let resolved = resolve(&job, &profile, &empty).unwrap();
+        let resolved = resolve(&job, &profile, &empty);
         assert_eq!(resolved.compress.layer, Layer::Profile);
         assert_eq!(
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
@@ -616,7 +626,7 @@ mod tests {
                 recovery: Some(setting),
                 ..base.clone()
             };
-            let resolved = resolve(&job, &empty, &empty).unwrap();
+            let resolved = resolve(&job, &empty, &empty);
             assert_eq!(resolved.job_settings(JobSeed([0; 32]), 0).recovery, engine);
             let layer = PostingSettings {
                 recovery: Some(setting),
@@ -629,32 +639,25 @@ mod tests {
         }
     }
 
-    // The built-in values are what a job that sets nothing but its
-    // newsgroups and From resolves to.
+    // The built-in values are what empty layers resolve to.
     #[test]
     fn built_in_values_are_what_empty_layers_resolve_to() {
-        let named = PostingSettings {
-            groups: Some(vec!["alt.binaries.test".into()]),
-            from: Some("poster@example.com".into()),
-            ..PostingSettings::default()
-        };
         let empty = PostingSettings::default();
-        let resolved = resolve(&named, &empty, &empty).unwrap();
+        let resolved = resolve(&empty, &empty, &empty);
         let built_in = built_in();
-        assert_eq!(built_in.groups, None);
+        assert_eq!(built_in.groups, Some(vec![BUILT_IN_GROUP.to_owned()]));
         assert_eq!(built_in.from, None);
         assert_eq!(built_in.domain, None);
         assert_eq!(built_in.lane_count, None);
         assert_eq!(built_in.article_bytes, Some(resolved.article_bytes.value));
         assert_eq!(built_in.check, Some(resolved.check.value));
         assert_eq!(built_in.recovery, Some(resolved.recovery.value));
+        assert_eq!(built_in.recovery_percent, Some(DEFAULT_RECOVERY_PERCENT));
         assert_eq!(built_in.packaging, Some(resolved.packaging.value));
-        // Under that layer the job still resolves to the same values.
-        let mut job = built_in.clone();
-        job.groups = named.groups.clone();
-        job.from = named.from.clone();
-        let over = resolve(&job, &empty, &empty).unwrap();
+        // Under that layer a job still resolves to the same values.
+        let over = resolve(&built_in, &empty, &empty);
         assert_eq!(over.article_bytes.value, resolved.article_bytes.value);
         assert_eq!(over.busy_retry_ms.value, resolved.busy_retry_ms.value);
+        assert_eq!(over.groups.value, resolved.groups.value);
     }
 }

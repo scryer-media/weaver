@@ -3419,10 +3419,6 @@ export const nextNb: LocaleDictionary = {
     "Velg mellom 1 og {{max}} forskjellige servere.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posting er slått av. Slå det på under Innstillinger.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Oppgi minst én nyhetsgruppe, for denne jobben, profilen dens eller standardverdiene dine.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Oppgi en From-adresse, for denne jobben, profilen dens eller standardverdiene dine.",
 
   // Posting
   "next.nav.upload": "Opplastinger",
@@ -3530,7 +3526,6 @@ export const nextNb: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Alle servertilkoblinger er i bruk; venter på en",
   "next.posting.elapsed": "Medgått tid",
-  "next.posting.firstRunTitle": "Før den første jobben",
   "next.posting.saveAsDefaults": "Lagre som mine standardverdier",
   "next.posting.saveAsProfile": "Lagre som profil",
   "next.posting.savedDefaults": "Standardverdiene er lagret.",
@@ -3587,6 +3582,7 @@ export const nextNb: LocaleDictionary = {
   "next.posting.field.check": "Kontroller artikler",
   "next.posting.field.checkDelayMs": "Forsinkelse før kontroll",
   "next.posting.field.recovery": "Gjenoppretting",
+  "next.posting.field.recoveryPercent": "Gjenoppretting %",
   "next.posting.field.packaging": "Pakking",
   "next.posting.field.compress": "Komprimer",
   "next.posting.field.laneCount": "Tilkoblinger",
@@ -3596,6 +3592,7 @@ export const nextNb: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Standard",
   "next.posting.everyConnection": "Alle tilkoblinger",
   "next.posting.notSet": "Ikke angitt",
+  "next.posting.randomFrom": "Tilfeldig",
   "next.posting.inherit": "Arv ({{value}})",
   "next.posting.on": "På",
   "next.posting.off": "Av",

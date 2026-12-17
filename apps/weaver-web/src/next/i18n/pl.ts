@@ -3584,10 +3584,6 @@ export const nextPl: LocaleDictionary = {
     "Wybierz od 1 do {{max}} różnych serwerów.",
   "next.posting.refusal.POSTING_DISABLED":
     "Publikowanie jest wyłączone. Włącz je w Ustawieniach.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Podaj co najmniej jedną grupę dyskusyjną dla tego zadania, jego profilu lub w ustawieniach domyślnych.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Podaj adres nadawcy (From) dla tego zadania, jego profilu lub w ustawieniach domyślnych.",
 
   // Posting
   "next.nav.upload": "Wysyłanie",
@@ -3695,7 +3691,6 @@ export const nextPl: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Wszystkie połączenia z serwerem są zajęte; oczekiwanie na wolne",
   "next.posting.elapsed": "Upłynęło",
-  "next.posting.firstRunTitle": "Przed pierwszym zadaniem",
   "next.posting.saveAsDefaults": "Zapisz jako moje domyślne",
   "next.posting.saveAsProfile": "Zapisz jako profil",
   "next.posting.savedDefaults": "Zapisano ustawienia domyślne.",
@@ -3757,6 +3752,7 @@ export const nextPl: LocaleDictionary = {
   "next.posting.field.check": "Sprawdzaj artykuły",
   "next.posting.field.checkDelayMs": "Opóźnienie sprawdzania",
   "next.posting.field.recovery": "Dane naprawcze",
+  "next.posting.field.recoveryPercent": "Odzyskiwanie %",
   "next.posting.field.packaging": "Pakowanie",
   "next.posting.field.compress": "Kompresja",
   "next.posting.field.laneCount": "Połączenia",
@@ -3766,6 +3762,7 @@ export const nextPl: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Domyślne",
   "next.posting.everyConnection": "Wszystkie połączenia",
   "next.posting.notSet": "Nie ustawiono",
+  "next.posting.randomFrom": "Losowy",
   "next.posting.inherit": "Dziedzicz ({{value}})",
   "next.posting.on": "Wł.",
   "next.posting.off": "Wył.",

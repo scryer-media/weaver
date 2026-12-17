@@ -3480,10 +3480,6 @@ export const nextNl: LocaleDictionary = {
     "Kies 1 tot {{max}} verschillende servers.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posten staat uit. Zet het aan in Instellingen.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Geef minstens één nieuwsgroep op, voor deze taak, het profiel ervan of je standaardwaarden.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Geef een From-adres op, voor deze taak, het profiel ervan of je standaardwaarden.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3591,7 +3587,6 @@ export const nextNl: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Alle serververbindingen zijn in gebruik; wacht op een vrije",
   "next.posting.elapsed": "Verstreken",
-  "next.posting.firstRunTitle": "Voor de eerste taak",
   "next.posting.saveAsDefaults": "Opslaan als mijn standaardwaarden",
   "next.posting.saveAsProfile": "Opslaan als profiel",
   "next.posting.savedDefaults": "Standaardwaarden opgeslagen.",
@@ -3649,6 +3644,7 @@ export const nextNl: LocaleDictionary = {
   "next.posting.field.check": "Artikelen controleren",
   "next.posting.field.checkDelayMs": "Wachttijd voor controle",
   "next.posting.field.recovery": "Herstel",
+  "next.posting.field.recoveryPercent": "Herstel %",
   "next.posting.field.packaging": "Verpakking",
   "next.posting.field.compress": "Comprimeren",
   "next.posting.field.laneCount": "Verbindingen",
@@ -3658,6 +3654,7 @@ export const nextNl: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Standaard",
   "next.posting.everyConnection": "Alle verbindingen",
   "next.posting.notSet": "Niet ingesteld",
+  "next.posting.randomFrom": "Willekeurig",
   "next.posting.inherit": "Overnemen ({{value}})",
   "next.posting.on": "Aan",
   "next.posting.off": "Uit",

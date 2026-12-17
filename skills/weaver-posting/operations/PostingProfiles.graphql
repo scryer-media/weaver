@@ -25,6 +25,7 @@ query PostingProfiles {
       resends
       busyRetryMs
       recovery
+      recoveryPercent
       laneCount
       packaging
       compress

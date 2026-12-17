@@ -160,8 +160,8 @@ impl PostingQuery {
     }
 
     /// Weaver's own posting values: what a setting no layer sets resolves
-    /// to. Newsgroups, From, the domain and the lane count are null: the
-    /// first three have none, and by default every connection is used.
+    /// to. From and the domain are null: each job derives its own. The lane
+    /// count is null: by default every connection is used.
     #[graphql(guard = "ReadGuard")]
     async fn posting_built_in(&self) -> PostingSettingsGql {
         weaver_server_core::posting::store::built_in().into()

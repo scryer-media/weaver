@@ -2679,7 +2679,18 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
             .job_settings(JobSeed([7; 32]), DATE.as_secs()),
     )
     .unwrap();
-    let saved = encode_plan(&plan).unwrap();
+    // Formats before 6 save no recovery percentage: its four bytes are
+    // found as the first that change with it.
+    let mut saved = encode_plan(&plan).unwrap();
+    let mut other = plan.clone();
+    other.settings.recovery_percent = plan.settings.recovery_percent % 100 + 1;
+    let changed = encode_plan(&other).unwrap();
+    let percent_at = saved
+        .iter()
+        .zip(&changed)
+        .position(|(a, b)| a != b)
+        .unwrap();
+    saved.drain(percent_at..percent_at + 4);
     assert_eq!(saved[6..14], [0; 8]);
     assert_eq!(saved[saved.len() - 4..], [0; 4]);
     let base = plan.base.to_str().unwrap();

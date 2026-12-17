@@ -3373,10 +3373,6 @@ export const nextKo: LocaleDictionary = {
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":
     "게시가 꺼져 있습니다. 설정에서 켜세요.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "이 작업, 그 프로필 또는 기본값에 뉴스그룹을 하나 이상 지정하세요.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "이 작업, 그 프로필 또는 기본값에 From 주소를 지정하세요.",
 
   // Posting
   "next.nav.upload": "업로드",
@@ -3517,7 +3513,6 @@ export const nextKo: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "응답 대기 중",
   "next.posting.stage.CHECK": "확인 중",
   "next.posting.elapsed": "경과 시간",
-  "next.posting.firstRunTitle": "첫 작업 전에",
   "next.posting.saveAsDefaults": "내 기본값으로 저장",
   "next.posting.saveAsProfile": "프로필로 저장",
   "next.posting.savedDefaults": "기본값을 저장했습니다.",
@@ -3561,6 +3556,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.field.check": "기사 확인",
   "next.posting.field.checkDelayMs": "확인 지연",
   "next.posting.field.recovery": "복구",
+  "next.posting.field.recoveryPercent": "복구 %",
   "next.posting.field.laneCount": "연결",
   "next.posting.layer.JOB": "이 작업에서 설정",
   "next.posting.layer.PROFILE": "프로필에서",
@@ -3568,6 +3564,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "기본값",
   "next.posting.everyConnection": "모든 연결",
   "next.posting.notSet": "설정 안 됨",
+  "next.posting.randomFrom": "무작위",
   "next.posting.inherit": "상속 ({{value}})",
   "next.posting.on": "켬",
   "next.posting.off": "끔",

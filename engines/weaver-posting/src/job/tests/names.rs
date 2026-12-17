@@ -469,7 +469,7 @@ fn a_flat_job_posts_every_name_as_it_is() {
     }
 }
 
-const FLAT_PAR2: [(&str, &str); 3] = [
+const FLAT_PAR2: [(&str, &str); 2] = [
     (
         "set.par2",
         "4af43232f3c5163eadce1db474081a6df64cedb08845f830950f7ba44736acb0",
@@ -477,10 +477,6 @@ const FLAT_PAR2: [(&str, &str); 3] = [
     (
         "set.vol0+1.par2",
         "2b20a719235547952a01e34358a09f2c854b441491b07fa42f87007af029777e",
-    ),
-    (
-        "set.vol1+2.par2",
-        "4af1a13d857255930bf5cd4e4f4f02d49ef5219c06096007804fa2a3967da591",
     ),
 ];
 

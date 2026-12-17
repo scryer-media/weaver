@@ -53,7 +53,7 @@ use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, W
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::names::{MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename, RenameReasons, Renames};
-use crate::par2_sizing::{MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
+use crate::par2_sizing::{DEFAULT_RECOVERY_PERCENT, MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
 use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape_for};
 use crate::walk::{FileTime, LeftOut, WalkedFile, check_name, duplicate_name};
 
@@ -67,9 +67,11 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // may be read from a path other than its name, saved as the platform's
 // bytes; the renames are listed first. A file has a set name, below the
 // root its input was picked from, and a posted name.
-pub const PLAN_FORMAT_VERSION: u16 = 5;
+// 6: the settings save the recovery percentage. An older plan reads as the
+// default; its recovery shapes are saved, so the plan posts as made.
+pub const PLAN_FORMAT_VERSION: u16 = 6;
 // The plan formats a saved plan is read in.
-pub const PLAN_FORMATS_READ: [u16; 3] = [3, 4, PLAN_FORMAT_VERSION];
+pub const PLAN_FORMATS_READ: [u16; 4] = [3, 4, 5, PLAN_FORMAT_VERSION];
 // Checkpoint 3: each file lists, by the server that accepted them, the
 // parts that still owe a check. A checkpoint 2 lists none: its checks go to
 // any server.
@@ -579,7 +581,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
             capacity_log2: input.u8()?,
         })
     })?;
-    let settings = read_settings(input)?;
+    let settings = read_settings(input, version)?;
     if par2.is_some() != settings.recovery.par2() || par3.is_some() != settings.recovery.par3() {
         return Err(ResumeError::Value("a recovery shape the job does not make"));
     }
@@ -731,6 +733,7 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
         Recovery::Par3 => 2,
         Recovery::Par2AndPar3 => 3,
     });
+    out.u32(settings.recovery_percent);
     out.u8(u8::from(settings.keep_staging));
     match settings.packaging {
         Packaging::Direct => out.u8(0),
@@ -741,7 +744,7 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
     }
 }
 
-fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
+fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, ResumeError> {
     let article_bytes = input.u64()?;
     let line_length = input.u32()? as usize;
     let seed = JobSeed(input.take(32)?.try_into().expect("32 bytes"));
@@ -774,6 +777,11 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         3 => Recovery::Par2AndPar3,
         _ => return Err(ResumeError::Value("a recovery kind")),
     };
+    let recovery_percent = if version >= 6 {
+        input.u32()?
+    } else {
+        DEFAULT_RECOVERY_PERCENT
+    };
     let keep_staging = input.flag()?;
     let packaging = match input.u8()? {
         0 => Packaging::Direct,
@@ -798,6 +806,7 @@ fn read_settings(input: &mut Reader<'_>) -> Result<JobSettings, ResumeError> {
         check_delay,
         limits,
         recovery,
+        recovery_percent,
         keep_staging,
         packaging,
     };

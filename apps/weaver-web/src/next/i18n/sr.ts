@@ -3463,10 +3463,6 @@ export const nextSr: LocaleDictionary = {
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":
     "Објављивање је искључено. Укључите га у подешавањима.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Наведите бар једну дискусиону групу, за овај посао, његов профил или ваша подразумевана подешавања.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Наведите From адресу, за овај посао, његов профил или ваша подразумевана подешавања.",
 
   // Posting
   "next.nav.upload": "Отпремање",
@@ -3574,7 +3570,6 @@ export const nextSr: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Све везе са сервером су заузете; чека се слободна",
   "next.posting.elapsed": "Протекло",
-  "next.posting.firstRunTitle": "Пре првог посла",
   "next.posting.saveAsDefaults": "Сачувај као моја подразумевана подешавања",
   "next.posting.saveAsProfile": "Сачувај као профил",
   "next.posting.savedDefaults": "Подразумевана подешавања су сачувана.",
@@ -3633,6 +3628,7 @@ export const nextSr: LocaleDictionary = {
   "next.posting.field.check": "Провери чланке",
   "next.posting.field.checkDelayMs": "Кашњење провере",
   "next.posting.field.recovery": "Опоравак",
+  "next.posting.field.recoveryPercent": "Опоравак %",
   "next.posting.field.packaging": "Паковање",
   "next.posting.field.compress": "Компресуј",
   "next.posting.field.laneCount": "Везе",
@@ -3642,6 +3638,7 @@ export const nextSr: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Подразумевано",
   "next.posting.everyConnection": "Све везе",
   "next.posting.notSet": "Није подешено",
+  "next.posting.randomFrom": "Насумично",
   "next.posting.inherit": "Наследи ({{value}})",
   "next.posting.on": "Укључено",
   "next.posting.off": "Искључено",

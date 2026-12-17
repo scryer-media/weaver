@@ -3457,10 +3457,6 @@ export const nextCs: LocaleDictionary = {
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":
     "Publikování je vypnuté. Zapněte je v Nastavení.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Zadejte alespoň jednu diskusní skupinu, pro tuto úlohu, její profil nebo své výchozí hodnoty.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Zadejte adresu From, pro tuto úlohu, její profil nebo své výchozí hodnoty.",
 
   // Posting
   "next.nav.upload": "Odesílání",
@@ -3569,7 +3565,6 @@ export const nextCs: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Všechna připojení k serveru se používají; čeká se na volné",
   "next.posting.elapsed": "Uplynulo",
-  "next.posting.firstRunTitle": "Před první úlohou",
   "next.posting.saveAsDefaults": "Uložit jako mé výchozí hodnoty",
   "next.posting.saveAsProfile": "Uložit jako profil",
   "next.posting.savedDefaults": "Výchozí hodnoty uloženy.",
@@ -3628,6 +3623,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.field.check": "Kontrolovat články",
   "next.posting.field.checkDelayMs": "Zpoždění kontroly",
   "next.posting.field.recovery": "Obnova",
+  "next.posting.field.recoveryPercent": "Obnova %",
   "next.posting.field.packaging": "Balení",
   "next.posting.field.compress": "Komprimovat",
   "next.posting.field.laneCount": "Připojení",
@@ -3637,6 +3633,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Výchozí",
   "next.posting.everyConnection": "Všechna připojení",
   "next.posting.notSet": "Nenastaveno",
+  "next.posting.randomFrom": "Náhodný",
   "next.posting.inherit": "Zdědit ({{value}})",
   "next.posting.on": "Zapnuto",
   "next.posting.off": "Vypnuto",

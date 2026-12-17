@@ -3477,10 +3477,6 @@ export const nextPt: LocaleDictionary = {
     "Escolha entre 1 e {{max}} servidores diferentes.",
   "next.posting.refusal.POSTING_DISABLED":
     "A publicação está desligada. Ligue-a nas Definições.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Indique pelo menos um newsgroup, para esta tarefa, o seu perfil ou as suas predefinições.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Indique um endereço From, para esta tarefa, o seu perfil ou as suas predefinições.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3629,7 +3625,6 @@ export const nextPt: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "A aguardar a resposta",
   "next.posting.stage.CHECK": "A verificar",
   "next.posting.elapsed": "Decorrido",
-  "next.posting.firstRunTitle": "Antes da primeira tarefa",
   "next.posting.saveAsDefaults": "Guardar como as minhas predefinições",
   "next.posting.saveAsProfile": "Guardar como perfil",
   "next.posting.savedDefaults": "Predefinições guardadas.",
@@ -3674,6 +3669,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.field.check": "Verificar artigos",
   "next.posting.field.checkDelayMs": "Atraso da verificação",
   "next.posting.field.recovery": "Recuperação",
+  "next.posting.field.recoveryPercent": "Recuperação %",
   "next.posting.field.laneCount": "Ligações",
   "next.posting.layer.JOB": "Definido para esta tarefa",
   "next.posting.layer.PROFILE": "Do perfil",
@@ -3681,6 +3677,7 @@ export const nextPt: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Predefinição",
   "next.posting.everyConnection": "Todas as ligações",
   "next.posting.notSet": "Não definido",
+  "next.posting.randomFrom": "Aleatório",
   "next.posting.inherit": "Herdar ({{value}})",
   "next.posting.on": "Ligado",
   "next.posting.off": "Desligado",

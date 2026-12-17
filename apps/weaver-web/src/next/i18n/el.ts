@@ -3540,10 +3540,6 @@ export const nextEl: LocaleDictionary = {
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":
     "Η δημοσίευση είναι απενεργοποιημένη. Ενεργοποιήστε τη στις Ρυθμίσεις.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Δώστε τουλάχιστον μία ομάδα ειδήσεων, για αυτή την εργασία, το προφίλ της ή τις προεπιλογές σας.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Δώστε διεύθυνση From, για αυτή την εργασία, το προφίλ της ή τις προεπιλογές σας.",
 
   // Posting
   "next.nav.upload": "Αποστολές",
@@ -3656,7 +3652,6 @@ export const nextEl: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Όλες οι συνδέσεις του διακομιστή είναι σε χρήση· αναμονή για μία",
   "next.posting.elapsed": "Χρόνος που πέρασε",
-  "next.posting.firstRunTitle": "Πριν από την πρώτη εργασία",
   "next.posting.saveAsDefaults": "Αποθήκευση ως προεπιλογές μου",
   "next.posting.saveAsProfile": "Αποθήκευση ως προφίλ",
   "next.posting.savedDefaults": "Οι προεπιλογές αποθηκεύτηκαν.",
@@ -3715,6 +3710,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.field.check": "Έλεγχος άρθρων",
   "next.posting.field.checkDelayMs": "Καθυστέρηση ελέγχου",
   "next.posting.field.recovery": "Ανάκτηση",
+  "next.posting.field.recoveryPercent": "Ανάκτηση %",
   "next.posting.field.packaging": "Συσκευασία",
   "next.posting.field.compress": "Συμπίεση",
   "next.posting.field.laneCount": "Συνδέσεις",
@@ -3724,6 +3720,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Προεπιλογή",
   "next.posting.everyConnection": "Όλες οι συνδέσεις",
   "next.posting.notSet": "Δεν έχει οριστεί",
+  "next.posting.randomFrom": "Τυχαίο",
   "next.posting.inherit": "Κληρονομείται ({{value}})",
   "next.posting.on": "Ενεργό",
   "next.posting.off": "Ανενεργό",

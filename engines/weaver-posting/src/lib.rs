@@ -64,7 +64,8 @@ pub use names::{
     RenameReason, RenameReasons, Renames,
 };
 pub use par2_sizing::{
-    MAX_INPUT_BLOCKS, Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
+    DEFAULT_RECOVERY_PERCENT, MAX_INPUT_BLOCKS, MAX_RECOVERY_PERCENT, MIN_RECOVERY_PERCENT,
+    Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
 pub use par3_sizing::{
     Par3Shape, Par3SizingError, par3_file_sizes, par3_input_blocks, par3_metadata_bound,

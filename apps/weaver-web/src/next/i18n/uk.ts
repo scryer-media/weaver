@@ -3569,10 +3569,6 @@ export const nextUk: LocaleDictionary = {
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":
     "Публікацію вимкнено. Увімкніть її в налаштуваннях.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Вкажіть принаймні одну групу новин для цього завдання, його профілю або у ваших типових значеннях.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Вкажіть адресу From для цього завдання, його профілю або у ваших типових значеннях.",
 
   // Posting
   "next.nav.upload": "Відвантаження",
@@ -3680,7 +3676,6 @@ export const nextUk: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Усі з'єднання із сервером зайняті; очікування вільного",
   "next.posting.elapsed": "Минуло",
-  "next.posting.firstRunTitle": "Перед першим завданням",
   "next.posting.saveAsDefaults": "Зберегти як мої типові значення",
   "next.posting.saveAsProfile": "Зберегти як профіль",
   "next.posting.savedDefaults": "Типові значення збережено.",
@@ -3741,6 +3736,7 @@ export const nextUk: LocaleDictionary = {
   "next.posting.field.check": "Перевіряти статті",
   "next.posting.field.checkDelayMs": "Затримка перевірки",
   "next.posting.field.recovery": "Відновлення",
+  "next.posting.field.recoveryPercent": "Відновлення %",
   "next.posting.field.packaging": "Пакування",
   "next.posting.field.compress": "Стискати",
   "next.posting.field.laneCount": "З'єднання",
@@ -3750,6 +3746,7 @@ export const nextUk: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "За замовчуванням",
   "next.posting.everyConnection": "Усі з'єднання",
   "next.posting.notSet": "Не задано",
+  "next.posting.randomFrom": "Випадковий",
   "next.posting.inherit": "Успадкувати ({{value}})",
   "next.posting.on": "Увімк.",
   "next.posting.off": "Вимк.",

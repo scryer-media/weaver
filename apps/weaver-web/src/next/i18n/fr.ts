@@ -3514,10 +3514,6 @@ export const nextFr: LocaleDictionary = {
     "Choisissez entre 1 et {{max}} serveurs différents.",
   "next.posting.refusal.POSTING_DISABLED":
     "La publication est désactivée. Activez-la dans les paramètres.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Indiquez au moins un groupe de discussion, pour cette tâche, son profil ou vos valeurs par défaut.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Indiquez une adresse From, pour cette tâche, son profil ou vos valeurs par défaut.",
 
   // Posting
   "next.nav.upload": "Téléversements",
@@ -3667,7 +3663,6 @@ export const nextFr: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "Attente de la réponse",
   "next.posting.stage.CHECK": "Vérification",
   "next.posting.elapsed": "Écoulé",
-  "next.posting.firstRunTitle": "Avant la première tâche",
   "next.posting.saveAsDefaults": "Enregistrer comme mes valeurs par défaut",
   "next.posting.saveAsProfile": "Enregistrer comme profil",
   "next.posting.savedDefaults": "Valeurs par défaut enregistrées.",
@@ -3713,6 +3708,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.field.check": "Vérifier les articles",
   "next.posting.field.checkDelayMs": "Délai de vérification",
   "next.posting.field.recovery": "Récupération",
+  "next.posting.field.recoveryPercent": "Récupération %",
   "next.posting.field.laneCount": "Connexions",
   "next.posting.layer.JOB": "Fixé pour cette tâche",
   "next.posting.layer.PROFILE": "Du profil",
@@ -3720,6 +3716,7 @@ export const nextFr: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Par défaut",
   "next.posting.everyConnection": "Toutes les connexions",
   "next.posting.notSet": "Non défini",
+  "next.posting.randomFrom": "Aléatoire",
   "next.posting.inherit": "Hériter ({{value}})",
   "next.posting.on": "Activé",
   "next.posting.off": "Désactivé",

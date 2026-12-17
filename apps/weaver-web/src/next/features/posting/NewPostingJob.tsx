@@ -32,9 +32,6 @@ import {
   jobInput,
   layerInput,
   layerOf,
-  missingRequired,
-  needsFirstRun,
-  parseGroups,
   planEmptyText,
   planFoldersText,
   recoveryShare,
@@ -112,104 +109,6 @@ function recoveryNote(
   return share === null
     ? t("next.posting.planRecoveryNoteBare")
     : t("next.posting.planRecoveryNote", { share });
-}
-
-/**
- * Asked before anything else while no layer names newsgroups and a From: a
- * job is refused without them. What is typed here is the job's own value,
- * and a key that may save the defaults is offered to keep it as them.
- */
-function FirstRun({
-  value,
-  onChange,
-  defaults,
-  admin,
-  onSaved,
-}: {
-  value: PostingSettingsLayer;
-  onChange: (next: PostingSettingsLayer) => void;
-  defaults: PostingSettingsLayer | null;
-  admin: boolean;
-  onSaved: () => void;
-}) {
-  const t = useTranslate();
-  // Newsgroups are typed as a list; the text is kept as typed between changes.
-  const [groupsText, setGroupsText] = useState(value.groups?.join(", ") ?? "");
-  const groupsShown =
-    parseGroups(groupsText).join(",") === (value.groups ?? []).join(",")
-      ? groupsText
-      : (value.groups?.join(", ") ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [{ fetching }, saveDefaults] = useMutation(
-    SAVE_POSTING_DEFAULTS_MUTATION,
-  );
-  const groups = value.groups ?? [];
-  const from = value.from ?? "";
-  const ready = groups.length > 0 && from.trim() !== "";
-  const fields: FieldSpec[] = [
-    {
-      id: "posting-first-groups",
-      label: t("next.posting.field.groups"),
-      control: {
-        kind: "text",
-        value: groupsShown,
-        onChange: (next) => {
-          setGroupsText(next);
-          const parsed = parseGroups(next);
-          onChange({ ...value, groups: parsed.length ? parsed : null });
-        },
-      },
-    },
-    {
-      id: "posting-first-from",
-      label: t("next.posting.field.from"),
-      control: {
-        kind: "text",
-        value: from,
-        onChange: (next) =>
-          onChange({ ...value, from: next.trim() === "" ? null : next }),
-      },
-    },
-  ];
-  const save = async () => {
-    setError(null);
-    const result = await saveDefaults({
-      settings: {
-        ...layerInput(defaults ?? EMPTY_LAYER),
-        groups,
-        from: from.trim(),
-      },
-    });
-    if (result.error) {
-      setError(postingRefusal(t, result.error));
-      return;
-    }
-    // Kept as the defaults now, so the job takes them from there.
-    onChange({ ...value, groups: null, from: null });
-    onSaved();
-  };
-  return (
-    <DetailBlock title={t("next.posting.firstRunTitle")}>
-      <FieldRows fields={fields} />
-      {error ? (
-        <p role="alert" className="pt-3 text-[12.5px] text-wv-error-text">
-          {error}
-        </p>
-      ) : null}
-      {admin ? (
-        <div className="flex justify-end pt-3">
-          <PrimaryButton
-            icon="save"
-            disabled={!ready || fetching}
-            onClick={() => void save()}
-            testId={postingIds.firstRunSave}
-          >
-            {t("next.posting.saveAsDefaults")}
-          </PrimaryButton>
-        </div>
-      ) : null}
-    </DetailBlock>
-  );
 }
 
 /**
@@ -329,7 +228,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;
-  const missing = missingRequired(draft.overrides, profile, defaults);
   const canPlan = !busy && fieldsValid && draftReady(draft);
   const jobFields: FieldSpec[] = [
     {
@@ -453,20 +351,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      {needsFirstRun(
-        defaults,
-        profiles.map((entry) => entry.layer),
-      ) ? (
-        <FirstRun
-          value={draft.overrides}
-          onChange={(overrides) => change({ overrides })}
-          defaults={defaults}
-          admin={admin}
-          onSaved={() =>
-            void reexecuteLayers({ requestPolicy: "network-only" })
-          }
-        />
-      ) : null}
       <DetailBlock title={t("next.posting.newJob")}>
         <FieldRows fields={jobFields} />
       </DetailBlock>
@@ -560,22 +444,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           {notice}
         </p>
       ) : null}
-      {missing.length > 0 ? (
-        <p
-          role="status"
-          className="border-b border-wv-hairline px-4 py-3 text-[12.5px] text-wv-muted sm:px-[22px]"
-        >
-          {missing
-            .map((field) =>
-              t(
-                field === "groups"
-                  ? "next.posting.refusal.POSTING_NO_GROUPS"
-                  : "next.posting.refusal.POSTING_NO_FROM",
-              ),
-            )
-            .join(" ")}
-        </p>
-      ) : null}
       <div className="flex flex-wrap justify-end gap-2 px-4 py-4 sm:px-[22px]">
         {admin && adjusted ? (
           <>
@@ -607,7 +475,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
         </SecondaryButton>
         <PrimaryButton
           icon="go"
-          disabled={!canPlan || missing.length > 0}
+          disabled={!canPlan}
           onClick={() => void start()}
           testId={postingIds.start}
         >

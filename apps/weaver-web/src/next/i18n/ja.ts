@@ -3451,10 +3451,6 @@ export const nextJa: LocaleDictionary = {
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":
     "投稿はオフです。設定でオンにしてください。",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "このジョブ、そのプロファイル、または既定値でニュースグループを 1 つ以上指定してください。",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "このジョブ、そのプロファイル、または既定値で From アドレスを指定してください。",
 
   // Posting
   "next.nav.upload": "アップロード",
@@ -3601,7 +3597,6 @@ export const nextJa: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "応答を待機中",
   "next.posting.stage.CHECK": "確認中",
   "next.posting.elapsed": "経過時間",
-  "next.posting.firstRunTitle": "最初のジョブの前に",
   "next.posting.saveAsDefaults": "既定値として保存",
   "next.posting.saveAsProfile": "プロファイルとして保存",
   "next.posting.savedDefaults": "既定値を保存しました。",
@@ -3646,6 +3641,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.field.check": "記事を確認",
   "next.posting.field.checkDelayMs": "確認の遅延",
   "next.posting.field.recovery": "リカバリー",
+  "next.posting.field.recoveryPercent": "リカバリー %",
   "next.posting.field.laneCount": "接続数",
   "next.posting.layer.JOB": "このジョブで設定",
   "next.posting.layer.PROFILE": "プロファイルから",
@@ -3653,6 +3649,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "既定",
   "next.posting.everyConnection": "すべての接続",
   "next.posting.notSet": "未設定",
+  "next.posting.randomFrom": "ランダム",
   "next.posting.inherit": "引き継ぐ（{{value}}）",
   "next.posting.on": "オン",
   "next.posting.off": "オフ",

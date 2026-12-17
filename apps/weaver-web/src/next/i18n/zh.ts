@@ -3180,10 +3180,6 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "请选择 1 到 {{max}} 台不同的服务器。",
   "next.posting.refusal.POSTING_DISABLED": "发帖已关闭。请在设置中开启。",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "请为此任务、其配置文件或你的默认值指定至少一个新闻组。",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "请为此任务、其配置文件或你的默认值指定 From 地址。",
 
   // Posting
   "next.nav.upload": "上传",
@@ -3318,7 +3314,6 @@ export const nextZh: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "正在等待回复",
   "next.posting.stage.CHECK": "正在检查",
   "next.posting.elapsed": "已用时间",
-  "next.posting.firstRunTitle": "第一个任务之前",
   "next.posting.saveAsDefaults": "保存为我的默认值",
   "next.posting.saveAsProfile": "保存为配置文件",
   "next.posting.savedDefaults": "默认值已保存。",
@@ -3362,6 +3357,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.field.check": "检查文章",
   "next.posting.field.checkDelayMs": "检查延迟",
   "next.posting.field.recovery": "恢复",
+  "next.posting.field.recoveryPercent": "恢复 %",
   "next.posting.field.laneCount": "连接数",
   "next.posting.layer.JOB": "为此任务设置",
   "next.posting.layer.PROFILE": "来自配置文件",
@@ -3369,6 +3365,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "默认",
   "next.posting.everyConnection": "所有连接",
   "next.posting.notSet": "未设置",
+  "next.posting.randomFrom": "随机",
   "next.posting.inherit": "继承（{{value}}）",
   "next.posting.on": "开",
   "next.posting.off": "关",

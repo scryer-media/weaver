@@ -132,7 +132,18 @@ export function LayerFields({
   const patch = (field: PostingField, next: unknown) =>
     onChange({ ...value, [field]: next });
 
-  const fields: FieldSpec[] = POSTING_FIELDS.map((field) => {
+  // The recovery the job takes; a job with none has no percentage to set.
+  const recovery =
+    value.recovery ??
+    inheritedValue("recovery", profile, defaults) ??
+    resolved?.recovery ??
+    builtIn?.recovery ??
+    null;
+  const offered = POSTING_FIELDS.filter(
+    (field) => field !== "recoveryPercent" || recovery !== "NONE",
+  );
+
+  const fields: FieldSpec[] = offered.map((field) => {
     const layer = fieldLayer(field, value, profile, defaults);
     // What the field gives while this layer leaves it unset.
     const below =
@@ -143,7 +154,9 @@ export function LayerFields({
         ? null
         : field === "laneCount"
           ? t("next.posting.everyConnection")
-          : t("next.posting.notSet"));
+          : field === "from"
+            ? t("next.posting.randomFrom")
+            : t("next.posting.notSet"));
     const layerName = t(`next.posting.layer.${layer}`);
     // Under the field: where its value comes from, and the value when it is
     // not the one typed or chosen here.

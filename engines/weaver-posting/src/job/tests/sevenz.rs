@@ -124,7 +124,14 @@ fn a_sevenz_plan_names_its_archive_and_decides_each_member() {
     assert!(archive.estimate_bytes > payload);
     assert_eq!(
         stored.par2,
-        Some(par2_shape(&[archive.estimate_bytes], MIN_ARTICLE_BYTES).unwrap())
+        Some(
+            par2_shape(
+                &[archive.estimate_bytes],
+                MIN_ARTICLE_BYTES,
+                DEFAULT_RECOVERY_PERCENT
+            )
+            .unwrap()
+        )
     );
     assert_eq!(stored.lzma2_memory_bytes(), None);
 

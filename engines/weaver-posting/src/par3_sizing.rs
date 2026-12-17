@@ -8,10 +8,8 @@
 // the block against. The input blocks are counted as `par3-rs` lays the
 // files out with no deduplication: every whole block, and each file's tail
 // packed behind an earlier tail with room for it, a tail under 40 bytes
-// taking no block. The recovery is the bytes the PAR2 shape of the same
-// files and article size gives (its recovery blocks times its slice),
-// whether or not the job makes PAR2, in blocks rounded up
-// (`par3_recovery_blocks`). That count is then completed to whole rows of
+// taking no block. The recovery is the job's recovery percentage of the
+// input blocks, rounded up, and at least one (`recovery_blocks`). That count is then completed to whole rows of
 // the FFT geometry `par3-rs` resolves for it (`fft_geometry_for`). That
 // geometry is saved with the plan and handed to `par3-rs` as given, so the
 // count and names planned are the ones written, even over a 7z archive
@@ -23,7 +21,6 @@ use par3_rs::fft::FftGeometry;
 use thiserror::Error;
 
 use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES, check_article_bytes};
-use crate::par2_sizing::{par2_shape, recovery_blocks};
 
 // A tail shorter than this is stored in its file's description, not in a
 // block.
@@ -189,8 +186,12 @@ pub fn par3_peak_bytes(shape: &Par3Shape, sizes: &[u64]) -> u64 {
 }
 
 // Size the PAR3 set over files of `file_sizes` bytes, posted in articles of
-// `article_bytes`.
-pub fn par3_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par3Shape, Par3SizingError> {
+// `article_bytes`, with `recovery_percent` of its input blocks in recovery.
+pub fn par3_shape(
+    file_sizes: &[u64],
+    article_bytes: u64,
+    recovery_percent: u32,
+) -> Result<Par3Shape, Par3SizingError> {
     check_article_bytes(article_bytes)
         .map_err(|_| Par3SizingError::ArticleBytes { article_bytes })?;
     let input_blocks = par3_input_blocks(file_sizes, article_bytes);
@@ -200,34 +201,15 @@ pub fn par3_shape(file_sizes: &[u64], article_bytes: u64) -> Result<Par3Shape, P
     par3_shape_for(
         article_bytes,
         input_blocks,
-        par3_recovery_blocks(file_sizes, article_bytes, input_blocks)?,
+        par3_recovery_blocks(input_blocks, recovery_percent),
     )
 }
 
-// The recovery blocks a PAR3 set of `input_blocks` article-sized blocks over
-// files of `file_sizes` bytes asks for, before they are completed to whole
-// rows: the PAR2 shape's recovery bytes for the same files and article size,
-// divided by the article size and rounded up. Where the PAR2 shape is
-// refused (more input blocks than a PAR2 set may have, or an article size
-// that is not a multiple of 4), there are no PAR2 bytes to match, and the
-// count is the PAR2 curve over the PAR3 set's own input blocks.
-pub(crate) fn par3_recovery_blocks(
-    file_sizes: &[u64],
-    article_bytes: u64,
-    input_blocks: u64,
-) -> Result<u64, Par3SizingError> {
-    match par2_shape(file_sizes, article_bytes) {
-        Ok(par2) => {
-            let bytes = u128::from(par2.recovery_blocks) * u128::from(par2.slice_bytes);
-            let blocks = bytes.div_ceil(u128::from(article_bytes.max(1)));
-            Ok(u64::try_from(blocks).unwrap_or(u64::MAX))
-        }
-        Err(_) => {
-            let curve_input = u32::try_from(input_blocks)
-                .map_err(|_| Par3SizingError::TooManyInputBlocks { input_blocks })?;
-            Ok(u64::from(recovery_blocks(curve_input)))
-        }
-    }
+// `recovery_percent` of `input_blocks`, rounded up, and at least one,
+// before the count is completed to whole rows.
+pub(crate) fn par3_recovery_blocks(input_blocks: u64, recovery_percent: u32) -> u64 {
+    let blocks = u128::from(input_blocks) * u128::from(recovery_percent);
+    u64::try_from(blocks.div_ceil(100).max(1)).unwrap_or(u64::MAX)
 }
 
 // The shape of a set of `input_blocks` blocks of `block_bytes` asking for

@@ -30,7 +30,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore, ResolveError,
+    JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
     ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError, UploadCounters,
     UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
@@ -173,8 +173,6 @@ pub enum PostingError {
     Disabled,
     #[error("this server has no uploads")]
     Unavailable,
-    #[error(transparent)]
-    Resolve(#[from] ResolveError),
     #[error("{0}")]
     SettingsInvalid(String),
     #[error("{0}")]
@@ -207,8 +205,6 @@ impl PostingError {
         Some(match self {
             Self::Disabled => codes::POSTING_DISABLED,
             Self::Unavailable => UPLOADS_UNAVAILABLE,
-            Self::Resolve(ResolveError::NoGroups) => codes::POSTING_NO_GROUPS,
-            Self::Resolve(ResolveError::NoFrom) => codes::POSTING_NO_FROM,
             Self::SettingsInvalid(_) => codes::POSTING_SETTINGS_INVALID,
             Self::PlanInvalid(_) => codes::POSTING_PLAN_INVALID,
             Self::ProfileNotFound(_) => codes::POSTING_PROFILE_NOT_FOUND,
@@ -1098,7 +1094,7 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingErr
     check_known(inner, &servers)?;
     let defaults = inner.store.defaults()?;
     Ok(Chosen {
-        settings: resolve(&request.overrides, &profile, &defaults)?,
+        settings: resolve(&request.overrides, &profile, &defaults),
         servers,
     })
 }

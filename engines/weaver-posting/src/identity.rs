@@ -85,6 +85,8 @@ enum Purpose {
     Subject,
     FromLocal,
     FromDomain,
+    JobFromLocal,
+    JobFromDomain,
 }
 
 impl Purpose {
@@ -97,11 +99,34 @@ impl Purpose {
             Self::Subject => b"subject",
             Self::FromLocal => b"from-local",
             Self::FromDomain => b"from-domain",
+            Self::JobFromLocal => b"job-from-local",
+            Self::JobFromDomain => b"job-from-domain",
         }
     }
 }
 
 impl IdentityPlan {
+    // A From of the job's own, derived from `seed`: the same for every
+    // article of the job and on every resume.
+    pub fn random_from(seed: JobSeed) -> String {
+        let plan = Self {
+            seed,
+            obfuscation: Obfuscation::None,
+            from: String::new(),
+            domain: None,
+        };
+        format!(
+            "{}@{}",
+            plan.derive_text(
+                Purpose::JobFromLocal,
+                Coordinates::JOB,
+                LOWER,
+                FROM_LOCAL_LETTERS
+            ),
+            plan.domain_for(Purpose::JobFromDomain, Coordinates::JOB)
+        )
+    }
+
     // The identity of 0-based part `part_index` of `file`, on its
     // `attempt`th try.
     pub fn article(&self, file: &FileRef, part_index: u32, attempt: u32) -> ArticleIdentity {

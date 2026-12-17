@@ -3486,10 +3486,6 @@ export const nextEs: LocaleDictionary = {
     "Elige entre 1 y {{max}} servidores distintos.",
   "next.posting.refusal.POSTING_DISABLED":
     "La publicación está desactivada. Actívala en Ajustes.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Indica al menos un grupo de noticias, para este trabajo, su perfil o tus valores predeterminados.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Indica una dirección From, para este trabajo, su perfil o tus valores predeterminados.",
 
   // Posting
   "next.nav.upload": "Subidas",
@@ -3637,7 +3633,6 @@ export const nextEs: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "Esperando la respuesta",
   "next.posting.stage.CHECK": "Comprobando",
   "next.posting.elapsed": "Transcurrido",
-  "next.posting.firstRunTitle": "Antes del primer trabajo",
   "next.posting.saveAsDefaults": "Guardar como mis predeterminados",
   "next.posting.saveAsProfile": "Guardar como perfil",
   "next.posting.savedDefaults": "Predeterminados guardados.",
@@ -3683,6 +3678,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.field.check": "Comprobar artículos",
   "next.posting.field.checkDelayMs": "Retraso de comprobación",
   "next.posting.field.recovery": "Recuperación",
+  "next.posting.field.recoveryPercent": "Recuperación %",
   "next.posting.field.laneCount": "Conexiones",
   "next.posting.layer.JOB": "Fijado para este trabajo",
   "next.posting.layer.PROFILE": "Del perfil",
@@ -3690,6 +3686,7 @@ export const nextEs: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Predeterminado",
   "next.posting.everyConnection": "Todas las conexiones",
   "next.posting.notSet": "Sin definir",
+  "next.posting.randomFrom": "Aleatorio",
   "next.posting.inherit": "Heredar ({{value}})",
   "next.posting.on": "Activado",
   "next.posting.off": "Desactivado",

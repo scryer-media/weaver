@@ -33,6 +33,7 @@ const POSTING_SETTINGS_FIELDS = `
     check
     checkDelayMs
     recovery
+    recoveryPercent
     packaging
     compress
     laneCount

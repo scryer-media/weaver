@@ -22,7 +22,6 @@ import {
   jobInput,
   layerInput,
   layerOf,
-  needsFirstRun,
   postingRemovable,
   postingResumable,
   type PostingSettingsLayer,
@@ -128,22 +127,6 @@ test("a field's layer is the job's, then the profile's, then the defaults'", () 
   assert.equal(
     fieldLayer("groups", layer({ groups: [] }), null, null),
     "BUILT_IN",
-  );
-});
-
-test("the first run asks while no layer gives both groups and a From", () => {
-  assert.equal(needsFirstRun(null, []), true);
-  assert.equal(
-    needsFirstRun(layer({ groups: ["alt.binaries.test"] }), [
-      layer({ from: "p@example.invalid" }),
-    ]),
-    true,
-  );
-  assert.equal(
-    needsFirstRun(null, [
-      layer({ groups: ["alt.binaries.test"], from: "p@example.invalid" }),
-    ]),
-    false,
   );
 });
 

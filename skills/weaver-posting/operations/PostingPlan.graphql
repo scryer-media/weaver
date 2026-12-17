@@ -73,6 +73,7 @@ query PostingPlan($input: PostingJobInput!) {
         resends
         busyRetryMs
         recovery
+        recoveryPercent
         laneCount
         packaging
         compress

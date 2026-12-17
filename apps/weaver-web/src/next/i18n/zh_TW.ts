@@ -3221,10 +3221,6 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 到 {{max}} 台不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED": "發文已關閉。請在「設定」中開啟。",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "請為此工作、其設定檔或您的預設值指定至少一個新聞群組。",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "請為此工作、其設定檔或您的預設值指定 From 位址。",
 
   // Posting
   "next.nav.upload": "上傳",
@@ -3329,7 +3325,6 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "所有伺服器連線都在使用中；正在等待空閒連線",
   "next.posting.elapsed": "經過時間",
-  "next.posting.firstRunTitle": "第一個工作開始前",
   "next.posting.saveAsDefaults": "儲存為我的預設值",
   "next.posting.saveAsProfile": "儲存為設定檔",
   "next.posting.savedDefaults": "預設值已儲存。",
@@ -3384,6 +3379,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.field.check": "檢查文章",
   "next.posting.field.checkDelayMs": "檢查延遲",
   "next.posting.field.recovery": "復原",
+  "next.posting.field.recoveryPercent": "復原 %",
   "next.posting.field.packaging": "封裝方式",
   "next.posting.field.compress": "壓縮",
   "next.posting.field.laneCount": "連線數",
@@ -3393,6 +3389,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "預設",
   "next.posting.everyConnection": "所有連線",
   "next.posting.notSet": "未設定",
+  "next.posting.randomFrom": "隨機",
   "next.posting.inherit": "繼承（{{value}}）",
   "next.posting.on": "開啟",
   "next.posting.off": "關閉",

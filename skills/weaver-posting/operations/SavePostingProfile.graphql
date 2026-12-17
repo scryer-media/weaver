@@ -33,6 +33,7 @@ mutation SavePostingProfile(
       resends
       busyRetryMs
       recovery
+      recoveryPercent
       laneCount
       packaging
       compress

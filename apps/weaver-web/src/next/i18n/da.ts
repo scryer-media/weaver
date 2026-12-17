@@ -3412,10 +3412,6 @@ export const nextDa: LocaleDictionary = {
     "Vælg mellem 1 og {{max}} forskellige servere.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postning er slået fra. Slå det til under Indstillinger.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Angiv mindst én nyhedsgruppe for dette job, dets profil eller dine standarder.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Angiv en From-adresse for dette job, dets profil eller dine standarder.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3522,7 +3518,6 @@ export const nextDa: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Alle serverforbindelser er i brug; venter på en",
   "next.posting.elapsed": "Forløbet",
-  "next.posting.firstRunTitle": "Før det første job",
   "next.posting.saveAsDefaults": "Gem som mine standarder",
   "next.posting.saveAsProfile": "Gem som profil",
   "next.posting.savedDefaults": "Standarder gemt.",
@@ -3579,6 +3574,7 @@ export const nextDa: LocaleDictionary = {
   "next.posting.field.check": "Kontrollér artikler",
   "next.posting.field.checkDelayMs": "Forsinkelse før kontrol",
   "next.posting.field.recovery": "Gendannelse",
+  "next.posting.field.recoveryPercent": "Gendannelse %",
   "next.posting.field.packaging": "Pakning",
   "next.posting.field.compress": "Komprimér",
   "next.posting.field.laneCount": "Forbindelser",
@@ -3588,6 +3584,7 @@ export const nextDa: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Standard",
   "next.posting.everyConnection": "Alle forbindelser",
   "next.posting.notSet": "Ikke angivet",
+  "next.posting.randomFrom": "Tilfældig",
   "next.posting.inherit": "Arv ({{value}})",
   "next.posting.on": "Til",
   "next.posting.off": "Fra",

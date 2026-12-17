@@ -38,7 +38,10 @@ use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTE
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::names::{Lines, Renames, Rules, name_walked};
-use crate::par2_sizing::{Par2Shape, Par2SizingError, par2_shape};
+use crate::par2_sizing::{
+    DEFAULT_RECOVERY_PERCENT, MAX_RECOVERY_PERCENT, MIN_RECOVERY_PERCENT, Par2Shape,
+    Par2SizingError, par2_shape,
+};
 use crate::par3_sizing::{
     Par3Shape, Par3SizingError, par3_file_sizes, par3_input_blocks, par3_metadata_bound, par3_shape,
 };
@@ -85,6 +88,8 @@ pub struct JobSettings {
     pub check_delay: Duration,
     pub limits: PostLimits,
     pub recovery: Recovery,
+    // The recovery blocks of each set, as a percentage of its input blocks.
+    pub recovery_percent: u32,
     // A cancelled run leaves the archive and recovery files it staged, and
     // a resumed run posts them as they are. Otherwise a cancel deletes them,
     // and a resumed run writes them again.
@@ -110,6 +115,7 @@ impl JobSettings {
             check_delay: DEFAULT_CHECK_DELAY,
             limits: PostLimits::default(),
             recovery: Recovery::Par2,
+            recovery_percent: DEFAULT_RECOVERY_PERCENT,
             keep_staging: false,
             packaging: Packaging::Direct,
         }
@@ -123,6 +129,8 @@ pub enum SettingsError {
     ArticleBytes(u64),
     #[error("line length {0} is outside {MIN_LINE_LENGTH}..={MAX_LINE_LENGTH}")]
     LineLength(usize),
+    #[error("recovery {0}% is outside {MIN_RECOVERY_PERCENT}..={MAX_RECOVERY_PERCENT}%")]
+    RecoveryPercent(u32),
     #[error("the job has no lane")]
     NoLanes,
     #[error("the job names no newsgroup")]
@@ -172,6 +180,7 @@ impl SettingsError {
         match self {
             Self::ArticleBytes(_) => "an article size",
             Self::LineLength(_) => "a line length",
+            Self::RecoveryPercent(_) => "a recovery percentage",
             Self::NoLanes => "a lane count",
             Self::NoGroups | Self::Group(_) | Self::GroupsTooLong => "a newsgroup",
             Self::From => "a From value",
@@ -193,6 +202,9 @@ pub fn validate_settings(settings: &JobSettings) -> Result<(), SettingsError> {
     }
     if !(MIN_LINE_LENGTH..=MAX_LINE_LENGTH).contains(&settings.line_length) {
         return Err(SettingsError::LineLength(settings.line_length));
+    }
+    if !(MIN_RECOVERY_PERCENT..=MAX_RECOVERY_PERCENT).contains(&settings.recovery_percent) {
+        return Err(SettingsError::RecoveryPercent(settings.recovery_percent));
     }
     if settings.lane_count == 0 {
         return Err(SettingsError::NoLanes);
@@ -582,12 +594,12 @@ fn recovery_shapes(
     let par2 = settings
         .recovery
         .par2()
-        .then(|| par2_shape(sizes, settings.article_bytes))
+        .then(|| par2_shape(sizes, settings.article_bytes, settings.recovery_percent))
         .transpose()?;
     let par3 = settings
         .recovery
         .par3()
-        .then(|| par3_shape(sizes, settings.article_bytes))
+        .then(|| par3_shape(sizes, settings.article_bytes, settings.recovery_percent))
         .transpose()?;
     Ok((par2, par3))
 }

@@ -122,6 +122,7 @@ export interface PostingSettingsLayer {
   check: boolean | null;
   checkDelayMs: number | null;
   recovery: PostingRecovery | null;
+  recoveryPercent: number | null;
   packaging: PostingPackaging | null;
   compress: boolean | null;
   laneCount: number | null;
@@ -145,6 +146,7 @@ export const POSTING_FIELDS = [
   "check",
   "checkDelayMs",
   "recovery",
+  "recoveryPercent",
   "packaging",
   "compress",
   "laneCount",
@@ -180,6 +182,7 @@ export const EMPTY_LAYER: PostingSettingsLayer = {
   check: null,
   checkDelayMs: null,
   recovery: null,
+  recoveryPercent: null,
   packaging: null,
   compress: null,
   laneCount: null,
@@ -235,20 +238,6 @@ export function inheritedValue<F extends PostingField>(
   if (profile && set(profile[field])) return profile[field];
   if (defaults && set(defaults[field])) return defaults[field];
   return null;
-}
-
-/**
- * The first run: neither groups nor a From is set by any layer, so a job
- * would be refused until both are given.
- */
-export function needsFirstRun(
-  defaults: PostingSettingsLayer | null,
-  profiles: readonly PostingSettingsLayer[],
-): boolean {
-  const layers = [defaults, ...profiles].filter(
-    (layer): layer is PostingSettingsLayer => layer !== null,
-  );
-  return !layers.some((layer) => set(layer.groups) && set(layer.from));
 }
 
 /** A layer as the settings input takes it: only the fields it sets. */
@@ -370,12 +359,16 @@ export function listedJobKinds(
 
 /** The numeric fields the form offers. */
 export type PostingNumberField =
-  "articleBytes" | "lineLength" | "checkDelayMs" | "laneCount";
+  | "articleBytes"
+  | "lineLength"
+  | "checkDelayMs"
+  | "recoveryPercent"
+  | "laneCount";
 
 /**
  * The bounds the server holds each numeric field to; `max` null where it
  * sets none. Article size and line length are the engine's article limits,
- * the check delay is at most an hour, and a job needs at least one
+ * the check delay is at most an hour, recovery is 1 to 100%, and a job needs at least one
  * connection.
  */
 export const POSTING_NUMBER_BOUNDS: Record<
@@ -385,6 +378,7 @@ export const POSTING_NUMBER_BOUNDS: Record<
   articleBytes: { min: 65_536, max: 1_048_576 },
   lineLength: { min: 64, max: 997 },
   checkDelayMs: { min: 0, max: 3_600_000 },
+  recoveryPercent: { min: 1, max: 100 },
   laneCount: { min: 1, max: null },
 };
 
@@ -478,20 +472,6 @@ export function resetNumber(
     typed: rest,
     layer: layer[field] === null ? layer : { ...layer, [field]: null },
   };
-}
-
-/**
- * The settings with no built-in value that no layer supplies: a job is
- * refused until each is given.
- */
-export function missingRequired(
-  job: PostingSettingsLayer,
-  profile: PostingSettingsLayer | null,
-  defaults: PostingSettingsLayer | null,
-): ("groups" | "from")[] {
-  return (["groups", "from"] as const).filter(
-    (field) => fieldLayer(field, job, profile, defaults) === "BUILT_IN",
-  );
 }
 
 /** What a plan does with its empty files and folders, each counted in its own number. */

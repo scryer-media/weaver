@@ -61,14 +61,15 @@ settings when it is made; later saves do not change it.
 
 | Field | Meaning |
 |---|---|
-| `groups` | Newsgroups to post to. No built-in value. |
-| `from` | The poster's From header. No built-in value. |
+| `groups` | Newsgroups to post to. Built-in: `alt.binaries.misc`. |
+| `from` | The poster's From header. Built-in: none; each job posts under a random From of its own, the same on every resume. |
 | `domain` | The domain of Message-IDs. |
 | `obfuscation` | `NONE` names as they are; `NAMES` hides file names in subjects; `FULL` hides subjects, posters and Message-IDs. |
 | `articleBytes` | Payload bytes of one article. |
 | `lineLength` | yEnc line length. |
 | `check`, `checkDelayMs` | Whether posted articles are checked on the server, and after how long. |
 | `recovery` | `NONE`, `PAR_2` (a PAR2 set posted with the files), `PAR_3` (a PAR3 set whose blocks are the article size, so a lost article costs one recovery block) or `PAR_2_AND_PAR_3` (a PAR2 set, then a PAR3 set). A PAR3 set that needs more memory than the host gives recovery creation is refused at plan time. |
+| `recoveryPercent` | The recovery blocks of each PAR2 or PAR3 set, as a percentage of its input blocks, rounded up and at least one: 1 to 100. Built-in: 15. |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
 | `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
 | `compress` | A `SEVEN_Z` job's archive. Off stores every file. On, empty files, compressed media and compressed archives are stored and every other file is compressed with LZMA2 level 3. Compress on whose LZMA2 coder needs more memory than the host gives recovery creation is refused at plan time. |
@@ -193,8 +194,6 @@ job (`UploadJob.servers`) and holds after a restart.
      overrides, servers, tags}}` with only the overrides the operator asked
      for; leave `servers` out unless the operator chose servers.
    - Preview: `sh "$G" "$S"/operations/PostingPlan.graphql vars.json > plan.json`.
-     `POSTING_NO_GROUPS` or `POSTING_NO_FROM`: ask for the value; offer to
-     save it as a default (step 6) so later jobs have it.
    - Show the summary from `plan.json` (Rules). Wait for a yes.
    - Make it: `CreatePostingJob` with the same `vars.json` → `job.json`.
 

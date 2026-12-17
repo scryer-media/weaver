@@ -22,7 +22,7 @@ use super::resume::{Settle, stopped_at_reply};
 use super::sevenz::{reference_nzb, resume_and_compare};
 use super::*;
 use crate::archive::SevenZSettings;
-use crate::par2_sizing::par2_shape;
+use crate::par2_sizing::{DEFAULT_RECOVERY_PERCENT, par2_shape};
 use crate::par3_sizing::{
     Par3Shape, Par3SizingError, par3_input_blocks, par3_shape, par3_shape_for,
 };
@@ -157,12 +157,18 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
     assert_eq!(par2.par3, None);
     let sizes: Vec<u64> = par2.files.iter().map(|file| file.size).collect();
     let article = par2.settings.article_bytes;
-    assert_eq!(par2.par2, Some(par2_shape(&sizes, article).unwrap()));
+    assert_eq!(
+        par2.par2,
+        Some(par2_shape(&sizes, article, DEFAULT_RECOVERY_PERCENT).unwrap())
+    );
     for recovery in [Recovery::Par3, Recovery::Par2AndPar3] {
         let plan = plan_set(&root.0, par3_settings(recovery));
         let expected_par2 = recovery.par2().then(|| par2.par2.clone().unwrap());
         assert_eq!(plan.par2, expected_par2);
-        assert_eq!(plan.par3, Some(par3_shape(&sizes, article).unwrap()));
+        assert_eq!(
+            plan.par3,
+            Some(par3_shape(&sizes, article, DEFAULT_RECOVERY_PERCENT).unwrap())
+        );
         assert_eq!(plan.par3.as_ref().unwrap().block_bytes, article);
         assert!(plan.par3_records_empty_entries());
         assert!(plan.par3_memory_bytes(&root.0, 64 << 20).unwrap().is_some());
@@ -194,10 +200,10 @@ fn par3_only_and_with_par2_plan_the_par2_recovery_bytes() {
     let shape = only.par3.clone().unwrap();
     let article = only.settings.article_bytes;
     let sizes: Vec<u64> = only.files.iter().map(|file| file.size).collect();
-    let par2 = par2_shape(&sizes, article).unwrap();
+    let par2 = par2_shape(&sizes, article, DEFAULT_RECOVERY_PERCENT).unwrap();
     assert_eq!(both.par2.as_ref(), Some(&par2));
-    let par2_bytes = u64::from(par2.recovery_blocks) * par2.slice_bytes;
-    let wanted = par2_bytes.div_ceil(article);
+    let wanted =
+        crate::par3_sizing::par3_recovery_blocks(shape.input_blocks, DEFAULT_RECOVERY_PERCENT);
     assert_eq!(
         shape.recovery_blocks,
         wanted.div_ceil(shape.cohorts) * shape.cohorts
@@ -730,7 +736,10 @@ fn a_created_par3_set_verifies_and_repairs_a_damaged_file() {
     let root = dir("tree");
     let staging = dir("staging");
     let files = make_set(&root.0);
-    let plan = plan_set(&root.0, par3_settings(Recovery::Par3));
+    // Enough recovery for the two damaged blocks of this small set.
+    let mut settings = par3_settings(Recovery::Par3);
+    settings.recovery_percent = 100;
+    let plan = plan_set(&root.0, settings);
     let staged = crate::recovery::create_par3(
         &plan.files,
         &plan.empty_files,
@@ -792,17 +801,23 @@ fn a_par3_set_of_article_blocks_repairs_one_lost_article() {
     let sizes: Vec<u64> = plan.files.iter().map(|file| file.size).collect();
 
     let par2 = plan.par2.clone().unwrap();
-    assert_eq!(par2, par2_shape(&sizes, article).unwrap());
+    assert_eq!(
+        par2,
+        par2_shape(&sizes, article, DEFAULT_RECOVERY_PERCENT).unwrap()
+    );
     assert_eq!(
         (par2.slice_bytes, par2.input_blocks, par2.recovery_blocks),
-        (2 * article, 4_002, 402)
+        (2 * article, 4_002, 601)
     );
-    assert_eq!(par2.volumes, [1, 2, 4, 8, 16, 32, 64, 128, 147]);
+    assert_eq!(par2.volumes, [1, 2, 4, 8, 16, 32, 64, 128, 256, 90]);
 
     // Two blocks of the large file, and the 50-byte tails packed 1,310 to
     // a block.
     let shape = plan.par3.clone().unwrap();
-    assert_eq!(shape, par3_shape(&sizes, article).unwrap());
+    assert_eq!(
+        shape,
+        par3_shape(&sizes, article, DEFAULT_RECOVERY_PERCENT).unwrap()
+    );
     assert_eq!(
         (shape.block_bytes, shape.input_blocks, shape.cohorts),
         (article, 6, 1)

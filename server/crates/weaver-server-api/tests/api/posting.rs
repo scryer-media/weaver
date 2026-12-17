@@ -362,23 +362,38 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_job_with_no_groups_in_any_layer_is_refused_by_code() {
+async fn a_job_with_nothing_set_takes_the_built_in_values() {
     let harness = TestHarness::new_with_posting(true).await;
     let base = complete_with_a_file(&harness).await;
-    let response = harness
-        .execute(&create_mutation(
-            &base,
-            r#", overrides: { from: "poster <p@example.invalid>" }"#,
+    let plan = harness
+        .execute(&format!(
+            r#"{{ postingPlan(input: {{ name: "show", baseDir: {base:?}, inputs: ["show"] }}) {{
+                settings {{ values {{ groups from recoveryPercent }} sources {{ field layer }} }}
+            }} }}"#,
+            base = base.to_str().unwrap(),
         ))
         .await;
-    assert_eq!(code(&response).as_deref(), Some("POSTING_NO_GROUPS"));
-    let response = harness
-        .execute(&create_mutation(
-            &base,
-            r#", overrides: { groups: ["alt.binaries.test"] }"#,
-        ))
+    assert_no_errors(&plan);
+    let settings = &response_data(&plan)["postingPlan"]["settings"];
+    assert_eq!(
+        settings["values"]["groups"],
+        serde_json::json!(["alt.binaries.misc"])
+    );
+    assert!(settings["values"]["from"].is_null());
+    assert_eq!(settings["values"]["recoveryPercent"], 15);
+    for source in settings["sources"].as_array().unwrap() {
+        assert_eq!(source["layer"], "BUILT_IN", "{source}");
+    }
+    let built_in = harness
+        .execute("{ postingBuiltIn { groups from recoveryPercent } }")
         .await;
-    assert_eq!(code(&response).as_deref(), Some("POSTING_NO_FROM"));
+    assert_no_errors(&built_in);
+    assert_eq!(
+        response_data(&built_in)["postingBuiltIn"],
+        serde_json::json!({ "groups": ["alt.binaries.misc"], "from": null, "recoveryPercent": 15 })
+    );
+    let created = harness.execute(&create_mutation(&base, "")).await;
+    assert_no_errors(&created);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

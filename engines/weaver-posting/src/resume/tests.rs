@@ -237,9 +237,14 @@ fn with_recovery(recovery: Recovery) -> JobPlan {
     if !recovery.par2() {
         plan.par2 = None;
     }
-    plan.par3 = recovery
-        .par3()
-        .then(|| par3_shape(&sizes, plan.settings.article_bytes).unwrap());
+    plan.par3 = recovery.par3().then(|| {
+        par3_shape(
+            &sizes,
+            plan.settings.article_bytes,
+            plan.settings.recovery_percent,
+        )
+        .unwrap()
+    });
     plan
 }
 
@@ -320,8 +325,13 @@ fn a_sevenz_plan_keeps_its_par3_geometry() {
     );
     plan.settings.recovery = Recovery::Par3;
     plan.par2 = None;
-    let shape = par3_shape(&[archive.estimate_bytes], plan.settings.article_bytes).unwrap();
-    assert_eq!((shape.cohorts, shape.capacity_log2), (2, 12));
+    let shape = par3_shape(
+        &[archive.estimate_bytes],
+        plan.settings.article_bytes,
+        plan.settings.recovery_percent,
+    )
+    .unwrap();
+    assert_eq!((shape.cohorts, shape.capacity_log2), (2, 13));
     plan.archive = Some(archive);
     plan.par3 = Some(shape);
     assert_eq!(decode(&plan).unwrap(), plan);
@@ -477,15 +487,15 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 5u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 6u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 3u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
     // (see `a_format_4_plan_loads_with_no_renames`).
-    for found in [0u16, 1, 2, 6] {
+    for found in [0u16, 1, 2, 7] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 5 };
+        let refused = ResumeError::Version { found, expected: 6 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     // A checkpoint of format 2 is read (see
@@ -809,13 +819,49 @@ fn files_at_before_5(plan: &JobPlan) -> usize {
     6 + 4 + plan.name.len() + 4 + plan.base.to_str().unwrap().len() + 4
 }
 
+// The plan's bytes in format 5: no recovery percentage in its settings. The
+// field is found as the first byte that changes with it.
+fn as_format_5(plan: &JobPlan) -> Vec<u8> {
+    let bytes = encode_plan(plan).unwrap();
+    let mut other = plan.clone();
+    other.settings.recovery_percent = if plan.settings.recovery_percent == 77 {
+        78
+    } else {
+        77
+    };
+    let changed = encode_plan(&other).unwrap();
+    let at = bytes
+        .iter()
+        .zip(&changed)
+        .position(|(a, b)| a != b)
+        .unwrap();
+    let mut out = bytes[..at].to_vec();
+    out[4..6].copy_from_slice(&5u16.to_le_bytes());
+    out.extend_from_slice(&bytes[at + 4..]);
+    out
+}
+
+// A plan saved in format 5, before the recovery percentage was saved,
+// loads with the default percentage.
+#[test]
+fn a_format_5_plan_loads_with_the_default_recovery() {
+    let mut plan = plan();
+    plan.settings.recovery_percent = DEFAULT_RECOVERY_PERCENT;
+    let decoded = decode_plan(&as_format_5(&plan)).unwrap();
+    assert_eq!(decoded, plan);
+    plan.settings.recovery_percent = 40;
+    let decoded = decode_plan(&as_format_5(&plan)).unwrap();
+    assert_eq!(decoded.settings.recovery_percent, DEFAULT_RECOVERY_PERCENT);
+    assert_eq!(decode_plan(&encode_plan(&plan).unwrap()).unwrap(), plan);
+}
+
 // The plan's bytes in format 4: no renames ahead of its name, no root after
 // its folder, no posted name option after each file's name, and no
 // empty-file read paths after its archive. `plan` must list no renames,
 // have its folder as its root, post each file under its set name's last
 // part, and read every empty file from its name.
 fn as_format_4(plan: &JobPlan) -> Vec<u8> {
-    let bytes = encode_plan(plan).unwrap();
+    let bytes = as_format_5(plan);
     assert_eq!(bytes[6..14], [0; 8], "no renames");
     assert_eq!(
         bytes[bytes.len() - 4..],
@@ -901,7 +947,7 @@ fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
 #[test]
 fn a_file_read_from_its_name_saves_no_read_path() {
     let plan = plan();
-    let bytes = encode_plan(&plan).unwrap();
+    let bytes = as_format_5(&plan);
     assert_eq!(
         as_format_3(&plan).len(),
         bytes.len() - 2 * plan.files.len() - 16
@@ -910,7 +956,7 @@ fn a_file_read_from_its_name_saves_no_read_path() {
 
 // A plan saved in format 4, before names were cleaned, loads with no
 // renames and each file posted under its set name, as it was posted; its
-// bytes are format 5's but for the version, the root, the posted name
+// bytes are format 5's (see `as_format_5`) but for the version, the root, the posted name
 // options and the two empty lists.
 #[test]
 fn a_format_4_plan_loads_with_no_renames() {

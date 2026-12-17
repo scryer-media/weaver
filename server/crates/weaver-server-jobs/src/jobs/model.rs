@@ -585,10 +585,6 @@ pub const POSTING_DISABLED: &str = "POSTING_DISABLED";
 // The codes of a posting job refused, held or failed. Stable: a caller
 // decides on the code, never on the words beside it.
 
-/// No layer of a new job's settings names a newsgroup.
-pub const POSTING_NO_GROUPS: &str = "POSTING_NO_GROUPS";
-/// No layer of a new job's settings names a From.
-pub const POSTING_NO_FROM: &str = "POSTING_NO_FROM";
 /// A setting is outside what can be posted with.
 pub const POSTING_SETTINGS_INVALID: &str = "POSTING_SETTINGS_INVALID";
 /// The job's inputs cannot be planned: none, unreadable, not plain names,

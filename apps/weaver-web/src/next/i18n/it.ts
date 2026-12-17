@@ -3490,10 +3490,6 @@ export const nextIt: LocaleDictionary = {
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":
     "La pubblicazione è disattivata. Attivala nelle Impostazioni.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Indica almeno un newsgroup, per questo lavoro, il suo profilo o i tuoi predefiniti.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Indica un indirizzo From, per questo lavoro, il suo profilo o i tuoi predefiniti.",
 
   // Posting
   "next.nav.upload": "Upload",
@@ -3644,7 +3640,6 @@ export const nextIt: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "In attesa della risposta",
   "next.posting.stage.CHECK": "Verifica",
   "next.posting.elapsed": "Trascorso",
-  "next.posting.firstRunTitle": "Prima del primo lavoro",
   "next.posting.saveAsDefaults": "Salva come miei predefiniti",
   "next.posting.saveAsProfile": "Salva come profilo",
   "next.posting.savedDefaults": "Predefiniti salvati.",
@@ -3690,6 +3685,7 @@ export const nextIt: LocaleDictionary = {
   "next.posting.field.check": "Verifica articoli",
   "next.posting.field.checkDelayMs": "Ritardo di verifica",
   "next.posting.field.recovery": "Recupero",
+  "next.posting.field.recoveryPercent": "Recupero %",
   "next.posting.field.laneCount": "Connessioni",
   "next.posting.layer.JOB": "Impostato per questo lavoro",
   "next.posting.layer.PROFILE": "Dal profilo",
@@ -3697,6 +3693,7 @@ export const nextIt: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Predefinito",
   "next.posting.everyConnection": "Tutte le connessioni",
   "next.posting.notSet": "Non impostato",
+  "next.posting.randomFrom": "Casuale",
   "next.posting.inherit": "Eredita ({{value}})",
   "next.posting.on": "Attivo",
   "next.posting.off": "Disattivo",

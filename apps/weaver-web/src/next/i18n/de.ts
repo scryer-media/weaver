@@ -3523,10 +3523,6 @@ export const nextDe: LocaleDictionary = {
     "Wählen Sie zwischen 1 und {{max}} verschiedenen Servern.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posten ist aus. Schalten Sie es in den Einstellungen ein.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Geben Sie mindestens eine Newsgroup an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Geben Sie eine From-Adresse an, für diesen Auftrag, sein Profil oder Ihre Standardwerte.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3676,7 +3672,6 @@ export const nextDe: LocaleDictionary = {
   "next.posting.stage.AWAITING_REPLY": "Warten auf die Antwort",
   "next.posting.stage.CHECK": "Prüfen",
   "next.posting.elapsed": "Vergangen",
-  "next.posting.firstRunTitle": "Vor dem ersten Auftrag",
   "next.posting.saveAsDefaults": "Als meine Standardwerte speichern",
   "next.posting.saveAsProfile": "Als Profil speichern",
   "next.posting.savedDefaults": "Standardwerte gespeichert.",
@@ -3721,6 +3716,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.field.check": "Artikel prüfen",
   "next.posting.field.checkDelayMs": "Prüfverzögerung",
   "next.posting.field.recovery": "Wiederherstellung",
+  "next.posting.field.recoveryPercent": "Wiederherstellung %",
   "next.posting.field.laneCount": "Verbindungen",
   "next.posting.layer.JOB": "Für diesen Auftrag gesetzt",
   "next.posting.layer.PROFILE": "Aus dem Profil",
@@ -3728,6 +3724,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Standard",
   "next.posting.everyConnection": "Alle Verbindungen",
   "next.posting.notSet": "Nicht festgelegt",
+  "next.posting.randomFrom": "Zufällig",
   "next.posting.inherit": "Übernehmen ({{value}})",
   "next.posting.on": "An",
   "next.posting.off": "Aus",

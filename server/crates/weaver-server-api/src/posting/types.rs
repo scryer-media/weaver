@@ -253,6 +253,9 @@ pub struct PostingSettingsInput {
     pub resends: Option<u32>,
     pub busy_retry_ms: Option<u64>,
     pub recovery: Option<PostingRecoveryGql>,
+    /// The recovery blocks of each set, as a percentage of its input
+    /// blocks: 1 to 100.
+    pub recovery_percent: Option<u32>,
     /// The most connections the job posts on at once.
     pub lane_count: Option<u32>,
     pub packaging: Option<PostingPackagingGql>,
@@ -280,6 +283,7 @@ impl From<PostingSettingsInput> for PostingSettings {
             resends: input.resends,
             busy_retry_ms: input.busy_retry_ms,
             recovery: input.recovery.map(Into::into),
+            recovery_percent: input.recovery_percent,
             lane_count: input.lane_count,
             packaging: input.packaging.map(Into::into),
             compress: input.compress,
@@ -309,6 +313,7 @@ pub struct PostingSettingsGql {
     pub resends: Option<u32>,
     pub busy_retry_ms: Option<u64>,
     pub recovery: Option<PostingRecoveryGql>,
+    pub recovery_percent: Option<u32>,
     pub lane_count: Option<u32>,
     pub packaging: Option<PostingPackagingGql>,
     pub compress: Option<bool>,
@@ -333,6 +338,7 @@ impl From<PostingSettings> for PostingSettingsGql {
             resends: settings.resends,
             busy_retry_ms: settings.busy_retry_ms,
             recovery: settings.recovery.map(Into::into),
+            recovery_percent: settings.recovery_percent,
             lane_count: settings.lane_count,
             packaging: settings.packaging.map(Into::into),
             compress: settings.compress,
@@ -383,13 +389,14 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
         source("resends", resolved.resends.layer);
         source("busyRetryMs", resolved.busy_retry_ms.layer);
         source("recovery", resolved.recovery.layer);
+        source("recoveryPercent", resolved.recovery_percent.layer);
         source("laneCount", resolved.lane_count.layer);
         source("packaging", resolved.packaging.layer);
         source("compress", resolved.compress.layer);
         let lanes = resolved.lane_count.value;
         let values = PostingSettingsGql {
             groups: Some(resolved.groups.value),
-            from: Some(resolved.from.value),
+            from: resolved.from.value,
             domain: resolved.domain.value,
             obfuscation: Some(resolved.obfuscation.value.into()),
             article_bytes: Some(resolved.article_bytes.value),
@@ -404,6 +411,7 @@ impl From<ResolvedSettings> for PostingResolvedSettingsGql {
             resends: Some(resolved.resends.value),
             busy_retry_ms: Some(resolved.busy_retry_ms.value),
             recovery: Some(resolved.recovery.value.into()),
+            recovery_percent: Some(resolved.recovery_percent.value),
             lane_count: (lanes as usize != BUILT_IN_LANES).then_some(lanes),
             packaging: Some(resolved.packaging.value.into()),
             compress: Some(resolved.compress.value),

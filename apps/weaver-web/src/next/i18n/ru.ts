@@ -3525,10 +3525,6 @@ export const nextRu: LocaleDictionary = {
     "Выберите от 1 до {{max}} разных серверов.",
   "next.posting.refusal.POSTING_DISABLED":
     "Публикация отключена. Включите её в настройках.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Укажите хотя бы одну группу новостей — для этого задания, его профиля или в своих значениях по умолчанию.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Укажите адрес отправителя (From) — для этого задания, его профиля или в своих значениях по умолчанию.",
 
   // Posting
   "next.nav.upload": "Публикация",
@@ -3634,7 +3630,6 @@ export const nextRu: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Все соединения с сервером заняты; ожидание свободного",
   "next.posting.elapsed": "Прошло",
-  "next.posting.firstRunTitle": "Перед первым заданием",
   "next.posting.saveAsDefaults": "Сохранить как мои значения по умолчанию",
   "next.posting.saveAsProfile": "Сохранить как профиль",
   "next.posting.savedDefaults": "Значения по умолчанию сохранены.",
@@ -3695,6 +3690,7 @@ export const nextRu: LocaleDictionary = {
   "next.posting.field.check": "Проверять статьи",
   "next.posting.field.checkDelayMs": "Задержка проверки",
   "next.posting.field.recovery": "Восстановление",
+  "next.posting.field.recoveryPercent": "Восстановление %",
   "next.posting.field.packaging": "Упаковка",
   "next.posting.field.compress": "Сжимать",
   "next.posting.field.laneCount": "Соединения",
@@ -3704,6 +3700,7 @@ export const nextRu: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "По умолчанию",
   "next.posting.everyConnection": "Все соединения",
   "next.posting.notSet": "Не задано",
+  "next.posting.randomFrom": "Случайный",
   "next.posting.inherit": "Наследовать ({{value}})",
   "next.posting.on": "Вкл.",
   "next.posting.off": "Выкл.",

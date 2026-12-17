@@ -3423,10 +3423,6 @@ export const nextSv: LocaleDictionary = {
     "Välj mellan 1 och {{max}} olika servrar.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postning är av. Slå på den under Inställningar.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Ange minst en nyhetsgrupp, för jobbet, dess profil eller dina standardvärden.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Ange en From-adress, för jobbet, dess profil eller dina standardvärden.",
 
   // Posting
   "next.nav.upload": "Uppladdningar",
@@ -3534,7 +3530,6 @@ export const nextSv: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Alla serveranslutningar används; väntar på en",
   "next.posting.elapsed": "Förfluten tid",
-  "next.posting.firstRunTitle": "Före första jobbet",
   "next.posting.saveAsDefaults": "Spara som mina standardvärden",
   "next.posting.saveAsProfile": "Spara som profil",
   "next.posting.savedDefaults": "Standardvärdena har sparats.",
@@ -3592,6 +3587,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.field.check": "Kontrollera artiklar",
   "next.posting.field.checkDelayMs": "Fördröjning före kontroll",
   "next.posting.field.recovery": "Återställning",
+  "next.posting.field.recoveryPercent": "Återställning %",
   "next.posting.field.packaging": "Paketering",
   "next.posting.field.compress": "Komprimera",
   "next.posting.field.laneCount": "Anslutningar",
@@ -3601,6 +3597,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Standard",
   "next.posting.everyConnection": "Alla anslutningar",
   "next.posting.notSet": "Inte angivet",
+  "next.posting.randomFrom": "Slumpmässig",
   "next.posting.inherit": "Ärv ({{value}})",
   "next.posting.on": "På",
   "next.posting.off": "Av",

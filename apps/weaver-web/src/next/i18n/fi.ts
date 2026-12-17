@@ -3471,10 +3471,6 @@ export const nextFi: LocaleDictionary = {
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postaus on pois päältä. Ota se käyttöön Asetuksissa.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Anna vähintään yksi uutisryhmä tälle työlle, sen profiilille tai oletuksiisi.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Anna From-osoite tälle työlle, sen profiilille tai oletuksiisi.",
 
   // Posting
   "next.nav.upload": "Lähetykset",
@@ -3581,7 +3577,6 @@ export const nextFi: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Kaikki palvelinyhteydet ovat käytössä; odotetaan vapaata",
   "next.posting.elapsed": "Kulunut",
-  "next.posting.firstRunTitle": "Ennen ensimmäistä työtä",
   "next.posting.saveAsDefaults": "Tallenna oletuksikseni",
   "next.posting.saveAsProfile": "Tallenna profiiliksi",
   "next.posting.savedDefaults": "Oletukset tallennettu.",
@@ -3638,6 +3633,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.field.check": "Tarkista artikkelit",
   "next.posting.field.checkDelayMs": "Tarkistusviive",
   "next.posting.field.recovery": "Palautus",
+  "next.posting.field.recoveryPercent": "Palautus %",
   "next.posting.field.packaging": "Paketointi",
   "next.posting.field.compress": "Pakkaa",
   "next.posting.field.laneCount": "Yhteydet",
@@ -3647,6 +3643,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Oletus",
   "next.posting.everyConnection": "Kaikki yhteydet",
   "next.posting.notSet": "Ei asetettu",
+  "next.posting.randomFrom": "Satunnainen",
   "next.posting.inherit": "Peri ({{value}})",
   "next.posting.on": "Päällä",
   "next.posting.off": "Pois",

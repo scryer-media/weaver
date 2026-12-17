@@ -39,7 +39,6 @@ export const postingIds = {
   serverEnable: (serverId: string | number) =>
     `upload-server-enable-${serverId}`,
   serverAdd: "upload-server-add",
-  firstRunSave: "upload-first-run-save",
   saveDefaults: "upload-save-defaults",
   saveProfile: "upload-save-profile",
   preview: "upload-preview",

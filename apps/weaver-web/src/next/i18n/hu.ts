@@ -3470,10 +3470,6 @@ export const nextHu: LocaleDictionary = {
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":
     "A posztolás ki van kapcsolva. Kapcsolja be a Beállításokban.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Adjon meg legalább egy hírcsoportot a feladathoz, a profiljához vagy az alapértelmezésekhez.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Adjon meg feladócímet (From) a feladathoz, a profiljához vagy az alapértelmezésekhez.",
 
   // Posting
   "next.nav.upload": "Feltöltések",
@@ -3582,7 +3578,6 @@ export const nextHu: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Minden szerverkapcsolat foglalt; várakozás egy szabadra",
   "next.posting.elapsed": "Eltelt idő",
-  "next.posting.firstRunTitle": "Az első feladat előtt",
   "next.posting.saveAsDefaults": "Mentés alapértelmezésként",
   "next.posting.saveAsProfile": "Mentés profilként",
   "next.posting.savedDefaults": "Alapértelmezések mentve.",
@@ -3640,6 +3635,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.field.check": "Cikkek ellenőrzése",
   "next.posting.field.checkDelayMs": "Ellenőrzés késleltetése",
   "next.posting.field.recovery": "Helyreállítás",
+  "next.posting.field.recoveryPercent": "Helyreállítás %",
   "next.posting.field.packaging": "Csomagolás",
   "next.posting.field.compress": "Tömörítés",
   "next.posting.field.laneCount": "Kapcsolatok",
@@ -3649,6 +3645,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Alapértelmezett",
   "next.posting.everyConnection": "Minden kapcsolat",
   "next.posting.notSet": "Nincs megadva",
+  "next.posting.randomFrom": "Véletlenszerű",
   "next.posting.inherit": "Öröklés ({{value}})",
   "next.posting.on": "Be",
   "next.posting.off": "Ki",

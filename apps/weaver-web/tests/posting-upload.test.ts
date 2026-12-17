@@ -14,7 +14,6 @@ import {
   torrentInput,
   uploadStatusKey,
   uploadTorrentPath,
-  missingRequired,
   numberText,
   parsePostingNumber,
   planEmptyText,
@@ -167,6 +166,7 @@ test("numeric fields hold the server's bounds, inclusive", () => {
     articleBytes: { min: 65_536, max: 1_048_576 },
     lineLength: { min: 64, max: 997 },
     checkDelayMs: { min: 0, max: 3_600_000 },
+    recoveryPercent: { min: 1, max: 100 },
     laneCount: { min: 1, max: null },
   });
   const cases: [Parameters<typeof parsePostingNumber>, unknown][] = [
@@ -219,38 +219,6 @@ test("a refused number keeps its text and blocks save until fixed or reset", () 
   assert.deepEqual(refusedNumbers({}, saved), []);
   // A value changed elsewhere wins over stale valid text.
   assert.equal(numberText("lineLength", "256", null), "");
-});
-
-test("a job needs groups and a From from some layer before it starts", () => {
-  assert.deepEqual(missingRequired(EMPTY_LAYER, null, null), [
-    "groups",
-    "from",
-  ]);
-  assert.deepEqual(
-    missingRequired(layer({ groups: ["alt.binaries.test"] }), null, null),
-    ["from"],
-  );
-  assert.deepEqual(
-    missingRequired(
-      layer({ from: "me@example.invalid" }),
-      layer({ groups: ["alt.binaries.profile"] }),
-      null,
-    ),
-    [],
-  );
-  assert.deepEqual(
-    missingRequired(
-      EMPTY_LAYER,
-      null,
-      layer({ groups: ["alt.binaries.d"], from: "me@example.invalid" }),
-    ),
-    [],
-  );
-  // An empty list sets nothing.
-  assert.deepEqual(
-    missingRequired(layer({ groups: [], from: "x@y.invalid" }), null, null),
-    ["groups"],
-  );
 });
 
 test("the recovery share is a percentage of the payload", () => {

@@ -3551,10 +3551,6 @@ export const nextRo: LocaleDictionary = {
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postarea este dezactivată. Activați-o în Setări.",
-  "next.posting.refusal.POSTING_NO_GROUPS":
-    "Indicați cel puțin un grup de știri, pentru această sarcină, profilul ei sau valorile implicite.",
-  "next.posting.refusal.POSTING_NO_FROM":
-    "Indicați o adresă From, pentru această sarcină, profilul ei sau valorile implicite.",
 
   // Posting
   "next.nav.upload": "Încărcări",
@@ -3664,7 +3660,6 @@ export const nextRo: LocaleDictionary = {
   "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY":
     "Toate conexiunile la server sunt folosite; se așteaptă una",
   "next.posting.elapsed": "Timp scurs",
-  "next.posting.firstRunTitle": "Înainte de prima sarcină",
   "next.posting.saveAsDefaults": "Salvează ca valori implicite",
   "next.posting.saveAsProfile": "Salvează ca profil",
   "next.posting.savedDefaults": "Valorile implicite au fost salvate.",
@@ -3724,6 +3719,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.field.check": "Verifică articolele",
   "next.posting.field.checkDelayMs": "Întârzierea verificării",
   "next.posting.field.recovery": "Recuperare",
+  "next.posting.field.recoveryPercent": "Recuperare %",
   "next.posting.field.packaging": "Împachetare",
   "next.posting.field.compress": "Comprimare",
   "next.posting.field.laneCount": "Conexiuni",
@@ -3733,6 +3729,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.layer.BUILT_IN": "Implicit",
   "next.posting.everyConnection": "Toate conexiunile",
   "next.posting.notSet": "Nesetat",
+  "next.posting.randomFrom": "Aleatoriu",
   "next.posting.inherit": "Moștenește ({{value}})",
   "next.posting.on": "Activat",
   "next.posting.off": "Dezactivat",
