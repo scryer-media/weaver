@@ -1731,7 +1731,7 @@ impl TrackerStatus {
         tiers: &[Vec<SupportedTracker>],
     ) -> Vec<(Arc<TrackerComms>, StartedTrackers)> {
         let trackers = unique(tiers.iter().flatten());
-        self.0.signalling.replace(&trackers);
+        self.0.signalling.replace(&trackers, self.0.protocols.rtc());
         self.0.announces.send_modify(|announces| {
             *announces = replaced_rows(announces, &trackers);
             *self.0.rows.lock() = RowIndex::of(announces);
@@ -2767,6 +2767,9 @@ impl TrackerComms {
             let mut list = self.list.lock();
             (list.stop(), list.handed_over)
         };
+        if !handed_over && let Some(endpoint) = self.status.0.protocols.rtc() {
+            endpoint.signalling().end(self.info_hash, None);
+        }
         let in_flight = std::mem::take(&mut *self.in_flight.lock());
         self.publish(Instant::now(), SystemTime::now());
         // Stopped while its session shuts down: the announces in flight are

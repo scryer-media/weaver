@@ -16,6 +16,8 @@ pub(crate) struct Offer {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unavailable {
+    #[error("torrent moved to another route")]
+    Moved,
     #[error("WebRTC disabled")]
     Disabled,
     #[error("waiting for a UDP socket on this route")]
@@ -42,10 +44,37 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
         Box::pin(std::future::pending())
     }
     fn signalling(&self) -> &Signalling;
+
+    fn offers(
+        &self,
+        hash: Id20,
+        tracker: &url::Url,
+        cert: &weaver_webrtc::dtls::Identity,
+        count: usize,
+    ) -> anyhow::Result<Vec<crate::webtorrent::LocalOffer>> {
+        self.signalling().offers(hash, tracker, cert, count)
+    }
+
+    /// An endpoint with no accepting driver declines an incoming offer.
+    fn offered(
+        &self,
+        _hash: Id20,
+        _tracker: &url::Url,
+        _offer: crate::webtorrent::Remote,
+    ) -> Option<weaver_webrtc::sdp::Description> {
+        None
+    }
+
+    fn answered(&self, hash: Id20, tracker: &url::Url, answer: crate::webtorrent::Remote) -> bool {
+        // Until a driver takes the pair, consume a matching answer once.
+        self.signalling().take(hash, tracker, answer.id).is_some()
+    }
     /// Changes to either family invalidate candidates from the old mapping.
     fn watch_udp(&self, mappings: crate::tracker::ListenPort);
     /// Revoke every pending offer and channel for this hash on the route.
-    fn end(&self, hash: Id20);
+    fn end(&self, hash: Id20) {
+        self.signalling().end(hash, None);
+    }
 }
 
 #[cfg(test)]

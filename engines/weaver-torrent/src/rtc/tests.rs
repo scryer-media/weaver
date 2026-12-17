@@ -58,8 +58,78 @@ impl RtcEndpoint for FakeRtc {
     }
 
     fn end(&self, hash: Id20) {
+        self.signalling.end(hash, None);
         self.ended.lock().push(hash);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
+    use weaver_webrtc::{
+        ice::{Ice, SentOffer},
+        sdp::{Allowed, Description},
+    };
+    let (tx, rx) = mpsc::channel(4);
+    let rtc = FakeRtc {
+        tx,
+        rx: Mutex::new(rx),
+        signalling: Default::default(),
+        mappings: Default::default(),
+        ended: Default::default(),
+    };
+    let hash = Id20::new([1; 20]);
+    let url = "wss://tracker.invalid".parse().unwrap();
+    let other = "wss://other.invalid".parse().unwrap();
+    let cert = weaver_webrtc::dtls::Identity::generate(1_800_000_000).unwrap();
+    let offers = rtc.offers(hash, &url, &cert, 3).unwrap();
+    let offer = &offers[0];
+    let peer = Id20::new([8; 20]);
+    let answer = |index: usize| crate::webtorrent::Remote {
+        peer,
+        id: offers[index].id,
+        description: Description::local([6; 24], [9; 32], Some(&offers[index].description), &[]),
+    };
+    let mut remote = offer.description.clone();
+    let addr = Allowed::check("11.0.0.1:4444".parse().unwrap(), |_| true).unwrap();
+    remote.candidates.push(weaver_webrtc::sdp::Candidate {
+        address: addr.addr(),
+        priority: 1,
+    });
+    let now = tokio::time::Instant::now().into_std();
+    let mut ice = Ice::new(
+        SentOffer::new(answer(0).description),
+        remote,
+        false,
+        [7; 32],
+        now,
+        Default::default(),
+        |_| true,
+    );
+    let mut check = vec![];
+    assert_eq!(ice.check(&mut check, now), Some(addr));
+    let mut response = vec![];
+    assert!(
+        rtc.signalling
+            .early(offer.description.ufrag(), &check, addr, &mut response)
+    );
+    assert!(!response.is_empty());
+    assert!(!rtc.answered(hash, &other, answer(0)));
+    assert!(!rtc.answered(peer, &url, answer(0)));
+    tokio::time::advance(std::time::Duration::from_secs(119)).await;
+    assert!(rtc.answered(hash, &url, answer(0)));
+    assert!(!rtc.answered(hash, &url, answer(0)));
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(!rtc.answered(hash, &url, answer(1)));
+    let revoked = rtc.offers(hash, &url, &cert, 1).unwrap().pop().unwrap();
+    rtc.end(hash);
+    assert!(!rtc.answered(
+        hash,
+        &url,
+        crate::webtorrent::Remote {
+            id: revoked.id,
+            ..answer(2)
+        }
+    ));
 }
 
 impl FakeRtc {

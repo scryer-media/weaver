@@ -31,7 +31,6 @@ impl RtcEndpoint for TestEndpoint {
         &self.0
     }
     fn watch_udp(&self, _: ListenPort) {}
-    fn end(&self, _: Id20) {}
 }
 
 pub(super) async fn handshake(
@@ -153,7 +152,17 @@ async fn offers_leave_room_for_socket_and_message() {
         cert: Some(Credentials::default().current().await.unwrap()),
         reply: oneshot::channel().0,
     };
-    let (text, offers) = wire::encode(&req, &budget, Instant::now()).unwrap();
+    let mut ctx = Signalling::default();
+    ctx.budget = budget.clone();
+    let offers = ctx
+        .offers(
+            req.hash,
+            &"wss://tracker.invalid".parse().unwrap(),
+            req.cert.as_ref().unwrap(),
+            req.wanted,
+        )
+        .unwrap();
+    let (text, _) = wire::encode(&req, &offers).unwrap();
     assert_eq!(offers.len(), 1);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&text).unwrap()["numwant"],
@@ -483,10 +492,9 @@ async fn events(disconnect: bool, stop_early: bool) {
     let token = CancellationToken::new();
     let socket = crate::test_support::loopback_udp().await;
     let udp_client = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
-    let endpoint = Arc::new(TestEndpoint(Signalling {
-        budget: Arc::new(Budget::default()),
-        hub: Hub::default(),
-    }));
+    let mut ctx = Signalling::default();
+    ctx.budget = Arc::new(Budget::default());
+    let endpoint = Arc::new(TestEndpoint(ctx));
     let protocols = TrackerProtocols::new(TrackerNet {
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -549,6 +557,8 @@ async fn events(disconnect: bool, stop_early: bool) {
         stream.close(None).await.unwrap();
         socket.normal.closed().await;
         assert!(endpoint.0.hub.pools.lock().is_empty());
+        // The route still owns all ten offers after the old socket exits.
+        assert!(endpoint.0.budget.reserve(Class::Offer, 16384 - 9).is_none());
     }
     // Consume every remaining signalling byte after started. The same
     // socket must still send completed and stopped and process the reply.
@@ -578,6 +588,18 @@ async fn events(disconnect: bool, stop_early: bool) {
     assert_eq!(complete["event"], "completed");
     assert_eq!(complete["left"], 0);
     assert!(complete.get("offers").is_none());
+    if disconnect {
+        let offer = &start["offers"][0];
+        let reply = serde_json::json!({
+            "action":"announce","info_hash":start["info_hash"],"peer_id":"abcdefghijklmnopqrst",
+            "offer_id":offer["offer_id"],"answer":{"type":"answer",
+            "sdp":offer["offer"]["sdp"].as_str().unwrap().replace("actpass","active")}
+        });
+        stream
+            .send(Message::Text(reply.to_string().into()))
+            .await
+            .unwrap();
+    }
     if stop_early {
         drop(peers);
         let stop = message(&mut stream).await;
@@ -599,6 +621,12 @@ async fn events(disconnect: bool, stop_early: bool) {
             .is_some_and(|s| s.result.as_ref().is_ok_and(|a| a.seeders == Some(3)))
     })
     .await;
+    if disconnect {
+        assert!(endpoint.0.budget.reserve(Class::Offer, 16384 - 9).is_some());
+        assert!(endpoint.0.budget.reserve(Class::Offer, 16384 - 8).is_none());
+        endpoint.end(status.runs()[0].info_hash);
+        assert!(endpoint.0.budget.reserve(Class::Offer, 16384).is_some());
+    }
     drop(peers);
     let stop = message(&mut stream).await;
     assert_eq!(stop["event"], "stopped");

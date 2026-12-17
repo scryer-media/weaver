@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 use weaver_webrtc::{
-    budget::{Budget, Class, Grant},
+    budget::{Budget, Class},
     dtls::Identity as Certificate,
 };
 #[cfg(test)]
@@ -17,20 +17,7 @@ mod capacity_tests;
 mod tests;
 mod upgrade;
 mod wire;
-const INCOMING: usize = 128 << 10;
-const OUTGOING: usize = 16 << 10;
-const SOCKET_SPACE: usize = OUTGOING + 8192; // write plus the framing read buffer
-
-// Sessions share one process budget. Release the grant before waking a
-// paused reader. A notification is only a hint, the charge is atomic.
-static READ_SPACE: tokio::sync::Notify = tokio::sync::Notify::const_new();
-struct Space(Option<Grant>);
-impl Drop for Space {
-    fn drop(&mut self) {
-        drop(self.0.take());
-        READ_SPACE.notify_one();
-    }
-}
+use crate::webtorrent::{INCOMING, OUTGOING, READ_SPACE, Remote, SOCKET_SPACE, Space};
 const MEMBERS: usize = 250;
 const FLOOR: Duration = Duration::from_secs(60);
 
@@ -73,6 +60,10 @@ impl Registrations {
     }
 }
 impl Credentials {
+    pub(super) fn disabled(&self) -> Option<Unavailable> {
+        self.active.lock().disabled
+    }
+
     // Freeze membership before extracting the sockets. Never go through
     // the pool to leave a registration: a move must use its original stream.
     pub(super) fn end(&self, runs: &[Arc<TrackerComms>], reason: Unavailable) {
@@ -84,6 +75,11 @@ impl Credentials {
             active.disabled = Some(reason);
             std::mem::take(&mut active.sockets)
         };
+        for run in runs {
+            if let Some(endpoint) = run.status.0.protocols.rtc() {
+                endpoint.signalling().end(run.info_hash, None);
+            }
+        }
         let Some(first) = runs.first() else { return };
         if sockets.is_empty() {
             return;
@@ -105,16 +101,25 @@ impl Credentials {
         first.identity.announcing.closing_sockets(exits.into_iter());
     }
 
-    pub(super) fn replace(&self, trackers: &[SupportedTracker]) {
+    pub(super) fn replace(
+        &self,
+        trackers: &[SupportedTracker],
+        endpoint: Option<&dyn crate::rtc::RtcEndpoint>,
+    ) {
         let urls: HashMap<_, _> = trackers
             .iter()
             .filter(|t| t.protocol.kind() == TrackerKind::WebSocket)
             .map(|t| (t.url.clone(), t.named_by))
             .collect();
         let mut active = self.active.lock();
-        active.sockets.retain(|(_, url), weak| {
-            weak.upgrade()
-                .is_some_and(|s| urls.get(url) == Some(&s.trust))
+        active.sockets.retain(|(hash, url), weak| {
+            let keep = urls
+                .get(url)
+                .is_some_and(|trust| weak.upgrade().is_none_or(|s| s.trust == *trust));
+            if !keep && let Some(endpoint) = endpoint {
+                endpoint.signalling().end(*hash, Some(url));
+            }
+            keep
         });
         active.replaced = Some(urls);
     }
@@ -505,7 +510,6 @@ struct Row {
     departure: Option<Request>,
     owner: Weak<TrackerComms>,
     pending: Option<oneshot::Sender<Result<Reply, Refused>>>,
-    offers: Vec<wire::Pending>,
     sent: Instant,
 }
 struct Actor {
@@ -595,11 +599,38 @@ impl Actor {
         }
     }
 
-    async fn send(
-        &mut self,
-        mut req: Request,
-        stream: &mut upgrade::Stream,
-    ) -> anyhow::Result<bool> {
+    fn announce_text(&self, req: &Request) -> anyhow::Result<String> {
+        if req.wanted == 0 {
+            return Ok(wire::encode(req, &[])?.0);
+        }
+        let owner = req.owner.upgrade().context("torrent ended")?;
+        let endpoint = owner
+            .status
+            .0
+            .protocols
+            .rtc()
+            .context("endpoint unavailable")?;
+        let cert = req.cert.as_ref().context("missing offer certificate")?;
+        let offers = {
+            let list = owner.list.lock();
+            let active = owner.status.0.signalling.active.lock();
+            anyhow::ensure!(
+                list.announcing && active.permits(&self.key),
+                "registration ended"
+            );
+            endpoint.offers(req.hash, &self.key.url, cert, req.wanted)?
+        };
+        let encoded = wire::encode(req, &offers);
+        let used = encoded.as_ref().map_or(0, |(_, used)| *used);
+        for unused in &offers[used..] {
+            endpoint
+                .signalling()
+                .take(req.hash, &self.key.url, unused.id);
+        }
+        Ok(encoded?.0)
+    }
+
+    async fn send(&mut self, req: Request, stream: &mut upgrade::Stream) -> anyhow::Result<bool> {
         let now = Instant::now();
         let hash = req.hash;
         let stop = req.event == Some(TrackerRequestEvent::Stopped);
@@ -616,7 +647,6 @@ impl Actor {
             // hash waits. The departing owner can already have dropped its
             // original reply receiver.
             if let Some(row) = self.rows.get_mut(&hash) {
-                row.offers.clear();
                 if row.pending.is_some() {
                     row.departure = Some(req);
                     return Ok(false);
@@ -646,10 +676,8 @@ impl Actor {
                 // An ambiguous request cannot take down unrelated members.
                 return Ok(false);
             }
-            row.offers.retain(|p| p.until > now);
-            req.wanted = req.wanted.saturating_sub(row.offers.len());
         }
-        let Ok((text, offers)) = wire::encode(&req, &self.budget, now) else {
+        let Ok(text) = self.announce_text(&req) else {
             // Nothing went on the wire. Keep an existing registration so
             // its next announce or stop still uses the same connection.
             return Ok(!self.rows.contains_key(&hash) && self.remove(hash));
@@ -666,14 +694,12 @@ impl Actor {
             event: req.event,
             departure: None,
             owner: req.owner.clone(),
-            offers: vec![],
             sent: now,
             pending: None,
         });
         row.sent = now;
         row.event = req.event;
         row.owner = req.owner;
-        row.offers.extend(offers);
         row.pending = Some(req.reply);
         Ok(false)
     }
@@ -718,26 +744,26 @@ impl Actor {
                 if !active || !Self::registered(&owner, &self.key) {
                     return None;
                 }
+                let endpoint = owner.status.0.protocols.rtc()?;
+                let description = weaver_webrtc::sdp::Description::parse(&sdp, answer).ok()?;
+                let signal = Remote {
+                    peer,
+                    id: offer_id,
+                    description,
+                };
                 if answer {
-                    let i = row
-                        .offers
-                        .iter()
-                        .position(|o| o.id == offer_id.0 && o.until > Instant::now())?;
-                    if weaver_webrtc::sdp::Description::parse(&sdp, true).is_ok() {
-                        row.offers.swap_remove(i);
-                    }
-                } else {
-                    let _ = weaver_webrtc::sdp::Description::parse(&sdp, false);
+                    endpoint.answered(hash, &self.key.url, signal);
+                } else if endpoint.capacity().is_some_and(|room| room > 0) {
+                    let _ = endpoint.offered(hash, &self.key.url, signal);
                 }
             }
             wire::Incoming::Unassigned => self.counts.unassigned_refusal(),
         }
         None
     }
-    fn sweep(&mut self, now: Instant) -> bool {
+    fn sweep(&mut self, _now: Instant) -> bool {
         let mut gone = vec![];
         for (&hash, row) in &mut self.rows {
-            row.offers.retain(|o| o.until > now);
             let owner = row.owner.upgrade();
             // A departing hash has its own deadline and may still be owed
             // the reply to an announce the old run no longer drives.

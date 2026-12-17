@@ -2,7 +2,6 @@
 //! Tracker identifiers are Latin-1 code points in JSON.
 use super::*;
 use serde_derive::{Deserialize, Serialize};
-use weaver_webrtc::{dtls::Identity as Certificate, sdp::Description};
 
 fn binary(id: &[u8; 20]) -> String {
     id.iter().copied().map(char::from).collect()
@@ -43,19 +42,10 @@ struct Announce {
     peer_id: String,
     uploaded: u64,
 }
-pub(super) struct Pending {
-    pub until: Instant,
-    pub id: [u8; 20],
-    _slot: Grant,
-    _space: Space,
-    _offer: weaver_webrtc::ice::SentOffer,
-    _certificate: Certificate,
-}
 pub(super) fn encode(
     ask: &Request,
-    budget: &Arc<Budget>,
-    now: Instant,
-) -> anyhow::Result<(String, Vec<Pending>)> {
+    offers: &[crate::webtorrent::LocalOffer],
+) -> anyhow::Result<(String, usize)> {
     let event = match ask.event {
         Some(TrackerRequestEvent::Started) => Some("started"),
         Some(TrackerRequestEvent::Completed) => Some("completed"),
@@ -73,46 +63,22 @@ pub(super) fn encode(
         peer_id: binary(&ask.peer.0),
         uploaded: ask.stats.uploaded_bytes,
     };
-    let mut pending = vec![];
-    if event.is_none() || event == Some("started") {
-        let cert = ask.cert.as_ref().context("missing offer certificate")?;
-        for _ in 0..ask.wanted.min(10) {
-            let Some(slot) = budget.reserve(Class::Offer, 1) else {
-                break;
-            };
-            let Some(space) =
-                budget.reserve_with_headroom(Class::Signalling, 1024, SOCKET_SPACE + INCOMING)
-            else {
-                break;
-            };
-            let id = random()?;
-            let desc = Description::local(random()?, cert.fingerprint(), None, &[]);
-            let sdp = desc.encode().to_string();
-            data.offers.push(Offer {
-                offer: Signal {
-                    sdp,
-                    kind: "offer".into(),
-                },
-                offer_id: binary(&id),
-            });
-            pending.push(Pending {
-                until: now + Duration::from_secs(120),
-                id,
-                _slot: slot,
-                _space: Space(Some(space)),
-                _offer: weaver_webrtc::ice::SentOffer::new(desc),
-                _certificate: cert.clone(),
-            });
-        }
+    for offer in offers {
+        data.offers.push(Offer {
+            offer: Signal {
+                sdp: offer.description.encode().to_string(),
+                kind: "offer".into(),
+            },
+            offer_id: binary(&offer.id.0),
+        });
     }
     loop {
         data.numwant = data.offers.len();
         let text = serde_json::to_string(&data)?;
         if text.len() <= OUTGOING {
-            return Ok((text, pending));
+            return Ok((text, data.numwant));
         }
         anyhow::ensure!(data.offers.pop().is_some(), "announce too large");
-        pending.pop();
     }
 }
 
