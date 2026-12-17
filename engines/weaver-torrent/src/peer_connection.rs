@@ -471,7 +471,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The read and write timeout when none is set: libtorrent
 /// `settings_pack::peer_timeout`, 120 s.
-const DEFAULT_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const DEFAULT_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A keepalive's frame: a length of zero (BEP 3).
 pub(crate) const KEEPALIVE: [u8; 4] = [0; 4];
@@ -2137,6 +2137,8 @@ mod tests {
         spawn_utils::BlockingSpawner,
         stream_connect::{ConnectionKind, StreamConnector, StreamConnectorArgs},
     };
+
+    mod i2p_link;
 
     struct Quiet;
 
