@@ -96,6 +96,9 @@ fn postgres_network_policy_failure_rolls_back_every_setting() {
         return;
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(
+        weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&base_url),
+    );
     let pool = runtime
         .block_on(
             sqlx::postgres::PgPoolOptions::new()
