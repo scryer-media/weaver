@@ -39,7 +39,15 @@ async fn a_tracker_on_i2p_puts_a_running_torrent_on_i2p_for_good() {
     connected.on_peer_died(None).unwrap();
     assert!(!h.knows("127.0.0.1:6881"));
     assert!(!h.pex.load(Ordering::Relaxed));
-    assert!(h.i2p_pex.get().is_some());
+    // Its I2P PEX message is built from now, as in a run begun on I2P.
+    h.i2p_pex
+        .get()
+        .unwrap()
+        .ticks
+        .subscribe()
+        .wait_for(|(ticks, _)| *ticks > 0)
+        .await
+        .unwrap();
 
     h.add_peer(sock("203.0.113.2:6881"), PeerSourceFlag::Tracker);
     assert!(!h.knows("203.0.113.2:6881"));

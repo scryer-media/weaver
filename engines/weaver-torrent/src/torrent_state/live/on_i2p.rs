@@ -4,7 +4,7 @@
 //! A run whose torrent a tracker put on I2P while it ran: it ends where a
 //! run of a torrent added on I2P begins.
 
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 use super::TorrentStateLive;
 
@@ -16,7 +16,7 @@ impl TorrentStateLive {
     /// speaks no ut_pex; a public torrent speaks I2P peer exchange, as a
     /// run begun on I2P does. Its DHT and local discovery end with the
     /// mark. Moving again changes nothing.
-    pub(crate) fn moved_to_i2p(&self) {
+    pub(crate) fn moved_to_i2p(self: &Arc<Self>) {
         let networks = crate::session::Networks::of(self.metadata.info.info().private, true);
         let session_pex = self
             .shared
@@ -28,8 +28,13 @@ impl TorrentStateLive {
             networks.speaks_pex(session_pex, disable_pex),
             Ordering::Relaxed,
         );
-        if networks.speaks_i2p_pex(session_pex, disable_pex) {
-            let _ = self.i2p_pex.set(super::i2p_pex::I2pPexDiff::default());
+        if networks.speaks_i2p_pex(session_pex, disable_pex)
+            && self
+                .i2p_pex
+                .set(super::i2p_pex::I2pPexDiff::default())
+                .is_ok()
+        {
+            self.start_i2p_pex_ticks();
         }
         self.peers.move_to(networks);
     }

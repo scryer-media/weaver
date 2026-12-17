@@ -190,6 +190,9 @@ pub(crate) struct PeerStates {
     peer_ids: Mutex<HashMap<Id20, PeerHandle>>,
     // The connections numbered so far ([`ConnectionNo`]).
     connections_made: AtomicU64,
+    // Rings after a link to an I2P peer replaced the one it had
+    // ([`Self::replaced`]), so the replaced link's task ends at once.
+    links_replaced: Notify,
     // Bumped by every change that can alter what [`Self::pex_listed`]
     // returns: a peer going live or leaving it, and a live peer's listen
     // address or advertised PEX flags changing. Each bump comes while the
@@ -712,6 +715,74 @@ pub(crate) struct Attached {
     pub replaced: Option<PeerState>,
 }
 
+/// How a second link to an I2P peer settles against the one it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecondLink {
+    /// The new link is closed; the one the peer has stays.
+    Refused,
+    /// The new link stays; the one the peer had is closed.
+    Replaces,
+}
+
+// How an incoming link to a peer that has one is taken.
+#[derive(Debug, Clone, Copy)]
+enum SecondLinks {
+    // Refused, whatever the network.
+    Refused,
+    // On I2P, settled as [`second_i2p_link`] says, with our destination's
+    // hash now, None while we have none.
+    Settled(Option<I2pHash>),
+}
+
+/// The destinations a second link to an I2P peer is settled by: ours, and
+/// the peer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct I2pEnds {
+    pub ours: I2pHash,
+    pub theirs: I2pHash,
+}
+
+/// How a second link to an I2P peer settles against the link `held` the
+/// peer has: `new_ours` when we made the new one, and `ends` the two
+/// destinations when we know our own. The one place this rule is decided.
+///
+/// A link in the same direction as the one held is refused. One in the
+/// other direction replaces the held link, but for an incoming link that
+/// meets our dial still being set up: that dial is kept, and the incoming
+/// link refused, when our destination's hash is the smaller of the two,
+/// its 32 bytes compared unsigned in order.
+///
+/// libtorrent (v2.0.15 src/peer_list.cpp:733-774, the same in v2.1.2
+/// src/peer_list.cpp:713-754, `peer_list::new_connection`) refuses a link
+/// in the same direction too. For the other direction its comment says the
+/// smaller address keeps its outgoing connection, but the code compares
+/// the new link's destination with the held link's, which are the same
+/// peer's (v2.0.15 :616, :747-751): the comparison never holds, and the
+/// held link always closes. When both sides dial at once, each closes its
+/// own dial as the other's arrives, and both links are lost.
+///
+/// Weaver breaks that tie by the two hashes, which both sides read alike,
+/// so the side with the smaller hash keeps its dial and the other takes it.
+/// Only a dial still being set up is affected; a live link is replaced as
+/// libtorrent replaces it. Against a peer that runs libtorrent's code and
+/// has the smaller hash, both links can still be lost, and both sides dial
+/// again.
+pub(crate) fn second_i2p_link(held: Held, new_ours: bool, ends: Option<I2pEnds>) -> SecondLink {
+    let held_ours = match held {
+        Held::Dialling | Held::Ours => true,
+        Held::Theirs => false,
+    };
+    if held_ours == new_ours {
+        return SecondLink::Refused;
+    }
+    match (held, ends) {
+        (Held::Dialling, Some(ends)) if !new_ours && ends.ours.0 < ends.theirs.0 => {
+            SecondLink::Refused
+        }
+        _ => SecondLink::Replaces,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IncomingRefused {
     AlreadyActive(Already),
@@ -789,6 +860,7 @@ impl PeerStates {
             pex_version: AtomicU64::new(0),
             pex_moved: Notify::new(),
             connections_made: AtomicU64::new(0),
+            links_replaced: Notify::new(),
             pex_cache: Mutex::new(None),
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
@@ -1066,6 +1138,23 @@ impl PeerStates {
     pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
         self.states.contains_key(&PeerHandle::from(addr))
             || self.listed_listening_at(addr).is_some()
+    }
+
+    /// The connection `connection` to the peer at `handle` named the
+    /// peer's listen port ([`LivePeerState::told_listen_port`]).
+    pub(crate) fn told_listen_port(&self, handle: PeerHandle, connection: ConnectionNo) {
+        let news = self
+            .with_peer_mut(handle, "told listen port", |peer| {
+                if !peer.holds(connection) {
+                    return false;
+                }
+                peer.get_live_mut()
+                    .is_some_and(LivePeerState::told_listen_port)
+            })
+            .unwrap_or(false);
+        if news {
+            self.pex_changed();
+        }
     }
 
     /// The peer at `handle`, with no host of its own and connected, said it
@@ -1526,17 +1615,14 @@ impl PeerStates {
         kind: ConnectionKind,
         our_port: u16,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
-        self.take_incoming(addr, peer_id, tx, kind, our_port, false)
+        self.take_incoming(addr, peer_id, tx, kind, our_port, SecondLinks::Refused)
             .map(|attached| attached.counters)
     }
 
     /// [`Self::add_incoming`] for the torrent's own connections, which
-    /// settles a duplicate I2P link as libtorrent 2.0.15 does
-    /// (src/peer_list.cpp:733-772, `peer_list::new_connection`): a link to
-    /// a destination we hold a link to that we made, open or opening,
-    /// replaces it, and one to a destination that holds a link it made to
-    /// us is refused. A peer at an address keeps its one connection, and
-    /// refuses this one.
+    /// settles a duplicate I2P link as [`second_i2p_link`] says, with
+    /// `our_i2p` our destination's hash now, None while we have none. A
+    /// peer at an address keeps its one connection, and refuses this one.
     pub(crate) fn attach_incoming(
         &self,
         addr: PeerHandle,
@@ -1544,8 +1630,16 @@ impl PeerStates {
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
+        our_i2p: Option<I2pHash>,
     ) -> Result<Attached, IncomingRefused> {
-        self.take_incoming(addr, peer_id, tx, kind, our_port, true)
+        self.take_incoming(
+            addr,
+            peer_id,
+            tx,
+            kind,
+            our_port,
+            SecondLinks::Settled(our_i2p),
+        )
     }
 
     fn take_incoming(
@@ -1555,10 +1649,17 @@ impl PeerStates {
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
-        settles_i2p_duplicates: bool,
+        second_links: SecondLinks,
     ) -> Result<Attached, IncomingRefused> {
         let connection = self.next_connection();
-        let replaces = settles_i2p_duplicates && addr.network() == Some(Network::I2p);
+        let on_i2p =
+            addr.network() == Some(Network::I2p) && matches!(second_links, SecondLinks::Settled(_));
+        let ends = match second_links {
+            SecondLinks::Settled(Some(ours)) if on_i2p => self
+                .i2p_hash_of(addr)
+                .map(|theirs| I2pEnds { ours, theirs }),
+            SecondLinks::Settled(_) | SecondLinks::Refused => None,
+        };
         let admitted = self.admit(
             addr,
             Displace::AnyIdle,
@@ -1568,7 +1669,11 @@ impl PeerStates {
                 // The connection it has, read before the newcomer is tried.
                 let held = peer.held();
                 let counters = peer.stats.counters.clone();
-                if replaces && matches!(held, Some(Held::Dialling | Held::Ours)) {
+                if on_i2p
+                    && held.is_some_and(|held| {
+                        second_i2p_link(held, false, ends) == SecondLink::Replaces
+                    })
+                {
                     let replaced =
                         peer.replace_with_incoming(peer_id, tx.clone(), kind, connection, self);
                     return Ok(Attached {
@@ -1607,19 +1712,7 @@ impl PeerStates {
                 ))
             },
         );
-        match admitted {
-            Admitted::Known(Ok(attached)) => Ok(attached),
-            Admitted::New(counters) => Ok(Attached {
-                counters,
-                connection,
-                replaced: None,
-            }),
-            Admitted::Known(Err(already)) | Admitted::Duplicate(already) => {
-                Err(IncomingRefused::AlreadyActive(already))
-            }
-            Admitted::Refused => Err(IncomingRefused::ListFull),
-            Admitted::Banned => Err(IncomingRefused::Banned),
-        }
+        self.settle_admitted(admitted, connection)
     }
 
     /// A connection we opened to `addr` for the torrent's metadata, handed
@@ -1641,8 +1734,10 @@ impl PeerStates {
             false,
             |peer| {
                 let held = peer.held();
-                let replaces =
-                    addr.network() == Some(Network::I2p) && held == Some(Held::Theirs);
+                let replaces = addr.network() == Some(Network::I2p)
+                    && held.is_some_and(|held| {
+                        second_i2p_link(held, true, None) == SecondLink::Replaces
+                    });
                 if let Some(held) = held
                     && !replaces
                 {
@@ -1657,8 +1752,32 @@ impl PeerStates {
             },
             || None,
         );
+        self.settle_admitted(admitted, connection)
+    }
+
+    // The hash of the I2P destination at `handle`, from the book.
+    fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+        match self.book.as_ref()?.endpoint(handle)? {
+            Endpoint::I2p(hash) => Some(hash),
+            _ => None,
+        }
+    }
+
+    // A link [`Self::take_incoming`] or [`Self::add_handed_outgoing`]
+    // admitted, refused, or that replaced the peer's other link: the
+    // replaced link's task is woken to end ([`Self::replaced`]).
+    fn settle_admitted(
+        &self,
+        admitted: Admitted<Result<Attached, Already>>,
+        connection: ConnectionNo,
+    ) -> Result<Attached, IncomingRefused> {
         match admitted {
-            Admitted::Known(Ok(attached)) => Ok(attached),
+            Admitted::Known(Ok(attached)) => {
+                if attached.replaced.is_some() {
+                    self.links_replaced.notify_waiters();
+                }
+                Ok(attached)
+            }
             Admitted::New(counters) => Ok(Attached {
                 counters,
                 connection,
@@ -1669,6 +1788,25 @@ impl PeerStates {
             }
             Admitted::Refused => Err(IncomingRefused::ListFull),
             Admitted::Banned => Err(IncomingRefused::Banned),
+        }
+    }
+
+    /// Resolves once another link to the peer at `handle` replaced its
+    /// connection `connection` ([`second_i2p_link`]): the peer's entry
+    /// holds another connection's number. Woken by each replacement, not
+    /// polled.
+    pub(crate) async fn replaced(&self, handle: PeerHandle, connection: ConnectionNo) {
+        loop {
+            let replacing = self.links_replaced.notified();
+            tokio::pin!(replacing);
+            replacing.as_mut().enable();
+            if self
+                .with_peer(handle, |peer| peer.connection() != connection)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            replacing.await;
         }
     }
 
@@ -2360,17 +2498,19 @@ impl PeerStates {
     }
 
     /// The I2P peers an I2P PEX message names, each by its destination's
-    /// hash (libtorrent RC_2_1 src/i2p_pex.cpp:40-52, `include_peer`): every
-    /// peer connected over I2P past its handshake that we dialled, or that
-    /// told us it takes connections. In the order the live peers stand.
+    /// hash (libtorrent v2.1.2 src/i2p_pex.cpp:40-52, `include_peer`): every
+    /// peer connected over I2P past its handshake on a link we made, or
+    /// that named its listen port on its own link. A peer another source
+    /// named does not count by that alone. In the order the live peers
+    /// stand.
     pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
         let Some(book) = &self.book else {
             return Vec::new();
         };
         let mut listed = Vec::new();
-        self.for_each_live(|handle, peer, live| {
+        self.for_each_live(|handle, _, live| {
             if live.connection_kind == ConnectionKind::I2p
-                && peer.listens_where_listed()
+                && live.i2p_pex_lists()
                 && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
             {
                 listed.push(hash);

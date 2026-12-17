@@ -36,6 +36,13 @@ pub(crate) struct FakeEndpoint {
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
     delay: Mutex<Duration>,
     failing: Mutex<usize>,
+    // While it holds, a connect waits before it opens a stream.
+    gate: watch::Sender<bool>,
+    // The connects waiting at the gate.
+    at_gate: watch::Sender<usize>,
+    // While it holds, a link that reached it waits before its accept
+    // takes it.
+    accept_gate: watch::Sender<bool>,
     /// Connects asked of it.
     pub connects: AtomicUsize,
     /// Links it accepted.
@@ -61,6 +68,9 @@ impl FakeI2p {
             incoming: tokio::sync::Mutex::new(incoming),
             delay: Mutex::new(Duration::ZERO),
             failing: Mutex::new(0),
+            gate: watch::Sender::new(false),
+            at_gate: watch::Sender::new(0),
+            accept_gate: watch::Sender::new(false),
             connects: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
         });
@@ -113,6 +123,42 @@ impl FakeEndpoint {
     pub fn fail_next(&self, n: usize) {
         *self.failing.lock() = n;
     }
+
+    /// Connects wait before they open a stream, until
+    /// [`Self::release_connects`].
+    pub fn hold_connects(&self) {
+        self.gate.send_replace(true);
+    }
+
+    /// The connects held go on, and those after do not wait.
+    pub fn release_connects(&self) {
+        self.gate.send_replace(false);
+    }
+
+    /// Links that reach it wait before its accept takes them, until
+    /// [`Self::release_accepts`].
+    pub fn hold_accepts(&self) {
+        self.accept_gate.send_replace(true);
+    }
+
+    /// The links held are taken, and those after do not wait.
+    pub fn release_accepts(&self) {
+        self.accept_gate.send_replace(false);
+    }
+
+    /// Resolves once `n` connects wait at the gate.
+    pub async fn connects_held(&self, n: usize) {
+        let _ = self.at_gate.subscribe().wait_for(|held| *held >= n).await;
+    }
+}
+
+// A connect waiting at the gate, counted until it goes on or is dropped.
+struct AtGate<'a>(&'a watch::Sender<usize>);
+
+impl Drop for AtGate<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|held| *held -= 1);
+    }
 }
 
 impl I2pEndpoint for FakeEndpoint {
@@ -123,6 +169,12 @@ impl I2pEndpoint for FakeEndpoint {
     fn connect(&self, to: I2pHash) -> BoxFuture<'_, io::Result<Halves>> {
         Box::pin(async move {
             self.connects.fetch_add(1, Ordering::Relaxed);
+            let mut gate = self.gate.subscribe();
+            if *gate.borrow_and_update() {
+                self.at_gate.send_modify(|held| *held += 1);
+                let _at_gate = AtGate(&self.at_gate);
+                let _ = gate.wait_for(|held| !held).await;
+            }
             let delay = *self.delay.lock();
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
@@ -159,6 +211,7 @@ impl I2pEndpoint for FakeEndpoint {
                 .recv()
                 .await
                 .ok_or_else(|| io::Error::other("closed"))?;
+            let _ = self.accept_gate.subscribe().wait_for(|held| !held).await;
             self.accepted.fetch_add(1, Ordering::Relaxed);
             Ok((crate::peer_info_reader::tests::halves(stream), from))
         })

@@ -117,7 +117,8 @@ use crate::{
 
 use self::{
     peer::{
-        LivePeerState, PeerTx, UploadLedger, stats::atomic::PeerCountersAtomic as AtomicPeerCounters,
+        LivePeerState, PeerTx, UploadLedger,
+        stats::atomic::PeerCountersAtomic as AtomicPeerCounters,
     },
     peers::{
         PeerIdClaim, PeerStates,
@@ -292,6 +293,9 @@ pub struct TorrentStateLive {
     // no longer counts, as libtorrent drops a disconnecting connection from
     // `torrent::m_connections` at once. Taken before `peers`.
     places: Mutex<HashMap<PeerHandle, Place>>,
+    // Rings after `places` changed, while its lock is held: the count of
+    // the torrent's connections may have moved.
+    pub(crate) places_changed: Notify,
     // The torrent's want for a TCP socket its route held for others, while
     // it still has peers to dial: the route counts it pressing for as long.
     pub(crate) tcp_wants: crate::stream_connect::TcpWants,
@@ -345,7 +349,7 @@ pub struct TorrentStateLive {
     pex: AtomicBool,
 
     // While the torrent speaks I2P peer exchange, the message its I2P peers
-    // are sent each minute (libtorrent 2.1.2 src/i2p_pex.cpp:427-434,
+    // are sent each minute (libtorrent v2.1.2 src/i2p_pex.cpp:427-434,
     // `create_i2p_pex_plugin`): on a public torrent on I2P, while peer
     // exchange is on for the session and the torrent. Set once, as the run
     // starts or as the torrent moves onto I2P.
@@ -433,6 +437,7 @@ impl Drop for Held {
             .is_some_and(|place| place.tx.same_channel(&self.tx))
         {
             places.remove(&self.addr);
+            self.state.places_changed.notify_waiters();
         }
     }
 }
@@ -840,7 +845,9 @@ impl PeerHandler {
         self.state
             .peers
             .with_peer(self.addr, |peer| {
-                peer.get_live().filter(|_| peer.holds(self.connection)).map(f)
+                peer.get_live()
+                    .filter(|_| peer.holds(self.connection))
+                    .map(f)
             })
             .flatten()
     }

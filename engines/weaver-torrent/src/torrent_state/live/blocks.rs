@@ -84,25 +84,25 @@ impl PeerHandler {
         // block as not wanted, and `incoming_piece` writes it unless the
         // picker holds it, then counting it redundant).
         self.live_mut("inflight_requests.remove", |h| {
-                match h.remove_inflight_request(&chunk_info) {
-                    RemoveInflightRequestResult::Expected => {
-                        self.swarm().block(swarm::BlockArrival::Requested);
-                    }
-                    RemoveInflightRequestResult::LateCanceled => {
-                        self.swarm().block(swarm::BlockArrival::Cancelled);
-                        trace!(?chunk_info, "peer sent a block after we cancelled it");
-                    }
-                    RemoveInflightRequestResult::Unexpected => {
-                        self.swarm().block(swarm::BlockArrival::Unrequested);
-                        debug!(
-                            ?chunk_info,
-                            inflight = ?h.inflight_requests_debug(),
-                            "peer sent a block we did not ask for"
-                        );
-                    }
+            match h.remove_inflight_request(&chunk_info) {
+                RemoveInflightRequestResult::Expected => {
+                    self.swarm().block(swarm::BlockArrival::Requested);
                 }
-            })
-            .context("peer not found")?;
+                RemoveInflightRequestResult::LateCanceled => {
+                    self.swarm().block(swarm::BlockArrival::Cancelled);
+                    trace!(?chunk_info, "peer sent a block after we cancelled it");
+                }
+                RemoveInflightRequestResult::Unexpected => {
+                    self.swarm().block(swarm::BlockArrival::Unrequested);
+                    debug!(
+                        ?chunk_info,
+                        inflight = ?h.inflight_requests_debug(),
+                        "peer sent a block we did not ask for"
+                    );
+                }
+            }
+        })
+        .context("peer not found")?;
 
         // This one is used to calculate download speed.
         self.state

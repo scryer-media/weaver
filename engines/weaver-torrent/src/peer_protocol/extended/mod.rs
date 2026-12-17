@@ -43,7 +43,7 @@ pub const MY_EXTENDED_UPLOAD_ONLY: u8 = 2;
 /// `bt_peer_connection::dont_have_msg`).
 pub const MY_EXTENDED_LT_DONTHAVE: u8 = 7;
 
-/// The id we name for i2p_pex, on an I2P link alone (libtorrent RC_2_1
+/// The id we name for i2p_pex, on an I2P link alone (libtorrent v2.1.2
 /// src/i2p_pex.cpp:34-38, `extension_index`).
 pub const MY_EXTENDED_I2P_PEX: u8 = 9;
 
@@ -176,7 +176,7 @@ pub enum ExtendedMessage<ByteBuf: ByteBufT> {
     UtMetadata(UtMetadata<ByteBuf>),
     UtPex(UtPex<ByteBuf>),
     UtHolepunch(UtHolepunch),
-    /// An I2P peer exchange message (libtorrent RC_2_1 src/i2p_pex.cpp).
+    /// An I2P peer exchange message (libtorrent v2.1.2 src/i2p_pex.cpp).
     I2pPex(I2pPex<ByteBuf>),
     /// We only upload the torrent, or no longer only do: one byte, 1 or 0
     /// (libtorrent `bt_peer_connection::write_upload_only`).
@@ -315,8 +315,8 @@ impl<'a> ExtendedMessage<ByteBuf<'a>> {
                 Ok(ExtendedMessage::UtHolepunch(UtHolepunch::deserialize(buf)?))
             }
             // Its length is judged before it is read, and one that is not a
-            // dictionary ends the connection (libtorrent RC_2_1
-            // src/i2p_pex.cpp:205-209, 226-232).
+            // dictionary ends the connection (libtorrent v2.1.2
+            // src/i2p_pex.cpp:202-206, 222-229).
             MY_EXTENDED_I2P_PEX if buf.len() > ut_pex::MAX_PEX_MESSAGE_LEN => {
                 Err(MessageDeserializeError::PexTooLarge(buf.len()))
             }
@@ -788,7 +788,7 @@ mod tests {
         ));
     }
 
-    // libtorrent RC_2_1 src/i2p_pex.cpp:195-232: an I2P PEX message is
+    // libtorrent v2.1.2 src/i2p_pex.cpp:195-229: an I2P PEX message is
     // judged by its length before it is read, one that is not a dictionary
     // ends the connection, and one under our id on a connection we did not
     // advertise it on is ignored unread. Ours goes under the peer's id.

@@ -1620,11 +1620,45 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             usize::MAX
                         }
                         WriterRequest::ReadTurns(_) => 0,
+                        // An I2P PEX message is as long as the peers it
+                        // names.
+                        WriterRequest::I2pPex(pex) => pex.frame_len(),
                         _ => longest_frame,
                     };
                     if filled > 0 && buf.len() - filled < needs {
                         carried = Some(req);
                         break;
+                    }
+                    // One longer than the buffer, with nothing framed before
+                    // it, goes out alone from a buffer of its own, so the
+                    // writer's own buffer does not grow for every message.
+                    if let WriterRequest::I2pPex(pex) = &req
+                        && needs > buf.len()
+                    {
+                        let mut own = vec![0u8; needs];
+                        let framed = addressed(
+                            Message::Extended(ExtendedMessage::I2pPex(pex.as_borrowed()))
+                                .serialize(&mut own, ext_msg_ids),
+                        )?;
+                        if let Some(framed) = framed {
+                            send(
+                                &mut up,
+                                &mut write,
+                                &mut own[..framed.len],
+                                "writing i2p pex",
+                                rwtimeout,
+                            )
+                            .await?;
+                            stats.sent(transport);
+                            self.handler.on_ip_overhead(written_overhead(framed.len));
+                            self.handler
+                                .on_protocol_bytes(Channel::Upload, framed.len as u64);
+                            if let Some(kind) = req.frame_kind() {
+                                self.handler.on_wire_messages(Direction::Out, kind, 1);
+                            }
+                        }
+                        next = outgoing_chan.try_recv().ok();
+                        continue;
                     }
                     let out = &mut buf[filled..];
                     let mut kind = req.frame_kind();
