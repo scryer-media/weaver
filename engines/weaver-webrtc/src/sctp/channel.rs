@@ -126,7 +126,12 @@ impl Channel {
                 }
                 let control = std::mem::take(&mut self.control);
                 if self.offerer {
-                    if control.length != 1 || control.header[0] != ACK[0] {
+                    // Pion sends three zero padding bytes inside its ACK.
+                    // Continue emitting the single octet specified by DCEP.
+                    if !matches!(
+                        &control.header[..control.length.min(12)],
+                        [2] | [2, 0, 0, 0]
+                    ) {
                         return Err(Reason::Channel);
                     }
                     self.open = true;

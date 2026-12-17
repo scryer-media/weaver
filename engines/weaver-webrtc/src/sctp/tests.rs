@@ -53,6 +53,27 @@ fn transfer(a: &mut Association, b: &mut Association, now: Instant) -> Vec<u8> {
     p
 }
 
+#[test]
+fn pion_padded_channel_ack() {
+    for (bytes, accepted) in [
+        (b"\x02\0\0\0".as_slice(), true),
+        (b"\x02\0\0\x01", false),
+        (b"\x02\0", false),
+        (b"\x02", true),
+    ] {
+        let mut channel = channel::Channel::new(true, true);
+        let result = channel.receive(Data {
+            sid: 0,
+            ssn: 0,
+            tsn: Tsn(1),
+            ppid: 50,
+            flags: BEGIN | END,
+            bytes,
+        });
+        assert_eq!(matches!(result, Ok(Action::Opened)), accepted);
+    }
+}
+
 fn pair(now: Instant, client: bool) -> (Association, Association) {
     let mut a = Association::new(config(true, client), now).unwrap();
     let mut b = Association::new(config(false, !client), now).unwrap();
