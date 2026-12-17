@@ -3608,6 +3608,8 @@ export const nextRo: LocaleDictionary = {
   "next.posting.torrent.private": "Privat",
   "next.posting.torrent.trackers": "Trackere",
   "next.posting.torrent.webSeeds": "Surse web",
+  "next.posting.torrent.notUrl":
+    "Linia {{lines}} nu este un URL, de exemplu {{example}}",
   "next.posting.torrent.comment": "Comentariu",
   "next.posting.torrent.infoSource": "Etichetă de sursă",
   "next.posting.torrent.ignoreDotfiles": "Omite fișierele ascunse",

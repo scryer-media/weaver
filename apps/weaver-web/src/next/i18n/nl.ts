@@ -3538,6 +3538,8 @@ export const nextNl: LocaleDictionary = {
   "next.posting.torrent.private": "Privé",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Webseeds",
+  "next.posting.torrent.notUrl":
+    "Regel {{lines}} is geen URL, zoals {{example}}",
   "next.posting.torrent.comment": "Opmerking",
   "next.posting.torrent.infoSource": "Bronlabel",
   "next.posting.torrent.ignoreDotfiles": "Verborgen bestanden weglaten",

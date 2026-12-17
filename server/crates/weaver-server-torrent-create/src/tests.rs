@@ -1070,3 +1070,29 @@ fn a_saved_listing_is_fixed_size_and_tells_a_change() {
         assert_ne!(snapshot::of(&changed), snapshot::of(&listing));
     }
 }
+
+// A tracker or web seed that is not a URL is named by its place in its
+// list, never by its text, which may hold a passkey.
+#[tokio::test]
+async fn a_url_that_does_not_parse_is_refused_by_its_place() {
+    let rig = rig(true).await;
+    let source = rig.source("Show");
+    let refused = |trackers: Vec<Vec<String>>, web_seeds: Vec<String>| {
+        let mut request = request(&source);
+        request.trackers = trackers;
+        request.web_seeds = web_seeds;
+        let service = rig.service.clone();
+        async move { service.plan(request).await.unwrap_err().to_string() }
+    };
+    let good = "udp://tracker.invalid:1337/announce".to_owned();
+    let message = refused(
+        vec![vec![good.clone()], vec!["my.tracker/abcdef".into()]],
+        Vec::new(),
+    )
+    .await;
+    assert!(message.contains("tracker 2 is not a URL"), "{message}");
+    assert!(!message.contains("abcdef"), "{message}");
+    let message = refused(vec![vec![good]], vec!["files".into()]).await;
+    assert!(message.contains("web seed 1 is not a URL"), "{message}");
+    rig.service.shutdown().await;
+}

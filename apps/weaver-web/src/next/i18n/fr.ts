@@ -3573,6 +3573,8 @@ export const nextFr: LocaleDictionary = {
   "next.posting.torrent.private": "Privé",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Sources web",
+  "next.posting.torrent.notUrl":
+    "La ligne {{lines}} n’est pas une URL, par exemple {{example}}",
   "next.posting.torrent.comment": "Commentaire",
   "next.posting.torrent.infoSource": "Étiquette source",
   "next.posting.torrent.ignoreDotfiles": "Exclure les fichiers cachés",

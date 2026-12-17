@@ -3508,6 +3508,8 @@ export const nextJa: LocaleDictionary = {
   "next.posting.torrent.private": "プライベート",
   "next.posting.torrent.trackers": "トラッカー",
   "next.posting.torrent.webSeeds": "ウェブシード",
+  "next.posting.torrent.notUrl":
+    "{{lines}} 行目は URL ではありません（例: {{example}}）",
   "next.posting.torrent.comment": "コメント",
   "next.posting.torrent.infoSource": "ソースタグ",
   "next.posting.torrent.ignoreDotfiles": "隠しファイルを除く",

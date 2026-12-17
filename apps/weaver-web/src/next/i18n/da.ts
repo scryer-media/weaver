@@ -3469,6 +3469,8 @@ export const nextDa: LocaleDictionary = {
   "next.posting.torrent.private": "Privat",
   "next.posting.torrent.trackers": "Trackere",
   "next.posting.torrent.webSeeds": "Webseeds",
+  "next.posting.torrent.notUrl":
+    "Linje {{lines}} er ikke en URL, fx {{example}}",
   "next.posting.torrent.comment": "Kommentar",
   "next.posting.torrent.infoSource": "Kildemærke",
   "next.posting.torrent.ignoreDotfiles": "Udelad skjulte filer",

@@ -3514,6 +3514,8 @@ export const nextCs: LocaleDictionary = {
   "next.posting.torrent.private": "Soukromý",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Webové seedy",
+  "next.posting.torrent.notUrl":
+    "Řádek {{lines}} není URL, například {{example}}",
   "next.posting.torrent.comment": "Komentář",
   "next.posting.torrent.infoSource": "Značka zdroje",
   "next.posting.torrent.ignoreDotfiles": "Vynechat skryté soubory",

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  badUrlLines,
   EMPTY_LAYER,
   EMPTY_TORRENT_DRAFT,
   offeredKinds,
@@ -266,4 +267,15 @@ test("cancel and remove say what goes and what stays", () => {
   const remove = englishTranslate("next.posting.removeBody", { name: "x" });
   assert.match(remove, /staging files/);
   assert.match(remove, /already posted stay on the servers/);
+});
+
+test("a tracker or web seed line that is not a URL is named by its line", () => {
+  assert.deepEqual(badUrlLines(""), []);
+  assert.deepEqual(
+    badUrlLines(
+      "udp://tracker.example:1337/announce\n\nmy.tracker\n  \nhttps://t.example/a",
+    ),
+    [3],
+  );
+  assert.deepEqual(badUrlLines("files\nhttps://files.example/"), [1]);
 });

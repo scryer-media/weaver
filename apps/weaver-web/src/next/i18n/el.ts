@@ -3599,6 +3599,8 @@ export const nextEl: LocaleDictionary = {
   "next.posting.torrent.private": "Ιδιωτικό",
   "next.posting.torrent.trackers": "Tracker",
   "next.posting.torrent.webSeeds": "Web seed",
+  "next.posting.torrent.notUrl":
+    "Η γραμμή {{lines}} δεν είναι URL, π.χ. {{example}}",
   "next.posting.torrent.comment": "Σχόλιο",
   "next.posting.torrent.infoSource": "Ετικέτα πηγής",
   "next.posting.torrent.ignoreDotfiles": "Παράλειψη κρυφών αρχείων",

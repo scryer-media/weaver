@@ -641,6 +641,24 @@ export function parseLines(text: string): string[] {
     .filter((line) => line !== "");
 }
 
+/**
+ * The lines, counted from 1 as shown, whose text is not a URL the server
+ * takes. Blank lines are skipped, not counted out.
+ */
+export function badUrlLines(text: string): number[] {
+  const bad: number[] = [];
+  text.split(/\r?\n/).forEach((line, at) => {
+    const url = line.trim();
+    if (url === "") return;
+    try {
+      new URL(url);
+    } catch {
+      bad.push(at + 1);
+    }
+  });
+  return bad;
+}
+
 /** The torrent job input the plan and the create take: only what the draft sets. */
 export function torrentInput(draft: TorrentJobDraft) {
   const trackers = parseTrackerTiers(draft.trackers);

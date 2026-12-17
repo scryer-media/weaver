@@ -3236,6 +3236,7 @@ export const nextZh: LocaleDictionary = {
   "next.posting.torrent.private": "私有",
   "next.posting.torrent.trackers": "Tracker",
   "next.posting.torrent.webSeeds": "Web 种子",
+  "next.posting.torrent.notUrl": "第 {{lines}} 行不是 URL，例如 {{example}}",
   "next.posting.torrent.comment": "注释",
   "next.posting.torrent.infoSource": "来源标记",
   "next.posting.torrent.ignoreDotfiles": "排除隐藏文件",

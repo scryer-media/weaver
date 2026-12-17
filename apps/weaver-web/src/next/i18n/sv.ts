@@ -3480,6 +3480,8 @@ export const nextSv: LocaleDictionary = {
   "next.posting.torrent.private": "Privat",
   "next.posting.torrent.trackers": "Spårare",
   "next.posting.torrent.webSeeds": "Webbdistributioner",
+  "next.posting.torrent.notUrl":
+    "Rad {{lines}} är ingen URL, t.ex. {{example}}",
   "next.posting.torrent.comment": "Kommentar",
   "next.posting.torrent.infoSource": "Källtagg",
   "next.posting.torrent.ignoreDotfiles": "Utelämna dolda filer",

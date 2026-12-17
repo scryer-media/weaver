@@ -3582,6 +3582,8 @@ export const nextRu: LocaleDictionary = {
   "next.posting.torrent.private": "Частный",
   "next.posting.torrent.trackers": "Трекеры",
   "next.posting.torrent.webSeeds": "Веб-сиды",
+  "next.posting.torrent.notUrl":
+    "Строка {{lines}} не является URL, например {{example}}",
   "next.posting.torrent.comment": "Комментарий",
   "next.posting.torrent.infoSource": "Метка источника",
   "next.posting.torrent.ignoreDotfiles": "Не включать скрытые файлы",

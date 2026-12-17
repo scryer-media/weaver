@@ -3527,6 +3527,8 @@ export const nextHu: LocaleDictionary = {
   "next.posting.torrent.private": "Privát",
   "next.posting.torrent.trackers": "Trackerek",
   "next.posting.torrent.webSeeds": "Webes seedek",
+  "next.posting.torrent.notUrl":
+    "A(z) {{lines}}. sor nem URL, például {{example}}",
   "next.posting.torrent.comment": "Megjegyzés",
   "next.posting.torrent.infoSource": "Forráscímke",
   "next.posting.torrent.ignoreDotfiles": "Rejtett fájlok kihagyása",

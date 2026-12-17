@@ -3480,6 +3480,8 @@ export const nextTr: LocaleDictionary = {
   "next.posting.torrent.private": "Özel",
   "next.posting.torrent.trackers": "İzleyiciler",
   "next.posting.torrent.webSeeds": "Web gönderimleri",
+  "next.posting.torrent.notUrl":
+    "{{lines}}. satır bir URL değil, örneğin {{example}}",
   "next.posting.torrent.comment": "Yorum",
   "next.posting.torrent.infoSource": "Kaynak etiketi",
   "next.posting.torrent.ignoreDotfiles": "Gizli dosyaları dışarıda bırak",

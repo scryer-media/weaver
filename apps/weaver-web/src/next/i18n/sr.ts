@@ -3520,6 +3520,8 @@ export const nextSr: LocaleDictionary = {
   "next.posting.torrent.private": "Приватни",
   "next.posting.torrent.trackers": "Трекери",
   "next.posting.torrent.webSeeds": "Веб извори",
+  "next.posting.torrent.notUrl":
+    "Ред {{lines}} није URL, на пример {{example}}",
   "next.posting.torrent.comment": "Коментар",
   "next.posting.torrent.infoSource": "Ознака извора",
   "next.posting.torrent.ignoreDotfiles": "Изостави скривене датотеке",

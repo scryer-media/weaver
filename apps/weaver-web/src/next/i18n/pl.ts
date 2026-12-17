@@ -3641,6 +3641,8 @@ export const nextPl: LocaleDictionary = {
   "next.posting.torrent.private": "Prywatny",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Seedy sieciowe",
+  "next.posting.torrent.notUrl":
+    "Wiersz {{lines}} nie jest adresem URL, np. {{example}}",
   "next.posting.torrent.comment": "Komentarz",
   "next.posting.torrent.infoSource": "Znacznik źródła",
   "next.posting.torrent.ignoreDotfiles": "Pomiń ukryte pliki",

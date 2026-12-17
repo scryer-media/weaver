@@ -923,15 +923,29 @@ fn check_request(request: &TorrentRequest) -> Result<(), TorrentCreateError> {
     }
     check_tags(&request.tags)?;
     check_torrent_texts(&texts_of(request))?;
-    // Each URL, bounded above, parses as the tracker-add path parses one,
-    // and is named in a refusal by its scheme, host and port only.
-    let urls = request.trackers.iter().flatten().chain(&request.web_seeds);
-    for url in urls {
-        if let Err(error) = weaver_torrent::Url::parse(url.trim()) {
-            return Err(TorrentCreateError::Invalid(format!(
-                "{}: {error}",
-                weaver_torrent::tracker::redacted_tracker_url(url)
-            )));
+    // Each URL, bounded above, parses as the tracker-add path parses one.
+    // A refusal names it by its place in the list, never by its text: a
+    // tracker URL may hold a passkey.
+    let lists = [
+        (
+            "tracker",
+            "udp://tracker.example:1337/announce",
+            request.trackers.iter().flatten().collect::<Vec<_>>(),
+        ),
+        (
+            "web seed",
+            "https://files.example/",
+            request.web_seeds.iter().collect(),
+        ),
+    ];
+    for (what, example, urls) in lists {
+        for (at, url) in urls.into_iter().enumerate() {
+            if weaver_torrent::Url::parse(url.trim()).is_err() {
+                return Err(TorrentCreateError::Invalid(format!(
+                    "{what} {} is not a URL, such as {example}",
+                    at + 1
+                )));
+            }
         }
     }
     Ok(())

@@ -3528,6 +3528,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.torrent.private": "Yksityinen",
   "next.posting.torrent.trackers": "Seurantapalvelimet",
   "next.posting.torrent.webSeeds": "Web-jaot",
+  "next.posting.torrent.notUrl": "Rivi {{lines}} ei ole URL, esim. {{example}}",
   "next.posting.torrent.comment": "Kommentti",
   "next.posting.torrent.infoSource": "Lähdetunniste",
   "next.posting.torrent.ignoreDotfiles": "Jätä piilotiedostot pois",

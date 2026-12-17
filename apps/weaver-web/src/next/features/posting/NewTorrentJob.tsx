@@ -21,6 +21,7 @@ import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
 import {
   EMPTY_TORRENT_DRAFT,
+  badUrlLines,
   TORRENT_PIECE_SIZES,
   torrentDraftReady,
   torrentInput,
@@ -92,7 +93,20 @@ export function NewTorrentJob() {
     if (id !== undefined) void navigate(`/upload/${id}`);
   };
 
-  const canPlan = !busy && torrentDraftReady(draft);
+  const badTrackers = badUrlLines(draft.trackers);
+  const badWebSeeds = badUrlLines(draft.webSeeds);
+  const notUrl = (lines: number[], example: string) =>
+    lines.length === 0
+      ? undefined
+      : t("next.posting.torrent.notUrl", {
+          lines: lines.join(", "),
+          example,
+        });
+  const canPlan =
+    !busy &&
+    torrentDraftReady(draft) &&
+    badTrackers.length === 0 &&
+    badWebSeeds.length === 0;
   const fields: FieldSpec[] = [
     {
       id: "torrent-source",
@@ -178,6 +192,7 @@ export function NewTorrentJob() {
         secret: true,
         onChange: (trackers) => change({ trackers }),
       },
+      under: notUrl(badTrackers, "udp://tracker.example:1337/announce"),
     },
     {
       id: "torrent-web-seeds",
@@ -190,6 +205,7 @@ export function NewTorrentJob() {
         secret: true,
         onChange: (webSeeds) => change({ webSeeds }),
       },
+      under: notUrl(badWebSeeds, "https://files.example/"),
     },
     {
       id: "torrent-comment",

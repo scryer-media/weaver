@@ -3435,6 +3435,8 @@ export const nextEn: LocaleDictionary = {
   "next.posting.torrent.private": "Private",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Web seeds",
+  "next.posting.torrent.notUrl":
+    "Line {{lines}} is not a URL, such as {{example}}",
   "next.posting.torrent.comment": "Comment",
   "next.posting.torrent.infoSource": "Source tag",
   "next.posting.torrent.ignoreDotfiles": "Leave out hidden files",

@@ -3626,6 +3626,8 @@ export const nextUk: LocaleDictionary = {
   "next.posting.torrent.private": "Приватний",
   "next.posting.torrent.trackers": "Трекери",
   "next.posting.torrent.webSeeds": "Вебсіди",
+  "next.posting.torrent.notUrl":
+    "Рядок {{lines}} не є URL, наприклад {{example}}",
   "next.posting.torrent.comment": "Коментар",
   "next.posting.torrent.infoSource": "Тег джерела",
   "next.posting.torrent.ignoreDotfiles": "Не включати приховані файли",

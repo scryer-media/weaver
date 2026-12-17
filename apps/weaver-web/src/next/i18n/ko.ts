@@ -3430,6 +3430,8 @@ export const nextKo: LocaleDictionary = {
   "next.posting.torrent.private": "비공개",
   "next.posting.torrent.trackers": "트래커",
   "next.posting.torrent.webSeeds": "웹 시드",
+  "next.posting.torrent.notUrl":
+    "{{lines}}번째 줄은 URL이 아닙니다(예: {{example}})",
   "next.posting.torrent.comment": "설명",
   "next.posting.torrent.infoSource": "소스 태그",
   "next.posting.torrent.ignoreDotfiles": "숨김 파일 제외",

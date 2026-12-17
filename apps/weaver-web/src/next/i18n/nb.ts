@@ -3476,6 +3476,8 @@ export const nextNb: LocaleDictionary = {
   "next.posting.torrent.private": "Privat",
   "next.posting.torrent.trackers": "Sporere",
   "next.posting.torrent.webSeeds": "Nettdelere",
+  "next.posting.torrent.notUrl":
+    "Linje {{lines}} er ikke en URL, f.eks. {{example}}",
   "next.posting.torrent.comment": "Kommentar",
   "next.posting.torrent.infoSource": "Kildemerke",
   "next.posting.torrent.ignoreDotfiles": "Utelat skjulte filer",
