@@ -202,7 +202,7 @@ fn peer_expiration_cannot_advance_the_local_timeout_counter() {
         .unwrap();
     let wire = link.reply(0);
     let mut reply = msg(&wire);
-    reply.expiration_ms = NOW;
+    reply.expiration_ms = NOW - 60_001;
     assert!(matches!(
         pool.finish(&env, &link, None, &reply),
         Err(Error::Build(build::Error::Expired))
@@ -215,6 +215,17 @@ fn peer_expiration_cannot_advance_the_local_timeout_counter() {
             ..Snapshot::default()
         }
     );
+
+    pool.build(&mut env, ADDRESS, &[&record], None, &mut link)
+        .unwrap();
+    let wire = link.reply(0);
+    let mut reply = msg(&wire);
+    reply.expiration_ms = NOW - 60_000;
+    pool.finish(&env, &link, None, &reply).unwrap();
+    let stats = pool.snapshot();
+    assert_eq!(stats.success, 1);
+    assert_eq!(stats.other_errors, 1);
+    assert_eq!(stats.timeout, 0);
 }
 
 #[test]

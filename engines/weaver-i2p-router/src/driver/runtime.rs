@@ -532,7 +532,6 @@ impl Active<'_> {
             if now >= self.run.next_save() {
                 self.directory.expire(ms);
                 self.save_due(env).await?;
-                self.progress.wakeups += 1;
             }
             let mut dial = Vec::new();
             if !stopping {
@@ -692,7 +691,9 @@ impl Active<'_> {
                 Some(event)=state.links.jobs.next(),if !state.links.jobs.is_empty()=>state.event(self,env,event).await?,
                 event=network::next(v4,env.clone())=>{let _=v4.as_mut().unwrap().event(self,&mut state,env,event?).await;}
                 event=network::next(v6,env.clone())=>{let _=v6.as_mut().unwrap().event(self,&mut state,env,event?).await;}
-                _=wait(now,deadline)=>{}
+                _=wait(now,deadline)=>{
+                    self.progress.wakeups = self.progress.wakeups.saturating_add(1);
+                }
             }
         }
     }
