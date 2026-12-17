@@ -784,9 +784,15 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     let tracker = crate::type_aliases::PeerSourceFlag::Tracker;
 
     // A and each other torrent know the liar at one port before A bans it.
-    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     for b in &others {
-        b.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+        b.add_peer(
+            "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+            tracker,
+        );
     }
     a.ban_for_bad_data(
         "127.0.0.7:6881"
@@ -799,9 +805,15 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     // the peer is no connect candidate, a tracker naming it again at its
     // port or another adds no candidate, and its connection is refused.
     assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
-    a.add_peer("127.0.0.7:6881".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
-    a.add_peer("127.0.0.7:7000".parse().unwrap(), tracker);
+    a.add_peer(
+        "127.0.0.7:7000".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
+    );
     assert_eq!(state(&a, "127.0.0.7:7000"), None);
     let (added, _theirs) = connects(&a, "127.0.0.7:50000");
     assert!(

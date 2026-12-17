@@ -1319,16 +1319,20 @@ impl PeerStates {
         self.stats.snapshot()
     }
 
-    /// `source` named `addr`: a known peer is named again, a new one joins
+    /// `source` named `peer`: a known peer is named again, a new one joins
     /// as a connect candidate (libtorrent `peer_list::add_peer`).
-    pub fn add_peer(&self, addr: SocketAddr, source: PeerSourceFlag) {
+    pub fn add_peer(&self, peer: impl Into<PeerHandle>, source: PeerSourceFlag) {
+        let peer = peer.into();
         self.admit(
-            addr,
+            peer,
             Displace::EraseCandidates,
             None,
             true,
-            |peer| peer.rediscovered(source, self),
-            || Some(Peer::new_with_outgoing_address(addr, source.into())),
+            |known| known.rediscovered(source, self),
+            || {
+                let addr = peer.addr()?;
+                Some(Peer::new_with_outgoing_address(addr, source.into()))
+            },
         );
         self.candidates_changed.notify_one();
     }
@@ -1348,7 +1352,7 @@ impl PeerStates {
         let encrypted = flags & PEX_ENCRYPTION != 0;
         let skipped = std::cell::Cell::new(false);
         let admitted = self.admit(
-            addr,
+            addr.into(),
             Displace::EraseCandidates,
             None,
             true,
@@ -1412,7 +1416,7 @@ impl PeerStates {
     /// candidate.
     pub fn add_refused_incoming(&self, addr: SocketAddr, kind: ConnectionKind) {
         self.admit(
-            addr,
+            addr.into(),
             Displace::EraseCandidates,
             None,
             false,
@@ -1443,7 +1447,7 @@ impl PeerStates {
         our_port: u16,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
         let admitted = self.admit(
-            addr,
+            addr.into(),
             Displace::AnyIdle,
             Some(our_port),
             false,
@@ -1485,7 +1489,7 @@ impl PeerStates {
         tx: PeerTx,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
         let admitted = self.admit(
-            addr,
+            addr.into(),
             Displace::AnyIdle,
             None,
             false,
@@ -1522,7 +1526,7 @@ impl PeerStates {
     // `new_connection`); it is refused when nobody `displace` allows is there.
     fn admit<R>(
         &self,
-        addr: SocketAddr,
+        handle: PeerHandle,
         displace: Displace,
         our_port: Option<u16>,
         named: bool,
@@ -1530,10 +1534,14 @@ impl PeerStates {
         newcomer: impl FnOnce() -> Option<Peer>,
     ) -> Admitted<R> {
         let _admission = self.admission.lock();
+        // The list's index is keyed by address: a peer with none of its own
+        // is not taken yet.
+        let Some(addr) = handle.addr() else {
+            return Admitted::Refused;
+        };
         if self.is_banned(addr) {
             return Admitted::Banned;
         }
-        let handle = PeerHandle::from(addr);
         if let Some(our_port) = our_port
             && let Err(already) = self.keeps_incoming(addr, our_port)
         {

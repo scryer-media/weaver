@@ -2035,7 +2035,10 @@ async fn a_full_fetch_closes_the_oldest_peer_whose_extended_handshake_has_not_co
             tokio::time::advance(Duration::from_millis(1)).await;
         }
         named_tx
-            .unbounded_send((newcomer, crate::type_aliases::PeerSourceFlag::Tracker))
+            .unbounded_send((
+                crate::peer_handle::PeerHandle::from(newcomer),
+                crate::type_aliases::PeerSourceFlag::Tracker,
+            ))
             .unwrap();
         let (addr, stream) = dials.recv().await.unwrap();
         assert_eq!(addr, newcomer);
@@ -2117,7 +2120,10 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
             tokio::task::yield_now().await;
         }
         named_tx
-            .unbounded_send((newcomer, crate::type_aliases::PeerSourceFlag::Tracker))
+            .unbounded_send((
+                crate::peer_handle::PeerHandle::from(newcomer),
+                crate::type_aliases::PeerSourceFlag::Tracker,
+            ))
             .unwrap();
         let (addr, stream) = dials.recv().await.unwrap();
         assert_eq!(addr, newcomer);

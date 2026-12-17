@@ -34,6 +34,7 @@ use url::Url;
 use crate::Identity;
 use crate::core::hash_id::{Id20, InfoHashes};
 use crate::core::net::{Egress, HttpClients, NamedBy, Resolved, Resolver, is_idna, is_public};
+use crate::peer_handle::PeerHandle;
 use crate::session_stats::tracker::{AnnounceEvent, TrackerKind, TrackerResult, TrackerStats};
 use crate::tracker::Tracker;
 use crate::tracker::shape::AnnounceShape;
@@ -43,7 +44,10 @@ use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 use crate::tracker::tracker_comms_udp;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
+mod peer;
 mod protocol;
+pub(crate) use peer::TrackerPeer;
+use protocol::AnnounceContributions;
 use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 
@@ -94,7 +98,7 @@ fn next_run() -> u64 {
 /// An announce of the run, abortable when its tracker is removed: the
 /// tracker it went to and the peers its answer named.
 type InFlightAnnounce =
-    BoxFuture<'static, Result<(SupportedTracker, Vec<SocketAddr>), futures::future::Aborted>>;
+    BoxFuture<'static, Result<(SupportedTracker, Vec<PeerHandle>), futures::future::Aborted>>;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackerCommsStatsState {
@@ -183,7 +187,7 @@ impl TorrentStatsProvider for () {
     }
 }
 
-type Sender = tokio::sync::mpsc::Sender<SocketAddr>;
+type Sender = tokio::sync::mpsc::Sender<PeerHandle>;
 
 /// The ports peers reach this session on, one for each address family,
 /// None when it accepts no connections. They can change while a torrent
@@ -1237,7 +1241,7 @@ impl ReannounceDelay {
 
 /// A successful announce.
 struct Announced {
-    peers: Vec<SocketAddr>,
+    peers: Vec<TrackerPeer>,
     interval: Duration,
     min_interval: Duration,
     seeders: Option<u32>,
@@ -1267,7 +1271,7 @@ pub struct AnnounceOk {
     pub leechers: Option<u32>,
     /// Downloads the tracker has seen finish (`downloaded`).
     pub downloaded: Option<u32>,
-    /// Peers the answer named.
+    /// The peers with an address the answer named.
     pub peers: Vec<SocketAddr>,
     /// The tracker's `warning message` (libtorrent `announce_entry::message`).
     pub warning: Option<String>,
@@ -1740,7 +1744,7 @@ impl Drop for InFlight<'_> {
 /// A started tracker task: the peers it finds, and its announce table.
 pub struct TrackerTask {
     /// Dropping it ends the task and sends `stopped`.
-    pub peers: BoxStream<'static, SocketAddr>,
+    pub(crate) peers: BoxStream<'static, PeerHandle>,
     pub status: TrackerStatus,
 }
 
@@ -2268,7 +2272,7 @@ impl TrackerComms {
 
         let status = TrackerStatus::new(tiers.iter().flatten(), protocols, counts.clone());
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<SocketAddr>(16);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<PeerHandle>(16);
         let (grow, mut grown) = tokio::sync::mpsc::unbounded_channel::<Arc<TrackerComms>>();
 
         let stats: Arc<dyn TorrentStatsProvider> = stats.into();
@@ -2650,7 +2654,7 @@ impl TrackerComms {
         tracker: SupportedTracker,
         events: Events,
         stats: TrackerCommsStats,
-    ) -> (SupportedTracker, Vec<SocketAddr>) {
+    ) -> (SupportedTracker, Vec<PeerHandle>) {
         let in_flight = self.status.begin(&tracker);
         let result = self.announce(&tracker, events, &stats).await;
         let (now, at) = (Instant::now(), SystemTime::now());
@@ -2666,7 +2670,7 @@ impl TrackerComms {
                     ?events,
                     accepted = ?announced.accepted,
                     peers = announced.peers.len(),
-                    peers6 = announced.peers.iter().filter(|p| p.is_ipv6()).count(),
+                    peers6 = announced.peers.iter().filter(|p| p.addr().is_some_and(|a| a.is_ipv6())).count(),
                     seeders = ?announced.seeders,
                     leechers = ?announced.leechers,
                     interval = ?announced.interval,
@@ -2689,10 +2693,20 @@ impl TrackerComms {
                     seeders: announced.seeders,
                     leechers: announced.leechers,
                     downloaded: announced.downloaded,
-                    peers: announced.peers.clone(),
+                    peers: announced
+                        .peers
+                        .iter()
+                        .filter_map(|peer| peer.addr())
+                        .collect(),
                     warning: announced.warning,
                 };
-                (Ok(ok), announced.peers, at_list)
+                // The one place a tracker's peers become the session's.
+                let peers = announced
+                    .peers
+                    .into_iter()
+                    .filter_map(TrackerPeer::handle)
+                    .collect();
+                (Ok(ok), peers, at_list)
             }
             Err(e) => {
                 debug!(?tracker, "error calling tracker: {e:#}");
@@ -2751,6 +2765,8 @@ struct HttpTracker {
     /// Whether a tracker whose host has an internationalized label may be
     /// asked.
     allow_idna: bool,
+    /// What the session's peer transports add to each announce.
+    contributions: AnnounceContributions,
 }
 
 impl TrackerProtocol for HttpTracker {
@@ -2776,6 +2792,7 @@ impl HttpTracker {
             reachable: net.reachable.clone(),
             announces: net.http_announces.clone(),
             allow_idna: net.allow_idna,
+            contributions: net.contributions.clone(),
         }
     }
 
@@ -2838,7 +2855,10 @@ impl HttpTracker {
             request.event = *event;
             request.numwant = numwant(*event);
             (request.corrupt, request.redundant) = ask.since_started(*leg, *event);
-            queries.push(request.as_querystring(identity.shape));
+            let mut query = request.as_querystring(identity.shape);
+            self.contributions
+                .http_query(tracker_url, identity.shape, &mut query);
+            queries.push(query);
         }
 
         // One announce per leg, at once; the peers of every answer are
@@ -2915,7 +2935,7 @@ fn read_http_announce(
         identity.tracker_ids.set(tracker_url, id.as_ref());
     }
     Ok(Announced {
-        peers: response.iter_peers().collect(),
+        peers: response.iter_peers().map(TrackerPeer::Addr).collect(),
         interval: response.interval,
         min_interval: response.min_interval,
         seeders: response.complete.map(saturating_u32),
@@ -3031,7 +3051,7 @@ impl UdpTracker {
             Ok(response) => {
                 trace!(len = response.addrs.len(), "received announce response");
                 Ok(Announced {
-                    peers: response.addrs,
+                    peers: response.addrs.into_iter().map(TrackerPeer::Addr).collect(),
                     // UDP trackers (BEP 15) send only an interval; libtorrent
                     // takes 60 s as the min interval
                     // (`udp_tracker_connection::on_announce_response`).

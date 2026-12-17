@@ -16,7 +16,7 @@ use crate::core::hash_id::InfoHashes;
 use crate::core::net::TorrentNaming;
 use crate::ssl::SslTorrent;
 use crate::tracker::{ToldPorts, Tracker, TrackerStatus, TrackerTask};
-use crate::type_aliases::{PeerSourceFlag, PeerStream};
+use crate::type_aliases::{PeerHandle, PeerSourceFlag, PeerStream};
 
 /// What a torrent asks its finders for peers with.
 pub(super) struct PeerAsk<'a> {
@@ -86,12 +86,12 @@ pub(super) struct TrackerAsk<'a> {
 /// What a finder found: the peers it names, and the announce table of the
 /// trackers it asks, when it asks any.
 pub(super) struct Found {
-    pub peers: BoxStream<'static, SocketAddr>,
+    pub peers: BoxStream<'static, PeerHandle>,
     pub trackers: Option<TrackerStatus>,
 }
 
 impl Found {
-    fn peers(peers: BoxStream<'static, SocketAddr>) -> Self {
+    fn peers(peers: BoxStream<'static, PeerHandle>) -> Self {
         Self {
             peers,
             trackers: None,
@@ -241,7 +241,8 @@ impl PeerFinder for OwnList {
 
     fn peers(&self, _: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
         let peers = std::mem::take(&mut ask.initial_peers);
-        (!peers.is_empty()).then(|| Found::peers(futures::stream::iter(peers).boxed()))
+        (!peers.is_empty())
+            .then(|| Found::peers(futures::stream::iter(peers).map(PeerHandle::from).boxed()))
     }
 }
 
@@ -272,6 +273,7 @@ impl PeerFinder for DhtFinder {
                     ask.dht_announce.clone(),
                 )
             }))
+            .map(PeerHandle::from)
             .boxed(),
         ))
     }
@@ -316,6 +318,7 @@ impl PeerFinder for LsdFinder {
                     .flatten()
                     .boxed()
             }))
+            .map(PeerHandle::from)
             .boxed(),
         ))
     }
@@ -383,7 +386,9 @@ mod tests {
 
         fn peers(&self, _: &Arc<Session>, ask: &mut PeerAsk<'_>) -> Option<Found> {
             self.started.lock().unwrap().push(ask.announce);
-            Some(Found::peers(futures::stream::iter([self.peer]).boxed()))
+            Some(Found::peers(
+                futures::stream::iter([crate::peer_handle::PeerHandle::from(self.peer)]).boxed(),
+            ))
         }
     }
 
@@ -438,7 +443,12 @@ mod tests {
             Asked::AfterTrackers(sources) => run_over(&as_dyn, session, &mut ask, sources).0,
         };
         let mut named = match peers {
-            Some(peers) => peers.collect::<Vec<_>>().await,
+            Some(peers) => {
+                peers
+                    .map(|(peer, source)| (peer.addr().unwrap(), source))
+                    .collect::<Vec<_>>()
+                    .await
+            }
             None => Vec::new(),
         };
         named.sort_by_key(|(addr, _)| *addr);

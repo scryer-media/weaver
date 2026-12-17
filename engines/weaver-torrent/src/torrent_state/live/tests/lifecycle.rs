@@ -328,7 +328,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         .take(saved.peers.len())
         .collect()
         .await;
-    assert_eq!(named, [(connectable, PeerSourceFlag::ResumeData)]);
+    assert_eq!(
+        named,
+        [(
+            crate::peer_handle::PeerHandle::from(connectable),
+            PeerSourceFlag::ResumeData
+        )]
+    );
     // Saved again before it runs, the torrent keeps both.
     assert_eq!(handle.resume_peers().unwrap(), saved);
     let paused_list = handle.with_state(|s| match s {

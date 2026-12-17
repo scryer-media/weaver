@@ -19,9 +19,8 @@ use crate::tracker::{
     TrackerStatus, TrackerTask, Unreachable,
 };
 use crate::{
-    ManagedTorrent,
     torrent_state::{ManagedTorrentHandle, TorrentTotals},
-    type_aliases::{PeerSource, PeerStream},
+    type_aliases::PeerSource,
 };
 use futures::{FutureExt, future::BoxFuture};
 use tracing::{trace, warn};
@@ -234,11 +233,12 @@ pub(super) fn merge_tracker_tiers(
 }
 
 impl Session {
-    pub fn make_peer_rx_managed_torrent(
+    #[cfg(test)]
+    pub(crate) fn make_peer_rx_managed_torrent(
         self: &Arc<Self>,
-        t: &Arc<ManagedTorrent>,
+        t: &ManagedTorrentHandle,
         announce: bool,
-    ) -> Option<PeerStream> {
+    ) -> Option<crate::type_aliases::PeerStream> {
         self.peer_source_managed_torrent(t, announce)
             .map(|s| s.peers)
     }
@@ -395,6 +395,7 @@ impl Session {
                 .with_resolver(naming.resolver.clone()),
             http_announces: self.http_announces.clone(),
             allow_idna: self.allow_idna,
+            contributions: Default::default(),
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes,

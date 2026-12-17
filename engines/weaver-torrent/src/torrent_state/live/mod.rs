@@ -623,15 +623,21 @@ impl TorrentStateLive {
             .map(|c| *c.get_hns())
     }
 
-    /// `source` named `addr` (libtorrent `torrent::add_peer`). A mapped
+    /// `source` named `peer` (libtorrent `torrent::add_peer`). A mapped
     /// address names its IPv4 peer, so one peer has one entry.
-    pub(crate) fn add_peer(&self, addr: SocketAddr, source: PeerSourceFlag) {
-        let addr = crate::network::canonical_socket_addr(addr);
+    pub(crate) fn add_peer(&self, peer: impl Into<PeerHandle>, source: PeerSourceFlag) {
+        let peer = peer.into();
         self.session_stats
             .swarm
             .peer_named(swarm::PeerSource::of(source));
-        if self.may_connect_to(addr) {
-            self.peers.add_peer(addr, source);
+        match peer.addr() {
+            Some(addr) => {
+                let addr = crate::network::canonical_socket_addr(addr);
+                if self.may_connect_to(addr) {
+                    self.peers.add_peer(addr, source);
+                }
+            }
+            None => self.peers.add_peer(peer, source),
         }
     }
 

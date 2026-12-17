@@ -93,7 +93,7 @@ pub struct MetadataPeers<A> {
 /// Ask `peers` for the metadata `fetch` gathers; the peers asked fill its
 /// one buffer between them, and those found unable go into its `unable`.
 pub(crate) async fn read_metainfo_from_peer_receiver<
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
 >(
     peer_id: Id20,
     fetch: Arc<MetadataFetch>,
@@ -426,7 +426,7 @@ async fn first_answer<A, T, P, F, Fut>(
     ask: F,
 ) -> (Option<(T, Vec<P>)>, A, HashSet<SocketAddr>, PeerList)
 where
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
     F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
     Fut: Future<Output = anyhow::Result<Fetched<T, P>>>,
 {
@@ -471,7 +471,7 @@ async fn first_answer_with<A, T, P, F, Fut, In, G, InFut>(
     Option<tokio::sync::mpsc::Receiver<In>>,
 )
 where
-    A: Stream<Item = (SocketAddr, PeerSourceFlag)> + Unpin,
+    A: Stream<Item = (PeerHandle, PeerSourceFlag)> + Unpin,
     F: Fn(SocketAddr, &Arc<PeerStates>) -> Fut,
     Fut: Future<Output = anyhow::Result<Fetched<T, P>>>,
     G: Fn(In, &Arc<PeerStates>) -> Option<(SocketAddr, InFut)>,
@@ -487,10 +487,15 @@ where
             .ordering_connects_by(order),
     );
     let mut seen = HashSet::<SocketAddr>::new();
-    let mut name = |addr, source| {
+    let mut name = |peer: PeerHandle, source| {
+        peers.add_peer(peer, source);
+        // A peer with no address takes no part in the fetch's bookkeeping,
+        // which is by address; the list did not take it.
+        let Some(addr) = peer.addr() else {
+            return;
+        };
         seen.insert(addr);
-        peers.add_peer(addr, source);
-        if peers.with_peer(addr.into(), |_| ()).is_none() {
+        if peers.with_peer(peer, |_| ()).is_none() {
             unable.refused(addr);
         }
     };
@@ -721,7 +726,7 @@ mod tests {
         let unable = unable();
         let mut found_unable = unable.subscribe();
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        tx.unbounded_send((banned, PeerSourceFlag::Tracker))
+        tx.unbounded_send((PeerHandle::from(banned), PeerSourceFlag::Tracker))
             .unwrap();
         let list = PeerList::resumed([addr(1)], &[], [crate::Ban::Address(banned.ip())]);
         let (found, _, _, _) = first_answer(list, Default::default(), rx, &unable, ask).await;
@@ -816,7 +821,8 @@ mod tests {
     async fn a_peer_named_while_another_failed_is_asked_at_once() {
         let (asked, ask) = asker(1);
         let (tx, rx) = futures::channel::mpsc::unbounded();
-        tx.unbounded_send((addr(2), PeerSourceFlag::Dht)).unwrap();
+        tx.unbounded_send((PeerHandle::from(addr(2)), PeerSourceFlag::Dht))
+            .unwrap();
         let (found, _, seen, _) =
             first_answer(listing([addr(1)]), Default::default(), rx, &unable(), ask).await;
 
@@ -913,7 +919,7 @@ mod tests {
 
         let peer_rx = dht
             .get_peers(info_hash, None)
-            .map(|addr| (addr, PeerSourceFlag::Dht));
+            .map(|addr| (PeerHandle::from(addr), PeerSourceFlag::Dht));
         let peer_id = generate_peer_id(b"-xx1234-");
         match read_metainfo_from_peer_receiver(
             peer_id,

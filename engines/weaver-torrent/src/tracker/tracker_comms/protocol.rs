@@ -17,6 +17,7 @@ use crate::Identity;
 use crate::core::hash_id::Id20;
 use crate::core::net::HttpClients;
 use crate::session_stats::tracker::{TrackerKind, TrackerResult};
+use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
@@ -102,6 +103,67 @@ pub struct TrackerNet {
     /// Whether an HTTP tracker whose host has an internationalized label may
     /// be asked.
     pub allow_idna: bool,
+    /// What the session's peer transports add to its announces.
+    pub(crate) contributions: AnnounceContributions,
+}
+
+/// What a peer transport adds to an announce: an I2P transport its
+/// destination to an I2P tracker (libtorrent 2.0 adds
+/// `&ip=<destination>.i2p`, src/http_tracker_connection.cpp:173-183), a
+/// WebTorrent transport its offers to a WebSocket tracker. A protocol asks
+/// each contribution for what it carries; one that adds nothing leaves the
+/// announce byte for byte as it was.
+pub(crate) trait AnnounceContribution: Send + Sync {
+    /// The arguments it adds to an HTTP announce to `tracker`, after the
+    /// shape's own.
+    fn http_args(&self, _tracker: &Url, _args: &mut AnnounceArgs<'_>) {}
+}
+
+/// The query of an HTTP announce, which a contribution adds arguments to,
+/// each escaped as the announce's shape escapes its own.
+pub(crate) struct AnnounceArgs<'a> {
+    shape: &'a AnnounceShape,
+    query: &'a mut String,
+}
+
+impl AnnounceArgs<'_> {
+    /// `name=value` added, `value` escaped.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no transport adds to an announce yet")
+    )]
+    pub fn push(&mut self, name: &str, value: &[u8]) {
+        self.shape.push_arg(self.query, name, value);
+    }
+}
+
+/// The contributions of the session's peer transports, in order. None by
+/// default: TCP and uTP add nothing to an announce.
+#[derive(Clone)]
+pub(crate) struct AnnounceContributions(Arc<[Arc<dyn AnnounceContribution>]>);
+
+impl Default for AnnounceContributions {
+    fn default() -> Self {
+        Self(Arc::from(Vec::new()))
+    }
+}
+
+impl AnnounceContributions {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no transport adds to an announce yet")
+    )]
+    pub fn new(contributions: Vec<Arc<dyn AnnounceContribution>>) -> Self {
+        Self(contributions.into())
+    }
+
+    /// The arguments each adds to an HTTP announce to `tracker`, onto its
+    /// `query`, written in `shape`.
+    pub(super) fn http_query(&self, tracker: &Url, shape: &AnnounceShape, query: &mut String) {
+        for contribution in self.0.iter() {
+            contribution.http_args(tracker, &mut AnnounceArgs { shape, query });
+        }
+    }
 }
 
 /// The HTTP clients HTTP trackers are asked over, which the task may
@@ -118,7 +180,11 @@ pub struct TrackerProtocols {
 }
 
 impl TrackerProtocols {
-    /// The table: one row per scheme the session announces over.
+    /// The table: one row per scheme the session announces over. A
+    /// WebSocket tracker (`ws`, `wss`, WebTorrent's signalling) is a
+    /// row here once one is spoken to; until then a tracker of either
+    /// scheme has none, and is left out of the torrent's tiers and never
+    /// announced to (see [`crate::webtorrent`]).
     pub fn new(net: TrackerNet) -> Self {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
         let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
@@ -149,5 +215,33 @@ impl TrackerProtocols {
             .iter()
             .find(|(named, _)| *named == scheme)
             .map(|(_, protocol)| protocol)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A transport that adds an argument to every HTTP announce.
+    struct Adds;
+
+    impl AnnounceContribution for Adds {
+        fn http_args(&self, _: &Url, args: &mut AnnounceArgs<'_>) {
+            args.push("ip", b"a b.i2p");
+        }
+    }
+
+    // With no transport that adds to it, an announce's query is the shape's
+    // own, byte for byte; one that adds goes after it, escaped as the shape
+    // escapes.
+    #[test]
+    fn contributions_follow_the_shapes_query_and_none_leave_it_as_it_was() {
+        let url: Url = "http://tracker.test/announce".parse().unwrap();
+        let shape = &AnnounceShape::WEAVER;
+        let mut query = "info_hash=%01&port=6881".to_owned();
+        AnnounceContributions::default().http_query(&url, shape, &mut query);
+        assert_eq!(query, "info_hash=%01&port=6881");
+        AnnounceContributions::new(vec![Arc::new(Adds)]).http_query(&url, shape, &mut query);
+        assert_eq!(query, "info_hash=%01&port=6881&ip=a%20b.i2p");
     }
 }
