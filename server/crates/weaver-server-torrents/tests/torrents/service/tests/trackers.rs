@@ -2517,7 +2517,7 @@ fn i2p_writes(db: &Database) -> i64 {
         )
         .await?
         .expect("a count");
-        Ok(row.i64("n")?)
+        row.i64("n")
     })
     .unwrap()
 }
