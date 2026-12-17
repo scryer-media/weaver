@@ -14,6 +14,8 @@ const POSTGRES: &str = include_str!(
     "../../../../weaver-server-migrations/src/db/migrations/0165_i2p_router/postgres.sql"
 );
 
+mod postgres;
+
 async fn store() -> SqlRouterStore {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -81,12 +83,16 @@ async fn number(db: &StoreDatastore, sql: &str, column: &str) -> i64 {
 #[tokio::test]
 async fn identity_authenticates_metadata_and_resets_block_queued_writes() {
     let s = store().await;
+    check_identity(&s).await;
+    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+}
+
+async fn check_identity(s: &SqlRouterStore) {
     assert!(s.load_identity().await.unwrap().is_none());
     assert!(SqlRouterStore::new(s.db.clone(), &EncryptionKey::generate().ephemeral()).is_err());
     let id = identity();
     s.commit_identity(&id).await.unwrap();
     assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
-    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
     let row = Sql::fetch_optional(
         s.db.read_exec(),
         "SELECT sealed_keys FROM i2p_router WHERE router_id=1",
@@ -159,6 +165,17 @@ async fn failed_identity_commit_preserves_old_keys_and_restores_sync_policy() {
 #[tokio::test]
 async fn directory_uses_keyset_pages_date_order_and_a_shared_prune_bound() {
     let s = store().await;
+    let prune = check_pruning(&s).await;
+    let changes = number(&s.db, "SELECT total_changes() AS changes", "changes").await;
+    assert!(!s.prune(prune).await.unwrap());
+    s.save(Delta::default()).await.unwrap();
+    assert_eq!(
+        changes,
+        number(&s.db, "SELECT total_changes() AS changes", "changes").await
+    );
+}
+
+async fn check_pruning(s: &SqlRouterStore) -> Prune {
     let mut info = (0..1002).rev().map(|n| router(n, 10)).collect::<Vec<_>>();
     info.push(router(1002, 1));
     s.save(Delta {
@@ -202,18 +219,15 @@ async fn directory_uses_keyset_pages_date_order_and_a_shared_prune_bound() {
         s.load_history(None, 2).await.unwrap().rows,
         vec![history(2, 20)]
     );
-    let changes = number(&s.db, "SELECT total_changes() AS changes", "changes").await;
-    assert!(!s.prune(prune).await.unwrap());
-    s.save(Delta::default()).await.unwrap();
-    assert_eq!(
-        changes,
-        number(&s.db, "SELECT total_changes() AS changes", "changes").await
-    );
+    prune
 }
 
 #[tokio::test]
 async fn directory_caps_atomicity_bind_chunking_and_generation() {
-    let s = store().await;
+    check_directory(&store().await).await;
+}
+
+async fn check_directory(s: &SqlRouterStore) {
     s.save(Delta {
         history: (0..2600).map(|n| history(n, 50)).collect(),
         ..Delta::default()
@@ -221,7 +235,7 @@ async fn directory_caps_atomicity_bind_chunking_and_generation() {
     .await
     .unwrap();
     s.save(Delta {
-        history: vec![history(2600, 51)],
+        history: vec![history(32_999, 51)],
         ..Delta::default()
     })
     .await
@@ -232,18 +246,22 @@ async fn directory_caps_atomicity_bind_chunking_and_generation() {
     );
     let mut bad = history(3, 52);
     bad.format_version = 0;
+    let full_directory = || (0..5000).map(|n| router(n, 1)).collect();
     assert!(
         s.save(Delta {
             history: vec![bad],
-            routers: vec![router(1, 1)],
+            // Fail after the full 20,000-bind router batch was written.
+            routers: full_directory(),
             ..Delta::default()
         })
         .await
         .is_err()
     );
     assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
+    // The newest history entry is in the last delete chunk on both engines.
     s.save(Delta {
         history_removed: (0..33_000).map(hash).collect(),
+        routers: full_directory(),
         ..Delta::default()
     })
     .await
@@ -251,22 +269,36 @@ async fn directory_caps_atomicity_bind_chunking_and_generation() {
     assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
     let change = Delta {
         history: vec![history(1, 1)],
-        routers: vec![router(7, 2)],
+        routers: vec![router(5000, 2)],
         ..Delta::default()
     };
     s.save(change.clone()).await.unwrap();
-    let delayed = s.save(change);
+    assert_eq!(
+        s.load_routers(None, 1).await.unwrap().rows,
+        vec![router(1, 1)]
+    );
+    assert_eq!(
+        s.load_routers(Some(hash(4998)), 2).await.unwrap().rows,
+        vec![router(4999, 1), router(5000, 2)]
+    );
+    let delayed = s.save(change.clone());
     s.clear_routers().await.unwrap();
     delayed.await.unwrap();
     assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
     assert_eq!(s.load_history(None, 1).await.unwrap().rows.len(), 1);
+    let delayed = s.save(change);
     s.clear_history().await.unwrap();
+    delayed.await.unwrap();
     assert!(s.load_history(None, 1).await.unwrap().rows.is_empty());
+    assert!(s.load_routers(None, 1).await.unwrap().rows.is_empty());
 }
 
 #[tokio::test]
 async fn settings_validate_before_overwrite() {
-    let s = store().await;
+    check_settings(&store().await).await;
+}
+
+async fn check_settings(s: &SqlRouterStore) {
     let mut settings = s.settings().await.unwrap();
     assert!(settings.inherit_inbound && settings.inherit_outbound);
     assert!(settings.router.relay.is_none());
@@ -274,6 +306,10 @@ async fn settings_validate_before_overwrite() {
     settings.dns_profile_id = Some(17);
     settings.inherit_inbound = false;
     settings.router.limits.inbound_kib = Some(500);
+    settings.router.memory_mib = 4096;
+    settings.router.addresses = 64;
+    settings.router.udp_links = 4000;
+    settings.router.limits.links = 2000;
     settings.router.ipv6 = true;
     settings.router.relay = Some(relay::Options {
         family: Family::V6,
@@ -284,6 +320,9 @@ async fn settings_validate_before_overwrite() {
     let public = Some((RouteKey([2; 32]), "[2606:4700::1]:12000".parse().unwrap()));
     settings.public_endpoint = public;
     s.save_settings(&settings).await.unwrap();
+    let mut invalid_limit = settings;
+    invalid_limit.router.memory_mib += 1;
+    assert!(s.save_settings(&invalid_limit).await.is_err());
     settings.public_endpoint = Some((RouteKey([2; 32]), "[::1]:12000".parse().unwrap()));
     assert!(s.save_settings(&settings).await.is_err());
     settings.public_endpoint = public;
@@ -297,6 +336,10 @@ async fn settings_validate_before_overwrite() {
     );
     assert_eq!(restored.router.limits.inbound_kib, Some(500));
     assert_eq!(restored.router.limits.outbound_kib, None);
+    assert_eq!(restored.router.memory_mib, 4096);
+    assert_eq!(restored.router.addresses, 64);
+    assert_eq!(restored.router.udp_links, 4000);
+    assert_eq!(restored.router.limits.links, 2000);
     assert_eq!(restored.listen_port, Some(12000));
     assert_eq!(restored.public_endpoint, public);
     assert_eq!(restored.dns_profile_id, Some(17));
@@ -308,7 +351,10 @@ async fn settings_validate_before_overwrite() {
 
 #[tokio::test]
 async fn trusted_sources_are_bounded_ordered_and_updated_as_a_set() {
-    let s = store().await;
+    check_sources(&store().await).await;
+}
+
+async fn check_sources(s: &SqlRouterStore) {
     assert!(s.bootstrap().await.unwrap().sources.is_empty());
     let mut list = Bootstrap {
         sources: (0..32)
@@ -351,7 +397,10 @@ async fn trusted_sources_are_bounded_ordered_and_updated_as_a_set() {
 
 #[tokio::test]
 async fn names_use_canonical_keys_and_allow_replacement_at_capacity() {
-    let s = store().await;
+    check_names(&store().await).await;
+}
+
+async fn check_names(s: &SqlRouterStore) {
     let mut address = vec![7; 391];
     address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
     let mut entry = Name {
@@ -420,7 +469,10 @@ async fn schemas_match_and_pruning_uses_the_covering_indexes() {
 
 #[tokio::test]
 async fn accepted_list_updates_names_and_trust_together_or_rolls_back() {
-    let s = store().await;
+    check_accept_list(&store().await).await;
+}
+
+async fn check_accept_list(s: &SqlRouterStore) {
     let mut address = vec![7; 391];
     address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
     let row = |n: usize| Name {
