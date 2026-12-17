@@ -527,10 +527,12 @@ impl Shared {
         let generation = self.generations.fetch_add(1, Ordering::AcqRel) + 1;
         let hybrid = !self.hybrid_refused.load(Ordering::Acquire);
         let (created, hybrid) = match self.create_session(hybrid).await {
-            // A bridge that answers the hybrid list with an error is asked
-            // once more without it, on a new connection, and never again
-            // with it.
-            Err(Attempt::Sam(SamError::Refused(_))) if hybrid => {
+            // A bridge that answers the hybrid list with an error, or closes
+            // the connection in answer to it as a Java router does for a
+            // type it does not have, is asked once more without it, on a new
+            // connection, and never again with it. A close in answer to the
+            // second ask is a failure.
+            Err(Attempt::Sam(SamError::Refused(_) | SamError::Closed)) if hybrid => {
                 self.hybrid_refused.store(true, Ordering::Release);
                 (self.create_session(false).await, false)
             }

@@ -241,12 +241,14 @@ fn split(text: &str, separator: char) -> (&str, &str) {
 
 pub(crate) const HELLO: &str = "HELLO VERSION MIN=3.1 MAX=3.1\n";
 
-// The lease set encryption types a session asks for, preferred first:
-// ML-KEM-768 with X25519 (type 6) where the router has it, then X25519
-// (type 4) and ElGamal (type 0) for peers without it. A router without
-// type 6 leaves it out of the session; one that refuses the list is asked
-// again without it.
-pub(crate) const HYBRID_ENCRYPTION: &str = "6,4,0";
+// The lease set encryption types a session asks for, preferred first.
+// The first ask is ML-KEM-768 with X25519 (type 6), then X25519 (type 4),
+// as the SAM specification advises. It carries no ElGamal (type 0): a Java
+// router refuses a list that mixes ElGamal with a post-quantum type.
+// i2pd built without post-quantum support skips the types above 4. A
+// router that refuses the hybrid list, by an error reply or by closing the
+// connection, is asked again with X25519 and ElGamal.
+pub(crate) const HYBRID_ENCRYPTION: &str = "6,4";
 pub(crate) const CLASSIC_ENCRYPTION: &str = "4,0";
 
 pub(crate) fn session_create(id: &str, options: &super::I2pSessionOptions, hybrid: bool) -> String {

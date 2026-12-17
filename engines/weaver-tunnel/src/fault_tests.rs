@@ -708,7 +708,10 @@ fn an_i2p_legs_bridge_and_session_are_told_apart() {
         ProxyFault::I2pBridgeUnreachable
     );
     assert_eq!(
-        classify(&engine(format!("i2p 127.0.0.1:7656: {SESSION_CREATING}")), WAIT),
+        classify(
+            &engine(format!("i2p 127.0.0.1:7656: {SESSION_CREATING}")),
+            WAIT
+        ),
         ProxyFault::I2pSessionCreating
     );
     assert_eq!(

@@ -204,7 +204,7 @@ async fn session_create_sends_exactly_libtorrents_line() {
             "HELLO VERSION MIN=3.1 MAX=3.1".to_string(),
             format!(
                 "SESSION CREATE STYLE=STREAM ID={id} DESTINATION=TRANSIENT SIGNATURE_TYPE=7 \
-                 i2cp.leaseSetEncType=6,4,0 inbound.quantity=2 outbound.quantity=4 \
+                 i2cp.leaseSetEncType=6,4 inbound.quantity=2 outbound.quantity=4 \
                  inbound.length=1 outbound.length=5 inbound.lengthVariance=-1 \
                  outbound.lengthVariance=2"
             ),
@@ -499,7 +499,7 @@ async fn a_failed_session_backs_off_before_trying_again() {
     assert_eq!(
         commands_like(&bridge, "SESSION CREATE")
             .iter()
-            .map(|line| line.contains(" i2cp.leaseSetEncType=6,4,0 "))
+            .map(|line| line.contains(" i2cp.leaseSetEncType=6,4 "))
             .collect::<Vec<_>>(),
         [true, false, false]
     );
@@ -530,34 +530,80 @@ async fn a_bridge_that_refuses_the_hybrid_type_is_asked_without_it_from_then_on(
     assert!(!up(&mut state).await.hybrid_requested);
     let creates = commands_like(&bridge, "SESSION CREATE");
     assert_eq!(creates.len(), 3);
-    assert!(creates[0].contains(" i2cp.leaseSetEncType=6,4,0 "));
+    assert!(creates[0].contains(" i2cp.leaseSetEncType=6,4 "));
     for create in &creates[1..] {
         assert!(create.contains(" i2cp.leaseSetEncType=4,0 "), "{create}");
     }
     leg.shutdown().await;
 }
 
-// A bridge that fails the connection while the hybrid list is asked is not
-// asked again without it: that is no refusal of the list.
-#[tokio::test(start_paused = true)]
-async fn a_connection_lost_on_the_hybrid_list_is_not_asked_again_without_it() {
+// A bridge that closes the connection in answer to the hybrid list, as a
+// Java router does for a type it does not have, is asked once more without
+// it, and never again with it.
+#[tokio::test]
+async fn a_bridge_that_closes_on_the_hybrid_type_is_asked_without_it_from_then_on() {
     let bridge = SamBridgeDouble::new();
     bridge.script(SamCommand::SessionCreate, Scripted::Raw(Vec::new()));
     let leg = leg(&bridge);
-    assert!(leg.prepare().await.is_err());
-    assert_eq!(connects(&bridge), 1);
-    assert_eq!(commands_like(&bridge, "SESSION CREATE").len(), 1);
-
-    tokio::time::advance(retry(1)).await;
     let mut state = leg.session_state();
     leg.prepare().await.unwrap();
-    assert!(up(&mut state).await.hybrid_requested);
+    assert!(!up(&mut state).await.hybrid_requested);
+    assert_eq!(connects(&bridge), 2);
+
+    leg.retire().await;
+    bridge
+        .wait_for(|state| state.session_ids().is_empty())
+        .await;
+    leg.prepare().await.unwrap();
+    assert!(!up(&mut state).await.hybrid_requested);
+    let creates = commands_like(&bridge, "SESSION CREATE");
+    assert_eq!(creates.len(), 3);
+    assert!(
+        creates[0].contains(" i2cp.leaseSetEncType=6,4 "),
+        "{}",
+        creates[0]
+    );
+    for create in &creates[1..] {
+        assert!(create.contains(" i2cp.leaseSetEncType=4,0 "), "{create}");
+    }
+    leg.shutdown().await;
+}
+
+// A close in answer to the list without the hybrid type is a failure, as
+// any other: it is not asked a third time.
+#[tokio::test(start_paused = true)]
+async fn a_close_on_the_list_without_the_hybrid_type_fails_the_session() {
+    let bridge = SamBridgeDouble::new();
+    for _ in 0..2 {
+        bridge.script(SamCommand::SessionCreate, Scripted::Raw(Vec::new()));
+    }
+    let leg = leg(&bridge);
+    assert!(leg.prepare().await.is_err());
+    assert_eq!(connects(&bridge), 2);
     let creates = commands_like(&bridge, "SESSION CREATE");
     assert_eq!(creates.len(), 2);
     assert!(
-        creates
-            .iter()
-            .all(|create| create.contains(" i2cp.leaseSetEncType=6,4,0 "))
+        creates[0].contains(" i2cp.leaseSetEncType=6,4 "),
+        "{}",
+        creates[0]
+    );
+    assert!(
+        creates[1].contains(" i2cp.leaseSetEncType=4,0 "),
+        "{}",
+        creates[1]
+    );
+
+    // After one cooldown the next session asks without the hybrid type.
+    tokio::time::advance(retry(1)).await;
+    let mut state = leg.session_state();
+    leg.prepare().await.unwrap();
+    assert!(!up(&mut state).await.hybrid_requested);
+    let creates = commands_like(&bridge, "SESSION CREATE");
+    assert_eq!(creates.len(), 3);
+    assert!(
+        creates[2].contains(" i2cp.leaseSetEncType=4,0 "),
+        "{}",
+        creates[2]
     );
     leg.shutdown().await;
 }
