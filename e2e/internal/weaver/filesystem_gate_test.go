@@ -82,7 +82,7 @@ func TestFilesystemGateRequiredInFull(t *testing.T) {
 			t.Fatal("filesystem gate belongs to full, not the functional-only loop")
 		}
 		slots := newFullPhaseSlots(len(fullPhaseDefinitions))
-		if slots.slotFor(phase) != slots.general || cap(slots.general) != 3 || cap(slots.gate) != 1 {
+		if slots.slotFor(phase) != slots.general || cap(slots.general) != 3 || cap(slots.gate) != 1+len(fullOwnRowReleaseFlows) {
 			t.Fatal("filesystem gate must share the existing four-phase capacity")
 		}
 		// No ownership record means no resource was created. In particular,

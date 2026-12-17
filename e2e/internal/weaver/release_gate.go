@@ -639,13 +639,32 @@ func weaverReleaseFetchableNetworkCandidates(phases []*weaverReleasePhase) []str
 	return candidates
 }
 
+// weaverReleaseNetworkOctetsEnv names the second octets of 10.x.y.0/24 a
+// release gate takes its subnets from, comma separated: a full run gives
+// each release gate phase its own, since each picks its subnets before it
+// makes them.
+const weaverReleaseNetworkOctetsEnv = "E2E_WEAVER_RELEASE_NETWORK_OCTETS"
+
+func weaverReleaseNetworkOctets() []int {
+	var octets []int
+	for _, field := range strings.Split(os.Getenv(weaverReleaseNetworkOctetsEnv), ",") {
+		if octet, err := strconv.Atoi(strings.TrimSpace(field)); err == nil && octet >= 0 && octet <= 255 {
+			octets = append(octets, octet)
+		}
+	}
+	if len(octets) == 0 {
+		return []int{250, 249, 248, 247}
+	}
+	return octets
+}
+
 func weaverReleaseNetworkCandidates(phases []*weaverReleasePhase) []string {
 	hasher := fnv.New32a()
 	for _, phase := range phases {
 		_, _ = hasher.Write([]byte(phase.Project))
 	}
 	start := int(hasher.Sum32() % 256)
-	secondOctets := []int{250, 249, 248, 247}
+	secondOctets := weaverReleaseNetworkOctets()
 	candidates := make([]string, 0, len(secondOctets)*256)
 	for _, second := range secondOctets {
 		for offset := range 256 {
@@ -654,6 +673,19 @@ func weaverReleaseNetworkCandidates(phases []*weaverReleasePhase) []string {
 		}
 	}
 	return candidates
+}
+
+// weaverReleaseDefaultSpecs is the default set, extended flows left out,
+// without the flows in skip.
+func weaverReleaseDefaultSpecs(skip []string) []weaverReleaseFlowSpec {
+	out := make([]weaverReleaseFlowSpec, 0, len(weaverReleaseFlowSpecs))
+	for _, spec := range weaverReleaseFlowSpecs {
+		if spec.ExtendedOnly || slices.Contains(skip, spec.Name) {
+			continue
+		}
+		out = append(out, cloneWeaverReleaseFlowSpec(spec))
+	}
+	return out
 }
 
 func resolveWeaverReleaseGateSpecs(mode string) ([]weaverReleaseFlowSpec, error) {
@@ -670,21 +702,23 @@ func resolveWeaverReleaseGateSpecs(mode string) ([]weaverReleaseFlowSpec, error)
 		}
 		return out, nil
 	case "", "all", "datastore-matrix":
-		out := make([]weaverReleaseFlowSpec, 0, len(weaverReleaseFlowSpecs))
-		for _, spec := range weaverReleaseFlowSpecs {
-			if spec.ExtendedOnly {
-				continue
-			}
-			out = append(out, cloneWeaverReleaseFlowSpec(spec))
-		}
-		return out, nil
-	default:
-		spec, ok := weaverReleaseFlowSpecFor(mode)
-		if !ok {
-			return nil, fmt.Errorf("unknown Weaver release-gate flow %q", mode)
-		}
-		return []weaverReleaseFlowSpec{spec}, nil
+		return weaverReleaseDefaultSpecs(nil), nil
 	}
+	// all-except=a,b: the default set without the flows named.
+	if names, ok := strings.CutPrefix(mode, "all-except="); ok {
+		skip := strings.Split(names, ",")
+		for _, name := range skip {
+			if _, ok := weaverReleaseFlowSpecFor(name); !ok {
+				return nil, fmt.Errorf("unknown Weaver release-gate flow %q", name)
+			}
+		}
+		return weaverReleaseDefaultSpecs(skip), nil
+	}
+	spec, ok := weaverReleaseFlowSpecFor(mode)
+	if !ok {
+		return nil, fmt.Errorf("unknown Weaver release-gate flow %q", mode)
+	}
+	return []weaverReleaseFlowSpec{spec}, nil
 }
 
 func newWeaverReleasePhases(runDir string, specs []weaverReleaseFlowSpec) ([]*weaverReleasePhase, error) {

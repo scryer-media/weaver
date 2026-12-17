@@ -428,6 +428,10 @@ func TestFullPhaseContextsIncludeContainerAndManagedRestarts(t *testing.T) {
 		{name: "TLS NNTP", command: "tls-test", datastore: "sqlite"},
 		{name: "Container Restart", command: "container-restart", datastore: "sqlite", skipSeed: true},
 		{name: "Product Behavior Gate", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Torrents", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "UNIT3D Tracker", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Public Swarm", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Torrent Upload", command: "release-gate", datastore: "sqlite", skipSeed: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expected %d phases, got %d: %#v", len(want), len(got), got)
@@ -1030,8 +1034,8 @@ func TestFullPhaseJobsCountsTheGateSlot(t *testing.T) {
 			if got := cap(slots.general); got != tt.wantGeneral {
 				t.Fatalf("general slots = %d, want %d", got, tt.wantGeneral)
 			}
-			if got := cap(slots.gate); got != 1 {
-				t.Fatalf("gate slots = %d, want 1", got)
+			if got, want := cap(slots.gate), 1+len(fullOwnRowReleaseFlows); got != want {
+				t.Fatalf("gate slots = %d, want %d", got, want)
 			}
 		})
 	}
@@ -1068,8 +1072,14 @@ func TestFullPhaseSlotsRunTheGateBesideThreeSuites(t *testing.T) {
 	if got := len(slots.general); got != 3 {
 		t.Fatalf("general slots held = %d after the gate started, want 3", got)
 	}
+	// Each torrent flow's gate starts beside it; no gate past those does.
+	for range fullOwnRowReleaseFlows {
+		if !tryTake(gate) {
+			t.Fatal("a torrent flow's gate waited behind the Product Behavior Gate")
+		}
+	}
 	if tryTake(gate) {
-		t.Fatal("the gate's slot admitted a second gate")
+		t.Fatal("the gates' slots admitted a gate past the full run's")
 	}
 
 	// The first suite finishes and frees its slot; the fourth takes it.
@@ -1094,6 +1104,10 @@ func TestFullPhasesStartFunctionalFirstThenSlowestFirst(t *testing.T) {
 		"TLS NNTP",
 		"Container Restart",
 		"Product Behavior Gate",
+		"Torrents",
+		"UNIT3D Tracker",
+		"Public Swarm",
+		"Torrent Upload",
 	}
 	got := make([]string, 0, len(fullPhaseDefinitions))
 	for _, def := range fullPhaseDefinitions {
@@ -1123,8 +1137,9 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(queues[slots.gate]); !slices.Equal(got, []string{"Product Behavior Gate"}) {
-		t.Fatalf("gate queue = %q, want only the Product Behavior Gate", got)
+	gates := []string{"Product Behavior Gate", "Torrents", "UNIT3D Tracker", "Public Swarm", "Torrent Upload"}
+	if got := names(queues[slots.gate]); !slices.Equal(got, gates) {
+		t.Fatalf("gate queue = %q, want the release gates %q", got, gates)
 	}
 	general := names(queues[slots.general])
 	var want []string
@@ -1138,13 +1153,35 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 	}
 }
 
+// The torrent flows split out of the Product Behavior Gate run their
+// datastores at once, and the gate keeps the rest of the ten.
 func TestFullRunSetsTenReleaseFlowsUnlessTheOperatorSetsAWidth(t *testing.T) {
-	phase := &fullPhaseContext{Name: "Release Gate", Command: "release-gate", RunDir: t.TempDir()}
-
 	t.Setenv("E2E_WEAVER_RELEASE_GATE_JOBS", "")
-	if got, want := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"], "10"; got != want {
-		t.Fatalf("release-gate jobs = %q, want %q", got, want)
+	want := map[string]string{
+		"Product Behavior Gate": "5",
+		"Torrents":              "2",
+		"UNIT3D Tracker":        "1",
+		"Public Swarm":          "1",
+		"Torrent Upload":        "1",
 	}
+	total := 0
+	for _, def := range fullPhaseDefinitions {
+		if def.command != "release-gate" {
+			continue
+		}
+		phase := &fullPhaseContext{Name: def.name, Command: def.command, Args: def.args, RunDir: t.TempDir()}
+		got := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"]
+		if got != want[def.name] {
+			t.Fatalf("%s release-gate jobs = %q, want %q", def.name, got, want[def.name])
+		}
+		jobs, _ := strconv.Atoi(got)
+		total += jobs
+	}
+	if total != fullRunReleaseGateJobs {
+		t.Fatalf("release-gate jobs total %d, want %d", total, fullRunReleaseGateJobs)
+	}
+
+	phase := &fullPhaseContext{Name: "Release Gate", Command: "release-gate", RunDir: t.TempDir()}
 
 	t.Setenv("E2E_WEAVER_RELEASE_GATE_JOBS", "12")
 	if got, ok := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"]; ok {
@@ -1228,5 +1265,62 @@ func TestFullDashboardFrameCarriesNoScreenClear(t *testing.T) {
 	frame := dashboard.buildFrameLocked()
 	if strings.Contains(frame, "\x1b[J") || strings.Contains(frame, "\x1b[H") {
 		t.Fatalf("frame text carries a clear or cursor-home: %q", frame)
+	}
+}
+
+// Each torrent flow runs alone in a gate of its own, the Product Behavior
+// Gate runs the default set without them, ui-torrents included, and each
+// gate takes its subnets from its own second octet.
+func TestFullRunSplitsTheTorrentFlowsIntoGatesOfTheirOwn(t *testing.T) {
+	octets := map[string]bool{}
+	var product []weaverReleaseFlowSpec
+	for _, def := range fullPhaseDefinitions {
+		if def.command != "release-gate" {
+			continue
+		}
+		if len(def.args) != 1 {
+			t.Fatalf("%s args = %q, want one mode", def.name, def.args)
+		}
+		specs, err := resolveWeaverReleaseGateSpecs(def.args[0])
+		if err != nil {
+			t.Fatalf("%s: %v", def.name, err)
+		}
+		if def.name == "Product Behavior Gate" {
+			product = specs
+			continue
+		}
+		if len(specs) != 1 || !slices.Contains(fullOwnRowReleaseFlows, specs[0].Name) {
+			t.Fatalf("%s runs %d flows, want one torrent flow", def.name, len(specs))
+		}
+		octet := def.extraEnv[weaverReleaseNetworkOctetsEnv]
+		if octet == "" || octets[octet] {
+			t.Fatalf("%s subnet octet %q is missing or shared", def.name, octet)
+		}
+		octets[octet] = true
+	}
+	names := make([]string, 0, len(product))
+	for _, spec := range product {
+		names = append(names, spec.Name)
+	}
+	for _, name := range fullOwnRowReleaseFlows {
+		if slices.Contains(names, name) {
+			t.Fatalf("the Product Behavior Gate still runs %s", name)
+		}
+	}
+	if !slices.Contains(names, "ui-torrents") {
+		t.Fatalf("the Product Behavior Gate lost ui-torrents: %q", names)
+	}
+	if got, want := len(product)+len(fullOwnRowReleaseFlows), len(weaverReleaseDefaultSpecs(nil)); got != want {
+		t.Fatalf("split gates run %d flows, want the default set's %d", got, want)
+	}
+	if _, err := resolveWeaverReleaseGateSpecs("all-except=no-such-flow"); err == nil {
+		t.Fatal("an unknown flow to leave out was accepted")
+	}
+
+	t.Setenv(weaverReleaseNetworkOctetsEnv, "244")
+	for _, subnet := range weaverReleaseNetworkCandidates(nil) {
+		if !strings.HasPrefix(subnet, "10.244.") {
+			t.Fatalf("candidate %s is off the phase's octet", subnet)
+		}
 	}
 }
