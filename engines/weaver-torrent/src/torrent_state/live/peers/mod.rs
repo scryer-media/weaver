@@ -28,6 +28,7 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
+    peer_book::{BookEntry, PeerBook},
     peer_connection::WriterRequest,
     peer_protocol::{
         Message,
@@ -209,6 +210,9 @@ pub(crate) struct PeerStates {
     // The torrent's row of the networks table: [`Self::admit`] takes no
     // peer of a kind it does not hold.
     networks: Networks,
+    // The session's book, which a hostless peer is held in while the list
+    // has it; None takes no hostless peer.
+    book: Option<Arc<PeerBook>>,
     // The peers never connected to that the last saved list picked; see
     // [`ResumePicks`].
     resume_picks: ResumePicks,
@@ -771,6 +775,7 @@ impl PeerStates {
             untracked_leaving: Mutex::default(),
             connect_order,
             networks: Networks::PUBLIC,
+            book: None,
             resume_picks: list.resume_picks,
         };
         for mut peer in list.peers {
@@ -794,6 +799,21 @@ impl PeerStates {
     pub(crate) fn on_networks(mut self, networks: Networks) -> Self {
         self.networks = networks;
         self
+    }
+
+    /// The list, holding the hostless peers it takes in `book`.
+    pub(crate) fn in_book(mut self, book: Arc<PeerBook>) -> Self {
+        self.book = Some(book);
+        self
+    }
+
+    // A hold of `handle` in the book, for a hostless peer joining the list;
+    // None for a peer at an address, and for one the book does not name.
+    fn hold_in_book(&self, handle: PeerHandle) -> Option<BookEntry> {
+        if handle.addr().is_some() {
+            return None;
+        }
+        self.book.as_ref()?.hold(handle)
     }
 
     /// The list, ordering its connect candidates by `order`.
@@ -1355,7 +1375,7 @@ impl PeerStates {
             None,
             true,
             |known| known.rediscovered(source, self),
-            || Peer::named(peer, source.into()),
+            || Peer::named(peer, self.hold_in_book(peer), source.into()),
         );
         self.candidates_changed.notify_one();
     }
@@ -1493,8 +1513,13 @@ impl PeerStates {
                     })
             },
             || {
+                let entry = self.hold_in_book(addr);
+                if addr.addr().is_none() && entry.is_none() {
+                    return None;
+                }
                 Some(Peer::new_live_for_incoming_connection(
                     addr,
+                    entry,
                     peer_id,
                     tx.clone(),
                     kind,

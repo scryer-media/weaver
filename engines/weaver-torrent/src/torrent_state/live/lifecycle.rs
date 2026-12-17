@@ -81,7 +81,8 @@ impl TorrentStateLive {
                 &session.allow_multiple_connections_per_ip,
             ))
             .ordering_connects_by(session.connect_order())
-            .on_networks(networks),
+            .on_networks(networks)
+            .in_book(Arc::clone(&session.peer_book)),
             _locked: RwLock::new(TorrentStateLocked {
                 finished,
                 pieces: Some(pieces),

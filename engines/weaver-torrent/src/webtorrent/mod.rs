@@ -115,8 +115,8 @@ mod tests {
         let handles = [
             PeerHandle::from(addr),
             PeerHandle::WebSeed(0),
-            PeerHandle::I2p(0),
-            PeerHandle::Rtc(0),
+            PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0)),
+            PeerHandle::Rtc(crate::peer_handle::BookKey::new(0, 0)),
         ];
         let transports = [
             Transports::Any,

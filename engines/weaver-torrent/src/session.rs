@@ -852,6 +852,9 @@ pub struct Session {
     // Read by every torrent's peer list at each judgment; changed by
     // `set_allow_multiple_connections_per_ip`.
     pub(crate) allow_multiple_connections_per_ip: Arc<AtomicBool>,
+    // What every torrent's hostless peers are reached at; see
+    // [`crate::peer_book`].
+    pub(crate) peer_book: Arc<crate::peer_book::PeerBook>,
     // `SessionOptions::allow_idna`.
     pub(crate) allow_idna: bool,
     pub ratelimits: Limits,

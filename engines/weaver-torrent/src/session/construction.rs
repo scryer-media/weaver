@@ -467,6 +467,9 @@ impl Session {
                 allow_multiple_connections_per_ip: Arc::new(AtomicBool::new(
                     opts.allow_multiple_connections_per_ip,
                 )),
+                peer_book: Arc::new(crate::peer_book::PeerBook::new(
+                    crate::peer_book::PEER_BOOK_LIMIT,
+                )),
                 allow_idna: opts.allow_idna,
                 ip_filter: RwLock::new(opts.ip_filter),
                 allowlist,

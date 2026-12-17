@@ -1120,6 +1120,7 @@ fn a_later_entry_gives_a_listed_peer_where_it_listens() {
     let incoming = || {
         Peer::new_live_for_incoming_connection(
             crate::peer_handle::PeerHandle::from(from),
+            None,
             crate::core::hash_id::Id20::new([1; 20]),
             tokio::sync::mpsc::unbounded_channel().0,
             crate::stream_connect::ConnectionKind::Tcp,

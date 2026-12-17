@@ -1725,7 +1725,10 @@ mod tests {
     async fn tcp_and_utp_never_dial_a_peer_without_an_address() {
         let (connector, mut dialed) = dialing(EncryptionPolicy::Disabled).await;
         let expired = AtomicBool::new(false);
-        for peer in [PeerHandle::I2p(0), PeerHandle::Rtc(0)] {
+        for peer in [
+            PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0)),
+            PeerHandle::Rtc(crate::peer_handle::BookKey::new(0, 0)),
+        ] {
             for transport in [&connector.tcp as &dyn PeerTransport, &connector.utp] {
                 assert!(!transport.may_dial(peer, Transports::Any));
                 let tally = Tally {

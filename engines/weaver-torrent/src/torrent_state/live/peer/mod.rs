@@ -27,6 +27,7 @@ use tokio::sync::{
 use tokio::time::Instant;
 
 use crate::mse::Encryption;
+use crate::peer_book::BookEntry;
 use crate::peer_connection::WriterRequest;
 use crate::peer_protocol::extended::ut_pex::{
     PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED, PEX_UTP, PexPeerInfo,
@@ -429,6 +430,9 @@ pub(crate) struct Peer {
     // (libtorrent `torrent_peer::connectable`). An address peer reads
     // `outgoing_address` instead.
     listens_at_handle: bool,
+    // The hold on the session's peer book that keeps a peer with no IP
+    // address named while this entry lives; None for one at an address.
+    entry: Option<BookEntry>,
     // Connections that failed in a row; one that delivers data clears it.
     failcount: u32,
     // What its last connection showed: it has every piece, or said it only
@@ -491,6 +495,7 @@ impl Peer {
     /// A peer that connected to us. The peer list counts it on admission.
     pub fn new_live_for_incoming_connection(
         addr: PeerHandle,
+        entry: Option<BookEntry>,
         peer_id: Id20,
         tx: PeerTx,
         connection_kind: ConnectionKind,
@@ -510,6 +515,7 @@ impl Peer {
                 .addr()
                 .and_then(|addr| listen_address(addr, connection_kind)),
             listens_at_handle: false,
+            entry,
             failcount: 0,
             upload_only: false,
             maybe_upload_only: false,
@@ -536,13 +542,19 @@ impl Peer {
     }
 
     /// A peer `sources` named at `handle`, listening there: at its address,
-    /// or, with no host of its own, at the handle itself. None for a web
-    /// seed, which no source names.
-    pub fn named(handle: PeerHandle, sources: PeerSources) -> Option<Self> {
+    /// or, with no host of its own, at the handle itself, which `entry`
+    /// keeps named. None for a web seed, which no source names, and for a
+    /// hostless peer with no entry.
+    pub fn named(
+        handle: PeerHandle,
+        entry: Option<BookEntry>,
+        sources: PeerSources,
+    ) -> Option<Self> {
         match handle.addr() {
             Some(addr) => Some(Self::new_with_outgoing_address(addr, sources)),
             None if handle.is_listed() => Some(Self {
                 listens_at_handle: true,
+                entry: Some(entry?),
                 ..Self::not_connected(handle, None, sources)
             }),
             None => None,
@@ -561,6 +573,7 @@ impl Peer {
             addr,
             outgoing_address,
             listens_at_handle: false,
+            entry: None,
             stats: Default::default(),
             state: Default::default(),
             failcount: 0,
@@ -1138,6 +1151,7 @@ impl Peer {
             stats: Default::default(),
             outgoing_address: self.outgoing_address,
             listens_at_handle: self.listens_at_handle,
+            entry: self.entry.clone(),
             failcount: self.failcount,
             upload_only: self.upload_only,
             maybe_upload_only: self.maybe_upload_only,

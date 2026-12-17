@@ -23,24 +23,25 @@ pub(crate) enum PeerHandle {
     WebSeed(u32),
     /// A peer of the swarm on I2P, by its index in the session's peer book,
     /// which holds its destination.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "made by the peer book, which no transport fills yet"
-        )
-    )]
-    I2p(u32),
+    I2p(BookKey),
     /// A peer of the swarm over a WebRTC data channel, by its index in the
     /// session's peer book, which holds its peer id.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "made by the peer book, which no transport fills yet"
-        )
-    )]
-    Rtc(u32),
+    Rtc(BookKey),
+}
+
+/// Where a peer with no address is in the session's peer book: the index of
+/// its entry, and the generation of that index, so a handle kept past its
+/// entry's end never names the entry that took the index after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct BookKey {
+    pub index: u32,
+    pub generation: u32,
+}
+
+impl BookKey {
+    pub const fn new(index: u32, generation: u32) -> Self {
+        Self { index, generation }
+    }
 }
 
 // A handle is a key of the peer table and of every set of senders, copied
@@ -203,8 +204,8 @@ impl std::fmt::Display for PeerHandle {
         match self {
             Self::Addr(addr) => addr.fmt(f),
             Self::WebSeed(id) => write!(f, "web seed {id}"),
-            Self::I2p(index) => write!(f, "i2p peer {index}"),
-            Self::Rtc(index) => write!(f, "rtc peer {index}"),
+            Self::I2p(key) => write!(f, "i2p peer {}.{}", key.index, key.generation),
+            Self::Rtc(key) => write!(f, "rtc peer {}.{}", key.index, key.generation),
         }
     }
 }
@@ -264,8 +265,8 @@ mod tests {
             [
                 *peer.standing(),
                 *PeerHandle::WebSeed(3).standing(),
-                *PeerHandle::I2p(3).standing(),
-                *PeerHandle::Rtc(3).standing(),
+                *PeerHandle::I2p(BookKey::new(3, 0)).standing(),
+                *PeerHandle::Rtc(BookKey::new(3, 0)).standing(),
             ],
             [
                 Standing {
@@ -319,8 +320,8 @@ mod tests {
         for handle in [
             PeerHandle::from(addr),
             PeerHandle::WebSeed(0),
-            PeerHandle::I2p(0),
-            PeerHandle::Rtc(0),
+            PeerHandle::I2p(BookKey::new(0, 0)),
+            PeerHandle::Rtc(BookKey::new(0, 0)),
         ] {
             assert_eq!(
                 handle.standing().has_host,
@@ -344,8 +345,8 @@ mod tests {
             .flat_map(|i| {
                 [
                     PeerHandle::WebSeed(i),
-                    PeerHandle::I2p(i),
-                    PeerHandle::Rtc(i),
+                    PeerHandle::I2p(BookKey::new(i, 0)),
+                    PeerHandle::Rtc(BookKey::new(i, 0)),
                 ]
             })
             .collect();
@@ -370,7 +371,13 @@ mod tests {
         assert_eq!(format!("{:?}", PeerHandle::from(addr)), format!("{addr:?}"));
         assert_eq!(PeerHandle::WebSeed(2).to_string(), "web seed 2");
         assert_eq!(format!("{:?}", PeerHandle::WebSeed(2)), "web seed 2");
-        assert_eq!(PeerHandle::I2p(5).to_string(), "i2p peer 5");
-        assert_eq!(format!("{:?}", PeerHandle::Rtc(6)), "rtc peer 6");
+        assert_eq!(
+            PeerHandle::I2p(BookKey::new(5, 0)).to_string(),
+            "i2p peer 5.0"
+        );
+        assert_eq!(
+            format!("{:?}", PeerHandle::Rtc(BookKey::new(6, 0))),
+            "rtc peer 6.0"
+        );
     }
 }

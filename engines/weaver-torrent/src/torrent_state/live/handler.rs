@@ -550,13 +550,19 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // (`ipv4`, `ipv6`) is never taken (libtorrent
         // `bt_peer_connection::on_extended_handshake`, which reads only `p`,
         // into `peer_list::update_peer_port`).
+        // A peer with no host of its own is dialled where it is listed once
+        // it says it accepts connections (libtorrent `torrent_peer::connectable`).
         if self.incoming
             && let Some(port) = hs.port().filter(|&port| port != 0)
-            && let Some(ip) = self.addr.ip()
         {
-            let listen = SocketAddr::new(ip, port);
-            if let Some((from, to)) = self.state.peers.listens_at(self.addr, listen) {
-                self.state.peer_moved(from, to);
+            match self.addr.ip() {
+                Some(ip) => {
+                    let listen = SocketAddr::new(ip, port);
+                    if let Some((from, to)) = self.state.peers.listens_at(self.addr, listen) {
+                        self.state.peer_moved(from, to);
+                    }
+                }
+                None => self.state.peers.listens_at_its_handle(self.addr),
             }
         }
 
