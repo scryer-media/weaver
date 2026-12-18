@@ -418,6 +418,7 @@ impl Session {
         // On I2P when a restore says so, or any tracker it comes with is;
         // trackers a metadata hook gives put it on I2P too, and a tracker
         // added later puts it there while it runs. Nothing takes it off.
+        let rtc_enabled = self.rtc.is_some() && !opts.disable_webrtc;
         let mut on_i2p = opts.i2p || own_on_i2p || AddTorrentOptions::on_i2p(&tracker_tiers);
         let identity = opts
             .identity
@@ -448,7 +449,7 @@ impl Session {
                         force_interval: opts.force_tracker_interval,
                         peer_limit: opts.peer_limit,
                         networks: AddTorrentOptions::networks(private, on_i2p)
-                            .with_rtc(self.rtc.is_some()),
+                            .with_rtc(rtc_enabled),
                         running,
                     },
                 },
@@ -474,7 +475,7 @@ impl Session {
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
             fetch_incoming = Some(incoming_rx);
             let magnet = Arc::new(FetchingMagnet {
-                networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(self.rtc.is_some()),
+                networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
                 peer_id: identity.peer_id,
                 peer_opts,
                 incoming: incoming_tx,
@@ -548,7 +549,7 @@ impl Session {
                     && !discovery
                     && opts.initial_peers.as_ref().is_none_or(Vec::is_empty)
                     && self.listen_addr.is_none()
-                    && (self.rtc.is_none() || on_i2p)
+                    && (!rtc_enabled || on_i2p)
                 {
                     bail!(
                         "no known way to resolve peers (no DHT, no trackers, no initial_peers, no listener)"
@@ -564,8 +565,7 @@ impl Session {
                         tiers: tracker_tiers.clone(),
                         force_interval: opts.force_tracker_interval,
                         peer_limit: opts.peer_limit,
-                        networks: AddTorrentOptions::networks(true, on_i2p)
-                            .with_rtc(self.rtc.is_some()),
+                        networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
                         running: None,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
@@ -648,7 +648,7 @@ impl Session {
                             stream: peers,
                             order: self.connect_order(),
                             networks: AddTorrentOptions::networks(true, on_i2p)
-                                .with_rtc(self.rtc.is_some()),
+                                .with_rtc(rtc_enabled),
                             book: Arc::clone(&self.peer_book),
                             incoming: fetch_incoming.take(),
                             slots: self.connection_slots.clone(),
@@ -754,9 +754,7 @@ impl Session {
                             kept,
                             peers,
                             AddTorrentOptions::networks(metadata.info.info().private, on_i2p)
-                                .with_rtc(
-                                    self.rtc.is_some() && metadata.info.info().ssl_cert.is_none(),
-                                ),
+                                .with_rtc(rtc_enabled && metadata.info.info().ssl_cert.is_none()),
                             &resolved_magnet.peer_opts,
                             resolved_magnet.late,
                             resolved_magnet.opening,
@@ -849,7 +847,7 @@ impl Session {
                                 force_interval: opts.force_tracker_interval,
                                 peer_limit: opts.peer_limit,
                                 networks: AddTorrentOptions::networks(private, on_i2p)
-                                    .with_rtc(self.rtc.is_some()),
+                                    .with_rtc(rtc_enabled),
                                 running: None,
                             },
                             None,
@@ -1040,6 +1038,7 @@ impl Session {
                     super_seeding: opts.super_seeding.into(),
                     sequential: opts.sequential.into(),
                     disable_dht: opts.disable_dht,
+                    disable_webrtc: opts.disable_webrtc,
                     disable_lsd: opts.disable_lsd,
                     disable_pex: opts.disable_pex,
                     i2p: crate::torrent_state::i2p_mark::I2pMark::new(

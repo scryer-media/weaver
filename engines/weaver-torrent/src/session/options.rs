@@ -198,6 +198,9 @@ pub struct AddTorrentOptions {
     /// `torrent_flags::disable_dht`). Off by default.
     #[serde(default)]
     pub disable_dht: bool,
+    /// Tracker policy may opt a torrent out of WebRTC on an enabled route.
+    #[serde(default)]
+    pub disable_webrtc: bool,
     /// Neither announce the torrent on the local network nor take peers
     /// found there (libtorrent `torrent_flags::disable_lsd`). Off by
     /// default.
@@ -389,6 +392,7 @@ impl Default for AddTorrentOptions {
             disable_v1_hashes: v1_hashes_disabled_by_default(),
             super_seeding: false,
             disable_dht: false,
+            disable_webrtc: false,
             disable_lsd: false,
             disable_pex: false,
             i2p: false,
@@ -594,6 +598,10 @@ impl IpFilter {
 }
 
 pub struct SessionOptions {
+    /// Enable WebSocket trackers and WebRTC on this route.
+    pub webrtc: bool,
+    /// Routed STUN discovery. Empty disables it.
+    pub stun_server: String,
     #[cfg(test)]
     pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
     /// DHT configuration. Set to None to disable DHT entirely.
@@ -811,6 +819,8 @@ impl SessionOptions {
         Self {
             #[cfg(test)]
             rtc: None,
+            webrtc: false,
+            stun_server: "stun.l.google.com:19302".into(),
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,

@@ -575,6 +575,23 @@ async fn only_as_many_peers_as_there_are_upload_slots_are_unchoked() {
 }
 
 #[tokio::test]
+async fn webtorrent_greeting_alone_gets_an_upload_slot() {
+    for (prefix, expected) in [(b"-WW", true), (b"-WD", true), (b"-WV", false)] {
+        let h = Harness::seeding("webtorrent_interest").await;
+        let (peer, mut rx) = h.peer("127.0.0.1:6881");
+        let mut greeting = handshake(false);
+        greeting.peer_id.0[..3].copy_from_slice(prefix);
+        (&peer)
+            .on_handshake(greeting, ConnectionKind::Rtc, false)
+            .unwrap();
+        assert_eq!(peer.live(|p| p.peer_interested), Some(expected));
+        if expected {
+            assert_eq!(next_sent(&mut rx).await, Sent::Unchoke);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_peer_that_asks_without_saying_it_is_interested_is_taken_to_be() {
     let h = Harness::seeding("a_request_is_interest").await;
     tokio::time::pause();

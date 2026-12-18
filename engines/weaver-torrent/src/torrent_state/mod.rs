@@ -174,6 +174,7 @@ pub(crate) struct ManagedTorrentOptions {
     pub sequential: AtomicBool,
     /// [`AddTorrentOptions::disable_dht`](crate::AddTorrentOptions::disable_dht).
     pub disable_dht: bool,
+    pub disable_webrtc: bool,
     /// [`AddTorrentOptions::disable_lsd`](crate::AddTorrentOptions::disable_lsd).
     pub disable_lsd: bool,
     /// [`AddTorrentOptions::disable_pex`](crate::AddTorrentOptions::disable_pex).
@@ -613,7 +614,8 @@ impl ManagedTorrent {
     /// hold, and where it may look for them.
     pub(crate) fn networks(&self) -> crate::session::Networks {
         crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set()).with_rtc(
-            self.shared.ssl.is_none()
+            !self.shared.options.disable_webrtc
+                && self.shared.ssl.is_none()
                 && self
                     .shared
                     .session

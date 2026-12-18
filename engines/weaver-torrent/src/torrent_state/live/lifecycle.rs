@@ -67,7 +67,11 @@ impl TorrentStateLive {
             paused.metadata.info.info().private,
             paused.shared.options.i2p.is_set(),
         )
-        .with_rtc(session.rtc.is_some() && paused.shared.ssl.is_none());
+        .with_rtc(
+            session.rtc.is_some()
+                && !paused.shared.options.disable_webrtc
+                && paused.shared.ssl.is_none(),
+        );
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
         let state = Arc::new(TorrentStateLive {
