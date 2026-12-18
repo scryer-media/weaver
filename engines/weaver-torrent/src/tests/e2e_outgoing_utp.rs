@@ -527,6 +527,10 @@ async fn kept_keepalives_over(name: &str, mode: ListenerMode) -> anyhow::Result<
         .wait_until_completed()
         .await?;
     let seed = seeder.listen_addr().context("seeder is not listening")?;
+    // The count is the process's, by address: an earlier session at the
+    // seeder's address, in this process, may have counted some already.
+    let before =
+        crate::peer_info_reader::keepalives_by_thread(crate::peer_handle::PeerHandle::from(seed));
 
     let utp = matches!(mode, ListenerMode::UtpOnly);
     let out = TempDir::new()?;
@@ -572,9 +576,10 @@ async fn kept_keepalives_over(name: &str, mode: ListenerMode) -> anyhow::Result<
         .context("expected a handle")?;
     anyhow::ensure!(handle.shared.fetch_connections.is_keeping());
     let written = loop {
-        let written = crate::peer_info_reader::keepalives_by_thread(
+        let now = crate::peer_info_reader::keepalives_by_thread(
             crate::peer_handle::PeerHandle::from(seed),
         );
+        let written = [now[0] - before[0], now[1] - before[1]];
         if written.iter().sum::<usize>() > 0 {
             break written;
         }

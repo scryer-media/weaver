@@ -2590,7 +2590,9 @@ enum Source {
 
 // Downloads `torrent` from `source`, a tracker on loopback its only
 // tracker: what its `completed` announce told the tracker, and the body
-// bytes the URL seed served.
+// bytes the URL seed served. Run on the paused clock: the URL seed's server
+// holds it still from the start, so no request times out and is asked
+// again, however slowly the runner serves it, and each byte is served once.
 async fn download(
     torrent: Bytes,
     root: &std::path::Path,
@@ -2669,7 +2671,7 @@ async fn download(
 // whose file ends inside a block before a pad file reports, in its
 // `completed` announce, the bytes of "a" and "b" as `downloaded`, not the
 // blocks they lie in.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_url_seed_reports_the_bytes_it_served_not_the_pad_zeros() -> anyhow::Result<()> {
     let root = tempfile::TempDir::with_prefix("web_seed_pad_v1")?;
     let files = padded_files(root.path());
@@ -2712,7 +2714,7 @@ async fn a_peer_reports_the_whole_blocks_it_sent_pad_bytes_and_all() -> anyhow::
 // A hybrid torrent pads each file to the end of its piece, "b" too: from a
 // URL seed it reports the bytes served, from a peer its whole blocks, both
 // of piece 2's with the first of piece 1's.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_hybrid_torrent_reports_what_moved_from_a_url_seed_and_a_peer() -> anyhow::Result<()> {
     let root = tempfile::TempDir::with_prefix("web_seed_pad_hybrid")?;
     let files = padded_files(root.path());
@@ -2744,7 +2746,7 @@ async fn a_hybrid_torrent_reports_what_moved_from_a_url_seed_and_a_peer() -> any
 
 // A pure v2 torrent has no pad file: its last block of "a" is asked for to
 // the file's end, from a URL seed and from a peer alike.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_v2_torrent_reports_its_files_bytes_from_a_url_seed_and_a_peer() -> anyhow::Result<()> {
     let root = tempfile::TempDir::with_prefix("web_seed_pad_v2")?;
     let files = padded_files(root.path());

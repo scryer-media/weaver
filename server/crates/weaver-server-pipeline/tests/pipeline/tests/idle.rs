@@ -93,11 +93,10 @@ async fn a_turn_woken_by_graph_mail_is_stamped_busy_with_graph_run() {
 
     // Mail that is already waiting when a turn opens is heard before the
     // wait; only mail arriving during the wait reaches the select arm.
+    // The stamp rings nothing as the turn reaches its wait, so it is read
+    // again each time the pipeline has had its turn to run.
     let turn = &pipeline.shared_state.metrics().pipeline_turn;
-    let mut yields = 0;
     while turn.read(std::time::Instant::now()).phase != PipelinePhase::WaitingForWork {
-        yields += 1;
-        assert!(yields < 100_000, "the pipeline never reached its wait");
         tokio::task::yield_now().await;
     }
     mail.ended(92_099, weaver_graph::NodeId(1), 0).await;

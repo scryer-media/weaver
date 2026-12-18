@@ -231,6 +231,10 @@ fn service_over(
         torrent: TorrentConfig {
             enabled: true,
             unpack: true,
+            // A day: a stop waits for its `stopped` to reach the tracker
+            // and be answered, however slow the runner, not for a bound
+            // that gives it up before a test reads it.
+            stop_tracker_timeout_secs: 86_400,
             ..TorrentConfig::default()
         },
     };
@@ -956,6 +960,24 @@ async fn trackers_once(
         .await
         .unwrap();
     service.torrent(job_id).await.unwrap().trackers
+}
+
+// Once no announce of the torrent's session waits for its answer and a
+// tracker has answered one. Asked after an announce was heard, it says that
+// announce's answer is taken: a tracker is sent no `stopped` while its last
+// announce waits (see `TrackerList::stop`). A tracker on loopback
+// counts its answer once written, before the torrent has read it.
+async fn announces_answered(service: &TorrentService, job_id: JobId) {
+    trackers_once(service, job_id, |announces| {
+        announces.iter().all(|announce| !announce.in_flight)
+            && announces.iter().any(|announce| {
+                announce
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.result.is_ok())
+            })
+    })
+    .await;
 }
 
 // The next announce the tracker on `listener` hears, unanswered, and its

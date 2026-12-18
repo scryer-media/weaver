@@ -2605,6 +2605,20 @@ async fn a_held_torrents_unpacking_end_waits_and_the_settle_loop_goes_on() {
     assert!(completed_at(held).is_none());
     assert!(rig.db.torrent_outputs(held).unwrap().is_empty());
 
+    // B's completion is seen once its row is written, while the settle turn
+    // that completed it may still be writing what follows (its resume, its
+    // checkpoint due at completion). B looked at again is taken by a later
+    // turn, so once that turn is over the one that completed B is too. The
+    // tick is held from here, so the writes counted below are the settle
+    // loop's alone.
+    let tick = rig.service.hold_tick().await;
+    let turn = *settled.borrow_and_update();
+    rig.service.inner.signal.look(other);
+    settled
+        .wait_for(|now| *now > turn && !locked(&rig.service.inner.signal.dirty).contains(&other))
+        .await
+        .unwrap();
+
     // Looked at again while its write is out: passed by, no write of it.
     for _ in 0..3 {
         let taken = rig.db.writes_taken();
@@ -2617,6 +2631,7 @@ async fn a_held_torrents_unpacking_end_waits_and_the_settle_loop_goes_on() {
         assert_eq!(rig.db.writes_taken(), taken);
         assert!(completed_at(held).is_none());
     }
+    drop(tick);
     // Its files are claimed by the placing until its write lands.
     assert!(rig.service.remove(held, false).await.is_err());
 

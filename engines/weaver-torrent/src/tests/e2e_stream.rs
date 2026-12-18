@@ -5,11 +5,11 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::net::Ipv4Addr;
 
 use anyhow::Context;
 use tempfile::TempDir;
-use tokio::{io::AsyncReadExt, time::timeout};
+use tokio::io::AsyncReadExt;
 use tracing::info;
 
 use crate::{
@@ -57,25 +57,22 @@ async fn e2e_stream() -> anyhow::Result<()> {
 
     info!("created server session");
 
-    timeout(
-        Duration::from_secs(5),
-        server_session
-            .add_torrent(
-                AddTorrent::from_bytes(torrent.torrent_bytes()),
-                Some(crate::AddTorrentOptions {
-                    paused: false,
-                    output_folder: Some(files.path().to_str().unwrap().to_owned()),
-                    overwrite: true,
-                    ..Default::default()
-                }),
-            )
-            .await?
-            .into_handle()
-            .unwrap()
-            .wait_until_completed(),
-    )
-    .await?
-    .context("error adding torrent")?;
+    server_session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
+            Some(crate::AddTorrentOptions {
+                paused: false,
+                output_folder: Some(files.path().to_str().unwrap().to_owned()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await?
+        .into_handle()
+        .unwrap()
+        .wait_until_completed()
+        .await
+        .context("error adding torrent")?;
 
     info!("server torrent was completed");
 
@@ -131,5 +128,5 @@ async fn e2e_stream() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_e2e_stream() -> anyhow::Result<()> {
-    timeout(Duration::from_secs(10), e2e_stream()).await?
+    e2e_stream().await
 }

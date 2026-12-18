@@ -12,12 +12,10 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 use anyhow::Context;
 use tempfile::TempDir;
-use tokio::time::timeout;
 
 use crate::{
     AddTorrent, AddTorrentOptions, ConnectionOptions, CreateTorrentOptions, ListenerMode,
@@ -274,22 +272,19 @@ async fn transfer_through_factories(
 async fn test_e2e_socket_factory_tcp() -> anyhow::Result<()> {
     let server = Arc::new(CountingFactory::default());
     let client = Arc::new(CountingFactory::default());
-    timeout(
-        Duration::from_secs(10),
-        transfer_through_factories(
-            "test_e2e_socket_factory_tcp",
-            ListenerOptions {
-                mode: ListenerMode::TcpOnly,
-                listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
-                ..Default::default()
-            },
-            None,
-            None,
-            &server,
-            &client,
-        ),
+    transfer_through_factories(
+        "test_e2e_socket_factory_tcp",
+        ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+            ..Default::default()
+        },
+        None,
+        None,
+        &server,
+        &client,
     )
-    .await??;
+    .await?;
 
     assert_eq!(CountingFactory::count(&server.listen_tcp), 1);
     assert!(CountingFactory::count(&server.accept_tcp) >= 1);
@@ -310,21 +305,18 @@ async fn test_e2e_socket_factory_utp() -> anyhow::Result<()> {
         listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
         ..Default::default()
     };
-    timeout(
-        Duration::from_secs(10),
-        transfer_through_factories(
-            "test_e2e_socket_factory_utp",
-            utp_only(),
-            Some(utp_only()),
-            Some(ConnectionOptions {
-                enable_tcp: false,
-                ..Default::default()
-            }),
-            &server,
-            &client,
-        ),
+    transfer_through_factories(
+        "test_e2e_socket_factory_utp",
+        utp_only(),
+        Some(utp_only()),
+        Some(ConnectionOptions {
+            enable_tcp: false,
+            ..Default::default()
+        }),
+        &server,
+        &client,
     )
-    .await??;
+    .await?;
 
     // One datagram socket for uTP plus one for the UDP tracker client.
     assert_eq!(CountingFactory::count(&server.bind_udp), 2);

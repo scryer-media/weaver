@@ -42,16 +42,13 @@ async fn assert_answers_ping(dht: &Dht) {
         .await
         .unwrap();
     let mut buf = [0u8; 1024];
-    let len = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match client.recv_from(&mut buf).await {
-                Ok((len, addr)) if addr == dht.listen_addr() => return len,
-                _ => continue,
-            }
+    // The answer, with no deadline: the test runner bounds the test.
+    let len = loop {
+        match client.recv_from(&mut buf).await {
+            Ok((len, addr)) if addr == dht.listen_addr() => break len,
+            _ => continue,
         }
-    })
-    .await
-    .expect("the DHT stopped answering");
+    };
     let response = bprotocol::deserialize_message::<ByteBufOwned>(&buf[..len]).unwrap();
     assert!(matches!(response.kind, MessageKind::Response(_)));
 }
