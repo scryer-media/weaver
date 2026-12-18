@@ -812,6 +812,9 @@ pub struct Session {
     udp_tracker_client: UdpTrackerClient,
     disable_trackers: bool,
     stopped_announces: StoppedAnnounces,
+    // `SessionOptions::tracker_receive_timeout` and
+    // `tracker_completion_timeout`.
+    tracker_timeouts: crate::tracker::TrackerTimeouts,
     // The turns HTTP announces take, shared with every session that shares
     // limits.
     http_announces: HttpAnnounces,
