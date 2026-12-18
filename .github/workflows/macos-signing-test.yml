@@ -115,6 +115,14 @@ jobs:
           codesign --verify --deep --strict "$mount_point/Weaver.app"
           spctl --assess --type execute "$mount_point/Weaver.app"
           "$mount_point/Weaver.app/Contents/MacOS/weaver-tray" --version
+      - name: Save verified disk image
+        if: env.MODE != 'credentials'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: weaver-darwin-${{ matrix.arch }}-${{ env.MODE }}
+          path: weaver-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 7
       - name: Record result
         if: always()
         run: echo "$MODE / $ARCH / $GITHUB_SHA / ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
