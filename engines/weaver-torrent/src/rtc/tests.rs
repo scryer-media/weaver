@@ -29,6 +29,7 @@ struct FakeRtc {
     tx: mpsc::Sender<anyhow::Result<Link>>,
     rx: Mutex<mpsc::Receiver<anyhow::Result<Link>>>,
     ended: parking_lot::Mutex<Vec<Id20>>,
+    finished: parking_lot::Mutex<Vec<Id20>>,
 }
 
 impl Accept for FakeRtc {
@@ -57,6 +58,11 @@ impl RtcEndpoint for FakeRtc {
         assert!(self.mappings.set(mappings).is_ok());
     }
 
+    fn finish(&self, hash: Id20) {
+        self.signalling.end(hash, None);
+        self.finished.lock().push(hash);
+    }
+
     fn end(&self, hash: Id20) {
         self.signalling.end(hash, None);
         self.ended.lock().push(hash);
@@ -76,6 +82,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
         signalling: Default::default(),
         mappings: Default::default(),
         ended: Default::default(),
+        finished: Default::default(),
     };
     let hash = Id20::new([1; 20]);
     let url = "wss://tracker.invalid".parse().unwrap();
@@ -133,7 +140,13 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
 }
 
 impl FakeRtc {
-    fn push(&self, stream: DuplexStream, addr: SocketAddr, hash: Id20, ours: bool) {
+    fn push(
+        &self,
+        stream: DuplexStream,
+        addr: SocketAddr,
+        hash: Id20,
+        ours: bool,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
         self.ready().unwrap();
         let (reader, writer) = halves(stream);
         let mut link = Link::new(
@@ -143,8 +156,14 @@ impl FakeRtc {
             writer,
             None,
         );
-        link.rtc = Some(Offer { hash, ours });
+        let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        link.rtc = Some(Offer {
+            hash,
+            ours,
+            checked: checked.clone(),
+        });
         self.tx.try_send(Ok(link)).unwrap();
+        checked
     }
 
     fn probe(&self, addr: SocketAddr, hash: Id20) -> DuplexStream {
@@ -162,6 +181,7 @@ async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
         signalling: Signalling::default(),
         mappings: Default::default(),
         ended: Default::default(),
+        finished: Default::default(),
     });
     let session = Session::new_with_opts(
         dir.path().into(),
@@ -169,6 +189,7 @@ async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
             rtc: Some(rtc.clone()),
             identity: Some(crate::Identity {
                 peer_id: Id20::new([id; 20]),
+                version: "Test/1.0".into(),
                 ..Default::default()
             }),
             encryption: EncryptionPolicy::Require,
@@ -225,6 +246,20 @@ async fn add(
     handle
 }
 
+#[tokio::test]
+async fn rtc_ordinary_pause_requests_a_graceful_finish() {
+    let dir = TempDir::new().unwrap();
+    let (session, rtc) = session(&dir, 1).await;
+    let torrent = TestTorrent::new("ordinary_pause", 2048, 1024)
+        .await
+        .unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    session.pause(&handle).await.unwrap();
+    assert!(rtc.finished.lock().contains(&handle.info_hash()));
+    assert!(!rtc.ended.lock().contains(&handle.info_hash()));
+    session.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
     let (seed_dir, fetch_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -273,8 +308,34 @@ async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
         assert!(downloading.resume_peers().unwrap().peers.is_empty());
         assert!(seeding.resume_peers().unwrap().peers.is_empty());
     }
+    let metrics: std::collections::HashMap<_, _> = seed.webrtc_metrics().into_iter().collect();
+    assert_eq!(metrics.get("bt_accepted"), Some(&2));
+    assert_eq!(metrics.get("bt_handshake_failed"), Some(&0));
     fetch.stop().await;
     seed.stop().await;
+}
+
+#[tokio::test]
+async fn rtc_application_outcomes_exclude_other_transports() {
+    use crate::session_stats::{Transport, incoming::IncomingEnd};
+    let dir = TempDir::new().unwrap();
+    let (session, _) = session(&dir, 1).await;
+    for kind in [Transport::Rtc, Transport::Tcp, Transport::Utp] {
+        for end in [
+            IncomingEnd::Handshake,
+            IncomingEnd::AlreadyConnected,
+            IncomingEnd::Banned,
+        ] {
+            session.stats.incoming.ended(kind, end);
+        }
+    }
+    let counts: std::collections::HashMap<_, _> = session.webrtc_metrics().into_iter().collect();
+    assert_eq!(counts.get("bt_handshake_failed"), Some(&1));
+    assert_eq!(counts.get("bt_duplicate"), Some(&1));
+    assert_eq!(counts.get("bt_refused"), Some(&1));
+    assert_eq!(counts.get("bt_accepted"), Some(&0));
+    assert_eq!(counts.get("bt_live_peer_closed"), Some(&0));
+    session.stop().await;
 }
 
 #[tokio::test]
@@ -300,12 +361,20 @@ async fn rtc_greets_a_hybrid_by_the_offered_hash_and_advertises_v2_on_v1() {
     handle.wait_until_initialized().await.unwrap();
     let hashes = handle.info_hashes();
     for hash in hashes.ids20() {
-        let mut stream = rtc.probe(([192, 0, 2, 3], 5000).into(), hash);
+        let (ours, mut stream) = tokio::io::duplex(1 << 16);
+        let checked = rtc.push(ours, ([192, 0, 2, 3], 5000).into(), hash, false);
         let mut buf = [0; 68];
         stream.read_exact(&mut buf).await.unwrap();
         let (ours, _) = Handshake::deserialize(&buf).unwrap();
         assert_eq!(ours.info_hash, hash);
+        assert_eq!(&ours.peer_id.0[..3], b"-WV");
+        assert_eq!(&ours.peer_id.0[8..], &handle.shared().peer_id.0[8..]);
         assert_eq!(ours.offers_v2(), hashes.v1 == Some(hash));
+        // A reflection of our native greeting is still a self connection
+        // even if the configured client has a different prefix.
+        stream.write_all(&buf).await.unwrap();
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+        assert!(!checked.load(std::sync::atomic::Ordering::Relaxed));
     }
     session.stop().await;
 }
@@ -385,10 +454,17 @@ async fn rtc_during_metadata_hook(ssl: bool) {
     let (result, ()) = tokio::join!(adding, async {
         rx.await.unwrap();
         let addr = ([192, 0, 2, 2], 5002).into();
-        let mut peer = MockPeer::greet(rtc.probe(addr, hash), hashes).await;
+        let (ours, stream) = tokio::io::duplex(1 << 16);
+        let checked = rtc.push(ours, addr, hash, false);
+        let mut peer = MockPeer::greet(stream, hashes).await;
+        assert_eq!(
+            &peer.our_peer_id.0[..8],
+            &crate::core::peer_id::weaver_prefix(crate::version())
+        );
         peer.send_extended_handshake(u32::try_from(info.len()).unwrap())
             .await;
         let (_, piece) = peer.read_until_metadata_request().await;
+        assert!(checked.load(std::sync::atomic::Ordering::Relaxed));
         peer.send_piece(&info, piece.unwrap()).await;
         learned.await.unwrap();
         assert_eq!(rtc.ended.lock().contains(&hash), ssl);
@@ -399,11 +475,16 @@ async fn rtc_during_metadata_hook(ssl: bool) {
         } else {
             use crate::peer_protocol::{Message, extended::ExtendedMessage};
             let mut late = MockPeer::greet_as(late, hashes, Id20::new([8; 20])).await;
+            assert_eq!(late.our_peer_id, peer.our_peer_id);
             let (_, greeted) = late
                 .read_until(|msg| {
                     let Message::Extended(ExtendedMessage::Handshake(h)) = msg else {
                         return false;
                     };
+                    assert_eq!(
+                        h.v.as_ref().unwrap().0,
+                        crate::client_name_and_version().as_bytes()
+                    );
                     assert!(h.metadata_size.is_none());
                     assert!(h.m.ut_pex.is_none());
                     assert!(h.m.ut_holepunch.is_none());

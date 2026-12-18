@@ -33,7 +33,7 @@ impl RtcEndpoint for TestEndpoint {
     fn watch_udp(&self, _: ListenPort) {}
 }
 
-pub(super) async fn handshake(
+pub(crate) async fn handshake(
     listener: &tokio::net::TcpListener,
 ) -> WebSocketStream<tokio::net::TcpStream> {
     handshake_request(listener).await.0
@@ -63,7 +63,7 @@ async fn handshake_request(
 }
 
 #[tokio::test]
-async fn websocket_matches_captured_announce_and_pins_routed_upgrade() {
+async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
     use crate::tracker::qbittorrent as profile;
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
@@ -110,8 +110,25 @@ async fn websocket_matches_captured_announce_and_pins_routed_upgrade() {
     };
     let start = stream.next().await.unwrap().unwrap();
     let text = start.to_text().unwrap();
-    profile::check_ws_capture(listener.local_addr().unwrap(), &request, text);
+    let agent = request
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(key, _)| key.eq_ignore_ascii_case("user-agent"))
+        .unwrap()
+        .1;
+    assert_eq!(agent, crate::client_name_and_version());
     let start: serde_json::Value = serde_json::from_str(text).unwrap();
+    let peer = start["peer_id"].as_str().unwrap();
+    assert_eq!(
+        &peer.as_bytes()[..8],
+        &crate::core::peer_id::weaver_prefix(crate::version())
+    );
+    assert_eq!(&peer[8..], "EHw4WXxkZX1c");
+    assert!(start.get("key").is_none() && start.get("corrupt").is_none());
+    assert_eq!(start["event"], "started");
+    assert_eq!(start["left"], 32768);
+    assert_eq!(start["numwant"], 10);
+    assert_eq!(start["offers"].as_array().unwrap().len(), 10);
     stream
         .send(Message::Text(
             serde_json::json!({"action":"announce","info_hash":start["info_hash"],"interval":120})
@@ -125,13 +142,13 @@ async fn websocket_matches_captured_announce_and_pins_routed_upgrade() {
     status.end_rtc_for_ssl();
     let stop = message(&mut stream).await;
     assert_eq!(stop["event"], "stopped");
-    assert_eq!(stop["key"], start["key"]);
-    assert_eq!(stop["corrupt"], 256);
+    assert_eq!(stop["peer_id"], start["peer_id"]);
+    assert!(stop.get("key").is_none() && stop.get("corrupt").is_none());
     assert_eq!(stop["numwant"], 0);
-    assert_eq!(stop["offers"], serde_json::json!([]));
+    assert!(stop.get("offers").is_none());
     token.cancel();
 }
-pub(super) async fn message(
+pub(crate) async fn message(
     stream: &mut WebSocketStream<tokio::net::TcpStream>,
 ) -> serde_json::Value {
     let packet = stream.next().await.unwrap().unwrap();
@@ -159,8 +176,8 @@ async fn move_stops_only_the_moving_hash_and_ssl_stops_the_last_member() {
 }
 
 #[tokio::test]
-async fn move_preserves_tracker_key_and_corrupt_bytes_since_started() {
-    move_tracker(Move::Keyed).await;
+async fn move_preserves_weaver_id_and_waits_for_final_peer_counts() {
+    move_tracker(Move::Draining).await;
 }
 
 #[tokio::test]
@@ -228,7 +245,6 @@ async fn offers_leave_room_for_socket_and_message() {
     let req = Request {
         hash: Id20::new([1; 20]),
         peer: Id20::new([2; 20]),
-        tracker_key: None,
         event: None,
         stats: live(0, 42, false),
         wanted: 10,
@@ -259,7 +275,7 @@ async fn offers_leave_room_for_socket_and_message() {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Move {
-    Keyed,
+    Draining,
     Timeout,
     Encode,
     Reason,
@@ -277,7 +293,7 @@ async fn move_tracker(case: Move) {
     let token = CancellationToken::new();
     let socket = crate::test_support::loopback_udp().await;
     let udp = UdpTrackerClient::new_with_socket(token.clone(), socket, None);
-    let id = if case == Move::Keyed {
+    let id = if case == Move::Draining {
         crate::tracker::qbittorrent::captured_ws_identity(identity()).0
     } else {
         identity()
@@ -300,7 +316,18 @@ async fn move_tracker(case: Move) {
             completed: tokio::sync::watch::channel(false).0,
         })
     };
+    let (waiting, mut draining) = tokio::sync::watch::channel(false);
+    let ended = tokio::sync::watch::channel(false).0;
     let start = |protocols, hash, id: &Identity, stats: Arc<ManualStats>, stopped| {
+        let stats: Box<dyn TorrentStatsProvider> = if case == Move::Draining {
+            Box::new(super::super::tests::EndingStats {
+                stats,
+                waiting: waiting.clone(),
+                ended: ended.clone(),
+            })
+        } else {
+            Box::new(stats)
+        };
         TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes: InfoHashes {
                 v1: Some(Id20::new([hash; 20])),
@@ -308,7 +335,7 @@ async fn move_tracker(case: Move) {
             },
             identity: id.clone(),
             tiers: op(vec![vec![url.clone()]]),
-            stats: Box::new(stats),
+            stats,
             force_interval: None,
             listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
             vote: no_vote(),
@@ -332,9 +359,6 @@ async fn move_tracker(case: Move) {
     };
     let old_route = route();
     let old_stats = manual(live(8, 34, false));
-    if case == Move::Keyed {
-        old_stats.stats.lock().corrupt_bytes = 512;
-    }
     let mut old = start(
         old_route.clone(),
         1,
@@ -444,8 +468,7 @@ async fn move_tracker(case: Move) {
                 .normal
                 .send(Request {
                     hash: owner.info_hash,
-                    peer: id.peer_id,
-                    tracker_key: None,
+                    peer: rtc_peer_id(id.peer_id),
                     event: None,
                     stats: owner.stats.get(),
                     wanted: 1,
@@ -484,13 +507,23 @@ async fn move_tracker(case: Move) {
             assert_eq!(complete["event"], "completed");
         }
     }
-    if case == Move::Keyed {
-        assert_eq!(sent["corrupt"], 0);
-        old_stats.stats.lock().corrupt_bytes += 64;
+    if case == Move::Draining {
+        assert!(sent["peer_id"].as_str().unwrap().starts_with("-WV"));
+        assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
     }
     let handed = old.status.hand_over().unwrap();
     id.announcing.hand_over(Default::default(), handed);
     drop(old);
+    if case == Move::Draining {
+        tokio::select! {
+            ready = draining.wait_for(|waiting| *waiting) => { ready.unwrap(); }
+            _ = message(&mut first) => panic!("stopped before peer accounting"),
+        }
+        // A peer's final block is accounted as the old run drains.
+        let mut stats = old_stats.stats.lock();
+        stats.downloaded_bytes += 64;
+        ended.send_replace(true);
+    }
     let next_stats = TrackerCommsStats {
         completed_during_run: false,
         ..old_stats.get()
@@ -534,10 +567,8 @@ async fn move_tracker(case: Move) {
         assert_eq!(stop["event"], "stopped");
         assert_eq!(stop["info_hash"], sent["info_hash"]);
         assert_eq!(stop["downloaded"], next_stats.downloaded_bytes);
-        if case == Move::Keyed {
-            assert_eq!(stop["key"], sent["key"]);
-            assert_eq!(stop["corrupt"], 64);
-        }
+        assert_eq!(stop["peer_id"], sent["peer_id"]);
+        assert!(stop.get("key").is_none() && stop.get("corrupt").is_none());
         assert_eq!(stop["numwant"], 0);
     }
     let mut second = tokio::select! {
@@ -557,12 +588,7 @@ async fn move_tracker(case: Move) {
         assert!(resumed.get("event").is_none());
     }
     assert_eq!(resumed["peer_id"], sent["peer_id"]);
-    if case == Move::Keyed {
-        assert_eq!(resumed["key"], sent["key"]);
-        assert_eq!(resumed["corrupt"], 64);
-    } else {
-        assert!(resumed.get("key").is_none() && resumed.get("corrupt").is_none());
-    }
+    assert!(resumed.get("key").is_none() && resumed.get("corrupt").is_none());
     assert_eq!(resumed["downloaded"], next_stats.downloaded_bytes);
     second.send(ack(&resumed)).await.unwrap();
     table_once(&new.status, &mut new.peers, |r| r[0].last.is_some()).await;
@@ -785,8 +811,61 @@ async fn operator_trust_ends_on_a_relative_redirect() {
     token.cancel();
 }
 
-#[tokio::test]
-async fn full_socket_flushes_all_stops_before_ordinary_announces() {
+impl Hub {
+    // The transfer test holds its clock while the tracker withholds the
+    // upgrade. The actor keeps its socket grant and cannot drain the queue.
+    pub(crate) async fn saturate(&self, budget: Arc<Budget>) -> impl Drop + use<> {
+        struct Pressure {
+            socket: Arc<Socket>,
+            _stream: tokio::net::TcpStream,
+            _replies: Vec<oneshot::Receiver<Result<Reply, Refused>>>,
+            _udp: tokio_util::sync::DropGuard,
+        }
+        impl Drop for Pressure {
+            fn drop(&mut self) {
+                self.socket.cancel.cancel();
+                if !std::thread::panicking() {
+                    assert!(!self.socket.normal.is_closed());
+                    assert_eq!(self.socket.normal.capacity(), 0);
+                }
+            }
+        }
+
+        let (listener, token, _, join) = socket_fixture(self, budget).await;
+        let socket = join(0);
+        let mut replies = Vec::new();
+        for i in 0..u8::try_from(MEMBERS).unwrap() {
+            assert!(Arc::ptr_eq(&socket, &join(i)));
+            let (reply, rx) = oneshot::channel();
+            socket
+                .normal
+                .try_send(request(i, TrackerRequestEvent::Started, reply))
+                .unwrap();
+            replies.push(rx);
+        }
+        let (stream, _) = tokio::select! {
+            request = read_request(&listener) => request,
+            _ = socket.closed.cancelled() => panic!("hub closed before the upgrade"),
+        };
+        assert_eq!(socket.normal.capacity(), 0);
+        Pressure {
+            socket,
+            _stream: stream,
+            _replies: replies,
+            _udp: token.drop_guard(),
+        }
+    }
+}
+
+async fn socket_fixture(
+    hub: &Hub,
+    budget: Arc<Budget>,
+) -> (
+    tokio::net::TcpListener,
+    CancellationToken,
+    Key,
+    impl Fn(u8) -> Arc<Socket> + '_,
+) {
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let token = CancellationToken::new();
@@ -796,14 +875,13 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
         None,
     );
     let clients = crate::test_support::loopback();
-    let route = || upgrade::Route {
+    let route = move || upgrade::Route {
         resolver: resolver.clone(),
         clients: clients.clone(),
         reachable: reach_all(),
         shape: identity().shape,
         allow_idna: false,
     };
-    let hub = Hub::default();
     let key = Key {
         url,
         trust: NamedBy::Operator,
@@ -813,9 +891,9 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
         shape: 3,
         allow_idna: false,
     };
-    let budget = Arc::new(Budget::default());
+    let pool_key = key.clone();
     let counts: Arc<TrackerStats> = Default::default();
-    let join = |i| {
+    let join = move |i| {
         hub.socket(
             key.clone(),
             route(),
@@ -824,14 +902,17 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
             counts.clone(),
         )
     };
-    let first = join(0);
-    let mut replies = vec![];
-    // Queue everything before the upgrade so the ordinary queue is also
-    // ready on the very first turn.
-    let request = |i, event, reply| Request {
+    (listener, token, pool_key, join)
+}
+
+fn request(
+    i: u8,
+    event: TrackerRequestEvent,
+    reply: oneshot::Sender<Result<Reply, Refused>>,
+) -> Request {
+    Request {
         hash: Id20::new([i; 20]),
         peer: Id20::new([i; 20]),
-        tracker_key: None,
         event: Some(event),
         stats: live(0, 42, false),
         wanted: 0,
@@ -839,7 +920,17 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
         departure: None,
         cert: None,
         reply,
-    };
+    }
+}
+
+#[tokio::test]
+async fn full_socket_flushes_all_stops_before_ordinary_announces() {
+    let hub = Hub::default();
+    let (listener, token, key, join) = socket_fixture(&hub, Arc::new(Budget::default())).await;
+    let first = join(0);
+    let mut replies = vec![];
+    // Queue everything before the upgrade so the ordinary queue is also
+    // ready on the very first turn.
     let (tx, mut ordinary) = oneshot::channel();
     assert!(
         first
@@ -923,18 +1014,64 @@ async fn full_socket_flushes_all_stops_before_ordinary_announces() {
 // The routing bridge has its own runtime. A successful write to it can
 // precede delivery to the tracker, especially on the last two stops.
 async fn observe_reference_stream(
-    mut client: tokio::net::TcpStream,
+    client: tokio::net::TcpStream,
     request: String,
     port: u16,
+    expected: &[(char, &str, u64)],
+) {
+    // The offline harness publishes no container ports. Each pipe is one
+    // connection to a tracker on the isolated container's own loopback.
+    if let Some(id) = std::env::var_os("WEAVER_TEST_WS_CONTAINER") {
+        let id = id.to_str().unwrap();
+        assert!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let mut bridge = tokio::process::Command::new("podman")
+            .args([
+                "exec",
+                "-i",
+                id,
+                "node",
+                "/suite/pipe.mjs",
+                &port.to_string(),
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut replies = bridge.stdout.take().unwrap();
+        relay_reference_stream(
+            client,
+            request,
+            &mut replies,
+            bridge.stdin.take().unwrap(),
+            expected,
+        )
+        .await;
+        // A tracker may answer stopped after the client closes. Drain its
+        // final bytes so the pipe can exit without a broken stdout.
+        tokio::io::copy(&mut replies, &mut tokio::io::sink())
+            .await
+            .unwrap();
+        let status = bridge.wait().await.unwrap();
+        assert!(status.success(), "tracker pipe failed: {status}");
+    } else {
+        let (replies, upstream) = crate::test_support::tcp((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        relay_reference_stream(client, request, replies, upstream, expected).await;
+    }
+}
+
+async fn relay_reference_stream(
+    mut client: tokio::net::TcpStream,
+    request: String,
+    mut replies: impl tokio::io::AsyncRead + Unpin,
+    mut upstream: impl tokio::io::AsyncWrite + Unpin,
     expected: &[(char, &str, u64)],
 ) {
     use tokio::io::AsyncReadExt;
     use tokio_tungstenite::tungstenite::WebSocket;
 
-    let (mut replies, mut upstream) =
-        crate::test_support::tcp((std::net::Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap();
     upstream.write_all(request.as_bytes()).await.unwrap();
     let (mut input, mut output) = client.split();
     let mut frames = Vec::new();
@@ -950,14 +1087,46 @@ async fn observe_reference_stream(
             frames.extend_from_slice(&block[..n]);
         }
     };
+    // Observe replies before the socket's read pacing. For these short
+    // lifecycles the total is an upper bound on any one-second burst.
+    let mut incoming = Vec::new();
+    let responses = async {
+        let mut block = [0; 4096];
+        loop {
+            let n = replies.read(&mut block).await.unwrap();
+            assert_ne!(n, 0, "tracker ended before the client");
+            assert!(incoming.len() + n <= 6 * INCOMING);
+            incoming.extend_from_slice(&block[..n]);
+            output.write_all(&block[..n]).await.unwrap();
+        }
+    };
     tokio::select! {
         () = relay => (),
-        result = tokio::io::copy(&mut replies,&mut output) => panic!("tracker ended before the client: {result:?}"),
+        () = responses => unreachable!(),
     }
     upstream.shutdown().await.unwrap();
+    let start = incoming.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let mut received = WebSocket::from_raw_socket(
+        std::io::Cursor::new(&mut incoming[start..]),
+        Role::Client,
+        None,
+    );
+    let mut sizes = Vec::new();
+    loop {
+        use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+        match received.read() {
+            Ok(message) => sizes.push(message.len()),
+            Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)) => break,
+            Err(error) => panic!("unexpected tracker frame {error}"),
+        }
+    }
+    assert!(!sizes.is_empty());
+    assert!(sizes.iter().all(|&n| n <= INCOMING));
+    let mut largest = 0;
     let mut wire = WebSocket::from_raw_socket(std::io::Cursor::new(frames), Role::Server, None);
     for &(hash, event, downloaded) in expected {
         let frame = wire.read().unwrap();
+        largest = largest.max(frame.len());
         let msg: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
         assert_eq!(msg["info_hash"], hash.to_string().repeat(20));
         assert_eq!(msg["event"].as_str().unwrap_or("periodic"), event);
@@ -971,6 +1140,8 @@ async fn observe_reference_stream(
             }
         );
     }
+    assert!(largest <= OUTGOING);
+    println!("tracker replies in bytes {sizes:?}, largest announce {largest}");
     assert!(matches!(
         wire.read(),
         Err(tokio_tungstenite::tungstenite::Error::Protocol(

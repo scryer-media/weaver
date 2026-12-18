@@ -25,7 +25,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, LazyLock, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -69,15 +69,36 @@ const ENDS: [&str; 10] = [
     "ended_peer_closed",
     "ended_shutdown",
 ];
+#[derive(Clone, Copy)]
+enum Exit {
+    PortUnavailable,
+    AddressConflict,
+    Refused,
+    Send,
+    Admission,
+    AnswerLost,
+    Revoked,
+}
+const EXITS: [&str; 7] = [
+    "ended_port_unavailable",
+    "ended_address_conflict",
+    "ended_refused",
+    "ended_send",
+    "ended_admission",
+    "ended_answer_lost",
+    "ended_revoked",
+];
 // Keep the last setup stage through Closing, including an abort before
 // the data channel opened. A successful admission is never a setup loss.
 #[derive(Clone, Copy, Debug)]
 enum Stage {
     NoCandidate,
     Ice,
+    IceWithInput,
     Dtls,
     Opening,
     Open,
+    Checked,
 }
 
 const TIMEOUTS: [&str; 4] = [
@@ -101,17 +122,25 @@ const SCTP_ENDS: [&str; 8] = [
 pub(super) struct Metrics {
     states: [AtomicU64; 5],
     ended: [AtomicU64; ENDS.len()],
+    exits: [AtomicU64; EXITS.len()],
     timeouts: [AtomicU64; TIMEOUTS.len()],
     sctp: [AtomicU64; SCTP_ENDS.len()],
     user_abort: AtomicU64,
+    abort_stage: [AtomicU64; 3],
+    ice_input: [AtomicU64; 2],
     before_open: AtomicU64,
     after_open: AtomicU64,
     dropped: AtomicU64,
     resends: AtomicU64,
     moves: AtomicU64,
     answered: AtomicU64,
+    #[cfg(test)]
+    unparks: AtomicU64,
 }
 impl Metrics {
+    fn exit(&self, reason: Exit) {
+        self.exits[reason as usize].fetch_add(1, Relaxed);
+    }
     pub fn drop_packet(&self) {
         self.dropped.fetch_add(1, Relaxed);
     }
@@ -122,9 +151,13 @@ impl Metrics {
             Reason::SetupTimeout => {
                 let phase = match stage {
                     Stage::NoCandidate => 0,
-                    Stage::Ice => 1,
+                    Stage::Ice | Stage::IceWithInput => {
+                        let input = usize::from(matches!(stage, Stage::IceWithInput));
+                        self.ice_input[input].fetch_add(1, Relaxed);
+                        1
+                    }
                     Stage::Dtls => 2,
-                    Stage::Opening | Stage::Open => 3,
+                    Stage::Opening | Stage::Open | Stage::Checked => 3,
                 };
                 self.timeouts[phase].fetch_add(1, Relaxed);
                 2
@@ -149,7 +182,15 @@ impl Metrics {
                     Sctp::Shutdown => 7,
                 };
                 self.sctp[kind].fetch_add(1, Relaxed);
-                if matches!(stage, Stage::Open) {
+                if matches!(cause, Sctp::PeerAbort | Sctp::PeerUserAbort) {
+                    let phase = match stage {
+                        Stage::Open => 1,
+                        Stage::Checked => 2,
+                        _ => 0,
+                    };
+                    self.abort_stage[phase].fetch_add(1, Relaxed);
+                }
+                if matches!(stage, Stage::Open | Stage::Checked) {
                     self.after_open.fetch_add(1, Relaxed);
                 } else {
                     self.before_open.fetch_add(1, Relaxed);
@@ -165,13 +206,34 @@ impl Metrics {
 struct Torrent {
     id: Id20,
     stop: CancellationToken,
+    finish: CancellationToken,
+    peers: tokio_util::task::TaskTracker,
     slots: Arc<Semaphore>,
     cert: Mutex<Option<Identity>>,
 }
 #[derive(Default)]
 struct Active {
     torrents: HashMap<Id20, Arc<Torrent>>,
+    closing: HashMap<Id20, Arc<Torrent>>,
     run: Option<Arc<Run>>,
+}
+
+impl Active {
+    fn revoke(&mut self, hash: Id20) {
+        if let Some(t) = self
+            .torrents
+            .remove(&hash)
+            .or_else(|| self.closing.remove(&hash))
+        {
+            t.stop.cancel();
+        }
+        if self.torrents.is_empty()
+            && self.closing.is_empty()
+            && let Some(run) = self.run.take()
+        {
+            run.stop.cancel();
+        }
+    }
 }
 pub(crate) struct Endpoint {
     session: OnceLock<Weak<Session>>,
@@ -224,8 +286,17 @@ impl Endpoint {
         if session.cancellation_token().is_cancelled() || !session.rtc_claimed(hash) {
             return Err(Unavailable::Moved);
         }
+        let hashes = session.rtc_hashes(hash).ok_or(Unavailable::Moved)?;
         let torrent = {
             let mut active = self.active.lock();
+            if let Some(previous) = active.closing.remove(&hash) {
+                previous.stop.cancel();
+            }
+            // Each hash has its own tracker lifecycle. A hybrid only has
+            // one setup allowance, including while it is still a magnet.
+            let slots = hashes
+                .ids20()
+                .find_map(|h| active.torrents.get(&h).map(|t| t.slots.clone()));
             let torrent = active
                 .torrents
                 .entry(hash)
@@ -233,7 +304,9 @@ impl Endpoint {
                     Arc::new(Torrent {
                         id,
                         stop: CancellationToken::new(),
-                        slots: Arc::new(Semaphore::new(10)),
+                        finish: CancellationToken::new(),
+                        peers: Default::default(),
+                        slots: slots.unwrap_or_else(|| Arc::new(Semaphore::new(10))),
                         cert: Default::default(),
                     })
                 })
@@ -242,6 +315,8 @@ impl Endpoint {
                 return Ok(());
             }
             active.run = None;
+            // The old runtime no longer has tasks to retire these.
+            active.closing.clear();
             torrent
         };
         let bind = session
@@ -272,14 +347,18 @@ impl Endpoint {
         let (tx, rx) = oneshot::channel();
         let thread_stop = stop.clone();
         let guard = stop.clone().drop_guard();
+        #[cfg(test)]
+        let metrics = self.metrics.clone();
         std::thread::Builder::new()
             .name("webrtc".into())
             .spawn(move || {
                 DRIVER.set(true);
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
+                let mut builder = tokio::runtime::Builder::new_current_thread();
+                #[cfg(test)]
+                builder.on_thread_unpark(move || {
+                    metrics.unparks.fetch_add(1, Relaxed);
+                });
+                let Ok(runtime) = builder.enable_all().build() else {
                     return;
                 };
                 if tx.send(runtime.handle().clone()).is_ok() {
@@ -296,15 +375,18 @@ impl Endpoint {
             resolver: session.resolver.clone(),
             signal: self.signal.clone(),
             metrics: self.metrics.clone(),
-            handle,
+            handle: handle.clone(),
             accept: self.accept.clone(),
             main: OnceLock::new(),
             extras: Default::default(),
+            binding: Default::default(),
+            packets: Turns::new(&handle, 256),
+            handshakes: Turns::handshakes(&handle),
             factory: self.factory.clone(),
             bind,
         });
         let mut active = self.active.lock();
-        if torrent.stop.is_cancelled() {
+        if torrent.stop.is_cancelled() || torrent.finish.is_cancelled() {
             return Err(Unavailable::Moved);
         }
         guard.disarm();
@@ -372,6 +454,11 @@ impl RtcEndpoint for Endpoint {
     }
     fn capacity(&self) -> Option<usize> {
         let active = self.active.lock();
+        // A driver retained solely for a closing exchange has no accepting
+        // torrent. Its teardown must not affect the reported capacity.
+        if active.torrents.is_empty() {
+            return None;
+        }
         active
             .run
             .as_ref()
@@ -407,6 +494,12 @@ impl RtcEndpoint for Endpoint {
         cert: &Identity,
         wanted: usize,
     ) -> anyhow::Result<Vec<LocalOffer>> {
+        let hashes = self
+            .session
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|s| s.rtc_hashes(hash))
+            .ok_or(Unavailable::Moved)?;
         let active = self.active.lock();
         let torrent = active.torrents.get(&hash).ok_or(Unavailable::Moved)?;
         let run = active
@@ -418,6 +511,7 @@ impl RtcEndpoint for Endpoint {
         let candidates = run.primary().sources.candidates();
         self.signal.offers_with(
             hash,
+            hashes.ids20(),
             tracker,
             cert,
             wanted.min(torrent.slots.available_permits()),
@@ -452,15 +546,42 @@ impl RtcEndpoint for Endpoint {
     }
     fn end(&self, hash: Id20) {
         let mut active = self.active.lock();
-        if let Some(t) = active.torrents.remove(&hash) {
-            t.stop.cancel()
-        }
+        active.revoke(hash);
         self.signal.end(hash, None);
-        if active.torrents.is_empty()
-            && let Some(run) = active.run.take()
-        {
-            run.stop.cancel()
-        }
+    }
+    fn finish(&self, hash: Id20) {
+        let mut active = self.active.lock();
+        self.signal.end(hash, None);
+        let Some(torrent) = active.torrents.remove(&hash) else {
+            return;
+        };
+        torrent.finish.cancel();
+        torrent.peers.close();
+        active.closing.insert(hash, torrent.clone());
+        let Some(run) = active
+            .run
+            .as_ref()
+            .filter(|r| !r.stop.is_cancelled() && !torrent.peers.is_empty())
+        else {
+            active.revoke(hash);
+            return;
+        };
+        // Keep the driver alive only for the core's bounded closing exchange.
+        // Revoke and restart both preempt it. A late completion cannot stop
+        // the new generation of this hash.
+        let owner = Arc::downgrade(&self.active);
+        run.handle.spawn(async move {
+            torrent.peers.wait().await;
+            let Some(owner) = owner.upgrade() else { return };
+            let mut active = owner.lock();
+            if active
+                .closing
+                .get(&hash)
+                .is_some_and(|t| Arc::ptr_eq(t, &torrent))
+            {
+                active.revoke(hash);
+            }
+        });
     }
     fn metrics(&self) -> Vec<(&'static str, u64)> {
         let m = &self.metrics;
@@ -473,6 +594,8 @@ impl RtcEndpoint for Endpoint {
             ("resends", m.resends.load(Relaxed)),
             ("peer_address_changes", m.moves.load(Relaxed)),
         ];
+        #[cfg(test)]
+        out.push(("driver_unparks", m.unparks.load(Relaxed)));
         out.extend(
             STATES
                 .into_iter()
@@ -481,6 +604,11 @@ impl RtcEndpoint for Endpoint {
         out.extend(
             ENDS.into_iter()
                 .zip(m.ended.each_ref().map(|v| v.load(Relaxed))),
+        );
+        out.extend(
+            EXITS
+                .into_iter()
+                .zip(m.exits.each_ref().map(|v| v.load(Relaxed))),
         );
         out.extend(
             TIMEOUTS
@@ -496,12 +624,37 @@ impl RtcEndpoint for Endpoint {
         out.push(("sctp_peer_user_abort", m.user_abort.load(Relaxed)));
         out.push(("sctp_before_open", m.before_open.load(Relaxed)));
         out.push(("sctp_after_open", m.after_open.load(Relaxed)));
+        out.extend([
+            ("setup_timeout_ice_silent", m.ice_input[0].load(Relaxed)),
+            ("setup_timeout_ice_with_input", m.ice_input[1].load(Relaxed)),
+            (
+                "sctp_peer_abort_before_open",
+                m.abort_stage[0].load(Relaxed),
+            ),
+            (
+                "sctp_peer_abort_before_bt_check",
+                m.abort_stage[1].load(Relaxed),
+            ),
+            (
+                "sctp_peer_abort_after_bt_check",
+                m.abort_stage[2].load(Relaxed),
+            ),
+        ]);
         let counts = self
             .active
             .lock()
             .run
             .as_ref()
-            .map(|r| r.primary().sources.source_counts())
+            .filter(|r| !r.stop.is_cancelled())
+            .map(|r| {
+                let mut counts = r.primary().sources.source_counts();
+                for port in r.extras.lock().iter().filter_map(Weak::upgrade) {
+                    for (n, value) in counts.iter_mut().zip(port.sources.source_counts()) {
+                        *n += value;
+                    }
+                }
+                counts
+            })
             .unwrap_or_default();
         out.extend(
             [
@@ -521,7 +674,64 @@ enum Handshake {
     Answer(oneshot::Sender<Description>),
     Offered(SentOffer, Identity),
 }
+// All sockets of a route run on one thread. Replenish only after yielding
+// that thread, and only for permits actually consumed. Waiting peers are
+// queued in FIFO order by the semaphore. An idle driver has no timer.
+pub(super) struct Turns {
+    room: Semaphore,
+    spent: std::sync::atomic::AtomicUsize,
+    busy: tokio::sync::Notify,
+}
+impl Turns {
+    fn handshakes(handle: &Handle) -> Arc<Self> {
+        // A single DTLS datagram can finish a whole flight: verify a
+        // signature, generate an ephemeral key, agree a secret and sign.
+        // Reserve all four operations before handing it to the core.
+        Self::new(handle, 1)
+    }
+
+    fn new(handle: &Handle, limit: usize) -> Arc<Self> {
+        let turns = Arc::new(Self {
+            room: Semaphore::new(limit),
+            spent: Default::default(),
+            busy: Default::default(),
+        });
+        let worker = turns.clone();
+        handle.spawn(async move {
+            loop {
+                worker.busy.notified().await;
+                tokio::task::yield_now().await;
+                worker.room.add_permits(worker.spent.swap(0, Relaxed));
+            }
+        });
+        turns
+    }
+    pub async fn take(&self) {
+        self.room
+            .acquire()
+            .await
+            .expect("driver owns the gate")
+            .forget();
+        self.used();
+    }
+    fn try_take(&self) -> bool {
+        let Ok(permit) = self.room.try_acquire() else {
+            return false;
+        };
+        permit.forget();
+        self.used();
+        true
+    }
+    fn used(&self) {
+        if self.spent.fetch_add(1, Relaxed) == 0 {
+            self.busy.notify_one();
+        }
+    }
+}
+
 pub(super) struct Run {
+    pub packets: Arc<Turns>,
+    handshakes: Arc<Turns>,
     active: Weak<Mutex<Active>>,
     pub stop: CancellationToken,
     pub session: Weak<Session>,
@@ -530,7 +740,8 @@ pub(super) struct Run {
     pub signal: Arc<Signalling>,
     pub metrics: Arc<Metrics>,
     pub main: OnceLock<Arc<Port>>,
-    extras: tokio::sync::Mutex<Vec<Weak<Port>>>,
+    extras: Mutex<Vec<Weak<Port>>>,
+    binding: tokio::sync::Mutex<()>,
     factory: Arc<dyn SocketFactory>,
     bind: SocketAddr,
     handle: Handle,
@@ -599,19 +810,22 @@ impl Run {
                 return None;
             }
         }
-        let mut extras = self.extras.lock().await;
-        extras.retain(|p| p.strong_count() > 0);
-        for port in extras.iter().filter_map(Weak::upgrade) {
-            let free = {
-                let routes = port.routes.lock();
-                addresses.iter().all(|a| !routes.addresses.contains_key(a))
-            };
-            if free {
-                return Some(port);
+        let _binding = self.binding.lock().await;
+        {
+            let mut extras = self.extras.lock();
+            extras.retain(|p| p.strong_count() > 0);
+            for port in extras.iter().filter_map(Weak::upgrade) {
+                let free = {
+                    let routes = port.routes.lock();
+                    addresses.iter().all(|a| !routes.addresses.contains_key(a))
+                };
+                if free {
+                    return Some(port);
+                }
             }
-        }
-        if extras.len() >= 4 {
-            return None;
+            if extras.len() >= 4 {
+                return None;
+            }
         }
         let socket = self
             .factory
@@ -627,7 +841,7 @@ impl Run {
             Some(self.session.upgrade()?.http_clients.clone()),
         );
         let extra = Port::open(socket, None, sources, self);
-        extras.push(Arc::downgrade(&extra));
+        self.extras.lock().push(Arc::downgrade(&extra));
         Some(extra)
     }
     async fn connect(
@@ -638,10 +852,11 @@ impl Run {
         remote: Remote,
         handshake: Handshake,
     ) {
+        let _peer = torrent.peers.token();
         let ours = matches!(&handshake, Handshake::Offered(..));
         let peer = remote.peer;
         let permit = |a| self.permitted(hash, a);
-        let addresses: Vec<_> = remote
+        let mut addresses: Vec<_> = remote
             .description
             .candidates
             .iter()
@@ -650,26 +865,44 @@ impl Run {
             .collect();
         let port = tokio::select! {
             biased;
-            _=torrent.stop.cancelled()=>return,
-            p=self.port(hash,torrent.id,peer,ours,&addresses)=> match p{Some(p)=>p,None=>return},
+            _=torrent.stop.cancelled()=>return self.metrics.exit(Exit::Revoked),
+            _=torrent.finish.cancelled()=>return self.metrics.ended(Reason::Shutdown, Stage::NoCandidate),
+            p=self.port(hash,torrent.id,peer,ours,&addresses)=> match p{Some(p)=>p,None=>return self.metrics.exit(Exit::PortUnavailable)},
         };
+        // Port acquisition can suspend. Charge identity work when the port
+        // is ready so concurrent binds cannot spend an earlier turn's quota.
+        self.handshakes.take().await;
+        if torrent.stop.is_cancelled() || self.stop.is_cancelled() {
+            return self.metrics.exit(Exit::Revoked);
+        }
+        if torrent.finish.is_cancelled() {
+            return self.metrics.ended(Reason::Shutdown, Stage::NoCandidate);
+        }
         let cert = match &handshake {
             Handshake::Offered(_, cert) => cert.clone(),
             Handshake::Answer(_) => {
                 let mut cached = torrent.cert.lock();
                 if cached.is_none() {
                     let Ok(time) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
-                        return;
+                        return self
+                            .metrics
+                            .ended(Reason::LocalIdentity, Stage::NoCandidate);
                     };
                     *cached = Identity::generate(time.as_secs() as i64).ok();
                 }
-                let Some(cert) = cached.clone() else { return };
+                let Some(cert) = cached.clone() else {
+                    return self
+                        .metrics
+                        .ended(Reason::LocalIdentity, Stage::NoCandidate);
+                };
                 cert
             }
         };
         let mut entropy = [0; 32];
         if aws_lc_rs::rand::fill(&mut entropy).is_err() {
-            return;
+            return self
+                .metrics
+                .ended(Reason::LocalIdentity, Stage::NoCandidate);
         }
         let setup = Setup {
             identity: &cert,
@@ -699,6 +932,8 @@ impl Run {
             }
         };
         core.set_link_mtu(port.socket.link_mtu());
+        // Early authenticated checks may have taken an SDP candidate's slot.
+        addresses.retain(|addr| core.has_candidate(*addr));
         let (tx, rx) = mpsc::channel(64);
         let dest = Destination {
             hash,
@@ -717,9 +952,10 @@ impl Run {
                         .is_some_and(|p| !p.stop.is_cancelled())
                 })
             {
-                return;
+                return self.metrics.exit(Exit::AddressConflict);
             }
             for addr in &addresses {
+                port.checking(*addr, true);
                 routes.addresses.insert(*addr, dest.clone());
             }
             routes.users.insert(user.clone(), dest.clone());
@@ -733,21 +969,23 @@ impl Run {
             metrics: self.metrics.clone(),
             state: None,
             stage: Stage::NoCandidate,
+            checked: None,
             slots: Some(slots),
             marked: None,
-            reason: Reason::Shutdown,
+            reason: Err(Exit::Revoked),
             last: Default::default(),
         };
         if let Some((tx, answer)) = answer
             && tx.send(answer).is_err()
         {
+            peer.reason = Err(Exit::AnswerLost);
             return;
         }
         tokio::select! {
             biased;
             _=peer.dest.stop.clone().cancelled_owned()=>{},
             _=self.stop.cancelled()=>{},
-            _=peer.drive(&self,rx)=>{},
+            _=peer.drive(&self,rx,&torrent.finish)=>{},
         }
     }
 }
@@ -760,9 +998,10 @@ struct Peer {
     metrics: Arc<Metrics>,
     state: Option<usize>,
     stage: Stage,
+    checked: Option<Arc<AtomicBool>>,
     slots: Option<Slots>,
     marked: Option<SocketAddr>,
-    reason: Reason,
+    reason: Result<Reason, Exit>,
     last: weaver_webrtc::connection::Counters,
 }
 
@@ -796,12 +1035,14 @@ impl Peer {
         if let Some(other) = routes.addresses.get(&addr) {
             return other.tx.same_channel(&self.dest.tx);
         }
-        if self.addresses.len() >= 16 {
-            return false;
-        }
-        self.addresses.push(addr);
-        routes.addresses.insert(addr, self.dest.clone());
-        true
+        let core = self.channel.core.lock();
+        routes.reserve(
+            addr,
+            &self.dest,
+            &mut self.addresses,
+            |a| core.has_candidate(a),
+            |a, add| self.port.checking(a, add),
+        )
     }
 
     fn observe(&mut self, run: &Run) -> bool {
@@ -817,13 +1058,21 @@ impl Peer {
             State::Open => 3,
             State::Closing => 4,
             State::Closed(reason) => {
-                self.reason = reason;
+                if self
+                    .checked
+                    .as_ref()
+                    .is_some_and(|passed| passed.load(Relaxed))
+                {
+                    self.stage = Stage::Checked;
+                }
+                self.reason = Ok(reason);
                 return false;
             }
         };
         if self.slots.is_some() {
             self.stage = match state {
                 State::Checking if self.addresses.is_empty() => Stage::NoCandidate,
+                State::Checking if matches!(self.stage, Stage::IceWithInput) => self.stage,
                 State::Checking => Stage::Ice,
                 State::Securing => Stage::Dtls,
                 State::Opening => Stage::Opening,
@@ -839,6 +1088,7 @@ impl Peer {
         }
         if let Some(addr) = addr {
             if !self.claim(addr) {
+                self.reason = Err(Exit::AddressConflict);
                 return false;
             }
             if state == State::Open {
@@ -855,9 +1105,11 @@ impl Peer {
                         Offer {
                             hash: self.dest.hash,
                             ours: self.dest.ours,
+                            checked: self.checked.get_or_insert_default().clone(),
                         },
                     );
                     if run.accept.try_send(link).is_err() {
+                        self.reason = Err(Exit::Admission);
                         return false;
                     }
                 }
@@ -866,31 +1118,94 @@ impl Peer {
         true
     }
 
-    async fn drive(&mut self, run: &Run, mut rx: mpsc::Receiver<Packet>) {
+    async fn drive(
+        &mut self,
+        run: &Run,
+        mut rx: mpsc::Receiver<Packet>,
+        finish: &CancellationToken,
+    ) {
         let mut buf = Vec::with_capacity(1500);
         let mut closing = false;
         loop {
+            run.packets.take().await;
             if self.dest.stop.is_cancelled() || run.stop.is_cancelled() {
                 break;
             }
-            let mut full = true;
-            for _ in 0..64 {
-                buf.clear();
-                let next = {
-                    let mut core = self.channel.core.lock();
-                    let now = Instant::now();
-                    core.check(&mut buf, now)
-                        .or_else(|| core.transmit(&mut buf, now))
-                };
-                let Some(target) = next else {
-                    full = false;
+            if !closing && (finish.is_cancelled() || self.channel.shutdown.is_cancelled()) {
+                if self.slots.is_some() {
+                    self.reason = Ok(Reason::Shutdown);
                     break;
-                };
-                let addr = target.addr();
-                if !run.permitted(self.dest.hash, addr) || !self.claim(addr) {
-                    return;
                 }
-                if self.port.socket.send_to(&buf, addr).await.is_err() {
+                closing = true;
+                self.channel.shutdown.cancel();
+                self.channel.core.lock().close(Instant::now());
+            }
+            // A paused or removed torrent no longer has a live peer
+            // table. Its close may use only its last admitted path.
+            let hash = self.dest.hash;
+            let permitted = |addr: SocketAddr, admitted: Option<SocketAddr>| {
+                if closing && finish.is_cancelled() {
+                    admitted == Some(addr)
+                        && run.session.upgrade().is_some_and(|s| {
+                            s.may_reach(addr.ip()).is_ok() && !s.refuses_port(addr.port())
+                        })
+                } else {
+                    run.permitted(hash, addr)
+                }
+            };
+            let mut full = true;
+            {
+                let port = self.port.clone();
+                let mut batch = (port.batch_size > 1).then(|| port.batch.lock());
+                if let Some(bytes) = &mut batch {
+                    bytes.clear();
+                }
+                let mut parts = arrayvec::ArrayVec::<_, 16>::new();
+                for n in 0..64 {
+                    if n != 0 && !run.packets.try_take() {
+                        break;
+                    }
+                    buf.clear();
+                    let next = {
+                        let mut core = self.channel.core.lock();
+                        let now = Instant::now();
+                        core.check(&mut buf, now)
+                            .or_else(|| core.transmit(&mut buf, now))
+                    };
+                    let Some(target) = next else {
+                        full = false;
+                        break;
+                    };
+                    let addr = target.addr();
+                    if self.dest.stop.is_cancelled() || run.stop.is_cancelled() {
+                        return;
+                    }
+                    if !permitted(addr, self.marked) {
+                        self.reason = Err(Exit::Refused);
+                        return;
+                    }
+                    if !self.claim(addr) {
+                        self.reason = Err(Exit::AddressConflict);
+                        return;
+                    }
+                    if let Some(bytes) = &mut batch {
+                        bytes.extend_from_slice(&buf);
+                        parts.push((buf.len(), addr));
+                        if parts.len() == port.batch_size {
+                            break;
+                        }
+                    } else if port.send(&buf, addr).is_err() {
+                        self.reason = Err(Exit::Send);
+                        return;
+                    }
+                }
+                if let Some(bytes) = batch
+                    && !parts.is_empty()
+                    && !self.dest.stop.is_cancelled()
+                    && !run.stop.is_cancelled()
+                    && port.send_batch(&bytes, &parts).is_err()
+                {
+                    self.reason = Err(Exit::Send);
                     return;
                 }
             }
@@ -905,16 +1220,24 @@ impl Peer {
             let deadline = self.channel.core.lock().deadline();
             tokio::select! {
                 _=self.port.closed()=>break,
-                _=self.channel.shutdown.cancelled(),if !closing=>{
-                    closing=true;
-                    self.channel.core.lock().close(Instant::now());
-                }
+                _=finish.cancelled(),if !closing=>{},
+                _=self.channel.shutdown.cancelled(),if !closing=>{},
                 _=self.channel.changed.notified()=>{},
                 _=async {match deadline{Some(d)=>tokio::time::sleep_until(d.into()).await,None=>std::future::pending().await}}=>{
                     self.channel.core.lock().timeout(Instant::now());
                 },
                 Some(mut packet)=rx.recv()=>{
-                    if let Some(addr)=Allowed::check(packet.from,|a|run.permitted(self.dest.hash,a)){
+                    if let Some(addr)=Allowed::check(packet.from,|a|permitted(a, self.marked)){
+                        // Charge every potential DTLS handshake record before
+                        // parsing it, including malformed or replayed ones.
+                        if self.slots.is_some() && matches!(packet.bytes[0], 20..=26) {
+                            run.handshakes.take().await;
+                        }
+                        // Input means a datagram reached this setup. It does
+                        // not imply authentication or a successful ICE check.
+                        if matches!(self.stage, Stage::Ice) {
+                            self.stage = Stage::IceWithInput;
+                        }
                         self.channel.core.lock().receive(&mut packet.bytes,addr,Instant::now());
                     }else{self.metrics.drop_packet()}
                 }
@@ -930,13 +1253,17 @@ impl Drop for Peer {
         if let Some(old) = self.state {
             self.metrics.states[old].fetch_sub(1, Relaxed);
         }
-        self.metrics.ended(self.reason, self.stage);
+        match self.reason {
+            Ok(reason) => self.metrics.ended(reason, self.stage),
+            Err(exit) => self.metrics.exit(exit),
+        }
         if let Some(addr) = self.marked {
             self.port.mark(addr, false)
         }
         let mut routes = self.port.routes.lock();
         routes.users.remove(&self.user);
         for addr in &self.addresses {
+            self.port.checking(*addr, false);
             if routes
                 .addresses
                 .get(addr)
@@ -952,6 +1279,18 @@ impl Drop for Peer {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn handshake_work_yields_without_consuming_the_packet_allowance() {
+        let handshake = Turns::handshakes(&Handle::current());
+        let packets = Turns::new(&Handle::current(), 256);
+        handshake.take().await;
+        let next = handshake.take();
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        assert!(futures::poll!(Box::pin(packets.take())).is_ready());
+        next.await;
+    }
+
     #[test]
     fn connection_failures_report_the_stage_and_sctp_reason() {
         let endpoint = Endpoint::new(
@@ -962,19 +1301,27 @@ mod tests {
         );
         let metrics = &endpoint.metrics;
         metrics.ended(Reason::SetupTimeout, Stage::Ice);
+        metrics.ended(Reason::SetupTimeout, Stage::IceWithInput);
+        metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Opening);
+        metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Checked);
         metrics.ended(Reason::Sctp(Sctp::Channel), Stage::Opening);
         metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Open);
         metrics.ended(Reason::Sctp(Sctp::PeerUserAbort), Stage::Open);
         let report: HashMap<_, _> = endpoint.metrics().into_iter().collect();
         for (name, count) in [
-            ("ended_setup_timeout", 1),
-            ("ended_sctp", 3),
-            ("setup_timeout_ice", 1),
+            ("ended_setup_timeout", 2),
+            ("ended_sctp", 5),
+            ("setup_timeout_ice", 2),
+            ("setup_timeout_ice_silent", 1),
+            ("setup_timeout_ice_with_input", 1),
             ("setup_timeout_dtls", 0),
-            ("sctp_before_open", 1),
-            ("sctp_after_open", 2),
+            ("sctp_before_open", 2),
+            ("sctp_after_open", 3),
             ("sctp_channel", 1),
-            ("sctp_peer_abort", 2),
+            ("sctp_peer_abort", 4),
+            ("sctp_peer_abort_before_open", 1),
+            ("sctp_peer_abort_before_bt_check", 2),
+            ("sctp_peer_abort_after_bt_check", 1),
             ("sctp_peer_user_abort", 1),
             ("sctp_protocol", 0),
         ] {

@@ -63,11 +63,7 @@ struct Announce<'a> {
     uploaded: u64,
     downloaded: u64,
     left: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    corrupt: Option<u64>,
     numwant: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     event: Option<&'static str>,
     peer_id: String,
@@ -101,12 +97,10 @@ pub(super) fn encode(
             uploaded: ask.stats.uploaded_bytes,
             downloaded: ask.stats.downloaded_bytes,
             left: ask.stats.announced_left(),
-            corrupt: ask.tracker_key.map(|_| ask.stats.corrupt_bytes),
             numwant: count,
-            key: ask.tracker_key.map(|k| format!("{k:08X}")),
             event,
             peer_id: binary(&ask.peer.0),
-            offers: (ask.tracker_key.is_some() || count != 0).then_some(&encoded[..count]),
+            offers: (count != 0).then_some(&encoded[..count]),
         };
         let text = serde_json::to_string(&data)?;
         if text.len() <= OUTGOING {

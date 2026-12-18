@@ -15,10 +15,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 use tokio::time::{Instant, timeout};
@@ -56,7 +53,6 @@ pub(crate) struct RouteAddresses {
     forwarded: Option<u16>,
     swarm: Option<Arc<ExternalIps>>,
     learned: Mutex<Learned>,
-    counts: [AtomicU64; 4],
 }
 
 fn public(addr: SocketAddr) -> Option<Allowed> {
@@ -93,7 +89,6 @@ impl RouteAddresses {
             forwarded,
             swarm,
             learned: Mutex::default(),
-            counts: Default::default(),
         });
         if let Some(dht) = dht {
             dht.observe_socket(&addresses);
@@ -106,7 +101,7 @@ impl RouteAddresses {
     }
 
     pub(crate) fn source_counts(&self) -> [u64; 4] {
-        self.counts.each_ref().map(|n| n.load(Ordering::Relaxed))
+        self.snapshot().1
     }
 
     pub(crate) fn observed(&self, id: Id20, network: IpAddr, seen: SocketAddr) {
@@ -133,12 +128,17 @@ impl RouteAddresses {
     }
 
     pub(crate) fn candidates(&self) -> Vec<Allowed> {
+        self.snapshot().0
+    }
+
+    fn snapshot(&self) -> (Vec<Allowed>, [u64; 4]) {
         let now = Instant::now();
+        let mut sources = [0; 4];
         let mut result = Vec::with_capacity(8);
         let mut add = |source: usize, address: Allowed| {
             if !result.contains(&address) {
                 result.push(address);
-                self.counts[source].fetch_add(1, Ordering::Relaxed);
+                sources[source] += 1;
             }
         };
         for address in self.own.into_iter().flatten() {
@@ -179,7 +179,7 @@ impl RouteAddresses {
                 add(3, address);
             }
         }
-        result
+        (result, sources)
     }
 
     pub(crate) fn receive(&self, from: SocketAddr, data: &[u8]) -> bool {
@@ -334,7 +334,7 @@ mod tests {
         tx.send(ToldPorts::default()).unwrap();
         route.reset();
         assert_eq!(found(), [public, ([1, 1, 1, 1], 8000).into()]);
-        assert_eq!(route.source_counts(), [2, 2, 0, 0]);
+        assert_eq!(route.source_counts(), [1, 1, 0, 0]);
     }
 
     struct Network {
@@ -404,5 +404,6 @@ mod tests {
         assert_eq!(route.source_counts(), [0, 0, 0, 1]);
         tokio::time::advance(STUN_TTL).await;
         assert!(route.candidates().is_empty());
+        assert_eq!(route.source_counts(), [0; 4]);
     }
 }

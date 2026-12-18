@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use crate::{core::hash_id::Id20, listen::PeerAcceptor, webtorrent::Signalling};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Offer {
     pub hash: Id20,
     pub ours: bool,
+    /// Set once this channel passes the session's BitTorrent greeting checks.
+    pub checked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +94,10 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
     }
     /// Changes to either family invalidate candidates from the old mapping.
     fn watch_udp(&self, mappings: crate::tracker::ListenPort);
+    /// End an ordinary run while the route can still carry a closing exchange.
+    fn finish(&self, hash: Id20) {
+        self.end(hash);
+    }
     /// Revoke every pending offer and channel for this hash on the route.
     fn end(&self, hash: Id20) {
         self.signalling().end(hash, None);

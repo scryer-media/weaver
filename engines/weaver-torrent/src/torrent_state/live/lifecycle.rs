@@ -539,7 +539,7 @@ impl TorrentStateLive {
         *self.shared.ending_run.lock() = Some(self.tasks.clone());
         self.cancellation_token.cancel();
         if let Some(session) = self.shared.session.upgrade() {
-            session.end_rtc(self.shared.info_hashes);
+            session.finish_rtc(self.shared.info_hashes);
         }
         // The blocks web seeds kept are not used, and count in this run.
         // One a closing connection keeps after this sees the run ended,

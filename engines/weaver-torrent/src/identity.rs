@@ -20,10 +20,9 @@ use crate::crate_version;
 use crate::torrent_state::stats::TorrentTotals;
 use crate::tracker::{AnnounceShape, Leg};
 
-/// How a torrent names itself to its peers and trackers. A torrent keeps one
-/// for as long as it is kept: every run, session and tracker task of it goes
-/// by the same peer id and tracker key, and sends each tracker back the
-/// `tracker id` it last gave.
+/// Every run and route keeps the same torrent-specific peer id suffix and
+/// tracker key. WebRTC always uses the Weaver prefix. Other transports use
+/// the configured profile. Each HTTP tracker keeps its own returned id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     /// Its peer id in handshakes and announces.

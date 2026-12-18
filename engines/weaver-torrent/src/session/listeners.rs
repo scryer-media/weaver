@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use crate::core::peer_id::rtc_peer_id;
 use crate::meter::Meter;
 use crate::tracker::Unreachable;
 use crate::{
@@ -31,7 +32,13 @@ use super::{
 impl Session {
     /// Route-local counters and gauges with a fixed vocabulary and no peer identifiers.
     pub fn webrtc_metrics(&self) -> Vec<(&'static str, u64)> {
-        self.rtc.as_ref().map_or_else(Vec::new, |rtc| rtc.metrics())
+        let Some(rtc) = &self.rtc else {
+            return Vec::new();
+        };
+        let mut metrics = rtc.metrics();
+        metrics.extend(self.stats.incoming.rtc_admission());
+        metrics.extend(self.stats.swarm.rtc_ends());
+        metrics
     }
 
     /// A checked file may already be announcing under the add's claim,
@@ -46,6 +53,19 @@ impl Session {
             Some(Target::Torrent(_, t)) => t.networks().holds(Network::Rtc),
             Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
             None => claimed,
+        }
+    }
+
+    /// An add can start announcing before its handle is installed. Use its
+    /// full claim so a hybrid shares one allowance from the first announce.
+    pub(crate) fn rtc_hashes(
+        &self,
+        hash: crate::core::hash_id::Id20,
+    ) -> Option<crate::core::hash_id::InfoHashes> {
+        let db = self.db.read();
+        match db.index.by_hash(hash)? {
+            super::Indexed::Torrent(id) => Some(db.torrents.get(&id)?.info_hashes()),
+            super::Indexed::Fetching(key) => Some(db.fetching.get(&key)?.info_hashes),
         }
     }
 
@@ -66,6 +86,14 @@ impl Session {
             }
             Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
             _ => false,
+        }
+    }
+
+    pub(crate) fn finish_rtc(&self, hashes: crate::core::hash_id::InfoHashes) {
+        if let Some(endpoint) = &self.rtc {
+            for hash in hashes.ids20() {
+                endpoint.finish(hash);
+            }
         }
     }
 
@@ -158,7 +186,7 @@ impl Session {
         let mut reserved = None;
         let mut fetching = None;
         let mut send_first = None;
-        let (encryption, mut writer, named, skey_named) = if let Some(offer) = rtc {
+        let (encryption, mut writer, named, skey_named) = if let Some(offer) = &rtc {
             // DTLS has already secured this channel. Bind our greeting to
             // the offered hash before either side waits for the other.
             use crate::peer_handle::Network;
@@ -177,13 +205,13 @@ impl Session {
                     let hashes = t.info_hashes();
                     crate::peer_connection::greeting(
                         hashes,
-                        t.shared().peer_id,
+                        rtc_peer_id(t.shared().peer_id),
                         hashes.is_v2(offer.hash),
                         !t.is_private() && self.get_dht().is_some(),
                     )
                 }
                 Some(Target::Fetching(m)) if m.networks.holds(Network::Rtc) => {
-                    let id = m.peer_id;
+                    let id = rtc_peer_id(m.peer_id);
                     fetching = Some(m);
                     crate::peer_protocol::Handshake::new(offer.hash, id)
                 }
@@ -354,7 +382,9 @@ impl Session {
                         "the encryption handshake named {skey:?} and the BitTorrent handshake greets another magnet"
                     );
                 }
-                if h.peer_id == magnet.peer_id {
+                if h.peer_id == magnet.peer_id
+                    || (kind == ConnectionKind::Rtc && h.peer_id == rtc_peer_id(magnet.peer_id))
+                {
                     refused(IncomingEnd::Ourselves);
                     bail!("seems like we are connecting to ourselves, ignoring");
                 }
@@ -415,7 +445,8 @@ impl Session {
                 "the encryption handshake named {skey:?} and the BitTorrent handshake greets torrent {id}"
             );
         }
-        if h.peer_id == torrent.shared().peer_id {
+        let local = torrent.shared().peer_id;
+        if h.peer_id == local || (kind == ConnectionKind::Rtc && h.peer_id == rtc_peer_id(local)) {
             refused(IncomingEnd::Ourselves);
             bail!("seems like we are connecting to ourselves, ignoring");
         }
@@ -545,9 +576,15 @@ impl Session {
                                 continue;
                             };
                             let span = debug_span!(parent: session.rs(), "incoming", addr=%peer);
+                            let rtc_check = link.rtc.as_ref().map(|offer| offer.checked.clone());
                             futs.push(
                                 session.check_link(link, tls)
-                                    .map_ok(|(live, checked)| (live, checked, slot, home))
+                                    .map_ok(move |(live, checked)| {
+                                        if let Some(passed) = rtc_check {
+                                            passed.store(true, Ordering::Relaxed);
+                                        }
+                                        (live, checked, slot, home)
+                                    })
                                     .map_err(|e| {
                                         debug!("error checking incoming connection: {e:#}");
                                         e

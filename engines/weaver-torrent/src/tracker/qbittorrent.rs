@@ -59,7 +59,6 @@ pub const SHAPE: AnnounceShape = AnnounceShape {
         Header::ConnectionClose,
     ],
     title_case: true,
-    keyed_websocket: true,
     // libtorrent `src/torrent.cpp` 3115-3116 sets `paused` before the
     // `started` fallback at 3323-3326, which only an announce with no event
     // reaches.
@@ -105,9 +104,8 @@ pub(crate) fn captured_request<'a>(
     }
 }
 
-// Synthetic loopback capture from qBittorrent-nox 5.3.0, libtorrent 2.1.2.
-// Replay its torrent, peer id and tracker key. The port, nonce, offer ids
-// and descriptions are fresh for each connection.
+// The configured identity in the WebRTC isolation tests comes from a
+// synthetic loopback capture with qBittorrent-nox 5.3.0 and libtorrent 2.1.2.
 #[cfg(test)]
 pub(crate) fn captured_ws_identity(
     mut id: crate::identity::Identity,
@@ -122,51 +120,6 @@ pub(crate) fn captured_ws_identity(
         id,
         Id20::new(*b"\xdb\x9c\xea\xfe75k\xa44q\x92v\x91 5\xba\x0e&!\t"),
     )
-}
-
-#[cfg(test)]
-pub(crate) fn check_ws_capture(addr: std::net::SocketAddr, headers: &str, body: &str) {
-    use serde_json::{Value, to_string};
-    let value: Value = serde_json::from_str(body).unwrap();
-    let offers = value["offers"].as_array().unwrap();
-    assert_eq!(offers.len(), 10);
-    let offers = offers
-        .iter()
-        .map(|item| {
-            assert_eq!(item["offer_id"].as_str().unwrap().chars().count(), 20);
-            let id = to_string(&item["offer_id"]).unwrap();
-            let sdp = to_string(&item["offer"]["sdp"]).unwrap();
-            format!(r#"{{"offer_id":{id},"offer":{{"type":"offer","sdp":{sdp}}}}}"#)
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let hash = to_string("Û\u{9c}êþ75k¤4q\u{92}v\u{91} 5º\u{e}&!\t").unwrap();
-    let expected = format!(
-        r#"{{"action":"announce","info_hash":{hash},"uploaded":0,"downloaded":0,"left":32768,"corrupt":0,"numwant":10,"key":"08F92CC0","event":"started","peer_id":"-qB5300-EHw4WXxkZX1c","offers":[{offers}]}}"#
-    );
-    assert!(
-        body == expected,
-        "announce differs from capture before offers: {:?}",
-        body.split("\"offers\":").next()
-    );
-    let nonce = headers
-        .lines()
-        .filter_map(|l| l.split_once(": "))
-        .find(|(name, _)| name.eq_ignore_ascii_case("Sec-WebSocket-Key"))
-        .unwrap()
-        .1;
-    let expected = format!(
-        "GET /announce HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: qBittorrent/5.3.0\r\n\r\n"
-    );
-    // The routed HTTP stack has two known wire differences. Hyper
-    // title-cases each word, and reqwest always adds its default Accept.
-    // Pin both explicitly so no other change to the upgrade goes unnoticed.
-    assert_eq!(
-        headers,
-        expected
-            .replace("Sec-WebSocket-", "Sec-Websocket-")
-            .replace("\r\n\r\n", "\r\nAccept: */*\r\n\r\n")
-    );
 }
 
 #[cfg(test)]

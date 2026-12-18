@@ -1197,10 +1197,10 @@ const DAY: Duration = Duration::from_secs(86_400);
 
 /// [`ManualStats`] whose run ends once the test opens `ended`; `waiting`
 /// turns true once a stopped announce waits for it.
-struct EndingStats {
-    stats: Arc<ManualStats>,
-    ended: tokio::sync::watch::Sender<bool>,
-    waiting: tokio::sync::watch::Sender<bool>,
+pub(super) struct EndingStats {
+    pub(super) stats: Arc<ManualStats>,
+    pub(super) ended: tokio::sync::watch::Sender<bool>,
+    pub(super) waiting: tokio::sync::watch::Sender<bool>,
 }
 
 impl super::TorrentStatsProvider for EndingStats {

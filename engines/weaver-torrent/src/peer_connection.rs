@@ -1424,7 +1424,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         if supports_extended {
             let mut my_extended = ExtendedHandshake::new();
-            my_extended.v = Some(ByteBuf(self.handler.client_name_and_version().as_bytes()));
+            let version = if link_kind == ConnectionKind::Rtc {
+                crate::client_name_and_version()
+            } else {
+                self.handler.client_name_and_version()
+            };
+            my_extended.v = Some(ByteBuf(version.as_bytes()));
             // Where we see the peer, when it is at an address and its kind
             // says to tell it (libtorrent 2.0 sends none to an I2P peer,
             // src/bt_peer_connection.cpp:2455-2459).

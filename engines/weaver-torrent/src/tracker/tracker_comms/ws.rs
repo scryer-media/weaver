@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WebSocket tracker announces use the same event state as UDP and HTTP.
 use super::*;
+use crate::core::peer_id::rtc_peer_id;
 use crate::rtc::{Access, Unavailable};
 use futures::SinkExt;
 use std::sync::Weak;
@@ -14,7 +15,7 @@ use weaver_webrtc::{
 #[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod upgrade;
 mod wire;
 use crate::webtorrent::{INCOMING, OUTGOING, READ_SPACE, Remote, SOCKET_SPACE, Space};
@@ -42,6 +43,7 @@ fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
 pub(super) struct Credentials {
     certificate: tokio::sync::Mutex<Option<Certificate>>,
     active: Mutex<Registrations>,
+    pub(super) run_stopped: tokio::sync::Notify,
 }
 #[derive(Default)]
 struct Registrations {
@@ -84,8 +86,26 @@ impl Credentials {
         if sockets.is_empty() {
             return;
         }
-        // Every hash and tracker of this torrent uses the same counters.
-        let stats = first.stats.get();
+        // A handover precedes removal. Only once the run stops has pause
+        // named its closing peer tasks for run_ended(). Share one snapshot
+        // across hashes and trackers, inside the existing departure deadline.
+        let stats = if reason == Unavailable::Moved {
+            let run = first.clone();
+            let until = Instant::now() + run.stopped.run_end;
+            async move {
+                let final_counts = async {
+                    run.status.0.signalling.run_stopped.notified().await;
+                    run.stats.run_ended().await
+                };
+                tokio::time::timeout_at(until, final_counts)
+                    .await
+                    .unwrap_or_else(|_| run.stats.get())
+            }
+            .boxed()
+        } else {
+            futures::future::ready(first.stats.get()).boxed()
+        }
+        .shared();
         let by_hash: HashMap<_, _> = runs.iter().map(|run| (run.info_hash, run)).collect();
         let exits = sockets
             .into_iter()
@@ -95,17 +115,7 @@ impl Credentials {
                 if !socket.members.lock().contains(&key.0) {
                     return None;
                 }
-                let mut reported = stats;
-                if owner.identity.shape.keyed_websocket {
-                    let base = owner
-                        .started_at
-                        .lock()
-                        .get(&(key.1.clone(), Leg::Unbound))
-                        .copied();
-                    reported.corrupt_bytes =
-                        base.map_or(0, |(at, _)| stats.corrupt_bytes.saturating_sub(at));
-                }
-                Some((key, socket.leave(owner.clone(), reported)))
+                Some((key, socket.leave(owner.clone(), stats.clone())))
             })
             .collect::<Vec<_>>();
         first.identity.announcing.closing_sockets(exits.into_iter());
@@ -182,10 +192,9 @@ impl WsProtocol {
             .events
             .over(Leg::Unbound)
             .context("tracker was never started")?;
+        let peer = rtc_peer_id(ask.identity.peer_id);
         if event != Some(TrackerRequestEvent::Stopped) {
-            endpoint
-                .prepare(ask.info_hash, ask.identity.peer_id)
-                .await?;
+            endpoint.prepare(ask.info_hash, peer).await?;
             if let Some(reason) = credentials.active.lock().disabled {
                 endpoint.end(ask.info_hash);
                 return Err(reason.into());
@@ -206,7 +215,7 @@ impl WsProtocol {
         let route = upgrade::Route {
             clients: self.clients.read().clone(),
             resolver: self.names.clone(),
-            shape: ask.identity.shape,
+            shape: &AnnounceShape::WEAVER,
             reachable: self.reachable.clone(),
             allow_idna: self.allow_idna,
         };
@@ -218,20 +227,11 @@ impl WsProtocol {
         } else {
             None
         };
-        let mut stats = *ask.stats;
-        if ask.identity.shape.keyed_websocket {
-            stats.corrupt_bytes = ask.since_started(Leg::Unbound, event).0;
-        }
         let request = Request {
             hash: ask.info_hash,
-            tracker_key: ask
-                .identity
-                .shape
-                .keyed_websocket
-                .then_some(ask.identity.tracker_key),
-            peer: ask.identity.peer_id,
+            peer,
             event,
-            stats,
+            stats: *ask.stats,
             cert,
             wanted,
             owner: Arc::downgrade(ask.owner),
@@ -338,7 +338,7 @@ impl Key {
         Self {
             url: ask.tracker.url.clone(),
             trust: ask.tracker.named_by,
-            agent: ask.identity.user_agent.clone(),
+            agent: crate::client_name_and_version().to_owned(),
             shape: std::ptr::from_ref(route.shape) as usize,
             client: Arc::as_ptr(&route.clients) as *const () as usize,
             resolver: std::ptr::from_ref(route.resolver.resolver()) as *const () as usize,
@@ -350,7 +350,6 @@ struct Request {
     cert: Option<Certificate>,
     hash: Id20,
     peer: Id20,
-    tracker_key: Option<u32>,
     event: Option<TrackerRequestEvent>,
     stats: TrackerCommsStats,
     wanted: usize,
@@ -557,7 +556,7 @@ impl Socket {
     fn leave(
         self: Arc<Self>,
         owner: Arc<TrackerComms>,
-        stats: TrackerCommsStats,
+        stats: impl std::future::Future<Output = TrackerCommsStats> + Send + 'static,
     ) -> Arc<crate::identity::SocketExit> {
         let bound = owner.stopped.timeout();
         let runtime = tokio::runtime::Handle::try_current()
@@ -573,36 +572,41 @@ impl Socket {
         let deadline = Instant::now() + bound;
         let exit = Arc::new(crate::identity::SocketExit::default());
         let (reply, written) = oneshot::channel();
-        let request = Request {
-            hash: owner.info_hash,
-            tracker_key: owner
-                .identity
-                .shape
-                .keyed_websocket
-                .then_some(owner.identity.tracker_key),
-            peer: owner.identity.peer_id,
+        let running = owner.stopped.register();
+        let done = exit.done.clone();
+        let departing = exit.clone();
+        let run = owner.clone();
+        let mut request = Box::pin(stats.map(move |stats| Request {
+            hash: run.info_hash,
+            peer: rtc_peer_id(run.identity.peer_id),
             event: Some(TrackerRequestEvent::Stopped),
             stats,
             wanted: 0,
             cert: None,
-            owner: Arc::downgrade(&owner),
-            departure: Some(exit.clone()),
+            owner: Arc::downgrade(&run),
+            departure: Some(departing),
             reply,
-        };
-        let running = owner.stopped.register();
-        let done = exit.done.clone();
-        // Put the stop ahead of already queued regular work before returning
-        // to the caller. Queue pressure and an outstanding reply share one bound.
-        let queued = self.stops.try_send(request);
+        }));
+        // Queue ready stops immediately. Waiting for peer counters never
+        // occupies the shared socket or blocks another torrent's stop.
+        let queued = request
+            .as_mut()
+            .now_or_never()
+            .map(|r| self.stops.try_send(r));
         runtime.spawn(async move {
             // Pin the old endpoint until the stop is flushed or its actor exits.
             let _running = running;
             let write = async {
-                if let Err(err) = queued {
+                let pending = match queued {
+                    None => Some(request.await),
+                    Some(Err(err)) => Some(err.into_inner()),
+                    Some(Ok(())) => None,
+                };
+                if let Some(request) = pending {
                     if owner.stopped.timeout().is_zero() || Instant::now() >= deadline {
                         return None;
                     }
-                    self.stops.send(err.into_inner()).await.ok()?;
+                    self.stops.send(request).await.ok()?;
                 }
                 written.await.ok()?.ok()
             };
@@ -1072,7 +1076,12 @@ impl Actor {
                     awaiting_pong = false;
                     ping = Instant::now() + FLOOR;
                     read_at = Instant::now() + Duration::from_millis(10);
-                    let msg = match packet? {
+                    let msg = match packet.inspect_err(|error| {
+                        use tokio_tungstenite::tungstenite::Error;
+                        if matches!(error, Error::Capacity(_) | Error::Utf8(_)) {
+                            self.counts.unreadable_message();
+                        }
+                    })? {
                         Message::Text(text) => wire::decode(&text),
                         Message::Binary(data) => std::str::from_utf8(&data).ok().and_then(wire::decode),
                         Message::Ping(_) => {
@@ -1087,6 +1096,7 @@ impl Actor {
                         if let Some(stop) = self.deliver(msg)
                             && self.send(stop, &mut stream).await? { break }
                     } else {
+                        self.counts.unreadable_message();
                         bad += 1;
                         if bad >= 10 { return Err(CloseReason::Unreadable.into()) }
                     }

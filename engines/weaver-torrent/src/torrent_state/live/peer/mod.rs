@@ -2012,6 +2012,7 @@ impl LivePeerState {
     ) -> crate::session_stats::swarm::LiveEnd {
         use crate::session_stats::swarm::{Direction, LiveEnd, PeerHad, UploadTaken};
         LiveEnd {
+            transport: self.connection_kind,
             // Named for who opened it: `in` is a connection the peer made.
             direction: if self.outgoing {
                 Direction::Out

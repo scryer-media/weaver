@@ -67,11 +67,10 @@ impl RtcEndpoint for Endpoint {
     }
 }
 
-async fn start(
+async fn route(
     endpoint: Arc<Endpoint>,
-    stats: Arc<ManualStats>,
     token: &CancellationToken,
-) -> (tokio::net::TcpListener, TrackerTask) {
+) -> (tokio::net::TcpListener, Url, TrackerProtocols) {
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let protocols = TrackerProtocols::new(TrackerNet {
@@ -86,6 +85,15 @@ async fn start(
         allow_idna: false,
         contributions: AnnounceContributions::default().with_rtc(Ok(endpoint)),
     });
+    (listener, url, protocols)
+}
+
+async fn start(
+    endpoint: Arc<Endpoint>,
+    stats: Arc<ManualStats>,
+    token: &CancellationToken,
+) -> (tokio::net::TcpListener, TrackerTask) {
+    let (listener, url, protocols) = route(endpoint, token).await;
     let task = TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
@@ -116,6 +124,114 @@ fn answer(sent: &serde_json::Value) -> Message {
         .to_string()
         .into(),
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
+    let clock = crate::upnp::tests::hold_clock();
+    let token = CancellationToken::new();
+    let (listener, url, protocols) = route(Endpoint::new(Some(0)), &token).await;
+    let stopped = StoppedAnnounces::default();
+    let mut tasks = Vec::new();
+    let mut accepted = HashSet::new();
+    let mut stream = None;
+    for i in 0..u8::try_from(MEMBERS).unwrap() {
+        let hash = Id20::new([i; 20]);
+        let mut task = TrackerComms::start_with_tiers(TrackerSetup {
+            info_hashes: InfoHashes {
+                v1: Some(hash),
+                v2: None,
+            },
+            identity: identity(),
+            tiers: op(vec![vec![url.clone()]]),
+            stats: Box::new(downloading()),
+            force_interval: None,
+            listen_port: watch::channel(ToldPorts::both(Some(6881))).1,
+            vote: no_vote(),
+            protocols: protocols.clone(),
+            stopped: stopped.clone(),
+            counts: Default::default(),
+        });
+        if stream.is_none() {
+            stream = Some(tokio::select! {
+                _ = task.peers.next() => panic!("unexpected peer"),
+                s = handshake(&listener) => s,
+            });
+        }
+        let socket = stream.as_mut().unwrap();
+        let sent = tokio::select! {
+            _ = task.peers.next() => panic!("unexpected peer"),
+            _ = listener.accept() => panic!("second socket before capacity"),
+            m = message(socket) => m,
+        };
+        assert_eq!(sent["event"], "started");
+        let key = char::from(i).to_string().repeat(20);
+        assert_eq!(sent["info_hash"], key);
+        socket.send(answer(&sent)).await.unwrap();
+        let rows = table_once(&task.status, &mut task.peers, |r| r[0].last.is_some()).await;
+        rows[0].last.as_ref().unwrap().result.as_ref().unwrap();
+        assert!(accepted.insert(key));
+        tasks.push(task);
+        // One turn of the production 20 announces/s limiter.
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+    let socket = tasks[0]
+        .status
+        .0
+        .signalling
+        .active
+        .lock()
+        .sockets
+        .values()
+        .next()
+        .unwrap()
+        .upgrade()
+        .unwrap();
+    assert_eq!(socket.members.lock().len(), 250);
+    let mut ordinary = Vec::new();
+    for task in &tasks {
+        let owner = &task.status.runs()[0];
+        let (reply, rx) = oneshot::channel();
+        socket
+            .normal
+            .try_send(Request {
+                hash: owner.info_hash,
+                peer: rtc_peer_id(owner.identity.peer_id),
+                event: None,
+                stats: owner.stats.get(),
+                wanted: 0,
+                cert: None,
+                owner: Arc::downgrade(owner),
+                departure: None,
+                reply,
+            })
+            .unwrap();
+        ordinary.push(rx);
+    }
+    assert_eq!(socket.normal.capacity(), 0);
+    for task in tasks {
+        assert!(task.status.hand_over().is_some());
+    }
+    // The stop timers run on the paused clock. Any throttled stops would
+    // exceed the production bound before all 250 could be written.
+    drop(clock);
+    let mut stream = stream.unwrap();
+    let read = async {
+        while !accepted.is_empty() {
+            let stop = message(&mut stream).await;
+            assert_eq!(stop["event"], "stopped");
+            assert!(accepted.remove(stop["info_hash"].as_str().unwrap()));
+            assert_eq!(stop["numwant"], 0);
+            assert!(stop.get("offers").is_none());
+        }
+    };
+    tokio::join!(read, stopped.wait_idle());
+    socket.closed.cancelled().await;
+    assert!(!socket.cancel.is_cancelled(), "stop deadline expired");
+    for rx in ordinary {
+        assert!(rx.await.is_err());
+    }
+    token.cancel();
 }
 
 #[tokio::test]
@@ -276,6 +392,7 @@ async fn valid_tracker_messages_reset_the_bad_message_count() {
     stream.send(answer(&first)).await.unwrap();
     table_once(&status, &mut peers, |r| r[0].last.is_some()).await;
     assert_eq!(status.counted().unassigned_refusals, 2);
+    assert_eq!(status.counted().unreadable_messages, 18);
     assert_eq!(status.announces()[0].fails, 0);
     drop(peers);
     assert_eq!(message(&mut stream).await["event"], "stopped");

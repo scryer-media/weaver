@@ -60,6 +60,7 @@ pub struct TrackerStats {
     announce_nanos: Tally<{ TrackerKind::COUNT }>,
     peers: Tally<{ TrackerKind::COUNT }>,
     unassigned_refusals: Tally<1>,
+    unreadable_messages: Tally<1>,
 }
 
 fn nanos(took: Duration) -> u64 {
@@ -90,12 +91,17 @@ impl TrackerStats {
         add(&self.unassigned_refusals, 0, 1);
     }
 
+    pub(crate) fn unreadable_message(&self) {
+        add(&self.unreadable_messages, 0, 1);
+    }
+
     pub fn snapshot(&self) -> TrackerSnapshot {
         TrackerSnapshot {
             announces: self.announces.each_ref().map(|by| by.each_ref().map(read)),
             announce_nanos: read(&self.announce_nanos),
             peers: read(&self.peers),
             unassigned_refusals: read(&self.unassigned_refusals)[0],
+            unreadable_messages: read(&self.unreadable_messages)[0],
         }
     }
 }
@@ -112,6 +118,8 @@ pub struct TrackerSnapshot {
     pub peers: [u64; TrackerKind::COUNT],
     /// WebSocket refusals that did not identify a torrent.
     pub unassigned_refusals: u64,
+    /// WebSocket messages the tracker protocol could not decode.
+    pub unreadable_messages: u64,
 }
 
 #[cfg(test)]

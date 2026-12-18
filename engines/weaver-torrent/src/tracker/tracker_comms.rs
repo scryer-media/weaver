@@ -54,6 +54,8 @@ pub(crate) use protocol::{
 use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 pub(crate) use ws::Hub;
+#[cfg(test)]
+pub(crate) use ws::tests::{handshake as ws_handshake, message as ws_message};
 
 pub struct TrackerComms {
     info_hash: Id20,
@@ -2835,8 +2837,10 @@ impl TrackerComms {
             let mut list = self.list.lock();
             (list.stop(), list.handed_over)
         };
-        if !handed_over && let Some(endpoint) = self.status.0.protocols.rtc() {
-            endpoint.end(self.info_hash);
+        if handed_over {
+            self.status.0.signalling.run_stopped.notify_one();
+        } else if let Some(endpoint) = self.status.0.protocols.rtc() {
+            endpoint.finish(self.info_hash);
         }
         let in_flight = std::mem::take(&mut *self.in_flight.lock());
         self.publish(Instant::now(), SystemTime::now());

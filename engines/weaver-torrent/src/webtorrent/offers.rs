@@ -134,12 +134,13 @@ impl Signalling {
         cert: &Identity,
         wanted: usize,
     ) -> anyhow::Result<Vec<LocalOffer>> {
-        self.offers_with(hash, tracker, cert, wanted, &[])
+        self.offers_with(hash, std::iter::once(hash), tracker, cert, wanted, &[])
     }
 
     pub(super) fn offers_with(
         &self,
         hash: Id20,
+        aliases: impl Iterator<Item = Id20>,
         tracker: &Url,
         cert: &Identity,
         wanted: usize,
@@ -148,11 +149,10 @@ impl Signalling {
         let mut book = self.book.lock();
         let now = Instant::now();
         book.expire(now);
-        let count = book
-            .hashes
-            .get(&hash)
-            .and_then(|m| m.get(tracker))
-            .map_or(0, HashMap::len);
+        let count = aliases
+            .filter_map(|h| book.hashes.get(&h)?.get(tracker))
+            .map(HashMap::len)
+            .sum();
         let count = wanted.min(10).saturating_sub(count);
         let mut offers = Vec::with_capacity(count);
         if count == 0 {

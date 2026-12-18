@@ -136,10 +136,50 @@ fn versions(chars: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Returns `None` for bytes greater than 64
+const DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-";
+
+/// The eight prefix bytes for a `major.minor.patch` version. Major and patch
+/// take one digit each from the Azureus alphabet, minor two decimal digits.
+pub const fn weaver_prefix(version: &str) -> [u8; 8] {
+    let bytes = version.as_bytes();
+    let mut parts = [0usize; 3];
+    let mut part = 0;
+    let mut at = 0;
+    while at < bytes.len() && part < 3 {
+        let byte = bytes[at];
+        if byte == b'.' {
+            part += 1;
+        } else if byte.is_ascii_digit() {
+            parts[part] = parts[part] * 10 + (byte - b'0') as usize;
+        } else {
+            break;
+        }
+        at += 1;
+    }
+    assert!(parts[0] < 64 && parts[1] < 100 && parts[2] < 64);
+    [
+        b'-',
+        b'W',
+        b'V',
+        DIGITS[parts[0]],
+        b'0' + (parts[1] / 10) as u8,
+        b'0' + (parts[1] % 10) as u8,
+        DIGITS[parts[2]],
+        b'-',
+    ]
+}
+
+/// WebRTC always speaks as Weaver. Keep the torrent's random suffix even
+/// when its other transports use a different client profile.
+pub(crate) fn rtc_peer_id(mut peer: Id20) -> Id20 {
+    const PREFIX: [u8; 8] = weaver_prefix(env!("CARGO_PKG_VERSION"));
+    peer.0[..8].copy_from_slice(&PREFIX);
+    peer
+}
+
+/// Returns `None` for bytes greater than 63
 fn version_digit_to_id(d: u8) -> Option<u8> {
-    let version_map = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-";
-    version_map.get(d as usize).copied()
+    DIGITS.get(d as usize).copied()
 }
 
 /// Returns `None` for bytes that aren't alphanumeric, `.` or `-`.

@@ -188,6 +188,28 @@ pub struct IncomingStats {
 }
 
 impl IncomingStats {
+    /// Both offer roles pass through incoming admission after the channel opens.
+    pub(crate) fn rtc_admission(&self) -> [(&'static str, u64); 4] {
+        let ends = read(&self.ends[Transport::Rtc as usize]);
+        let refused = IncomingEnd::ALL
+            .iter()
+            .copied()
+            .filter(|end| {
+                !matches!(
+                    end,
+                    IncomingEnd::Accepted | IncomingEnd::Handshake | IncomingEnd::AlreadyConnected
+                )
+            })
+            .map(|end| ends[end as usize])
+            .sum();
+        [
+            ("bt_accepted", ends[IncomingEnd::Accepted as usize]),
+            ("bt_handshake_failed", ends[IncomingEnd::Handshake as usize]),
+            ("bt_duplicate", ends[IncomingEnd::AlreadyConnected as usize]),
+            ("bt_refused", refused),
+        ]
+    }
+
     #[inline]
     pub fn ended(&self, transport: Transport, end: IncomingEnd) {
         add(&self.ends[transport as usize], end as usize, 1);

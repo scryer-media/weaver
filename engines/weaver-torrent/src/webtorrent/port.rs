@@ -9,7 +9,7 @@ use crate::{
     core::hash_id::Id20,
     network::{BoxFuture, DatagramSocket, DatagramTap, DhtTap},
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
 use std::{
     collections::{HashMap, hash_map::RandomState},
     hash::BuildHasher,
@@ -29,12 +29,23 @@ use weaver_webrtc::{
     stun,
 };
 
+// A shared socket has one reader. Keep its batches under the same lock
+// that attaches the route, so a replacement also retires the old buffers.
 #[derive(Default)]
-struct Tap(RwLock<Weak<Ingress>>);
+struct Tap(Mutex<Option<(Arc<Ingress>, Batches)>>);
+impl Tap {
+    fn attach(&self, gate: &Arc<Ingress>) {
+        self.0.lock().replace((gate.clone(), Batches::default()));
+    }
+
+    fn detach(&self, gate: &Arc<Ingress>) {
+        self.0.lock().take_if(|(live, _)| Arc::ptr_eq(live, gate));
+    }
+}
 impl DatagramTap for Tap {
     fn take(&self, head: &[u8], tail: &[u8], from: SocketAddr) {
-        if let Some(gate) = self.0.read().upgrade() {
-            gate.take(head, tail, from)
+        if let Some((gate, batches)) = self.0.lock().as_mut() {
+            gate.take(batches, head, tail, from)
         }
     }
 }
@@ -92,31 +103,97 @@ impl DatagramSocket for DhtReader {
 
 pub(super) struct Packet {
     pub from: SocketAddr,
-    pub bytes: Box<[u8]>,
-    _space: Grant,
+    pub bytes: bytes::BytesMut,
+    _space: Arc<Grant>,
 }
+
+// The socket reader slices eight datagrams out of one allocation. The
+// charge stays with all outstanding slices, even after replacing the slab.
+struct Slab {
+    bytes: bytes::BytesMut,
+    space: Arc<Grant>,
+}
+impl Slab {
+    fn take(&mut self) -> Option<(bytes::BytesMut, Arc<Grant>)> {
+        if !self.bytes.try_reclaim(1500) {
+            return None;
+        }
+        let tail = self.bytes.split_off(1500);
+        Some((std::mem::replace(&mut self.bytes, tail), self.space.clone()))
+    }
+}
+
+// The driver returns slices by dropping them. Keep one exhausted slab
+// around while filling its successor, so the reader can reclaim it once
+// all eight slices are back. Never wait for a slow consumer.
+#[derive(Default)]
+struct Batches {
+    current: Option<Slab>,
+    previous: Option<Slab>,
+}
+
 struct Ingress {
     budget: Arc<Budget>,
     key: RandomState,
     known: Box<[AtomicUsize; 4096]>,
+    checking: Box<[AtomicUsize; 4096]>,
+    setup: mpsc::Sender<Packet>,
     regular: mpsc::Sender<Packet>,
     strangers: mpsc::Sender<Packet>,
     metrics: Arc<Metrics>,
 }
 impl Ingress {
-    fn bucket(&self, addr: SocketAddr) -> &AtomicUsize {
-        let [lo, hi, ..] = self.key.hash_one(addr).to_le_bytes();
-        &self.known[usize::from(u16::from_le_bytes([lo, hi])) % self.known.len()]
+    fn buffer(
+        &self,
+        batches: &mut Batches,
+        known: bool,
+        len: usize,
+    ) -> Option<(bytes::BytesMut, Arc<Grant>)> {
+        if known {
+            if let Some(buf) = batches.current.as_mut().and_then(Slab::take) {
+                return Some(buf);
+            }
+            std::mem::swap(&mut batches.current, &mut batches.previous);
+            if let Some(buf) = batches.current.as_mut().and_then(Slab::take) {
+                return Some(buf);
+            }
+            batches.current = None;
+            if let Some(grant) =
+                self.budget
+                    .reserve_with_headroom(Class::Packet, 8 * (1500 + 64), 1 << 20)
+            {
+                return batches
+                    .current
+                    .insert(Slab {
+                        bytes: bytes::BytesMut::with_capacity(8 * 1500),
+                        space: Arc::new(grant),
+                    })
+                    .take();
+            }
+        }
+        let grant = self.budget.reserve_with_headroom(
+            Class::Packet,
+            len + 64,
+            if known { 0 } else { 1 << 20 },
+        )?;
+        Some((bytes::BytesMut::with_capacity(len), Arc::new(grant)))
     }
-    fn take(&self, head: &[u8], tail: &[u8], from: SocketAddr) {
+    fn index(&self, addr: SocketAddr) -> usize {
+        let [lo, hi, ..] = self.key.hash_one(addr).to_le_bytes();
+        usize::from(u16::from_le_bytes([lo, hi])) % self.known.len()
+    }
+    fn take(&self, batches: &mut Batches, head: &[u8], tail: &[u8], from: SocketAddr) {
         let len = head.len() + tail.len();
         if !(1..=1500).contains(&len) {
             return;
         }
         let from = SocketAddr::new(from.ip().to_canonical(), from.port());
-        let known = self.bucket(from).load(Relaxed) > 0;
+        let index = self.index(from);
+        let known = self.known[index].load(Relaxed) > 0;
         let q = if known {
             &self.regular
+        } else if self.checking[index].load(Relaxed) > 0 {
+            &self.setup
         } else {
             &self.strangers
         };
@@ -124,20 +201,15 @@ impl Ingress {
             self.metrics.drop_packet();
             return;
         };
-        let Some(space) = self.budget.reserve_with_headroom(
-            Class::Packet,
-            len + 64,
-            if known { 0 } else { 1 << 20 },
-        ) else {
+        let Some((mut bytes, space)) = self.buffer(batches, known, len) else {
             self.metrics.drop_packet();
             return;
         };
-        let mut bytes = Vec::with_capacity(len);
         bytes.extend_from_slice(head);
         bytes.extend_from_slice(tail);
         place.send(Packet {
             from,
-            bytes: bytes.into_boxed_slice(),
+            bytes,
             _space: space,
         });
     }
@@ -157,23 +229,75 @@ pub(super) struct Routes {
     pub addresses: HashMap<SocketAddr, Destination>,
     pub users: HashMap<String, Destination>,
 }
+
+impl Routes {
+    // Only ICE may retire a reservation. Never remove one a different
+    // peer has since taken, even during simultaneous connection setup.
+    pub fn reserve(
+        &mut self,
+        addr: SocketAddr,
+        dest: &Destination,
+        held: &mut Vec<SocketAddr>,
+        retained: impl Fn(SocketAddr) -> bool,
+        mark: impl Fn(SocketAddr, bool),
+    ) -> bool {
+        if self.addresses.contains_key(&addr) || !retained(addr) {
+            return false;
+        }
+        held.retain(|a| {
+            if retained(*a) {
+                return true;
+            }
+            mark(*a, false);
+            if self
+                .addresses
+                .get(a)
+                .is_some_and(|p| p.tx.same_channel(&dest.tx))
+            {
+                self.addresses.remove(a);
+            }
+            false
+        });
+        if held.len() >= 16 {
+            return false;
+        }
+        held.push(addr);
+        mark(addr, true);
+        self.addresses.insert(addr, dest.clone());
+        true
+    }
+}
 pub(super) struct Port {
     pub socket: Arc<dyn DatagramSocket>,
+    pub batch: Mutex<Vec<u8>>,
+    pub batch_size: usize,
     pub sources: Arc<RouteAddresses>,
     pub routes: Mutex<Routes>,
     gate: Arc<Ingress>,
+    tap: Option<Arc<Tap>>,
     stop: CancellationToken,
 }
 
 impl Drop for Port {
     fn drop(&mut self) {
+        if let Some(tap) = &self.tap {
+            tap.detach(&self.gate);
+        }
         self.stop.cancel();
     }
 }
 
 impl Port {
     pub fn mark(&self, addr: SocketAddr, add: bool) {
-        let count = self.gate.bucket(addr);
+        let count = &self.gate.known[self.gate.index(addr)];
+        Self::adjust(count, add);
+    }
+
+    pub fn checking(&self, addr: SocketAddr, add: bool) {
+        Self::adjust(&self.gate.checking[self.gate.index(addr)], add);
+    }
+
+    fn adjust(count: &AtomicUsize, add: bool) {
         if add {
             count.fetch_add(1, Relaxed);
         } else {
@@ -188,9 +312,12 @@ impl Port {
         run: &Arc<super::driver::Run>,
     ) -> Arc<Self> {
         let (regular, mut rx) = mpsc::channel(4096);
+        let (setup, mut connecting) = mpsc::channel(256);
         let (strangers, mut low) = mpsc::channel(256);
         let gate = Arc::new(Ingress {
             budget: run.signal.budget.clone(),
+            setup,
+            checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             key: RandomState::new(),
             known: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             regular,
@@ -200,13 +327,22 @@ impl Port {
         let stop = run.stop.child_token();
         let port = Arc::new(Self {
             socket: socket.clone(),
+            batch: Mutex::default(),
+            // A shared socket's single poll_send_ready waker belongs to
+            // its uTP/DHT owner. Use independent send futures there.
+            batch_size: if shared.is_some() {
+                1
+            } else {
+                socket.send_many_most().clamp(1, 16)
+            },
             sources: sources.clone(),
             routes: Mutex::default(),
             gate: gate.clone(),
+            tap: shared.map(|s| s.tap.clone()),
             stop: stop.clone(),
         });
         if let Some(shared) = shared {
-            *shared.tap.0.write() = Arc::downgrade(&gate);
+            shared.tap.attach(&gate);
         } else {
             let reader = socket.clone();
             let cancelled = stop.clone();
@@ -214,12 +350,13 @@ impl Port {
             let primary = run.main.get().is_none();
             tokio::spawn(async move {
                 let mut buf = [0; 1501];
+                let mut batches = Batches::default();
                 loop {
                     tokio::select! {
                         biased;
                         _=cancelled.cancelled()=>break,
                         msg=reader.recv_from(&mut buf)=>match msg {
-                            Ok((n,addr)) if n>0 && n<=1500 && matches!(buf[0],0|1|20..=26)=>gate.take(&buf[..n],&[],addr),
+                            Ok((n,addr)) if n>0 && n<=1500 && matches!(buf[0],0|1|20..=26)=>gate.take(&mut batches,&buf[..n],&[],addr),
                             Ok(_)=>{},
                             Err(_)=>{
                                 if primary {
@@ -235,6 +372,7 @@ impl Port {
         let weak = Arc::downgrade(&port);
         let session = run.session.clone();
         let signal = run.signal.clone();
+        let turns = run.packets.clone();
         let done = stop.clone();
         tokio::spawn(async move {
             loop {
@@ -242,11 +380,16 @@ impl Port {
                     biased;
                     _=done.cancelled()=>break,
                     Some(p)=rx.recv()=>p,
+                    Some(p)=connecting.recv()=>p,
                     Some(p)=low.recv()=>p,
                     else=>break,
                 };
+                turns.take().await;
+                if done.is_cancelled() {
+                    break;
+                }
                 let Some(port) = weak.upgrade() else { break };
-                if !port.dispatch(packet, &signal, &session).await {
+                if !port.dispatch(packet, &signal, &session) {
                     port.gate.metrics.drop_packet()
                 }
             }
@@ -266,7 +409,27 @@ impl Port {
         self.stop.cancelled()
     }
 
-    async fn dispatch(&self, p: Packet, signal: &Signalling, session: &Weak<Session>) -> bool {
+    // Consent, data and early replies use the same routed socket and
+    // traffic class. Treat backpressure as datagram loss, so neither a
+    // peer timer nor the entire dispatch loop waits for writability.
+    pub fn send(&self, bytes: &[u8], addr: SocketAddr) -> io::Result<()> {
+        use futures::FutureExt;
+        match self.socket.send_to(bytes, addr).now_or_never() {
+            Some(Ok(n)) if n == bytes.len() => return Ok(()),
+            Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
+            _ => self.gate.metrics.drop_packet(),
+        }
+        Ok(())
+    }
+
+    pub fn send_batch(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<()> {
+        for _ in 0..unsent(&*self.socket, bytes, parts)? {
+            self.gate.metrics.drop_packet();
+        }
+        Ok(())
+    }
+
+    fn dispatch(&self, p: Packet, signal: &Signalling, session: &Weak<Session>) -> bool {
         let from = p.from;
         if p.bytes[0] == 1 && self.sources.receive(from, &p.bytes) {
             return true;
@@ -296,9 +459,22 @@ impl Port {
         };
         let mut reply = Vec::new();
         if signal.early(user, &p.bytes, addr, &mut reply) && !reply.is_empty() {
-            return self.socket.send_to(&reply, from).await.is_ok();
+            return self.send(&reply, from).is_ok();
         }
         false
+    }
+}
+
+fn unsent(
+    socket: &dyn DatagramSocket,
+    bytes: &[u8],
+    parts: &[(usize, SocketAddr)],
+) -> io::Result<usize> {
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    match socket.poll_send_many(&mut cx, bytes, parts) {
+        Poll::Ready(Ok(n)) => Ok(parts.len().saturating_sub(n)),
+        Poll::Ready(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
+        _ => Ok(parts.len()),
     }
 }
 
@@ -307,12 +483,164 @@ mod tests {
     use super::*;
 
     #[test]
+    fn partial_batch_and_pending_socket_count_only_unsent_datagrams() {
+        struct Socket(AtomicUsize);
+        impl DatagramSocket for Socket {
+            fn bind_addr(&self) -> SocketAddr {
+                ([11, 0, 1, 1], 5000).into()
+            }
+            fn recv_from<'a>(
+                &'a self,
+                _: &'a mut [u8],
+            ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+                unreachable!()
+            }
+            fn send_to<'a>(
+                &'a self,
+                _: &'a [u8],
+                _: SocketAddr,
+            ) -> BoxFuture<'a, io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_send_to(
+                &self,
+                _: &mut Context<'_>,
+                _: &[u8],
+                _: SocketAddr,
+            ) -> Poll<io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_send_many(
+                &self,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+                parts: &[(usize, SocketAddr)],
+            ) -> Poll<io::Result<usize>> {
+                assert_eq!(bytes, [1, 2, 3]);
+                assert_eq!(parts, [(2, self.bind_addr()), (1, self.bind_addr())]);
+                match self.0.fetch_add(1, Relaxed) {
+                    0 => Poll::Ready(Ok(1)),
+                    1 => Poll::Pending,
+                    _ => panic!("retried a datagram"),
+                }
+            }
+        }
+        let socket = Socket(AtomicUsize::new(0));
+        let parts = [(2, socket.bind_addr()), (1, socket.bind_addr())];
+        assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 1);
+        assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 2);
+    }
+
+    #[test]
+    fn full_checklist_retires_only_the_ice_eviction_and_keeps_the_selected_path() {
+        let address = |port| SocketAddr::from(([11, 0, 1, 1], port));
+        let dest = Destination {
+            hash: Id20::new([1; 20]),
+            peer: Id20::new([2; 20]),
+            ours: true,
+            stop: CancellationToken::new(),
+            tx: mpsc::channel(1).0,
+        };
+        let mut routes = Routes::default();
+        let mut held = Vec::new();
+        for port in 5001..=5016 {
+            assert!(routes.reserve(address(port), &dest, &mut held, |_| true, |_, _| {}));
+        }
+        for port in 5017..=5050 {
+            let new = address(port);
+            let retired = address(port - 1);
+            assert!(!routes.reserve(new, &dest, &mut held, |a| a != new, |_, _| {}));
+            assert!(routes.reserve(new, &dest, &mut held, |a| a != retired, |_, _| {}));
+            assert!(routes.addresses.contains_key(&address(5001)));
+            assert!(!routes.addresses.contains_key(&retired));
+            assert!(routes.addresses.contains_key(&new));
+            assert_eq!(routes.addresses.len(), 16);
+        }
+    }
+
+    fn known_ingress(from: SocketAddr) -> (Arc<Ingress>, mpsc::Receiver<Packet>) {
+        let (regular, high) = mpsc::channel(16);
+        let gate = Arc::new(Ingress {
+            budget: Default::default(),
+            setup: mpsc::channel(1).0,
+            checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
+            key: RandomState::new(),
+            known: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
+            regular,
+            strangers: mpsc::channel(1).0,
+            metrics: Default::default(),
+        });
+        gate.known[gate.index(from)].store(1, Relaxed);
+        (gate, high)
+    }
+
+    #[test]
+    fn replacing_a_reader_releases_its_batches_and_late_detach_keeps_the_new_route() {
+        let from = SocketAddr::from(([11, 0, 1, 1], 5001));
+        let (old, mut first) = known_ingress(from);
+        let (new, mut next) = known_ingress(from);
+        let tap = Tap::default();
+        tap.attach(&old);
+        tap.take(&[23], &[], from);
+        let held = first.try_recv().unwrap();
+        tap.attach(&new);
+        tap.detach(&old);
+        assert!(old.budget.reserve(Class::Packet, 8 << 20).is_none());
+        drop(held);
+        assert!(old.budget.reserve(Class::Packet, 8 << 20).is_some());
+        tap.take(&[23], &[1], from);
+        assert_eq!(next.try_recv().unwrap().bytes[..], [23, 1]);
+        tap.detach(&new);
+        assert!(new.budget.reserve(Class::Packet, 8 << 20).is_some());
+        tap.take(&[23], &[2], from);
+        assert!(next.is_empty() && first.is_empty());
+    }
+
+    #[test]
+    fn shared_reader_reclaims_a_whole_batch_with_the_next_still_in_flight() {
+        let from = SocketAddr::from(([11, 0, 1, 1], 5001));
+        let (gate, mut high) = known_ingress(from);
+        let tap = Tap::default();
+        tap.attach(&gate);
+        let burst = |start| {
+            for seq in start..start + 8 {
+                tap.take(&[23, seq], &[seq; 1498], from);
+            }
+        };
+        let mut receive = |start| {
+            std::array::from_fn::<_, 8, _>(|i| {
+                let packet = high.try_recv().unwrap();
+                let seq = start + u8::try_from(i).unwrap();
+                assert_eq!(packet.from, from);
+                assert_eq!(packet.bytes[0], 23);
+                assert_eq!(packet.bytes[1..], [seq; 1499]);
+                packet
+            })
+        };
+        burst(0);
+        burst(8);
+        let first = receive(0);
+        let charge = Arc::downgrade(&first[0]._space);
+        drop(first);
+        burst(16);
+        let second = receive(8);
+        let third = receive(16);
+        let reclaimed = charge.upgrade().expect("the first batch was recycled");
+        assert!(third.iter().all(|p| Arc::ptr_eq(&p._space, &reclaimed)));
+        assert!(!Arc::ptr_eq(&second[0]._space, &reclaimed));
+    }
+
+    #[test]
     fn stranger_burst_cannot_take_the_last_known_packet_or_its_budget() {
         let (regular, mut high) = mpsc::channel(1);
+        let (setup, mut connecting) = mpsc::channel(1);
         let (strangers, mut low) = mpsc::channel(256);
         let budget = Arc::new(Budget::default());
+        let mut batches = Batches::default();
         let gate = Ingress {
             budget: budget.clone(),
+            setup,
+            checking: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             key: RandomState::new(),
             known: Box::new(std::array::from_fn(|_| AtomicUsize::new(0))),
             regular,
@@ -321,14 +649,17 @@ mod tests {
         };
         let from = SocketAddr::from(([11, 0, 1, 1], 5001));
         for _ in 0..4096 {
-            gate.take(&[22; 16], &[0; 1484], from)
+            gate.take(&mut batches, &[22; 16], &[0; 1484], from)
         }
         assert_eq!(low.len(), 256);
+        gate.checking[gate.index(from)].fetch_add(1, Relaxed);
+        gate.take(&mut batches, &[22; 16], &[], from);
+        assert_eq!(connecting.try_recv().unwrap().bytes.len(), 16);
         assert!(high.is_empty());
         let remaining = (8 << 20) - 256 * (1500 + 64);
         let held = budget.reserve(Class::Packet, remaining - 1564).unwrap();
-        gate.bucket(from).fetch_add(1, Relaxed);
-        gate.take(&[23; 16], &[1; 1484], from);
+        gate.known[gate.index(from)].fetch_add(1, Relaxed);
+        gate.take(&mut batches, &[23; 16], &[1; 1484], from);
         assert!(budget.reserve(Class::Packet, 1).is_none());
         let packet = high.try_recv().unwrap();
         assert_eq!(packet.bytes[16], 1);
@@ -336,5 +667,15 @@ mod tests {
         drop((held, packet));
         while low.try_recv().is_ok() {}
         assert!(budget.reserve(Class::Packet, 8 << 20).is_some());
+        // Eight slices and then a full reclaim, with only one slab charged.
+        for _ in 0..16 {
+            gate.take(&mut batches, &[23; 16], &[1; 1484], from);
+            assert_eq!(high.try_recv().unwrap().bytes.len(), 1500);
+            assert!(
+                budget
+                    .reserve(Class::Packet, (8 << 20) - 8 * 1564)
+                    .is_some()
+            );
+        }
     }
 }

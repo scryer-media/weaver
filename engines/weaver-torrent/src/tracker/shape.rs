@@ -27,8 +27,6 @@ pub struct AnnounceShape {
     pub(crate) headers: &'static [Header],
     /// Whether header names go out with each word capitalised.
     pub(crate) title_case: bool,
-    /// Include the tracker key and per-start corrupt bytes in WebSocket announces.
-    pub(crate) keyed_websocket: bool,
     /// Whether a torrent that has every piece it wants and is not a seed
     /// says `paused` to a tracker not yet told `started`, in place of it.
     pub(crate) paused_first: bool,
@@ -143,7 +141,6 @@ impl AnnounceShape {
         own_query: OwnQuery::Last,
         headers: &[Header::UserAgent],
         title_case: false,
-        keyed_websocket: false,
         paused_first: false,
     };
 
