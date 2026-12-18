@@ -1067,11 +1067,6 @@ fn job_tags(inner: &Inner, id: u64) -> Vec<String> {
         })
 }
 
-// What sealing adds to a .torrent: its prefix, a 12-byte nonce and a
-// 16-byte tag.
-const SEALED_EXTRA: u64 =
-    weaver_server_db::persistence::encryption::ENCRYPTED_BYTES_PREFIX.len() as u64 + 12 + 16;
-
 // The .torrent a job made, as it is kept: sealed with the instance key, as
 // its tracker and web seed URLs may carry a passkey. Without a kept key
 // one that lists no such URL holds no secret and is kept as made; one that
@@ -1105,21 +1100,27 @@ pub enum MadeUnreadable {
     Refused(String),
 }
 
-// A made .torrent, read whole, checked against the length and hash its job
-// recorded, and opened with the instance key: what its downloads serve.
+// A made .torrent, read whole, checked against the hash its job recorded,
+// opened with the instance key, and checked against the length its job
+// recorded: what its downloads serve. The hash is of the file as kept, the
+// length of the .torrent inside it.
 pub fn read_made_torrent(db: &Database, made: &MadeTorrent) -> Result<Vec<u8>, MadeUnreadable> {
-    if made.len > MAX_TORRENT_FILE_BYTES as u64 + SEALED_EXTRA {
+    let changed = || MadeUnreadable::Refused("it changed since it was made".to_owned());
+    if made.len > MAX_TORRENT_FILE_BYTES as u64 {
         return Err(MadeUnreadable::Refused(
             "its recorded length is over the bound".to_owned(),
         ));
     }
     let stored = std::fs::read(&made.path)?;
-    if stored.len() as u64 != made.len || *blake3::hash(&stored).as_bytes() != made.blake3 {
-        return Err(MadeUnreadable::Refused(
-            "it changed since it was made".to_owned(),
-        ));
+    if *blake3::hash(&stored).as_bytes() != made.blake3 {
+        return Err(changed());
     }
-    sealed::open_metainfo(db.encryption_key(), stored).map_err(MadeUnreadable::Refused)
+    let opened =
+        sealed::open_metainfo(db.encryption_key(), stored).map_err(MadeUnreadable::Refused)?;
+    if opened.len() as u64 != made.len {
+        return Err(changed());
+    }
+    Ok(opened)
 }
 
 fn settle(
@@ -1526,7 +1527,9 @@ fn write_end(
         std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
         weaver_server_posting::write_atomic(&(inner.env.data_dir)(), &path, &stored)
     });
-    let (path, len, blake3) = match written {
+    // The length recorded is the .torrent's, not the sealed file's.
+    let len = made.bytes.len() as u64;
+    let (path, _, blake3) = match written {
         Ok(written) => written,
         Err(error) => {
             let failure = (

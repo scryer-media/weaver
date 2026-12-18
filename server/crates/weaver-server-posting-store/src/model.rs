@@ -331,7 +331,9 @@ pub struct TorrentTexts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MadeTorrent {
     pub path: String,
+    // The .torrent's length. The file at `path` may be sealed and longer.
     pub len: u64,
+    // The hash of the file at `path`, as kept.
     pub blake3: [u8; 32],
     pub info_hash_v1: Option<[u8; 20]>,
     pub info_hash_v2: Option<[u8; 32]>,
