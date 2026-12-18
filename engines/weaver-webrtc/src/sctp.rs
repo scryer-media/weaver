@@ -240,6 +240,9 @@ impl Association {
     }
 
     pub fn read(&mut self) -> Option<Bytes> {
+        if !self.channel.open {
+            return None;
+        }
         self.rx.read()
     }
 

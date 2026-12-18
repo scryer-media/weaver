@@ -154,8 +154,15 @@ impl Channel {
                 self.open = true;
                 Ok(Action::Accept)
             }
-            BINARY | BINARY_PARTIAL if self.open => Ok(Action::Deliver),
-            EMPTY_BINARY if self.open && begin && end && data.bytes.len() == 1 => Ok(Action::Wait),
+            // Firefox can send its first ordered binary messages on our
+            // stream before its DCEP ACK. Charge the normal receive window.
+            // Association::read keeps them hidden until a valid ACK.
+            BINARY | BINARY_PARTIAL if self.open || self.offerer => Ok(Action::Deliver),
+            EMPTY_BINARY
+                if (self.open || self.offerer) && begin && end && data.bytes.len() == 1 =>
+            {
+                Ok(Action::Wait)
+            }
             51 | 54 | 56 => Err(Reason::Text),
             _ => Err(Reason::Channel),
         }

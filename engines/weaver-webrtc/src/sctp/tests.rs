@@ -54,6 +54,61 @@ fn transfer(a: &mut Association, b: &mut Association, now: Instant) -> Vec<u8> {
 }
 
 #[test]
+fn firefox_binary_before_channel_ack_waits_for_confirmation() {
+    let now = Instant::now();
+    let greeting = Data {
+        sid: 1,
+        ssn: 0,
+        tsn: Tsn(1),
+        ppid: 53,
+        flags: BEGIN | END,
+        bytes: &[19; 68],
+    };
+    for ack in [channel::ACK, &[2, 1]] {
+        let mut a = Association::new(config(true, false), now).unwrap();
+        a.establish().unwrap();
+        let window = a.rx.advertise();
+        let mut expected = Vec::new();
+        // Firefox's ondatachannel handler sent the handshake, bitfield
+        // and unchoke before the browser sent its ordered DCEP ACK.
+        for (ssn, bytes) in [(0, greeting.bytes), (1, &[5; 8]), (2, &[1; 5])] {
+            a.data(
+                Data {
+                    ssn,
+                    tsn: Tsn(u32::from(ssn) + 1),
+                    bytes,
+                    ..greeting
+                },
+                now,
+            )
+            .unwrap();
+            expected.extend_from_slice(bytes);
+            assert_eq!(a.state(), State::Opening);
+            assert_eq!(a.rx.advertise(), window - expected.len());
+            assert!(a.read().is_none());
+        }
+        let result = a.data(
+            Data {
+                ssn: 3,
+                tsn: Tsn(4),
+                ppid: 50,
+                bytes: ack,
+                ..greeting
+            },
+            now,
+        );
+        if ack == channel::ACK {
+            result.unwrap();
+            assert_eq!(a.state(), State::Open);
+            assert_eq!(a.read().unwrap().as_ref(), expected);
+        } else {
+            assert_eq!(result, Err(Reason::Channel));
+        }
+        assert!(a.read().is_none());
+    }
+}
+
+#[test]
 fn pion_padded_channel_ack() {
     for (bytes, accepted) in [
         (b"\x02\0\0\0".as_slice(), true),
