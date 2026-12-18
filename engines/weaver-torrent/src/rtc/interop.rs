@@ -484,16 +484,90 @@ impl Wire {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measure driver wakeups across real consent exchanges"]
 async fn idle_driver_unparks() {
+    // The optional parent samples just this test process. Acknowledge both
+    // boundaries so neither startup nor teardown can enter the interval.
+    async fn boundary(marker: &'static str) {
+        if std::env::var_os("RTC_IDLE_SAMPLE").is_some() {
+            tokio::task::spawn_blocking(move || {
+                eprintln!("{marker}");
+                let mut ack = String::new();
+                std::io::stdin().read_line(&mut ack).unwrap();
+                assert_eq!(ack.trim(), marker);
+            })
+            .await
+            .unwrap();
+        }
+    }
+
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let (events, mut rx) = mpsc::channel(512);
     let mut wire = Wire::new(None);
     Arc::get_mut(&mut wire).unwrap().observation = Some(events);
-    let a = session(&left, &wire, 1, Mode::Shared).await;
-    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let tcp = std::env::var("RTC_IDLE_SAMPLE").as_deref() == Ok("tcp");
+    let open = async |dir: &TempDir, id| {
+        if !tcp {
+            return session(dir, &wire, id, Mode::Shared).await;
+        }
+        Session::new_with_opts(
+            dir.path().into(),
+            SessionOptions {
+                webrtc: true,
+                stun_server: String::new(),
+                encryption: EncryptionPolicy::Require,
+                identity: Some(crate::Identity {
+                    peer_id: Id20::new([id; 20]),
+                    ..Default::default()
+                }),
+                connect: Some(crate::ConnectionOptions {
+                    enable_utp: Some(false),
+                    ..Default::default()
+                }),
+                ..isolated_session_opts(true)
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let a = open(&left, 1).await;
+    let b = open(&right, 2).await;
     // Two downloaders with nothing to trade keep the channel idle.
     let torrent = TestTorrent::new("idle", 65536, 16384).await.unwrap();
     let one = add(&a, &torrent, &MemoryStorageFactory::default()).await;
-    let _two = add(&b, &torrent, &MemoryStorageFactory::default()).await;
+    let two = add(&b, &torrent, &MemoryStorageFactory::default()).await;
+    let samples = || a.rate_tick.samples() + b.rate_tick.samples();
+    if tcp {
+        let addr = b.listen_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        one.live()
+            .unwrap()
+            .add_peer(addr, crate::PeerSourceFlag::Tracker);
+        let connected = || {
+            [&one, &two].iter().all(|h| {
+                h.peers()
+                    .iter()
+                    .any(|peer| peer.connection == crate::ConnectionKind::Tcp)
+            })
+        };
+        while !connected() {
+            tokio::task::yield_now().await;
+        }
+        boundary("RTC_IDLE_TCP").await;
+        let before = samples();
+        boundary("RTC_IDLE_TCP_END").await;
+        assert!(connected());
+        eprintln!("TCP peer rate samples {}", samples() - before);
+        a.stop().await;
+        b.stop().await;
+        return;
+    }
+    if std::env::var("RTC_IDLE_SAMPLE").as_deref() == Ok("control") {
+        // Same sessions, torrent and listeners, without an RTC exchange.
+        boundary("RTC_IDLE_CONTROL").await;
+        assert!(wire.sent.lock().is_empty());
+        a.stop().await;
+        b.stop().await;
+        return;
+    }
     exchange(&a, &b, one.info_hash(), false, None)
         .await
         .unwrap();
@@ -523,16 +597,19 @@ async fn idle_driver_unparks() {
                 .iter()
                 .all(|session| session.webrtc_metrics().contains(&("connections_open", 1)))
         {
-            start = Some((std::time::Instant::now(), sample()));
+            boundary("RTC_IDLE_START").await;
+            start = Some((std::time::Instant::now(), sample(), samples()));
             responses = [0; 2];
         }
     }
-    let (at, before) = start.unwrap();
+    let (at, before, ticks) = start.unwrap();
     let after = sample();
+    let elapsed = at.elapsed();
+    eprintln!("RTC peer rate samples {}", samples() - ticks);
+    boundary("RTC_IDLE_END").await;
     let unparks = [after[0] - before[0], after[1] - before[1]];
     eprintln!(
-        "idle {:?}, STUN responses {responses:?}, application packets {application}, runtime unparks {unparks:?}",
-        at.elapsed()
+        "idle {elapsed:?}, STUN responses {responses:?}, application packets {application}, runtime unparks {unparks:?}"
     );
     a.stop().await;
     b.stop().await;
