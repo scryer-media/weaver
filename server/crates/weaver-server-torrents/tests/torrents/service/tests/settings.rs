@@ -1315,9 +1315,32 @@ async fn empty_seeding_terms_inherit_the_chain() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_support_respects_the_attached_routes_udp_capability() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let job = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(announcing(
+            &plain("stream", 4),
+            "wss://tracker.invalid/announce",
+        ))))
+        .await
+        .unwrap();
+    let report = rig.service.support(job).await.unwrap();
+    assert!(report.in_session);
+    assert!(!report.webrtc);
+    rig.service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
     let rig = rig(set_clock());
-    on_loopback(&rig.routes);
+    unbound_leg(&rig.routes);
     rig.service.open().await.unwrap();
     let job = rig
         .service
@@ -1358,6 +1381,7 @@ async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
         let current = session_of(&rig.service, job).await;
         assert!(!Arc::ptr_eq(&previous, &current));
         assert_eq!(!current.webrtc_metrics().is_empty(), enabled);
+        assert_eq!(rig.service.support(job).await.unwrap().webrtc, enabled);
         assert!(!rig.service.analysis_webrtc(&matched));
         assert_eq!(rig.service.analysis_webrtc(&other), enabled);
         previous = current;

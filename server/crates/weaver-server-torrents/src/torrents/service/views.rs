@@ -1414,6 +1414,7 @@ impl TorrentService {
             let support = TorrentSupport {
                 view: self.view(&settings, torrent, now),
                 webrtc: !torrent.record.i2p
+                    && attached.is_some_and(|a| a.session.webrtc_available())
                     && !super::PeerTerms::of(&settings, torrent.rule(&self.rules())).disable_webrtc,
                 metainfo: torrent.record.metainfo.clone(),
                 counters: reading.counters,

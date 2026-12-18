@@ -31,6 +31,11 @@ use super::{
 };
 
 impl Session {
+    /// Whether this route has an endpoint for WebRTC peers.
+    pub fn webrtc_available(&self) -> bool {
+        self.rtc.is_some()
+    }
+
     /// Route-local counters and gauges with a fixed vocabulary and no peer identifiers.
     pub fn webrtc_metrics(&self) -> Vec<(&'static str, u64)> {
         self.webrtc_snapshot()
