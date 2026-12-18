@@ -1537,10 +1537,36 @@ impl Recovery for Par2 {
         self.bind_hashers();
     }
 
-    // The claims and what the object was shown stood for the old
-    // namespace as of its generations: the next bind visits every posting
-    // of the new one.
+    // Everything kept of the old namespace, its members and its
+    // generations, goes: each set's members, unnamed members and last
+    // repair, the evidence fed and folded, what covers and holds each
+    // member, the members given up, the fronts hashed, the refusals, and
+    // the hashers. The next bind visits every posting of the new one and
+    // binds every set again.
     fn rehomed(&mut self) {
+        for state in self.sets.values_mut() {
+            state.rehomed();
+        }
+        self.grid = Grid::default();
+        self.lengths.clear();
+        self.evidence.clear();
+        self.covered.clear();
+        self.covered.hashing.clear();
+        self.renamed_from.clear();
+        self.newly.clear();
+        self.binding.clear();
+        self.holding.clear();
+        self.holders.clear();
+        self.held_by.clear();
+        self.verified.clear();
+        self.unmatched.clear();
+        self.given_up.clear();
+        self.fronts.clear();
+        let keys = self.sets.keys().copied();
+        self.rebound.extend(keys.clone());
+        self.disturbed.extend(keys.clone());
+        self.relast.extend(keys);
+        self.hashers.rehomed();
         self.claims.stale();
         self.shown.rehomed();
     }

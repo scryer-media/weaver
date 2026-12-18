@@ -1113,11 +1113,33 @@ impl Recovery for Par3 {
         self.bind_changed(namespace, renamed);
     }
 
-    // What the binds kept was of the old namespace, its members and its
-    // generations: the next bind is whole, as a new object's is.
+    // Everything kept of the old namespace, its members and its
+    // generations, goes: what is bound and covered, the unnamed and
+    // identified members, the rulings over the members bound then, the
+    // evidence fed, the refusals and what they counted, and the hashers.
+    // The next bind is whole, as a new object's is.
     fn rehomed(&mut self) {
-        self.binding = binding::Binding::default();
+        if !self.covered.is_empty() {
+            self.covered_changes += 1;
+        }
+        if !self.bound.is_empty() {
+            self.last = None;
+            self.ruled.clear();
+        }
+        self.bound.clear();
+        self.covered.clear();
+        self.bound_by.clear();
+        self.newly.clear();
+        self.unnamed.clear();
+        self.identified.clear();
+        self.settled.clear();
+        self.input = crate::grid::Grid::default();
         self.shown.rehomed();
+        self.refused_blocks = 0;
+        self.refused_rows = 0;
+        self.cohorts = 1;
+        self.hashers.rehomed();
+        self.binding = binding::Binding::default();
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {

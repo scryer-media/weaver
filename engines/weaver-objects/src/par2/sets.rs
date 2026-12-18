@@ -809,6 +809,18 @@ impl SetState {
         })
     }
 
+    // The object is bound in another namespace: the set binds none of the
+    // old one's members, holds none unnamed, and its last repair, over the
+    // members bound then, goes.
+    pub(super) fn rehomed(&mut self) {
+        self.members.clear();
+        self.unnamed.clear();
+        self.last = None;
+        self.by_member.clear();
+        self.free = free_of(&self.protected, &self.members);
+        self.unfolded.clear();
+    }
+
     // The members a checkpoint recorded, as a binding with no unnamed member
     // binds them.
     pub(super) fn restore_members(&mut self, members: BTreeMap<FileId, MemberId>) {

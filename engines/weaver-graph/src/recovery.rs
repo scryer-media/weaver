@@ -308,10 +308,11 @@ pub trait Recovery {
     // its members when it was made has nothing to match.
     fn bind(&mut self, _namespace: &mut Namespace, _renamed: &mut Vec<MemberId>) {}
 
-    // The object is bound in another namespace from now on
-    // (`Tree::move_recovery`). A namespace's generations count its own
-    // marks only, so what the object kept against the old one's says
-    // nothing of the new one: its next `bind` reads the new one whole.
+    // The object is bound in another namespace from now on: it moved into
+    // one below, or the one it moved into went. The new namespace counts
+    // its own generations and numbers its own members, so nothing the
+    // object kept of the old one's says anything of the new one's: it
+    // drops all of it, and its next `bind` reads the new one whole.
     fn rehomed(&mut self) {}
 
     // The members the last `bind` came to cover that it did not cover as it

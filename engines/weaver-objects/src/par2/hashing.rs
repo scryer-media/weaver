@@ -389,6 +389,20 @@ impl Hashers {
         true
     }
 
+    // The object is bound in another namespace: every check and every kept
+    // ruling was of the old one's members.
+    pub(super) fn rehomed(&mut self) {
+        if !self.members.is_empty() {
+            self.version += 1;
+        }
+        self.members.clear();
+        self.by_key.clear();
+        self.by_held.clear();
+        self.held = 0;
+        self.pending.clear();
+        self.restored.clear();
+    }
+
     fn forget(&mut self, member: MemberId) -> bool {
         let Some(checked) = self.members.remove(&member) else {
             return false;
