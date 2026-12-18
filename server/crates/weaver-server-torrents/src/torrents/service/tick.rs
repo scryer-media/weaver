@@ -598,7 +598,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let settings = self.settings();
         let rules = self.rules();
-        let outdated = self.inner.sessions.outdated().await;
+        let mut outdated = self.inner.sessions.outdated().await;
         let running = self.inner.sessions.running().await;
         let mut reattach = Vec::new();
         let mut down = BTreeMap::new();
@@ -616,6 +616,20 @@ impl TorrentService {
         let mut claims = Vec::new();
         let saves = {
             let mut live = self.inner.live.lock().await;
+            // A settings change may replace a session only once every
+            // attached torrent can hand over. Otherwise shutdown would
+            // send a spurious stopped for one still writing its intent.
+            // Revoked legs were already silenced by `outdated`.
+            if !outdated.is_empty() {
+                for torrent in live.values() {
+                    if torrent.attached.is_some()
+                        && let Some(key) = torrent.route.key()
+                        && torrent.unlocked.before_an_edit().is_some()
+                    {
+                        outdated.remove(key);
+                    }
+                }
+            }
             // A torrent placed on a pool member this pass counts there for
             // the next one placed.
             let mut load = load_of(live.values());

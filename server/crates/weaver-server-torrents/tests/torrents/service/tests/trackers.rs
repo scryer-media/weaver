@@ -1949,6 +1949,63 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
+    let (url, mut announces) = heard_tracker(&[]).await;
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("active", 3)))
+        })
+        .await
+        .unwrap();
+    tracked(&rig.service, job, &url).await;
+    rig.service.resume(job).await.unwrap();
+    let started = next_event(&mut announces).await;
+    assert_eq!(started.event.as_deref(), Some("started"));
+    announces_answered(&rig.service, job).await;
+
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let key = rig.routes.plan(TorrentScope::Default).key;
+    assert!(rig.service.inner.sessions.outdated().await.contains(&key));
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.intents.set(reached, released);
+    let service = rig.service.clone();
+    let resume = tokio::spawn(async move {
+        service
+            .act_many(vec![(job, crate::jobs::handle::QueueAction::Resume)])
+            .await
+    });
+    at.await.unwrap();
+    rig.service.follow_routes().await;
+    assert!(
+        rig.service
+            .inner
+            .sessions
+            .running()
+            .await
+            .contains_key(&key),
+        "the old session closed before the running torrent could hand over"
+    );
+    go_on.send(()).unwrap();
+    assert!(matches!(resume.await.unwrap().get(&job), Some(Ok(()))));
+    rig.service.follow_routes().await;
+    let next = announces.recv().await.unwrap();
+    assert_eq!(next.event, None);
+    assert_eq!(next.identity(), started.identity());
+    rig.service.stop().await;
+}
+
 // A torrent whose route changes while its old leg stands goes on over the
 // new one as the same torrent: no `stopped` over the old leg, no `started`
 // again over the new one, and its counters go on from where they were: the
