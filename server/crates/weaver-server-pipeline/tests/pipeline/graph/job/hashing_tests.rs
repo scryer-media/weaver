@@ -19,7 +19,9 @@ use crate::pipeline::graph::engine::{DecodePool, RunMail, Runs};
 use crate::pipeline::graph::namespace::NamespaceWriter;
 use crate::pipeline::graph::root::tests::{decoded, file};
 use crate::pipeline::graph::status::RepairSlots;
-use crate::pipeline::tests::engines::harness::{ARTICLE, Post, par3_set, payload};
+use crate::pipeline::tests::engines::harness::{
+    ARTICLE, Post, par2_set_indexed, par3_set, payload,
+};
 use weaver_server_disk::operations::disk::CapacityReader;
 
 // Two plain files, each with a PAR3 set of its own, which the root's one
@@ -65,10 +67,20 @@ fn intake(job: &mut GraphJob, volume: u32, post: &Post) {
     }
 }
 
+// The same, `a.bin`'s set a PAR2 one carrying its BLAKE3 index when
+// `par2`: the root then holds a PAR2 object and a PAR3 one.
 fn two() -> Two {
+    with(false)
+}
+
+fn with(par2: bool) -> Two {
     let a = payload(3 * ARTICLE, 61);
     let b = payload(3 * ARTICLE, 62);
-    let a_set = par3_set("a", &[("a.bin", &a)], 1);
+    let a_set = if par2 {
+        par2_set_indexed("a", &[("a.bin", &a)], ARTICLE as u64, 1)
+    } else {
+        par3_set("a", &[("a.bin", &a)], 1)
+    };
     let b_set = par3_set("b", &[("b.bin", &b)], 1);
     let [a_index, ..] = <[Post; 2]>::try_from(a_set).ok().unwrap();
     let [b_index, ..] = <[Post; 2]>::try_from(b_set).ok().unwrap();
@@ -110,6 +122,23 @@ fn set_of(job: &GraphJob, file: u32) -> NodeId {
     assert_eq!(hashers.len(), 1);
     assert_eq!(hashers[0].1, MemberId(file));
     hashers[0].0
+}
+
+// A set that comes to hash its members makes their entries and leaves the
+// entries of every other set as they were.
+#[test]
+fn a_set_that_moves_replaces_only_its_own_entries() {
+    let Two {
+        mut job, indexes, ..
+    } = with(true);
+    intake(&mut job, A_INDEX, &indexes[0]);
+    let a = job.hashers_of(A).expect("the PAR2 set hashes a.bin");
+    assert!(job.hashers_of(B).is_none());
+    intake(&mut job, B_INDEX, &indexes[1]);
+    let b = job.hashers_of(B).expect("the PAR3 set hashes b.bin");
+    assert!(Arc::ptr_eq(&a, &job.hashers_of(A).unwrap()));
+    assert_ne!(set_of(&job, A), set_of(&job, B));
+    assert!(Arc::ptr_eq(&b, &job.hashers_of(B).unwrap()));
 }
 
 // A job restored from its checkpoint holds its sets' hashers once their

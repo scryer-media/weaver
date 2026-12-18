@@ -120,7 +120,7 @@ pub fn par2_volumes(base: &str, files: &[(&str, &[u8])], blocks: u32, volumes: u
 // `vol15+16` and `vol31+22`. The index first, the volumes in block order,
 // sliced at `slice` bytes.
 pub fn par2_doubling(base: &str, files: &[(&str, &[u8])], slice: u64, blocks: u32) -> Vec<Post> {
-    par2_created(base, files, slice, blocks, None)
+    par2_created(base, files, slice, blocks, None, false)
 }
 
 // The same, sliced at `slice` bytes rather than ARTICLE.
@@ -131,7 +131,13 @@ pub fn par2_volumes_sliced(
     blocks: u32,
     volumes: u32,
 ) -> Vec<Post> {
-    par2_created(base, files, slice, blocks, Some(volumes))
+    par2_created(base, files, slice, blocks, Some(volumes), false)
+}
+
+// An index and one volume of `blocks` recovery blocks over `files`, sliced
+// at `slice` bytes, each carrying the BLAKE3 index of the set's slices.
+pub fn par2_set_indexed(base: &str, files: &[(&str, &[u8])], slice: u64, blocks: u32) -> Vec<Post> {
+    par2_created(base, files, slice, blocks, Some(1), true)
 }
 
 // The set the creator writes, in `volumes` volumes or, with none, in the
@@ -142,6 +148,7 @@ fn par2_created(
     slice: u64,
     blocks: u32,
     volumes: Option<u32>,
+    indexed: bool,
 ) -> Vec<Post> {
     use par2_rs::create::{BlockSizing, Par2Creator, Par2CreatorOptions, RecoveryAmount};
 
@@ -172,7 +179,12 @@ fn par2_created(
     options.recovery_amount = RecoveryAmount::Count(blocks);
     options.volume_count = volumes;
     let creator = Par2Creator::new(options);
-    let created = creator.create(&creator.plan().unwrap()).unwrap();
+    let plan = creator.plan().unwrap();
+    let created = if indexed {
+        creator.create_blake3(&plan).unwrap().0
+    } else {
+        creator.create(&plan).unwrap()
+    };
     let mut posts: Vec<Post> = created
         .output_paths
         .iter()
