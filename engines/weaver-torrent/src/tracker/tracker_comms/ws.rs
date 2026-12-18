@@ -67,6 +67,19 @@ impl Credentials {
         self.active.lock().disabled
     }
 
+    pub(super) fn settle_start(
+        &self,
+        owner: &Arc<TrackerComms>,
+        url: Url,
+        stats: impl Future<Output = TrackerCommsStats> + Send + 'static,
+    ) {
+        let socket = self.active.lock().sockets.remove(&(owner.info_hash, url));
+        if let Some(socket) = socket.and_then(|weak| weak.upgrade()) {
+            let hold = owner.stopped.hold(owner.peer(), &socket.key.url);
+            socket.leave(owner.clone(), stats, Some(hold));
+        }
+    }
+
     // Freeze membership before extracting the sockets. Never go through
     // the pool to leave a registration: a move must use its original stream.
     pub(super) fn end(&self, runs: &[Arc<TrackerComms>], reason: Unavailable) {
@@ -116,7 +129,7 @@ impl Credentials {
                 if !socket.members.lock().contains(&key.0) {
                     return None;
                 }
-                Some((key, socket.leave(owner.clone(), stats.clone())))
+                Some((key, socket.leave(owner.clone(), stats.clone(), None)))
             })
             .collect::<Vec<_>>();
         first.identity.announcing.closing_sockets(exits.into_iter());
@@ -178,7 +191,13 @@ impl WsProtocol {
             .context("tracker was never started")?;
         let peer = rtc_peer_id(ask.identity.peer_id);
         if event != Some(TrackerRequestEvent::Stopped) {
+            if !ask.owner.list.lock().announcing {
+                return Err(Unavailable::Moved.into());
+            }
             endpoint.prepare(ask.info_hash, peer).await?;
+            if !ask.owner.list.lock().announcing {
+                return Err(Unavailable::Moved.into());
+            }
             if let Some(reason) = credentials.active.lock().disabled {
                 endpoint.end(ask.info_hash);
                 return Err(reason.into());

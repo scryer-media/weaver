@@ -370,17 +370,49 @@ async fn full_budget_reaches_the_row() {
 }
 
 #[tokio::test]
+async fn socket_admission_preserves_signalling_progress() {
+    use super::super::tests::read_request;
+    let token = CancellationToken::new();
+    let endpoint = Endpoint::new(Some(0));
+    // 107 sockets fit in 16 MiB, but the final one would leave less
+    // than the headroom required for even one fresh offer.
+    let budget = endpoint.signalling.budget.clone();
+    let _sockets = budget
+        .reserve(Class::Signalling, 106 * SOCKET_SPACE)
+        .unwrap();
+    let (listener, TrackerTask { mut peers, status }) =
+        start(endpoint, downloading(), &token).await;
+    let rows = tokio::select! {
+        _ = read_request(&listener) => panic!("admitted a socket without signalling room"),
+        rows = table_once(&status, &mut peers, |r| r[0].last.is_some()) => rows,
+    };
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
+    assert!(error.message.contains("budget"), "{error}");
+    let _answer = budget
+        .reserve_with_headroom(Class::Signalling, OUTGOING, SOCKET_SPACE)
+        .unwrap();
+    let _offer = budget
+        .reserve_with_headroom(Class::Signalling, 1024, SOCKET_SPACE)
+        .unwrap();
+    token.cancel();
+}
+
+#[tokio::test]
 async fn concurrent_upgrades_cannot_spend_the_same_read_credit() {
     use super::super::tests::read_request;
 
     let token = CancellationToken::new();
     let endpoint = Endpoint::new(Some(0));
-    // Two writers fit but only one can receive a frame. Hold the first
-    // socket inside the upgrade so neither actor has started reading yet.
+    // Beyond the signalling reserve, two writers fit but only one can
+    // receive a frame. Hold the first socket inside the upgrade so
+    // neither actor has started reading yet.
     let _held = endpoint
         .signalling
         .budget
-        .reserve(Class::Signalling, (16 << 20) - 2 * SOCKET_SPACE + INCOMING)
+        .reserve(
+            Class::Signalling,
+            (16 << 20) - 3 * SOCKET_SPACE - OUTGOING + INCOMING,
+        )
         .unwrap();
     let (first, mut opening) = start(endpoint.clone(), downloading(), &token).await;
     let _pending = tokio::select! {

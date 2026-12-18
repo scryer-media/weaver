@@ -5,6 +5,7 @@ use super::*;
 const SEND_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) fn spawn(
+    tasks: &tokio_util::task::TaskTracker,
     socket: Arc<Socket>,
     route: upgrade::Route,
     budget: Arc<Budget>,
@@ -13,7 +14,7 @@ pub(super) fn spawn(
     regular: mpsc::Receiver<Request>,
 ) {
     let closed = socket.closed.clone().drop_guard();
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let _closed = closed;
         let cancel = socket.cancel.clone();
         let mut actor = Actor {
@@ -183,7 +184,19 @@ impl Actor {
             // its next announce or stop still uses the same connection.
             return Ok(!self.rows.contains_key(&hash) && self.remove(hash));
         };
-        tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
+        let write =
+            tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into())));
+        if stop && let Some(owner) = req.owner.upgrade() {
+            // A departure may have waited for a previous reply on this hash.
+            // Revocation also cuts a blocked write by retiring its stream.
+            tokio::select! {
+                biased;
+                () = owner.stopped.withheld.cancelled() => return Ok(true),
+                result = write => result??,
+            }
+        } else {
+            write.await??;
+        }
         if used > 0
             && let Some(owner) = req.owner.upgrade()
             && let Some(rtc) = owner.status.0.protocols.rtc()
@@ -269,11 +282,9 @@ impl Actor {
                 if answer {
                     endpoint.answered(hash, &self.socket.key.url, signal);
                 } else {
-                    let space = self.budget.reserve_with_headroom(
-                        Class::Signalling,
-                        OUTGOING,
-                        SOCKET_SPACE,
-                    )?;
+                    // Answers are short lived and may spend the headroom
+                    // protected from persistent sockets and offers.
+                    let space = self.budget.reserve(Class::Signalling, OUTGOING)?;
                     let to = signal.peer;
                     let key = self.socket.key.clone();
                     self.preparing.push(
@@ -358,9 +369,11 @@ impl Actor {
     async fn run(&mut self) -> anyhow::Result<()> {
         // Admit reads and writes together before upgrading. Concurrent opens
         // cannot share a frame allowance, even across cancelled partial reads.
+        // Even the last socket must leave room to make offers (which in
+        // turn reserve SOCKET_SPACE) and answer an incoming offer.
         let _space = self
             .budget
-            .reserve(Class::Signalling, SOCKET_SPACE)
+            .reserve_with_headroom(Class::Signalling, SOCKET_SPACE, SOCKET_SPACE + OUTGOING)
             .ok_or(CloseReason::Budget)?;
         let (mut stream, _client) =
             tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.socket.key))

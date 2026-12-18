@@ -1087,10 +1087,17 @@ impl TrackerList {
         // registered on it needs an explicit stop, including one with a
         // periodic request in flight. Its urgent queue takes precedence.
         for entry in &self.entries {
-            if entry.start_sent.any() && entry.tracker.protocol.stop_each_registration() {
+            if !entry.tracker.protocol.stop_each_registration() {
+                continue;
+            }
+            if entry.start_sent.any() {
                 stopping
                     .owed
                     .push((entry.tracker.clone(), entry.start_sent));
+            } else if entry.updating {
+                // The actor may already have accepted the start on the wire,
+                // even when the scheduler has yet to collect its answer.
+                stopping.pending_starts.push(entry.tracker.url.clone());
             }
         }
         for i in self.walk(|e| e.start_sent.any(), |_| true) {
@@ -1117,6 +1124,8 @@ impl TrackerList {
 /// The trackers a run's stop owes `stopped` (see [`TrackerList::stop`]).
 #[derive(Debug, Default)]
 struct Stopping {
+    /// A WebSocket start whose outcome belongs to its original actor.
+    pending_starts: Vec<Url>,
     /// Sent `stopped` now.
     owed: StartedTrackers,
     /// Accepted `started`, and their last announce still waits for its
@@ -2166,7 +2175,7 @@ pub struct StoppedAnnounces {
     run_end: Duration,
     // Set once the address these announces would leave from may no longer
     // carry them: from then on they take no time, so none is sent.
-    withheld: Arc<std::sync::atomic::AtomicBool>,
+    withheld: tokio_util::sync::CancellationToken,
     // Cancelled once the session that shares these settings shuts down:
     // from then on an announce still waiting for its answer when its run
     // stops is dropped, not waited for.
@@ -2300,7 +2309,7 @@ impl StoppedAnnounces {
 
     /// The bound on each `stopped` announce; zero once withheld.
     pub fn timeout(&self) -> Duration {
-        if self.withheld.load(std::sync::atomic::Ordering::Acquire) {
+        if self.withheld.is_cancelled() {
             return Duration::ZERO;
         }
         self.timeout
@@ -2324,8 +2333,7 @@ impl StoppedAnnounces {
 
     /// Sends no `stopped` announce from now on, through any clone.
     pub fn withhold(&self) {
-        self.withheld
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.withheld.cancel();
     }
 
     /// The session is shutting down, through any clone: every announce
@@ -2837,12 +2845,14 @@ impl TrackerComms {
             let mut list = self.list.lock();
             (list.stop(), list.handed_over)
         };
+        // Wait for any synchronous poll to finish publishing its endpoint
+        // claim before revoking it. Later polls observe announcing = false.
+        let in_flight = std::mem::take(&mut *self.in_flight.lock());
         if handed_over {
             self.status.0.signalling.run_stopped.notify_one();
         } else if let Some(endpoint) = self.status.0.protocols.rtc() {
             endpoint.finish(self.info_hash);
         }
-        let in_flight = std::mem::take(&mut *self.in_flight.lock());
         self.publish(Instant::now(), SystemTime::now());
         // Stopped while its session shuts down: the announces in flight are
         // cut now, so the trackers they leave are owed `stopped`.
@@ -2883,12 +2893,15 @@ impl TrackerComms {
         running: RunningGuard,
     ) {
         let Stopping {
+            pending_starts,
             owed: trackers,
             mut waiting,
             out,
         } = stopping;
         let timeout = self.stopped.timeout();
-        if timeout.is_zero() || (trackers.is_empty() && in_flight.is_empty()) {
+        if timeout.is_zero()
+            || (trackers.is_empty() && pending_starts.is_empty() && in_flight.is_empty())
+        {
             return;
         }
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -2910,7 +2923,28 @@ impl TrackerComms {
         let comms = self.clone();
         let run_end = self.stopped.run_end;
         let whole = run_end + timeout;
-        let ended = (!trackers.is_empty()).then(|| comms.stats.run_ended());
+        // A pending start uses the original socket's departure machinery:
+        // only that stream knows whether it received an acknowledgement.
+        let ended = (!trackers.is_empty() || !pending_starts.is_empty()).then(|| {
+            let ended = self.stats.run_ended();
+            let stats = self.stats.clone();
+            let until = Instant::now() + run_end;
+            async move {
+                tokio::time::timeout_at(until, ended)
+                    .await
+                    .unwrap_or_else(|_| stats.get())
+            }
+            .boxed()
+            .shared()
+        });
+        if let Some(ended) = &ended {
+            for url in pending_starts {
+                self.status
+                    .0
+                    .signalling
+                    .settle_start(self, url, ended.clone());
+            }
+        }
         let shutting_down = self.stopped.shutting_down.clone();
         let span = debug_span!(parent: None, "tracker_stopped", info_hash = ?comms.info_hash);
         runtime.spawn(
@@ -2952,17 +2986,7 @@ impl TrackerComms {
                     let Some(ended) = ended else {
                         return;
                     };
-                    // The counters once the run's connections have counted
-                    // what they dropped; within their bound, as they are if
-                    // not.
-                    let stats = match tokio::time::timeout(run_end, ended).await {
-                        Ok(stats) => stats,
-                        Err(_) => {
-                            debug!(?run_end, "the run's connections did not close in time");
-                            comms.stats.get()
-                        }
-                    };
-                    comms.stopped_to(trackers, stats, owed_holds).await;
+                    comms.stopped_to(trackers, ended.await, owed_holds).await;
                 };
                 // The trackers the shutdown cut hear `stopped` as soon as it
                 // does, beside the ones owed it already, so neither waits on

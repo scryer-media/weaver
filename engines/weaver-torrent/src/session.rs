@@ -1287,6 +1287,9 @@ impl Session {
             "stopping the session: closing its trackers and removing its port mappings"
         );
         self.cancellation_token.cancel();
+        if let Some(endpoint) = &self.rtc {
+            endpoint.trackers().pool().shutdown().await;
+        }
         self.tasks.close();
         self.tasks.wait().await;
         info!(?listen, "the session stopped");

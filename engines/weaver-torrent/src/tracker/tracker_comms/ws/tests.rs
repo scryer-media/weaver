@@ -190,6 +190,21 @@ async fn move_preserves_weaver_id_and_waits_for_final_peer_counts() {
 }
 
 #[tokio::test]
+async fn lifecycle_pause_settles_a_start_already_acknowledged_by_the_actor() {
+    move_tracker(Move::Pause).await;
+}
+
+#[tokio::test]
+async fn lifecycle_withholding_revokes_a_queued_departure() {
+    move_tracker(Move::Withheld).await;
+}
+
+#[tokio::test]
+async fn lifecycle_departure_has_separate_peer_and_write_allowances() {
+    move_tracker(Move::SlowDrain).await;
+}
+
+#[tokio::test]
 async fn move_preserves_an_owed_completion() {
     move_tracker(Move::Owed).await;
 }
@@ -279,6 +294,9 @@ async fn offers_leave_room_for_socket_and_message() {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Move {
+    Pause,
+    Withheld,
+    SlowDrain,
     Draining,
     Timeout,
     Encode,
@@ -302,7 +320,11 @@ async fn move_tracker(case: Move) {
     } else {
         identity()
     };
-    let stopped = StoppedAnnounces::default();
+    let stopped = if case == Move::SlowDrain {
+        StoppedAnnounces::new(Duration::from_secs(1))
+    } else {
+        StoppedAnnounces::default()
+    };
     let refuse_offer = Arc::new(Mutex::new(None));
     let route = || {
         TrackerProtocols::new(TrackerNet {
@@ -326,15 +348,16 @@ async fn move_tracker(case: Move) {
     let (waiting, mut draining) = tokio::sync::watch::channel(false);
     let ended = tokio::sync::watch::channel(false).0;
     let start = |protocols, hash, id: &Identity, stats: Arc<ManualStats>, stopped| {
-        let stats: Box<dyn TorrentStatsProvider> = if case == Move::Draining {
-            Box::new(super::super::tests::EndingStats {
-                stats,
-                waiting: waiting.clone(),
-                ended: ended.clone(),
-            })
-        } else {
-            Box::new(stats)
-        };
+        let stats: Box<dyn TorrentStatsProvider> =
+            if matches!(case, Move::Draining | Move::SlowDrain) {
+                Box::new(super::super::tests::EndingStats {
+                    stats,
+                    waiting: waiting.clone(),
+                    ended: ended.clone(),
+                })
+            } else {
+                Box::new(stats)
+            };
         TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes: InfoHashes {
                 v1: Some(Id20::new([hash; 20])),
@@ -417,18 +440,28 @@ async fn move_tracker(case: Move) {
         token.cancel();
         return;
     }
-    if !matches!(case, Move::Pending | Move::Refused | Move::Timeout) {
+    if !matches!(
+        case,
+        Move::Pending | Move::Refused | Move::Timeout | Move::Pause | Move::Withheld
+    ) {
         first.send(ack(&sent)).await.unwrap();
         table_once(&old.status, &mut old.peers, |r| r[0].last.is_some()).await;
     }
     let original = socket_of(&old);
-    let other = if matches!(case, Move::Shared | Move::Timeout | Move::Encode) {
+    let other = if matches!(
+        case,
+        Move::Shared | Move::Timeout | Move::Encode | Move::Pause | Move::SlowDrain
+    ) {
         let mut other = start(
             old_route,
             3,
             &identity(),
             manual(live(9, 33, false)),
-            stopped.clone(),
+            if case == Move::Pause {
+                StoppedAnnounces::default()
+            } else {
+                stopped.clone()
+            },
         );
         let joined = tokio::select! {
             _=other.peers.next()=>panic!("unexpected peer"),
@@ -442,6 +475,26 @@ async fn move_tracker(case: Move) {
     } else {
         None
     };
+    if case == Move::Pause {
+        let (sibling, joined) = other.unwrap();
+        // Flush a marker behind the reply without polling the scheduler.
+        first.send(ack(&sent)).await.unwrap();
+        first.send(Message::Ping(Default::default())).await.unwrap();
+        assert!(matches!(
+            first.next().await.unwrap().unwrap(),
+            Message::Pong(_)
+        ));
+        drop(old);
+        stopped.wait_idle().await;
+        sibling.status.end_rtc_for_ssl();
+        for hash in [&sent["info_hash"], &joined["info_hash"]] {
+            let stop = message(&mut first).await;
+            assert_eq!(stop["event"], "stopped");
+            assert_eq!(stop["info_hash"], *hash);
+        }
+        token.cancel();
+        return;
+    }
     if matches!(case, Move::Timeout | Move::Encode) {
         let owner = old.status.runs()[0].clone();
         let (sibling, joined) = other.unwrap();
@@ -521,13 +574,34 @@ async fn move_tracker(case: Move) {
         assert!(sent["peer_id"].as_str().unwrap().starts_with("-WV"));
         assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
     }
+    if case == Move::SlowDrain {
+        tokio::time::pause();
+    }
     let handed = old.status.hand_over().unwrap();
     id.announcing.hand_over(Default::default(), handed);
     drop(old);
-    if case == Move::Draining {
+    if case == Move::Withheld {
+        first.send(Message::Ping(Default::default())).await.unwrap();
+        assert!(matches!(
+            first.next().await.unwrap().unwrap(),
+            Message::Pong(_)
+        ));
+        stopped.withhold();
+        // A silenced route may already have closed before the ACK arrives.
+        let _ = first.send(ack(&sent)).await;
+        stopped.wait_idle().await;
+        assert!(!matches!(first.next().await, Some(Ok(Message::Text(_)))));
+        token.cancel();
+        return;
+    }
+    if matches!(case, Move::Draining | Move::SlowDrain) {
         tokio::select! {
             ready = draining.wait_for(|waiting| *waiting) => { ready.unwrap(); }
             _ = message(&mut first) => panic!("stopped before peer accounting"),
+        }
+        if case == Move::SlowDrain {
+            tokio::time::advance(Duration::from_millis(1500)).await;
+            tokio::time::resume();
         }
         // A peer's final block is accounted as the old run drains.
         let mut stats = old_stats.stats.lock();
@@ -927,6 +1001,28 @@ fn request(
         departure: None,
         reply,
     }
+}
+
+#[tokio::test]
+async fn lifecycle_session_stop_drains_a_tracker_still_upgrading() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = crate::Session::new_with_opts(
+        dir.path().into(),
+        crate::SessionOptions {
+            webrtc: true,
+            ..crate::tests::embedder_util::isolated_session_opts(false)
+        },
+    )
+    .await
+    .unwrap();
+    let endpoint = session.rtc.as_ref().unwrap().trackers();
+    let (listener, token, _, join) = socket_fixture(endpoint.pool(), endpoint.budget()).await;
+    let socket = join(1);
+    let _upgrade = read_request(&listener).await;
+    session.withhold_stopped();
+    session.stop().await;
+    assert!(socket.closed.is_cancelled());
+    token.cancel();
 }
 
 #[tokio::test]

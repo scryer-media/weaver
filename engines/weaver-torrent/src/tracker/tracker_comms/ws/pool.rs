@@ -6,6 +6,7 @@ use super::*;
 pub(crate) struct Hub {
     pub(super) pools: Arc<Mutex<HashMap<Key, Pool>>>,
     pub(super) cancel: tokio_util::sync::CancellationToken,
+    actors: tokio_util::task::TaskTracker,
 }
 impl Drop for Hub {
     fn drop(&mut self) {
@@ -49,6 +50,17 @@ impl Drop for AwaitingReply<'_> {
 }
 type Pools = Weak<Mutex<HashMap<Key, Pool>>>;
 impl Hub {
+    /// Called after the session has let its permitted stops finish. Serialize
+    /// closure with admission so even an upgrade in progress is accounted.
+    pub(crate) async fn shutdown(&self) {
+        {
+            let _pools = self.pools.lock();
+            self.cancel.cancel();
+            self.actors.close();
+        }
+        self.actors.wait().await;
+    }
+
     /// A lost UDP route invalidates the registrations on every old stream.
     /// Drain before cancelling so a concurrent rebind gets a fresh socket.
     pub(crate) fn route_lost(&self) {
@@ -99,8 +111,20 @@ impl Hub {
                     retired: Default::default(),
                     reap: Default::default(),
                 });
+                if self.actors.is_closed() {
+                    s.closed.cancel();
+                    return s;
+                }
                 pool.available.insert(s.number, s.clone());
-                actor::spawn(s.clone(), route, budget, counts, urgent, regular);
+                actor::spawn(
+                    &self.actors,
+                    s.clone(),
+                    route,
+                    budget,
+                    counts,
+                    urgent,
+                    regular,
+                );
                 s
             }
         };
@@ -190,6 +214,7 @@ impl Socket {
         self: Arc<Self>,
         owner: Arc<TrackerComms>,
         stats: impl std::future::Future<Output = TrackerCommsStats> + Send + 'static,
+        pause: Option<Hold>,
     ) -> Arc<crate::identity::SocketExit> {
         let bound = owner.stopped.timeout();
         let runtime = tokio::runtime::Handle::try_current()
@@ -202,7 +227,8 @@ impl Socket {
                 ..Default::default()
             });
         };
-        let deadline = Instant::now() + bound;
+        let start = Instant::now();
+        let latest = start + owner.stopped.whole();
         let exit = Arc::new(crate::identity::SocketExit::default());
         let (reply, written) = oneshot::channel();
         let running = owner.stopped.register();
@@ -219,30 +245,49 @@ impl Socket {
             departure: Some(departing),
             reply,
         }));
-        // Queue ready stops immediately. Waiting for peer counters never
-        // occupies the shared socket or blocks another torrent's stop.
-        let queued = request
-            .as_mut()
-            .now_or_never()
-            .map(|r| self.stops.try_send(r));
+        // Queue ready handovers immediately. Pause holds the torrent state
+        // lock while taking its tracker holds. Only the spawned task may
+        // poll the final counts in that case, as they read the same state.
+        let queued = if pause.is_some() {
+            None
+        } else {
+            request
+                .as_mut()
+                .now_or_never()
+                .map(|r| self.stops.try_send(r))
+        };
         runtime.spawn(async move {
             // Pin the old endpoint until the stop is flushed or its actor exits.
             let _running = running;
+            let _hold = pause;
             let write = async {
-                let pending = match queued {
-                    None => Some(request.await),
-                    Some(Err(err)) => Some(err.into_inner()),
-                    Some(Ok(())) => None,
+                // The stats future has its own peer-drain allowance. Start
+                // the write allowance as soon as the counters are ready.
+                let (pending, ready) = match queued {
+                    None => (Some(request.await), Instant::now()),
+                    Some(Err(err)) => (Some(err.into_inner()), start),
+                    Some(Ok(())) => (None, start),
                 };
-                if let Some(request) = pending {
-                    if owner.stopped.timeout().is_zero() || Instant::now() >= deadline {
-                        return None;
-                    }
-                    self.stops.send(request).await.ok()?;
+                let deadline = (ready + bound).min(latest);
+                if Instant::now() >= deadline {
+                    return None;
                 }
-                written.await.ok()?.ok()
+                tokio::time::timeout_at(deadline, async {
+                    if let Some(request) = pending {
+                        self.stops.send(request).await.ok()?;
+                    }
+                    written.await.ok()?.ok()
+                })
+                .await
+                .ok()
+                .flatten()
             };
-            if !matches!(tokio::time::timeout_at(deadline, write).await, Ok(Some(_))) {
+            let sent = tokio::select! {
+                biased;
+                () = owner.stopped.withheld.cancelled() => false,
+                result = write => result.is_some(),
+            };
+            if !sent {
                 self.cancel.cancel();
                 self.closed.cancelled().await;
             }
