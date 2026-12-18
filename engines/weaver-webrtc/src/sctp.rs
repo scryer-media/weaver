@@ -171,6 +171,12 @@ pub struct Association {
 }
 
 impl Association {
+    #[cfg(test)]
+    pub(crate) fn queue_storage(&self) -> (usize, usize, usize) {
+        let (payload, descriptors) = self.tx.storage();
+        (self.rx.allocated(), payload, descriptors)
+    }
+
     pub fn new(config: Config, now: Instant) -> Result<Self, Reason> {
         let Config {
             local_port,

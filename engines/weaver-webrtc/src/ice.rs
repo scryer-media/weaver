@@ -123,6 +123,7 @@ pub struct Ice {
     chosen: Option<usize>,
     nominate_at: Instant,
     pace: Instant,
+    ticket: Option<crate::budget::Ticket>,
     refresh: Instant,
     outstanding: [Option<(Tx, Instant)>; 8],
     seq: u64,
@@ -159,6 +160,7 @@ impl Ice {
             chosen: None,
             nominate_at: now + Duration::from_secs(2),
             pace: now,
+            ticket: None,
             refresh: now,
             outstanding: [None; 8],
             seq: 0,
@@ -255,6 +257,9 @@ impl Ice {
     pub fn closed(&self) -> bool {
         self.closed
     }
+    pub(crate) fn has_candidate(&self, addr: std::net::SocketAddr) -> bool {
+        self.pairs.iter().any(|pair| pair.addr.addr() == addr)
+    }
     pub fn selected(&self, now: Instant) -> Option<Allowed> {
         self.chosen
             .filter(|i| !self.closed && self.pairs[*i].valid(now))
@@ -287,6 +292,7 @@ impl Ice {
             return;
         }
         self.chosen = Some(i);
+        self.ticket = None;
         self.triggered.clear();
         self.outstanding.fill(None);
         self.schedule(now);
@@ -305,6 +311,7 @@ impl Ice {
         self.refresh = now + Duration::from_millis(4000 + jitter);
     }
     fn revoke(&mut self) {
+        self.ticket = None;
         self.closed = true;
         self.outstanding.fill(None);
         self.pairs.clear();
@@ -387,11 +394,14 @@ impl Ice {
     /// Only call this with room to send. All sessions spend the same pacing credit.
     pub fn check(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
         self.timeout(now);
-        let (i, at, nominate) = self.target(now)?;
+        let Some((i, at, nominate)) = self.target(now) else {
+            self.ticket = None;
+            return None;
+        };
         if now < at.max(self.pace) {
             return None;
         }
-        if let Err(next) = self.budget.check_slot(now) {
+        if let Err(next) = self.budget.check_slot(&mut self.ticket, now) {
             self.pace = next;
             return None;
         }
@@ -531,7 +541,12 @@ impl Ice {
         if pending.is_none() && refresh.is_none() && !superseded {
             return Binding::Dropped;
         }
-        let Some(m) = stun::authenticate(data, &self.remote.password) else {
+        // Only authenticate a reply we can act on. Neither a discarded
+        // shape nor a failed MAC consumes the outstanding transaction.
+        let Some(m) = stun::authenticate_if(data, &self.remote.password, |m| {
+            matches!((m.kind, m.error), (0x111, Some(403 | 487)))
+                || (m.kind == 0x101 && m.mapped.is_some() && m.error.is_none())
+        }) else {
             return Binding::Dropped;
         };
         if m.kind == 0x111 && m.error == Some(487) {
@@ -549,9 +564,6 @@ impl Ice {
         if m.kind == 0x111 && m.error == Some(403) {
             self.revoke();
             return Binding::Handled;
-        }
-        if m.kind != 0x101 || m.mapped.is_none() || m.error.is_some() {
-            return Binding::Dropped;
         }
         if let Some(slot) = refresh {
             self.outstanding[slot] = None;

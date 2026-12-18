@@ -111,6 +111,7 @@ pub fn binding_response(data: &[u8], tx: Tx) -> Option<SocketAddr> {
     mapped.or(legacy)
 }
 
+#[cfg(test)]
 pub(crate) fn authenticate<'a>(data: &'a [u8], password: &str) -> Option<Message<'a>> {
     authenticate_if(data, password, |_| true)
 }
@@ -176,6 +177,12 @@ pub(crate) fn authenticate_if<'a>(
     let mut signed = [0; 1500];
     signed[..end].copy_from_slice(&data[..end]);
     signed[2..4].copy_from_slice(&((end + 4) as u16).to_be_bytes());
+    #[cfg(test)]
+    let _probe = if m.kind == 1 {
+        crate::budget::work::measure(|w| &mut w.request)
+    } else {
+        crate::budget::work::measure(|w| &mut w.reply)
+    };
     let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, password.as_bytes());
     hmac::verify(&key, &signed[..end], tag).ok()?;
     Some(m)

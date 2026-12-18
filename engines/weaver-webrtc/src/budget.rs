@@ -16,7 +16,35 @@ pub struct Budget {
 #[derive(Default)]
 struct Shared {
     charged: [AtomicUsize; 6],
-    next_check: Mutex<Option<Instant>>,
+    checks: Mutex<Checks>,
+}
+
+const INTERVAL: Duration = Duration::from_millis(5);
+
+#[derive(Default)]
+struct Checks {
+    next: Option<Instant>,
+    missed_at: Option<Instant>,
+    issued: u64,
+    waiting: std::collections::BTreeSet<u64>,
+}
+
+/// One ticket per ready checklist. Removing a cancelled peer never scans
+/// other sessions, and no queue entry owns the connection.
+pub(crate) struct Ticket {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.shared
+            .checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting
+            .remove(&self.id);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -30,9 +58,12 @@ pub enum Class {
 }
 
 impl Class {
-    const fn maximum(self) -> usize {
+    pub(crate) const fn maximum(self) -> usize {
         match self {
             Self::Packet => 8 << 20,
+            // 768 minimum grants cover 500 active peers plus all 256
+            // setups. Limit optional window growth on Android first.
+            Self::Receive | Self::Send if cfg!(target_os = "android") => 48 << 20,
             Self::Receive | Self::Send => 64 << 20,
             Self::Handshake | Self::Signalling => 16 << 20,
             Self::Offer => 16_384,
@@ -118,18 +149,38 @@ impl Budget {
     }
 
     /// Only an actual ICE connectivity check consumes a turn. Consent is independent.
-    pub fn check_slot(&self, now: Instant) -> Result<(), Instant> {
-        let mut next = self
-            .shared
-            .next_check
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = *next
-            && now < at
-        {
-            return Err(at);
+    pub(crate) fn check_slot(
+        &self,
+        ticket: &mut Option<Ticket>,
+        now: Instant,
+    ) -> Result<(), Instant> {
+        let mut checks = self.shared.checks.lock().unwrap_or_else(|e| e.into_inner());
+        let at = checks.next.unwrap_or(now);
+        let first = checks.waiting.first().copied();
+        // Start the grace interval when a different waiter actually wakes.
+        // A late clock tick can wake everyone together, in arbitrary order.
+        let waiting = first.is_some() && ticket.as_ref().map(|t| t.id) != first;
+        if now < at || (waiting && now < *checks.missed_at.get_or_insert(now) + INTERVAL) {
+            // Stagger wakeups by queue position instead of waking every
+            // driver for every slot. Recheck the actual spacing on wake.
+            let t = ticket.get_or_insert_with(|| {
+                checks.issued += 1;
+                let id = checks.issued;
+                checks.waiting.insert(id);
+                Ticket {
+                    shared: self.shared.clone(),
+                    id,
+                }
+            });
+            let ahead = t.id - first.unwrap_or(t.id);
+            return Err(at.max(now) + INTERVAL * ahead.min(checks.waiting.len() as u64) as u32);
         }
-        *next = Some(now + Duration::from_millis(5));
+        // Give a delayed driver one full slot of grace. If it stalls,
+        // others may use the clock without forfeiting its place in line.
+        checks.next = Some(now + INTERVAL);
+        checks.missed_at = None;
+        drop(checks);
+        *ticket = None;
         Ok(())
     }
 }
@@ -179,6 +230,54 @@ impl Requests {
 }
 
 #[cfg(test)]
+pub(crate) mod work {
+    use std::{cell::Cell, time::Instant};
+
+    // These probes are local to a synchronous protocol test. Elapsed time
+    // is diagnostic only. The assertions use counts and the simulated clock.
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct Sample {
+        pub calls: usize,
+        pub elapsed: std::time::Duration,
+    }
+
+    #[derive(Clone, Copy, Default, Debug)]
+    pub struct Work {
+        pub request: Sample,
+        pub reply: Sample,
+        pub agree: Sample,
+        pub sign: Sample,
+        pub verify: Sample,
+        pub open: Sample,
+    }
+
+    thread_local! {
+        static WORK: Cell<Work> = Cell::default();
+    }
+
+    pub fn take() -> Work {
+        WORK.take()
+    }
+
+    pub struct Probe(Instant, fn(&mut Work) -> &mut Sample);
+
+    pub fn measure(field: fn(&mut Work) -> &mut Sample) -> Probe {
+        Probe(Instant::now(), field)
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let elapsed = self.0.elapsed();
+            let mut work = WORK.get();
+            let sample = self.1(&mut work);
+            sample.calls += 1;
+            sample.elapsed += elapsed;
+            WORK.set(work);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -202,26 +301,55 @@ mod tests {
         assert!(a.request(other, false, now + Duration::from_secs(1)));
     }
     #[test]
+    fn late_timer_ticks_preserve_order_and_cancellation_releases_the_slot() {
+        let pool = Budget::default();
+        let mut tickets: [_; 16] = std::array::from_fn(|_| None);
+        let start = Instant::now();
+        for slot in 0..32 {
+            let now = start + Duration::from_millis(slot * 10);
+            let mut sent = Vec::new();
+            for (id, ticket) in tickets.iter_mut().enumerate() {
+                if pool.check_slot(ticket, now).is_ok() {
+                    sent.push(id);
+                }
+            }
+            assert_eq!(sent, [slot as usize % tickets.len()]);
+        }
+        tickets[0] = None;
+        assert_eq!(
+            pool.check_slot(&mut tickets[1], start + Duration::from_millis(315)),
+            Ok(())
+        );
+    }
+
+    #[test]
     fn eight_sessions_share_one_clock_and_one_pool() {
         let start = Instant::now();
         let pool = Arc::new(Budget::default());
         let sessions: [_; 8] = std::array::from_fn(|_| pool.session());
+        let mut ticket = None;
         let mut grants = Vec::new();
         for (i, s) in sessions.iter().enumerate() {
             let now = start + Duration::from_millis(i as u64 * 5);
-            assert_eq!(s.check_slot(now), Ok(()));
+            assert_eq!(s.check_slot(&mut ticket, now), Ok(()));
             assert_eq!(
-                sessions[(i + 1) % 8].check_slot(now),
+                sessions[(i + 1) % 8].check_slot(&mut ticket, now),
                 Err(now + Duration::from_millis(5))
             );
-            grants.push(s.reserve(Class::Receive, 8 << 20).unwrap());
+            grants.push(
+                s.reserve(Class::Receive, Class::Receive.maximum() / sessions.len())
+                    .unwrap(),
+            );
         }
         assert!(pool.reserve(Class::Receive, 1).is_none());
         assert!(!grants[0].grow(usize::MAX));
         assert!(pool.reserve(Class::Packet, 1600).is_some());
         grants.pop();
-        assert!(grants[0].grow(16 << 20));
+        assert!(grants[0].grow(2 * Class::Receive.maximum() / sessions.len()));
         drop(grants);
-        assert!(pool.reserve(Class::Receive, 64 << 20).is_some());
+        assert!(
+            pool.reserve(Class::Receive, Class::Receive.maximum())
+                .is_some()
+        );
     }
 }

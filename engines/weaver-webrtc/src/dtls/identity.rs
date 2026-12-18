@@ -59,6 +59,8 @@ impl Identity {
     }
 
     pub(super) fn sign(&self, digest: &digest::Digest) -> Result<signature::Signature, Error> {
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.sign);
         Ok(self.0.key.sign_digest(digest)?)
     }
 }
@@ -106,6 +108,8 @@ impl PeerKey {
     }
 
     pub(super) fn verify(&self, digest: &digest::Digest, signature: &[u8]) -> Result<(), Error> {
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.verify);
         signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, self.0)
             .verify_digest(digest, signature)
             .map_err(|_| Error::Signature)

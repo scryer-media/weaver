@@ -40,28 +40,33 @@ fn reference_ems(exchange: &ServerExchange, point: &[u8], transcript: &[u8]) -> 
 #[test]
 fn recorded_peer_handshakes_verify_both_signatures() {
     use crate::dtls::record::Record;
-    for (capture, server_pin, client_pin) in [
+    for (name, capture, server_pin, client_pin) in [
         (
+            "libdatachannel",
             include_bytes!("libdatachannel.dtls").as_slice(),
             "bb8a64aec74f203c11fffbc3d0172d04ad3b82ba3ab8b031550fac963547c745",
             "a8865e6196aafde9b5fe28910d2ebe658f348cde7b9a0c42c85e88c3e0db92cf",
         ),
         (
+            "pion",
             include_bytes!("pion.dtls").as_slice(),
             "577b199b059e22f4692c34c3af62bd8ddb0011d9dff59ee04fe531ffb55b27c5",
             "682ee7b724d2f4c7cff362982d73b8a5e335aee82bcebef6ede238d7643fa4de",
         ),
         (
+            "firefox",
             include_bytes!("firefox.dtls").as_slice(),
             "8f17cba317d60b9f7db5d874f76057b84c35264ad7c8eee898925f183342b19f",
             "ed75b24b7767ed5bed67b66f957f9cae0c665d289a03b60cb46d3bb254951a10",
         ),
         (
+            "webkit",
             include_bytes!("webkit.dtls").as_slice(),
             "2dab951bed30663018a7b802a1f9e252234cda42f04f3406c573e045547fdd1e",
             "90f889728d80956517f96675ee31921481f734bbe667a967cbe1211634369d20",
         ),
         (
+            "chromium",
             include_bytes!("chromium.dtls").as_slice(),
             "b31d8d46c1ac15df0ed963bffe54c38137f537196c5e9d7860fc2d5f7712b8d2",
             "c5c6f519448f27f437a9fce760b5d7fcdfe89a7f8b04bc9b17777b8fcc0a481a",
@@ -71,6 +76,23 @@ fn recorded_peer_handshakes_verify_both_signatures() {
             std::array::from_fn(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
         };
         let mut bytes = capture.to_vec();
+        // The capture preserves records but loses UDP boundaries. One
+        // datagram per record gives an upper bound for these flights.
+        let mut records = bytes.as_mut_slice();
+        let mut count = 0;
+        let mut largest = 0;
+        while !records.is_empty() {
+            let before = records.len();
+            let (record, tail) = Record::take(records).unwrap();
+            if record.kind != crate::dtls::record::APPLICATION {
+                count += 1;
+                largest = largest.max(before - tail.len());
+            }
+            records = tail;
+        }
+        eprintln!("{name} handshake, {count} records, largest {largest} bytes");
+        assert!(count < crate::dtls::MAX_PACKETS);
+        assert!(largest < crate::dtls::MAX_DATAGRAM);
         let mut rest = bytes.as_mut_slice();
         let mut tx = Transcript {
             digest: digest::Context::new(&digest::SHA256),

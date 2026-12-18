@@ -49,6 +49,19 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
+    #[cfg(test)]
+    pub fn allocated(&self) -> usize {
+        self.ready.capacity() * size_of::<BytesMut>()
+            + self.ready.iter().map(BytesMut::capacity).sum::<usize>()
+            + self.ahead.capacity() * size_of::<Option<Piece>>()
+            + self
+                .ahead
+                .iter()
+                .flatten()
+                .map(|p| p.bytes.len())
+                .sum::<usize>()
+    }
+
     pub fn new() -> Self {
         Self {
             cumulative: Tsn(0),
@@ -79,8 +92,19 @@ impl Receiver {
         if self.available() > self.promised && !self.first {
             self.update = true;
         }
-        // A lower target takes effect as the old promise is used and read.
-        2 * self.target.max(self.held + self.promised)
+        // Keep the old credit until it is spent. A sparse gap may outlive
+        // most of that credit. Release spare slots before returning the grant.
+        let window = self.target.max(self.held + self.promised);
+        if self.ready.capacity() * size_of::<BytesMut>() > window / 4 {
+            self.ready.shrink_to_fit();
+        }
+        let slot = size_of::<Option<Piece>>();
+        if self.ahead.capacity() * slot > window / 2
+            && self.ahead.len() <= self.ahead.capacity() / 2
+        {
+            self.ahead.shrink_to_fit();
+        }
+        2 * window.max(self.ahead.capacity() * slot * 2)
     }
 
     pub fn full(&self) -> bool {
@@ -116,21 +140,22 @@ impl Receiver {
         self.held += bytes.len();
         let mut bytes = bytes;
         if let Some(tail) = self.ready.back_mut()
-            && tail.len() < BUFFER / 2
+            && tail.len() < tail.capacity()
         {
-            let take = (BUFFER - tail.len()).min(bytes.len());
+            let take = (tail.capacity() - tail.len()).min(bytes.len());
             tail.extend_from_slice(&bytes[..take]);
             bytes = &bytes[take..];
             if bytes.is_empty() {
                 return;
             }
-        } else if let Some(tail) = self.ready.back_mut()
-            && tail.len() + bytes.len() <= BUFFER
-        {
-            tail.extend_from_slice(bytes);
-            return;
         }
-        let mut buf = BytesMut::with_capacity(BUFFER);
+        // Only a short tail needs spare capacity. A run of 801-byte chunks
+        // in 1600-byte allocations would leave no room for the queue itself.
+        let mut buf = BytesMut::with_capacity(if bytes.len() < BUFFER / 2 {
+            BUFFER
+        } else {
+            bytes.len()
+        });
         buf.extend_from_slice(bytes);
         self.ready.push_back(buf);
     }
@@ -198,6 +223,12 @@ impl Receiver {
             return true;
         }
         if self.ahead.len() < offset {
+            // Geometric growth must also fit the reserved gap storage.
+            if offset > self.ahead.capacity() {
+                let limit = (self.target / 2 / size_of::<Option<Piece>>()).min(MAX_PIECES);
+                self.ahead
+                    .reserve_exact(offset.next_power_of_two().min(limit) - self.ahead.len());
+            }
             self.ahead.resize_with(offset, || None);
         }
         let i = data.tsn.0 as usize % MAX_PIECES;

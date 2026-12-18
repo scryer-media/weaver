@@ -211,10 +211,12 @@ fn encrypted_records() {
         assert_ne!(first[13..21], second[13..21]);
         let mut packet = [second, first.clone(), first].concat();
         let mut received = Vec::new();
+        crate::budget::work::take();
         receiver
             .receive(&mut packet, now, |data| received.extend_from_slice(data))
             .unwrap();
         assert_eq!(received, b"twoone");
+        assert_eq!(crate::budget::work::take().open.calls, 2);
     }
     let mut reply = seal(&mut server, b"reply");
     let mut delivered = false;
@@ -444,6 +446,7 @@ fn recover_each_handshake_flight_independently() {
     for lost in 0..4 {
         let mut now = Instant::now();
         let (mut client, mut server) = peers(now);
+        crate::budget::work::take();
         for flight in 0..4 {
             let (sender, receiver) = if flight % 2 == 0 {
                 (&mut client, &mut server)
@@ -470,7 +473,15 @@ fn recover_each_handshake_flight_independently() {
                 packets = resent;
             }
             feed(receiver, packets, now).unwrap();
+            // Replaying a cached flight never repeats asymmetric work.
+            let work = crate::budget::work::take();
+            assert_eq!(work.sign.calls, usize::from(flight <= 1));
+            assert_eq!(work.verify.calls, usize::from(matches!(flight, 1 | 2)));
+            assert_eq!(work.agree.calls, work.verify.calls);
         }
+        let peak = client.packets.max(server.packets);
+        eprintln!("lost flight {lost}, peak {peak} of {MAX_PACKETS} handshake packets");
+        assert!(peak < MAX_PACKETS);
         assert!(
             client.is_connected() && server.is_connected(),
             "flight {lost}"

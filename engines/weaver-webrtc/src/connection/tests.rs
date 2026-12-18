@@ -143,6 +143,101 @@ impl Network {
 }
 
 #[test]
+fn setup_crypto_work_for_both_dtls_roles() {
+    use crate::budget::work;
+
+    for passive in [false, true] {
+        work::take();
+        const PAIRS: usize = 32;
+        for _ in 0..PAIRS {
+            let mut net = Network::new(passive);
+            net.open();
+        }
+        // Both peers authenticate a connectivity check, and the controlled
+        // side authenticates one additional nomination. Every check succeeds.
+        let sample = work::take();
+        eprintln!("{PAIRS} pairs, passive={passive}, {sample:?}");
+        assert_eq!(sample.request.calls, 3 * PAIRS);
+        assert_eq!(sample.reply.calls, sample.request.calls);
+        assert_eq!(sample.agree.calls, 2 * PAIRS);
+        assert_eq!(sample.sign.calls, 2 * PAIRS);
+        assert_eq!(sample.verify.calls, 2 * PAIRS);
+    }
+}
+
+#[test]
+fn consent_and_channel_data_share_the_selected_transmit_path() {
+    let mut net = Network::new(false);
+    net.open();
+    while Network::send(&mut net.a, &mut net.b, net.from_a, net.from_b, net.now)
+        || Network::send(&mut net.b, &mut net.a, net.from_b, net.from_a, net.now)
+    {}
+    // Both the signed refresh and encrypted data use the same unmarked
+    // datagram interface. No traffic-class override crosses this boundary.
+    let at = net.now + Duration::from_secs(6);
+    let mut packet = Vec::new();
+    assert!(net.a.write(Bytes::from_static(PAYLOAD)).is_none());
+    assert_eq!(net.a.transmit(&mut packet, at), Some(net.from_b));
+    let refresh = crate::stun::authenticate(&packet, &net.answer.password).unwrap();
+    assert_eq!(refresh.kind, 1);
+    assert!(!refresh.nominate);
+    net.b.receive(&mut packet, net.from_a, at);
+    assert_eq!(net.a.transmit(&mut packet, at), Some(net.from_b));
+    assert_eq!(packet[0], 23);
+    net.b.receive(&mut packet, net.from_a, at);
+    assert_eq!(net.b.read().as_deref(), Some(PAYLOAD));
+}
+
+#[test]
+fn idle_channel_wakes_only_for_consent() {
+    let mut net = Network::new(false);
+    net.open();
+    // Finish opening control traffic and delayed acknowledgements.
+    let settled = net.now + Duration::from_secs(10);
+    while net.now < settled {
+        net.step();
+    }
+    let end = net.now + Duration::from_secs(300);
+    let mut wakes = [0, 0];
+    let mut last: [Option<Instant>; 2] = [None, None];
+    loop {
+        let deadlines = [net.a.deadline().unwrap(), net.b.deadline().unwrap()];
+        assert!(deadlines.iter().all(|&at| at >= net.now));
+        if deadlines[0].min(deadlines[1]) >= end {
+            break;
+        }
+        net.advance();
+        for side in 0..2 {
+            if deadlines[side] != net.now {
+                continue;
+            }
+            let (sender, receiver, from, to) = if side == 0 {
+                (&mut net.a, &mut net.b, net.from_a, net.from_b)
+            } else {
+                (&mut net.b, &mut net.a, net.from_b, net.from_a)
+            };
+            if let Some(previous) = last[side] {
+                assert!((4000..=6000).contains(&(net.now - previous).as_millis()));
+            }
+            last[side] = Some(net.now);
+            wakes[side] += 1;
+            let mut request = Network::packet(sender, to, net.now).unwrap();
+            assert_eq!(&request[..2], &[0, 1]);
+            receiver.receive(&mut request, from, net.now);
+            let mut reply = Network::packet(receiver, from, net.now).unwrap();
+            assert_eq!(&reply[..2], &[1, 1]);
+            sender.receive(&mut reply, to, net.now);
+        }
+        for (sender, to) in [(&mut net.a, net.from_b), (&mut net.b, net.from_a)] {
+            assert_eq!(sender.state(), State::Open);
+            assert!(Network::packet(sender, to, net.now).is_none());
+        }
+    }
+    eprintln!("protocol deadlines per endpoint in 300 simulated seconds {wakes:?}");
+    assert!(wakes.iter().all(|n| (50..=75).contains(n)));
+}
+
+#[test]
 fn ipv6_candidates_keep_consent_and_carry_encrypted_data() {
     let v6 = |host, port| {
         let address = SocketAddr::from(([0x2001, 0x200, 1, 2, 3, 4, 5, host], port));
@@ -172,10 +267,30 @@ fn ipv6_candidates_keep_consent_and_carry_encrypted_data() {
 }
 
 #[test]
+fn platform_grants_cover_live_peers_and_concurrent_setups() {
+    let pool = Arc::new(Budget::default());
+    let expected = if cfg!(target_os = "android") { 48 } else { 64 } << 20;
+    let live: Vec<_> = (0..500)
+        .map(|_| {
+            let mut grants = Grants::new(&pool).unwrap();
+            grants.handshake.take();
+            grants
+        })
+        .collect();
+    let setups: Vec<_> = (0..256).map(|_| Grants::new(&pool).unwrap()).collect();
+    assert!(pool.reserve(Class::Handshake, 1).is_none());
+    for class in [Class::Send, Class::Receive] {
+        let spare = expected - (live.len() + setups.len()) * MIN_GRANT;
+        let _rest = pool.reserve(class, spare).unwrap();
+        assert!(pool.reserve(class, 1).is_none());
+    }
+}
+
+#[test]
 #[ignore = "explicit, 500 live endpoints and one complete turnover in each layout"]
 fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
     const PAIRS: usize = 250;
-    const CAP: usize = 64 << 20;
+    const CAP: usize = Class::Receive.maximum();
     for count in [1, 8] {
         let pool = Arc::new(Budget::default());
         let sessions: Vec<_> = (0..count).map(|_| pool.session()).collect();
@@ -191,12 +306,10 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
             );
             pair.open();
             now = pair.now;
-            // 476 x 128 KiB and 24 x 192 KiB spend exactly 64 MiB per direction.
-            let size = if i % PAIRS < 12 {
-                3 * MIN_GRANT
-            } else {
-                2 * MIN_GRANT
-            };
+            // Distribute all complete grant pairs, preserving each pair's
+            // size through turnover on both mobile and desktop.
+            let units = CAP / (2 * MIN_GRANT);
+            let size = (units / PAIRS + usize::from(i % PAIRS < units % PAIRS)) * MIN_GRANT;
             for peer in [&mut pair.a, &mut pair.b] {
                 assert_eq!(peer.grant(size, size), (size, size));
             }
@@ -209,17 +322,46 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
         };
         let mut live: VecDeque<_> = (0..PAIRS).map(&mut open).collect();
         full();
-        for pair in &mut live {
+        let fill = |pair: &mut Network| {
+            let Peer::Live(a) = &pair.a.0 else { panic!() };
+            let window = a.grants.receive.amount() / 2;
+            for start in (0..window).step_by(MIN_GRANT) {
+                for peer in [&mut pair.a, &mut pair.b] {
+                    let bytes = vec![0x37; (window - start).min(MIN_GRANT)];
+                    assert!(peer.write(Bytes::from(bytes)).is_none());
+                }
+                while Network::send(&mut pair.a, &mut pair.b, pair.from_a, pair.from_b, pair.now)
+                    || Network::send(&mut pair.b, &mut pair.a, pair.from_b, pair.from_a, pair.now)
+                {
+                }
+            }
+            // With both receive windows shut, hold the driver write queues too.
             for peer in [&mut pair.a, &mut pair.b] {
-                assert!(peer.write(Bytes::from(vec![0x37; MIN_GRANT])).is_none());
+                assert!(peer.write(Bytes::from(vec![0x53; MIN_GRANT])).is_none());
             }
-            // Leave received data queued on both sides until all endpoints
-            // have written and all outstanding grants are held together.
-            while Network::send(&mut pair.a, &mut pair.b, pair.from_a, pair.from_b, pair.now)
-                || Network::send(&mut pair.b, &mut pair.a, pair.from_b, pair.from_a, pair.now)
-            {
+        };
+        let measure = |live: &VecDeque<Network>| {
+            let (mut receive, mut send, mut metadata) = (0, 0, 0);
+            for peer in live.iter().flat_map(|pair| [&pair.a, &pair.b]) {
+                let Peer::Live(p) = &peer.0 else { panic!() };
+                let (rx, tx, descriptors) = p.association.queue_storage();
+                assert!(rx <= p.grants.receive.amount());
+                assert!(tx <= p.grants.send.amount());
+                assert!(descriptors <= p.grants.send.amount() / 2);
+                receive += rx;
+                send += tx;
+                metadata += descriptors;
             }
+            assert!(receive <= CAP && send <= CAP);
+            assert!(receive >= CAP / 2 && send >= PAIRS * 2 * MIN_GRANT);
+            eprintln!(
+                "{count} sessions, 500 peers: receive {receive}, send {send}, send descriptors {metadata}"
+            );
+        };
+        for pair in &mut live {
+            fill(pair);
         }
+        measure(&live);
         full();
         for i in PAIRS..2 * PAIRS {
             let mut old = live.pop_front().unwrap();
@@ -229,12 +371,16 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
                     assert!(bytes.iter().all(|b| *b == 0x37));
                     received += bytes.len();
                 }
-                assert_eq!(received, MIN_GRANT);
+                let Peer::Live(p) = &peer.0 else { panic!() };
+                assert_eq!(received, p.grants.receive.amount() / 2);
             }
             drop(old);
-            live.push_back(open(i));
+            let mut replacement = open(i);
+            fill(&mut replacement);
+            live.push_back(replacement);
             full();
         }
+        measure(&live);
         drop(live);
         for class in [Class::Receive, Class::Send] {
             assert!(pool.reserve(class, CAP).is_some());
@@ -245,6 +391,16 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
 #[test]
 #[ignore = "explicit, 1 GiB over the encrypted channel with 5% datagram loss"]
 fn encrypted_gigabyte_echo_with_five_percent_loss() {
+    gigabyte_echo(true);
+}
+
+#[test]
+#[ignore = "explicit, 1 GiB encrypted echo without simulated loss"]
+fn encrypted_gigabyte_echo_baseline() {
+    gigabyte_echo(false);
+}
+
+fn gigabyte_echo(loss: bool) {
     const TOTAL: usize = 1 << 30;
     let mut net = Network::new(false);
     net.open();
@@ -281,7 +437,7 @@ fn encrypted_gigabyte_echo_with_five_percent_loss() {
                 assert!(buf.len() <= 1500);
                 large |= buf.len() > 1408;
                 packets += 1;
-                if packets.is_multiple_of(20) {
+                if loss && packets.is_multiple_of(20) {
                     lost += 1;
                 } else {
                     receiver.receive(&mut buf, from, net.now);
@@ -307,9 +463,13 @@ fn encrypted_gigabyte_echo_with_five_percent_loss() {
         }
     }
     assert_eq!((sent, read), (TOTAL, TOTAL));
-    assert_eq!(lost, packets / 20);
-    assert!(large && lost > 0);
-    assert!(net.a.counters().retransmissions > 0 && net.b.counters().retransmissions > 0);
+    assert!(large);
+    assert_eq!(lost, if loss { packets / 20 } else { 0 });
+    if loss {
+        assert!(lost > 0);
+        assert!(net.a.counters().retransmissions > 0 && net.b.counters().retransmissions > 0);
+    }
+    eprintln!("verified {read} bytes each way, {packets} datagrams, {lost} lost");
 }
 
 #[test]
@@ -537,6 +697,16 @@ fn encrypted_channel_in_both_dtls_roles_and_orderly_shutdown() {
 }
 
 #[test]
+fn unselected_pairs_remain_candidates_until_retired() {
+    let mut net = Network::new(false);
+    assert_eq!(net.a.remote(), None);
+    assert!(net.a.has_candidate(net.from_b.addr()));
+    assert!(!net.a.has_candidate(net.from_a.addr()));
+    net.a.timeout(net.now + SETUP_TIME);
+    assert!(!net.a.has_candidate(net.from_b.addr()));
+}
+
+#[test]
 fn slow_ice_does_not_spend_the_first_dtls_retry() {
     let mut net = Network::new(true);
     let mut packet = Vec::new();
@@ -563,7 +733,7 @@ fn timeout_covers_all_stages_and_releases_grants() {
     let Peer::Live(peer) = &net.a.0 else { panic!() };
     let pool = peer.budget.clone();
     let occupied = pool
-        .reserve(Class::Send, (64 << 20) - 2 * MIN_GRANT)
+        .reserve(Class::Send, Class::Send.maximum() - 2 * MIN_GRANT)
         .unwrap();
     assert_eq!(net.a.grant(MIN_GRANT, MAX_SEND), (MIN_GRANT, MIN_GRANT));
     let mut packet = Vec::new();
@@ -674,14 +844,20 @@ fn clean_eof_drains_bytes_and_releases_the_receive_grant() {
     ));
     assert!(net.b.remote().is_none());
     assert!(net.b.deadline().is_none());
-    assert!(pool.reserve(Class::Send, 64 << 20).is_some());
-    assert!(pool.reserve(Class::Receive, 64 << 20).is_none());
+    assert!(pool.reserve(Class::Send, Class::Send.maximum()).is_some());
+    assert!(
+        pool.reserve(Class::Receive, Class::Receive.maximum())
+            .is_none()
+    );
     let mut received = Vec::new();
     while let Some(bytes) = net.b.read() {
         received.extend_from_slice(&bytes);
     }
     assert_eq!(&received[..], sent.as_ref());
-    assert!(pool.reserve(Class::Receive, 64 << 20).is_some());
+    assert!(
+        pool.reserve(Class::Receive, Class::Receive.maximum())
+            .is_some()
+    );
 }
 
 #[test]

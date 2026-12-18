@@ -66,6 +66,8 @@ impl Randoms {
         hash: digest::Digest,
     ) -> Result<Master, Error> {
         let public = agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, peer);
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.agree);
         let secret = agreement::agree(&key, public, Error::Crypto, |raw| {
             let premaster = tls_prf::Secret::new(&tls_prf::P_SHA256, raw)?;
             Ok(premaster.derive(b"extended master secret", hash.as_ref(), 48)?)

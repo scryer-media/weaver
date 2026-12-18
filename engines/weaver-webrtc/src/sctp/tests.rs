@@ -457,6 +457,101 @@ fn packet_if_due(a: &mut Association, now: Instant) {
 }
 
 #[test]
+#[ignore = "explicit, fill the receive pool one byte at a time"]
+fn full_receive_budget_with_one_byte_pieces() {
+    use crate::budget::{Budget, Class};
+    let pool = Budget::default();
+    let sessions: [_; 8] = std::array::from_fn(|_| pool.session());
+    let now = Instant::now();
+    let mut peers = Vec::new();
+    let mut allocated = 0;
+    let windows = Class::Receive.maximum() / (2 * MAX_WINDOW);
+    for i in 0..windows {
+        let grant = sessions[i % 8]
+            .reserve(Class::Receive, 2 * MAX_WINDOW)
+            .unwrap();
+        let mut rx = Receiver::new();
+        assert_eq!(rx.grant(grant.amount()), grant.amount());
+        assert_eq!(rx.advertise(), MAX_WINDOW);
+        for index in 0..MAX_WINDOW {
+            let piece = Data {
+                sid: 0,
+                ssn: 0,
+                ppid: 53,
+                flags: if index == 0 { BEGIN } else { 0 },
+                tsn: rx.cumulative.next(),
+                bytes: &[7],
+            };
+            assert!(rx.accept(piece, now, Duration::ZERO));
+            rx.deliver(piece.bytes);
+        }
+        assert_eq!(rx.advertise(), 0);
+        assert!(rx.allocated() <= grant.amount());
+        allocated += rx.allocated();
+        peers.push((rx, grant));
+    }
+    assert!(sessions[0].reserve(Class::Receive, 1).is_none());
+    assert!(sessions[0].reserve(Class::Packet, 1600).is_some());
+    assert!(allocated <= Class::Receive.maximum());
+    eprintln!("{windows} full windows, one-byte pieces: {allocated} receive bytes");
+    for (mut rx, _) in peers {
+        let mut n = 0;
+        while let Some(data) = rx.read() {
+            assert!(data.iter().all(|b| *b == 7));
+            n += data.len();
+        }
+        assert_eq!(n, MAX_WINDOW);
+    }
+    assert!(
+        sessions[0]
+            .reserve(Class::Receive, Class::Receive.maximum())
+            .is_some()
+    );
+}
+
+#[test]
+fn receive_storage_fits_the_grant_across_fragmentation_and_shrink() {
+    for width in [801, 1, 799, 800, 1124, 1450] {
+        let mut rx = Receiver::new();
+        let mut remaining = rx.advertise();
+        let bytes = [0; 1450];
+        while remaining > 0 {
+            let n = remaining.min(width);
+            rx.deliver(&bytes[..n]);
+            remaining -= n;
+        }
+        assert!(rx.allocated() <= MIN_GRANT, "{width}: {}", rx.allocated());
+    }
+
+    let now = Instant::now();
+    let mut rx = Receiver::new();
+    rx.grant(2 * MAX_WINDOW);
+    rx.advertise();
+    let piece = Data {
+        sid: 0,
+        ssn: 0,
+        ppid: 53,
+        flags: BEGIN,
+        tsn: Tsn(MAX_PIECES as u32),
+        bytes: &[7],
+    };
+    assert!(!rx.accept(piece, now, Duration::ZERO));
+    assert!(rx.forward(piece.tsn).is_some());
+    for _ in 1..MAX_WINDOW {
+        let next = Data {
+            tsn: rx.cumulative.next(),
+            ..piece
+        };
+        assert!(rx.accept(next, now, Duration::ZERO));
+        rx.deliver(next.bytes);
+    }
+    assert!(rx.allocated() <= 2 * MAX_WINDOW);
+    while rx.read().is_some() {}
+    assert_eq!(rx.grant(MIN_GRANT), MIN_GRANT);
+    assert!(rx.allocated() <= MIN_GRANT, "{}", rx.allocated());
+}
+
+#[test]
 fn tiny_pieces() {
     let now = Instant::now();
     let (_, mut b) = pair(now, true);
@@ -1335,6 +1430,12 @@ fn reset_then_shutdown() {
     }
     assert_eq!(a.state(), State::Closed(Reason::Shutdown));
     assert_eq!(b.state(), State::Closed(Reason::Shutdown));
+    // This entire exchange fits within a single control reply window.
+    let replies = a.reply_limit.0.len().max(b.reply_limit.0.len());
+    let resets = a.reset_limit.0.len().max(b.reset_limit.0.len());
+    eprintln!("SCTP shutdown peak, {replies}/50 replies, {resets}/{MAX_RESETS} resets");
+    assert!((1..50).contains(&replies));
+    assert!((1..MAX_RESETS).contains(&resets));
     let (mut a, _) = pair(now, false);
     a.close(now);
     a.timeout(now + Duration::from_secs(2));

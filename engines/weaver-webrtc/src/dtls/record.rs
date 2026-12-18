@@ -217,6 +217,8 @@ impl Keys {
         }
         let size = record.body.len() - 24;
         let (explicit, data) = record.body.split_at_mut(8);
+        #[cfg(test)]
+        let _probe = crate::budget::work::measure(|w| &mut w.open);
         let Ok(plain) = self.recv.key.open_in_place(
             self.recv.nonce(explicit),
             aad(record.kind, record.number, size),

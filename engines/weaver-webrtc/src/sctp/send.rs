@@ -9,6 +9,7 @@ use bytes::Bytes;
 use std::collections::VecDeque;
 
 const MAX_PENDING: usize = 64 * 1024;
+const BYTES_PER_SLOT: usize = MAX_WINDOW / MAX_PIECES;
 const PAYLOAD: usize = MTU - 28;
 const RTO_MIN: Duration = Duration::from_millis(200);
 const RTO_MAX: Duration = Duration::from_secs(10);
@@ -145,12 +146,27 @@ pub(super) struct Sender {
     gap_end: usize,
     queued: VecDeque<Tsn>,
     held: usize,
+    acked_prefix: usize,
     flight: usize,
     probe: bool,
     path: Path,
 }
 
 impl Sender {
+    #[cfg(test)]
+    pub fn storage(&self) -> (usize, usize) {
+        let payload = self.acked_prefix
+            + self.pending.iter().map(|m| m.bytes.len()).sum::<usize>()
+            + self.pieces.iter().map(|p| p.bytes.len()).sum::<usize>();
+        assert_eq!(payload, self.held);
+        (
+            payload,
+            self.pending.capacity() * size_of::<Message>()
+                + self.pieces.capacity() * size_of::<Piece>()
+                + self.queued.capacity() * size_of::<Tsn>(),
+        )
+    }
+
     pub fn new(first: Tsn, max_message: usize) -> Self {
         Self {
             retransmissions: 0,
@@ -174,6 +190,7 @@ impl Sender {
             gap_end: 0,
             queued: VecDeque::new(),
             held: 0,
+            acked_prefix: 0,
             flight: 0,
             probe: false,
             path: Path::new(),
@@ -191,8 +208,29 @@ impl Sender {
     }
 
     pub fn grant(&mut self, bytes: usize) -> usize {
-        self.grant = bytes.clamp(MIN_GRANT, MAX_WINDOW).max(self.held);
+        let target = bytes.clamp(MIN_GRANT, MAX_WINDOW).max(self.held);
+        if target < self.grant {
+            fn trim<T>(items: &mut VecDeque<T>, target: usize) -> usize {
+                let slots = items.len().next_power_of_two();
+                if items.capacity() * BYTES_PER_SLOT > target && slots < items.capacity() {
+                    items.shrink_to(slots);
+                }
+                items.capacity() * BYTES_PER_SLOT
+            }
+            self.grant = target
+                .max(trim(&mut self.pending, target))
+                .max(trim(&mut self.pieces, target))
+                .max(trim(&mut self.queued, target));
+        } else {
+            self.grant = target;
+        }
         self.grant
+    }
+
+    // At most one slot in each queue per 256 payload bytes of grant.
+    // Use powers of two to include spare capacity after deque growth.
+    fn slots(&self) -> usize {
+        1 << (self.grant / BYTES_PER_SLOT).ilog2()
     }
 
     pub fn empty(&self) -> bool {
@@ -200,21 +238,33 @@ impl Sender {
     }
 
     pub fn full(&self) -> bool {
-        self.held >= self.grant
+        self.held >= self.grant || self.pending.len() >= self.slots()
     }
 
     pub fn write(&mut self, mut bytes: Bytes) -> Option<Bytes> {
         let mut room = (self.grant - self.held).min(MAX_PENDING - self.unsent);
-        while !bytes.is_empty() && room > 0 && self.pending.len() < MAX_PIECES {
+        let mut split = false;
+        while !bytes.is_empty() && room > 0 && self.pending.len() < self.slots() {
             let len = bytes.len().min(room).min(self.max_message);
-            self.enqueue(bytes.split_to(len), 53);
+            // The driver hands over one owned buffer. A partial acceptance
+            // or multiple messages must not pin the rest of that allocation.
+            split |= len < bytes.len();
+            let chunk = bytes.split_to(len);
+            self.enqueue(
+                if split {
+                    Bytes::copy_from_slice(&chunk)
+                } else {
+                    chunk
+                },
+                53,
+            );
             room -= len;
         }
         (!bytes.is_empty()).then_some(bytes)
     }
 
     pub fn write_empty_message(&mut self) -> bool {
-        if self.full() || self.unsent >= MAX_PENDING || self.pending.len() >= MAX_PIECES {
+        if self.full() || self.unsent >= MAX_PENDING {
             return false;
         }
         self.enqueue(Bytes::from_static(&[0]), super::channel::EMPTY_BINARY);
@@ -293,7 +343,7 @@ impl Sender {
     }
 
     fn fresh(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
-        if self.pieces.len() >= MAX_PIECES || self.flight >= self.path.cwnd {
+        if self.pieces.len() >= self.slots() || self.flight >= self.path.cwnd {
             return None;
         }
         let msg = self.pending.front_mut()?;
@@ -388,7 +438,12 @@ impl Sender {
                 .pieces
                 .pop_front()
                 .expect("bounded by outstanding TSNs");
-            self.held -= piece.bytes.len();
+            // Every fragment references the original message allocation.
+            // A cumulative ACK releases it only after its final fragment.
+            self.acked_prefix += piece.bytes.len();
+            if piece.flags & END != 0 {
+                self.held -= std::mem::take(&mut self.acked_prefix);
+            }
             if piece.in_flight {
                 self.flight -= piece.bytes.len();
             }
@@ -498,6 +553,47 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_messages_cannot_pin_unbounded_descriptor_storage() {
+        let mut tx = Sender::new(Tsn(1), 1);
+        tx.window = MAX_WINDOW;
+        let now = Instant::now();
+        let mut out = [0; MTU];
+        for grant in [MIN_GRANT, 3 * MIN_GRANT, MAX_WINDOW] {
+            tx.grant(grant);
+            let mut rest = tx.write(Bytes::from(vec![1; grant]));
+            while tx.fresh(&mut out, now).is_some() {
+                rest = rest.and_then(|bytes| tx.write(bytes));
+            }
+            tx.timeout(tx.deadline.unwrap()).unwrap();
+            let (held, metadata) = tx.storage();
+            assert!(held > 0 && held <= grant);
+            assert!(metadata <= grant / 2, "metadata {metadata}, grant {grant}");
+            assert!(tx.grant(MIN_GRANT) <= grant);
+        }
+    }
+
+    #[test]
+    fn partial_ack_keeps_the_whole_backing_allocation_charged() {
+        let mut tx = Sender::new(Tsn(1), 0);
+        tx.window = MAX_WINDOW;
+        let now = Instant::now();
+        let mut out = [0; MTU];
+        assert!(tx.write(Bytes::from(vec![1; MIN_GRANT])).is_none());
+        tx.fresh(&mut out, now).unwrap();
+        tx.sack(
+            Sack {
+                cumulative: tx.last,
+                window: MAX_WINDOW,
+                gaps: &[],
+            },
+            now,
+        )
+        .unwrap();
+        assert!(tx.full());
+        assert!(tx.write(Bytes::from_static(b"x")).is_some());
+    }
 
     #[test]
     fn congestion_growth_and_recovery_boundaries() {

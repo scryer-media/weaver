@@ -315,6 +315,11 @@ impl Connection {
         }
     }
 
+    /// Includes unselected pairs that still need their socket reservation.
+    pub fn has_candidate(&self, addr: SocketAddr) -> bool {
+        matches!(&self.0, Peer::Live(peer) if peer.ice.has_candidate(addr))
+    }
+
     pub fn remote(&self) -> Option<SocketAddr> {
         let Peer::Live(peer) = &self.0 else {
             return None;

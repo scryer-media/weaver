@@ -155,6 +155,69 @@ fn superseded_check_expires_from_its_own_send_time() {
 }
 
 #[test]
+fn request_limits_apply_before_signature_checks() {
+    let now = Instant::now();
+    let session = Budget::default();
+    let (mut request, mut out) = (vec![], vec![]);
+    crate::budget::work::take();
+    for source in 1..=21 {
+        let (a, mut b) = pair(now);
+        b.check(&mut request, now).unwrap();
+        let mut offer = SentOffer::new(a.local);
+        let from = candidate(source);
+        for burst in 0..=100 {
+            assert_eq!(
+                offer.early(&request, from, &mut out, &session, now),
+                source <= 20 && burst < 100
+            );
+        }
+    }
+    let sample = crate::budget::work::take().request;
+    eprintln!("STUN burst, {sample:?}");
+    assert_eq!(sample.calls, 2000);
+}
+
+#[test]
+fn unusable_reply_shapes_do_not_spend_a_mac_or_retire_the_check() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let (mut request, mut response) = (vec![], vec![]);
+    a.check(&mut request, now).unwrap();
+    assert!(b.receive(&request, candidate(1), now, &mut response));
+    let id = stun::transaction(&request).unwrap();
+    let key = a.remote.password.clone();
+    let missing_mapping = stun::signed_fixture(0x101, id, &[], &key);
+    let unsupported =
+        stun::signed_fixture(0x111, id, &[(9, b"\0\0\x04\x14Unknown Attribute")], &key);
+    crate::budget::work::take();
+    for packet in [missing_mapping, unsupported] {
+        assert!(matches!(
+            a.receive_binding(&packet, candidate(2), now, &mut request),
+            Binding::Dropped
+        ));
+    }
+    assert_eq!(crate::budget::work::take().reply.calls, 0);
+    a.receive(&response, candidate(2), now, &mut request);
+    assert_eq!(a.path(now), Some(candidate(2)));
+    assert_eq!(crate::budget::work::take().reply.calls, 1);
+}
+
+#[test]
+fn successful_check_retires_its_reply_before_another_signature_check() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now);
+    let (mut request, mut response) = (vec![], vec![]);
+    a.check(&mut request, now).unwrap();
+    assert!(b.receive(&request, candidate(1), now, &mut response));
+    crate::budget::work::take();
+    for _ in 0..2 {
+        a.receive(&response, candidate(2), now, &mut request);
+    }
+    assert_eq!(a.path(now), Some(candidate(2)));
+    assert_eq!(crate::budget::work::take().reply.calls, 1);
+}
+
+#[test]
 fn repeated_inbound_checks_do_not_restart_the_unanswered_budget() {
     let now = Instant::now();
     let (mut a, mut b) = pair(now);
@@ -445,6 +508,38 @@ fn late_success_does_not_change_an_in_flight_nomination() {
     assert_eq!(a.check(&mut out, retry), Some(candidate(3)));
     assert_eq!(out, nominate);
 }
+#[test]
+fn shared_pacer_gives_all_256_setups_three_turns_in_order() {
+    let start = Instant::now();
+    let pool = Budget::default();
+    let sessions: [_; 8] = std::array::from_fn(|_| pool.session());
+    let mut peers: Vec<_> = (0..256)
+        .map(|id| {
+            let mut peer = pair(start).0;
+            peer.budget = sessions[id / 32].clone();
+            for n in 3..=17 {
+                peer.add(candidate(n), 1, start);
+            }
+            peer
+        })
+        .collect();
+    let mut packet = Vec::new();
+    // A stable polling order must not let the first session monopolise the clock.
+    for slot in 0..768 {
+        let now = start + Duration::from_millis(slot as u64 * 5);
+        let mut sent = Vec::new();
+        for (id, peer) in peers.iter_mut().enumerate() {
+            if peer.deadline(now).is_some_and(|at| at <= now)
+                && let Some(to) = peer.check(&mut packet, now)
+            {
+                sent.push((id, to));
+                assert!(peer.deadline(now).unwrap() >= now + PACE);
+            }
+        }
+        assert_eq!(sent, [(slot % 256, candidate(2 + (slot / 256) as u8))]);
+    }
+}
+
 #[test]
 fn new_pairs_precede_retries_and_unanswered_checks_stop() {
     let now = Instant::now();
