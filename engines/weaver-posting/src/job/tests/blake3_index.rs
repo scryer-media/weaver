@@ -174,10 +174,10 @@ fn only_a_par2_set_puts_a_pin_in_the_nzb() {
     }
 }
 
-// A set the index does not cover (a file in a subfolder) still posts, with
-// the plain PAR2 set and no pin.
+// A set with a file in a subfolder gets the index and its pin, as a flat
+// one does, and still verifies.
 #[test]
-fn a_set_the_index_does_not_cover_posts_without_a_pin() {
+fn a_set_with_a_subfolder_posts_with_a_pin() {
     let root = dir("b3-sub");
     let staging = dir("b3-sub-staging");
     let out = dir("b3-sub-out");
@@ -199,13 +199,20 @@ fn a_set_the_index_does_not_cover_posts_without_a_pin() {
         &mut |_| {},
     )
     .unwrap();
-    assert!(staged.iter().all(|file| file.par2_blake3_pin.is_none()));
+    let pinned: Vec<&str> = staged
+        .iter()
+        .filter(|file| file.par2_blake3_pin.is_some())
+        .map(|file| file.name.as_str())
+        .collect();
+    assert_eq!(pinned, ["set.par2"]);
 
     let harness = Harness::new(Script::default(), 3);
     let posted = run(&harness, &plan, &options(&staging.0))
         .outcome
         .expect("the job is posted");
-    assert_eq!(pin_entries(&posted.nzb), Vec::<String>::new());
+    let entries = pin_entries(&posted.nzb);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    entry_pin(&entries[0], "set.par2");
     let state = harness.server.lock();
     rebuild(&posted.nzb, &state, &out.0, false);
     drop(state);

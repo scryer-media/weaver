@@ -31,6 +31,20 @@ pub struct Par2Shape {
     pub volumes: Vec<u32>,
 }
 
+impl Par2Shape {
+    // The bytes of the BLAKE3 index packet each file of the set carries
+    // once, for a set of `files` source files; none when par2-rs writes no
+    // index for a set of its size.
+    pub fn blake3_index_bytes(&self, files: usize) -> u64 {
+        par2_rs::blake3_index_packet_len(
+            files,
+            self.input_blocks as usize,
+            self.recovery_blocks as usize,
+        )
+        .unwrap_or(0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Par2SizingError {
     #[error("no file has any bytes")]
