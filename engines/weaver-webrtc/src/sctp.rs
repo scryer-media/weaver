@@ -761,7 +761,19 @@ impl Association {
     /// Write one plaintext packet. Drain until None after input, a timeout,
     /// a grant change or an application read/write. Use at least MTU bytes.
     pub fn transmit(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
-        if out.len() < MTU || matches!(self.state, State::Closed(_)) {
+        self.transmit_bounded(out, now, out.len())
+    }
+
+    /// The scratch buffer still fits any control chunk. The route ceiling
+    /// limits how many bytes go into a DATA packet or SACK.
+    pub(crate) fn transmit_bounded(
+        &mut self,
+        out: &mut [u8],
+        now: Instant,
+        limit: usize,
+    ) -> Option<usize> {
+        let limit = limit.min(out.len()) & !3;
+        if out.len() < MTU || limit < 32 || matches!(self.state, State::Closed(_)) {
             return None;
         }
         if self.state == State::Closing && self.final_packet.is_none() {
@@ -803,11 +815,11 @@ impl Association {
         }
         // Delayed acknowledgements have a separate packet and timer rule.
         if self.rx.due(now) {
-            return Some(self.rx.sack(out, self.header));
+            return Some(self.rx.sack(&mut out[..limit.min(MTU)], self.header));
         }
         if !self.established {
             return None;
         }
-        self.tx.transmit(out, self.header, now)
+        self.tx.transmit(out, self.header, now, limit)
     }
 }

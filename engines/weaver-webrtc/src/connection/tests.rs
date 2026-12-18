@@ -306,6 +306,53 @@ fn connection_recovers_from_loss_reordering_and_duplication() {
 }
 
 #[test]
+fn routed_packet_limit_includes_ip_udp_dtls_and_survives_a_lost_fragment() {
+    for mtu in [1000, 1220, 1280, 1420, 1500] {
+        let mut net = Network::new(false);
+        net.a.set_link_mtu(Some(mtu));
+        net.b.set_link_mtu(Some(mtu));
+        net.open();
+        let payload = Bytes::from(vec![0x72; 32768]);
+        assert!(net.a.write(payload.clone()).is_none());
+        let mut received = Vec::new();
+        let mut lost = false;
+        let mut largest = 0;
+        while received.len() < payload.len() {
+            let sent = Network::packet(&mut net.a, net.from_b, net.now);
+            let idle = sent.is_none();
+            if let Some(mut packet) = sent {
+                largest = largest.max(packet.len());
+                assert!(packet.len() + 48 <= usize::from(mtu));
+                if !lost && packet.len() > 800 {
+                    lost = true;
+                } else {
+                    net.b.receive(&mut packet, net.from_a, net.now);
+                }
+            }
+            if !Network::send(&mut net.b, &mut net.a, net.from_b, net.from_a, net.now) && idle {
+                net.advance();
+            }
+            while let Some(bytes) = net.b.read() {
+                received.extend_from_slice(&bytes);
+            }
+            assert_eq!(net.a.state(), State::Open);
+            assert_eq!(net.b.state(), State::Open);
+        }
+        assert!(lost);
+        assert_eq!(received, payload);
+        assert_eq!(largest == sctp::PROBE_MTU + dtls::OVERHEAD, mtu == 1500);
+    }
+}
+
+#[test]
+fn impossible_mtu_refuses_even_the_first_ice_check() {
+    let mut net = Network::new(false);
+    net.a.set_link_mtu(Some(48));
+    assert!(Network::packet(&mut net.a, net.from_b, net.now).is_none());
+    assert_eq!(net.a.state(), State::Closed(Reason::LinkMtu));
+}
+
+#[test]
 fn each_sctp_fragment_occupies_one_application_record() {
     let mut net = Network::new(false);
     net.open();

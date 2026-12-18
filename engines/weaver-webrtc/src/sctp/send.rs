@@ -235,7 +235,13 @@ impl Sender {
         });
     }
 
-    pub fn transmit(&mut self, out: &mut [u8], header: Header, now: Instant) -> Option<usize> {
+    pub fn transmit(
+        &mut self,
+        out: &mut [u8],
+        header: Header,
+        now: Instant,
+        limit: usize,
+    ) -> Option<usize> {
         while let Some(tsn) = self.queued.pop_front() {
             let index = tsn.offset(self.cumulative.next());
             let Some(piece) = self.pieces.get_mut(index) else {
@@ -271,12 +277,12 @@ impl Sender {
         }
 
         let bulk = self.unsent >= 4 * MTU;
-        let mut n = 12 + self.fresh(&mut out[12..MTU], now)?;
+        let mut n = 12 + self.fresh(&mut out[12..MTU.min(limit)], now)?;
         // Probe using two independently recoverable DATA chunks. A
         // cumulative ACK covering the second proves the whole packet arrived.
         // A narrow path can always take each retransmission on its own.
         let probing = matches!(self.path.size, PacketSize::Untried) && bulk && n == MTU;
-        if out.len() >= PROBE_MTU && (probing || matches!(self.path.size, PacketSize::Large)) {
+        if limit >= PROBE_MTU && (probing || matches!(self.path.size, PacketSize::Large)) {
             n += self.fresh(&mut out[n..PROBE_MTU], now).unwrap_or(0);
             if probing && n == PROBE_MTU {
                 self.path.size = PacketSize::Pending(self.last);

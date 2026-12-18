@@ -36,6 +36,7 @@ pub enum Reason {
     SetupTimeout,
     Role,
     LocalIdentity,
+    LinkMtu,
     Dtls(dtls::Error),
     Sctp(sctp::Reason),
     PeerClosed,
@@ -156,6 +157,7 @@ struct Live {
     grants: Grants,
     replies: VecDeque<Reply>,
     path: Option<Allowed>,
+    datagram_limit: usize,
     now: Instant,
     expires: Instant,
     alert: Option<Reason>,
@@ -272,12 +274,26 @@ impl Connection {
                 grants,
                 replies: VecDeque::new(),
                 path: None,
+                datagram_limit: dtls::MAX_DATAGRAM,
                 now,
                 expires,
                 alert: None,
             })),
             Counters::default(),
         ))
+    }
+
+    /// Set the socket's IP packet ceiling before the first check. Reserve
+    /// both UDP and the larger IP header across ICE address changes.
+    pub fn set_link_mtu(&mut self, link_mtu: Option<u16>) {
+        let limit = link_mtu.map_or(dtls::MAX_DATAGRAM, |mtu| {
+            usize::from(mtu).saturating_sub(48)
+        });
+        if limit < dtls::OVERHEAD + 32 {
+            self.finish(Reason::LinkMtu);
+        } else if let Peer::Live(peer) = &mut self.0 {
+            peer.datagram_limit = limit;
+        }
     }
 
     pub fn counters(&self) -> Counters {
@@ -418,12 +434,16 @@ impl Connection {
             if peer.alert.is_some() {
                 return Ok(None);
             }
-            Ok(peer.ice.check(out, now))
+            let target = peer.ice.check(out, now);
+            peer.check_length(out, target)
         })
     }
 
     pub fn transmit(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
-        self.drive(now, |peer| peer.transmit(out))
+        self.drive(now, |peer| {
+            let target = peer.transmit(out)?;
+            peer.check_length(out, target)
+        })
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -468,6 +488,17 @@ impl Connection {
 }
 
 impl Live {
+    fn check_length(
+        &self,
+        packet: &[u8],
+        target: Option<Allowed>,
+    ) -> Result<Option<Allowed>, Reason> {
+        if target.is_some() && packet.len() > self.datagram_limit {
+            return Err(Reason::LinkMtu);
+        }
+        Ok(target)
+    }
+
     fn state(&self) -> State {
         if self.alert.is_some() {
             return State::Closing;
@@ -602,10 +633,11 @@ impl Live {
             return Ok(None);
         }
         out.resize(dtls::HEADROOM + sctp::PROBE_MTU, 0);
-        let Some(n) = self
-            .association
-            .transmit(&mut out[dtls::HEADROOM..], self.now)
-        else {
+        let Some(n) = self.association.transmit_bounded(
+            &mut out[dtls::HEADROOM..],
+            self.now,
+            self.datagram_limit - dtls::OVERHEAD,
+        ) else {
             out.clear();
             // During shutdown prioritize the final SCTP packets over queued
             // binding replies, while still servicing ICE between flights.

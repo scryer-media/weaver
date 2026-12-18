@@ -270,7 +270,7 @@ impl Receiver {
         put32(out, 20, self.advertise() as u32);
         let mut offset = 1;
         let mut n = 28;
-        while offset <= self.ahead.len() && n + 4 <= MTU {
+        while offset <= self.ahead.len() && n + 4 <= out.len() {
             offset += self.run(offset, self.ahead.len() + 1 - offset, false);
             if offset > self.ahead.len() {
                 break;
@@ -284,7 +284,7 @@ impl Receiver {
         put16(out, 24, ((n - 28) / 4) as u16);
         put16(out, 26, 0);
         if let Some(duplicate) = self.duplicate.take()
-            && n + 4 <= MTU
+            && n + 4 <= out.len()
         {
             put16(out, 26, 1);
             put32(out, n, duplicate.0);
