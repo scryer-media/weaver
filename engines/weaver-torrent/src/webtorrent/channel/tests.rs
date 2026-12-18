@@ -87,7 +87,7 @@ fn consent_does_not_wake_a_pending_reader_but_data_and_stop_do() {
     }
     local.admitted();
     remote.admitted();
-    let channel = Channel::new(local);
+    let channel = Channel::new(local, Default::default());
     let mut reader = Reader(channel.clone(), Bytes::new());
     let count = Arc::new(Count::default());
     let waker = Waker::from(count.clone());

@@ -15,6 +15,7 @@ impl Run {
         handshake: Handshake,
     ) {
         let _peer = torrent.peers.token();
+        let started = Instant::now();
         let ours = matches!(&handshake, Handshake::Offered(..));
         let peer = remote.peer;
         let permit = |a| self.permitted(hash, a);
@@ -123,11 +124,12 @@ impl Run {
             user,
             dest,
             addresses,
-            channel: Channel::new(core),
+            channel: Channel::new(core, self.metrics.clone()),
             metrics: self.metrics.clone(),
             state: None,
             stage: Stage::NoCandidate,
             checked: None,
+            started,
             slots: Some(slots),
             marked: None,
             reason: Err(Exit::Revoked),
@@ -183,6 +185,7 @@ struct Peer {
     state: Option<usize>,
     stage: Stage,
     checked: Option<Arc<AtomicBool>>,
+    started: Instant,
     slots: Option<Slots>,
     marked: Option<SocketAddr>,
     reason: Result<Reason, Exit>,
@@ -192,24 +195,28 @@ struct Peer {
 impl Peer {
     fn account(&mut self) {
         let totals = self.channel.core.lock().counters();
-        self.metrics.dropped.fetch_add(
-            totals
-                .dropped_packets
-                .saturating_sub(self.last.dropped_packets),
-            Relaxed,
-        );
-        self.metrics.resends.fetch_add(
-            totals
-                .retransmissions
-                .saturating_sub(self.last.retransmissions),
-            Relaxed,
-        );
-        self.metrics.moves.fetch_add(
-            totals
-                .address_changes
-                .saturating_sub(self.last.address_changes),
-            Relaxed,
-        );
+        let dropped = totals
+            .dropped_packets
+            .saturating_sub(self.last.dropped_packets);
+        if dropped != 0 {
+            self.metrics
+                .events
+                .drop_protocol
+                .fetch_add(dropped, Relaxed);
+            self.metrics.dropped.fetch_add(dropped, Relaxed);
+        }
+        let resends = totals
+            .retransmissions
+            .saturating_sub(self.last.retransmissions);
+        if resends != 0 {
+            self.metrics.resends.fetch_add(resends, Relaxed);
+        }
+        let moves = totals
+            .address_changes
+            .saturating_sub(self.last.address_changes);
+        if moves != 0 {
+            self.metrics.moves.fetch_add(moves, Relaxed);
+        }
         self.last = totals;
     }
     // Reserve a peer-reflexive path only after ICE accepts it. A forged
@@ -283,6 +290,7 @@ impl Peer {
                     self.port.mark(addr, true);
                 }
                 if let Some(slots) = self.slots.take() {
+                    self.metrics.opened(self.dest.ours, self.started.elapsed());
                     self.channel.core.lock().admitted();
                     let link = self.channel.link(
                         addr,
@@ -417,7 +425,7 @@ impl Peer {
                     if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
                         self.receive(run, packet, addr).await;
                     } else {
-                        self.metrics.drop_packet();
+                        self.metrics.drop_packet(&self.metrics.events.drop_address_policy);
                     }
                 }
             }

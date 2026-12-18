@@ -44,6 +44,38 @@ impl Session {
             .collect()
     }
 
+    /// All live routes draw from these same process pools.
+    pub fn webrtc_pools(&self) -> Vec<crate::session_stats::webrtc::WebRtcPool> {
+        use crate::session_stats::webrtc::WebRtcPool;
+        use weaver_webrtc::budget::Class;
+        let Some(endpoint) = &self.rtc else {
+            return Vec::new();
+        };
+        let trackers = endpoint.trackers();
+        let budget = trackers.budget();
+        [
+            ("packet", Class::Packet),
+            ("receive", Class::Receive),
+            ("send", Class::Send),
+            ("handshake", Class::Handshake),
+            ("signalling", Class::Signalling),
+            ("offer", Class::Offer),
+        ]
+        .into_iter()
+        .map(|(name, class)| {
+            let (used, limit, denials) = budget.usage(class);
+            WebRtcPool {
+                name,
+                in_slots: matches!(class, Class::Offer),
+                used: used as u64,
+                limit: limit as u64,
+                denials,
+            }
+        })
+        .chain([trackers.setup_pool()])
+        .collect()
+    }
+
     pub fn webrtc_snapshot(&self) -> Vec<(crate::session_stats::webrtc::WebRtcMetric, u64)> {
         use crate::session_stats::webrtc::WebRtcMetric::Event;
         let Some(rtc) = &self.rtc else {

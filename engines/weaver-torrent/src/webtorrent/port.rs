@@ -263,6 +263,8 @@ impl Ingress {
             return;
         }
         let from = SocketAddr::new(from.ip().to_canonical(), from.port());
+        self.metrics.received.fetch_add(1, Relaxed);
+        self.metrics.received_bytes.fetch_add(len as u64, Relaxed);
         let index = self.index(from);
         let known = self.known[index].load(Relaxed) > 0;
         let q = if known {
@@ -273,11 +275,20 @@ impl Ingress {
             &self.strangers
         };
         let Ok(place) = q.try_reserve() else {
-            self.metrics.drop_packet();
+            let events = &self.metrics.events;
+            let reason = if known {
+                &events.drop_regular_queue
+            } else if q.same_channel(&self.setup) {
+                &events.drop_setup_queue
+            } else {
+                &events.drop_unknown_queue
+            };
+            self.metrics.drop_packet(reason);
             return;
         };
         let Some((mut bytes, space)) = self.buffer(batches, known, len) else {
-            self.metrics.drop_packet();
+            self.metrics
+                .drop_packet(&self.metrics.events.drop_packet_budget);
             return;
         };
         bytes.extend_from_slice(head);
@@ -405,6 +416,11 @@ impl Port {
         }
     }
 
+    pub(super) fn queue_depths(&self) -> [u64; 3] {
+        [&self.gate.regular, &self.gate.setup, &self.gate.strangers]
+            .map(|queue| (queue.max_capacity() - queue.capacity()) as u64)
+    }
+
     pub fn open(
         socket: Arc<dyn DatagramSocket>,
         shared: Option<&Shared>,
@@ -467,7 +483,9 @@ impl Port {
                                 gate.take(&mut batches, &buf[..n], &[], addr);
                             }
                         }
-                        Err(error) if is_datagram_error(&error) => gate.metrics.drop_packet(),
+                        Err(error) if is_datagram_error(&error) => gate
+                            .metrics
+                            .drop_packet(&gate.metrics.events.drop_read_error),
                         Err(error) if is_closed_socket_error(&error) => {
                             if primary {
                                 if let Some(run) = owner.upgrade() {
@@ -512,16 +530,19 @@ impl Port {
                 }
                 let Some(port) = weak.upgrade() else { break };
                 if !port.dispatch(packet, &signal, &session).await {
-                    port.gate.metrics.drop_packet()
+                    port.gate
+                        .metrics
+                        .drop_packet(&port.gate.metrics.events.drop_dispatch)
                 }
             }
         });
         let resolver = run.resolver.clone();
         let server = run.server.clone();
+        let metrics = run.metrics.clone();
         tokio::spawn(async move {
             tokio::select! {
                 _=stop.cancelled()=>{},
-                _=sources.run(&*resolver,&server,&*socket)=>{},
+                _=sources.run(&*resolver,&server,&*socket, &metrics)=>{},
             }
         });
         port
@@ -535,24 +556,30 @@ impl Port {
     // traffic class. Treat backpressure as datagram loss, so neither a
     // peer timer nor the entire dispatch loop waits for writability.
     pub fn send(&self, bytes: &[u8], addr: SocketAddr) -> io::Result<()> {
+        let metrics = &self.gate.metrics;
         match try_send(self.socket.send_to(bytes, addr)) {
-            Some(Ok(n)) if n == bytes.len() => return Ok(()),
-            Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
-            _ => self.gate.metrics.drop_packet(),
+            Some(Ok(n)) if n == bytes.len() => metrics.sent(1, n, 0),
+            Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => {
+                metrics.events.send_errors.fetch_add(1, Relaxed);
+                return Err(e);
+            }
+            _ => metrics.sent(0, 0, 1),
         }
         Ok(())
     }
 
     pub fn send_batch(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<()> {
-        for _ in 0..unsent(&*self.socket, bytes, parts)? {
-            self.gate.metrics.drop_packet();
-        }
+        let metrics = &self.gate.metrics;
+        let lost = unsent(&*self.socket, bytes, parts).inspect_err(|_| {
+            metrics.events.send_errors.fetch_add(1, Relaxed);
+        })?;
+        metrics.sent_batch(parts, bytes.len(), lost);
         Ok(())
     }
 
     async fn dispatch(&self, p: Packet, signal: &Signalling, session: &Weak<Session>) -> bool {
         let from = p.from;
-        if p.bytes[0] == 1 && self.sources.receive(from, &p.bytes) {
+        if p.bytes[0] == 1 && self.sources.receive(from, &p.bytes, &self.gate.metrics) {
             return true;
         }
         let user = stun::local_user(&p.bytes);
@@ -573,7 +600,12 @@ impl Port {
                 let depth = capacity - target.tx.capacity();
                 sample.peer.fetch_max((depth + 1).min(capacity), Relaxed);
             }
-            return enqueue(&target.tx, p).await;
+            if !enqueue(&target.tx, p).await {
+                self.gate
+                    .metrics
+                    .drop_packet(&self.gate.metrics.events.drop_peer_queue);
+            }
+            return true;
         }
         let Some(user) = user else { return false };
         let Some(hash) = signal.early_hash(user) else {

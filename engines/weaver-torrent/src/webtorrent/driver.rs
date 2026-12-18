@@ -204,6 +204,12 @@ impl Endpoint {
             active.closing.clear();
         }
         let result = self.start(session, torrent).await;
+        let counter = if result.is_ok() {
+            &self.metrics.events.driver_starts
+        } else {
+            &self.metrics.events.driver_start_failures
+        };
+        counter.fetch_add(1, Relaxed);
         *retry = (result == Err(Unavailable::NoUdp))
             .then(|| tokio::time::sleep(Duration::from_secs(30)).boxed().shared());
         result
@@ -313,11 +319,26 @@ impl Endpoint {
         if run.stop.is_cancelled() || peer == torrent.id {
             return None;
         }
-        let slots = Slots {
-            _torrent: torrent.slots.clone().try_acquire_owned().ok()?,
-            _process: self.signal.setups.clone().try_acquire_owned().ok()?,
-            reservation: run.session.upgrade()?.reserve_rtc(hash, Some(peer))?,
+        let events = &self.metrics.events;
+        let Ok(local) = torrent.slots.clone().try_acquire_owned() else {
+            events.setup_torrent_limit.fetch_add(1, Relaxed);
+            return None;
         };
+        let Ok(process) = self.signal.setups.clone().try_acquire_owned() else {
+            self.signal.setup_denials.fetch_add(1, Relaxed);
+            events.setup_process_limit.fetch_add(1, Relaxed);
+            return None;
+        };
+        let Some(reservation) = run.session.upgrade()?.reserve_rtc(hash, Some(peer)) else {
+            events.setup_peer_limit.fetch_add(1, Relaxed);
+            return None;
+        };
+        let slots = Slots {
+            _torrent: local,
+            _process: process,
+            reservation,
+        };
+        events.setups_started.fetch_add(1, Relaxed);
         Some((run, torrent, slots))
     }
 }
@@ -442,6 +463,7 @@ impl RtcEndpoint for Endpoint {
         offer: Remote,
     ) -> BoxFuture<'a, Option<Description>> {
         Box::pin(async move {
+            self.metrics.events.offers_received.fetch_add(1, Relaxed);
             let (run, torrent, slots) = self.work(hash, offer.peer)?;
             let (tx, rx) = oneshot::channel();
             let handle = run.handle.clone();
@@ -451,6 +473,7 @@ impl RtcEndpoint for Endpoint {
     }
     fn answered(&self, hash: Id20, tracker: &Url, answer: Remote) -> bool {
         let Some((sent, cert)) = self.signal.take(hash, tracker, answer.id) else {
+            self.metrics.events.answers_unmatched.fetch_add(1, Relaxed);
             return false;
         };
         let Some((run, torrent, slots)) = self.work(hash, answer.peer) else {
@@ -606,6 +629,9 @@ impl Run {
         self.primary().sources.reset();
         self.signal.invalidate();
         if lost {
+            if !self.stop.is_cancelled() {
+                self.metrics.events.route_losses.fetch_add(1, Relaxed);
+            }
             self.signal.hub.route_lost();
             self.stop.cancel();
         }

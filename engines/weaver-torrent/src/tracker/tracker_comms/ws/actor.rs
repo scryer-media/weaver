@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One task owns the WebSocket, its pending announces and its write order.
 use super::*;
+use crate::session_stats::tracker::WebSocketEvent as Ws;
 
 pub(super) const SEND_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -35,6 +36,16 @@ pub(super) fn spawn(
         };
         if let Err(error) = result {
             let reason = CloseReason::from_error(&error);
+            actor.counts.websocket(match reason {
+                CloseReason::Closed => Ws::Closed,
+                CloseReason::Timeout => Ws::Timeout,
+                CloseReason::Unreadable => Ws::Unreadable,
+                CloseReason::Http(_) => Ws::Http,
+                CloseReason::Upgrade => Ws::Upgrade,
+                CloseReason::Reach => Ws::Reach,
+                CloseReason::Connect => Ws::Connect,
+                CloseReason::Budget => Ws::Budget,
+            });
             let _ = actor.socket.reason.set(reason);
             tracing::debug!(%reason, "WebSocket tracker connection ended");
         }
@@ -264,15 +275,22 @@ impl Actor {
                     return None;
                 }
                 let endpoint = owner.status.0.protocols.rtc()?;
+                if !answer && self.answers.len() + self.preparing.len() >= MEMBERS {
+                    self.counts.websocket(Ws::AnswerQueueFull);
+                    return None;
+                }
                 if !answer
-                    && (self.answers.len() + self.preparing.len() >= MEMBERS
-                        || !endpoint.permits(hash, peer)
+                    && (!endpoint.permits(hash, peer)
                         || !endpoint.capacity().is_some_and(|room| room > 0)
                         || owner.stats.peers_wanted() == 0)
                 {
+                    self.counts.websocket(Ws::OfferSkipped);
                     return None;
                 }
-                let description = weaver_webrtc::sdp::Description::parse(&sdp, answer).ok()?;
+                let Ok(description) = weaver_webrtc::sdp::Description::parse(&sdp, answer) else {
+                    self.counts.websocket(Ws::InvalidSdp);
+                    return None;
+                };
                 let signal = Remote {
                     peer,
                     id: offer_id,
@@ -374,6 +392,7 @@ impl Actor {
             .budget
             .reserve_with_headroom(Class::Signalling, SOCKET_SPACE, SOCKET_SPACE + OUTGOING)
             .ok_or(CloseReason::Budget)?;
+        self.counts.websocket(Ws::Dial);
         let (mut stream, _client) =
             tokio::time::timeout(COMPLETION_TIMEOUT, self.route.connect(&self.socket.key))
                 .await?
@@ -384,6 +403,7 @@ impl Actor {
                         CloseReason::Reach
                     }
                 })?;
+        self.counts.websocket(Ws::Open);
         let mut send_at = Instant::now();
         let mut ping = send_at + FLOOR;
         let mut awaiting_pong = false;
@@ -406,10 +426,12 @@ impl Actor {
                 }
                 _ = tokio::time::sleep_until(ping) => {
                     if awaiting_pong {
+                        self.counts.websocket(Ws::Silent);
                         return Err(CloseReason::Timeout.into());
                     }
                     let write = stream.send(Message::Ping(Default::default()));
                     tokio::time::timeout(COMPLETION_TIMEOUT, write).await??;
+                    self.counts.websocket(Ws::Ping);
                     awaiting_pong = true;
                     ping = Instant::now() + COMPLETION_TIMEOUT;
                 }
@@ -442,7 +464,7 @@ impl Actor {
                     if read_at > Instant::now() { tokio::time::sleep_until(read_at).await }
                     stream.next().await
                 } => {
-                    let Some(packet) = packet else { break };
+                    let Some(packet) = packet else { self.counts.websocket(Ws::Closed); break };
                     awaiting_pong = false;
                     ping = Instant::now() + FLOOR;
                     read_at = Instant::now() + Duration::from_millis(10);
@@ -458,7 +480,7 @@ impl Actor {
                             tokio::time::timeout(COMPLETION_TIMEOUT, stream.flush()).await??;
                             continue
                         }
-                        Message::Close(_) => break,
+                        Message::Close(_) => { self.counts.websocket(Ws::Closed); break },
                         _ => continue,
                     };
                     if let Some(msg) = msg {

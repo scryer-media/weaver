@@ -1746,11 +1746,11 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
 }
 
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
-    use weaver_server_core::torrents::metrics::WebRtcMetric;
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
         TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
     };
+    use weaver_server_core::torrents::metrics::{WebRtcMetric, WebRtcPool};
     use weaver_server_core::torrents::service::TorrentPieces;
     use weaver_server_core::torrents::{FetchPhase, TorrentState, TrackerStatus};
 
@@ -1938,6 +1938,27 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             (WebRtcMetric::Event("offers_sent"), 4),
             (WebRtcMetric::Open, 2),
             (WebRtcMetric::Stun, 1),
+            (WebRtcMetric::Resource("offers_pending"), 3),
+            (WebRtcMetric::DatagramsReceived, 7),
+            (WebRtcMetric::UdpBytesSent, 1234),
+            (WebRtcMetric::StreamBytesSent, 987),
+            (WebRtcMetric::OffererNanos, 1_500_000_000),
+        ],
+        webrtc_pools: vec![
+            WebRtcPool {
+                name: "receive",
+                in_slots: false,
+                used: 16384,
+                limit: 65536,
+                denials: 2,
+            },
+            WebRtcPool {
+                name: "offer",
+                in_slots: true,
+                used: 3,
+                limit: 16384,
+                denials: 0,
+            },
         ],
         incoming: sample_incoming(),
         unchoke_slots_held: 87,

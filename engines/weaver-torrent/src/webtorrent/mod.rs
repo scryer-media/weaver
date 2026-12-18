@@ -10,7 +10,10 @@ pub(crate) use driver::{Endpoint, on_driver_thread};
 pub(crate) use offers::{LocalOffer, Remote};
 use parking_lot::Mutex;
 pub(crate) use port::Shared;
-use std::sync::{Arc, LazyLock};
+use std::sync::{
+    Arc, LazyLock,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 use url::Url;
 use weaver_webrtc::budget::Budget;
 
@@ -27,14 +30,20 @@ pub(crate) static PROCESS: LazyLock<Resources> =
 pub(crate) struct Resources {
     budget: Arc<Budget>,
     setups: Arc<tokio::sync::Semaphore>,
+    setup_denials: Arc<AtomicU64>,
+}
+
+fn setup_limit(budget: &Budget) -> usize {
+    budget.maximum(weaver_webrtc::budget::Class::Handshake) / (64 << 10)
 }
 
 impl Resources {
     pub(crate) fn new(budget: Budget) -> Self {
-        let slots = budget.maximum(weaver_webrtc::budget::Class::Handshake) / (64 << 10);
+        let slots = setup_limit(&budget);
         Self {
             budget: Arc::new(budget),
             setups: Arc::new(tokio::sync::Semaphore::new(slots)),
+            setup_denials: Default::default(),
         }
     }
 }
@@ -57,8 +66,11 @@ fn eight_exits_share_the_fitted_window_and_setup_budget() {
         .collect();
     assert!(exits[0].budget.reserve(Class::Receive, 1).is_none());
     assert!(exits[7].setups.try_acquire().is_err());
+    let pool = exits[0].trackers().setup_pool();
+    assert_eq!((pool.used, pool.limit), (32, 32));
     drop(held);
     assert_eq!(exits[0].setups.available_permits(), 32);
+    assert_eq!(exits[7].trackers().setup_pool().used, 0);
     assert!(exits[7].budget.reserve(Class::Receive, 8 << 20).is_some());
 }
 
@@ -68,6 +80,7 @@ pub(crate) struct Signalling {
     answers_sent: std::sync::atomic::AtomicU64,
     pub budget: Arc<Budget>,
     setups: Arc<tokio::sync::Semaphore>,
+    setup_denials: Arc<AtomicU64>,
     book: Arc<Mutex<offers::Book>>,
 }
 
@@ -88,6 +101,17 @@ impl TrackerAccess<'_> {
 
     pub fn budget(&self) -> Arc<Budget> {
         self.0.budget.clone()
+    }
+
+    pub fn setup_pool(&self) -> crate::session_stats::webrtc::WebRtcPool {
+        let limit = setup_limit(&self.0.budget);
+        crate::session_stats::webrtc::WebRtcPool {
+            name: "setup",
+            in_slots: true,
+            used: limit.saturating_sub(self.0.setups.available_permits()) as u64,
+            limit: limit as u64,
+            denials: self.0.setup_denials.load(Relaxed),
+        }
     }
 
     pub fn forget(&self, hash: Id20, tracker: &Url) {
@@ -125,6 +149,7 @@ impl Signalling {
             answers_sent: Default::default(),
             budget: resources.budget.session(),
             setups: resources.setups.clone(),
+            setup_denials: resources.setup_denials.clone(),
             book: Default::default(),
         }
     }

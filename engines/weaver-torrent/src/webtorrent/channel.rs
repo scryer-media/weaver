@@ -16,7 +16,7 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering::Relaxed},
     task::{Context, Poll},
 };
 use tokio::{
@@ -28,6 +28,7 @@ use weaver_webrtc::connection::{Connection, State};
 
 pub(super) struct Channel {
     pub core: Mutex<Connection>,
+    metrics: Arc<super::driver::Metrics>,
     pub changed: Notify,
     pub shutdown: CancellationToken,
     read: AtomicWaker,
@@ -35,9 +36,10 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub fn new(core: Connection) -> Arc<Self> {
+    pub fn new(core: Connection, metrics: Arc<super::driver::Metrics>) -> Arc<Self> {
         Arc::new(Self {
             core: Mutex::new(core),
+            metrics,
             changed: Notify::new(),
             shutdown: CancellationToken::new(),
             read: AtomicWaker::new(),
@@ -100,6 +102,7 @@ impl AsyncRead for Reader {
         let n = rest.len().min(buf.remaining());
         buf.put_slice(&rest[..n]);
         rest.advance(n);
+        ch.metrics.stream_received.fetch_add(n as u64, Relaxed);
         Poll::Ready(Ok(()))
     }
 }
@@ -123,6 +126,7 @@ impl AsyncWrite for Writer {
         if n == 0 {
             // The lock excludes a concurrent grant change. Cancellation
             // is independent, so check it again after registering.
+            ch.metrics.events.stream_write_blocked.fetch_add(1, Relaxed);
             ch.write.register(cx.waker());
             if ch.shutdown.is_cancelled() {
                 return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
@@ -131,6 +135,7 @@ impl AsyncWrite for Writer {
         }
         let suffix = core.write(Bytes::copy_from_slice(&data[..n]));
         debug_assert!(suffix.is_none());
+        ch.metrics.stream_sent.fetch_add(n as u64, Relaxed);
         ch.changed.notify_one();
         Poll::Ready(Ok(n))
     }

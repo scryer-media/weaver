@@ -1279,6 +1279,43 @@ fn active_gives_series_only_to_torrents_at_work() {
 }
 
 #[test]
+fn shared_webrtc_budgets_are_counted_once_across_open_routes() {
+    let mut torrents = sample_torrent_metrics();
+    let published = std::sync::Arc::make_mut(&mut torrents.published);
+    let mut second = published.sessions[0].clone();
+    second.route = "1234567890abcdef".into();
+    published.sessions.push(second);
+    let mut encoder = metrics::Encoder::new();
+    metrics::render_torrents(
+        &mut encoder,
+        &torrents,
+        weaver_server_core::settings::PerJobSeries::All,
+    );
+    let rendered = encoder.finish();
+    assert_valid_prometheus_exposition(&rendered);
+    for sample in [
+        r#"weaver_torrent_webrtc_budget_bytes{pool="receive"} 16384"#,
+        r#"weaver_torrent_webrtc_budget_slots{pool="offer"} 3"#,
+        r#"weaver_torrent_webrtc_budget_limit_slots{pool="offer"} 16384"#,
+        r#"weaver_torrent_webrtc_budget_denials_total{pool="receive"} 2"#,
+    ] {
+        assert_eq!(
+            rendered.lines().filter(|line| *line == sample).count(),
+            1,
+            "{sample}"
+        );
+    }
+    assert!(!rendered.contains(r#"budget_bytes{pool="offer"}"#));
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with("weaver_torrent_webrtc_setup_seconds_total{"))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
     let torrents = sample_torrent_metrics();
     let rendered = {
@@ -1459,6 +1496,14 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!(r#"weaver_torrent_webrtc_events_total{{{ROUTE},event="offers_sent"}} 4"#),
         format!(r#"weaver_torrent_webrtc_connections{{{ROUTE},state="open"}} 2"#),
         format!(r#"weaver_torrent_webrtc_candidates{{{ROUTE},source="stun"}} 1"#),
+        format!(r#"weaver_torrent_webrtc_resources{{{ROUTE},resource="offers_pending"}} 3"#),
+        format!(r#"weaver_torrent_webrtc_datagrams_total{{{ROUTE},direction="received"}} 7"#),
+        format!(r#"weaver_torrent_webrtc_udp_bytes_total{{{ROUTE},direction="sent"}} 1234"#),
+        format!(r#"weaver_torrent_webrtc_stream_bytes_total{{{ROUTE},direction="sent"}} 987"#),
+        format!(r#"weaver_torrent_webrtc_setup_seconds_total{{{ROUTE},role="offerer"}} 1.5"#),
+        r#"weaver_torrent_webrtc_budget_bytes{pool="receive"} 16384"#.into(),
+        r#"weaver_torrent_webrtc_budget_limit_bytes{pool="receive"} 65536"#.into(),
+        r#"weaver_torrent_webrtc_budget_denials_total{pool="receive"} 2"#.into(),
         format!(r#"weaver_torrent_dht_nodes{{{ROUTE},family="v4"}} 150"#),
         format!(r#"weaver_torrent_dht_nodes{{{ROUTE},family="v6"}} 20"#),
         format!("weaver_torrent_dht_outstanding_requests{{{ROUTE}}} 6"),

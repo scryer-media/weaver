@@ -3,6 +3,7 @@
 
 //! Evidence belongs to a single UDP socket and dies with it. Signalling
 //! samples it without waiting on the resolver, DHT or a binding exchange.
+use super::driver::Metrics;
 use crate::{
     core::net::{
         DatagramSocket, Egress, HttpClients, PUBLIC_PROBE_V6, Resolved, Resolver, look_up,
@@ -15,7 +16,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering::Relaxed},
     time::Duration,
 };
 use tokio::time::{Instant, timeout};
@@ -182,7 +183,7 @@ impl RouteAddresses {
         (result, sources)
     }
 
-    pub(crate) fn receive(&self, from: SocketAddr, data: &[u8]) -> bool {
+    pub(super) fn receive(&self, from: SocketAddr, data: &[u8], metrics: &Metrics) -> bool {
         if !data.starts_with(&[1, 1]) {
             return false;
         }
@@ -205,11 +206,14 @@ impl RouteAddresses {
             && address.addr().is_ipv6() == from.is_ipv6()
         {
             learned.stun[index] = Some((address, now));
+            metrics.events.stun_bindings.fetch_add(1, Relaxed);
+        } else {
+            metrics.events.stun_invalid_mappings.fetch_add(1, Relaxed);
         }
         true
     }
 
-    async fn probe(&self, socket: &dyn DatagramSocket, server: SocketAddr) {
+    async fn probe(&self, socket: &dyn DatagramSocket, server: SocketAddr, metrics: &Metrics) {
         let mut tx = [0; 12];
         if aws_lc_rs::rand::fill(&mut tx).is_err() {
             return;
@@ -221,27 +225,41 @@ impl RouteAddresses {
             expires: Instant::now() + PROBE,
         });
         let packet = stun::binding_request(tx);
-        let _ = timeout(PROBE, socket.send_to(&packet, server)).await;
+        if matches!(timeout(PROBE, socket.send_to(&packet, server)).await, Ok(Ok(n)) if n == packet.len())
+        {
+            metrics.sent(1, packet.len(), 0);
+            metrics.events.stun_probes_sent.fetch_add(1, Relaxed);
+        } else {
+            metrics.events.stun_send_failures.fetch_add(1, Relaxed);
+        }
     }
 
     /// The driver owns this future and cancels it with the socket. The
     /// operator may name a private STUN server. A route that only resolves
     /// at its exit cannot supply an IP and makes no STUN request.
-    pub(crate) async fn run(
+    pub(super) async fn run(
         &self,
         resolver: &dyn Resolver,
         server: &str,
         socket: &dyn DatagramSocket,
+        metrics: &Metrics,
     ) {
         if server.is_empty() {
             return std::future::pending().await;
         }
         loop {
             let next = Instant::now() + REFRESH;
-            if let Ok(servers) = timeout(PROBE, resolve(resolver, server)).await {
-                for server in servers.into_iter().flatten() {
-                    self.probe(socket, server).await;
-                }
+            let servers = timeout(PROBE, resolve(resolver, server))
+                .await
+                .unwrap_or_default();
+            if servers.iter().all(Option::is_none) {
+                metrics
+                    .events
+                    .stun_resolution_failures
+                    .fetch_add(1, Relaxed);
+            }
+            for server in servers.into_iter().flatten() {
+                self.probe(socket, server, metrics).await;
             }
             tokio::time::sleep_until(next).await;
         }
@@ -380,11 +398,12 @@ mod tests {
     async fn discovery_stays_on_route_matches_source_and_expires() {
         let (sent, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let io = Network { sent };
+        let metrics = Metrics::default();
         let route = RouteAddresses::new(io.bind_addr(), None, None, None, None, None);
         assert!(route.candidates().is_empty());
-        assert!(futures::poll!(Box::pin(route.run(&io, "", &io))).is_pending());
+        assert!(futures::poll!(Box::pin(route.run(&io, "", &io, &metrics))).is_pending());
         assert!(rx.is_empty());
-        let mut gather = Box::pin(route.run(&io, "stun.invalid:3478", &io));
+        let mut gather = Box::pin(route.run(&io, "stun.invalid:3478", &io, &metrics));
         let (mut packet, server) = tokio::select! {
             _ = &mut gather => unreachable!(),
             sent = rx.recv() => sent.unwrap(),
@@ -393,15 +412,17 @@ mod tests {
         assert_eq!(packet.len(), 20);
         packet[..4].copy_from_slice(&[1, 1, 0, 12]);
         packet.extend([0, 1, 0, 8, 0, 1, 0, 80, 8, 8, 8, 8]);
-        assert!(!route.receive(([10, 0, 0, 1], 3479).into(), &packet));
+        assert!(!route.receive(([10, 0, 0, 1], 3479).into(), &packet, &metrics));
         packet[8] ^= 1;
-        assert!(!route.receive(server, &packet));
+        assert!(!route.receive(server, &packet, &metrics));
         assert!(route.candidates().is_empty());
         packet[8] ^= 1;
-        assert!(route.receive(server, &packet));
-        assert!(!route.receive(server, &packet));
+        assert!(route.receive(server, &packet, &metrics));
+        assert!(!route.receive(server, &packet, &metrics));
         assert_eq!(route.candidates()[0].addr(), ([8, 8, 8, 8], 80).into());
         assert_eq!(route.source_counts(), [0, 0, 0, 1]);
+        assert_eq!(metrics.events.stun_probes_sent.load(Relaxed), 1);
+        assert_eq!(metrics.events.stun_bindings.load(Relaxed), 1);
         tokio::time::advance(STUN_TTL).await;
         assert!(route.candidates().is_empty());
         assert_eq!(route.source_counts(), [0; 4]);

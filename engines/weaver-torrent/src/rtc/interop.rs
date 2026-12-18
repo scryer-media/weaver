@@ -909,6 +909,35 @@ async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
         .await
         .unwrap();
     transfer.verify().await;
+    for session in [&a, &b] {
+        let metrics: HashMap<_, _> = session.webrtc_metrics().into_iter().collect();
+        for name in [
+            "setups_started",
+            "channels_opened",
+            "datagrams_received",
+            "datagrams_sent",
+            "udp_bytes_received",
+            "udp_bytes_sent",
+            "udp_sockets",
+            "stream_bytes_received",
+            "stream_bytes_sent",
+        ] {
+            assert!(metrics.get(name).is_some_and(|n| *n > 0), "{name}");
+        }
+        assert_eq!(metrics["setups_started"], 1);
+        assert_eq!(metrics["channels_opened"], 1);
+        assert_eq!(
+            metrics["channels_opened_offerer"] + metrics["channels_opened_answerer"],
+            1
+        );
+        let pools = session.webrtc_pools();
+        assert!(
+            pools
+                .iter()
+                .any(|pool| pool.name == "receive" && pool.limit > 0)
+        );
+        assert!(pools.iter().all(|pool| pool.used <= pool.limit));
+    }
     let after: HashSet<_> = wire.ports.lock().keys().copied().collect();
     let added: HashSet<_> = after.difference(&before).copied().collect();
     assert_eq!(added.len(), 2);

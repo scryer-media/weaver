@@ -5,7 +5,7 @@
 use super::*;
 
 use crate::session_stats::webrtc::WebRtcMetric;
-use WebRtcMetric::Event;
+use WebRtcMetric::{Event, Resource};
 
 const STATES: [WebRtcMetric; 5] = [
     WebRtcMetric::Checking,
@@ -81,8 +81,64 @@ const SCTP_ENDS: [&str; 8] = [
     "sctp_shutdown",
 ];
 
+// Keep event names and their storage together. Even an idle route emits
+// every series at zero, with no per-packet lookups or string allocation.
+macro_rules! route_events {
+    ($($name:ident),+ $(,)?) => {
+        #[derive(Default)]
+        pub(in crate::webtorrent) struct Events {
+            $(pub(in crate::webtorrent) $name: AtomicU64,)+
+        }
+        impl Events {
+            fn append(&self, out: &mut Vec<(WebRtcMetric, u64)>) {
+                $(out.push((Event(stringify!($name)), self.$name.load(Relaxed)));)+
+            }
+        }
+    };
+}
+route_events!(
+    driver_starts,
+    driver_start_failures,
+    route_losses,
+    stun_resolution_failures,
+    stun_probes_sent,
+    stun_send_failures,
+    stun_bindings,
+    stun_invalid_mappings,
+    offers_received,
+    answers_unmatched,
+    setups_started,
+    setup_torrent_limit,
+    setup_process_limit,
+    setup_peer_limit,
+    channels_opened,
+    channels_opened_offerer,
+    channels_opened_answerer,
+    drop_regular_queue,
+    drop_setup_queue,
+    drop_unknown_queue,
+    drop_packet_budget,
+    drop_read_error,
+    drop_dispatch,
+    drop_protocol,
+    drop_peer_queue,
+    drop_address_policy,
+    drop_send_backpressure,
+    send_errors,
+    stream_write_blocked,
+);
+
 #[derive(Default)]
 pub(in crate::webtorrent) struct Metrics {
+    pub(in crate::webtorrent) events: Events,
+    pub(in crate::webtorrent) received: AtomicU64,
+    pub(in crate::webtorrent) received_bytes: AtomicU64,
+    pub(in crate::webtorrent) stream_received: AtomicU64,
+    pub(in crate::webtorrent) stream_sent: AtomicU64,
+    sent: AtomicU64,
+    sent_bytes: AtomicU64,
+    offerer_nanos: AtomicU64,
+    answerer_nanos: AtomicU64,
     pub(super) states: [AtomicU64; 5],
     ended: [AtomicU64; ENDS.len()],
     exits: [AtomicU64; EXITS.len()],
@@ -105,8 +161,40 @@ impl Metrics {
     pub(super) fn exit(&self, reason: Exit) {
         self.exits[reason as usize].fetch_add(1, Relaxed);
     }
-    pub fn drop_packet(&self) {
+    pub fn drop_packet(&self, cause: &AtomicU64) {
+        cause.fetch_add(1, Relaxed);
         self.dropped.fetch_add(1, Relaxed);
+    }
+    pub fn sent(&self, packets: usize, bytes: usize, lost: usize) {
+        if lost != 0 {
+            self.events
+                .drop_send_backpressure
+                .fetch_add(lost as u64, Relaxed);
+            self.dropped.fetch_add(lost as u64, Relaxed);
+        }
+        if packets != 0 {
+            self.sent.fetch_add(packets as u64, Relaxed);
+            self.sent_bytes.fetch_add(bytes as u64, Relaxed);
+        }
+    }
+    pub fn sent_batch(&self, parts: &[(usize, SocketAddr)], bytes: usize, lost: usize) {
+        let sent = parts.len() - lost;
+        let written = if lost == 0 {
+            bytes
+        } else {
+            parts[..sent].iter().map(|(n, _)| *n).sum()
+        };
+        self.sent(sent, written, lost);
+    }
+    pub(super) fn opened(&self, ours: bool, duration: Duration) {
+        let (opens, nanos) = if ours {
+            (&self.events.channels_opened_offerer, &self.offerer_nanos)
+        } else {
+            (&self.events.channels_opened_answerer, &self.answerer_nanos)
+        };
+        opens.fetch_add(1, Relaxed);
+        nanos.fetch_add(duration.as_nanos() as u64, Relaxed);
+        self.events.channels_opened.fetch_add(1, Relaxed);
     }
     pub(super) fn setup_timeout(&self, stage: Stage, progress: IceProgress) {
         self.ended(Reason::SetupTimeout, stage);
@@ -194,13 +282,37 @@ fn events<const N: usize>(
 impl Endpoint {
     pub(super) fn snapshot(&self) -> Vec<(WebRtcMetric, u64)> {
         let m = &self.metrics;
+        let (expired, pending) = self.signal.offer_counts();
         let mut out = vec![
+            (Resource("offers_pending"), pending),
+            (
+                Resource("tracker_socket_tasks"),
+                self.signal.hub.actor_count(),
+            ),
+            (
+                Resource("accept_queue"),
+                (self.accept.max_capacity() - self.accept.capacity()) as u64,
+            ),
+            (WebRtcMetric::DatagramsReceived, m.received.load(Relaxed)),
+            (WebRtcMetric::DatagramsSent, m.sent.load(Relaxed)),
+            (
+                WebRtcMetric::UdpBytesReceived,
+                m.received_bytes.load(Relaxed),
+            ),
+            (WebRtcMetric::UdpBytesSent, m.sent_bytes.load(Relaxed)),
+            (
+                WebRtcMetric::StreamBytesReceived,
+                m.stream_received.load(Relaxed),
+            ),
+            (WebRtcMetric::StreamBytesSent, m.stream_sent.load(Relaxed)),
+            (WebRtcMetric::OffererNanos, m.offerer_nanos.load(Relaxed)),
+            (WebRtcMetric::AnswererNanos, m.answerer_nanos.load(Relaxed)),
             (Event("offers_sent"), self.signal.offers_sent.load(Relaxed)),
             (
                 Event("answers_sent"),
                 self.signal.answers_sent.load(Relaxed),
             ),
-            (Event("offers_expired"), self.signal.expires()),
+            (Event("offers_expired"), expired),
             (Event("offers_answered"), m.answered.load(Relaxed)),
             (Event("packets_dropped"), m.dropped.load(Relaxed)),
             (Event("resends"), m.resends.load(Relaxed)),
@@ -213,6 +325,17 @@ impl Endpoint {
                 .into_iter()
                 .zip(m.states.each_ref().map(|v| v.load(Relaxed))),
         );
+        m.events.append(&mut out);
+        for (names, counts) in [
+            ["stun_requests_admitted", "stun_requests_denied"],
+            ["stun_replies_admitted", "stun_replies_denied"],
+            ["stun_revocations_admitted", "stun_revocations_denied"],
+        ]
+        .into_iter()
+        .zip(self.signal.budget.auth_counts())
+        {
+            out.extend(names.into_iter().map(Event).zip(counts));
+        }
         out.extend(events(ENDS, &m.ended));
         out.extend(events(EXITS, &m.exits));
         out.extend(events(TIMEOUTS, &m.timeouts));
@@ -244,22 +367,36 @@ impl Endpoint {
                 m.abort_stage[2].load(Relaxed),
             ),
         ]);
-        let counts = self
-            .active
-            .lock()
-            .run
-            .as_ref()
-            .filter(|r| !r.stop.is_cancelled())
-            .map(|r| {
-                let mut counts = r.primary().sources.source_counts();
-                for port in r.extras.lock().iter().filter_map(Weak::upgrade) {
-                    for (n, value) in counts.iter_mut().zip(port.sources.source_counts()) {
-                        *n += value;
-                    }
+        let active = self.active.lock();
+        out.push((Resource("active_hashes"), active.torrents.len() as u64));
+        out.push((Resource("draining_hashes"), active.closing.len() as u64));
+        let run = active.run.clone();
+        drop(active);
+        let mut sockets = 0;
+        let mut queues = [0; 3];
+        let mut counts = [0; 4];
+        if let Some(run) = run.filter(|r| !r.stop.is_cancelled()) {
+            let mut observe = |port: &Port| {
+                sockets += 1;
+                for (n, value) in counts.iter_mut().zip(port.sources.source_counts()) {
+                    *n += value;
                 }
-                counts
-            })
-            .unwrap_or_default();
+                for (n, value) in queues.iter_mut().zip(port.queue_depths()) {
+                    *n += value;
+                }
+            };
+            observe(run.primary());
+            for port in run.extras.lock().iter().filter_map(Weak::upgrade) {
+                observe(&port);
+            }
+        }
+        out.extend(
+            ["regular_queue", "setup_queue", "unknown_queue"]
+                .map(Resource)
+                .into_iter()
+                .zip(queues),
+        );
+        out.push((Resource("udp_sockets"), sockets));
         out.extend(
             [
                 WebRtcMetric::Route,
@@ -277,6 +414,33 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setup_times_and_partial_batches_count_only_successes() {
+        let endpoint = Endpoint::new(
+            crate::test_support::socket_factory(),
+            None,
+            String::new(),
+            None,
+        );
+        let m = &endpoint.metrics;
+        let addr = SocketAddr::from(([11, 0, 1, 1], 5000));
+        let parts = [(2, addr), (1, addr)];
+        for lost in 0..=2 {
+            m.sent_batch(&parts, 3, lost);
+        }
+        m.opened(true, Duration::from_millis(200));
+        m.opened(false, Duration::from_millis(350));
+        let snapshot = endpoint.metrics();
+        let values: HashMap<_, _> = snapshot.iter().map(|(k, n)| (k.name(), *n)).collect();
+        assert_eq!(values.len(), snapshot.len(), "duplicate diagnostic keys");
+        assert_eq!(values["datagrams_sent"], 3);
+        assert_eq!(values["udp_bytes_sent"], 5);
+        assert_eq!(values["packets_dropped"], 3);
+        assert_eq!(values["drop_send_backpressure"], 3);
+        assert_eq!(values["setup_offerer_nanos"], 200_000_000);
+        assert_eq!(values["setup_answerer_nanos"], 350_000_000);
+    }
+
     #[test]
     fn connection_failures_report_the_stage_and_sctp_reason() {
         let endpoint = Endpoint::new(

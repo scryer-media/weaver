@@ -507,7 +507,12 @@ async fn unanswered_ping_retires_the_silent_socket() {
         0,
         "another ping on a dead stream"
     );
+    use crate::session_stats::tracker::WebSocketEvent as Ws;
     closed.cancelled().await;
+    let counts = status.counted().websocket;
+    for event in [Ws::Dial, Ws::Open, Ws::Ping, Ws::Silent, Ws::Timeout] {
+        assert_eq!(counts[event as usize], 1, "{event:?}");
+    }
     token.cancel();
 }
 

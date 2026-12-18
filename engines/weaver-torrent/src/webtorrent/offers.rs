@@ -116,6 +116,29 @@ impl Book {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_answer_before_sweep_counts_the_expired_offer_once() {
+    let signal = Signalling {
+        budget: Arc::default(),
+        ..Signalling::default()
+    };
+    // The timer task has not had its turn yet.
+    signal.book.lock().running = true;
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    let tracker = Url::parse("wss://tracker.invalid").unwrap();
+    let hash = Id20::new([1; 20]);
+    let offer = signal
+        .offers(hash, &tracker, &cert, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(signal.offer_counts(), (0, 1));
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(signal.take(hash, &tracker, offer.id).is_none());
+    signal.book.lock().expire(Instant::now());
+    assert_eq!(signal.offer_counts(), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
 async fn retired_offers_release_indexes_and_charge_long_tracker_urls() {
     let signal = Signalling {
         budget: Arc::default(),
@@ -159,8 +182,9 @@ fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
 }
 
 impl Signalling {
-    pub(super) fn expires(&self) -> u64 {
-        self.book.lock().expired
+    pub(super) fn offer_counts(&self) -> (u64, u64) {
+        let book = self.book.lock();
+        (book.expired, book.users.len() as u64)
     }
 
     pub(super) fn invalidate(&self) {
@@ -269,7 +293,12 @@ impl Signalling {
         let mut book = self.book.lock();
         let user = book.hashes.get(&hash)?.get(tracker)?.get(&id)?.clone();
         let item = book.remove(&user)?;
-        (item.until > Instant::now()).then_some((item.sent, item.certificate))
+        if item.until <= Instant::now() {
+            // Removal also retired the deadline, so the timer cannot count it.
+            book.expired += 1;
+            return None;
+        }
+        Some((item.sent, item.certificate))
     }
 
     pub(crate) fn end(&self, hash: Id20, tracker: Option<&Url>) {

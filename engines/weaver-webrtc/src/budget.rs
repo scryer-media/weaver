@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -12,12 +12,14 @@ use std::{
 pub struct Budget {
     shared: Arc<Shared>,
     requests: Mutex<Requests>,
+    auth: [[AtomicU64; 2]; 3],
     replies: Mutex<Window>,
     revocations: Mutex<Window>,
 }
 struct Shared {
     limits: [usize; 6],
     charged: [AtomicUsize; 6],
+    denied: [AtomicU64; 6],
     checks: Mutex<Checks>,
 }
 
@@ -34,6 +36,7 @@ impl Default for Shared {
             ]
             .map(Class::maximum),
             charged: Default::default(),
+            denied: Default::default(),
             checks: Default::default(),
         }
     }
@@ -152,6 +155,7 @@ impl Budget {
         Self {
             shared: Arc::new(shared),
             requests: Default::default(),
+            auth: Default::default(),
             replies: Default::default(),
             revocations: Default::default(),
         }
@@ -165,15 +169,18 @@ impl Budget {
         Arc::new(Self {
             shared: self.shared.clone(),
             requests: Default::default(),
+            auth: Default::default(),
             replies: Default::default(),
             revocations: Default::default(),
         })
     }
     pub(crate) fn request(&self, ip: std::net::IpAddr, known: bool, now: Instant) -> bool {
-        self.requests
+        let allowed = self
+            .requests
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .allow(ip, known, now)
+            .allow(ip, known, now);
+        self.record_auth(0, allowed)
     }
     pub(crate) fn reply(&self, now: Instant, revocation: bool, peer: &mut Instant) -> bool {
         let window = if revocation {
@@ -181,20 +188,49 @@ impl Budget {
         } else {
             &self.replies
         };
-        window
+        let allowed = window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .allow(peer, now)
+            .allow(peer, now);
+        self.record_auth(if revocation { 2 } else { 1 }, allowed)
     }
+
+    fn record_auth(&self, kind: usize, allowed: bool) -> bool {
+        self.auth[kind][usize::from(!allowed)].fetch_add(1, Ordering::Relaxed);
+        allowed
+    }
+
+    /// Admitted and denied STUN authentication attempts on this route,
+    /// for requests, replies and consent revocations respectively.
+    pub fn auth_counts(&self) -> [[u64; 2]; 3] {
+        self.auth
+            .each_ref()
+            .map(|row| row.each_ref().map(|n| n.load(Ordering::Relaxed)))
+    }
+
+    /// Current reservations, ceiling and cumulative unsuccessful charges.
+    pub fn usage(&self, class: Class) -> (usize, usize, u64) {
+        let index = class as usize;
+        (
+            self.shared.charged[index].load(Ordering::Relaxed),
+            self.maximum(class),
+            self.shared.denied[index].load(Ordering::Relaxed),
+        )
+    }
+
     fn charge(&self, class: Class, amount: usize, spare: usize) -> bool {
-        let Some(limit) = self.maximum(class).checked_sub(spare) else {
-            return false;
-        };
-        self.shared.charged[class as usize]
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(amount).filter(|n| *n <= limit)
-            })
-            .is_ok()
+        let index = class as usize;
+        let charged = self.maximum(class).checked_sub(spare).is_some_and(|limit| {
+            self.shared.charged[index]
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                    used.checked_add(amount).filter(|n| *n <= limit)
+                })
+                .is_ok()
+        });
+        if !charged {
+            self.shared.denied[index].fetch_add(1, Ordering::Relaxed);
+        }
+        charged
     }
     pub fn reserve(self: &Arc<Self>, class: Class, amount: usize) -> Option<Grant> {
         self.reserve_with_headroom(class, amount, 0)
@@ -392,8 +428,11 @@ mod tests {
             (Class::Offer, 16_384),
         ] {
             assert_eq!(a.maximum(class), limit);
-            let _held = a.reserve(class, limit).unwrap();
+            let held = a.reserve(class, limit).unwrap();
             assert!(b.reserve(class, 1).is_none());
+            assert_eq!(b.usage(class), (limit, limit, 1));
+            drop(held);
+            assert_eq!(a.usage(class), (0, limit, 1));
         }
     }
 
@@ -416,6 +455,8 @@ mod tests {
         assert!(a.request(other, true, now));
         assert!(a.request(ip, true, now + Duration::from_millis(20)));
         assert!(a.request(other, false, now + Duration::from_secs(1)));
+        assert_eq!(a.auth_counts()[0], [2003, 2]);
+        assert_eq!(pool.auth_counts()[0], [0, 0]);
     }
     #[test]
     fn late_timer_ticks_preserve_order_and_cancellation_releases_the_slot() {

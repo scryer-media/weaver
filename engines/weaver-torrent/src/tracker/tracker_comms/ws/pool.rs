@@ -50,6 +50,10 @@ impl Drop for AwaitingReply<'_> {
 }
 type Pools = Weak<Mutex<HashMap<Key, Pool>>>;
 impl Hub {
+    pub(crate) fn actor_count(&self) -> u64 {
+        self.actors.len() as u64
+    }
+
     /// Called after the session has let its permitted stops finish. Serialize
     /// closure with admission so even an upgrade in progress is accounted.
     pub(crate) async fn shutdown(&self) {

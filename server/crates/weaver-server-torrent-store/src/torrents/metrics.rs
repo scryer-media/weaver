@@ -26,7 +26,7 @@ pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapsh
 pub use weaver_torrent::session_stats::swarm;
 pub use weaver_torrent::session_stats::tracker;
 pub use weaver_torrent::session_stats::web_seed;
-pub use weaver_torrent::session_stats::webrtc::{WebRtcFamily, WebRtcMetric};
+pub use weaver_torrent::session_stats::webrtc::{WebRtcFamily, WebRtcMetric, WebRtcPool};
 
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
@@ -493,6 +493,7 @@ pub struct SessionSeries {
     pub dht_counts: dht::DhtSnapshot,
     /// Fixed engine labels and counts only. No signalling data or addresses.
     pub webrtc: Vec<(WebRtcMetric, u64)>,
+    pub webrtc_pools: Vec<WebRtcPool>,
     /// How the connections peers opened to it ended their way in, counted
     /// since it opened.
     pub incoming: incoming::IncomingSnapshot,
@@ -555,6 +556,12 @@ impl SessionSeries {
         let external_ips = session.external_ips();
         let mut webrtc = session.webrtc_snapshot();
         if !webrtc.is_empty() {
+            webrtc.extend(tracker::WebSocketEvent::ALL.iter().map(|event| {
+                (
+                    WebRtcMetric::Event(event.as_str()),
+                    stats.trackers.websocket[*event as usize],
+                )
+            }));
             webrtc.push((
                 WebRtcMetric::Event("unreadable_messages"),
                 stats.trackers.unreadable_messages,
@@ -626,6 +633,7 @@ impl SessionSeries {
             limiter: stats.limiter,
             unchoke_slots_held: stats.unchoke_slots_held as u64,
             webrtc,
+            webrtc_pools: session.webrtc_pools(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
         }
     }
