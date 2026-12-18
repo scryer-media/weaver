@@ -169,8 +169,11 @@ impl Description {
         if text.len() > 65536 {
             return Err(Error::Size);
         }
-        let (mut user, mut pwd, mut fp, mut role, mut port, mut mid, mut limit) =
-            (None, None, None, None, None, None, None);
+        let (mut user, mut pwd, mut role, mut port, mut mid, mut limit) =
+            (None, None, None, None, None, None);
+        // The sha-256 fingerprint at session level and at media level. Other
+        // algorithms are not verified, so their lines are skipped.
+        let (mut session_pin, mut media_pin): (Option<&str>, Option<&str>) = (None, None);
         let mut media = false;
         let mut candidates = Vec::new();
         let mut lines = text.lines();
@@ -202,7 +205,25 @@ impl Description {
             let slot = match name {
                 "ice-ufrag" => &mut user,
                 "ice-pwd" => &mut pwd,
-                "fingerprint" => &mut fp,
+                "fingerprint" => {
+                    let Some((algorithm, hash)) = value.split_once(' ') else {
+                        continue;
+                    };
+                    if !algorithm.eq_ignore_ascii_case("sha-256") {
+                        continue;
+                    }
+                    let pin = if media {
+                        &mut media_pin
+                    } else {
+                        &mut session_pin
+                    };
+                    if let Some(previous) = pin.replace(hash)
+                        && !previous.eq_ignore_ascii_case(hash)
+                    {
+                        return Err(Error::Format);
+                    }
+                    continue;
+                }
                 "setup" => &mut role,
                 "mid" if media => &mut mid,
                 "sctp-port" if media => &mut port,
@@ -239,10 +260,10 @@ impl Description {
             Some("passive") => Setup::Passive,
             _ => return Err(Error::Role),
         };
-        let (algorithm, hash) = fp
-            .and_then(|s| s.split_once(' '))
-            .ok_or(Error::Fingerprint)?;
-        if !algorithm.eq_ignore_ascii_case("sha-256") || hash.len() != 95 {
+        // A media-level fingerprint applies over a session-level one
+        // (RFC 8122 section 5).
+        let hash = media_pin.or(session_pin).ok_or(Error::Fingerprint)?;
+        if hash.len() != 95 {
             return Err(Error::Fingerprint);
         }
         let mut fingerprint = [0; 32];
@@ -357,6 +378,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    // Several fingerprint lines: the sha-256 one is the pin, at either level,
+    // and a media-level one applies over a session-level one. Only a
+    // description with no sha-256 line is refused.
+    #[test]
+    fn the_sha_256_fingerprint_is_the_pin_among_several() {
+        let a = Allowed::check("8.8.8.8:4444".parse().unwrap(), |_| true).unwrap();
+        let s = Description::local([4; 24], [7; 32], None, &[a]).encode();
+        let line = s.lines().find(|l| l.starts_with("a=fingerprint:")).unwrap();
+        let sha1 =
+            "a=fingerprint:sha-1 AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD";
+        let sha512 = format!("a=fingerprint:sha-512 {}", ["0F"; 64].join(":"));
+        let other = format!("a=fingerprint:sha-256 {}", ["09"; 32].join(":"));
+        let parse = |text: &str| Description::parse(text, false).map(|d| d.fingerprint);
+
+        // Another algorithm before and after the sha-256 line.
+        let mixed = s.replace(line, &format!("{sha1}\r\n{line}\r\n{sha512}"));
+        assert_eq!(parse(&mixed), Ok([7; 32]));
+        // An identical duplicate, in either case.
+        let twice = s.replace(line, &format!("{line}\r\n{}", line.to_ascii_lowercase()));
+        assert_eq!(parse(&twice), Ok([7; 32]));
+        // Session level only, beside another algorithm at media level.
+        let session =
+            s.replace(line, &sha512)
+                .replacen("t=0 0\r\n", &format!("t=0 0\r\n{line}\r\n"), 1);
+        assert_eq!(parse(&session), Ok([7; 32]));
+        // Media level over session level.
+        let both = s.replacen("t=0 0\r\n", &format!("t=0 0\r\n{other}\r\n"), 1);
+        assert_eq!(parse(&both), Ok([7; 32]));
+        // No sha-256 line anywhere.
+        let none = s.replace(line, &format!("{sha1}\r\n{sha512}"));
+        assert_eq!(parse(&none), Err(Error::Fingerprint));
+        // Two different sha-256 pins at one level cannot both be the pin.
+        let conflict = s.replace(line, &format!("{line}\r\n{other}"));
+        assert_eq!(parse(&conflict), Err(Error::Format));
     }
 
     #[test]

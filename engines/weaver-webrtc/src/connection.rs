@@ -210,7 +210,8 @@ pub struct Counters {
     pub address_changes: u64,
 }
 
-pub struct Connection(Peer, Counters);
+// The third field is the fatal DTLS alert owed after a failure, and its path.
+pub struct Connection(Peer, Counters, Option<(Allowed, Vec<u8>)>);
 
 impl Connection {
     pub fn answer(
@@ -316,6 +317,7 @@ impl Connection {
                 alert: None,
             })),
             Counters::default(),
+            None,
         ))
     }
 
@@ -449,6 +451,12 @@ impl Connection {
         let Peer::Live(mut peer) = std::mem::replace(&mut self.0, Peer::Closed(reason)) else {
             return;
         };
+        if let Some(alert) = peer.dtls.take_alert()
+            && let Some(path) = peer.ice.path(peer.now)
+            && alert.len() <= peer.datagram_limit
+        {
+            self.2 = Some((path, alert));
+        }
         if reason == Reason::SetupTimeout {
             self.0 = Peer::TimedOut(peer.ice.progress);
             return;
@@ -515,6 +523,10 @@ impl Connection {
     }
 
     pub fn transmit(&mut self, out: &mut Vec<u8>, now: Instant) -> Option<Allowed> {
+        if let Some((address, alert)) = self.2.take() {
+            *out = alert;
+            return Some(address);
+        }
         out.resize(dtls::MAX_DATAGRAM, 0);
         let packet = out.first_chunk_mut().expect("one complete datagram");
         let result = self.drive(now, |peer| peer.transmit(packet));
@@ -529,6 +541,10 @@ impl Connection {
         packet: &mut [u8; dtls::MAX_DATAGRAM],
         now: Instant,
     ) -> Option<(Allowed, usize)> {
+        if let Some((address, alert)) = self.2.take() {
+            packet[..alert.len()].copy_from_slice(&alert);
+            return Some((address, alert.len()));
+        }
         let mut check = Vec::new();
         if let Some(address) = self.check(&mut check, now) {
             packet[..check.len()].copy_from_slice(&check);
@@ -760,7 +776,13 @@ impl Live {
             return Ok(None);
         };
         let end = dtls::OVERHEAD + n;
-        if end > self.datagram_limit {
+        // DATA is sized to the route limit. A control-only packet carries
+        // peer-sized fields, such as the peer's cookie, that the route limit
+        // cannot shape, so only the datagram cap bounds it.
+        if end > dtls::MAX_DATAGRAM
+            || (end > self.datagram_limit
+                && sctp::carries_data(&packet[dtls::HEADROOM..dtls::HEADROOM + n]))
+        {
             return Err(Reason::LinkMtu);
         }
         self.dtls

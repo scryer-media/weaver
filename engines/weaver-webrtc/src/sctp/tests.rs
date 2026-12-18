@@ -628,6 +628,8 @@ fn retransmit_and_backoff() {
     assert_eq!(a.state(), State::Closed(Reason::Retransmissions));
 }
 
+// Each probe is answered by a SACK that still shows a closed window. More
+// probes than the loss budget allows go out and the association stays open.
 #[test]
 fn window_probes_do_not_spend_the_loss_budget() {
     let mut now = Instant::now();
@@ -655,6 +657,31 @@ fn window_probes_do_not_spend_the_loss_budget() {
     transfer(&mut b, &mut a, now);
     assert_eq!(b.read().unwrap(), "pending");
     assert!(a.tx.empty());
+}
+
+// A peer that closed its window and then fell silent: the unanswered probes
+// count as retransmissions and end the association at the same limit.
+#[test]
+fn unanswered_window_probes_end_the_association() {
+    let mut now = Instant::now();
+    let (mut a, b) = pair(now, true);
+    let mut sack = [0; 28];
+    put32(&mut sack, 16, a.tx.last.0);
+    b.header.finish(&mut sack, SACK, 0, 12);
+    a.receive(&mut sack, now);
+    a.write(Bytes::from_static(b"pending"));
+    let probe = packet(&mut a, now);
+    assert_eq!(u16_at(&probe, 14), 17);
+    for _ in 0..5 {
+        now = a.deadline().unwrap();
+        a.timeout(now);
+        assert_eq!(packet(&mut a, now), probe);
+        assert_eq!(a.state(), State::Open);
+    }
+    now = a.deadline().unwrap();
+    a.timeout(now);
+    assert_eq!(packet(&mut a, now)[12], ABORT);
+    assert_eq!(a.state(), State::Closed(Reason::Retransmissions));
 }
 
 fn next_packet(a: &mut Association, now: Instant) -> Option<Vec<u8>> {
@@ -935,10 +962,77 @@ fn ports_crc_and_empty_data() {
     p[28] ^= 1;
     b.receive(&mut p, now);
     assert_eq!(b.read().unwrap(), "one");
-    put32(&mut p, 16, b.rx.cumulative.next().0);
+    let tsn = b.rx.cumulative.next().0;
+    put32(&mut p, 16, tsn);
     let n = h.finish(&mut p, DATA, BEGIN | END, 12);
     b.receive(&mut p[..n], now);
-    assert_eq!(packet(&mut b, now)[12], ABORT);
+    // An empty DATA chunk is answered with No User Data naming its TSN.
+    let abort = packet(&mut b, now);
+    assert_eq!(abort[12], ABORT);
+    assert_eq!(u16_at(&abort, 14), 12);
+    assert_eq!(&abort[16..20], &[0, 9, 0, 8]);
+    assert_eq!(u32_at(&abort, 20), tsn);
+    assert_eq!(b.state(), State::Closed(Reason::Protocol));
+}
+
+// Every INIT parameter whose type asks for a report is returned: each in its
+// own Unrecognized Parameter in the INIT-ACK, and together in one ERROR cause
+// for an INIT-ACK. A skipped silent type is not reported, and a type that stops
+// processing is the last one read.
+#[test]
+fn every_reported_init_parameter_is_returned() {
+    let now = Instant::now();
+    let params: [&[u8]; 6] = [
+        &[0xc0, 1, 0, 5, 9],
+        &[0xc0, 2, 0, 8, 1, 2, 3, 4],
+        &[0x80, 3, 0, 4],
+        &[0xc0, 4, 0, 6, 5, 6],
+        &[0x40, 5, 0, 4],
+        &[0xc0, 6, 0, 4],
+    ];
+    let expected = [params[0], params[1], params[3], params[4]];
+    let extend = |packet: &mut Vec<u8>| {
+        for param in params {
+            packet.resize(packet.len().next_multiple_of(4), 0);
+            packet.extend(param);
+        }
+    };
+    let mut a = Association::new(config(true, true), now).unwrap();
+    let mut b = Association::new(config(false, false), now).unwrap();
+    let mut init = packet(&mut a, now);
+    extend(&mut init);
+    let body = init.len() - 16;
+    a.header.finish(&mut init, INIT, 0, body);
+    b.receive(&mut init, now);
+    assert_eq!(packet(&mut b, now)[12], INIT);
+    let mut ack = packet(&mut b, now);
+    assert_eq!(ack[12], INIT_ACK);
+    let mut reported = Vec::new();
+    let mut rest = &ack[32..];
+    while let Some((param, next)) = take(rest) {
+        if u16_at(param, 0) == 8 {
+            reported.push(param[4..].to_vec());
+        }
+        rest = next;
+    }
+    assert_eq!(reported, expected);
+
+    ack.truncate(16 + usize::from(u16_at(&ack, 14)));
+    extend(&mut ack);
+    let body = ack.len() - 16;
+    b.header.finish(&mut ack, INIT_ACK, 0, body);
+    a.receive(&mut ack, now);
+    let error = std::iter::from_fn(|| next_packet(&mut a, now))
+        .find(|p| p[12] == ERROR)
+        .unwrap();
+    assert_eq!(u16_at(&error, 16), 8);
+    let mut cause = &error[20..16 + usize::from(u16_at(&error, 18))];
+    for param in expected {
+        let (raw, next) = take(cause).unwrap();
+        assert_eq!(raw, param);
+        cause = next;
+    }
+    assert!(cause.is_empty());
 }
 
 #[test]

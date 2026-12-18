@@ -20,6 +20,32 @@ fn pair(now: Instant) -> (Ice, Ice) {
         Ice::new(SentOffer::new(b), a, false, [5; 32], now, budget, |_| true),
     )
 }
+// The tie-breaker every check carries is not drawn from the key's bytes, and
+// it differs from each transaction id the same key produces.
+#[test]
+fn the_tie_breaker_is_not_the_check_key() {
+    let now = Instant::now();
+    let mut entropy = [0; 32];
+    for (i, byte) in entropy.iter_mut().enumerate() {
+        *byte = i as u8 + 1;
+    }
+    let a = Description::local([1; 24], [9; 32], None, &[candidate(1)]);
+    let b = Description::local([2; 24], [3; 32], Some(&a), &[candidate(2)]);
+    let mut ice = Ice::new(
+        SentOffer::new(a),
+        b,
+        true,
+        entropy,
+        now,
+        Arc::default(),
+        |_| true,
+    );
+    let tie = ice.tie.to_be_bytes();
+    assert!(entropy.windows(8).all(|w| w != tie));
+    for _ in 0..4 {
+        assert_ne!(ice.nonce()[..8], tie);
+    }
+}
 #[test]
 fn unknown_mandatory_attributes_get_a_signed_420() {
     let now = Instant::now();
@@ -211,6 +237,37 @@ fn request_limits_apply_before_signature_checks() {
     let sample = crate::budget::work::take().request;
     eprintln!("STUN burst, {sample:?}");
     assert_eq!(sample.calls, 2000);
+}
+
+// A peer that knows one connection's username floods it from many addresses
+// with bad signatures. That connection spends only its own share of the
+// session's request window, and another connection's checks are answered in
+// the same second.
+#[test]
+fn one_connection_cannot_spend_the_session_request_window() {
+    let now = Instant::now();
+    let session = Arc::new(Budget::default());
+    let (mut flooded, peer) = pair(now);
+    let (mut other, mut other_peer) = pair(now);
+    flooded.budget = session.clone();
+    other.budget = session.clone();
+    let forged = stun::signed_fixture(1, [7; 12], &[(6, peer.username.as_bytes())], "wrong");
+    let mut out = vec![];
+    crate::budget::work::take();
+    for source in 0..40u8 {
+        let from = Allowed::check(([9, 9, 9, source], 6000).into(), |_| true).unwrap();
+        for _ in 0..100 {
+            assert!(!flooded.receive(&forged, from, now, &mut out));
+        }
+    }
+    assert_eq!(
+        crate::budget::work::take().request.calls,
+        crate::budget::Share::LIMIT
+    );
+    let mut check = vec![];
+    other_peer.check(&mut check, now).unwrap();
+    assert!(other.receive(&check, candidate(2), now, &mut out));
+    assert_eq!(crate::budget::work::take().request.calls, 1);
 }
 
 #[test]

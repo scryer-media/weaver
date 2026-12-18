@@ -382,7 +382,7 @@ mod tests {
                         let count = ranges.len().min((limit - 28) / 4);
                         assert_eq!(n, 28 + 4 * count);
                         assert_eq!(u16_at(&out, 24) as usize, count);
-                        for (block, &range) in out[28..n].chunks_exact(4).zip(&ranges) {
+                        for (block, &range) in out[28..n].as_chunks::<4>().0.iter().zip(&ranges) {
                             assert_eq!((u16_at(block, 0), u16_at(block, 2)), range);
                         }
                     }

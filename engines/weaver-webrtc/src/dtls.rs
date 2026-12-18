@@ -50,6 +50,24 @@ pub enum Error {
     Unexpected,
 }
 
+impl Error {
+    /// The fatal alert description sent for this failure. None for a failure
+    /// that leaves nothing to tell the peer: its own alert, a silent peer, a
+    /// spent packet budget or spent sequence numbers.
+    fn alert(self) -> Option<u8> {
+        match self {
+            Self::Unexpected => Some(10),
+            Self::Negotiation | Self::Finished => Some(40),
+            Self::Certificate | Self::Fingerprint | Self::Signature => Some(42),
+            Self::Conflict => Some(47),
+            Self::Length => Some(50),
+            Self::MissingEms => Some(71),
+            Self::Crypto | Self::Date => Some(80),
+            Self::Budget | Self::PeerAlert | Self::Spent | Self::Timeout => None,
+        }
+    }
+}
+
 impl From<aws_lc_rs::error::Unspecified> for Error {
     fn from(_: aws_lc_rs::error::Unspecified) -> Self {
         Self::Crypto
@@ -72,6 +90,13 @@ pub struct Dtls {
     rto: Duration,
     packets: u16,
     pub(crate) retransmissions: u64,
+    // The one fatal alert datagram owed after a failure. Never retransmitted.
+    alert: Option<Vec<u8>>,
+    // Peer handshake messages below this sequence belong to flights our
+    // current flight answers. One arriving again means ours was lost.
+    answered: u16,
+    // A repeated peer message resends our flight at most once per period.
+    repeat_after: Option<Instant>,
 }
 
 impl Dtls {
@@ -95,6 +120,9 @@ impl Dtls {
             rto: INITIAL_RTO,
             packets: 0,
             retransmissions: 0,
+            alert: None,
+            answered: 0,
+            repeat_after: None,
         };
         if role == Role::Client {
             dtls.arm(now);
@@ -155,9 +183,57 @@ impl Dtls {
     }
 
     fn fail<T>(&mut self, error: Error) -> Result<T, Error> {
+        self.alert = error
+            .alert()
+            .and_then(|description| self.fatal(description));
         self.state = State::Closed;
         self.flight.clear();
         Err(error)
+    }
+
+    // One fatal alert under the epoch this side writes in: sealed once its
+    // ChangeCipherSpec has left, plaintext before.
+    fn fatal(&mut self, description: u8) -> Option<Vec<u8>> {
+        let body = [2, description];
+        let changed = self
+            .flight
+            .records
+            .iter()
+            .position(|(kind, _)| *kind == CCS)
+            .is_some_and(|at| self.flight.sent.0 > at);
+        let keys = match &mut self.state {
+            State::Connected(keys) | State::Closing(keys) => Some(&mut **keys),
+            State::Connecting(hs) if changed => hs.pending_keys(),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        match keys {
+            Some(keys) => {
+                out.resize(HEADROOM, 0);
+                out.extend_from_slice(&body);
+                keys.seal(ALERT, &mut out).ok()?;
+            }
+            None => self.plain.write(&mut out, ALERT, &body).ok()?,
+        }
+        Some(out)
+    }
+
+    /// The fatal alert owed after a failure, once.
+    pub(crate) fn take_alert(&mut self) -> Option<Vec<u8>> {
+        self.alert.take()
+    }
+
+    /// A record the peer must refuse once connected: an authenticated
+    /// handshake message.
+    #[cfg(test)]
+    pub(crate) fn seal_unexpected(&mut self) -> Vec<u8> {
+        let State::Connected(keys) = &mut self.state else {
+            panic!("not connected")
+        };
+        let mut packet = vec![0; HEADROOM];
+        packet.extend([0; 12]);
+        keys.seal(HANDSHAKE, &mut packet).unwrap();
+        packet
     }
 
     /// Queue close_notify. Drain transmit until it returns false.
@@ -184,6 +260,10 @@ impl Dtls {
         // The smallest supported path carries an encrypted Finished in full.
         if limit < OVERHEAD + 24 {
             return Err(Error::Length);
+        }
+        if let Some(alert) = self.alert.take() {
+            *out = alert;
+            return Ok(true);
         }
         if let State::Closing(keys) = &mut self.state {
             out.resize(HEADROOM, 0);
@@ -372,6 +452,21 @@ impl Dtls {
                         // The enclosing datagram has spent its packet credit.
                         return if protected { Err(error) } else { Ok(false) };
                     }
+                    // RFC 6347 section 4.2.4: the peer repeating a flight that
+                    // ours answers lost ours. Resend it once, with fresh record
+                    // numbers, and not again within the retransmission period.
+                    if hs
+                        .fragments
+                        .repeated
+                        .take()
+                        .is_some_and(|seq| seq < self.answered)
+                        && !self.flight.records.is_empty()
+                        && self.flight.cursor == self.flight.records.len()
+                        && self.repeat_after.is_none_or(|at| now >= at)
+                    {
+                        self.flight.rewind();
+                        self.repeat_after = now.checked_add(self.rto);
+                    }
                     while let Some((kind, seq, body)) = hs.fragments.pop() {
                         if let Some(keys) = hs.advance(&mut self.flight, kind, seq, &body)? {
                             input.end()?;
@@ -382,6 +477,7 @@ impl Dtls {
                         if matches!(kind, CLIENT_HELLO | VERIFY_REQUEST | SERVER_DONE) {
                             self.rto = INITIAL_RTO;
                             self.retry = now.checked_add(INITIAL_RTO);
+                            self.answered = seq + 1;
                         }
                     }
                 }

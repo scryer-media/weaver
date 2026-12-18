@@ -8,6 +8,11 @@ pub(crate) const REFLEXIVE_PRIORITY: u32 = 0x6eff_ffff;
 const COOKIE: [u8; 4] = 0x2112a442u32.to_be_bytes();
 const XOR: u32 = 0x5354554e;
 const INTEGRITY: u16 = 8;
+
+/// The IEEE CRC-32 the FINGERPRINT attribute uses.
+fn crc32(data: &[u8]) -> u32 {
+    crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, data) as u32
+}
 const FINGERPRINT: u16 = 0x8028;
 
 pub fn transaction(data: &[u8]) -> Option<Tx> {
@@ -97,8 +102,7 @@ pub fn binding_response(data: &[u8], tx: Tx) -> Option<SocketAddr> {
             0x20 if mapped.is_none() => mapped = Some(address(body, &data[4..20])?),
             1 if legacy.is_none() => legacy = Some(address(body, &[0; 16])?),
             FINGERPRINT => {
-                if offset + 8 != data.len()
-                    || (crc32fast::hash(&data[..offset]) ^ XOR).to_be_bytes() != body
+                if offset + 8 != data.len() || (crc32(&data[..offset]) ^ XOR).to_be_bytes() != body
                 {
                     return None;
                 }
@@ -155,7 +159,7 @@ pub(crate) fn authenticate_if<'a, 'k>(
             }
             INTEGRITY if len == 20 => mac = Some((offset, body)),
             FINGERPRINT if len == 4 && offset + 8 == data.len() => {
-                if (crc32fast::hash(&data[..offset]) ^ XOR).to_be_bytes() != body {
+                if (crc32(&data[..offset]) ^ XOR).to_be_bytes() != body {
                     return None;
                 }
                 fingerprint = true;
@@ -218,7 +222,7 @@ fn sign(buf: &mut Vec<u8>, key: &hmac::Key) {
     let tag = hmac::sign(key, buf);
     attr(buf, INTEGRITY, tag.as_ref());
     length(buf, 8);
-    let crc = crc32fast::hash(buf) ^ XOR;
+    let crc = crc32(buf) ^ XOR;
     attr(buf, FINGERPRINT, &crc.to_be_bytes());
 }
 pub(crate) fn request(
@@ -330,7 +334,7 @@ mod tests {
             assert_eq!(binding_response(&packet[..end], TRANSACTION), None);
         }
         length(&mut packet, 8);
-        let crc = crc32fast::hash(&packet) ^ XOR;
+        let crc = crc32(&packet) ^ XOR;
         attr(&mut packet, FINGERPRINT, &crc.to_be_bytes());
         assert_eq!(binding_response(&packet, TRANSACTION), expected);
         packet[25] ^= 1;

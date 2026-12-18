@@ -2,7 +2,7 @@
 //! Single-component full ICE with regular nomination and RFC 7675 consent.
 //! A pair here is relative to the one local socket owning this instance.
 use crate::{
-    budget::{Budget, Class, Grant},
+    budget::{Budget, Class, Grant, Share},
     sdp::{Allowed, Description},
     stun::{self, Tx},
 };
@@ -25,6 +25,7 @@ pub struct SentOffer {
     early: Vec<(Allowed, String, u32)>,
     early_space: Option<Grant>,
     headroom: usize,
+    share: Share,
 }
 impl SentOffer {
     pub fn new(description: Description) -> Self {
@@ -33,6 +34,7 @@ impl SentOffer {
             early: vec![],
             early_space: None,
             headroom: 0,
+            share: Share::default(),
         }
     }
 
@@ -61,6 +63,7 @@ impl SentOffer {
                     && m.username
                         .and_then(|u| u.split_once(':'))
                         .is_some_and(|(ours, _)| ours == self.description.ufrag)
+                    && self.share.allow(now)
                     && budget.request(from.addr().ip(), false, now)
             },
         ) else {
@@ -172,6 +175,8 @@ pub struct Ice {
     // Rate accounting survives retries, nomination and ICE role changes.
     reply_end: Instant,
     revocation_end: Instant,
+    // This connection's part of the session's request window.
+    share: Share,
     seq: u64,
     key: hmac::Key,
     tie: u64,
@@ -193,13 +198,14 @@ impl Ice {
             description: local,
             early,
             early_space: _space,
+            share,
             ..
         } = local;
         let mut this = Self {
             username: format!("{}:{}", remote.ufrag, local.ufrag),
             expected: format!("{}:{}", local.ufrag, remote.ufrag),
             key: hmac::Key::new(hmac::HMAC_SHA256, &entropy),
-            tie: u64::from_be_bytes(entropy[..8].try_into().unwrap()),
+            tie: 0,
             local,
             remote,
             controlling,
@@ -213,6 +219,7 @@ impl Ice {
             outstanding: [None; 8],
             reply_end: now,
             revocation_end: now,
+            share,
             seq: 0,
             retransmissions: 0,
             progress: IceProgress::NoBinding,
@@ -220,6 +227,14 @@ impl Ice {
             closed: false,
             admitted: false,
         };
+        // The tie-breaker is sent in every check, so it is not the key's
+        // bytes. A label of another length than a transaction sequence
+        // number keeps it apart from the transaction ids.
+        this.tie = u64::from_be_bytes(
+            hmac::sign(&this.key, b"ice tie-breaker").as_ref()[..8]
+                .try_into()
+                .unwrap(),
+        );
         // Triggered checks need a slot even when the SDP fills the checklist.
         for (addr, user, priority) in early {
             if user == this.remote.ufrag
@@ -531,16 +546,14 @@ impl Ice {
             return Binding::Dropped;
         };
         if data[..2] == [0, 1] {
+            let known = self.selected(now) == Some(addr);
             let Some(m) = stun::authenticate_if(
                 data,
                 || self.local.integrity(),
                 |m| {
                     m.username == Some(self.expected.as_str())
-                        && self.budget.request(
-                            addr.addr().ip(),
-                            self.selected(now) == Some(addr),
-                            now,
-                        )
+                        && self.share.allow(now)
+                        && self.budget.request(addr.addr().ip(), known, now)
                 },
             ) else {
                 return Binding::Dropped;

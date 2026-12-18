@@ -163,7 +163,7 @@ pub(super) struct Init<'a> {
     pub cookie: Option<&'a [u8]>,
     pub resets: bool,
     pub zero: bool,
-    pub unrecognized: Option<&'a [u8]>,
+    params: &'a [u8],
 }
 
 impl<'a> Init<'a> {
@@ -180,7 +180,7 @@ impl<'a> Init<'a> {
             cookie: None,
             resets: false,
             zero: false,
-            unrecognized: None,
+            params: &b[16..],
         };
         if init.tag == 0 || init.sends == 0 || init.receives == 0 || init.window < 1500 {
             return None;
@@ -197,19 +197,62 @@ impl<'a> Init<'a> {
                 ZERO_CHECKSUM if param.len() == 8 => init.zero = u32_at(param, 4) == DTLS,
                 // Address parameters can never select a path over DTLS.
                 FORWARD_TSN_SUPPORTED | 5 | 6 | 8 | 9 | 11 | 12 => {}
-                unknown => {
-                    if unknown & 0x4000 != 0 {
-                        init.unrecognized = Some(param);
-                    }
-                    if unknown & 0x8000 == 0 {
-                        break;
-                    }
-                }
+                unknown if unknown & 0x8000 == 0 => break,
+                _ => {}
             }
             params = next;
         }
         (!ack || init.cookie.is_some()).then_some(init)
     }
+
+    /// Every unrecognized parameter whose type asks for a report, in order,
+    /// up to the first whose type stops processing (RFC 9260 section 3.2.1).
+    pub fn unrecognized(&self) -> impl Iterator<Item = &'a [u8]> {
+        let mut params = self.params;
+        let mut stopped = false;
+        std::iter::from_fn(move || {
+            while !stopped && let Some((param, next)) = take(params) {
+                params = next;
+                let kind = u16_at(param, 0);
+                let known = matches!(
+                    kind,
+                    COOKIE | SUPPORTED_EXTENSIONS | FORWARD_TSN_SUPPORTED | 5 | 6 | 8 | 9 | 11 | 12
+                ) || (kind == ZERO_CHECKSUM && param.len() == 8);
+                if known {
+                    continue;
+                }
+                stopped = kind & 0x8000 == 0;
+                if kind & 0x4000 != 0 {
+                    return Some(param);
+                }
+            }
+            None
+        })
+    }
+}
+
+/// Unrecognized parameters, as many as fit in `room` bytes. Each one after
+/// the first starts on a four-byte boundary; the last carries no padding.
+pub(super) fn unrecognized<'a>(
+    params: impl Iterator<Item = &'a [u8]>,
+    room: usize,
+    wrap: bool,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for raw in params {
+        let start = out.len().next_multiple_of(4);
+        let end = start + if wrap { 4 } else { 0 } + raw.len();
+        if end > room {
+            continue;
+        }
+        out.resize(start, 0);
+        if wrap {
+            out.extend([0, 8]);
+            out.extend(((raw.len() + 4) as u16).to_be_bytes());
+        }
+        out.extend(raw);
+    }
+    out
 }
 
 pub(super) fn init_body(
@@ -218,7 +261,7 @@ pub(super) fn init_body(
     window: usize,
     sends: u16,
     cookie: Option<&[u8; 16]>,
-    unknown: Option<&[u8]>,
+    unknown: Option<Init<'_>>,
 ) -> Vec<u8> {
     let mut b = Vec::with_capacity(56);
     b.extend(tag.to_be_bytes());
@@ -233,10 +276,10 @@ pub(super) fn init_body(
     b.extend([0x80, 8, 0, 6, RE_CONFIG, FORWARD_TSN, 0, 0]);
     b.extend([0xc0, 0, 0, 4]);
     b.extend([0x80, 1, 0, 8, 0, 0, 0, 1]);
-    if let Some(raw) = unknown.filter(|v| b.len() + 4 + v.len() <= MTU - 16) {
-        b.extend([0, 8]);
-        b.extend(((raw.len() + 4) as u16).to_be_bytes());
-        b.extend(raw);
+    // Each reported parameter is returned in its own Unrecognized Parameter.
+    if let Some(init) = unknown {
+        let room = (MTU - 16).saturating_sub(b.len());
+        b.extend(unrecognized(init.unrecognized(), room, true));
     }
     b
 }

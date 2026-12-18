@@ -175,9 +175,30 @@ pub struct Association {
     reset_done: bool,
     peer_shutdown: bool,
     final_packet: Option<(u8, Reason)>,
+    // The error cause an ABORT carries, when the failure names one.
+    abort_cause: Option<[u8; 8]>,
+}
+
+/// Whether an SCTP packet bundles a DATA chunk. A malformed chunk length
+/// counts as DATA, so the packet stays within the route limit.
+pub(crate) fn carries_data(packet: &[u8]) -> bool {
+    let mut at = 12;
+    while let Some(chunk) = packet.get(at..at + 4) {
+        let len = usize::from(u16::from_be_bytes([chunk[2], chunk[3]]));
+        if chunk[0] == DATA || len < 4 {
+            return true;
+        }
+        at += (len + 3) & !3;
+    }
+    false
 }
 
 impl Association {
+    #[cfg(test)]
+    pub(crate) fn echo_cookie(&mut self, cookie: Vec<u8>) {
+        self.flight = Some(Flight::new(COOKIE_ECHO, cookie));
+    }
+
     #[cfg(test)]
     pub(crate) fn queue_storage(&self) -> (usize, usize, usize) {
         let (payload, descriptors) = self.tx.storage();
@@ -235,6 +256,7 @@ impl Association {
             reset_done: false,
             peer_shutdown: false,
             final_packet: None,
+            abort_cause: None,
         })
     }
 
@@ -500,8 +522,10 @@ impl Association {
             self.streams = STREAMS.min(init.receives).min(init.sends);
         }
         if ack {
-            if let Some(raw) = init.unrecognized {
-                self.error(8, raw);
+            // One Unrecognized Parameters cause carries every reported one.
+            let raw = unrecognized(init.unrecognized(), MTU - 20, false);
+            if !raw.is_empty() {
+                self.error(8, &raw);
             }
             if let Some(cookie) = init.cookie
                 && self.flight.as_ref().is_some_and(|f| f.control.kind == INIT)
@@ -516,7 +540,7 @@ impl Association {
                 self.rx.advertise(),
                 STREAMS.min(init.receives),
                 Some(&self.cookie),
-                init.unrecognized,
+                Some(init),
             );
             self.reply(INIT_ACK, &body);
         }
@@ -541,6 +565,10 @@ impl Association {
 
     fn data(&mut self, data: Data<'_>, now: Instant) -> Result<(), Reason> {
         if data.bytes.is_empty() {
+            // RFC 9260 section 6.2: No User Data, naming the TSN.
+            let mut cause = [0, 9, 0, 8, 0, 0, 0, 0];
+            cause[4..].copy_from_slice(&data.tsn.0.to_be_bytes());
+            self.abort_cause = Some(cause);
             return Err(Reason::Protocol);
         }
         if self.rx.accept(data, now, self.tx.round_trip()) {
@@ -821,7 +849,14 @@ impl Association {
         }
         if let Some((kind, reason)) = self.final_packet.take() {
             self.state = State::Closed(reason);
-            return Some(self.header.finish(out, kind, 0, 0));
+            let cause = self.abort_cause.take().filter(|_| kind == ABORT);
+            if let Some(cause) = cause {
+                out[16..24].copy_from_slice(&cause);
+            }
+            return Some(
+                self.header
+                    .finish(out, kind, 0, cause.map_or(0, |c| c.len())),
+            );
         }
         if !self.sent_init {
             self.sent_init = true;

@@ -371,8 +371,11 @@ impl Handshake {
                     Role::Server => Role::Client,
                 };
                 let expected = waiting.verify_data(opposite, tx)?;
-                constant_time::verify_slices_are_equal(expected.as_ref(), body)
-                    .map_err(|_| Error::Finished)?;
+                if constant_time::verify_slices_are_equal(expected.as_ref(), body).is_err() {
+                    // The keys stay, so the fatal alert can be sealed.
+                    self.step = Step::Finished(waiting);
+                    return Err(Error::Finished);
+                }
                 flight.clear();
                 if waiting.role == Role::Server {
                     tx.receive(kind, seq, body);
@@ -380,7 +383,10 @@ impl Handshake {
                 }
                 return Ok(Some(waiting.keys));
             }
-            _ => return Err(Error::Unexpected),
+            (step, _) => {
+                self.step = step;
+                return Err(Error::Unexpected);
+            }
         };
         Ok(None)
     }

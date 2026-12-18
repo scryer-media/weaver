@@ -601,6 +601,38 @@ fn routed_packet_limit_includes_ip_udp_dtls_and_survives_a_lost_fragment() {
     }
 }
 
+// A peer's cookie is echoed whole, even past a small route limit, and only
+// the datagram cap bounds it. 1136 bytes is the largest cookie an INIT-ACK may
+// carry here, above the several hundred bytes the largest reference stack
+// issues. DATA on the same route stays within the limit.
+#[test]
+fn a_peer_cookie_is_echoed_past_a_small_route_limit() {
+    for cookie in [400, sctp::MTU - 16] {
+        let mut net = Network::new(false);
+        net.a.set_link_mtu(Some(320));
+        net.b.set_link_mtu(Some(320));
+        net.open();
+        let Peer::Live(sender) = &mut net.a.0 else {
+            panic!()
+        };
+        let limit = sender.datagram_limit;
+        sender.association.echo_cookie(vec![0x5c; cookie]);
+        let packet = Network::packet(&mut net.a, net.from_b, net.now).unwrap();
+        assert_eq!(packet.len(), dtls::OVERHEAD + 16 + cookie);
+        assert!(packet.len() > limit && packet.len() <= dtls::MAX_DATAGRAM);
+        assert_eq!(net.a.state(), State::Open);
+
+        assert!(net.a.write(Bytes::from(vec![0x72; 4096])).is_none());
+        let mut sent = 0;
+        while let Some(packet) = Network::packet(&mut net.a, net.from_b, net.now) {
+            assert!(packet.len() <= limit);
+            sent += 1;
+        }
+        assert!(sent > 1);
+        assert_eq!(net.a.state(), State::Open);
+    }
+}
+
 #[test]
 fn small_mtu_carries_fragmented_certificates_in_both_roles() {
     for passive in [false, true] {
@@ -1024,6 +1056,35 @@ fn dtls_rotation_drains_the_current_message_and_closes_orderly() {
         }
         assert_eq!(delivered, payload);
     }
+}
+
+// A DTLS failure leaves one fatal alert on the selected path, sent once, and
+// the peer reads it as fatal.
+#[test]
+fn dtls_failure_sends_one_fatal_alert_to_the_peer() {
+    let mut net = Network::new(false);
+    net.open();
+    let Peer::Live(peer) = &mut net.b.0 else {
+        panic!("unexpected close")
+    };
+    let mut record = peer.dtls.seal_unexpected();
+    net.a.receive(&mut record, net.from_b, net.now);
+    assert_eq!(
+        net.a.state(),
+        State::Closed(Reason::Dtls(dtls::Error::Unexpected))
+    );
+    let mut alert = Vec::new();
+    assert_eq!(net.a.transmit(&mut alert, net.now), Some(net.from_b));
+    assert_eq!(alert[0], 21);
+    assert!(net.a.transmit(&mut Vec::new(), net.now).is_none());
+    let mut slot = [0; dtls::MAX_DATAGRAM];
+    assert!(net.a.poll_datagram(&mut slot, net.now).is_none());
+    net.b.receive(&mut alert, net.from_a, net.now);
+    assert_eq!(
+        net.b.state(),
+        State::Closed(Reason::Dtls(dtls::Error::PeerAlert))
+    );
+    assert!(net.b.transmit(&mut Vec::new(), net.now).is_none());
 }
 
 #[test]

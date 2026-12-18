@@ -575,6 +575,48 @@ fn lost_flight() {
     assert!(c.is_connected() && s.is_connected());
 }
 
+// The peer repeating the flight ours answers resends ours once, with fresh
+// record numbers, and at most once per retransmission period. A repeat from
+// the flight still arriving resends nothing.
+#[test]
+fn a_repeated_peer_flight_resends_ours_once_per_period() {
+    let now = Instant::now();
+    let (mut c, mut s) = peers(now);
+    let hello = drain(&mut c);
+    feed(&mut s, hello.clone(), now).unwrap();
+    let first = drain(&mut s);
+    assert!(first.len() > 2);
+
+    feed(&mut s, hello.clone(), now).unwrap();
+    let resent = drain(&mut s);
+    assert_eq!(resent.len(), first.len());
+    for (old, new) in first.iter().zip(&resent) {
+        assert_eq!(old[..3], new[..3]);
+        assert_ne!(old[3..11], new[3..11]);
+        assert_eq!(old[13..], new[13..]);
+    }
+    let half = now + INITIAL_RTO / 2;
+    feed(&mut s, hello.clone(), half).unwrap();
+    assert!(drain(&mut s).is_empty());
+    feed(&mut s, hello.clone(), now + INITIAL_RTO).unwrap();
+    assert_eq!(drain(&mut s).len(), first.len());
+
+    // Part of the server's flight, then a repeat of its first message: the
+    // client is still receiving that flight and resends nothing.
+    let (last, partial) = first.split_last().unwrap();
+    feed(&mut c, partial.to_vec(), now).unwrap();
+    feed(&mut c, vec![first[0].clone()], now).unwrap();
+    assert!(drain(&mut c).is_empty());
+    feed(&mut c, vec![last.clone()], now).unwrap();
+    let answer = drain(&mut c);
+    assert!(!answer.is_empty());
+    feed(&mut c, vec![last.clone()], now).unwrap();
+    assert_eq!(drain(&mut c).len(), answer.len());
+    feed(&mut s, answer, now).unwrap();
+    feed(&mut c, drain(&mut s), now).unwrap();
+    assert!(c.is_connected() && s.is_connected());
+}
+
 #[test]
 fn wrong_finished_cannot_open_channel() {
     let now = Instant::now();
@@ -585,7 +627,47 @@ fn wrong_finished_cannot_open_channel() {
     c.flight.records.last_mut().unwrap().1[12] ^= 1;
     assert_eq!(feed(&mut s, drain(&mut c), now), Err(Error::Finished));
     assert!(s.is_closed());
+    // One plaintext handshake_failure: the server had not changed cipher.
+    let alert = drain(&mut s);
+    assert_eq!(alert.len(), 1);
+    assert_eq!(alert[0][..5], [ALERT, 254, 253, 0, 0]);
+    assert_eq!(alert[0][13..], [2, 40]);
     assert!(drain(&mut s).is_empty());
+}
+
+// A failure after this side's ChangeCipherSpec, or once connected, sends one
+// fatal alert sealed under the current epoch. The peer opens it as fatal.
+#[test]
+fn failures_send_one_sealed_fatal_alert_after_the_cipher_change() {
+    let now = Instant::now();
+    let (mut c, mut s) = peers(now);
+    feed(&mut s, drain(&mut c), now).unwrap();
+    feed(&mut c, drain(&mut s), now).unwrap();
+    feed(&mut s, drain(&mut c), now).unwrap();
+    assert!(s.is_connected());
+    s.flight.records.last_mut().unwrap().1[12] ^= 1;
+    assert_eq!(feed(&mut c, drain(&mut s), now), Err(Error::Finished));
+    let alert = drain(&mut c);
+    assert_eq!(alert.len(), 1);
+    assert_eq!(alert[0][..5], [ALERT, 254, 253, 0, 1]);
+    assert_eq!(alert[0].len(), OVERHEAD + 2);
+    assert!(drain(&mut c).is_empty());
+    assert_eq!(feed(&mut s, alert, now), Err(Error::PeerAlert));
+    // A peer's own alert is never answered with one.
+    assert!(drain(&mut s).is_empty());
+
+    let (mut client, mut server) = pair(now);
+    let State::Connected(keys) = &mut server.state else {
+        unreachable!()
+    };
+    let mut packet = vec![0; HEADROOM];
+    packet.extend([0; 12]);
+    keys.seal(HANDSHAKE, &mut packet).unwrap();
+    assert_eq!(feed(&mut client, vec![packet], now), Err(Error::Unexpected));
+    let alert = drain(&mut client);
+    assert_eq!(alert.len(), 1);
+    assert_eq!(alert[0][..5], [ALERT, 254, 253, 0, 1]);
+    assert_eq!(feed(&mut server, alert, now), Err(Error::PeerAlert));
 }
 
 #[test]

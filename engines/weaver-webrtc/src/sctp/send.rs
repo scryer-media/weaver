@@ -246,6 +246,8 @@ pub(super) struct Sender {
     acked_prefix: usize,
     flight: usize,
     probe: bool,
+    // Window probe timeouts in a row with no SACK from the peer.
+    unanswered: u8,
     path: Path,
 }
 
@@ -301,6 +303,7 @@ impl Sender {
             acked_prefix: 0,
             flight: 0,
             probe: false,
+            unanswered: 0,
             path: Path::new(),
         }
     }
@@ -531,6 +534,9 @@ impl Sender {
         if high > self.pieces.len() - count {
             return Ok(());
         }
+        // A peer that answers keeps a closed window without spending the
+        // loss budget (RFC 9260 section 6.1, rule A).
+        self.unanswered = 0;
         if let PacketSize::Pending(probe) = self.path.size
             && probe.offset(self.cumulative) <= count
         {
@@ -730,7 +736,14 @@ impl Sender {
         let Some(piece) = self.pieces.front_mut() else {
             return Ok(());
         };
-        if !self.probe {
+        if self.probe {
+            // A probe the peer answered with a SACK does not count. One it
+            // did not answer counts as any retransmission does.
+            if self.unanswered >= 5 {
+                return Err(super::Reason::Retransmissions);
+            }
+            self.unanswered += 1;
+        } else {
             if piece.retries >= 5 {
                 return Err(super::Reason::Retransmissions);
             }

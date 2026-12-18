@@ -12,6 +12,5 @@ repository.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 crc-turbo.workspace = true
-crc32fast = { version = "1", default-features = false }
 zeroize.workspace = true
 x509-parser = { version = "0.18", default-features = false }

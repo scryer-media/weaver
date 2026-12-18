@@ -103,7 +103,7 @@ fn binding_format() {
     assert_eq!(&request[end..end + 4], &[0x80, 0x28, 0, 4]);
     assert_eq!(
         &request[end + 4..],
-        &(crc32fast::hash(&request[..end]) ^ 0x5354_554e).to_be_bytes()
+        &((crc_turbo::checksum(crc_turbo::CrcAlgorithm::Crc32IsoHdlc, &request[..end]) as u32) ^ 0x5354_554e).to_be_bytes()
     );
     assert!(server.receive(&request, from, now, &mut response));
     assert_eq!(&response[..2], &[1, 1]);
@@ -490,6 +490,26 @@ const SCTP: &[Requirement] = &[
         "9260 §7",
         "Resume after a zero-window probe",
         Unit("window_probes_do_not_spend_the_loss_budget"),
+    ),
+    (
+        "9260 §§6.1, 6.2",
+        "End the association after unanswered zero-window probes",
+        Unit("unanswered_window_probes_end_the_association"),
+    ),
+    (
+        "9260 §3.2.1",
+        "Report every unrecognized INIT parameter whose type asks for it",
+        Unit("every_reported_init_parameter_is_returned"),
+    ),
+    (
+        "9260 §6.2",
+        "Abort an empty DATA chunk with No User Data naming its TSN",
+        Unit("ports_crc_and_empty_data"),
+    ),
+    (
+        "9260 §5.1",
+        "Echo the peer's cookie whole past a small route limit",
+        Unit("a_peer_cookie_is_echoed_past_a_small_route_limit"),
     ),
     (
         "9260 §7",
@@ -892,6 +912,16 @@ const DTLS: &[Requirement] = &[
     ),
     (
         "6347 §4.2.4",
+        "Resend our flight once per period when the peer repeats the flight it answers",
+        Unit("a_repeated_peer_flight_resends_ours_once_per_period"),
+    ),
+    (
+        "6347 §4.1.2.7, 5246 §7.2.2",
+        "Send one fatal alert on failure, sealed once our cipher has changed",
+        Unit("failures_send_one_sealed_fatal_alert_after_the_cipher_change"),
+    ),
+    (
+        "6347 §4.2.4",
         "Recover loss of the final server flight",
         Unit("lost_flight"),
     ),
@@ -1143,6 +1173,21 @@ fn ice_and_consent_references() {
                 "8842 §§5.2–5.4",
                 "Accept a passive answer but reject actpass in an answer",
                 Unit("offer_and_passive_answer"),
+            ),
+            (
+                "8122 §5, 8842 §5.1",
+                "Pin the sha-256 fingerprint among several, at session or media level",
+                Unit("the_sha_256_fingerprint_is_the_pin_among_several"),
+            ),
+            (
+                "8445 §16.1",
+                "Draw the tie-breaker apart from the check key",
+                Unit("the_tie_breaker_is_not_the_check_key"),
+            ),
+            (
+                "Plan §5.4",
+                "Bound each connection's share of the session request window",
+                Unit("one_connection_cannot_spend_the_session_request_window"),
             ),
             (
                 "8445 §§5.1.1.2, 7.2.1",

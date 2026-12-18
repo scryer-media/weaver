@@ -7725,7 +7725,6 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "crc-turbo",
- "crc32fast",
  "x509-parser",
  "zeroize",
 ]

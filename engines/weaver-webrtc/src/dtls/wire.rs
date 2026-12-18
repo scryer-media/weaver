@@ -117,6 +117,8 @@ pub(super) struct Fragments {
     pending: BTreeMap<u16, Assembly>,
     held: usize,
     next: u16,
+    // The newest whole message received again after it was delivered.
+    pub repeated: Option<u16>,
 }
 
 impl Fragments {
@@ -131,6 +133,9 @@ impl Fragments {
         let offset = record.size()?;
         let bytes = record.vec24()?;
         if seq < self.next {
+            if offset == 0 && bytes.len() == len {
+                self.repeated = Some(self.repeated.map_or(seq, |old| old.max(seq)));
+            }
             return Ok(());
         }
         if protected != (kind == FINISHED) || seq - self.next > 5 {

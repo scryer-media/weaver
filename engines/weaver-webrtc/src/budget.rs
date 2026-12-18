@@ -326,6 +326,32 @@ impl Window {
     }
 }
 
+// One connection's part of its session's request window, charged before
+// that window: at most a sixteenth of it, and never below 16, in any second.
+// A peer that knows its own username cannot spend the whole session's window.
+#[derive(Default)]
+pub(crate) struct Share(VecDeque<Instant>);
+
+impl Share {
+    pub(crate) const LIMIT: usize = if Window::LIMIT / 16 > 16 {
+        Window::LIMIT / 16
+    } else {
+        16
+    };
+
+    pub(crate) fn allow(&mut self, now: Instant) -> bool {
+        if self.0.len() == Self::LIMIT {
+            if now.saturating_duration_since(self.0[0]) < Duration::from_secs(1) {
+                return false;
+            }
+            self.0.pop_front();
+        }
+        let at = self.0.back().copied().unwrap_or(now).max(now);
+        self.0.push_back(at);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Requests {
     sources: HashMap<IpAddr, Instant>,
