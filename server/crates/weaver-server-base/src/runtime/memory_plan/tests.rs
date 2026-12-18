@@ -260,3 +260,52 @@ fn the_holds_default_is_a_sixteenth_of_memory_within_its_bounds() {
         256 * MIB
     );
 }
+
+#[test]
+fn only_the_effective_embedded_router_allowance_counts_once() {
+    use crate::runtime::hardware_profile::I2pMemory;
+
+    for machine in machines() {
+        for profile in HardwareProfile::available(&machine) {
+            let disabled = profile.tuning(&machine);
+            assert_eq!(disabled.memory_plan.i2p_bytes, 0);
+            for (choice, expected) in [
+                (
+                    I2pMemory::Automatic,
+                    u64::from(disabled.i2p.memory_mib) * MIB,
+                ),
+                (I2pMemory::Manual(64), 64 * MIB),
+                (I2pMemory::Manual(512), 512 * MIB),
+            ] {
+                let tuning = profile.tuning_with_i2p(&machine, choice);
+                let plan = tuning.memory_plan;
+                assert_eq!(tuning.i2p, disabled.i2p);
+                assert_eq!(plan.i2p_bytes, expected);
+                assert_eq!(
+                    plan.counted_bytes(),
+                    disabled.memory_plan.counted_bytes() + expected
+                );
+                assert!(plan.fitted_bytes() <= disabled.memory_plan.fitted_bytes());
+                if plan.planned_bytes() > plan.limit_bytes() {
+                    assert_eq!(plan.archive_bytes, ARCHIVE_FLOOR_BYTES);
+                    assert_eq!(plan.repair_bytes, REPAIR_FLOOR_BYTES);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
+    use crate::runtime::hardware_profile::I2pMemory;
+
+    let pod = host(4, 8 * GIB, Some(1536 * MIB), StorageClass::Ssd);
+    let plan = HardwareProfile::Efficient
+        .tuning_with_i2p(&pod, I2pMemory::Automatic)
+        .memory_plan;
+    assert_eq!(plan.i2p_bytes, 64 * MIB);
+    assert_eq!(plan.repair_slots, 2);
+    assert_eq!(plan.repair_bytes, REPAIR_FLOOR_BYTES);
+    assert!(plan.archive_bytes > ARCHIVE_FLOOR_BYTES);
+    assert!(plan.planned_bytes() <= plan.limit_bytes(), "{plan:?}");
+}

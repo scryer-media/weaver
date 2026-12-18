@@ -29,9 +29,27 @@ fn sealed_frame_owns_every_reservation_until_dropped() {
     assert_eq!(budget.used(Class::Links), 0);
 }
 
+#[test]
+fn memory_ceiling_respects_each_class_on_both_pointer_widths() {
+    let narrow = u64::from(u32::MAX >> 3);
+    assert_eq!(memory_ceiling(narrow), 1706);
+    assert_eq!(memory_ceiling(u64::MAX >> 3), 4096);
+    for mib in 64..=MAX_MEMORY_MIB {
+        let budget = Budget::configured(mib).unwrap();
+        let fits = Class::ALL
+            .into_iter()
+            .all(|class| budget.limit(class) as u64 <= narrow);
+        assert_eq!(mib <= memory_ceiling(narrow), fits);
+    }
+    for mib in [0, 63, MAX_MEMORY_MIB + 1, u32::MAX] {
+        assert!(!valid_memory_mib(mib));
+        assert!(matches!(Budget::configured(mib), Err(Error::InvalidLimit)));
+    }
+}
+
 #[tokio::test]
 async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
-    for mib in [64, 128, 165, 256, 4096] {
+    for mib in [64, 128, 165, 256, MAX_MEMORY_MIB] {
         let budget = Budget::configured(mib).unwrap();
         let charges = Class::ALL.map(|class| {
             budget

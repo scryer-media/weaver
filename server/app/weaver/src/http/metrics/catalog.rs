@@ -947,6 +947,12 @@ metric_families! {
         "Routers known to the built-in I2P router.");
     I2P_LINKS = ("weaver_i2p_router_links", Gauge, ["transport"],
         "Established I2P links by transport.");
+    I2P_LINK_LIMIT = ("weaver_i2p_router_link_limit", Gauge, ["transport"],
+        "Effective I2P link limit by transport.");
+    I2P_ADDRESS_LIMIT = ("weaver_i2p_router_address_limit", Gauge, [],
+        "Maximum simultaneous local I2P addresses on this router.");
+    I2P_WORKERS = ("weaver_i2p_router_workers", Gauge, [],
+        "Worker threads shared by I2P verification and cryptography.");
     I2P_SENT_BYTES = ("weaver_i2p_router_sent_bytes_total", Counter, [],
         "Bytes sent on I2P transports.");
     I2P_ACCEPTED_BYTES = ("weaver_i2p_router_accepted_bytes_total", Counter, [],

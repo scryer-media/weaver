@@ -8,8 +8,9 @@ use weaver_server_core::proxies::network_metrics::i2p::{
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
-    let details = Diagnostics {
+    let mut details = Diagnostics {
         state: State::Ready,
+        settings: Default::default(),
         inbound: false,
         known_routers: 101,
         tcp_links: 2,
@@ -97,6 +98,10 @@ pub(super) fn sample_i2p() -> Snapshot {
             }),
         },
     };
+    details.settings.limits.links = 47;
+    details.settings.udp_links = 115;
+    details.settings.addresses = 12;
+    details.settings.workers = 4;
     (details.state, Some(details))
 }
 
@@ -203,6 +208,10 @@ fn every_router_sample_has_only_fixed_labels_and_aggregate_values() {
         r#"known_routers 101
 links{transport="tcp"} 2
 links{transport="udp"} 3
+link_limit{transport="tcp"} 47
+link_limit{transport="udp"} 115
+address_limit 12
+workers 4
 sent_bytes_total 4
 accepted_bytes_total 5
 discarded_bytes_total 6

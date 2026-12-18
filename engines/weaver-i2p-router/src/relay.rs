@@ -94,7 +94,7 @@ pub struct Counters {
 const LIFE: Duration = Duration::from_secs(600);
 const REFRESH: Duration = Duration::from_secs(39 * 60);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     pub family: Family,
     pub share_percent: u8,

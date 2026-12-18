@@ -63,7 +63,22 @@ impl From<I2pRelay> for relay::Options {
 }
 
 #[derive(SimpleObject)]
+struct I2pProfileLimits {
+    memory_mib: u32,
+    tcp_max_links: u16,
+    udp_max_links: u16,
+    max_addresses: u8,
+    workers: u8,
+}
+
+#[derive(SimpleObject)]
 pub(super) struct I2pRouterSettings {
+    profile: I2pProfileLimits,
+    max_memory_mib: u32,
+    auto_memory: bool,
+    auto_tcp: bool,
+    auto_udp: bool,
+    auto_addresses: bool,
     inherit_inbound: bool,
     inherit_outbound: bool,
     inbound_kib: Option<u32>,
@@ -85,10 +100,22 @@ pub(super) struct I2pRouterSettings {
     dns_profile_id: Option<i64>,
 }
 
-impl From<Settings> for I2pRouterSettings {
-    fn from(value: Settings) -> Self {
+impl I2pRouterSettings {
+    pub(super) fn new(value: Settings, profile: weaver_i2p_router::driver::Settings) -> Self {
         let router = value.router;
         Self {
+            profile: I2pProfileLimits {
+                memory_mib: profile.memory_mib,
+                tcp_max_links: profile.limits.links,
+                udp_max_links: profile.udp_links,
+                max_addresses: profile.addresses,
+                workers: profile.workers,
+            },
+            max_memory_mib: weaver_i2p_router::budget::MAX_MEMORY_MIB,
+            auto_memory: value.automatic.memory,
+            auto_tcp: value.automatic.tcp,
+            auto_udp: value.automatic.udp,
+            auto_addresses: value.automatic.addresses,
             inherit_inbound: value.inherit_inbound,
             inherit_outbound: value.inherit_outbound,
             inbound_kib: router.limits.inbound_kib,
@@ -122,10 +149,11 @@ pub(super) struct I2pRouterSettingsInput {
     inherit_outbound: Option<bool>,
     inbound_kib: MaybeUndefined<u32>,
     outbound_kib: MaybeUndefined<u32>,
-    memory_mib: Option<u32>,
-    tcp_max_links: Option<u16>,
-    udp_max_links: Option<u16>,
-    max_addresses: Option<u8>,
+    /// Null restores this limit to the current hardware profile.
+    memory_mib: MaybeUndefined<u32>,
+    tcp_max_links: MaybeUndefined<u16>,
+    udp_max_links: MaybeUndefined<u16>,
+    max_addresses: MaybeUndefined<u8>,
     #[graphql(name = "ipv4")]
     ipv4: Option<bool>,
     #[graphql(name = "ipv6")]
@@ -149,6 +177,17 @@ fn edit<T>(field: &mut Option<T>, value: MaybeUndefined<T>) {
     }
 }
 
+fn limit<T>(field: &mut T, automatic: &mut bool, change: MaybeUndefined<T>) {
+    match change {
+        MaybeUndefined::Undefined => {}
+        MaybeUndefined::Null => *automatic = true,
+        MaybeUndefined::Value(value) => {
+            *field = value;
+            *automatic = false;
+        }
+    }
+}
+
 impl I2pRouterSettingsInput {
     pub(super) fn apply(
         self,
@@ -161,10 +200,11 @@ impl I2pRouterSettingsInput {
         saved.inherit_outbound = self.inherit_outbound.unwrap_or(saved.inherit_outbound);
         edit(&mut r.limits.inbound_kib, self.inbound_kib);
         edit(&mut r.limits.outbound_kib, self.outbound_kib);
-        r.limits.links = self.tcp_max_links.unwrap_or(r.limits.links);
-        r.memory_mib = self.memory_mib.unwrap_or(r.memory_mib);
-        r.udp_links = self.udp_max_links.unwrap_or(r.udp_links);
-        r.addresses = self.max_addresses.unwrap_or(r.addresses);
+        let auto = &mut saved.automatic;
+        limit(&mut r.limits.links, &mut auto.tcp, self.tcp_max_links);
+        limit(&mut r.memory_mib, &mut auto.memory, self.memory_mib);
+        limit(&mut r.udp_links, &mut auto.udp, self.udp_max_links);
+        limit(&mut r.addresses, &mut auto.addresses, self.max_addresses);
         r.ipv4 = self.ipv4.unwrap_or(r.ipv4);
         r.ipv6 = self.ipv6.unwrap_or(r.ipv6);
         edit(&mut saved.listen_port, self.listen_port);
@@ -205,6 +245,30 @@ impl I2pRouterSettingsInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_equal_limits_pin_only_the_selected_resources_until_reset() {
+        let initial = Settings::default();
+        let pinned = I2pRouterSettingsInput {
+            memory_mib: MaybeUndefined::Value(initial.router.memory_mib),
+            tcp_max_links: MaybeUndefined::Value(41),
+            ..Default::default()
+        }
+        .apply(initial, || panic!())
+        .unwrap()
+        .unwrap();
+        assert!(!pinned.automatic.memory && !pinned.automatic.tcp);
+        assert!(pinned.automatic.udp && pinned.automatic.addresses);
+        let resumed = I2pRouterSettingsInput {
+            memory_mib: MaybeUndefined::Null,
+            ..Default::default()
+        }
+        .apply(pinned, || panic!())
+        .unwrap()
+        .unwrap();
+        assert!(resumed.automatic.memory && !resumed.automatic.tcp);
+        assert_eq!(resumed.router.limits.links, 41);
+    }
 
     #[test]
     fn only_an_explicit_endpoint_edit_can_bind_to_another_path() {

@@ -154,8 +154,18 @@ pub(super) struct I2pQuery;
 impl I2pQuery {
     #[graphql(name = "i2pRouterSettings", guard = "AdminGuard")]
     async fn router_settings(&self, ctx: &Context<'_>) -> Result<I2pRouterSettings> {
-        let store = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
-        Ok(store.settings().await.map_err(unavailable)?.into())
+        let runtime = runtime(ctx)?;
+        let store = runtime.network.i2p_store().map_err(unavailable)?;
+        let saved = store.settings().await.map_err(unavailable)?;
+        let policy = runtime.network.i2p_allowance();
+        let effective = saved.with_allowance(policy);
+        // Automatic network limits follow a lower manual memory budget. The
+        // memory toggle itself always offers the unmodified profile budget.
+        let mut profile = store::Settings::default()
+            .with_allowance(policy.with_memory(effective.router.memory_mib))
+            .router;
+        profile.memory_mib = policy.memory_mib;
+        Ok(I2pRouterSettings::new(effective, profile))
     }
 
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]

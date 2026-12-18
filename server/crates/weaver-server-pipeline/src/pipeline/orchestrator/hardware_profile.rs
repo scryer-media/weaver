@@ -4,7 +4,24 @@
 use super::*;
 
 use crate::HardwareProfileInForce;
-use crate::runtime::HardwareProfile;
+use crate::runtime::{HardwareProfile, ProfileTuning};
+
+pub(super) fn tune(
+    shared: &SharedPipelineState,
+    profile: HardwareProfile,
+    probe: &SystemProfile,
+) -> ProfileTuning {
+    let runtime = shared.proxy_runtime();
+    let memory = runtime
+        .as_ref()
+        .map(|r| r.network.i2p_memory())
+        .unwrap_or_default();
+    let tuning = profile.tuning_with_i2p(probe, memory);
+    if let Some(runtime) = runtime {
+        runtime.network.update_i2p_allowance(tuning.i2p);
+    }
+    tuning
+}
 
 impl Pipeline {
     // Make `profile` the operator's choice. A profile this machine cannot
@@ -79,10 +96,21 @@ impl Pipeline {
         }
     }
 
+    // A saved route can add or release a router reservation. Refit only
+    // when the shared amount actually changed.
+    pub(super) fn refresh_i2p_memory(&mut self) {
+        let tuning = self.tuner.profile_tuning();
+        if let Some(runtime) = self.shared_state.proxy_runtime()
+            && runtime.network.i2p_memory().bytes(tuning.i2p) != tuning.memory_plan.i2p_bytes
+        {
+            self.apply_hardware_profile_in_force();
+        }
+    }
+
     // Put the limits of the profile in force behind everything that starts
     // from now on.
     //
-    // Nothing running is stopped or resized. Each limit is taken where an
+    // Active pipeline work keeps its existing grant. Each limit is taken where an
     // activity starts: a download reads the tuner when it is dispatched, a
     // decode when it is spawned, a graph run or repair takes the grant,
     // the extraction limits and its memory-budget view when it is admitted.
@@ -93,7 +121,11 @@ impl Pipeline {
         let in_force = self.hardware_profile_in_force();
         self.shared_state.set_hardware_profile_in_force(in_force);
         self.size_volume_buffers();
-        let tuning = in_force.active.tuning(self.tuner.system_profile());
+        let tuning = tune(
+            &self.shared_state,
+            in_force.active,
+            self.tuner.system_profile(),
+        );
         crate::proxies::set_usenet_receive_bytes(tuning.wireguard_usenet_receive_bytes);
         if tuning == self.tuner.profile_tuning() {
             return;

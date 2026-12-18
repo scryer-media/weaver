@@ -10,6 +10,18 @@ export const I2P_SETTINGS_QUERY = gql`
       inheritOutbound
       inboundKib
       outboundKib
+      autoMemory
+      autoTcp
+      autoUdp
+      autoAddresses
+      maxMemoryMib
+      profile {
+        memoryMib
+        tcpMaxLinks
+        udpMaxLinks
+        maxAddresses
+        workers
+      }
       memoryMib
       tcpMaxLinks
       udpMaxLinks

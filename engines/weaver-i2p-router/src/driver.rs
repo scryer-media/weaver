@@ -122,16 +122,29 @@ fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result
 }
 
 impl Router {
+    #[cfg(test)]
     pub fn new(
         net: Arc<dyn RouterNet>,
         port: Arc<dyn Bootstrap>,
         store: Arc<dyn RouterStore>,
         budget: Budget,
     ) -> Result<Self> {
-        let workers = Arc::new(Workers::new(budget.clone()).map_err(tcp::Error::from)?);
+        Self::with_settings(net, port, store, budget, None)
+    }
+
+    fn with_settings(
+        net: Arc<dyn RouterNet>,
+        port: Arc<dyn Bootstrap>,
+        store: Arc<dyn RouterStore>,
+        budget: Budget,
+        settings: Option<Settings>,
+    ) -> Result<Self> {
+        let threads = settings.unwrap_or_default().workers;
+        let workers =
+            Arc::new(Workers::with_threads(budget.clone(), threads).map_err(tcp::Error::from)?);
         let recovery = Recovery::new(store, budget.clone(), workers.clone());
         Ok(Self {
-            settings: None,
+            settings,
             net,
             port,
             recovery,

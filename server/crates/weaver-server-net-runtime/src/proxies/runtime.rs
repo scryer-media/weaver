@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+use weaver_server_base::runtime::hardware_profile::I2pAllowance;
 use weaver_server_rss::rss::queries::RssInternalQueries;
 use weaver_server_rss::rss::queries::RssQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -239,6 +240,15 @@ impl ProxyRuntime {
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
     ) -> Result<Arc<Self>, String> {
+        Self::with_limits(db, handle, quota_policy, I2pAllowance::default())
+    }
+    /// Install hardware limits before any saved relay can start.
+    pub fn with_limits(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+        quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
+        allowance: I2pAllowance,
+    ) -> Result<Arc<Self>, String> {
         let db = db.into();
         let policies = db
             .list_proxy_routes()
@@ -247,7 +257,7 @@ impl ProxyRuntime {
             .collect();
         let consumers = Self::load_consumers(&db).map_err(|e| e.to_string())?;
         let runtime = Arc::new(Self {
-            network: NetworkRuntime::with_quota_policy(db.clone(), handle.clone(), quota_policy)?,
+            network: NetworkRuntime::with_limits(db.clone(), handle, quota_policy, allowance)?,
             db,
             policies: RwLock::new(policies),
             consumers: RwLock::new(consumers),

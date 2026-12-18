@@ -181,10 +181,12 @@ impl SettingsMutation {
             .await
             .map_err(crate::observability::scheduler_error)?;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(Some(chosen), &detected)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            Some(chosen),
+            &detected,
+            handle,
+            ctx.look_ahead().field("options").exists(),
+        ))
     }
 
     /// Update general settings.

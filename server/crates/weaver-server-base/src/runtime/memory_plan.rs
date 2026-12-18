@@ -10,12 +10,12 @@
 // running job's article lists, freed pages the allocator has not yet given
 // back, and articles already in flight when pressure stops new requests.
 //
-// The limits already sized as a share of memory are counted as they are:
-// the decode backlog, the decoded bytes waiting for disk, the holds kept
-// resident and the NNTP read buffers. The profile's fixed sizes give way:
+// The plan counts the decode backlog, decoded bytes waiting for disk,
+// resident holds, NNTP read buffers and an enabled embedded I2P router
+// at their effective limits. The profile's fixed sizes give way:
 // the archive decoding allowance, its window, and each repair's workspace.
-// When the whole asks for more than half, those three shrink by one factor,
-// never below their floors and never above what the profile names. Where
+// When the whole asks for more than half, those three shrink together,
+// redistributing any shortfall when one hits its floor. Where
 // everything fits, every value is the one the profile names.
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
@@ -80,6 +80,8 @@ pub struct Asked {
     pub repair_slots: usize,
     // The profile's cap on the holds' derived resident limit.
     pub holds_cap_bytes: Option<u64>,
+    // One allowance for the entire embedded router, zero when disabled.
+    pub i2p_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,7 @@ pub struct MemoryPlan {
     pub waiting_for_disk_bytes: u64,
     pub holds_resident_bytes: u64,
     pub nntp_read_bytes: u64,
+    pub i2p_bytes: u64,
     // Fitted.
     pub archive_bytes: u64,
     pub window_bytes: u64,
@@ -145,6 +148,7 @@ impl MemoryPlan {
                     .cgroup_limit
                     .unwrap_or(probe.memory.available_bytes),
             ),
+            i2p_bytes: asked.i2p_bytes,
             archive_bytes: asked.archive_bytes,
             window_bytes: asked.window_bytes.min(asked.archive_bytes),
             repair_bytes: asked.repair_bytes,
@@ -163,10 +167,17 @@ impl MemoryPlan {
                 let scaled = u128::from(asked) * u128::from(room) / u128::from(wanted);
                 (scaled as u64).max(floor).min(asked)
             };
-            plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES);
+            // When a proportional share hits its floor the other pool must
+            // give up the difference. Only the floors themselves may overrun.
+            let slots = asked.repair_slots as u64;
+            let repairs = slots.saturating_mul(asked.repair_bytes.min(REPAIR_FLOOR_BYTES));
+            plan.archive_bytes = shrink(asked.archive_bytes, ARCHIVE_FLOOR_BYTES)
+                .min(room.saturating_sub(repairs).max(ARCHIVE_FLOOR_BYTES));
             plan.window_bytes =
                 shrink(asked.window_bytes, WINDOW_FLOOR_BYTES).min(plan.archive_bytes);
-            plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES);
+            let per_slot = room.saturating_sub(plan.archive_bytes) / slots.max(1);
+            plan.repair_bytes = shrink(asked.repair_bytes, REPAIR_FLOOR_BYTES)
+                .min(per_slot.max(REPAIR_FLOOR_BYTES));
         }
         plan
     }
@@ -182,6 +193,7 @@ impl MemoryPlan {
             .saturating_add(self.waiting_for_disk_bytes)
             .saturating_add(self.holds_resident_bytes)
             .saturating_add(self.nntp_read_bytes)
+            .saturating_add(self.i2p_bytes)
     }
 
     // What the fitted limits claim: the archive decoding pool, and every

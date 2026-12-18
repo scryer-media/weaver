@@ -93,7 +93,21 @@ export interface I2pRelay {
   stopAfterMs: number;
 }
 
+export const i2pResourceMode = {
+  memoryMib: "autoMemory",
+  tcpMaxLinks: "autoTcp",
+  udpMaxLinks: "autoUdp",
+  maxAddresses: "autoAddresses",
+} as const;
+export type I2pResource = keyof typeof i2pResourceMode;
+
 export interface I2pSettings {
+  autoMemory: boolean;
+  autoTcp: boolean;
+  autoUdp: boolean;
+  autoAddresses: boolean;
+  maxMemoryMib: number;
+  profile: Record<I2pResource, number> & { workers: number };
   inheritInbound: boolean;
   inheritOutbound: boolean;
   inboundKib: number | null;
@@ -153,10 +167,6 @@ const scalarFields = [
   "inheritOutbound",
   "inboundKib",
   "outboundKib",
-  "memoryMib",
-  "tcpMaxLinks",
-  "udpMaxLinks",
-  "maxAddresses",
   "ipv4",
   "ipv6",
   "listenPort",
@@ -171,12 +181,28 @@ export function settingsPatch(
   draft: I2pSettings,
   rebind: boolean,
 ) {
-  const changes: Partial<Omit<I2pSettings, "socketCeiling">> =
-    Object.fromEntries(
-      scalarFields
-        .filter((key) => saved[key] !== draft[key])
-        .map((key) => [key, draft[key]]),
-    );
+  const changes: Partial<
+    Pick<
+      I2pSettings,
+      (typeof scalarFields)[number] | "publicEndpoint" | "relay"
+    > &
+      Record<I2pResource, number | null>
+  > = Object.fromEntries(
+    scalarFields
+      .filter((key) => saved[key] !== draft[key])
+      .map((key) => [key, draft[key]]),
+  );
+  // Sending the current number pins it, even when it equals the
+  // recommendation. Null returns just this field to the active profile.
+  for (const key of Object.keys(i2pResourceMode) as I2pResource[]) {
+    const mode = i2pResourceMode[key];
+    if (
+      draft[mode] !== saved[mode] ||
+      (!draft[mode] && draft[key] !== saved[key])
+    ) {
+      changes[key] = draft[mode] ? null : draft[key];
+    }
+  }
   const endpoint = draft.publicEndpoint?.trim() || null;
   if (endpoint !== saved.publicEndpoint || (endpoint && rebind)) {
     changes.publicEndpoint = endpoint;

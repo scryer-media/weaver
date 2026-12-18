@@ -174,11 +174,15 @@ pub(crate) async fn run(
     let proxy_db = db.clone();
     let runtime_handle = tokio::runtime::Handle::current();
     let proxy_policy = Arc::clone(&server_transfer_policy);
+    let allowance = weaver_server_core::HardwareProfile::resolve(config.hardware_profile, &profile)
+        .tuning(&profile)
+        .i2p;
     let proxies = tokio::task::spawn_blocking(move || {
-        weaver_server_core::proxies::ProxyRuntime::with_quota_policy(
+        weaver_server_core::proxies::ProxyRuntime::with_limits(
             proxy_db,
             runtime_handle,
             Some(proxy_policy),
+            allowance,
         )
     })
     .await??;

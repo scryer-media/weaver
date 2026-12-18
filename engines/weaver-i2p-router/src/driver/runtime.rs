@@ -46,6 +46,18 @@ struct Update {
     done: oneshot::Sender<()>,
 }
 
+impl Update {
+    fn applied(self, owner: &mut Router, status: &watch::Sender<Diagnostics>) {
+        // Idle and blocked routers have no periodic report. Publish the
+        // effective settings before acknowledging the update in every state.
+        if owner.settings != Some(self.settings) {
+            owner.settings = Some(self.settings);
+            status.send_modify(|report| report.settings = self.settings);
+        }
+        let _ = self.done.send(());
+    }
+}
+
 pub use lifecycle::Control;
 
 fn random(env: &mut impl Env) -> u32 {
@@ -275,9 +287,14 @@ impl Active<'_> {
         true
     }
 
-    fn apply_limits(&mut self, update: Update, now: Instant, state: Option<&mut StateLoop>) {
+    fn apply_limits(
+        &mut self,
+        update: Update,
+        now: Instant,
+        state: Option<&mut StateLoop>,
+        status: &watch::Sender<Diagnostics>,
+    ) {
         let settings = update.settings;
-        self.owner.settings = Some(settings);
         self.tcp
             .shared
             .input
@@ -296,7 +313,7 @@ impl Active<'_> {
             self.tier = tier;
             self.relay.apply(now, policy, settings.limits, changed);
         }
-        let _ = update.done.send(());
+        update.applied(self.owner, status);
     }
 
     // Accepted sources and signers are immutable for this generation.
@@ -319,7 +336,7 @@ impl Active<'_> {
             tokio::select! {
                 _ = stop.changed() => return Ok(()),
                 // No live sockets. Any subsequent start reads saved limits.
-                Some(update) = changes.recv() => { let _ = update.done.send(()); }
+                Some(update) = changes.recv() => update.applied(self.owner, status),
                 _ = caps.changed() => {}
             }
         }
@@ -464,6 +481,7 @@ impl Active<'_> {
         }
         let mut input = events::Inputs {
             requests,
+            status: status.clone(),
             caps: self.caps.clone(),
             stop,
             changes,

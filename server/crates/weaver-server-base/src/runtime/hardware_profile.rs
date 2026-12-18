@@ -18,6 +18,81 @@ const KIB: usize = 1024;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+/// Shared by the whole embedded router, including both address families.
+/// The caller resolves any explicit settings over these automatic limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct I2pAllowance {
+    pub memory_mib: u32,
+    pub workers: u8,
+    pub links: u16,
+    pub udp_links: u16,
+    pub addresses: u8,
+}
+
+impl I2pAllowance {
+    const MIN_MIB: u32 = 64;
+
+    fn automatic(memory: u64, cores: usize, cap_mib: u32, android: bool) -> Self {
+        // The minimum is the router's tested startup budget. Android stays
+        // there even when the host reports a large amount of physical RAM.
+        let memory_mib = if android {
+            Self::MIN_MIB
+        } else {
+            (memory / MIB / 64).clamp(u64::from(Self::MIN_MIB), u64::from(cap_mib)) as u32
+        };
+        // Leave cores for other work. Bound verification and socket demand
+        // together, retaining one worker even under a fractional quota.
+        Self::sized(memory_mib, (cores / 2).max(1))
+    }
+
+    fn sized(memory_mib: u32, worker_cap: usize) -> Self {
+        let workers = worker_cap.min((memory_mib / Self::MIN_MIB).max(1) as usize) as u8;
+        Self {
+            memory_mib,
+            workers,
+            links: u16::from(workers) * 32,
+            udp_links: u16::from(workers) * 64,
+            addresses: workers.saturating_mul(4),
+        }
+    }
+
+    /// Apply the saved memory choice without raising any other profile limit.
+    pub fn with_memory(self, memory_mib: u32) -> Self {
+        let mut limits = Self::sized(memory_mib, usize::from(self.workers));
+        limits.links = limits.links.min(self.links);
+        limits.udp_links = limits.udp_links.min(self.udp_links);
+        limits.addresses = limits.addresses.min(self.addresses);
+        limits
+    }
+}
+
+impl Default for I2pAllowance {
+    fn default() -> Self {
+        Self::automatic(0, 1, Self::MIN_MIB, false)
+    }
+}
+
+/// The saved choice for the single embedded router. External routers and
+/// disabled configurations consume no part of this process's memory plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum I2pMemory {
+    #[default]
+    Disabled,
+    Automatic,
+    Manual(u32),
+}
+
+impl I2pMemory {
+    pub fn bytes(self, allowance: I2pAllowance) -> u64 {
+        let mib = match self {
+            Self::Disabled => 0,
+            Self::Automatic => allowance.memory_mib,
+            Self::Manual(mib) => mib,
+        };
+        u64::from(mib) * MIB
+    }
+}
+
 // Everything a profile decides, resolved against the machine it runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileTuning {
@@ -57,6 +132,9 @@ pub struct ProfileTuning {
     // the memory the process may use. The archive decoding allowance, its
     // window and the repair workspace above are this plan's.
     pub memory_plan: MemoryPlan,
+    // Automatic limits even when the router is disabled. The memory plan
+    // counts the effective choice, including a manual memory override.
+    pub i2p: I2pAllowance,
     // A cap on the CPU workers PAR3 repair may run at once. `None` leaves
     // repair every core but one, as the widest profile wants; the smaller
     // profiles hold it to their post-processing thread count so a repair
@@ -134,6 +212,7 @@ struct ProfileRow {
     par3_memory: MemoryShare,
     direct_store_resident_default_cap_bytes: Option<u64>,
     wireguard_usenet_receive_bytes: usize,
+    i2p_cap_mib: u32,
     over_limit: OverLimit,
 }
 
@@ -155,6 +234,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: Some(256 * MIB),
         wireguard_usenet_receive_bytes: 256 * KIB,
+        i2p_cap_mib: 64,
         over_limit: OverLimit::ScratchThenFail,
     },
     ProfileRow {
@@ -172,6 +252,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: MIB as usize,
+        i2p_cap_mib: 128,
         over_limit: OverLimit::ScratchThenRam,
     },
     ProfileRow {
@@ -189,6 +270,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: 2 * MIB as usize,
+        i2p_cap_mib: 256,
         over_limit: OverLimit::ScratchThenRam,
     },
 ];
@@ -275,6 +357,13 @@ impl HardwareProfile {
             .unwrap_or(Self::Efficient)
     }
 
+    /// Startup uses the recommendation if a saved choice no longer fits.
+    pub fn resolve(configured: Option<Self>, probe: &SystemProfile) -> Self {
+        configured
+            .filter(|chosen| chosen.unmet_requirement(probe).is_none())
+            .unwrap_or_else(|| Self::recommended(probe))
+    }
+
     // Why this machine cannot offer a profile, phrased for an operator who
     // asked for it anyway. `None` when the profile is available.
     pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
@@ -312,9 +401,15 @@ impl HardwareProfile {
     // shape whatever it is offered, so the wider counts below are spent only
     // on the archives that can use them.
     pub fn tuning(self, probe: &SystemProfile) -> ProfileTuning {
+        self.tuning_with_i2p(probe, I2pMemory::Disabled)
+    }
+
+    pub fn tuning_with_i2p(self, probe: &SystemProfile, router: I2pMemory) -> ProfileTuning {
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
+        let i2p =
+            I2pAllowance::automatic(memory, cores, row.i2p_cap_mib, cfg!(target_os = "android"));
         let extract_threads = match self {
             Self::Efficient => (cores / 2).clamp(1, 4),
             Self::Balanced | Self::Performance => (cores / 2).clamp(1, 8),
@@ -328,9 +423,11 @@ impl HardwareProfile {
                 repair_bytes: row.par3_memory.of(memory),
                 repair_slots: row.max_concurrent_extractions,
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
+                i2p_bytes: router.bytes(i2p),
             },
         );
         ProfileTuning {
+            i2p,
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,
             decode_window_bytes: memory_plan.window_bytes,
             extraction_memory_bytes: memory / row.extraction_memory_divisor,

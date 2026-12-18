@@ -5,10 +5,12 @@
 //! Only the Bootstrap port may supply accepted sources.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub limits: Limits,
     pub memory_mib: u32,
+    /// Shared verification and cryptography threads for this router.
+    pub workers: u8,
     pub udp_links: u16,
     pub addresses: u8,
     pub ipv4: bool,
@@ -23,6 +25,7 @@ impl Default for Settings {
             // Android uses the minimum budget exercised by the offline
             // pressure fixture. Device RSS requires a separate measurement.
             memory_mib: if cfg!(target_os = "android") { 64 } else { 128 },
+            workers: crate::worker::DEFAULT_THREADS,
             udp_links: 128,
             addresses: 8,
             ipv4: true,
@@ -36,7 +39,8 @@ impl Settings {
     /// Resolve inherited limits before starting. None means unlimited.
     pub fn validate(&self) -> Result<()> {
         if !(self.ipv4 || self.ipv6)
-            || !(64..=4096).contains(&self.memory_mib)
+            || !budget::valid_memory_mib(self.memory_mib)
+            || !(1..=crate::worker::MAX_THREADS).contains(&self.workers)
             || !(1..=64).contains(&self.addresses)
             || !(8..=4000).contains(&self.udp_links)
             || !(8..=2000).contains(&self.limits.links)
@@ -58,7 +62,7 @@ impl Settings {
         }
         Ok(())
     }
-    /// Link and address counts size the socket ledger, queues and indices
+    /// Worker, link and address counts size pools, queues and indices
     /// at startup. A route family or relay mode change replaces sockets.
     pub fn can_apply(mut self, next: Self) -> bool {
         self.limits.inbound_kib = next.limits.inbound_kib;
@@ -97,8 +101,8 @@ impl Configured {
         settings: Settings,
     ) -> Result<Self> {
         settings.validate()?;
-        let mut router = Router::new(net, port, store, Budget::configured(settings.memory_mib)?)?;
-        router.settings = Some(settings);
+        let budget = Budget::configured(settings.memory_mib)?;
+        let router = Router::with_settings(net, port, store, budget, Some(settings))?;
         Ok(Self { router, settings })
     }
 

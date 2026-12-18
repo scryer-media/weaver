@@ -188,6 +188,7 @@ async fn relay_stays_bound_through_wind_down_while_hidden_router_goes_idle() {
         let mut next = control.initial;
         next.limits.outbound_kib = Some(25);
         control.apply(next).await.unwrap();
+        assert_eq!(status.borrow().settings, next);
         assert_eq!(net.bindings().udp, usize::from(relay));
         assert_eq!(net.bindings().tcp, usize::from(relay));
         if !relay {
@@ -214,6 +215,7 @@ async fn relay_without_sources_is_blocked_before_binding() {
     let mut next = control.initial;
     next.limits.inbound_kib = Some(25);
     control.apply(next).await.unwrap();
+    assert_eq!(control.diagnostics().borrow().settings, next);
     assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
     control.shutdown().await.unwrap();
 }
@@ -278,7 +280,12 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
     policy.max_tunnels = 20;
     policy.stop_after = Duration::from_secs(15);
     control.apply(settings).await.unwrap();
+    assert_eq!(control.diagnostics().borrow().settings, settings);
     for invalid in [
+        Settings {
+            workers: 1,
+            ..settings
+        },
         Settings {
             memory_mib: 256,
             ..settings
@@ -418,6 +425,7 @@ async fn owner_updates_both_transport_meters_and_advertised_tier() {
     next.limits.outbound_kib = Some(200);
     next.relay.as_mut().unwrap().share_percent = 50;
     let (done, applied) = oneshot::channel();
+    let (status, _) = watch::channel(active.diagnostics(Owner::Router));
     active.apply_limits(
         Update {
             settings: next,
@@ -425,6 +433,7 @@ async fn owner_updates_both_transport_meters_and_advertised_tier() {
         },
         now,
         Some(&mut state),
+        &status,
     );
     applied.await.unwrap();
     assert_eq!(active.tcp.shared.input.credit(now), 25 * 1024);

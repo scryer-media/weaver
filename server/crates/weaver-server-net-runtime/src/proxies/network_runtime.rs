@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
 use weaver_server_settings::settings::model::PostingConfig;
 use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
@@ -753,8 +754,16 @@ impl NetworkRuntime {
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
     ) -> Result<Arc<Self>, String> {
-        let db = db.into();
+        Self::with_limits(db.into(), handle, quota_policy, I2pAllowance::default())
+    }
+    pub(super) fn with_limits(
+        db: NetDb,
+        handle: tokio::runtime::Handle,
+        quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
+        allowance: I2pAllowance,
+    ) -> Result<Arc<Self>, String> {
         let configuration = Configuration::load(&db)?;
+        let memory = configuration.router_memory(&db)?;
         let route_health = RouteHealth::new();
         configuration.configure_health(&route_health);
         let interfaces = Arc::new(InterfaceMonitor::start(
@@ -818,6 +827,7 @@ impl NetworkRuntime {
             reloads: tokio::sync::watch::Sender::new(0),
             route_names: Arc::default(),
         });
+        runtime.set_i2p_memory(memory, Some(allowance));
         runtime.embedded.watch(&runtime);
         let weak = Arc::downgrade(&runtime);
         *runtime.poll.lock().expect("network health task") = Some(handle.spawn(async move {
@@ -1915,16 +1925,18 @@ impl NetworkRuntime {
         // A pass that began before a router cutover cannot acknowledge
         // it, even if the new graph was installed during this read.
         let epoch = self.embedded.epoch.load(Ordering::Acquire);
+        let revision = *self.reloads.borrow();
         let db = self.db.clone();
         let policy = self.quota_policy.clone();
-        let next = tokio::task::spawn_blocking(move || {
+        let (next, memory) = tokio::task::spawn_blocking(move || {
             let next = Configuration::load(&db)?;
+            let memory = next.router_memory(&db)?;
             if let Some(policy) = policy {
                 policy
                     .reconfigure_egresses(&next.egresses.values().cloned().collect::<Vec<_>>())
                     .map_err(|e| e.to_string())?;
             }
-            Ok::<_, String>(next)
+            Ok::<_, String>((next, memory))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -1934,11 +1946,18 @@ impl NetworkRuntime {
         self.embedded
             .applied_epoch
             .fetch_max(epoch, Ordering::Release);
-        self.reloads.send_modify(|reloads| *reloads += 1);
+        self.reloads.send_modify(|current| {
+            // A pin may have been applied live after this pass read its
+            // rows. Never overwrite it with the earlier memory choice.
+            if *current == revision || memory == I2pMemory::Disabled {
+                self.set_i2p_memory(memory, None);
+            }
+            *current += 1;
+        });
         Ok(())
     }
-    /// Rings each time a reload takes the saved configuration: a profile,
-    /// pool or route saved, enabled or disabled.
+    /// Rings when a saved configuration is loaded or an equal-sized
+    /// router memory choice is applied in place.
     pub fn reloads(&self) -> tokio::sync::watch::Receiver<u64> {
         self.reloads.subscribe()
     }

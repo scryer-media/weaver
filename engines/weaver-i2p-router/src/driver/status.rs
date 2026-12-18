@@ -70,6 +70,8 @@ impl State {
 #[derive(Clone, Debug)]
 pub struct Diagnostics {
     pub state: State,
+    /// Effective startup resources and the most recently applied rates.
+    pub settings: Settings,
     /// A saved-route listener with a current authenticated reachability test.
     pub inbound: bool,
     pub known_routers: usize,
@@ -138,6 +140,7 @@ impl Active<'_> {
         let (tcp_framing_bytes, udp_framing_bytes) = links.framing();
         Diagnostics {
             state,
+            settings: self.owner.settings.unwrap_or_default(),
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
             known_routers: self.known(),
             tcp_links,

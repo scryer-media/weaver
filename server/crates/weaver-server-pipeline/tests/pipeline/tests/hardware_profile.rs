@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Arc;
+use tokio::sync::Mutex;
 use weaver_graph::{Budget, Storage};
 use weaver_server_composition::{HardwareProfile, HardwareProfileInForce};
 use weaver_server_pipeline::pipeline::tests::{
@@ -10,8 +11,13 @@ use weaver_server_pipeline::pipeline::tests::{
     queue_fixture::{apply_intents, handle, report_all},
 };
 
+// Each pipeline writes the process-wide receive buffer, even when its
+// test only checks another limit. Hold the guard through all assertions.
+static PROFILE: Mutex<()> = Mutex::const_new(());
+
 #[tokio::test]
 async fn a_chosen_profile_is_in_force_for_the_next_activity() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     assert_limits_of(&pipeline, HardwareProfile::Balanced);
@@ -54,6 +60,7 @@ async fn a_chosen_profile_is_in_force_for_the_next_activity() {
 // the decode pool is apart from them and never raises their limit.
 #[tokio::test]
 async fn the_holds_keep_their_settings_on_every_profile() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     let settings = resolved_holds(&pipeline, &temp_dir).await;
@@ -66,7 +73,41 @@ async fn the_holds_keep_their_settings_on_every_profile() {
 }
 
 #[tokio::test]
+async fn router_allowance_follows_scheduled_and_configured_profiles() {
+    let _profile = PROFILE.lock().await;
+    use weaver_server_composition::{Database, proxies::ProxyRuntime};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
+    let probe = twelve_core_machine();
+    let initial = HardwareProfile::Balanced.tuning(&probe).i2p;
+    let proxies = ProxyRuntime::with_limits(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+        None,
+        initial,
+    )
+    .unwrap();
+    handle(&pipeline).set_proxy_runtime(proxies.clone());
+    let check = |profile: HardwareProfile| {
+        assert_eq!(proxies.network.i2p_allowance(), profile.tuning(&probe).i2p);
+    };
+    check(HardwareProfile::Balanced);
+    schedule(&mut pipeline, Some(HardwareProfile::Efficient)).await;
+    check(HardwareProfile::Efficient);
+    choose(&mut pipeline, HardwareProfile::Balanced).await;
+    check(HardwareProfile::Efficient);
+    schedule(&mut pipeline, None).await;
+    check(HardwareProfile::Balanced);
+    choose(&mut pipeline, HardwareProfile::Efficient).await;
+    check(HardwareProfile::Efficient);
+    assert_eq!(tuner(&pipeline).profile_tuning().memory_plan.i2p_bytes, 0);
+    proxies.stop_all().await;
+}
+
+#[tokio::test]
 async fn a_scheduled_profile_overrides_the_choice_until_the_schedule_lets_go() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
 
@@ -127,6 +168,7 @@ async fn a_scheduled_profile_overrides_the_choice_until_the_schedule_lets_go() {
 
 #[tokio::test]
 async fn a_scheduled_profile_the_machine_cannot_honour_is_skipped() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     let pool = profile_grant(&pipeline).pool();
@@ -173,6 +215,7 @@ impl weaver_graph::Extraction for Told {
 // run after the change starts on the new profile's.
 #[tokio::test]
 async fn a_profile_change_reaches_the_next_run_and_not_the_running_one() {
+    let _profile = PROFILE.lock().await;
     use weaver_graph::NodeId;
 
     let temp_dir = tempfile::tempdir().unwrap();
@@ -238,6 +281,7 @@ async fn a_profile_change_reaches_the_next_run_and_not_the_running_one() {
 // PAR2 spreads across the pool, PAR3 across the budget's workers.
 #[tokio::test]
 async fn the_efficient_profile_holds_a_repair_to_its_cap() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     let balanced = profile_grant(&pipeline);
@@ -289,6 +333,7 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
 // on this 8 GiB machine the plan holds balanced's 512 MiB ask below it.
 #[tokio::test]
 async fn each_profile_grants_a_repair_the_workspace_its_plan_fitted() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     for profile in [HardwareProfile::Efficient, HardwareProfile::Balanced] {
@@ -313,6 +358,7 @@ async fn each_profile_grants_a_repair_the_workspace_its_plan_fitted() {
 // profile is in reach.
 #[tokio::test]
 async fn a_repair_runs_inside_a_pool_as_wide_as_its_grant() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut machine = twelve_core_machine();
     machine.memory.total_bytes = 64 * 1024 * 1024 * 1024;
@@ -359,6 +405,7 @@ async fn a_repair_runs_inside_a_pool_as_wide_as_its_grant() {
 // has" to say.
 #[tokio::test]
 async fn a_hard_stop_holds_only_to_memory_read_from_the_machine() {
+    let _profile = PROFILE.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let pipeline = pipeline_on_twelve_cores(&temp_dir).await;
     let grant = profile_grant(&pipeline);

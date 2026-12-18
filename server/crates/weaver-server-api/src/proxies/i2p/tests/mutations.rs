@@ -40,6 +40,45 @@ fn admin() -> Admin {
 }
 
 #[tokio::test]
+async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let query = "{i2pRouterSettings {autoMemory autoTcp memoryMib tcpMaxLinks profile {memoryMib tcpMaxLinks workers}}}";
+    let first = schema.execute(query).await;
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let data = first.data.into_json().unwrap();
+    let saved = &data["i2pRouterSettings"];
+    assert_eq!(saved["autoMemory"], true);
+    assert_eq!(saved["autoTcp"], true);
+    let links = saved["tcpMaxLinks"].as_u64().unwrap();
+    assert_eq!(saved["profile"]["tcpMaxLinks"], links);
+    for (fields, pinned) in [
+        (format!("tcpMaxLinks:{links}"), true),
+        ("memoryMib:64".to_owned(), true),
+        ("tcpMaxLinks:null".to_owned(), false),
+    ] {
+        let save = format!("mutation {{saveI2pRouterSettings(input:{{{fields}}})}}");
+        let result = schema.execute(save).await;
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let read = schema.execute(query).await;
+        assert!(read.errors.is_empty(), "{:?}", read.errors);
+        let data = read.data.into_json().unwrap();
+        let row = &data["i2pRouterSettings"];
+        assert_eq!(row["autoTcp"], !pinned);
+        if pinned {
+            assert_eq!(row["tcpMaxLinks"], links);
+        } else {
+            assert_eq!(row["autoMemory"], false);
+            assert_eq!(row["memoryMib"], 64);
+            assert_eq!(row["profile"]["workers"], 1);
+            assert_eq!(row["tcpMaxLinks"], row["profile"]["tcpMaxLinks"]);
+        }
+    }
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
 async fn failed_refresh_recovers_on_identical_edit_different_edit_or_regular_reload() {
     let Admin {
         schema, runtime, ..

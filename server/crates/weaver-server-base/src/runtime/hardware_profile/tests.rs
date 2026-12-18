@@ -355,3 +355,57 @@ fn a_two_gibibyte_four_core_phone_is_held_to_efficient() {
     assert_eq!(tuning.extract_threads, 2);
     assert!(tuning.memory_plan.planned_bytes() <= 2 * GIB, "{tuning:#?}");
 }
+
+#[test]
+fn router_defaults_follow_the_selected_profile_and_platform() {
+    let large = machine(16, 64);
+    for (profile, memory_mib, workers, links, udp_links, addresses) in [
+        (HardwareProfile::Efficient, 64, 1, 32, 64, 4),
+        (HardwareProfile::Balanced, 128, 2, 64, 128, 8),
+        (HardwareProfile::Performance, 256, 4, 128, 256, 16),
+    ] {
+        let desktop = I2pAllowance {
+            memory_mib,
+            workers,
+            links,
+            udp_links,
+            addresses,
+        };
+        let cap = profile.row().i2p_cap_mib;
+        assert_eq!(I2pAllowance::automatic(64 * GIB, 16, cap, false), desktop);
+        let mobile = I2pAllowance::automatic(64 * GIB, 16, cap, true);
+        assert_eq!(mobile, I2pAllowance::default());
+        let expected = if cfg!(target_os = "android") {
+            mobile
+        } else {
+            desktop
+        };
+        assert_eq!(profile.tuning(&large).i2p, expected);
+    }
+}
+
+#[test]
+fn router_defaults_honour_the_process_cpu_and_memory_limits() {
+    use HardwareProfile::{Balanced, Efficient, Performance};
+
+    let mut pod = machine(16, 64);
+    pod.memory.cgroup_limit = Some(4 * GIB);
+    assert_eq!(HardwareProfile::resolve(None, &pod), Balanced);
+    assert_eq!(HardwareProfile::resolve(Some(Performance), &pod), Balanced);
+    assert_eq!(HardwareProfile::resolve(Some(Efficient), &pod), Efficient);
+    assert_eq!(Balanced.tuning(&pod).i2p, I2pAllowance::default());
+
+    pod.memory.cgroup_limit = Some(16 * GIB);
+    pod.cpu.cgroup_limit = Some(4.5);
+    let limited = Performance.tuning(&pod).i2p;
+    let workers = if cfg!(target_os = "android") { 1 } else { 2 };
+    assert_eq!(limited.workers, workers);
+    assert_eq!(limited.links, u16::from(workers) * 32);
+    assert_eq!(limited.udp_links, u16::from(workers) * 64);
+    assert_eq!(limited.addresses, workers * 4);
+    pod.cpu.cgroup_limit = Some(0.5);
+    assert_eq!(Performance.tuning(&pod).i2p.workers, 1);
+    pod.cpu.cgroup_limit = None;
+    pod.cpu.logical_cores = 2;
+    assert_eq!(Performance.tuning(&pod).i2p.workers, 1);
+}

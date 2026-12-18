@@ -5,6 +5,7 @@ use async_graphql::{Enum, InputObject, InputType, MaybeUndefined, OutputType, Si
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
+use weaver_server_core::runtime::hardware_profile::I2pMemory;
 use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
 
@@ -69,8 +70,8 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile) -> Self {
-        let tuning = profile.tuning(probe);
+    fn resolve(profile: HardwareProfile, probe: &SystemProfile, memory: I2pMemory) -> Self {
+        let tuning = profile.tuning_with_i2p(probe, memory);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -107,8 +108,26 @@ pub struct HardwareProfileSettings {
 
 impl HardwareProfileSettings {
     // The whole answer, resolved against one probe of the machine.
-    pub(crate) fn resolve(selected: Option<HardwareProfile>, probe: &SystemProfile) -> Self {
+    pub(crate) fn resolve(
+        selected: Option<HardwareProfile>,
+        probe: &SystemProfile,
+        handle: &weaver_server_core::SchedulerHandle,
+        include_options: bool,
+    ) -> Self {
         let available = HardwareProfile::available(probe);
+        let in_force = handle.hardware_profile_in_force();
+        let options = if include_options {
+            let memory = handle
+                .proxy_runtime()
+                .map(|r| r.network.i2p_memory())
+                .unwrap_or_default();
+            available
+                .iter()
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, memory))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             // A saved choice the machine can no longer honour is not what
             // runs: the pipeline falls back to the recommendation at startup.
@@ -116,34 +135,17 @@ impl HardwareProfileSettings {
                 .filter(|chosen| available.contains(chosen))
                 .map(Into::into),
             recommended: HardwareProfile::recommended(probe).into(),
-            options: available
-                .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe))
-                .collect(),
+            options,
             available: available.into_iter().map(Into::into).collect(),
             detected: DetectedHardware {
                 memory_bytes: HardwareProfile::effective_memory_bytes(probe),
                 cores: HardwareProfile::effective_cores(probe) as u32,
             },
-            active: selected
-                .filter(|profile| profile.unmet_requirement(probe).is_none())
-                .unwrap_or_else(|| HardwareProfile::recommended(probe))
+            active: in_force
+                .map_or_else(|| HardwareProfile::resolve(selected, probe), |p| p.active)
                 .into(),
-            scheduled: None,
+            scheduled: in_force.and_then(|p| p.scheduled).map(Into::into),
         }
-    }
-
-    // The same answer with the profile the pipeline reports in force. Without
-    // a report, the choice or the recommendation is what is in force.
-    pub(crate) fn with_in_force(
-        mut self,
-        in_force: Option<weaver_server_core::HardwareProfileInForce>,
-    ) -> Self {
-        if let Some(in_force) = in_force {
-            self.active = in_force.active.into();
-            self.scheduled = in_force.scheduled.map(Into::into);
-        }
-        self
     }
 }
 

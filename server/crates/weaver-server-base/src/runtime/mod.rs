@@ -25,4 +25,6 @@ pub mod system_profile;
 pub mod thread_release;
 pub mod tuning;
 
-pub use hardware_profile::{HardwareProfile, MemoryShare, OverLimit, ProfileTuning};
+pub use hardware_profile::{
+    HardwareProfile, I2pAllowance, I2pMemory, MemoryShare, OverLimit, ProfileTuning,
+};

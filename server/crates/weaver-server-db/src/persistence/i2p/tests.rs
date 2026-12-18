@@ -19,6 +19,9 @@ const SQLITE: &str = concat!(
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0168_i2p_automatic_limits.sql"
     )
 );
 const POSTGRES: &str = concat!(
@@ -33,6 +36,9 @@ const POSTGRES: &str = concat!(
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_name_targets/drop.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0168_i2p_automatic_limits.sql"
     )
 );
 
@@ -500,15 +506,98 @@ async fn settings_validate_before_overwrite() {
     check_settings(&store().await).await;
 }
 
+#[tokio::test]
+async fn automatic_memory_retains_a_dormant_limit_from_a_wider_host() {
+    let store = store().await;
+    let mut saved = Settings::default();
+    saved.router.memory_mib = 4096;
+    store.save_settings(&saved).await.unwrap();
+    Sql::run_in_transaction(&store.db, "i2p_settings_restore", |tx| {
+        Box::pin(async move { Settings::validate_restored(&mut tx.conn()).await })
+    })
+    .await
+    .unwrap();
+
+    let mut restored = store.settings().await.unwrap();
+    let effective = restored.with_allowance(Default::default());
+    assert_eq!(effective.router.memory_mib, 64);
+    restored.listen_port = Some(12000);
+    store.save_settings(&restored).await.unwrap();
+    assert_eq!(store.settings().await.unwrap().router.memory_mib, 4096);
+    restored.router.memory_mib = 4097;
+    assert!(restored.validate().is_err());
+    restored.automatic.memory = false;
+    restored.router.memory_mib = weaver_i2p_router::budget::MAX_MEMORY_MIB + 1;
+    assert!(restored.validate().is_err());
+}
+
+#[test]
+fn manual_memory_only_reduces_automatic_router_limits() {
+    use weaver_server_base::runtime::I2pAllowance;
+
+    let profile = I2pAllowance {
+        memory_mib: 256,
+        workers: 4,
+        links: 128,
+        udp_links: 192,
+        addresses: 16,
+    };
+    let mut saved = Settings::default();
+    saved.automatic.memory = false;
+    saved.router.memory_mib = 64;
+    let low = saved.with_allowance(profile).router;
+    assert_eq!((low.memory_mib, low.workers, low.addresses), (64, 1, 4));
+    assert_eq!((low.limits.links, low.udp_links), (32, 64));
+
+    saved.automatic.udp = false;
+    saved.router.udp_links = 120;
+    assert_eq!(saved.with_allowance(profile).router.udp_links, 120);
+
+    saved.router.memory_mib = 512;
+    saved.automatic.udp = true;
+    let high = saved.with_allowance(profile).router;
+    assert_eq!(
+        (high.memory_mib, high.workers, high.addresses),
+        (512, 4, 16)
+    );
+    assert_eq!((high.limits.links, high.udp_links), (128, 192));
+}
+
 async fn check_settings(s: &SqlRouterStore) {
+    use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
     let mut settings = s.settings().await.unwrap();
+    assert_eq!(settings.automatic, Automatic::default());
+    assert_eq!(
+        Settings::i2p_memory(&s.db).await.unwrap(),
+        I2pMemory::Automatic
+    );
+    let policy = I2pAllowance {
+        memory_mib: 64,
+        links: 32,
+        udp_links: 64,
+        addresses: 4,
+        workers: 1,
+    };
+    let automatic = settings.with_allowance(policy).router;
+    assert_eq!(
+        (
+            automatic.memory_mib,
+            automatic.limits.links,
+            automatic.udp_links,
+            automatic.addresses,
+            automatic.workers
+        ),
+        (64, 32, 64, 4, 1)
+    );
+    settings.automatic.memory = false;
+    settings.automatic.tcp = false;
     assert!(settings.inherit_inbound && settings.inherit_outbound);
     assert!(settings.router.relay.is_none());
     settings.listen_port = Some(12000);
     settings.dns_profile_id = Some(17);
     settings.inherit_inbound = false;
     settings.router.limits.inbound_kib = Some(500);
-    settings.router.memory_mib = 4096;
+    settings.router.memory_mib = weaver_i2p_router::budget::MAX_MEMORY_MIB;
     settings.router.addresses = 64;
     settings.router.udp_links = 4000;
     settings.router.limits.links = 2000;
@@ -538,7 +627,23 @@ async fn check_settings(s: &SqlRouterStore) {
     );
     assert_eq!(restored.router.limits.inbound_kib, Some(500));
     assert_eq!(restored.router.limits.outbound_kib, None);
-    assert_eq!(restored.router.memory_mib, 4096);
+    assert_eq!(
+        restored.router.memory_mib,
+        weaver_i2p_router::budget::MAX_MEMORY_MIB
+    );
+    assert_eq!(
+        Settings::i2p_memory(&s.db).await.unwrap(),
+        I2pMemory::Manual(restored.router.memory_mib)
+    );
+    let mixed = restored.with_allowance(policy).router;
+    assert_eq!(
+        (mixed.memory_mib, mixed.limits.links),
+        (settings.router.memory_mib, 2000)
+    );
+    assert_eq!(
+        (mixed.udp_links, mixed.addresses, mixed.workers),
+        (64, 4, 1)
+    );
     assert_eq!(restored.router.addresses, 64);
     assert_eq!(restored.router.udp_links, 4000);
     assert_eq!(restored.router.limits.links, 2000);

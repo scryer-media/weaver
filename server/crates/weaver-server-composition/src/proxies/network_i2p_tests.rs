@@ -784,6 +784,134 @@ async fn built_in_failed_final_checkpoint_is_visible_and_recoverable() {
 
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
 #[tokio::test]
+async fn built_in_reservation_follows_saved_memory_and_disabled_profiles() {
+    use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
+    use weaver_server_db::persistence::{encryption::EncryptionKey, i2p::Settings};
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let mut profile = i2p_at(0);
+    profile.host.clear();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    db.save_proxy_profile(&profile).unwrap();
+    let policy = I2pAllowance {
+        memory_mib: 128,
+        ..Default::default()
+    };
+    let proxies = crate::proxies::ProxyRuntime::with_limits(
+        db.clone(),
+        tokio::runtime::Handle::current(),
+        None,
+        policy,
+    )
+    .unwrap();
+    let runtime = &proxies.network;
+    assert_eq!(runtime.i2p_allowance(), policy);
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Automatic);
+    let store = runtime.i2p_store().unwrap();
+    let automatic = Settings::default();
+    let mut settings = automatic;
+    settings.automatic.memory = false;
+    settings.router.memory_mib = policy.memory_mib;
+    store.save_settings(&settings).await.unwrap();
+    assert!(runtime.apply_i2p_limits(automatic, settings).await);
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Manual(policy.memory_mib));
+    assert!(!runtime.i2p_reload_pending());
+    store.save_settings(&automatic).await.unwrap();
+    assert!(runtime.apply_i2p_limits(settings, automatic).await);
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Automatic);
+    assert!(!runtime.i2p_reload_pending());
+    settings.router.memory_mib = 192;
+    store.save_settings(&settings).await.unwrap();
+    assert!(!runtime.apply_i2p_limits(automatic, settings).await);
+    proxies.reload().await.unwrap();
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Manual(192));
+    profile.enabled = false;
+    profile.revision += 1;
+    db.save_proxy_profile(&profile).unwrap();
+    proxies.reload().await.unwrap();
+    assert_eq!(runtime.i2p_memory(), I2pMemory::Disabled);
+    proxies.stop_all().await;
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn built_in_hardware_changes_resize_only_automatic_limits_and_retain_identity() {
+    use crate::proxies::Bandwidth;
+    use i2p_fixture::RouterStore;
+    use weaver_server_base::runtime::hardware_profile::I2pAllowance;
+    use weaver_server_db::persistence::i2p::Settings;
+
+    let (_db, runtime) = local_router();
+    let store = runtime.i2p_store().unwrap();
+    let mut saved = Settings {
+        inherit_inbound: false,
+        ..Default::default()
+    };
+    saved.automatic.memory = false;
+    saved.router.memory_mib = 128;
+    saved.automatic.udp = false;
+    saved.router.udp_links = 80;
+    store.save_settings(&saved).await.unwrap();
+    let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
+    let handle = leg.i2p().unwrap();
+    assert!(handle.listen().await.is_err());
+    let identity = store.load_identity().await.unwrap().unwrap();
+    let first = runtime.i2p_diagnostics().1.unwrap().settings;
+    assert_eq!(first.limits.links, runtime.i2p_allowance().links);
+    assert_eq!(first.udp_links, 80);
+    assert_eq!(first.memory_mib, 128);
+
+    let generation = runtime.i2p_capabilities().borrow().generation;
+    let mut pinned = saved;
+    pinned.automatic.tcp = false;
+    pinned.router.limits.links = first.limits.links;
+    for (old, next) in [(saved, pinned), (pinned, saved)] {
+        store.save_settings(&next).await.unwrap();
+        assert!(runtime.apply_i2p_limits(old, next).await);
+        assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
+    }
+
+    let policy = I2pAllowance {
+        memory_mib: 256,
+        workers: 2,
+        links: 64,
+        udp_links: 128,
+        addresses: 8,
+    };
+    runtime.update_i2p_allowance(policy);
+    runtime.wait_i2p_retired().await;
+    assert!(handle.listen().await.is_err());
+    let second = runtime.i2p_diagnostics().1.unwrap().settings;
+    assert_eq!(second.limits.links, policy.links);
+    assert_eq!(second.addresses, policy.addresses);
+    assert_eq!(second.workers, policy.workers);
+    assert_eq!(second.udp_links, 80);
+    assert_eq!(second.memory_mib, 128);
+    assert!(store.load_identity().await.unwrap().unwrap().keys == identity.keys);
+    assert!(store.settings().await.unwrap() == saved);
+
+    // Wait for this same generation to process the next rate change.
+    // A change to just the overridden ceilings cannot retire it.
+    let mut applied = runtime.i2p_applied_rates();
+    runtime.update_i2p_allowance(I2pAllowance {
+        memory_mib: 192,
+        udp_links: 96,
+        ..policy
+    });
+    runtime.update_i2p_bandwidth(
+        Some(Bandwidth {
+            upload_bps: Some(31 * 1024),
+            ..Default::default()
+        }),
+        None,
+    );
+    applied.wait_for(|rates| rates.1 == Some(31)).await.unwrap();
+    runtime.shutdown().await;
+}
+
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
 async fn built_in_inherited_limits_follow_edits_and_recover() {
     use crate::proxies::Bandwidth;
     use i2p_fixture::{Reason, RouterStore, State};
@@ -948,6 +1076,7 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     assert!(runtime.apply_i2p_limits(settings, limited).await);
     assert!(runtime.i2p_diagnostics().1.is_some());
     let mut resized = limited;
+    resized.automatic.udp = false;
     resized.router.udp_links += 1;
     assert!(!runtime.apply_i2p_limits(limited, resized).await);
     runtime.interrupt_i2p_transport().await;

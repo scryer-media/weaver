@@ -88,6 +88,18 @@ test("router DNS must match every enabled built-in proxy", () => {
 });
 
 const saved: I2pSettings = {
+  autoMemory: false,
+  autoTcp: true,
+  autoUdp: true,
+  autoAddresses: true,
+  profile: {
+    memoryMib: 64,
+    tcpMaxLinks: 64,
+    udpMaxLinks: 128,
+    maxAddresses: 8,
+    workers: 2,
+  },
+  maxMemoryMib: 4096,
   inheritInbound: true,
   inheritOutbound: true,
   inboundKib: null,
@@ -105,6 +117,24 @@ const saved: I2pSettings = {
   relay: null,
   dnsProfileId: 7,
 };
+
+test("pinning an equal value and resuming one limit preserve unrelated resources", () => {
+  assert.deepEqual(settingsPatch(saved, { ...saved, autoTcp: false }, false), {
+    tcpMaxLinks: 64,
+  });
+  assert.deepEqual(
+    settingsPatch(saved, { ...saved, autoMemory: true, memoryMib: 64 }, false),
+    { memoryMib: null },
+  );
+  assert.deepEqual(
+    settingsPatch(
+      saved,
+      { ...saved, udpMaxLinks: 256, profile: { ...saved.profile, workers: 4 } },
+      false,
+    ),
+    {},
+  );
+});
 
 test("ordinary settings changes preserve the endpoint binding and excluded fields", () => {
   assert.deepEqual(settingsPatch(saved, saved, false), {});

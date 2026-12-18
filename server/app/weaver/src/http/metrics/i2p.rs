@@ -48,6 +48,18 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     out.sample(&f::I2P_KNOWN_ROUTERS, &[], d.known_routers);
     out.sample(&f::I2P_LINKS, &[("transport", "tcp")], d.tcp_links);
     out.sample(&f::I2P_LINKS, &[("transport", "udp")], d.udp_links);
+    out.sample(
+        &f::I2P_LINK_LIMIT,
+        &[("transport", "tcp")],
+        d.settings.limits.links,
+    );
+    out.sample(
+        &f::I2P_LINK_LIMIT,
+        &[("transport", "udp")],
+        d.settings.udp_links,
+    );
+    out.sample(&f::I2P_ADDRESS_LIMIT, &[], d.settings.addresses);
+    out.sample(&f::I2P_WORKERS, &[], d.settings.workers);
     out.sample(&f::I2P_SENT_BYTES, &[], d.sent_bytes);
     out.sample(&f::I2P_ACCEPTED_BYTES, &[], d.accepted_bytes);
     out.sample(&f::I2P_DISCARDED_BYTES, &[], d.discarded_bytes);

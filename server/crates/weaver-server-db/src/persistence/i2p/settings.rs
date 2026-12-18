@@ -2,8 +2,30 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::sql_runtime::SqlConn;
 use std::{net::SocketAddr, time::Duration};
 use weaver_i2p_router::{Family, RouteKey, driver, relay, tcp};
+use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
+
+/// One bit of operator intent for each independently tunable resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Automatic {
+    pub memory: bool,
+    pub tcp: bool,
+    pub udp: bool,
+    pub addresses: bool,
+}
+
+impl Default for Automatic {
+    fn default() -> Self {
+        Self {
+            memory: true,
+            tcp: true,
+            udp: true,
+            addresses: true,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Reachability {
@@ -16,6 +38,7 @@ pub enum Reachability {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub router: driver::Settings,
+    pub automatic: Automatic,
     pub reachability: Reachability,
     pub listen_port: Option<u16>,
     /// An operator assertion bound to its exact saved path. This is never
@@ -30,6 +53,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             router: driver::Settings::default(),
+            automatic: Automatic::default(),
             reachability: Reachability::Auto,
             listen_port: None,
             public_endpoint: None,
@@ -63,8 +87,57 @@ fn flag(row: &SqlRow, column: &str) -> io::Result<bool> {
 }
 
 impl Settings {
+    /// Read only the allowance required to plan memory for a built-in route.
+    pub async fn i2p_memory(db: &StoreDatastore) -> io::Result<I2pMemory> {
+        let row = Sql::fetch_optional(
+            db.read_exec(),
+            "SELECT memory_mib FROM i2p_router_settings WHERE id = 1 AND auto_memory = 0",
+            &[],
+        )
+        .await
+        .map_err(storage)?;
+        let Some(row) = row else {
+            return Ok(I2pMemory::Automatic);
+        };
+        let mib = number(&row, "memory_mib")?;
+        if !weaver_i2p_router::budget::valid_memory_mib(mib) {
+            return Err(invalid());
+        }
+        Ok(I2pMemory::Manual(mib))
+    }
+
+    /// Resolve on a copy so changing profiles never persists a derived value.
+    pub fn with_allowance(mut self, policy: I2pAllowance) -> Self {
+        let policy = if self.automatic.memory {
+            policy
+        } else {
+            policy.with_memory(self.router.memory_mib)
+        };
+        self.router.memory_mib = policy.memory_mib;
+        if self.automatic.tcp {
+            self.router.limits.links = policy.links;
+        }
+        if self.automatic.udp {
+            self.router.udp_links = policy.udp_links;
+        }
+        if self.automatic.addresses {
+            self.router.addresses = policy.addresses;
+        }
+        self.router.workers = policy.workers;
+        self
+    }
+
     pub fn validate(&self) -> io::Result<()> {
-        self.router.validate().map_err(|_| invalid())?;
+        let mut router = self.router;
+        if self.automatic.memory {
+            // A dormant value from a wider host must fit the stored range.
+            // Validate the active budget on a copy so unrelated edits keep it.
+            if !(64..=4096).contains(&router.memory_mib) {
+                return Err(invalid());
+            }
+            router.memory_mib = I2pAllowance::default().memory_mib;
+        }
+        router.validate().map_err(|_| invalid())?;
         if self.listen_port.is_some_and(|port| port < 1024)
             || self.public_endpoint.is_some_and(|(_, addr)| {
                 addr.port() < 1024
@@ -104,7 +177,14 @@ impl Settings {
             None
         };
         let value = Self {
+            automatic: Automatic {
+                memory: flag(&row, "auto_memory")?,
+                tcp: flag(&row, "auto_tcp")?,
+                udp: flag(&row, "auto_udp")?,
+                addresses: flag(&row, "auto_addresses")?,
+            },
             router: driver::Settings {
+                workers: driver::Settings::default().workers,
                 limits: tcp::Limits {
                     links: number(&row, "tcp_max_links")?,
                     inbound_kib: optional(&row, "bandwidth_in_kib")?,
@@ -142,24 +222,35 @@ impl Settings {
         value.validate()?;
         Ok(value)
     }
+
+    /// Check the replacement row before committing a logical restore. A
+    /// manual memory limit valid on the source can exceed this host's limit.
+    pub async fn validate_restored(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
+        if let Some(row) = conn.fetch_all(READ_SETTINGS, &[]).await?.pop() {
+            Self::decode(row).map_err(|_| {
+                StateError::Database("invalid I2P router settings in backup".into())
+            })?;
+        }
+        Ok(())
+    }
 }
+
+const READ_SETTINGS: &str =
+    "SELECT bandwidth_in_kib, bandwidth_out_kib, inherit_inbound, inherit_outbound,
+     memory_mib, tcp_max_links, udp_max_links, max_addresses, ipv4, ipv6, listen_port,
+     auto_memory, auto_tcp, auto_udp, auto_addresses,
+     public_route, public_endpoint,
+     reachability, relaying, relay_family, relay_share_percent, relay_max_tunnels,
+     relay_stop_ms, dns_profile_id FROM i2p_router_settings WHERE id = 1";
 
 impl SqlRouterStore {
     pub async fn settings(&self) -> io::Result<Settings> {
-        Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT bandwidth_in_kib, bandwidth_out_kib, inherit_inbound, inherit_outbound,
-             memory_mib, tcp_max_links, udp_max_links, max_addresses, ipv4, ipv6, listen_port,
-             public_route, public_endpoint,
-             reachability, relaying, relay_family, relay_share_percent, relay_max_tunnels,
-             relay_stop_ms, dns_profile_id FROM i2p_router_settings WHERE id = 1",
-            &[],
-        )
-        .await
-        .map_err(storage)?
-        .map(Settings::decode)
-        .transpose()
-        .map(Option::unwrap_or_default)
+        Sql::fetch_optional(self.db.read_exec(), READ_SETTINGS, &[])
+            .await
+            .map_err(storage)?
+            .map(Settings::decode)
+            .transpose()
+            .map(Option::unwrap_or_default)
     }
 
     pub async fn save_settings(&self, value: &Settings) -> io::Result<()> {
@@ -182,6 +273,13 @@ impl SqlRouterStore {
             (
                 "inherit_outbound",
                 Arg::I32(i32::from(value.inherit_outbound)),
+            ),
+            ("auto_memory", Arg::I32(i32::from(value.automatic.memory))),
+            ("auto_tcp", Arg::I32(i32::from(value.automatic.tcp))),
+            ("auto_udp", Arg::I32(i32::from(value.automatic.udp))),
+            (
+                "auto_addresses",
+                Arg::I32(i32::from(value.automatic.addresses)),
             ),
             ("memory_mib", Arg::I64(s.memory_mib.into())),
             ("tcp_max_links", Arg::I64(s.limits.links.into())),

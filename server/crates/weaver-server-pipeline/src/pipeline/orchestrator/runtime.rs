@@ -106,23 +106,21 @@ impl Pipeline {
             backlog_base_bytes,
             write_backlog_budget_bytes,
         );
-        let (hardware_profile, hold_settings, propagation_delay) = {
+        let (hardware_profile, profile_tuning, hold_settings, propagation_delay) = {
             let cfg = config.read().await;
             // An install that never chose one — every upgraded install — runs
             // the profile this machine is recommended. A saved choice the
             // machine can no longer honour falls back the same way.
-            let hardware_profile = cfg
-                .hardware_profile
-                .filter(|chosen| chosen.unmet_requirement(&profile).is_none())
-                .unwrap_or_else(|| crate::runtime::HardwareProfile::recommended(&profile));
+            let hardware_profile =
+                crate::runtime::HardwareProfile::resolve(cfg.hardware_profile, &profile);
+            let tuning = super::hardware_profile::tune(&shared_state, hardware_profile, &profile);
             // The resident holds default is sized once, under the profile in
             // force at startup, and every hold setting is resolved once and
             // held for the life of the pipeline.
-            let resident_default_cap = hardware_profile
-                .tuning(&profile)
-                .direct_store_resident_default_cap_bytes;
+            let resident_default_cap = tuning.direct_store_resident_default_cap_bytes;
             (
                 hardware_profile,
+                tuning,
                 crate::pipeline::graph::limits::HoldSettings::resolve(
                     &cfg,
                     crate::pipeline::graph::limits::HostFacts::probe(
@@ -162,7 +160,6 @@ impl Pipeline {
             },
             download::DOWNLOAD_STALL_RECOVERY_ENV,
         );
-        let profile_tuning = hardware_profile.tuning(&profile);
         let (volume_figure_bytes, volume_memory_ceiling_bytes) =
             volume_buffer_figure(hardware_profile, &profile, total_connections);
         // The figure every volume's limits are sized on from here; no
@@ -1222,6 +1219,13 @@ impl Pipeline {
         // at any point after a dispatch pass, even while the loop is busy with
         // another arm, wakes the next wait.
         let mut server_health = self.nntp.pool().server_health_changes();
+        // Subscribe before sampling so a route edit between construction
+        // and the first turn is also reflected in the memory plan.
+        let mut route_reloads = self
+            .shared_state
+            .proxy_runtime()
+            .map(|r| r.network.reloads());
+        self.refresh_i2p_memory();
         // Likewise for the sockets holding each server's permits, heard only
         // while the last pass found a server filled by posting: a posting
         // lane letting its permit go is then what the waiting work needs.
@@ -1474,6 +1478,17 @@ impl Pipeline {
                             _ = queue.intent_changed(), if open!(0) => {
                                 hear!(0);
                                 turn_timer.resume(PipelinePhase::IntentChanged);
+                            }
+                            result = async {
+                                route_reloads.as_mut().expect("watch present").changed().await
+                            }, if open!(33) && route_reloads.is_some() => {
+                                hear!(33);
+                                turn_timer.resume(PipelinePhase::IntentChanged);
+                                if result.is_ok() {
+                                    self.refresh_i2p_memory();
+                                } else {
+                                    route_reloads = None;
+                                }
                             }
                             // A busy turn took the results ready at its start.
                             Some(result) = self.download_done_rx.recv(), if !busy => {

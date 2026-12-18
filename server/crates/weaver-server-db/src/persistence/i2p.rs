@@ -13,7 +13,7 @@ mod sources;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{Reachability, Settings};
+pub use settings::{Automatic, Reachability, Settings};
 pub use sources::{
     Bootstrap, ListChange, Name, NameTarget, Signer, SignerFields, SignerView, Source, SourceKind,
 };

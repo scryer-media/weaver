@@ -89,7 +89,7 @@ impl From<std::io::Error> for Error {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub links: u16,
     pub inbound_kib: Option<u32>,

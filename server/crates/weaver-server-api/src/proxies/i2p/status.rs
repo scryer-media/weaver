@@ -108,6 +108,11 @@ impl I2pRouterStatus {
 #[derive(SimpleObject)]
 #[graphql(complex)]
 struct I2pRouterCounters {
+    memory_mib: u32,
+    workers: u8,
+    tcp_max_links: u16,
+    udp_max_links: u16,
+    max_destinations: u8,
     known_routers: u64,
     tcp_links: u64,
     udp_links: u64,
@@ -160,6 +165,11 @@ struct I2pMemoryUsage {
 impl From<Diagnostics> for I2pRouterCounters {
     fn from(d: Diagnostics) -> Self {
         Self {
+            memory_mib: d.settings.memory_mib,
+            workers: d.settings.workers,
+            tcp_max_links: d.settings.limits.links,
+            udp_max_links: d.settings.udp_links,
+            max_destinations: d.settings.addresses,
             known_routers: d.known_routers as u64,
             tcp_links: d.tcp_links as u64,
             udp_links: d.udp_links as u64,

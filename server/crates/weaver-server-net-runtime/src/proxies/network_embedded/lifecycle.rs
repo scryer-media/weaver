@@ -3,7 +3,7 @@
 
 //! Inspect, update and retire the live router under the registry's edit lock.
 
-use super::super::{I2pMode, NetworkRuntime};
+use super::super::NetworkRuntime;
 #[cfg(feature = "test-support")]
 use super::router;
 use super::storage_handle;
@@ -69,9 +69,7 @@ impl NetworkRuntime {
             .configuration
             .read()
             .expect("network configuration")
-            .profiles
-            .values()
-            .any(|p| p.enabled && p.i2p_mode == I2pMode::BuiltIn);
+            .has_builtin_i2p();
         let mut state = if configured { State::Idle } else { State::Off };
         for instance in self
             .embedded
@@ -124,9 +122,16 @@ impl NetworkRuntime {
         if old == next {
             return true;
         }
+        let allowance = self.i2p_allowance();
+        let mut old = old.with_allowance(allowance);
+        let next = next.with_allowance(allowance);
         if !old.router.can_apply(next.router) {
             return false;
         }
+        // The effective counts already match. Keep the new inheritance
+        // flags on the running instance for future profile changes.
+        let memory_changed = old.automatic.memory != next.automatic.memory;
+        old.automatic = next.automatic;
         old.router = next.router;
         old.inherit_inbound = next.inherit_inbound;
         old.inherit_outbound = next.inherit_outbound;
@@ -147,6 +152,14 @@ impl NetworkRuntime {
             if instance.update_limits(Some(next)).await.is_err() {
                 return false;
             }
+        }
+        if memory_changed {
+            self.apply_memory_choice(next);
+        }
+        // A schedule may have changed the effective counts while this
+        // edit waited for the start lock, retiring a relay in the process.
+        if self.i2p_allowance() != allowance {
+            self.embedded.changed();
         }
         true
     }

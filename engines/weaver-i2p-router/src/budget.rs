@@ -34,6 +34,28 @@ impl Class {
 
 const SHARES: [usize; Class::ALL.len()] = [10, 25, 30, 10, 5, 10, 10];
 
+/// Each class has its own semaphore. The configured floors redistribute
+/// bytes only at small budgets, well below the 32-bit permit ceiling.
+pub const MAX_MEMORY_MIB: u32 = memory_ceiling(Semaphore::MAX_PERMITS as u64);
+
+pub fn valid_memory_mib(mib: u32) -> bool {
+    (64..=MAX_MEMORY_MIB).contains(&mib)
+}
+
+const fn memory_ceiling(permits: u64) -> u32 {
+    let mut ceiling = 4096;
+    let mut i = 0;
+    while i < SHARES.len() {
+        let units = SHARES[i] as u64 * 1024 * 1024;
+        if ceiling * units / 100 > permits {
+            // The allocator rounds the class size down to whole bytes.
+            ceiling = ((permits + 1) * 100 - 1) / units;
+        }
+        i += 1;
+    }
+    ceiling as u32
+}
+
 /// Enough to seal one address batch even if its packets hold all general control bytes.
 pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
 
@@ -145,7 +167,7 @@ impl Budget {
     }
 
     fn allocate(mib: u32, reserve: [usize; Class::ALL.len()]) -> Result<Self, Error> {
-        if !(64..=4096).contains(&mib) {
+        if !valid_memory_mib(mib) {
             return Err(Error::InvalidLimit);
         }
         let mut limits =

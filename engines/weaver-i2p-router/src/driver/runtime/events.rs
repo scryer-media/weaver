@@ -6,6 +6,7 @@ use super::*;
 
 pub(super) struct Inputs {
     pub requests: Requests,
+    pub status: watch::Sender<Diagnostics>,
     pub caps: watch::Receiver<Capabilities>,
     pub stop: watch::Receiver<bool>,
     pub changes: tokio::sync::mpsc::Receiver<Update>,
@@ -24,7 +25,7 @@ impl Active<'_> {
         loop {
             tokio::select! {
                 _=input.caps.changed()=>check(&self.caps, self.generation)?,
-                Some(update)=input.changes.recv()=>self.apply_limits(update, env.now(), None),
+                Some(update)=input.changes.recv()=>self.apply_limits(update, env.now(), None, &input.status),
                 _=input.stop.changed()=>return Ok(None),
                 _=async {save.as_mut().unwrap().finish(&mut self.run, &mut self.directory).await},if save.is_some()=>*save=None,
                 open=input.requests.next(env.clone())=>match open {
@@ -73,7 +74,7 @@ impl Active<'_> {
                 input.rebinding = None;
                 self.listener = Some(bound);
             }
-            Some(update)=input.changes.recv(),if !stopping=>self.apply_limits(update, env.now(), Some(state)),
+            Some(update)=input.changes.recv(),if !stopping=>self.apply_limits(update, env.now(), Some(state), &input.status),
             Some((family,net))=state.opening.next(),if !state.opening.is_empty() && !stopping=>{
                 let i=usize::from(family==Family::V6);
                 if net.is_none(){state.bind_at[i]=Some(env.now()+Duration::from_secs(5));}

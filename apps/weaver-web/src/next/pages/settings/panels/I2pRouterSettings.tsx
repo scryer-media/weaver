@@ -15,7 +15,9 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
 import {
   compatibleDns,
+  i2pResourceMode,
   settingsPatch,
+  type I2pResource,
   type I2pSettings,
   type I2pStatus,
 } from "@/lib/i2p";
@@ -29,6 +31,7 @@ import {
 } from "@/next/components/controls";
 import { Dialog } from "@/next/components/Dialog";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
+import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
 import { FieldRows, type FieldSpec } from "../framework";
 import { I2pNames, I2pStarterList } from "./I2pStarterList";
@@ -264,38 +267,72 @@ function RouterForm({
         : []),
     ];
   };
+  const resource = (
+    key: I2pResource,
+    label: string,
+    min: number,
+    max: number,
+    suffix?: string,
+  ): FieldSpec[] => {
+    const mode = i2pResourceMode[key];
+    const auto = draft[mode];
+    const value = draft.profile[key];
+    const unit = suffix ? ` ${suffix}` : "";
+    return [
+      toggle(
+        mode,
+        `${label} · ${t("next.posting.pieceSizeAuto")} (${value}${unit})`,
+        auto,
+        (enabled) =>
+          edit({
+            [mode]: enabled,
+            [key]: enabled || saved[mode] ? value : saved[key],
+          }),
+      ),
+      ...(auto
+        ? []
+        : [
+            number(
+              key,
+              label,
+              draft[key],
+              min,
+              max,
+              (n) => edit({ [key]: n }),
+              suffix,
+            ),
+          ]),
+    ];
+  };
   const r = draft.relay;
   const fields: FieldSpec[] = [
     ...rate("inboundKib", "inheritInbound", t("next.bandwidth.downloadLimit")),
     ...rate("outboundKib", "inheritOutbound", t("next.bandwidth.uploadLimit")),
-    number(
+    ...resource(
       "memoryMib",
       t("next.system.memory"),
-      draft.memoryMib,
       64,
-      4096,
-      (memoryMib) => edit({ memoryMib }),
+      draft.maxMemoryMib,
       "MiB",
     ),
-    number("tcpMaxLinks", "TCP", draft.tcpMaxLinks, 8, 2000, (tcpMaxLinks) =>
-      edit({ tcpMaxLinks }),
-    ),
-    number("udpMaxLinks", "UDP", draft.udpMaxLinks, 8, 4000, (udpMaxLinks) =>
-      edit({ udpMaxLinks }),
-    ),
+    ...resource("tcpMaxLinks", "TCP", 8, 2000),
+    ...resource("udpMaxLinks", "UDP", 8, 4000),
+    ...resource("maxAddresses", t("next.i2p.addresses"), 1, 64),
     {
       id: "socketCeiling",
       label: t("next.i2p.sockets"),
       control: { kind: "static", value: saved.socketCeiling },
     },
-    number(
-      "maxAddresses",
-      t("next.i2p.addresses"),
-      draft.maxAddresses,
-      1,
-      64,
-      (maxAddresses) => edit({ maxAddresses }),
-    ),
+    {
+      id: "routerWorkers",
+      label: "CPU",
+      control: {
+        kind: "static",
+        value: countLabel(t, "next.monitoring.workers", saved.profile.workers, {
+          tier: "I2P",
+        }),
+      },
+    },
     toggle("ipv4", "IPv4", draft.ipv4, (ipv4) => edit({ ipv4 })),
     toggle("ipv6", "IPv6", draft.ipv6, (ipv6) => edit({ ipv6 })),
     toggle(

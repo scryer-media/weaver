@@ -20,9 +20,9 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
   const key = randomUUID();
   // Secondary evidence: never replace pre-existing bootstrap trust.
   const before = await graphql<{
-    i2pRouterSettings: { dnsProfileId: number | null; memoryMib: number };
+    i2pRouterSettings: { dnsProfileId: number | null; memoryMib: number; autoMemory: boolean };
     i2pBootstrap: { sources: string[]; signers: unknown[]; su3Sha256: string | null };
-  }>(request, "{ i2pRouterSettings { dnsProfileId memoryMib } i2pBootstrap { sources su3Sha256 signers { name } } }");
+  }>(request, "{ i2pRouterSettings { dnsProfileId memoryMib autoMemory } i2pBootstrap { sources su3Sha256 signers { name } } }");
   expect(before.i2pBootstrap).toEqual({ sources: [], signers: [], su3Sha256: null });
   expect(before.i2pRouterSettings.dnsProfileId).toBeNull();
   // Fixture setup: dismiss the unrelated first-run Usenet provider wizard.
@@ -69,6 +69,12 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await expect(accept, "an unsaved DNS draft cannot enable bootstrap").toBeDisabled();
     await action("i2p-limits").click();
     const memory = router.getByTestId(field("memoryMib"));
+    const auto = router.getByTestId(field("autoMemory"));
+    if (before.i2pRouterSettings.autoMemory) {
+      await expect(memory, "automatic memory follows the hardware profile").toHaveCount(0);
+      await auto.click();
+    }
+    await expect(memory, "manual editing starts at the current allowance").toHaveValue(String(before.i2pRouterSettings.memoryMib));
     const changed = before.i2pRouterSettings.memoryMib === 128 ? "192" : "128";
     await memory.fill(changed);
     await memory.blur();
@@ -95,6 +101,12 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await memory.fill(changed);
     await memory.blur();
     await expect(action("i2p-save"), "reverting the edit leaves the running configuration alone").toBeDisabled();
+    await auto.click();
+    await expect(memory, "resuming automatic memory removes the manual limit").toHaveCount(0);
+    const resumed = operationResponse(page, "SaveI2pSettings");
+    await action("i2p-save").click();
+    await resumed;
+    await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
     await action("i2p-sources").click();
     await expect(router.getByTestId(testIds.sectionNote("i2p-saved")), "a single bootstrap host triggers a warning").toBeVisible();
     await expect(router, "only the confirmed source was saved").toContainText("https://second.invalid/"); // copy-is-claim: stored source URL
@@ -107,7 +119,8 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     // Restore the empty fixture even if an assertion failed after acceptance.
     await graphql(request, "mutation { replaceI2pBootstrap(input:{sources:[],signers:[]}) }");
     await graphql(request, "mutation($input:I2pRouterSettingsInput!){ saveI2pRouterSettings(input:$input) }",
-      { input: before.i2pRouterSettings });
+      { input: { dnsProfileId: before.i2pRouterSettings.dnsProfileId,
+        memoryMib: before.i2pRouterSettings.autoMemory ? null : before.i2pRouterSettings.memoryMib } });
     if (profileId !== undefined) await deleteDnsProfile(request, profileId);
     await deleteDnsServerList(request, list.id);
   }

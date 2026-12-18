@@ -233,6 +233,7 @@ async fn configured_idle_stop_debt_blocked_and_revoked_states() {
     let config = Settings {
         addresses: 1,
         udp_links: 8,
+        workers: 1,
         ..Default::default()
     };
     let mut owner = Configured::new(
@@ -264,6 +265,7 @@ async fn configured_idle_stop_debt_blocked_and_revoked_states() {
         .unwrap()
         .unwrap();
     let who = Owner::Router;
+    assert_eq!(run.diagnostics(who).settings, config);
     assert_eq!(run.diagnostics(who).state, State::Bootstrapping);
     assert!(matches!(
         run.addresses(2),
@@ -295,7 +297,22 @@ fn settings_validate_before_acquiring_any_resources() {
     assert_eq!(base.socket_ceiling(), 196);
     assert!(base.relay.is_none());
     assert!(base.validate().is_ok());
+    let maximum = Settings {
+        workers: crate::worker::MAX_THREADS,
+        memory_mib: crate::budget::MAX_MEMORY_MIB,
+        ..base
+    };
+    assert!(maximum.validate().is_ok());
     for bad in [
+        Settings { workers: 0, ..base },
+        Settings {
+            workers: maximum.workers + 1,
+            ..base
+        },
+        Settings {
+            memory_mib: maximum.memory_mib + 1,
+            ..base
+        },
         Settings {
             memory_mib: 63,
             ..base

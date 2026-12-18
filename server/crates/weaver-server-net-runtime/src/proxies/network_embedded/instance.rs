@@ -33,12 +33,20 @@ impl Drop for Activation<'_> {
 impl Instance {
     pub(super) async fn shutdown(&self) {
         let _start = self.starting.lock().await;
+        self.shutdown_locked().await;
+    }
+
+    /// The caller holds the start lock through the last checkpoint.
+    pub(super) async fn shutdown_locked(&self) {
         let run = self.running.lock().expect("router run").take();
         if let Some(mut run) = run
             && let Some(control) = run.control.take()
         {
             match control.shutdown().await {
-                Ok(()) => self.checkpoint_failed.store(false, Ordering::Release),
+                Ok(()) => {
+                    *self.state.lock().expect("router state") = State::Idle;
+                    self.checkpoint_failed.store(false, Ordering::Release);
+                }
                 Err(error) => {
                     let state = State::failure(&error);
                     *self.state.lock().expect("router state") = state;
@@ -154,6 +162,7 @@ impl Instance {
                 }
                 weaver_i2p_router::IdentityError::Store(_) => self.blocked(Reason::Storage),
             })?;
+        let settings = self.with_hardware(settings);
         let mut config = self.effective_limits(settings).await?;
         let observed = *self.observed.lock().expect("router endpoint");
         let sockets = router::Sockets::with_observation(

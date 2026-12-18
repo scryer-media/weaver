@@ -3,6 +3,8 @@
 
 use super::*;
 
+const IN_FLIGHT: usize = BACKLOG + DEFAULT_THREADS as usize;
+
 #[test]
 fn shutdown_drains_reserved_work_and_releases_waiters() {
     let queue = Arc::new(Queue::default());
@@ -26,15 +28,23 @@ fn shutdown_drains_reserved_work_and_releases_waiters() {
 
 #[tokio::test]
 async fn cancellation_retains_admission_and_scratch_until_the_worker_releases_them() {
+    for threads in [1, DEFAULT_THREADS, MAX_THREADS] {
+        check_admission(threads).await;
+    }
+}
+
+async fn check_admission(threads: u8) {
     let budget = Budget::new(64).unwrap();
-    let workers = Workers::new(budget.clone()).unwrap();
+    let workers = Workers::with_threads(budget.clone(), threads).unwrap();
+    let threads = usize::from(threads);
+    let in_flight = threads + BACKLOG;
     let generation = Generation(9);
     let used = || budget.snapshot().get(Class::Control).used;
 
-    // Cancel both callers after their work starts. The thread gates keep
+    // Cancel each caller after its work starts. The thread gates keep
     // the pool in this exact state until the assertions finish.
     let mut gates = Vec::new();
-    for _ in 0..THREADS {
+    for _ in 0..threads {
         let (started, entered) = oneshot::channel();
         let (release, gate) = mpsc::channel::<()>();
         gates.push(release);
@@ -46,7 +56,7 @@ async fn cancellation_retains_admission_and_scratch_until_the_worker_releases_th
         entered.await.unwrap();
         drop(running);
     }
-    assert_eq!(used(), THREADS);
+    assert_eq!(used(), threads);
 
     // A queued, cancelled job still owns its slot but must skip its work.
     let (called, skipped) = oneshot::channel();
@@ -54,20 +64,20 @@ async fn cancellation_retains_admission_and_scratch_until_the_worker_releases_th
     assert!(futures::poll!(&mut cancelled).is_pending());
     drop(cancelled);
     let mut queued = Vec::new();
-    for id in THREADS + 1..IN_FLIGHT {
+    for id in threads + 1..in_flight {
         let mut job = Box::pin(workers.run(generation, 1, move || id));
         assert!(futures::poll!(&mut job).is_pending());
         queued.push((id, job));
     }
-    assert_eq!(used(), IN_FLIGHT);
+    assert_eq!(used(), in_flight);
     assert!(matches!(
         workers.run(generation, 1, || ()).await,
         Err(Error::Busy)
     ));
-    assert_eq!(used(), IN_FLIGHT);
+    assert_eq!(used(), in_flight);
     let mut waiting = Box::pin(workers.run_wait(generation, 1, || 42));
     assert!(futures::poll!(&mut waiting).is_pending());
-    assert_eq!(used(), IN_FLIGHT + 1);
+    assert_eq!(used(), in_flight + 1);
 
     drop(gates);
     let done = waiting.await.unwrap();
@@ -80,7 +90,7 @@ async fn cancellation_retains_admission_and_scratch_until_the_worker_releases_th
     // The cancelled running jobs have no results to await.
     let _idle = workers
         .admission
-        .acquire_many(IN_FLIGHT as u32)
+        .acquire_many(in_flight as u32)
         .await
         .unwrap();
     assert_eq!(used(), 0);

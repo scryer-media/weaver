@@ -4,12 +4,15 @@
 //! Limit edits use the existing registry wake. The driver owns the meters
 //! and acknowledges changes between transport turns.
 
-use super::super::{Bandwidth, Configuration, NetworkRuntime, ProxiesNetworkPersistenceQueries};
-use super::{Instance, Route, unavailable};
+use super::super::{
+    Bandwidth, Configuration, I2pMode, NetworkRuntime, ProxiesNetworkPersistenceQueries,
+};
+use super::{Instance, NetDb, Route, unavailable};
 use std::sync::Weak;
 #[cfg(feature = "test-support")]
 use tokio::sync::watch;
 use weaver_i2p_router::driver::Reason;
+use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
 use weaver_server_db::persistence::i2p::Settings;
 use weaver_server_net::bandwidth::limits::{ClassRates, tighter};
 use weaver_tunnel::TunnelError;
@@ -18,6 +21,27 @@ use weaver_tunnel::TunnelError;
 pub(super) struct Global {
     saved: Option<Bandwidth>,
     scheduled: Option<Bandwidth>,
+    allowance: I2pAllowance,
+    memory: I2pMemory,
+}
+
+impl Configuration {
+    pub(super) fn has_builtin_i2p(&self) -> bool {
+        self.profiles
+            .values()
+            .any(|p| p.enabled && p.i2p_mode == I2pMode::BuiltIn)
+    }
+
+    // Called alongside the other saved network reads on a blocking worker.
+    // Multiple profiles still share one router and one memory reservation.
+    pub(in super::super) fn router_memory(&self, db: &NetDb) -> Result<I2pMemory, String> {
+        if !self.has_builtin_i2p() {
+            return Ok(I2pMemory::Disabled);
+        }
+        let store = db.datastore();
+        db.run_sql_blocking_read(async move { Ok(Settings::i2p_memory(&store).await?) })
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl Global {
@@ -44,6 +68,10 @@ impl Route {
 }
 
 impl Instance {
+    pub(super) fn with_hardware(&self, settings: Settings) -> Settings {
+        settings.with_allowance(self.global.lock().expect("router bandwidth").allowance)
+    }
+
     pub(super) async fn effective_limits(
         &self,
         settings: Settings,
@@ -102,8 +130,15 @@ impl Instance {
         let Some(current) = current else {
             return Ok(());
         };
-        let mut next = edit.unwrap_or(current);
+        let mut next = self.with_hardware(edit.unwrap_or(current));
         next.router = self.effective_limits(next).await?;
+        if !current.router.can_apply(next.router) {
+            // Structural limits size the driver's queues and sockets.
+            // Keep its route and let the relay or next demand start the
+            // replacement under the latest profile.
+            self.shutdown_locked().await;
+            return Ok(());
+        }
         if current.router != next.router {
             let update = self
                 .running
@@ -134,6 +169,63 @@ impl Instance {
 }
 
 impl NetworkRuntime {
+    pub fn i2p_allowance(&self) -> I2pAllowance {
+        self.embedded
+            .global
+            .lock()
+            .expect("router bandwidth")
+            .allowance
+    }
+
+    pub fn i2p_memory(&self) -> I2pMemory {
+        self.embedded
+            .global
+            .lock()
+            .expect("router bandwidth")
+            .memory
+    }
+
+    pub(in super::super) fn set_i2p_memory(
+        &self,
+        memory: I2pMemory,
+        initial: Option<I2pAllowance>,
+    ) {
+        let mut global = self.embedded.global.lock().expect("router bandwidth");
+        global.memory = memory;
+        if let Some(allowance) = initial {
+            global.allowance = allowance;
+        }
+    }
+
+    // An equal-sized pin affects the next profile change. Publish the
+    // saved choice without replacing the current router or its sessions.
+    pub(super) fn apply_memory_choice(&self, settings: Settings) {
+        let choice = if settings.automatic.memory {
+            I2pMemory::Automatic
+        } else {
+            I2pMemory::Manual(settings.router.memory_mib)
+        };
+        self.reloads.send_if_modified(|revision| {
+            let mut global = self.embedded.global.lock().expect("router bandwidth");
+            if global.memory == I2pMemory::Disabled || global.memory == choice {
+                return false;
+            }
+            global.memory = choice;
+            *revision += 1;
+            true
+        });
+    }
+
+    /// The pipeline publishes a resolved policy. Only the existing router
+    /// watcher waits for a generation to drain or an update to finish.
+    pub fn update_i2p_allowance(&self, allowance: I2pAllowance) {
+        let mut global = self.embedded.global.lock().expect("router bandwidth");
+        if global.allowance != allowance {
+            global.allowance = allowance;
+            self.embedded.changed();
+        }
+    }
+
     /// A schedule changes only the scheduled ceiling. An operator edit
     /// supplies the new saved rates and the remaining schedule, if any.
     pub fn update_i2p_bandwidth(&self, saved: Option<Bandwidth>, scheduled: Option<Bandwidth>) {

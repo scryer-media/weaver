@@ -16,8 +16,10 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
-const THREADS: usize = 2;
-const IN_FLIGHT: usize = 16 + THREADS;
+pub(crate) const DEFAULT_THREADS: u8 = 2;
+pub(crate) const MAX_THREADS: u8 = 8;
+const BACKLOG: usize = 16;
+const MAX_IN_FLIGHT: usize = BACKLOG + MAX_THREADS as usize;
 type Job = Box<dyn FnOnce() + Send>;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -47,7 +49,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            jobs: VecDeque::with_capacity(IN_FLIGHT),
+            jobs: VecDeque::with_capacity(MAX_IN_FLIGHT),
             closed: false,
         }
     }
@@ -56,7 +58,7 @@ impl Default for State {
 impl Queue {
     fn push(&self, job: Job) {
         let mut state = self.state.lock().unwrap();
-        debug_assert!(state.jobs.len() < IN_FLIGHT);
+        debug_assert!(state.jobs.len() < MAX_IN_FLIGHT);
         state.jobs.push_back(job);
         drop(state);
         self.ready.notify_one();
@@ -91,13 +93,20 @@ impl Drop for Workers {
 
 impl Workers {
     pub fn new(budget: Budget) -> std::io::Result<Self> {
+        Self::with_threads(budget, DEFAULT_THREADS)
+    }
+
+    pub(crate) fn with_threads(budget: Budget, threads: u8) -> std::io::Result<Self> {
+        if !(1..=MAX_THREADS).contains(&threads) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
         // Construct first so a partial spawn failure also releases sleepers.
         let workers = Self {
             queue: Arc::default(),
-            admission: Arc::new(Semaphore::new(IN_FLIGHT)),
+            admission: Arc::new(Semaphore::new(BACKLOG + usize::from(threads))),
             budget,
         };
-        for _ in 0..THREADS {
+        for _ in 0..threads {
             let queue = workers.queue.clone();
             std::thread::Builder::new()
                 .name("i2p-verify".into())
