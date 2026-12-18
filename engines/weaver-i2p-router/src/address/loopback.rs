@@ -10,7 +10,6 @@ use super::{
     *,
 };
 use crate::{Env, RouteKey, RouterHash, tcp::worker::Workers};
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -31,7 +30,7 @@ impl Env for Clock {
     }
 
     fn fill(&mut self, bytes: &mut [u8]) {
-        SystemRandom::new().fill(bytes).unwrap();
+        getrandom::fill(bytes).unwrap();
     }
 }
 

@@ -28,7 +28,7 @@ use tokio::{
 
 use super::{
     I2pSessionOptions,
-    codec::{Destination, DestinationHash, random_bytes, strip_suffix_ignore_case},
+    codec::{Destination, DestinationHash, strip_suffix_ignore_case},
     sam::{self, Connection, SamError},
 };
 use crate::{
@@ -531,12 +531,13 @@ impl Shared {
     // DESTINATION is the session's private keys. It is not read, kept or
     // logged; the public destination is asked for next.
     async fn create_session(&self, hybrid: bool) -> Result<(Connection, String), Attempt> {
-        let mut conn = self.open().await.map_err(Attempt::Open)?;
         // libtorrent's session id: 20 random bytes in hex.
-        let id: String = random_bytes::<20>()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let mut bytes = [0; 20];
+        getrandom::fill(&mut bytes).map_err(|_| {
+            Attempt::Open(TunnelError::Engine("OS random source unavailable".into()))
+        })?;
+        let mut conn = self.open().await.map_err(Attempt::Open)?;
+        let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         sam::exchange(
             &mut conn,
             &sam::session_create(&id, &self.options, hybrid),

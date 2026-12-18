@@ -98,17 +98,6 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     hash.as_ref().try_into().expect("SHA-256 is 32 bytes long")
 }
 
-// `N` bytes from aws-lc-rs's secure random source, through the same
-// provider.
-pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
-    tokio_rustls::rustls::crypto::aws_lc_rs::default_provider()
-        .secure_random
-        .fill(&mut bytes)
-        .expect("the system random source answers");
-    bytes
-}
-
 /// Why text is not an I2P destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DestinationError {

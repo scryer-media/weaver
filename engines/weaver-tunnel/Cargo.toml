@@ -19,6 +19,7 @@ proxy-tunnels = { git = "https://github.com/scryer-media/proxy-tunnels.git", tag
 # Every TCP socket in a tunnel then starts slow and backs off on loss (CUBIC).
 smoltcp = { git = "https://github.com/scryer-media/smoltcp.git", tag = "v0.14.0-scryer.5", default-features = false, features = ["socket-tcp-cubic"] }
 base64 = { workspace = true }
+getrandom = { workspace = true }
 tokio = { workspace = true }
 async-trait = "0.1"
 thiserror = { workspace = true }

@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use tokio::sync::Semaphore;
 use weaver_tunnel::{
     IpCidr, NoopTunnelObserver, WireGuardSpec, WireGuardTunnelProvider,
@@ -57,9 +56,7 @@ impl End {
             .into_std()?;
         let addr = bound.local_addr()?;
         let mut private = [0; 32];
-        SystemRandom::new()
-            .fill(&mut private)
-            .map_err(|_| io::ErrorKind::Other)?;
+        getrandom::fill(&mut private).map_err(|_| io::ErrorKind::Other)?;
         Ok(Self {
             bound,
             private,

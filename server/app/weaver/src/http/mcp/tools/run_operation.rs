@@ -6,6 +6,7 @@
 // lasting effects runs only on a second call that carries the
 // `confirm_token` the first call returned; see `crate::http::mcp::confirm`.
 
+use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
@@ -90,7 +91,7 @@ fn run(context: ToolContext, mut arguments: Arguments, expected: OperationKind) 
         }
         if confirm::needs_confirmation(operation)
             && let Some(refused) =
-                confirm_or_refuse(&context, operation, variables.as_ref(), confirm_token)
+                confirm_or_refuse(&context, operation, variables.as_ref(), confirm_token)?
         {
             return Ok(refused);
         }
@@ -112,15 +113,19 @@ fn confirm_or_refuse(
     operation: &Operation,
     variables: Option<&Value>,
     token: Option<String>,
-) -> Option<CallToolResult> {
+) -> Result<Option<CallToolResult>, ErrorData> {
     let key = &context.caller.key;
     let binding = confirm::binding(operation, variables);
     let Some(token) = token else {
-        let token = context.confirmations.issue(key, binding);
+        let token = context.confirmations.issue(key, binding).map_err(|_| {
+            ErrorData::internal_error("could not generate a confirmation token", None)
+        })?;
         tracing::info!(operation = %operation.name, "MCP mutation awaiting confirmation");
-        return Some(confirmation_request(operation, variables, token, context));
+        return Ok(Some(confirmation_request(
+            operation, variables, token, context,
+        )));
     };
-    match context.confirmations.redeem(&token, key, binding) {
+    Ok(match context.confirmations.redeem(&token, key, binding) {
         Redemption::Accepted => {
             tracing::info!(operation = %operation.name, "MCP mutation confirmed");
             None
@@ -137,7 +142,7 @@ fn confirm_or_refuse(
             "This confirmation was for a different call and is now spent; confirm the changed call again.",
             Map::new(),
         )),
-    }
+    })
 }
 
 // What the operator approves: the operation, its purpose from the skill and
