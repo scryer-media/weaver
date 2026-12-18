@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     peer::{
-        info::PeerInfo,
+        info::{PeerAddress, PeerInfo},
         stats::snapshot::{PeerStatsFilter, PeerStatsSnapshot},
     },
     stats::snapshot::StatsSnapshot,
@@ -158,8 +158,9 @@ impl TorrentStateLive {
     }
 
     /// The torrent's connections to peers, by address (libtorrent
-    /// `torrent::get_peer_info`). A web seed is no peer of the swarm, and
-    /// is not listed ([`PeerInfo::of`]).
+    /// `torrent::get_peer_info`): a peer at an address, and a peer on I2P
+    /// by its destination. A web seed is no peer of the swarm, and is not
+    /// listed.
     pub fn peer_infos(&self) -> Vec<PeerInfo> {
         // The choker's lock goes before the peer table's.
         let optimistic = self
@@ -172,7 +173,14 @@ impl TorrentStateLive {
             .peers
             .states
             .iter()
-            .filter_map(|e| PeerInfo::of(e.value(), total_pieces, optimistic.contains(e.key())))
+            .filter_map(|e| {
+                let handle = *e.key();
+                let addr = match handle.addr() {
+                    Some(addr) => PeerAddress::Ip(addr),
+                    None => PeerAddress::I2p(self.peers.i2p_hash_of(handle)?),
+                };
+                PeerInfo::of(e.value(), addr, total_pieces, optimistic.contains(&handle))
+            })
             .collect();
         infos.sort_by_key(|info| info.addr);
         infos

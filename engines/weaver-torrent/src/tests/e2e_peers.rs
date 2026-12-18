@@ -92,7 +92,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
         }
         tokio::task::yield_now().await;
     };
-    assert_eq!(peer.addr, a);
+    assert_eq!(peer.addr.socket(), Some(a));
     assert_eq!(peer.client, "qBittorrent 4.6.5");
     assert!(peer.outgoing, "{peer:?}");
     assert!(peer.flags.choked && peer.flags.remote_choked, "{peer:?}");
@@ -129,7 +129,12 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     incoming.write_all(&hs[..len]).await?;
     let mut rest = Vec::new();
     incoming_read.read_to_end(&mut rest).await.ok();
-    assert!(!handle.peers().iter().any(|p| p.addr.ip() == a.ip()));
+    assert!(
+        !handle
+            .peers()
+            .iter()
+            .any(|p| p.addr.socket().map(|at| at.ip()) == Some(a.ip()))
+    );
     Ok(())
 }
 

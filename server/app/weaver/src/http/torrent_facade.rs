@@ -4935,7 +4935,7 @@ fn peer_json(peer: &PeerInfo, total_bytes: u64) -> Value {
         let have = peer.progress * total;
         peer.uploaded as f64 / if have <= 0.0 { total } else { have }
     };
-    object([
+    let mut row: Map<String, Value> = [
         ("client", json!(peer.client)),
         ("peer_id_client", json!(peer_id_client(&peer.peer_id.0))),
         ("progress", json!(peer.progress)),
@@ -4947,12 +4947,25 @@ fn peer_json(peer: &PeerInfo, total_bytes: u64) -> Value {
         ("flags", json!(flags)),
         ("flags_desc", json!(flags_desc)),
         ("contribution", json!(contribution)),
-        ("ip", json!(peer.addr.ip().to_string())),
-        ("port", json!(peer.addr.port())),
-        ("host_name", json!("")),
         ("country_code", Value::Null),
         ("country", Value::Null),
-    ])
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    // A peer on I2P has no address: qBittorrent names its destination
+    // under `i2p_dest` and leaves `ip`, `port` and `host_name` out.
+    match peer.addr.socket() {
+        Some(addr) => {
+            row.insert("ip".to_owned(), json!(addr.ip().to_string()));
+            row.insert("port".to_owned(), json!(addr.port()));
+            row.insert("host_name".to_owned(), json!(""));
+        }
+        None => {
+            row.insert("i2p_dest".to_owned(), json!(peer.addr.to_string()));
+        }
+    }
+    Value::Object(row)
 }
 
 async fn torrent_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
