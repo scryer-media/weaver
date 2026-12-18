@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A signalling context belongs to one live exit. It is never a peer dialer.
 pub(crate) mod addresses;
+mod channel;
+mod driver;
 mod offers;
+mod port;
 use crate::tracker::Hub;
+pub(crate) use driver::{Endpoint, on_driver_thread};
 pub(crate) use offers::{LocalOffer, Remote};
 use parking_lot::Mutex;
+pub(crate) use port::Shared;
 use weaver_webrtc::budget::Grant;
 
 pub(crate) const INCOMING: usize = 128 << 10;
@@ -27,6 +32,8 @@ static PROCESS: LazyLock<Arc<Budget>> = LazyLock::new(Default::default);
 
 pub(crate) struct Signalling {
     pub hub: Hub,
+    pub offers_sent: std::sync::atomic::AtomicU64,
+    pub answers_sent: std::sync::atomic::AtomicU64,
     pub budget: Arc<Budget>,
     book: Arc<Mutex<offers::Book>>,
 }
@@ -35,6 +42,8 @@ impl Default for Signalling {
     fn default() -> Self {
         Self {
             hub: Hub::default(),
+            offers_sent: Default::default(),
+            answers_sent: Default::default(),
             budget: PROCESS.session(),
             book: Default::default(),
         }

@@ -449,6 +449,15 @@ enum Room {
 }
 
 impl TorrentStateLive {
+    pub(crate) fn rtc_permits(
+        &self,
+        peer: Option<crate::core::hash_id::Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        !addr.is_some_and(|a| self.peers.is_banned(a))
+            && !peer.is_some_and(|id| self.peers.has_peer_id(id))
+    }
+
     fn max_request_window(&self) -> usize {
         self.shared
             .options

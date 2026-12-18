@@ -2836,7 +2836,7 @@ impl TrackerComms {
             (list.stop(), list.handed_over)
         };
         if !handed_over && let Some(endpoint) = self.status.0.protocols.rtc() {
-            endpoint.signalling().end(self.info_hash, None);
+            endpoint.end(self.info_hash);
         }
         let in_flight = std::mem::take(&mut *self.in_flight.lock());
         self.publish(Instant::now(), SystemTime::now());

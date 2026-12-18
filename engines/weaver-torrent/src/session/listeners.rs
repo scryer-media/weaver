@@ -29,6 +29,46 @@ use super::{
 };
 
 impl Session {
+    /// Route-local counters and gauges with a fixed vocabulary and no peer identifiers.
+    pub fn webrtc_metrics(&self) -> Vec<(&'static str, u64)> {
+        self.rtc.as_ref().map_or_else(Vec::new, |rtc| rtc.metrics())
+    }
+
+    /// A checked file may already be announcing under the add's claim,
+    /// before it has a live peer table. A removed torrent has no claim.
+    pub(crate) fn rtc_claimed(&self, hash: crate::core::hash_id::Id20) -> bool {
+        use crate::peer_handle::Network;
+        let db = self.db.read();
+        let target = db.target_of(hash);
+        let claimed = db.index.by_hash(hash).is_some();
+        drop(db);
+        match target {
+            Some(Target::Torrent(_, t)) => t.networks().holds(Network::Rtc),
+            Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
+            None => claimed,
+        }
+    }
+
+    pub(crate) fn rtc_permits(
+        &self,
+        hash: crate::core::hash_id::Id20,
+        peer: Option<crate::core::hash_id::Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        use crate::peer_handle::Network;
+        if addr.is_some_and(|a| self.may_reach(a.ip()).is_err() || self.refuses_port(a.port())) {
+            return false;
+        }
+        let target = self.db.read().target_of(hash);
+        match target {
+            Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
+                t.live().is_some_and(|live| live.rtc_permits(peer, addr))
+            }
+            Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc),
+            _ => false,
+        }
+    }
+
     pub(crate) fn end_rtc(&self, hashes: crate::core::hash_id::InfoHashes) {
         if let Some(endpoint) = &self.rtc {
             for hash in hashes.ids20() {

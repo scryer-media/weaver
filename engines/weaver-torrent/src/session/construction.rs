@@ -200,6 +200,9 @@ impl Session {
                 .take()
                 .unwrap_or_else(|| Arc::new(NoClients::over(Arc::clone(&opts.socket_factory))));
 
+            let mut rtc_socket = dht_share.as_ref().filter(|_| opts.webrtc).map(|share| {
+                crate::webtorrent::Shared::new(share.socket.clone(), &share.tap, false)
+            });
             let mut dht_on_listener = false;
             let dht = if let Some(dht_config) = opts.dht.take() {
                 // The IPv6 node waits for an IPv6 address of the route that
@@ -228,11 +231,37 @@ impl Session {
                 });
                 dht_on_listener = dht_share.is_some();
                 let dht_socket = Some(match dht_share {
-                    Some(share) => share.dht_socket(),
-                    None => datagram_sockets
-                        .bind_udp(dht_listen_addr(dht_config.port, None, opts.ipv4_only))
-                        .await
-                        .context("error binding DHT socket through socket factory")?,
+                    Some(share) => {
+                        if let Some(rtc) = &mut rtc_socket {
+                            rtc.dht = true;
+                        }
+                        share.dht_socket()
+                    }
+                    None => {
+                        let listener = listen_result.as_ref().map(|l| l.addr.port());
+                        let share = opts.webrtc
+                            && rtc_socket.is_none()
+                            && (listener.is_none()
+                                || dht_config.port.is_none()
+                                || dht_config.port == listener
+                                || dht_config.port == asked_listen_port);
+                        let port = if share {
+                            listener.or(dht_config.port)
+                        } else {
+                            dht_config.port
+                        };
+                        let socket = datagram_sockets
+                            .bind_udp(dht_listen_addr(port, None, opts.ipv4_only))
+                            .await
+                            .context("error binding DHT socket through socket factory")?;
+                        if share {
+                            let (rtc, dht) = crate::webtorrent::Shared::over_dht(socket);
+                            rtc_socket = Some(rtc);
+                            dht
+                        } else {
+                            socket
+                        }
+                    }
                 });
                 let dht = if let Some(persistence_config) = dht_config.persistence {
                     PersistentDht::create_from_config(
@@ -401,11 +430,23 @@ impl Session {
 
             let started = tokio::time::Instant::now();
             let external_ips = Arc::new(ExternalIps::new(started));
+            let driver = opts.webrtc.then(|| {
+                crate::webtorrent::Endpoint::new(
+                    datagram_sockets,
+                    rtc_socket,
+                    opts.stun_server,
+                    listen_result
+                        .as_ref()
+                        .and_then(|l| l.announce_port.filter(|_| l.announce_port_set)),
+                )
+            });
+            let rtc = driver
+                .clone()
+                .map(|d| d as Arc<dyn crate::rtc::RtcEndpoint>);
+            #[cfg(test)]
+            let rtc = opts.rtc.or(rtc);
             let session = Arc::new(Self {
-                #[cfg(test)]
-                rtc: opts.rtc,
-                #[cfg(not(test))]
-                rtc: None,
+                rtc,
                 persistence,
                 bitv_factory,
                 identity,
@@ -492,6 +533,9 @@ impl Session {
                 handed_out: Default::default(),
             });
 
+            if let Some(driver) = driver {
+                driver.attach(&session);
+            }
             // Data channels can also arrive on a session without an IP listener.
             if let Some(endpoint) = &session.rtc {
                 endpoint.watch_udp(session.announce_port.subscribe_udp());

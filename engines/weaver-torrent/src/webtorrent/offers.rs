@@ -49,6 +49,7 @@ pub(super) struct Book {
     users: HashMap<String, Pending>,
     deadlines: BTreeSet<(Instant, String)>,
     running: bool,
+    expired: u64,
 }
 
 impl Book {
@@ -73,6 +74,7 @@ impl Book {
                 break;
             }
             self.remove(&user.clone());
+            self.expired += 1;
         }
     }
 
@@ -110,12 +112,38 @@ fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
 }
 
 impl Signalling {
+    pub(super) fn expires(&self) -> u64 {
+        self.book.lock().expired
+    }
+
+    pub(super) fn invalidate(&self) {
+        let mut book = self.book.lock();
+        book.hashes.clear();
+        book.users.clear();
+        book.deadlines.clear();
+    }
+
+    pub(super) fn early_hash(&self, user: &str) -> Option<Id20> {
+        self.book.lock().users.get(user).map(|p| p.hash)
+    }
+
     pub(crate) fn offers(
         &self,
         hash: Id20,
         tracker: &Url,
         cert: &Identity,
         wanted: usize,
+    ) -> anyhow::Result<Vec<LocalOffer>> {
+        self.offers_with(hash, tracker, cert, wanted, &[])
+    }
+
+    pub(super) fn offers_with(
+        &self,
+        hash: Id20,
+        tracker: &Url,
+        cert: &Identity,
+        wanted: usize,
+        addresses: &[Allowed],
     ) -> anyhow::Result<Vec<LocalOffer>> {
         let mut book = self.book.lock();
         let now = Instant::now();
@@ -143,7 +171,7 @@ impl Signalling {
                 break;
             };
             let id = Id20::new(random()?);
-            let description = Description::local(random()?, cert.fingerprint(), None, &[]);
+            let description = Description::local(random()?, cert.fingerprint(), None, addresses);
             let user = description.ufrag().to_owned();
             if book.users.contains_key(&user) {
                 continue;

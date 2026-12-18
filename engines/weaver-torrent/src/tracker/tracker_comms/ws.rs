@@ -77,7 +77,7 @@ impl Credentials {
         };
         for run in runs {
             if let Some(endpoint) = run.status.0.protocols.rtc() {
-                endpoint.signalling().end(run.info_hash, None);
+                endpoint.end(run.info_hash);
             }
         }
         let Some(first) = runs.first() else { return };
@@ -127,7 +127,11 @@ impl Credentials {
                 .get(url)
                 .is_some_and(|trust| weak.upgrade().is_none_or(|s| s.trust == *trust));
             if !keep && let Some(endpoint) = endpoint {
-                endpoint.signalling().end(*hash, Some(url));
+                if urls.is_empty() {
+                    endpoint.end(*hash);
+                } else {
+                    endpoint.signalling().end(*hash, Some(url));
+                }
             }
             keep
         });
@@ -178,6 +182,15 @@ impl WsProtocol {
             .events
             .over(Leg::Unbound)
             .context("tracker was never started")?;
+        if event != Some(TrackerRequestEvent::Stopped) {
+            endpoint
+                .prepare(ask.info_hash, ask.identity.peer_id)
+                .await?;
+            if let Some(reason) = credentials.active.lock().disabled {
+                endpoint.end(ask.info_hash);
+                return Err(reason.into());
+            }
+        }
         let wanted = match event {
             Some(TrackerRequestEvent::Stopped) => 0,
             Some(TrackerRequestEvent::Completed) => {
@@ -446,6 +459,17 @@ impl Drop for AwaitingReply<'_> {
 }
 type Pools = Weak<Mutex<HashMap<Key, Pool>>>;
 impl Hub {
+    /// A lost UDP route invalidates the registrations on every old stream.
+    /// Drain before cancelling so a concurrent rebind gets a fresh socket.
+    pub(crate) fn route_lost(&self) {
+        let pools = std::mem::take(&mut *self.pools.lock());
+        for pool in pools.into_values() {
+            for socket in pool.by_hash.into_values() {
+                socket.cancel.cancel();
+            }
+        }
+    }
+
     fn socket(
         &self,
         key: Key,
@@ -502,6 +526,7 @@ impl Hub {
                         regular,
                         rows: HashMap::new(),
                         answers: Default::default(),
+                        preparing: Default::default(),
                     };
                     let result = tokio::select! {biased; _=cancel.cancelled()=>Ok(()), result=actor.run()=>result};
                     if let Err(error) = result {
@@ -620,6 +645,7 @@ struct Actor {
     regular: mpsc::Receiver<Request>,
     rows: HashMap<Id20, Row>,
     answers: std::collections::VecDeque<OutgoingAnswer>,
+    preparing: futures::stream::FuturesUnordered<BoxFuture<'static, Option<OutgoingAnswer>>>,
 }
 impl Actor {
     fn remove(&mut self, hash: Id20) -> bool {
@@ -641,7 +667,13 @@ impl Actor {
         let mut members = self.socket.members.lock();
         members.remove(&hash);
         if members.is_empty() {
-            pool.available.remove(&self.socket.number);
+            if pool
+                .available
+                .get(&self.socket.number)
+                .is_some_and(|s| Arc::ptr_eq(s, &self.socket))
+            {
+                pool.available.remove(&self.socket.number);
+            }
             if pool.by_hash.is_empty() {
                 all.remove(&self.key);
             }
@@ -697,9 +729,9 @@ impl Actor {
         }
     }
 
-    fn announce_text(&self, req: &Request) -> anyhow::Result<String> {
+    fn announce_text(&self, req: &Request) -> anyhow::Result<(String, usize)> {
         if req.wanted == 0 {
-            return Ok(wire::encode(req, &[])?.0);
+            return wire::encode(req, &[]);
         }
         let owner = req.owner.upgrade().context("torrent ended")?;
         let endpoint = owner
@@ -725,7 +757,7 @@ impl Actor {
                 .signalling()
                 .take(req.hash, &self.key.url, unused.id);
         }
-        Ok(encoded?.0)
+        encoded
     }
 
     async fn send(&mut self, req: Request, stream: &mut upgrade::Stream) -> anyhow::Result<bool> {
@@ -775,12 +807,20 @@ impl Actor {
             // An ambiguous request cannot take down unrelated members.
             return Ok(false);
         }
-        let Ok(text) = self.announce_text(&req) else {
+        let Ok((text, used)) = self.announce_text(&req) else {
             // Nothing went on the wire. Keep an existing registration so
             // its next announce or stop still uses the same connection.
             return Ok(!self.rows.contains_key(&hash) && self.remove(hash));
         };
         tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
+        if used > 0
+            && let Some(owner) = req.owner.upgrade()
+            && let Some(rtc) = owner.status.0.protocols.rtc()
+        {
+            rtc.signalling()
+                .offers_sent
+                .fetch_add(used as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         if stop {
             let last = self.remove(hash);
             let _ = req.reply.send(Ok(Reply::default()));
@@ -843,6 +883,14 @@ impl Actor {
                     return None;
                 }
                 let endpoint = owner.status.0.protocols.rtc()?;
+                if !answer
+                    && (self.answers.len() + self.preparing.len() >= MEMBERS
+                        || !endpoint.permits(hash, peer)
+                        || !endpoint.capacity().is_some_and(|room| room > 0)
+                        || owner.stats.peers_wanted() == 0)
+                {
+                    return None;
+                }
                 let description = weaver_webrtc::sdp::Description::parse(&sdp, answer).ok()?;
                 let signal = Remote {
                     peer,
@@ -851,31 +899,39 @@ impl Actor {
                 };
                 if answer {
                     endpoint.answered(hash, &self.key.url, signal);
-                } else if self.answers.len() < MEMBERS
-                    && endpoint.capacity().is_some_and(|room| room > 0)
-                    && owner.stats.peers_wanted() > 0
-                {
+                } else {
                     let space = self.budget.reserve_with_headroom(
                         Class::Signalling,
                         OUTGOING,
                         INCOMING + SOCKET_SPACE,
                     )?;
                     let to = signal.peer;
-                    let description = endpoint.offered(hash, &self.key.url, signal)?;
-                    self.answers.push_back(OutgoingAnswer {
-                        hash,
-                        to,
-                        offer_id,
-                        description,
-                        _space: Space(Some(space)),
-                    });
+                    let key = self.key.clone();
+                    self.preparing.push(
+                        async move {
+                            if !Self::registered(&owner, &key) {
+                                return None;
+                            }
+                            let endpoint = owner.status.0.protocols.rtc()?;
+                            let description =
+                                endpoint.receive_offer(hash, &key.url, signal).await?;
+                            Some(OutgoingAnswer {
+                                hash,
+                                to,
+                                offer_id,
+                                description,
+                                _space: Space(Some(space)),
+                            })
+                        }
+                        .boxed(),
+                    );
                 }
             }
             wire::Incoming::Unassigned => self.counts.unassigned_refusal(),
         }
         None
     }
-    fn next_answer(&mut self) -> Option<String> {
+    fn next_answer(&mut self) -> Option<(String, Arc<TrackerComms>)> {
         // A row is installed only after our first announce was flushed.
         // Revalidate here since a stop can overtake the queued answer.
         while let Some(reply) = self.answers.pop_front() {
@@ -901,7 +957,7 @@ impl Actor {
                     owner.stats.get().announced_left(),
                 )
             {
-                return Some(text);
+                return Some((text, owner));
             }
         }
         None
@@ -986,11 +1042,17 @@ impl Actor {
                     ping = Instant::now() + COMPLETION_TIMEOUT;
                 }
                 _ = tokio::time::sleep_until(send_at), if !self.answers.is_empty() && (prefer_answer || self.regular.is_empty()) => {
-                    if let Some(text) = self.next_answer() {
+                    if let Some((text,owner)) = self.next_answer() {
                         tokio::time::timeout(COMPLETION_TIMEOUT, stream.send(Message::Text(text.into()))).await??;
                         send_at = Instant::now() + Duration::from_millis(50);
+                        if let Some(rtc) = owner.status.0.protocols.rtc() {
+                            rtc.signalling().answers_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
                         prefer_answer = false;
                     }
+                }
+                Some(answer)=self.preparing.next(), if !self.preparing.is_empty()=>{
+                    if let Some(answer)=answer {self.answers.push_back(answer);}
                 }
                 Some(req) = async {
                     if send_at > Instant::now() { tokio::time::sleep_until(send_at).await }

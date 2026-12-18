@@ -301,7 +301,7 @@ pub(crate) struct DhtTap {
 }
 
 impl DhtTap {
-    fn take_rtc(&self, head: &[u8], tail: &[u8], from: SocketAddr) -> bool {
+    pub(crate) fn take_rtc(&self, head: &[u8], tail: &[u8], from: SocketAddr) -> bool {
         let Some(tap) = self.rtc.get() else {
             return false;
         };

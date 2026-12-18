@@ -843,6 +843,10 @@ impl Drop for PeerStates {
 }
 
 impl PeerStates {
+    pub(super) fn has_peer_id(&self, peer: Id20) -> bool {
+        self.peer_ids.lock().contains_key(&peer)
+    }
+
     /// The list of a run, founded on the `list` the torrent was added with,
     /// a metadata fetch wrote into, or a pause left.
     pub fn founded_on(

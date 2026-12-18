@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Exercise the session's actual WebRTC listener and data channels. Only
+//! the tracker relay and the network below the socket factory are simulated.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+    task::{Context, Poll},
+};
+
+use parking_lot::Mutex;
+use tempfile::TempDir;
+use tokio::sync::{Notify, mpsc};
+use weaver_webrtc::{dtls::Identity, sdp::Description};
+
+use crate::{
+    AddTorrent, AddTorrentOptions, EncryptionPolicy, ListenerMode, ListenerOptions, Session,
+    SessionOptions,
+    core::hash_id::Id20,
+    network::{
+        BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, SocketFactory,
+        StreamListener,
+    },
+    peer_handle::Network,
+    storage::StorageFactory,
+    tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
+    torrent_state::ManagedTorrentHandle,
+    webtorrent::Remote,
+};
+
+type Packet = (Vec<u8>, SocketAddr);
+
+struct Binding {
+    tx: mpsc::Sender<Packet>,
+    // Behind a port-restricted NAT, only a destination already contacted
+    // through this binding may send a packet back.
+    contacts: Option<HashSet<SocketAddr>>,
+}
+
+struct Wire {
+    ports: Mutex<HashMap<SocketAddr, Binding>>,
+    // Hold encrypted application data for the first pair of ports until
+    // the second answer is issued. ICE and DTLS still run independently.
+    hold: Option<SocketAddr>,
+    held: Notify,
+    release: tokio::sync::Semaphore,
+}
+
+struct Route {
+    local: IpAddr,
+    public: IpAddr,
+    wire: Arc<Wire>,
+}
+
+struct Socket {
+    bound: SocketAddr,
+    outside: SocketAddr,
+    wire: Arc<Wire>,
+    rx: tokio::sync::Mutex<mpsc::Receiver<Packet>>,
+}
+
+impl SocketFactory for Route {
+    fn connect_tcp<'a>(
+        &'a self,
+        _: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>> {
+        panic!("a WebRTC peer must never be dialled")
+    }
+
+    fn listen_tcp<'a>(
+        &'a self,
+        _: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Box<dyn StreamListener>>> {
+        panic!("UDP-only fixture")
+    }
+
+    fn source_toward(&self, target: SocketAddr) -> Option<io::Result<IpAddr>> {
+        Some(if target.is_ipv4() {
+            Ok(self.local)
+        } else {
+            Err(io::ErrorKind::NetworkUnreachable.into())
+        })
+    }
+
+    fn bind_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async move {
+            assert!(addr.ip().is_unspecified() || addr.ip() == self.local);
+            let mut ports = self.wire.ports.lock();
+            let port = if addr.port() == 0 {
+                10000 + u16::try_from(ports.len()).unwrap()
+            } else {
+                addr.port()
+            };
+            let outside = SocketAddr::new(self.public, port);
+            if ports.contains_key(&outside) {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            let (tx, rx) = mpsc::channel(512);
+            ports.insert(
+                outside,
+                Binding {
+                    tx,
+                    contacts: (self.local != self.public).then(HashSet::new),
+                },
+            );
+            Ok(Arc::new(Socket {
+                bound: SocketAddr::new(self.local, port),
+                outside,
+                wire: self.wire.clone(),
+                rx: tokio::sync::Mutex::new(rx),
+            }) as Arc<dyn DatagramSocket>)
+        })
+    }
+}
+
+impl Socket {
+    fn send(&self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
+        // Only STUN and DTLS may cross the shared uTP listener in this test.
+        assert!(
+            matches!(buf.first(), Some(20..=26))
+                || buf.get(4..8) == Some(&[0x21, 0x12, 0xa4, 0x42][..])
+        );
+        let mut ports = self.wire.ports.lock();
+        if let Some(contacts) = &mut ports.get_mut(&self.outside).unwrap().contacts {
+            contacts.insert(to);
+        }
+        let peer = ports
+            .get(&to)
+            .expect("only a simulated route may be contacted");
+        if peer
+            .contacts
+            .as_ref()
+            .is_some_and(|sent| !sent.contains(&self.outside))
+        {
+            return Ok(buf.len());
+        }
+        // A receiver can already be closed while its peer is stopping.
+        if let Err(mpsc::error::TrySendError::Full(_)) =
+            peer.tx.try_send((buf.to_vec(), self.outside))
+        {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        Ok(buf.len())
+    }
+}
+
+impl DatagramSocket for Socket {
+    fn bind_addr(&self) -> SocketAddr {
+        self.bound
+    }
+
+    fn recv_from<'a>(
+        &'a self,
+        buf: &'a mut [u8],
+    ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+        Box::pin(async move {
+            let (bytes, from) = self
+                .rx
+                .lock()
+                .await
+                .recv()
+                .await
+                .ok_or(io::ErrorKind::BrokenPipe)?;
+            if self.wire.hold == Some(self.outside) && bytes.first() == Some(&23) {
+                self.wire.held.notify_one();
+                let _permit = self.wire.release.acquire().await.unwrap();
+            }
+            let len = bytes.len().min(buf.len());
+            buf[..len].copy_from_slice(&bytes[..len]);
+            Ok((len, from))
+        })
+    }
+
+    fn send_to<'a>(&'a self, buf: &'a [u8], to: SocketAddr) -> BoxFuture<'a, io::Result<usize>> {
+        Box::pin(async move { self.send(buf, to) })
+    }
+
+    fn poll_send_to(
+        &self,
+        _: &mut Context<'_>,
+        buf: &[u8],
+        to: SocketAddr,
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.send(buf, to))
+    }
+}
+
+enum Mode {
+    Shared,
+    BehindNat,
+    Dedicated,
+}
+
+async fn session(dir: &TempDir, wire: &Arc<Wire>, id: u8, mode: Mode) -> Arc<Session> {
+    let public = IpAddr::from([11, 0, 0, id]);
+    let utp = !matches!(mode, Mode::Dedicated);
+    let local = if matches!(mode, Mode::BehindNat) {
+        IpAddr::from([10, 0, 0, id])
+    } else {
+        public
+    };
+    Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            webrtc: true,
+            stun_server: String::new(),
+            socket_factory: Arc::new(Route {
+                local,
+                public,
+                wire: wire.clone(),
+            }),
+            identity: Some(crate::Identity {
+                peer_id: Id20::new([id; 20]),
+                ..Default::default()
+            }),
+            encryption: EncryptionPolicy::Require,
+            ipv4_only: true,
+            connect: Some(crate::ConnectionOptions {
+                enable_utp: Some(utp),
+                ..Default::default()
+            }),
+            listen: utp.then_some(ListenerOptions {
+                mode: ListenerMode::UtpOnly,
+                listen_addr: SocketAddr::new(local, 6881),
+                ipv4_only: true,
+                ..Default::default()
+            }),
+            ..isolated_session_opts(false)
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn add(
+    session: &Arc<Session>,
+    torrent: &TestTorrent,
+    storage: &MemoryStorageFactory,
+) -> ManagedTorrentHandle {
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent.torrent.clone()),
+            Some(AddTorrentOptions {
+                storage_factory: Some(storage.clone_box()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    assert!(handle.networks().holds(Network::Rtc));
+    handle
+}
+
+struct Transfer {
+    seed: ManagedTorrentHandle,
+    download: ManagedTorrentHandle,
+    storage: MemoryStorageFactory,
+    expected: Vec<u8>,
+}
+
+impl Transfer {
+    async fn new(name: &str, from: &Arc<Session>, to: &Arc<Session>) -> Self {
+        let torrent = TestTorrent::new(name, 128 * 1024 + 119, 16 * 1024)
+            .await
+            .unwrap();
+        let held = MemoryStorageFactory::holding(vec![torrent.content.clone()]);
+        let seed = add(from, &torrent, &held).await;
+        seed.wait_until_completed().await.unwrap();
+        let storage = MemoryStorageFactory::default();
+        let download = add(to, &torrent, &storage).await;
+        Self {
+            seed,
+            download,
+            storage,
+            expected: torrent.content,
+        }
+    }
+
+    async fn verify(&self) {
+        self.download.wait_until_completed().await.unwrap();
+        assert_eq!(self.storage.log.file_contents(0), self.expected);
+        for handle in [&self.seed, &self.download] {
+            assert!(handle.resume_peers().unwrap().peers.is_empty());
+        }
+    }
+}
+
+/// Relay SDP as a tracker would. No link or peer address is injected into a session.
+async fn exchange(
+    offerer: &Session,
+    answerer: &Session,
+    hash: Id20,
+    nat: bool,
+    blocked: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    let a = offerer.rtc.as_ref().unwrap();
+    let b = answerer.rtc.as_ref().unwrap();
+    let left = offerer.identity().peer_id;
+    let right = answerer.identity().peer_id;
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    a.prepare(hash, left).await.unwrap();
+    b.prepare(hash, right).await.unwrap();
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    let offer = a.offers(hash, &tracker, &cert, 1).unwrap().pop().unwrap();
+    let description = Description::parse(&offer.description.encode(), false).unwrap();
+    if nat {
+        assert!(description.candidates.is_empty());
+    } else if let Some(listener) = offerer.listen_addr() {
+        assert_eq!(description.candidates[0].address, listener);
+    } else {
+        assert_eq!(description.candidates.len(), 1);
+    }
+    let mut answer = b
+        .receive_offer(
+            hash,
+            &tracker,
+            Remote {
+                peer: left,
+                id: offer.id,
+                description,
+            },
+        )
+        .await?;
+    let address = answer.candidates[0].address;
+    if let Some(address) = blocked {
+        answer.candidates.insert(
+            0,
+            weaver_webrtc::sdp::Candidate {
+                address,
+                priority: 2_147_483_647,
+            },
+        );
+    }
+    let description = Description::parse(&answer.encode(), true).unwrap();
+    if let Some(blocked) = blocked {
+        assert_eq!(description.candidates[0].address, blocked);
+    }
+    if let Some(listener) = answerer.listen_addr() {
+        assert_eq!(address.ip(), listener.ip());
+    }
+    assert!(a.answered(
+        hash,
+        &tracker,
+        Remote {
+            peer: right,
+            id: offer.id,
+            description,
+        }
+    ));
+    Some(address)
+}
+
+impl Wire {
+    fn new(hold: Option<SocketAddr>) -> Arc<Self> {
+        Arc::new(Self {
+            ports: Mutex::default(),
+            hold,
+            held: Notify::new(),
+            release: tokio::sync::Semaphore::new(0),
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_torrents_on_one_route_pair_use_distinct_dtls_paths() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let shared = ([11, 0, 0, 2], 6881).into();
+    let wire = Wire::new(Some(shared));
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let first = Transfer::new("forward", &a, &b).await;
+    let second = Transfer::new("reverse", &b, &a).await;
+    assert_eq!(
+        exchange(&a, &b, first.seed.info_hash(), false, None).await,
+        Some(shared)
+    );
+    wire.held.notified().await;
+    let other = exchange(&a, &b, second.seed.info_hash(), false, None)
+        .await
+        .unwrap();
+    assert_ne!(other.port(), shared.port());
+    wire.release.add_permits(1);
+    tokio::join!(first.verify(), second.verify());
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_datagram_socket_revokes_offers_before_rebinding() {
+    let dir = TempDir::new().unwrap();
+    let wire = Wire::new(None);
+    let session = session(&dir, &wire, 1, Mode::Dedicated).await;
+    let torrent = TestTorrent::new("rebind", 32768, 16384).await.unwrap();
+    let handle = add(&session, &torrent, &MemoryStorageFactory::default()).await;
+    let hash = handle.info_hash();
+    let endpoint = session.rtc.as_ref().unwrap();
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    endpoint
+        .prepare(hash, session.identity().peer_id)
+        .await
+        .unwrap();
+    let old = endpoint
+        .offers(hash, &tracker, &cert, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let addr = old.description.candidates[0].address;
+    assert!(wire.ports.lock().remove(&addr).is_some());
+    while endpoint.capacity().is_some() {
+        tokio::task::yield_now().await;
+    }
+    endpoint
+        .prepare(hash, session.identity().peer_id)
+        .await
+        .unwrap();
+    assert!(endpoint.signalling().take(hash, &tracker, old.id).is_none());
+    assert_eq!(endpoint.offers(hash, &tracker, &cert, 1).unwrap().len(), 1);
+    session.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::Dedicated).await;
+    let b = session(&right, &wire, 2, Mode::Dedicated).await;
+    let transfer = Transfer::new("dedicated", &b, &a).await;
+    for session in [&a, &b] {
+        assert!(!session.uses_utp());
+        assert_eq!(session.listen_addr(), None);
+    }
+    let before: HashSet<_> = wire.ports.lock().keys().copied().collect();
+    let reached = exchange(&a, &b, transfer.seed.info_hash(), false, None)
+        .await
+        .unwrap();
+    transfer.verify().await;
+    let after: HashSet<_> = wire.ports.lock().keys().copied().collect();
+    let added: HashSet<_> = after.difference(&before).copied().collect();
+    assert_eq!(added.len(), 2);
+    assert!(added.contains(&reached));
+    assert_eq!(reached.ip(), IpAddr::from([11, 0, 0, 2]));
+    assert!(
+        added
+            .iter()
+            .any(|addr| addr.ip() == IpAddr::from([11, 0, 0, 1]))
+    );
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shared_socket_and_four_extras_decline_a_sixth_identical_peer_address() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    // All six offers have the same source address. Hold application data
+    // there so no transfer can finish and free a socket during negotiation.
+    let wire = Wire::new(Some(([11, 0, 0, 1], 6881).into()));
+    let a = session(&left, &wire, 1, Mode::Shared).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let mut transfers = Vec::new();
+    for n in 0..6 {
+        transfers.push(Transfer::new(&format!("pair_{n}"), &a, &b).await);
+    }
+    let bindings = wire.ports.lock().len();
+    let mut paths = HashSet::new();
+    for transfer in &transfers[..5] {
+        let path = exchange(&a, &b, transfer.seed.info_hash(), false, None)
+            .await
+            .unwrap();
+        assert!(paths.insert(path));
+    }
+    assert!(paths.contains(&b.listen_addr().unwrap()));
+    assert_eq!(
+        exchange(&a, &b, transfers[5].seed.info_hash(), false, None).await,
+        None
+    );
+    assert_eq!(wire.ports.lock().len(), bindings + 4);
+    wire.release.add_permits(1);
+    futures::future::join_all(transfers[..5].iter().map(Transfer::verify)).await;
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peer_reflexive_offer_behind_nat_skips_the_blocked_first_candidate() {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let wire = Wire::new(None);
+    let a = session(&left, &wire, 1, Mode::BehindNat).await;
+    let b = session(&right, &wire, 2, Mode::Shared).await;
+    let transfer = Transfer::new("nat", &b, &a).await;
+    let denied = Ipv4Addr::new(11, 0, 0, 3);
+    let blocked = SocketAddr::from((denied, 6881));
+    a.set_ip_filter(crate::IpFilter {
+        blocked: Arc::new(crate::IpRanges::new(
+            std::iter::once(denied..Ipv4Addr::new(11, 0, 0, 4)),
+            [],
+        )),
+        no_privileged_ports: true,
+        trackers: true,
+    });
+    let reached = exchange(&a, &b, transfer.seed.info_hash(), true, Some(blocked))
+        .await
+        .unwrap();
+    transfer.verify().await;
+    // The NAT records even unsuccessful attempts. The forbidden address
+    // never receives a check, even though it had highest priority.
+    let outside = SocketAddr::from(([11, 0, 0, 1], 6881));
+    assert_eq!(
+        wire.ports.lock()[&outside].contacts,
+        Some(HashSet::from([reached]))
+    );
+    a.stop().await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_limit_is_per_torrent_and_removal_revokes_outstanding_offers() {
+    let dir = TempDir::new().unwrap();
+    let session = session(&dir, &Wire::new(None), 1, Mode::Shared).await;
+    let add_one = async |name: &str| {
+        let torrent = TestTorrent::new(name, 32768, 16384).await.unwrap();
+        add(&session, &torrent, &MemoryStorageFactory::default()).await
+    };
+    let first = add_one("full").await;
+    let other = add_one("available").await;
+    let endpoint = session.rtc.as_ref().unwrap();
+    let local = session.identity().peer_id;
+    let hash = first.info_hash();
+    let tracker = "wss://tracker.invalid".parse().unwrap();
+    let cert = Identity::generate(1_800_000_000).unwrap();
+    endpoint.prepare(hash, local).await.unwrap();
+    endpoint.prepare(other.info_hash(), local).await.unwrap();
+    let offers = endpoint.offers(hash, &tracker, &cert, 11).unwrap();
+    assert_eq!(offers.len(), 10);
+    assert!(
+        endpoint
+            .offers(hash, &tracker, &cert, 11)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Each remote withholds its first check. These answers count as
+    // setups independently of the unanswered offers in the other direction.
+    let incoming = |id: u8| Remote {
+        peer: Id20::new([id; 20]),
+        id: Id20::new([id; 20]),
+        description: Description::local([id; 24], [id; 32], None, &[]),
+    };
+    for id in 2..12 {
+        assert!(
+            endpoint
+                .receive_offer(hash, &tracker, incoming(id))
+                .await
+                .is_some()
+        );
+    }
+    assert!(!endpoint.permits(hash, incoming(12).peer));
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, incoming(12))
+            .await
+            .is_none()
+    );
+    assert!(
+        endpoint
+            .receive_offer(other.info_hash(), &tracker, incoming(12))
+            .await
+            .is_some()
+    );
+
+    session.delete(first.id().into(), false).await.unwrap();
+    assert!(
+        endpoint
+            .signalling()
+            .take(hash, &tracker, offers[0].id)
+            .is_none()
+    );
+    assert!(
+        endpoint
+            .receive_offer(hash, &tracker, incoming(13))
+            .await
+            .is_none()
+    );
+    assert_eq!(
+        endpoint.prepare(hash, local).await,
+        Err(super::Unavailable::Moved)
+    );
+    assert!(endpoint.ready().is_ok());
+    endpoint.end(other.info_hash());
+    assert_eq!(endpoint.capacity(), None);
+
+    // A fresh registration of a live torrent owns a fresh setup budget.
+    endpoint.prepare(other.info_hash(), local).await.unwrap();
+    assert_eq!(
+        endpoint
+            .offers(other.info_hash(), &tracker, &cert, 10)
+            .unwrap()
+            .len(),
+        10
+    );
+    session.stop().await;
+}

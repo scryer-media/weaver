@@ -1472,8 +1472,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         // two batches, the piece it held let go.
         let mut turns = self.handler.read_turns();
         let mut held = turns.whole_pieces().then(HeldPiece::default);
-        let on_utp = weaver_utp::on_shard_thread();
-        let upload_reader = if on_utp {
+        let upload_reader = if crate::spawn_utils::on_transport_thread() {
             self.handler.chunk_reader()
         } else {
             None

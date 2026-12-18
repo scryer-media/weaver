@@ -31,6 +31,24 @@ pub(crate) enum Unavailable {
 pub(crate) type Access = Result<Arc<dyn RtcEndpoint>, Unavailable>;
 
 pub(crate) trait RtcEndpoint: PeerAcceptor {
+    fn prepare(
+        &self,
+        _hash: Id20,
+        _peer: Id20,
+    ) -> futures::future::BoxFuture<'_, Result<(), Unavailable>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn permits(&self, _hash: Id20, _peer: Id20) -> bool {
+        true
+    }
+    fn receive_offer<'a>(
+        &'a self,
+        hash: Id20,
+        tracker: &'a url::Url,
+        offer: crate::webtorrent::Remote,
+    ) -> futures::future::BoxFuture<'a, Option<weaver_webrtc::sdp::Description>> {
+        Box::pin(async move { self.offered(hash, tracker, offer) })
+    }
     /// None for a route without UDP, zero when every slot is in use.
     fn capacity(&self) -> Option<usize>;
     /// A full endpoint can still announce and answer tracker events.
@@ -44,6 +62,9 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
         Box::pin(std::future::pending())
     }
     fn signalling(&self) -> &Signalling;
+    fn metrics(&self) -> Vec<(&'static str, u64)> {
+        Vec::new()
+    }
 
     fn offers(
         &self,
@@ -77,5 +98,7 @@ pub(crate) trait RtcEndpoint: PeerAcceptor {
     }
 }
 
+#[cfg(test)]
+mod interop;
 #[cfg(test)]
 mod tests;
