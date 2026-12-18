@@ -262,6 +262,65 @@ async fn shared_transfer_with_ten_pending_offers_measures_queue_depths() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "measure concurrent ingress on one shared port across eight sessions"]
+async fn shared_listener_receives_seven_concurrent_torrents() {
+    use crate::webtorrent::Shared;
+    use futures::future::join_all;
+
+    let wire = Wire::new(None);
+    let home = TempDir::new().unwrap();
+    let receiver = session(&home, &wire, 1, Mode::Shared).await;
+    let mut sources = Vec::new();
+    for id in 2..=8 {
+        let dir = TempDir::new().unwrap();
+        let seed = session(&dir, &wire, id, Mode::Shared).await;
+        let transfer = Transfer::new(&format!("concurrent_{id}"), &seed, &receiver).await;
+        sources.push((dir, seed, transfer));
+    }
+    let sample = Shared::measure_ingress(async {
+        let endpoint = receiver.rtc.as_ref().unwrap();
+        let id = rtc_peer_id(receiver.identity().peer_id);
+        endpoint
+            .prepare(sources[0].2.seed.info_hash(), id)
+            .await
+            .unwrap();
+    })
+    .await;
+    let receive = async |seed: &Session, transfer: &Transfer| {
+        exchange(seed, &receiver, transfer.seed.info_hash(), false, None)
+            .await
+            .unwrap();
+        transfer.verify().await;
+    };
+    join_all(sources.iter().map(|(_, s, t)| receive(s, t))).await;
+    let ports: HashSet<_> = wire
+        .sent
+        .lock()
+        .iter()
+        .filter_map(|&(addr, kind)| (kind == 23).then_some(addr))
+        .collect();
+    assert_eq!(ports.len(), 8);
+    assert!(ports.contains(&receiver.listen_addr().unwrap()));
+    let per_poll = sample.per_poll.load(Relaxed);
+    assert!((1..=64).contains(&per_poll));
+    eprintln!(
+        "verified {} bytes, peak per poll {per_poll}/64, regular {}/4096, setup {}/256, strangers {}/256, peer {}/64",
+        sources
+            .iter()
+            .map(|(_, _, t)| t.expected.len())
+            .sum::<usize>(),
+        sample.regular.load(Relaxed),
+        sample.setup.load(Relaxed),
+        sample.strangers.load(Relaxed),
+        sample.peer.load(Relaxed),
+    );
+    for (_, seed, _) in &sources {
+        seed.stop().await;
+    }
+    receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn download_survives_unmatched_packets_on_the_shared_listener() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let mut wire = Wire::new(None);
