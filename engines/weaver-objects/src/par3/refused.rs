@@ -115,6 +115,7 @@ impl Par3 {
     // Only the refused ranges are walked, each to the blocks it touches.
     pub(super) fn count_refused(&mut self, sets: &Arc<Vec<Par3Set>>) {
         self.cohorts = sets.iter().map(cohorts).max().unwrap_or(1);
+        self.binding.recount = false;
         if self.shown.refusals.is_empty() {
             self.refused_blocks = 0;
             self.refused_rows = 0;
