@@ -473,3 +473,4 @@ lto = false
 par2-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/par2-rs" }
 par3-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/par3-rs" }
 blake3-scryer-media = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/blake3-scryer-media" }
+reedsolomon-rs = { path = "../../../rarpar/.worktrees/blake3-index-any-set/crates/reedsolomon-rs" }

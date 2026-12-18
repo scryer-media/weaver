@@ -3821,7 +3821,7 @@ dependencies = [
  "md-5",
  "memmap2",
  "rayon",
- "reedsolomon-rs 0.6.1",
+ "reedsolomon-rs",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3837,7 +3837,7 @@ dependencies = [
  "hostmem-scryer-media",
  "libc",
  "rayon",
- "reedsolomon-rs 0.6.1",
+ "reedsolomon-rs",
  "thiserror 2.0.21",
  "tracing",
  "unicode-normalization",
@@ -4477,16 +4477,6 @@ dependencies = [
 [[package]]
 name = "reedsolomon-rs"
 version = "0.6.1"
-dependencies = [
- "memmap2",
- "rayon",
-]
-
-[[package]]
-name = "reedsolomon-rs"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "189996b630c5c9ee71eec3bc9518809973f062f51a4a0a7acee699cb0014c71d"
 dependencies = [
  "memmap2",
  "rayon",
@@ -6407,7 +6397,7 @@ dependencies = [
  "memchr",
  "ppmd-turbo",
  "rayon",
- "reedsolomon-rs 0.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "reedsolomon-rs",
  "rmp-serde",
  "serde",
  "sha2",
@@ -6906,7 +6896,7 @@ dependencies = [
  "par2-rs",
  "par3-rs",
  "rayon",
- "reedsolomon-rs 0.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "reedsolomon-rs",
  "serde",
  "serde_json",
  "tempfile",
@@ -6953,7 +6943,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "rcgen",
- "reedsolomon-rs 0.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "reedsolomon-rs",
  "regex",
  "reqwest",
  "rmp-serde",
@@ -7333,7 +7323,7 @@ dependencies = [
  "quick-xml",
  "rayon",
  "rcgen",
- "reedsolomon-rs 0.6.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "reedsolomon-rs",
  "regex",
  "reqwest",
  "rmp-serde",
