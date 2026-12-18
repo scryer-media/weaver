@@ -538,7 +538,7 @@ mod tests {
 
     // RFC 4035, rfc4035.txt lines 2285-2290: x.w.example MX 1 xx.example.
     // These replies are hand-built wire encodings of that example. Malformed
-    // variants deliberately alter its framing, as required by WP1.
+    // variants deliberately alter its framing.
     fn query() -> Query {
         Query {
             name: Name::from_text("x.w.example.").unwrap(),
