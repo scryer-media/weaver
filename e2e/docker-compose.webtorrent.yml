@@ -12,7 +12,8 @@ networks:
 # The Node 24 image has /test as its npm project. The fixture uses WebTorrent
 # 3.0.21, its node-datachannel N-API build and bittorrent-tracker 11.2.3.
 # The qBittorrent image provides qbittorrent-nox 5.3.1 on PATH, built with
-# WebTorrent-enabled libtorrent 2.1.3. Both need sh, mkfifo and sha256sum.
+# WebTorrent-enabled libtorrent 2.1.3. Both need sh, mkfifo and sha256sum;
+# the qBittorrent image also needs grep.
 # No peer receives a host data directory or a published port.
 x-node: &node
   image: ${E2E_WEBTORRENT_IMAGE:-localhost/wt191-webtorrent:3.0.21}

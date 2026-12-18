@@ -13,11 +13,52 @@ import (
 	"strings"
 )
 
-// The tracker records wire announces, not disconnects reported as stops.
+// webTorrentRoles is every container of the WebTorrent swarm in address
+// order: role i is at webTorrentIP(i) in docker-compose.webtorrent.yml and in
+// services/webtorrent/tracker.mjs.
+var webTorrentRoles = []string{"weaver", "tracker", "js-seed", "qbt-fetch", "qbt-seed", "js-fetch"}
+
+// The swarm's tracker and STUN responder, both in the tracker container.
+const (
+	webTorrentAnnounce = "ws://192.88.99.3:9367/announce"
+	webTorrentSTUN     = "192.88.99.3:3478"
+)
+
+func webTorrentIP(i int) string { return fmt.Sprintf("192.88.99.%d", i+2) }
+
+func webTorrentService(role string) string {
+	if role == "weaver" {
+		return svcWeaver
+	}
+	return "wt-" + role
+}
+
+// webTorrentSettings is Weaver's torrent settings for the swarm: WebRTC on
+// with the swarm's STUN responder, and no discovery but the tracker.
+func webTorrentSettings() map[string]any {
+	return map[string]any{
+		"enabled": true, "dht": false, "pex": false, "lsd": false, "upnp": false,
+		"webrtc": true, "stunServer": webTorrentSTUN, "peerUtp": false, "peerTcp": true, "sslEnabled": false,
+	}
+}
+
+// announceCounters is what one announce reported.
+type announceCounters struct{ Left, Downloaded, Uploaded int64 }
+
+// webTorrentPeer is what the tracker received from one container for one
+// torrent. It counts wire messages only, not the stops the tracker library
+// makes up when a socket closes. Started, Completed and Stopped are the
+// counters of the last announce with that event.
 type webTorrentPeer struct {
-	Starts, Completions, Stops, Offers, Answers int
-	Initial, Left, Downloaded, Uploaded         int64
-	WrongIdentity, BadSequence, Closed          bool
+	Starts, Completions, Stops, Offers, Answers, Scrapes int
+	Started, Completed, Stopped                          *announceCounters
+	PeerID                                               string
+	WrongIdentity, BadSequence, Closed                   bool
+}
+
+// reported is whether a held the counters given.
+func reported(a *announceCounters, left, downloaded, uploaded int64) bool {
+	return a != nil && *a == announceCounters{Left: left, Downloaded: downloaded, Uploaded: uploaded}
 }
 
 type webTorrentProof struct {
@@ -34,10 +75,15 @@ func (p webTorrentProof) verify() error {
 		return errors.New("missing seed departure or recipient completion")
 	case seed.Answers == 0 || w.Offers == 0 || w.Answers == 0 || fetch.Offers == 0:
 		return errors.New("missing WebRTC signalling on a transfer")
-	case w.BadSequence || w.WrongIdentity || w.Starts != 1 || w.Completions != 1 || w.Stops != 1:
-		return fmt.Errorf("unexpected Weaver identity or event count: %+v", w)
-	case p.Size <= 0 || w.Initial != p.Size || w.Left != 0 || w.Downloaded != p.Size || w.Uploaded != p.Size:
-		return fmt.Errorf("incorrect Weaver announce accounting for %d bytes: %+v", p.Size, w)
+	case w.BadSequence || w.WrongIdentity || w.PeerID == "" || w.Scrapes != 0 ||
+		w.Starts != 1 || w.Completions != 1 || w.Stops != 1:
+		return fmt.Errorf("unexpected Weaver identity, scrape or event count: %+v", w)
+	// Weaver starts empty, completes before the recipient joins, and
+	// uploads one copy to the recipient before it is removed.
+	case p.Size <= 0 || !reported(w.Started, p.Size, 0, 0) || !reported(w.Completed, 0, p.Size, 0) ||
+		!reported(w.Stopped, 0, p.Size, p.Size):
+		return fmt.Errorf("incorrect Weaver announce accounting for %d bytes: started %+v completed %+v stopped %+v",
+			p.Size, w.Started, w.Completed, w.Stopped)
 	case p.Received < p.Size || p.Sent < p.Size:
 		return errors.New("WebRTC stream counters do not cover both transfers")
 	case p.Expected == "" || p.WeaverSHA256 != p.Expected || p.RecipientSHA256 != p.Expected:
@@ -55,7 +101,7 @@ type webTorrentRig struct {
 // RunWebTorrent swaps two independent implementations between transfers.
 // Only the originating client gets payload bytes. The final downloader is
 // started after that container exits, so it can only get pieces from Weaver.
-func RunWebTorrent(ctx context.Context, cfg Config, streamBytes func() (received, sent int64, err error)) error {
+func RunWebTorrent(ctx context.Context, cfg Config, streamBytes func() (received, sent int64, err error)) (err error) {
 	r := &webTorrentRig{swarm: &swarm{cfg: cfg}, ids: map[string]string{}, streamBytes: streamBytes}
 	if err := r.checkNetwork(ctx); err != nil {
 		return err
@@ -63,14 +109,20 @@ func RunWebTorrent(ctx context.Context, cfg Config, streamBytes func() (received
 	if err := r.ready(ctx, "tracker", "-f", "/tmp/current"); err != nil {
 		return err
 	}
-	r.w = &weaver{api: cfg.Weaver, ctr: r.ids["weaver"]}
-	if err := r.w.settings(map[string]any{
-		"enabled": true, "dht": false, "pex": false, "lsd": false, "upnp": false,
-		"webrtc": true, "stunServer": "192.88.99.3:3478", "peerUtp": false, "peerTcp": true, "sslEnabled": false,
-	}); err != nil {
+	out := filepath.Join(cfg.Out, "webtorrent")
+	if err := os.MkdirAll(out, 0755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.Out, "webtorrent"), 0755); err != nil {
+	// Everything the tracker received, kept whatever the outcome.
+	defer func() {
+		raw, e := execIn(context.WithoutCancel(ctx), r.ids["tracker"], nil, "cat", "/tmp/current")
+		if e == nil {
+			e = os.WriteFile(filepath.Join(out, "tracker.json"), raw, 0644)
+		}
+		err = errors.Join(err, e)
+	}()
+	r.w = &weaver{api: cfg.Weaver, ctr: r.ids["weaver"]}
+	if err := r.w.settings(webTorrentSettings()); err != nil {
 		return err
 	}
 	if err := r.relay(ctx, "js-seed", "qbt-fetch"); err != nil {
@@ -84,11 +136,8 @@ func RunWebTorrent(ctx context.Context, cfg Config, streamBytes func() (received
 
 func (r *webTorrentRig) checkNetwork(ctx context.Context) error {
 	var bridge string
-	for i, role := range []string{"weaver", "tracker", "js-seed", "qbt-fetch", "qbt-seed", "js-fetch"} {
-		service := "wt-" + role
-		if role == "weaver" {
-			service = svcWeaver
-		}
+	for i, role := range webTorrentRoles {
+		service := webTorrentService(role)
 		id, err := r.cfg.Host.ContainerID(service)
 		if err != nil {
 			return err
@@ -98,7 +147,7 @@ func (r *webTorrentRig) checkNetwork(ctx context.Context) error {
 			return err
 		}
 		name, ip, ok := networkNamed(nets, "wt")
-		if !ok || ip != fmt.Sprintf("192.88.99.%d", i+2) || (i > 0 && (name != bridge || len(nets) != 1)) {
+		if !ok || ip != webTorrentIP(i) || (i > 0 && (name != bridge || len(nets) != 1)) {
 			return fmt.Errorf("%s is not on the expected isolated swarm network", service)
 		}
 		bridge = name
@@ -177,6 +226,10 @@ func (r *webTorrentRig) observe(ctx context.Context, p *webTorrentProof, role, e
 		if err := json.Unmarshal(raw, &all); err != nil {
 			return false, "", settled(err)
 		}
+		// tracker.mjs files a scrape that names no torrent under "*".
+		if n := all["*"]["weaver"].Scrapes; n > 0 {
+			return false, "", settled(fmt.Errorf("Weaver sent %d scrapes that name no torrent", n))
+		}
 		p.Events = all[p.InfoHash]
 		peer := p.Events[role]
 		if ready(peer) {
@@ -192,7 +245,7 @@ func (r *webTorrentRig) observe(ctx context.Context, p *webTorrentProof, role, e
 func (r *webTorrentRig) relay(ctx context.Context, seed, recipient string) (err error) {
 	name := "from-" + seed + ".bin"
 	f, err := Build(filepath.Join(r.cfg.RunDir, seed), Spec{Name: name, Seed: seed, Piece: 64 << 10, Format: V1,
-		Files: []FileSpec{{Path: name, Size: 4<<20 + 119}}, Announce: "ws://192.88.99.3:9367/announce"})
+		Files: []FileSpec{{Path: name, Size: 4<<20 + 119}}, Announce: webTorrentAnnounce})
 	if err != nil {
 		return err
 	}

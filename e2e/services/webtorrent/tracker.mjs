@@ -3,13 +3,15 @@
 // including stops, which the library also synthesizes on disconnect.
 import { createSocket } from "node:dgram";
 import { renameSync, writeFileSync } from "node:fs";
-import Tracker from "bittorrent-tracker/server";
+// By file: the package's export map need not list its server.
+import Tracker from "/test/node_modules/bittorrent-tracker/server.js";
 
 const host = "192.88.99.3";
 const roles = new Map(["weaver", "tracker", "js-seed", "qbt-fetch", "qbt-seed", "js-fetch"]
   .map((role, i) => ["192.88.99." + (i + 2), role]));
 const tracker = new Tracker({ http: false, udp: false, stats: false, ws: true });
 const swarms = {};
+const hex = (s) => Buffer.from(s, "latin1").toString("hex");
 function publish() {
   writeFileSync("/tmp/current.new", JSON.stringify(swarms));
   renameSync("/tmp/current.new", "/tmp/current");
@@ -18,22 +20,33 @@ tracker.ws.on("connection", (socket, req) => {
   const role = roles.get(req.socket.remoteAddress);
   if (!role) throw Error("foreign peer");
   const joined = new Set();
+  const record = (hash) => ((swarms[hash] ??= {})[role] ??=
+    { starts: 0, completions: 0, stops: 0, offers: 0, answers: 0, scrapes: 0 });
   socket.on("message", (data) => {
     const p = JSON.parse(data);
+    if (p.action === "scrape") {
+      // A scrape that names no torrent is filed under "*".
+      const hashes = [].concat(p.info_hash ?? []).filter((h) => h?.length === 20).map(hex);
+      for (const hash of hashes.length ? hashes : ["*"]) record(hash).scrapes++;
+      publish();
+      return;
+    }
     if (p.action !== "announce" || p.info_hash?.length !== 20) return;
-    const hash = Buffer.from(p.info_hash, "latin1").toString("hex");
-    const swarm = swarms[hash] ??= {};
-    const r = swarm[role] ??= { starts: 0, completions: 0, stops: 0, offers: 0, answers: 0 };
+    const r = record(hex(p.info_hash));
     joined.add(r);
     if (role === "weaver") {
-      if (!p.peer_id?.startsWith("-WV")) r.wrongIdentity = true;
+      // One peer id, under Weaver's own prefix, from add to remove.
+      const id = typeof p.peer_id === "string" ? p.peer_id : "";
+      r.peerId ??= hex(id);
+      if (!id.startsWith("-WV") || hex(id) !== r.peerId) r.wrongIdentity = true;
       if ((!r.starts && p.event !== "started") || r.stops ||
           (p.event === "completed" && p.left !== 0) ||
           (p.event === "stopped" && !r.completions)) r.badSequence = true;
     }
-    if (p.event === "started") { r.starts++; r.initial = p.left; }
-    if (p.event === "completed") { r.completions++; r.left = p.left; r.downloaded = p.downloaded; }
-    if (p.event === "stopped") { r.stops++; r.uploaded = p.uploaded; }
+    const counters = { left: p.left, downloaded: p.downloaded, uploaded: p.uploaded };
+    if (p.event === "started") { r.starts++; r.started = counters; }
+    if (p.event === "completed") { r.completions++; r.completed = counters; }
+    if (p.event === "stopped") { r.stops++; r.stopped = counters; }
     if (p.answer) r.answers++;
     r.offers += p.offers?.length ?? 0;
     publish();

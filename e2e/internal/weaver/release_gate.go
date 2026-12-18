@@ -1089,7 +1089,9 @@ func (phase *weaverReleasePhase) env() map[string]string {
 			files = append(files, filepath.Join(e2eDir(), file))
 		}
 		env["COMPOSE_FILE"] = composeutil.ComposeFileValue(append(files, phase.ComposeOverride)...)
-		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" {
+		// The WebTorrent override also names its bridge and Weaver's
+		// bootstrap hosts, which a move would rewrite away.
+		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" && phase.Flow != webTorrentFlow {
 			// The override is the subnet alone, so stack-up may move it.
 			env[stackNetworkOverrideEnv] = phase.ComposeOverride
 		}

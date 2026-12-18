@@ -11,9 +11,14 @@ const client = new WebTorrent({
     getAnnounceOpts: () => ({ numwant: 1 }),
   },
 });
-client.on("error", () => process.exit(2));
+// Each failure exits with its own code and names its cause in the compose log.
+const fail = (code) => (cause) => {
+  console.error(cause);
+  process.exit(code);
+};
+client.on("error", fail(2));
 const torrent = client.add(readFileSync("/tmp/fixture.torrent"), { path: "/tmp/data" });
-torrent.on("error", () => process.exit(3));
+torrent.on("error", fail(3));
 torrent.on("wire", (wire) => {
-  if (wire.type !== "webrtc") process.exit(4);
+  if (wire.type !== "webrtc") fail(4)(`peer ${wire.remoteAddress} over ${wire.type}, not WebRTC`);
 });

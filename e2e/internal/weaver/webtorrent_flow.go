@@ -42,8 +42,14 @@ func prepareWebTorrentFlow(phase *weaverReleasePhase) error {
 			return fmt.Errorf("webtorrent needs local image %s (%s, set %s)", image, item.needs, item.key)
 		}
 	}
-	// As in swarm-public, keep the internal bridge's name project-specific
-	// and keep bootstrap DNS local even before applying torrent settings.
+	return writeWebTorrentFlowOverride(phase)
+}
+
+// writeWebTorrentFlowOverride adds to the phase's network override, as
+// swarm-public does: a project-specific name for the internal bridge, and
+// Weaver's built-in DHT bootstrap names on its own loopback, so nothing it
+// resolves before the flow's settings apply leaves the host.
+func writeWebTorrentFlowOverride(phase *weaverReleasePhase) error {
 	var hosts strings.Builder
 	for _, name := range torrentDHTBootstrapNames {
 		fmt.Fprintf(&hosts, "      - %q\n", name+":127.0.0.1")
