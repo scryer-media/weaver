@@ -825,6 +825,8 @@ impl NamespaceWriter {
     // (`NamespaceWriter::feed`). Whatever no such feed takes is dropped at
     // `hashed_arrival_done`.
     pub fn hashed_arrival(&mut self, member: MemberId, hashes: crate::pipeline::ArticleHashes) {
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        HASHED_ARRIVALS.with(|count| count.set(count.get() + usize::from(!hashes.is_empty())));
         self.hashed = (!hashes.is_empty()).then_some(HashedArrival { member, hashes });
     }
 
@@ -6016,4 +6018,15 @@ pub mod hooks {
             });
         }
     }
+}
+
+// Articles that reached the root with hashed results, on this thread.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+thread_local! {
+    static HASHED_ARRIVALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+pub(in crate::pipeline) fn hashed_arrivals() -> usize {
+    HASHED_ARRIVALS.with(std::cell::Cell::get)
 }

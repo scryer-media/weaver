@@ -106,54 +106,113 @@ pub async fn deliver_declared(
     expected_file_crc: Option<u32>,
     truncation_suspected: bool,
 ) {
+    let result = article(
+        pipeline,
+        file_id,
+        (number, offset, bytes),
+        status,
+        declared_size,
+        expected_file_crc,
+        truncation_suspected,
+    );
+    let source = SegmentSource {
+        servers: PoolServers::stamped(
+            pipeline.pool_generation,
+            source_server_idx,
+            weaver_nntp::ServerSet::EMPTY,
+        ),
+    };
+    pipeline.handle_decode_success(result, source).await;
+}
+
+// The same article, with what the sets' hashers made of it as it was
+// decoded.
+pub async fn deliver_hashed(
+    pipeline: &mut Pipeline,
+    file_id: NzbFileId,
+    (number, offset, bytes): (u32, u64, &[u8]),
+    valid: bool,
+    hashed: crate::pipeline::ArticleHashes,
+) {
+    let status = if valid {
+        weaver_yenc::CrcVerification::Verified
+    } else {
+        weaver_yenc::CrcVerification::Mismatch
+    };
+    let file_size = pipeline.jobs.get(&file_id.job_id).map_or(0, |state| {
+        state.spec.files[file_id.file_index as usize].segments.len() as u64 * 4
+    });
+    let mut result = article(
+        pipeline,
+        file_id,
+        (number, offset, bytes),
+        status,
+        file_size,
+        None,
+        false,
+    );
+    result.hashed = hashed;
+    let source = SegmentSource {
+        servers: PoolServers::stamped(
+            pipeline.pool_generation,
+            None,
+            weaver_nntp::ServerSet::EMPTY,
+        ),
+    };
+    pipeline.handle_decode_success(result, source).await;
+}
+
+// Hashed results handed on to the graph on this thread.
+pub fn hashed_arrivals() -> usize {
+    crate::pipeline::graph::namespace::hashed_arrivals()
+}
+
+fn article(
+    pipeline: &Pipeline,
+    file_id: NzbFileId,
+    (number, offset, bytes): (u32, u64, &[u8]),
+    status: weaver_yenc::CrcVerification,
+    declared_size: u64,
+    expected_file_crc: Option<u32>,
+    truncation_suspected: bool,
+) -> DecodeResult {
     let len = bytes.len() as u64;
     let yenc_name = pipeline.jobs.get(&file_id.job_id).map_or_default(|state| {
         state.spec.files[file_id.file_index as usize]
             .filename
             .clone()
     });
-    pipeline
-        .handle_decode_success(
-            DecodeResult {
-                segment_id: SegmentId {
-                    file_id,
-                    segment_number: number,
-                },
-                raw_size: len,
-                encoding: SegmentEncoding::Yenc,
-                // Consistently wrong part, count and end must never override
-                // usable begin plus actual bytes, even after the old threshold.
-                yenc_layout: YencLayoutAssertions {
-                    file_size: declared_size,
-                    part: Some(99),
-                    total: Some(402),
-                    begin: Some(offset + 1),
-                    end: None,
-                },
-                crc_valid: status != weaver_yenc::CrcVerification::Mismatch,
-                part_crc_verified: status == weaver_yenc::CrcVerification::Verified,
-                part_crc: par2_rs::checksum::crc32(bytes),
-                truncation_suspected,
-                expected_file_crc,
-                data: DecodedChunk::from(bytes.to_vec()),
-                yenc_name,
-                checkpoint_plan: weaver_yenc::CheckpointPlan::None,
-                segments: vec![weaver_yenc::Segment {
-                    file_offset: offset,
-                    len,
-                    crc32: par2_rs::checksum::crc32(bytes),
-                }],
-                hashed: Default::default(),
-            },
-            SegmentSource {
-                servers: PoolServers::stamped(
-                    pipeline.pool_generation,
-                    source_server_idx,
-                    weaver_nntp::ServerSet::EMPTY,
-                ),
-            },
-        )
-        .await;
+    DecodeResult {
+        segment_id: SegmentId {
+            file_id,
+            segment_number: number,
+        },
+        raw_size: len,
+        encoding: SegmentEncoding::Yenc,
+        // Consistently wrong part, count and end must never override
+        // usable begin plus actual bytes, even after the old threshold.
+        yenc_layout: YencLayoutAssertions {
+            file_size: declared_size,
+            part: Some(99),
+            total: Some(402),
+            begin: Some(offset + 1),
+            end: None,
+        },
+        crc_valid: status != weaver_yenc::CrcVerification::Mismatch,
+        part_crc_verified: status == weaver_yenc::CrcVerification::Verified,
+        part_crc: par2_rs::checksum::crc32(bytes),
+        truncation_suspected,
+        expected_file_crc,
+        data: DecodedChunk::from(bytes.to_vec()),
+        yenc_name,
+        checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+        segments: vec![weaver_yenc::Segment {
+            file_offset: offset,
+            len,
+            crc32: par2_rs::checksum::crc32(bytes),
+        }],
+        hashed: Default::default(),
+    }
 }
 
 // An article whose `=ypart begin=` could not be read: intact bytes with no

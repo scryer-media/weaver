@@ -977,3 +977,38 @@ async fn an_article_held_across_two_restarts_keeps_its_checkpoint_row() {
     assert_eq!(asked, std::collections::HashSet::from([head]));
     assert_eq!(std::fs::read(&spool).unwrap(), b"tail");
 }
+
+// What the sets' hashers made of an article as it was decoded.
+fn hashes(offset: u64, len: u64) -> weaver_server_pipeline::pipeline::ArticleHashes {
+    weaver_server_pipeline::pipeline::ArticleHashes {
+        offset,
+        len,
+        results: vec![(
+            weaver_graph::NodeId(1),
+            weaver_graph::MemberId(0),
+            weaver_graph::ByteRange::at(offset, len),
+            weaver_graph::Hashed::empty(),
+        )],
+    }
+}
+
+// An article's hashes go on with its bytes only when they are placed fresh
+// where they were hashed: not for damaged bytes that stand, and not for
+// bytes placed at another offset than the one hashed.
+#[tokio::test]
+async fn hashes_go_on_only_with_bytes_placed_fresh_where_they_were_hashed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, file_id, path) = setup(&temp, 40230, &[8, 8, 8]).await;
+    let committed =
+        |pipeline: &Pipeline| metrics(pipeline).segments_committed.load(Ordering::Relaxed);
+    let before = hashed_arrivals();
+    deliver_hashed(&mut pipeline, file_id, (0, 0, b"good"), true, hashes(0, 4)).await;
+    assert_eq!((committed(&pipeline), hashed_arrivals() - before), (1, 1));
+    // Hashed as if it sat one byte further on.
+    deliver_hashed(&mut pipeline, file_id, (1, 4, b"next"), true, hashes(5, 4)).await;
+    assert_eq!((committed(&pipeline), hashed_arrivals() - before), (2, 1));
+    // Damaged, and no other server to ask: the bytes stand as damage.
+    deliver_hashed(&mut pipeline, file_id, (2, 8, b"bad!"), false, hashes(8, 4)).await;
+    assert_eq!((committed(&pipeline), hashed_arrivals() - before), (3, 1));
+    assert_eq!(std::fs::read(path).unwrap(), b"goodnextbad!");
+}
