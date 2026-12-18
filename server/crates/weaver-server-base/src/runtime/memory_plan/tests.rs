@@ -220,6 +220,30 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
     }
 }
 
+#[test]
+fn webrtc_capacity_is_included_once_across_all_routes() {
+    for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let plan = HardwareProfile::recommended(&pod).tuning(&pod).memory_plan;
+        let other = plan.decode_backlog_bytes
+            + plan.waiting_for_disk_bytes
+            + plan.holds_resident_bytes
+            + plan.nntp_read_bytes;
+        assert!(
+            plan.counted_bytes() > other,
+            "missing WebRTC allowance for {mib} MiB"
+        );
+        assert_eq!(plan.counted_bytes() - other, plan.webrtc.bytes());
+        assert!(plan.webrtc.bytes() <= (mib / 16 + 8) * MIB);
+        assert_eq!(plan.webrtc.handshakes, cores * (2 << 20));
+        assert!(plan.webrtc.window >= plan.webrtc.handshakes);
+        assert_eq!(
+            plan.webrtc,
+            HardwareProfile::Efficient.tuning(&pod).memory_plan.webrtc
+        );
+    }
+}
+
 // The plan counts the holds' resident limit the pipeline derives, and the
 // NNTP budget the engine sizes from the same memory.
 #[test]

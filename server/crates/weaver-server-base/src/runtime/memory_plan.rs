@@ -12,7 +12,7 @@
 //
 // The limits already sized as a share of memory are counted as they are:
 // the decode backlog, the decoded bytes waiting for disk, the holds kept
-// resident and the NNTP read buffers. The profile's fixed sizes give way:
+// resident, the NNTP read buffers and WebRTC. The profile's fixed sizes give way:
 // the archive decoding allowance, its window, and each repair's workspace.
 // When the whole asks for more than half, those three shrink by one factor,
 // never below their floors and never above what the profile names. Where
@@ -82,6 +82,46 @@ pub struct Asked {
     pub holds_cap_bytes: Option<u64>,
 }
 
+// Sized once from the machine, independent of scheduled changes to the
+// extraction profile. Live peers can keep advertised credit across a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebRtcPlan {
+    pub packets: usize,
+    pub window: usize,
+    pub handshakes: usize,
+    pub signalling: usize,
+}
+
+impl WebRtcPlan {
+    fn fit(memory: u64, cores: usize) -> Self {
+        // At full size the classes take 8 + 2*64 + 16 + 16 MiB. Plan
+        // another half send window for descriptors and 1 MiB per exit
+        // for the port gates, channels and driver bookkeeping. Scale the
+        // variable part to at most one sixteenth of effective memory.
+        // On small hosts leave the first GiB for the fixed extraction
+        // and repair floors before sharing the remaining space.
+        let pool = (memory / 16).min(memory.saturating_sub(1024 * MIB) / 14);
+        let unit = (pool / 25).clamp(MIB, 8 * MIB) as usize;
+        let max_window = if cfg!(target_os = "android") { 48 } else { 64 };
+        // 32 simultaneous 64 KiB setups per effective core, up to 256.
+        let setups = (unit / (32 << 10)).min(cores.clamp(1, 8) * 32);
+        Self {
+            packets: unit,
+            window: (8 * unit).min(max_window << 20),
+            handshakes: setups << 16,
+            signalling: 2 * unit,
+        }
+    }
+
+    pub fn bytes(self) -> u64 {
+        // Reserve the full setup class even where fewer CPU slots are
+        // admitted. Archive allowances must not vary with thread count.
+        let setups = 2 * self.packets;
+        8 * MIB
+            + (self.packets + setups + self.signalling + self.window * 2 + self.window / 2) as u64
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryPlan {
     // The memory the process may use.
@@ -91,6 +131,7 @@ pub struct MemoryPlan {
     pub waiting_for_disk_bytes: u64,
     pub holds_resident_bytes: u64,
     pub nntp_read_bytes: u64,
+    pub webrtc: WebRtcPlan,
     // Fitted.
     pub archive_bytes: u64,
     pub window_bytes: u64,
@@ -145,6 +186,10 @@ impl MemoryPlan {
                     .cgroup_limit
                     .unwrap_or(probe.memory.available_bytes),
             ),
+            webrtc: WebRtcPlan::fit(
+                memory_bytes,
+                super::hardware_profile::HardwareProfile::effective_cores(probe),
+            ),
             archive_bytes: asked.archive_bytes,
             window_bytes: asked.window_bytes.min(asked.archive_bytes),
             repair_bytes: asked.repair_bytes,
@@ -182,6 +227,7 @@ impl MemoryPlan {
             .saturating_add(self.waiting_for_disk_bytes)
             .saturating_add(self.holds_resident_bytes)
             .saturating_add(self.nntp_read_bytes)
+            .saturating_add(self.webrtc.bytes())
     }
 
     // What the fitted limits claim: the archive decoding pool, and every
