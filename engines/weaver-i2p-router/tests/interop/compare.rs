@@ -166,13 +166,14 @@ async fn transfer(
 enum Echo {
     Java,
     East,
+    Matched,
     EastViaJava,
 }
 
 async fn receiver(endpoint: Echo) -> (Helper, String, DestHash) {
     let role = match endpoint {
         Echo::Java => "receiver",
-        Echo::East => "east",
+        Echo::East | Echo::Matched => "east",
         Echo::EastViaJava => "transit",
     };
     let mut peer = Helper::new("compare.py", role);
@@ -211,6 +212,7 @@ async fn compare(
 ) {
     let endpoint = match echo {
         Echo::EastViaJava => "east_via_java",
+        Echo::Matched => "east_matched",
         Echo::East => "east",
         Echo::Java => "java",
     };
@@ -257,6 +259,8 @@ async fn compare(
         }
         let action = if role == "java" {
             "java-origin"
+        } else if matches!(echo, Echo::Matched) {
+            "matched-origin"
         } else {
             "origin"
         };
@@ -293,15 +297,22 @@ fn private_all_origins() {
     run_comparison(Echo::East);
 }
 
+#[test]
+#[ignore = "two common i2pd relays, separate echo destination on isolated network 77"]
+fn private_matched_i2pd() {
+    run_comparison(Echo::Matched);
+}
+
 fn run_comparison(echo: Echo) {
     assert_eq!(NETWORK, 77);
     let count = std::env::var("WEAVER_I2P_COMPARE_WAVES")
         .map(|value| value.parse::<usize>().unwrap())
         .unwrap_or(1024);
     assert!((1..=65536 - WARMUP).contains(&count));
-    multi::observe_driver(
+    multi::observe_peers(
         None,
         crate::udp::fixture::Carrier::Sidecar,
+        |name| !matches!(echo, Echo::Matched) || matches!(name, "west" | "north"),
         |handle, status| compare(handle, count, echo, status),
     );
 }

@@ -26,6 +26,9 @@ def command(pipe, action):
         args.extend([lab.HOPS["east"], lab.router_key((lab.STATE / "java.dat").read_bytes())])
     elif action == "east":
         args.append(lab.HOPS["east"])
+    elif action == "matched-origin":
+        args.append(",".join(lab.router_key((lab.STATE / f"{name}.dat").read_bytes())
+                             for name in ("west", "north")))
     return args
 
 
@@ -129,6 +132,7 @@ def checked(action):
         required = ("pipe", *peers)
     else:
         required = {"origin": ("pipe", "i2pd"), "java-origin": ("pipe", "java"),
+                    "matched-origin": ("pipe", "i2pd", "west", "north"),
                     "i2pd": ("i2pd",), "java": ("java",), "weaver": ()}[action]
     identities = {}
     for name in required:
@@ -139,7 +143,7 @@ def checked(action):
 
 
 if __name__ == "__main__":
-    sessions = ("origin", "java-origin", "receiver", "transit", "east")
+    sessions = ("origin", "java-origin", "matched-origin", "receiver", "transit", "east")
     if len(sys.argv) != 2 or sys.argv[1] not in (*sessions, "check", "i2pd", "java", "weaver", "smoke"):
         sys.exit("Invalid comparison action")
     action = sys.argv[1]

@@ -158,7 +158,16 @@ pub(crate) fn observe_driver<F: Future<Output = ()>>(
     carrier: crate::udp::fixture::Carrier,
     run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
 ) {
-    let routers: Vec<_> = fixtures().collect();
+    observe_peers(mtu, carrier, |_| true, run_case)
+}
+
+pub(crate) fn observe_peers<F: Future<Output = ()>>(
+    mtu: Option<u16>,
+    carrier: crate::udp::fixture::Carrier,
+    include: impl Fn(&str) -> bool,
+    run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
+) {
+    let routers: Vec<_> = fixtures().filter(|(name, ..)| include(name)).collect();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

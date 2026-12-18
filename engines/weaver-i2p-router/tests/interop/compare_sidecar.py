@@ -108,7 +108,7 @@ def origin():
     destination(remote)
     waves = count(line(sys.stdin.buffer))
     with closing(sam(host)) as control, closing(sam(host)) as stream:
-        handle = session(control, 2)
+        handle = session(control, 2, sys.argv[2] if sys.argv[1] == "matched-origin" else None)
         request(stream, b"STREAM CONNECT " + handle + b" SILENT=false DESTINATION=" + remote,
                 b"STREAM STATUS")
         print("+", end="", flush=True)
@@ -136,6 +136,6 @@ require(len(rows) == 1 and rows[0][1:3] == ["00004C0A", "00000000"]
         and rows[0][7] == "0000FCFF", "expected only the isolated multi-hop lab route")
 try:
     {"receiver": receiver, "transit": receiver, "east": receiver,
-     "origin": origin, "java-origin": origin}[sys.argv[1]]()
+     "origin": origin, "java-origin": origin, "matched-origin": origin}[sys.argv[1]]()
 except KeyboardInterrupt:
     pass
