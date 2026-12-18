@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use par2_rs::{Blake3Fed, Blake3FileLayout, Blake3Index, Blake3PositionalCheck, FileId};
+use par2_rs::{Blake3Fed, Blake3FileLayout, Blake3Index, Blake3Pin, Blake3PositionalCheck, FileId};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{ByteRange, Hashed, Hashing, MemberId, Segment, SliceVerdict};
 
@@ -185,7 +185,9 @@ impl RuledFacts {
 struct Checked {
     key: [u8; 16],
     file: FileId,
-    index: Arc<Blake3Index>,
+    // The index the check is of. A set read again holds an index of the
+    // same pin, and the check goes on.
+    pin: Blake3Pin,
     // `None` once dropped: for memory, or once every slice is ruled.
     check: Option<Blake3PositionalCheck>,
     hasher: Arc<Hasher>,
@@ -278,9 +280,7 @@ impl Hashers {
             .iter()
             .filter(|(member, checked)| {
                 wanted.get(member).is_none_or(|(key, file, index)| {
-                    checked.key != *key
-                        || checked.file != *file
-                        || !Arc::ptr_eq(&checked.index, index)
+                    checked.key != *key || checked.file != *file || checked.pin != index.pin()
                 })
             })
             .map(|(member, _)| *member)
@@ -310,7 +310,7 @@ impl Hashers {
                 Checked {
                     key,
                     file,
-                    index: Arc::clone(index),
+                    pin: index.pin(),
                     check: (!done).then_some(check),
                     hasher: Arc::new(Hasher {
                         layout,

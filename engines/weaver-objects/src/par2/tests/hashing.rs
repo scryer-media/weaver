@@ -283,3 +283,34 @@ fn hashed_rulings_match_the_readback() {
     assert_eq!(hashed, read);
     assert_eq!(hashed.2, body);
 }
+
+// More of a set arriving reads its index again: the member's check goes
+// on with what it ruled, and the version does not move.
+#[test]
+fn a_set_read_again_keeps_its_checks() {
+    let (body, files) = set(47);
+    let mut job = Job::new(Par2::new(OWN), OWN);
+    let (index, volumes) = files.split_first().expect("an index");
+    job.volume(&index.0, &index.1, ARTICLE, false);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    let version = job.object.hashing_version();
+    assert_ne!(version, 0);
+    let half = body.len() / ARTICLE / 2 * ARTICLE;
+    download(&mut job, member, &body[..half], &[], true);
+    let before = ruled(&mut job, member);
+    assert!(before.iter().any(Option::is_some));
+    for (name, bytes) in volumes {
+        job.volume(name, bytes, ARTICLE, false);
+    }
+    bind(&mut job);
+    assert_eq!(job.object.hashing_version(), version);
+    assert_eq!(ruled(&mut job, member), before);
+    for (index, bytes) in body[half..].chunks(ARTICLE).enumerate() {
+        article(&mut job, member, half + index * ARTICLE, bytes, true, false);
+    }
+    let slices = LENGTH.div_ceil(BLOCK as usize);
+    assert_eq!(ruled(&mut job, member), intact_but(slices, 0..0));
+    let repaired = repair(&mut job, member);
+    assert_eq!((repaired.0, repaired.3), (RepairOutcome::Clean, 0));
+}
