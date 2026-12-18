@@ -170,14 +170,18 @@ impl Packets<'_> {
         let (id, body) = packet.split_first_chunk_mut::<4>().unwrap();
         id.copy_from_slice(&self.path.gateway.tunnel.0.get().to_be_bytes());
         let body: &mut [u8; 1024] = body.try_into().unwrap();
-        tunnel::pack(&[fragment], body, |b| env.fill(b))?;
+        let candidate = tunnel::pack_with_id(&[fragment], body, |b| env.fill(b))?;
+        let message_id = match NonZeroU32::new(candidate) {
+            Some(id) => id,
+            None => random(env, |_| true)?,
+        };
         for layer in &self.path.layers {
             layer.decrypt(body)?
         }
         Message::finish(
             Header::Short,
             MessageType::TunnelData,
-            random(env, |_| true)?.get(),
+            message_id.get(),
             wall(env)?.checked_add(60_000).ok_or(Error::Clock)?,
             &mut wire,
             SIZE,

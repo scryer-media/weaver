@@ -187,7 +187,27 @@ fn checksum(fragments: &[u8], iv: &[u8]) -> [u8; CHECKSUM] {
 pub fn pack(
     fragments: &[Fragment<'_>],
     body: &mut [u8; 1024],
+    fill: impl FnMut(&mut [u8]),
+) -> Result<(), Error> {
+    pack_inner(fragments, body, fill, &mut [])
+}
+
+/// Also draw a candidate I2NP message ID. The caller handles zero.
+pub fn pack_with_id(
+    fragments: &[Fragment<'_>],
+    body: &mut [u8; 1024],
+    fill: impl FnMut(&mut [u8]),
+) -> Result<u32, Error> {
+    let mut id = [0; 4];
+    pack_inner(fragments, body, fill, &mut id)?;
+    Ok(u32::from_be_bytes(id))
+}
+
+fn pack_inner(
+    fragments: &[Fragment<'_>],
+    body: &mut [u8; 1024],
     mut fill: impl FnMut(&mut [u8]),
+    id: &mut [u8],
 ) -> Result<(), Error> {
     let mut space = MAX_FRAGMENTS_BYTES;
     for fragment in fragments {
@@ -195,15 +215,17 @@ pub fn pack(
             .checked_sub(fragment.wire_len()?)
             .ok_or(Error::TooLarge)?;
     }
-    fill(&mut body[..IV]);
+    // One fresh draw per frame, with disjoint bytes for all three fields.
+    let mut entropy = [0; IV + 2 * MAX_FRAGMENTS_BYTES + 4];
+    let end = IV + 2 * space;
+    fill(&mut entropy[..end + id.len()]);
+    body[..IV].copy_from_slice(&entropy[..IV]);
+    id.copy_from_slice(&entropy[end..end + id.len()]);
     // Map 16 random bits to 1..=255 with a single excess preimage for 1.
     // Work stays bounded even if the randomness source returns all zeroes.
-    let mut entropy = [0; 256];
-    for chunk in body[PREFIX..PREFIX + space].chunks_mut(128) {
-        fill(&mut entropy[..chunk.len() * 2]);
-        for (byte, pair) in chunk.iter_mut().zip(entropy.as_chunks::<2>().0) {
-            *byte = (u16::from_le_bytes([pair[0], pair[1]]) % 255) as u8 + 1;
-        }
+    let pairs = entropy[IV..end].as_chunks::<2>().0;
+    for (byte, pair) in body[PREFIX..PREFIX + space].iter_mut().zip(pairs) {
+        *byte = (u16::from_le_bytes(*pair) % 255) as u8 + 1;
     }
     body[PREFIX + space] = 0;
     let start = PREFIX + space + 1;

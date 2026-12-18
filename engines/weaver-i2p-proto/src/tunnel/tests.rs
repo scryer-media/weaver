@@ -81,6 +81,53 @@ fn mixed_delivery_matches_wire_and_checksum() {
 }
 
 #[test]
+fn packing_uses_one_draw_and_preserves_the_chunked_wire_layout() {
+    let data = [0x5a; MAX_FRAGMENTS_BYTES - FOLLOW_HEADER];
+    for space in [0, 1, 127, 128, 129, 512, data.len() - 1] {
+        let fragment = Fragment::Follow {
+            id: 42,
+            number: 1,
+            last: true,
+            data: &data[..data.len() - space],
+        };
+        let seed: [u8; IV + MAX_FRAGMENTS_BYTES * 2 + 4] =
+            std::array::from_fn(|i| (i * 137 + i / 256) as u8);
+        let mut source = seed.as_slice();
+        let mut draw = |out: &mut [u8]| {
+            let (head, tail) = source.split_at(out.len());
+            out.copy_from_slice(head);
+            source = tail;
+        };
+        let mut expected = [0; 1024];
+        draw(&mut expected[..IV]);
+        for chunk in expected[PREFIX..PREFIX + space].chunks_mut(128) {
+            let mut bytes = [0; 256];
+            draw(&mut bytes[..chunk.len() * 2]);
+            for (dst, pair) in chunk.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *dst = (u16::from_le_bytes(*pair) % 255) as u8 + 1;
+            }
+        }
+        let start = PREFIX + space + 1;
+        fragment.write(&mut expected[start..]);
+        let sum = checksum(&expected[start..], &expected[..IV]);
+        expected[IV..PREFIX].copy_from_slice(&sum);
+        let mut id = [0; 4];
+        draw(&mut id);
+        let mut actual = [0; 1024];
+        let mut draws = 0;
+        let candidate = pack_with_id(&[fragment], &mut actual, |out| {
+            draws += 1;
+            assert_eq!(out.len(), IV + space * 2 + 4);
+            out.copy_from_slice(&seed[..out.len()]);
+        })
+        .unwrap();
+        assert_eq!(draws, 1);
+        assert_eq!(candidate.to_be_bytes(), id);
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn exact_fit_and_failed_pack_leave_no_partial_frame() {
     let mut body = [0; 1024];
     let full = Fragment::Follow {
