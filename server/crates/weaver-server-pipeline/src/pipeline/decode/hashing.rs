@@ -2,34 +2,39 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Hashing fresh article bytes for the recovery sets that want them, where
-// the article is decoded and off the pipeline actor. The sets' hashers are
-// read from a job's snapshot, which the job replaces only when a set's
-// answer changes; what they make goes to the actor with the article, which
-// hands it to each set only when it places those bytes fresh where they
-// were hashed.
+// the article is decoded and off the pipeline actor. A job keeps its root
+// sets' hashers by posted file and replaces a set's entries only when that
+// set's answer changes; a lease carries the entries of the files it leases.
+// What the hashers make goes to the actor with the article, which hands it
+// to each set only when it places those bytes fresh where they were hashed.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use weaver_graph::{ByteRange, Hashed, Hashing, MemberId, NodeId};
 
 use crate::pipeline::{DecodeResult, SegmentEncoding};
 
-// The hashers of a job's root sets, by the posted file whose articles they
-// hash: each entry is a set, the member of it the file is, and its hasher.
-// Immutable once made; a job holds it behind an `Arc` and makes a new one
-// when a set's answer changes.
+// The hashers of one posted file: each a set, the member of it the file
+// is, and its hasher. Immutable once made: a set whose answer changes has
+// the file's entries made again.
+pub type FileHashers = Arc<[(NodeId, MemberId, Arc<dyn Hashing>)]>;
+
+// The hashers of the files one lease holds articles of, by posted file. A
+// lease is cut from few files, so it is looked up in place.
 #[derive(Default)]
 pub struct HashingSnapshot {
-    files: HashMap<u32, Vec<(NodeId, MemberId, Arc<dyn Hashing>)>>,
+    files: Vec<(u32, FileHashers)>,
 }
 
 impl HashingSnapshot {
-    pub fn push(&mut self, file_index: u32, set: NodeId, hashing: Arc<dyn Hashing>) {
-        self.files
-            .entry(file_index)
-            .or_default()
-            .push((set, MemberId(file_index), hashing));
+    pub fn holds(&self, file_index: u32) -> bool {
+        self.files.iter().any(|(file, _)| *file == file_index)
+    }
+
+    pub fn insert(&mut self, file_index: u32, hashers: FileHashers) {
+        if !self.holds(file_index) {
+            self.files.push((file_index, hashers));
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -37,7 +42,10 @@ impl HashingSnapshot {
     }
 
     pub fn of(&self, file_index: u32) -> &[(NodeId, MemberId, Arc<dyn Hashing>)] {
-        self.files.get(&file_index).map_or(&[], Vec::as_slice)
+        self.files
+            .iter()
+            .find(|(file, _)| *file == file_index)
+            .map_or(&[], |(_, hashers)| hashers)
     }
 }
 
@@ -93,7 +101,11 @@ pub fn hash_decoded(snapshot: &HashingSnapshot, result: &mut DecodeResult) {
     result.data.for_each_slice(|bytes| {
         let range = ByteRange::at(at, bytes.len() as u64);
         for (set, member, hashing) in hashers {
-            results.push((*set, *member, range, hashing.hash(at, bytes)));
+            // A hasher that is off for its member makes nothing.
+            let made = hashing.hash(at, bytes);
+            if !made.is_empty() {
+                results.push((*set, *member, range, made));
+            }
         }
         at += bytes.len() as u64;
     });
@@ -157,7 +169,12 @@ mod tests {
     fn snapshot(file_index: u32) -> (HashingSnapshot, Arc<Counting>) {
         let counting = Arc::new(Counting::default());
         let mut snapshot = HashingSnapshot::default();
-        snapshot.push(file_index, NodeId(9), counting.clone());
+        let entries: FileHashers = Arc::new([(
+            NodeId(9),
+            MemberId(file_index),
+            counting.clone() as Arc<dyn Hashing>,
+        )]);
+        snapshot.insert(file_index, entries);
         (snapshot, counting)
     }
 

@@ -659,9 +659,16 @@ impl Pipeline {
         // One plan per file in the batch, not per article: a batch is cut
         // from few files.
         let mut checkpoint_plans = CheckpointPlans::default();
+        // The hashers of the files in the batch, one `Arc` each.
+        let mut hashing = crate::pipeline::HashingSnapshot::default();
         if let Some(graph) = self.graph_jobs.get(&job_id) {
             for work in &reserved {
                 let file_index = work.segment_id.file_id.file_index;
+                if !hashing.holds(file_index)
+                    && let Some(hashers) = graph.hashers_of(file_index)
+                {
+                    hashing.insert(file_index, hashers);
+                }
                 if !checkpoint_plans.holds(file_index) {
                     checkpoint_plans.insert(
                         file_index,
@@ -688,10 +695,7 @@ impl Pipeline {
                 .effective_exclude_servers(job_id, weaver_nntp::ServerSet::EMPTY),
             dial_exclude_servers,
             checkpoint_plans,
-            hashing: self
-                .graph_jobs
-                .get(&job_id)
-                .and_then(|graph| graph.hashing()),
+            hashing: (!hashing.is_empty()).then_some(hashing),
             pressure_clear: pressure.state == DownloadPressureState::Clear,
             repeated: self.repeated_articles.get(&job_id).cloned(),
             works: reserved,

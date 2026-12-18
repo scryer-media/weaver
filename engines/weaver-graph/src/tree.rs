@@ -1301,6 +1301,11 @@ impl Tree {
         }
     }
 
+    // Whether the recovery object at `set` is bound in `node`'s namespace.
+    pub fn recovery_in(&self, node: NodeId, set: NodeId) -> bool {
+        self.sets.contains(&(node, set))
+    }
+
     // The recovery objects bound in `node`'s namespace, in node order, with
     // no list made: for a caller that visits each once and needs no order.
     pub fn recovery_nodes_unordered(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {

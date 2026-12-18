@@ -484,6 +484,10 @@ pub struct NamespaceWriter {
     // What the root sets' hashers made of the article being delivered, for
     // the delivery that places it fresh where it was hashed, and no other.
     hashed: Option<HashedArrival>,
+    // The root's sets visited since the job last asked, whose hashing
+    // version it compares: each fed a root member's bytes, bound, or taken
+    // back from loan. Repeats next to each other are kept once.
+    hashing_touched: Vec<NodeId>,
     // A repair's return being applied a slice at a time, until its reader
     // is done.
     applying: Option<Applying>,
@@ -709,6 +713,7 @@ impl NamespaceWriter {
             effects: Vec::new(),
             acknowledging: None,
             hashed: None,
+            hashing_touched: Vec::new(),
             applying: None,
             tail: None,
             release_owed: None,
@@ -825,6 +830,19 @@ impl NamespaceWriter {
 
     pub fn hashed_arrival_done(&mut self) {
         self.hashed = None;
+    }
+
+    // A set whose hashing version may have moved: the job compares it.
+    pub(super) fn touch_hashing(&mut self, set: NodeId) {
+        if self.hashing_touched.last() != Some(&set) {
+            self.hashing_touched.push(set);
+        }
+    }
+
+    // The sets touched since the last call, onto `out`, which keeps its
+    // allocation between calls.
+    pub fn take_hashing_touched(&mut self, out: &mut Vec<NodeId>) {
+        out.append(&mut self.hashing_touched);
     }
 
     // Hand the set what its hasher made of the fresh bytes of `arrival`,

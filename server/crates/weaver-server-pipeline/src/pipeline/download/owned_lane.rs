@@ -1429,7 +1429,7 @@ pub struct LaneLeaseContext {
     mode: DownloadLaneMode,
     pub checkpoint_plans: CheckpointPlans,
     // The job's recovery sets' hashers, as the lease carried them.
-    pub hashing: Option<Arc<crate::pipeline::HashingSnapshot>>,
+    pub hashing: Option<crate::pipeline::HashingSnapshot>,
     // The job's repeated-article cache, when its files share articles.
     repeated: Option<Arc<super::repeated::RepeatedArticles>>,
 }

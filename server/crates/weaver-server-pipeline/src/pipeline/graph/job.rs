@@ -16,7 +16,7 @@ mod runs;
 pub use runs::discard_unheard;
 pub mod works;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -242,11 +242,14 @@ pub struct GraphJob {
     // What the root still fetches unasked, kept between reads and brought
     // up to date by `refresh_coming`.
     coming_kept: super::namespace::recovery::ComingKept,
-    // The root sets' hashers by posted file, for leases to carry, and the
-    // `hashing_version` of each root set it was made at. Made again only
-    // when a version changes; `None` while no set hashes anything.
-    hashing: Option<Arc<crate::pipeline::HashingSnapshot>>,
-    hashing_seen: Vec<(NodeId, u64)>,
+    // The root sets' hashers by posted file, for leases to carry.
+    hashers: HashMap<u32, crate::pipeline::FileHashers>,
+    // The `hashing_version` each root set's entries in `hashers` were made
+    // at, with the files they are in. A set is asked only when the writer
+    // touched it (`refresh_hashing`).
+    hashing_seen: HashMap<NodeId, (u64, Vec<u32>)>,
+    // The sets touched, kept between calls for its allocation.
+    hashing_touched: Vec<NodeId>,
 }
 
 // Something a step of the job did that the job's events say.
@@ -368,8 +371,9 @@ impl GraphJob {
             moved: 0,
             indexes_kept: None,
             coming_kept: Default::default(),
-            hashing: None,
-            hashing_seen: Vec::new(),
+            hashers: HashMap::new(),
+            hashing_seen: HashMap::new(),
+            hashing_touched: Vec::new(),
         };
         // What the announcements released may stand for room.
         job.pay_release();
@@ -1669,50 +1673,91 @@ impl GraphJob {
         Ok(took)
     }
 
-    // The root sets' hashers by posted file, as the job holds them now.
-    pub fn hashing(&self) -> Option<Arc<crate::pipeline::HashingSnapshot>> {
-        self.hashing.clone()
+    // The root sets' hashers of a posted file, as the job holds them now.
+    pub fn hashers_of(&self, file_index: u32) -> Option<crate::pipeline::FileHashers> {
+        self.hashers.get(&file_index).cloned()
     }
 
-    // Make the hashers' snapshot again when a root set's
-    // `hashing_version` moved. A set on loan cannot be asked: the snapshot
-    // stands until it is back. Nothing is written and nothing is said.
-    fn refresh_hashing(&mut self) {
-        // Compared in place: a job with no root set makes one empty map
-        // lookup, and one with sets asks each its version, with no list
-        // made and no member visited unless one moved.
-        let mut at = 0;
-        let mut same = true;
-        for set in self.tree.recovery_nodes_unordered(NodeId::ROOT) {
-            let Some(version) = self.tree.hashing_version(set) else {
-                return;
-            };
-            same &= self.hashing_seen.get(at) == Some(&(set, version));
-            at += 1;
+    // Compare the hashing version of each set the writer touched since the
+    // last call, and make again the entries of a set whose version moved.
+    // Only touched sets are asked: one fed an arriving member's bytes, one
+    // that bound, one back from loan. Nothing is written and nothing is
+    // said.
+    pub(super) fn refresh_hashing(&mut self) {
+        let mut touched = std::mem::take(&mut self.hashing_touched);
+        self.writer.take_hashing_touched(&mut touched);
+        if touched.len() > 1 {
+            touched.sort_unstable();
+            touched.dedup();
         }
-        if same && at == self.hashing_seen.len() {
+        for set in touched.drain(..) {
+            self.refresh_set_hashing(set);
+        }
+        self.hashing_touched = touched;
+    }
+
+    // Every root set's hashing, asked once: a restored job hashes from its
+    // first lease.
+    pub(super) fn refresh_all_hashing(&mut self) {
+        let sets: Vec<NodeId> = self.tree.recovery_nodes_unordered(NodeId::ROOT).collect();
+        for set in sets {
+            self.refresh_set_hashing(set);
+        }
+    }
+
+    // Replace the entries of `set` alone when its version moved. A set on
+    // loan is asked when it is back; one no longer bound in the root has
+    // its entries dropped.
+    pub(super) fn refresh_set_hashing(&mut self, set: NodeId) {
+        let version = if self.tree.recovery_in(NodeId::ROOT, set) {
+            match self.tree.hashing_version(set) {
+                Some(version) => version,
+                None => return,
+            }
+        } else {
+            0
+        };
+        if self.hashing_seen.get(&set).map_or(0, |(seen, _)| *seen) == version {
             return;
         }
-        let mut seen = Vec::with_capacity(at);
-        for set in self.tree.recovery_nodes_unordered(NodeId::ROOT) {
-            seen.push((set, self.tree.hashing_version(set).unwrap_or(0)));
-        }
-        let mut snapshot = crate::pipeline::HashingSnapshot::default();
-        let mut members = Vec::new();
-        for &(set, version) in &seen {
-            let Some(recovery) = self.tree.recovery(set).filter(|_| version != 0) else {
-                continue;
-            };
-            members.clear();
-            recovery.covered_members(&mut members);
-            for member in &members {
-                if let Some(hashing) = recovery.hashing(*member) {
-                    snapshot.push(member.0, set, hashing);
+        if let Some((_, files)) = self.hashing_seen.remove(&set) {
+            for file in files {
+                let Some(entries) = self.hashers.get(&file) else {
+                    continue;
+                };
+                let kept: Vec<_> = entries
+                    .iter()
+                    .filter(|(at, ..)| *at != set)
+                    .cloned()
+                    .collect();
+                if kept.is_empty() {
+                    self.hashers.remove(&file);
+                } else {
+                    self.hashers.insert(file, kept.into());
                 }
             }
         }
-        self.hashing = (!snapshot.is_empty()).then(|| Arc::new(snapshot));
-        self.hashing_seen = seen;
+        if version == 0 {
+            return;
+        }
+        let mut files = Vec::new();
+        if let Some(recovery) = self.tree.recovery(set) {
+            let mut members = Vec::new();
+            recovery.covered_members(&mut members);
+            for member in members {
+                let Some(hashing) = recovery.hashing(member) else {
+                    continue;
+                };
+                let entry = (set, member, hashing);
+                let entries: crate::pipeline::FileHashers = match self.hashers.get(&member.0) {
+                    Some(was) => was.iter().cloned().chain([entry]).collect(),
+                    None => Arc::new([entry]),
+                };
+                self.hashers.insert(member.0, entries);
+                files.push(member.0);
+            }
+        }
+        self.hashing_seen.insert(set, (version, files));
     }
 
     // The article taken in and the runs stepped, with no lend: a caller
@@ -2032,6 +2077,9 @@ impl GraphJob {
             &mut effects,
         );
         self.settle_worked(effects)?;
+        // Back from loan, a root set's hashing is asked again.
+        self.refresh_set_hashing(node);
+        self.refresh_hashing();
         self.step_runs(Vec::new(), limit)
     }
 

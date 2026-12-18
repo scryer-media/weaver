@@ -14,7 +14,7 @@ pub mod completion;
 pub use completion::finalize::claim_complete_destination_path;
 mod db_reply;
 mod decode;
-pub use decode::hashing::{ArticleHashes, HashingSnapshot, hash_decoded};
+pub use decode::hashing::{ArticleHashes, FileHashers, HashingSnapshot, hash_decoded};
 pub mod diagnostics;
 pub mod disk_vote;
 pub mod download;
@@ -447,9 +447,9 @@ pub struct DownloadBatchLease {
     // leased. Each response carries its file's snapshot through durable
     // commit so grids admitted later cannot reinterpret old decoder output.
     pub checkpoint_plans: CheckpointPlans,
-    // The job's recovery sets' hashers, by file, as the job held them when
-    // the lease was cut. `None` when no set hashes anything.
-    pub hashing: Option<Arc<HashingSnapshot>>,
+    // The recovery sets' hashers of the files in the batch, as the job held
+    // them when the lease was cut. `None` when no set hashes any of them.
+    pub hashing: Option<HashingSnapshot>,
     // Byte pressure at lease time. Carried onto every observation this lease
     // produces so the depth explorer can discard distorted samples.
     pub pressure_clear: bool,

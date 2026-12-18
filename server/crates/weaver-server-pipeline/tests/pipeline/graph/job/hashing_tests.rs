@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The job keeps its root sets' hashers by posted file, and asks a set
+// again only where it visits that set: a set whose answer moves has its own
+// entries made again and no other set's, and a restored job has its
+// hashers before any article.
+
+use std::sync::Arc;
+
+use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
+use weaver_graph::{MemberId, NodeId};
+
+use super::verification_tests::rows;
+use super::{Caps, GraphJob, Pending, RootFile, Storage};
+use crate::pipeline::graph::checkpoint;
+use crate::pipeline::graph::engine::echo::Echoes;
+use crate::pipeline::graph::engine::{DecodePool, RunMail, Runs};
+use crate::pipeline::graph::namespace::NamespaceWriter;
+use crate::pipeline::graph::root::tests::{decoded, file};
+use crate::pipeline::graph::status::RepairSlots;
+use crate::pipeline::tests::engines::harness::{ARTICLE, Post, par3_set, payload};
+use weaver_server_disk::operations::disk::CapacityReader;
+
+// Two plain files, each with a PAR3 set of its own, which the root's one
+// PAR3 object holds: the root's volumes 0 and 1 are the files, 2 and 3 the
+// sets' indexes.
+const A: u32 = 0;
+const B: u32 = 1;
+const A_INDEX: u32 = 2;
+const B_INDEX: u32 = 3;
+
+struct Two {
+    job: GraphJob,
+    files: Vec<RootFile>,
+    indexes: [Post; 2],
+    _directory: tempfile::TempDir,
+}
+
+fn sizes(post: &Post) -> Vec<u32> {
+    post.articles(ARTICLE)
+        .map(|bytes| bytes.len() as u32)
+        .collect()
+}
+
+fn accountant() -> Arc<HoldsAccountant> {
+    Arc::new(HoldsAccountant::new(HoldBudgets {
+        resident_limit: u64::MAX,
+        scratch_total: u64::MAX,
+        scratch_ceiling: u64::MAX,
+        disk_reserve: 0,
+    }))
+}
+
+fn intake(job: &mut GraphJob, volume: u32, post: &Post) {
+    let length = post.bytes.len() as u64;
+    for (ordinal, bytes) in post.articles(ARTICLE).enumerate() {
+        let offset = (ordinal * post.article(ARTICLE)) as u64;
+        job.intake(
+            decoded(volume, ordinal as u32, offset, bytes, Some(length)),
+            &mut RepairSlots::default(),
+            0,
+        )
+        .unwrap();
+    }
+}
+
+fn two() -> Two {
+    let a = payload(3 * ARTICLE, 61);
+    let b = payload(3 * ARTICLE, 62);
+    let a_set = par3_set("a", &[("a.bin", &a)], 1);
+    let b_set = par3_set("b", &[("b.bin", &b)], 1);
+    let [a_index, ..] = <[Post; 2]>::try_from(a_set).ok().unwrap();
+    let [b_index, ..] = <[Post; 2]>::try_from(b_set).ok().unwrap();
+    let article = ARTICLE as u32;
+    let files = vec![
+        file("a.bin", &[article; 3]),
+        file("b.bin", &[article; 3]),
+        file(&a_index.name, &sizes(&a_index)),
+        file(&b_index.name, &sizes(&b_index)),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let writer = NamespaceWriter::new(
+        1,
+        directory.path().to_owned(),
+        accountant(),
+        CapacityReader::unknown(),
+    );
+    let runs = Runs::new(1, 0, RunMail::default().sender(), DecodePool::unbounded());
+    let job = GraphJob::new(
+        &files,
+        Box::new(Echoes {
+            volumes: 1,
+            ..Default::default()
+        }),
+        writer,
+        runs,
+        u32::MAX,
+    );
+    Two {
+        job,
+        files,
+        indexes: [a_index, b_index],
+        _directory: directory,
+    }
+}
+
+fn set_of(job: &GraphJob, file: u32) -> NodeId {
+    let hashers = job.hashers_of(file).expect("the file is hashed");
+    assert_eq!(hashers.len(), 1);
+    assert_eq!(hashers[0].1, MemberId(file));
+    hashers[0].0
+}
+
+// A job restored from its checkpoint holds its sets' hashers once their
+// indexes are read back, before it takes in any article.
+#[tokio::test]
+async fn a_restored_job_has_its_hashers_before_any_article() {
+    let Two {
+        mut job,
+        files,
+        indexes,
+        _directory: directory,
+    } = two();
+    intake(&mut job, A_INDEX, &indexes[0]);
+    intake(&mut job, B_INDEX, &indexes[1]);
+    assert!(job.hashers_of(A).is_some() && job.hashers_of(B).is_some());
+    let checkpoint = Pending::default();
+    assert!(checkpoint.put(&job, Vec::new()));
+    let snapshot = checkpoint::snapshot(&rows(checkpoint.take().0.unwrap())).unwrap();
+    drop(job);
+    let mut mail = RunMail::default();
+    let mut restored = GraphJob::restore(
+        &snapshot,
+        &files,
+        1,
+        Storage {
+            working_dir: directory.path().to_owned(),
+            output: None,
+            accountant: accountant(),
+            decode: DecodePool::unbounded(),
+            free_disk: CapacityReader::unknown(),
+            slots: 1,
+            mail: mail.sender(),
+            passwords: Vec::new(),
+            caps: Caps::unbounded(),
+            nesting: u32::MAX,
+            hardware: Default::default(),
+            metrics: None,
+            data_dir: None,
+            window_ledger: Default::default(),
+            disk: None,
+        },
+        0,
+    )
+    .unwrap()
+    .job;
+    // The sets come back from their indexes read back off disk; no article
+    // of either file is taken in.
+    let mut slots = RepairSlots::default();
+    restored.lend(&mut slots, 1).unwrap();
+    while restored.hashers_of(A).is_none() || restored.hashers_of(B).is_none() {
+        let said = mail.recv().await.unwrap();
+        restored.run_said(said, &mut slots, 1).unwrap();
+    }
+    assert_eq!(set_of(&restored, A), set_of(&restored, B));
+}

@@ -151,8 +151,9 @@ impl GraphJob {
             moved: 0,
             indexes_kept: None,
             coming_kept: Default::default(),
-            hashing: None,
-            hashing_seen: Vec::new(),
+            hashers: std::collections::HashMap::new(),
+            hashing_seen: std::collections::HashMap::new(),
+            hashing_touched: Vec::new(),
         };
         for (node, index) in &snapshot.passwords {
             job.offer_again(*node, *index)?;
@@ -182,6 +183,7 @@ impl GraphJob {
         }
         job.repair()?;
         job.step_runs(Vec::new(), limit)?;
+        job.refresh_all_hashing();
         // What the restore closed again landed before the restart, and was
         // said then.
         job.notes.clear();
