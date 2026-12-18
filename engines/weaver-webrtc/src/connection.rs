@@ -356,6 +356,18 @@ impl Connection {
         }
     }
 
+    /// Whether a pending read can return stream data or EOF.
+    pub fn read_ready(&self) -> bool {
+        match &self.0 {
+            Peer::Live(peer) => {
+                peer.grants.handshake.is_none()
+                    && peer.association.readable()
+                    && matches!(peer.state(), State::Open | State::Closing)
+            }
+            Peer::Draining { .. } | Peer::Closed(_) | Peer::TimedOut(_) => true,
+        }
+    }
+
     /// After orderly EOF, drain the bytes that SCTP already acknowledged.
     pub fn read(&mut self) -> Option<Bytes> {
         if let Peer::Draining { reason, bytes, .. } = &mut self.0 {

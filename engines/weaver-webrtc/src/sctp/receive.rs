@@ -124,6 +124,10 @@ impl Receiver {
         self.promised
     }
 
+    pub(super) fn readable(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
     pub fn read(&mut self) -> Option<Bytes> {
         let bytes = self.ready.pop_front()?.freeze();
         self.held -= bytes.len();

@@ -59,7 +59,11 @@ impl Channel {
     }
 
     pub fn wake(&self) {
-        self.read.wake();
+        // A consent exchange can advance the driver without delivering
+        // stream data. Leave a pending read registered for the next payload.
+        if self.shutdown.is_cancelled() || self.core.lock().read_ready() {
+            self.read.wake();
+        }
         self.write.wake();
     }
 }
@@ -105,7 +109,6 @@ impl AsyncWrite for Writer {
             return Poll::Ready(Ok(0));
         }
         let ch = &self.0;
-        ch.write.register(cx.waker());
         let mut core = ch.core.lock();
         if core.state() != State::Open || ch.shutdown.is_cancelled() {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
@@ -115,6 +118,12 @@ impl AsyncWrite for Writer {
             .write(Bytes::copy_from_slice(&data[..n]))
             .map_or(0, |s| s.len());
         if accepted == 0 {
+            // The lock excludes a concurrent grant change. Cancellation
+            // is independent, so check it again after registering.
+            ch.write.register(cx.waker());
+            if ch.shutdown.is_cancelled() {
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
             return Poll::Pending;
         }
         ch.changed.notify_one();
@@ -133,3 +142,6 @@ impl Drop for Writer {
         self.0.shutdown.cancel()
     }
 }
+
+#[cfg(test)]
+mod tests;

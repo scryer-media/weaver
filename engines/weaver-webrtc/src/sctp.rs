@@ -246,6 +246,10 @@ impl Association {
         (self.rx.grant(receive), self.tx.grant(send))
     }
 
+    pub(crate) fn readable(&self) -> bool {
+        self.channel.open && self.rx.readable()
+    }
+
     pub fn read(&mut self) -> Option<Bytes> {
         if !self.channel.open {
             return None;
