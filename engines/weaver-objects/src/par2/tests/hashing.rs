@@ -275,13 +275,23 @@ fn hashed_rulings_match_the_readback() {
         let member = job.member("member.bin", &held);
         bind(&mut job);
         download(&mut job, member, &held, &[], hash);
+        let slices = hash.then(|| self::ruled(&mut job, member));
         let repaired = repair(&mut job, member);
-        (repaired.0, repaired.1, repaired.2)
+        let reads = (job.store.reads, repaired.3);
+        ((repaired.0, repaired.1, repaired.2), slices, reads)
     };
-    let hashed = ruled(true);
-    let read = ruled(false);
+    let (hashed, slices, reads) = ruled(true);
+    let (read, ..) = ruled(false);
     assert_eq!(hashed, read);
     assert_eq!(hashed.2, body);
+    // Slice 12, 6144..6656, ruled damaged by its hash, is no verdict: the
+    // check reads it back, and only it, and the rebuild reads each other
+    // slice once.
+    let slices_of = LENGTH.div_ceil(BLOCK as usize);
+    let mut expected = intact_but(slices_of, 0..0);
+    expected[12] = Some(false);
+    assert_eq!(slices, Some(expected));
+    assert_eq!(reads, (slices_of, LENGTH as u64));
 }
 
 // More of a set arriving reads its index again: the member's check goes

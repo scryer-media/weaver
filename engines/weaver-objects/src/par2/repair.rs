@@ -955,8 +955,10 @@ fn read_slice(
     {
         return None;
     }
-    if let Some(blake3) = blake3 {
-        return Some(blake3.slice_matches(&file, slice, buffer));
+    // A BLAKE3 match proves the slice. A mismatch is no verdict by itself:
+    // the slice checksums rule it.
+    if blake3.is_some_and(|blake3| blake3.slice_matches(&file, slice, buffer)) {
+        return Some(true);
     }
     #[cfg(test)]
     MD5_SLICES.with(|count| count.set(count.get() + 1));
@@ -3704,12 +3706,12 @@ mod tests {
         assert_eq!(spent_past_a_rehashed_first_block(&mut job), [0]);
     }
 
-    // A slice read back from a set whose BLAKE3 index authenticated is
-    // checked by the index alone, with no MD5: the good slice passes and
-    // the changed one fails, as by its checksums. Without the index the
-    // same reads check by MD5.
+    // A slice read back from a set whose BLAKE3 index authenticated passes
+    // by the index with no MD5. The changed one, which the index does not
+    // match, is ruled by its checksums. Without the index both check by
+    // MD5, alike.
     #[test]
-    fn a_slice_read_back_checks_by_the_blake3_index_with_no_md5() {
+    fn a_slice_read_back_checks_by_the_blake3_index_and_its_checksums_rule_a_mismatch() {
         let (mut job, member, _) = indexed_job(true, &|_| {});
         let state = job.object.sets.values().next().unwrap();
         let index = state.usable().unwrap().clone();
@@ -3727,12 +3729,15 @@ mod tests {
             )
         };
         MD5_SLICES.with(|count| count.set(0));
-        let by_index = [read(Some(&blake3), 2), read(Some(&blake3), 3)];
+        let intact = read(Some(&blake3), 2);
         assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 0);
-        assert_eq!(by_index, [Some(true), Some(false)]);
+        // A slice the index does not match is checked by its checksums.
+        let damaged = read(Some(&blake3), 3);
+        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 1);
+        assert_eq!([intact, damaged], [Some(true), Some(false)]);
         let by_md5 = [read(None, 2), read(None, 3)];
-        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 2);
-        assert_eq!(by_md5, by_index);
+        assert_eq!(MD5_SLICES.with(std::cell::Cell::get), 3);
+        assert_eq!(by_md5, [intact, damaged]);
     }
 
     // An extension that does not authenticate against the set's packets

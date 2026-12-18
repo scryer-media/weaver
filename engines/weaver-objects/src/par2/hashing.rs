@@ -119,14 +119,13 @@ impl Ruled {
     }
 
     // The slice verdicts the checksums gave, with these rulings over them:
-    // an intact ruling proves a slice the checksums did not, and a damaged
-    // one stands over any but a damaged verdict.
+    // an intact ruling proves a slice the checksums did not. A damaged one
+    // is no verdict by itself: the slice stays as the checksums left it,
+    // and is read back where they say nothing.
     pub(super) fn over(&self, verdicts: &mut [SliceVerdict]) {
         for (slice, verdict) in verdicts.iter_mut().enumerate() {
-            match (self.verdict(slice), *verdict) {
-                (Some(false), _) => *verdict = SliceVerdict::Damaged,
-                (Some(true), SliceVerdict::Unknown) => *verdict = SliceVerdict::Intact,
-                _ => {}
+            if self.verdict(slice) == Some(true) && *verdict == SliceVerdict::Unknown {
+                *verdict = SliceVerdict::Intact;
             }
         }
     }
