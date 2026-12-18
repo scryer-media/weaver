@@ -405,7 +405,8 @@ pub(super) fn par2(facts: &Facts) -> Result<Par2, RestoreError> {
         par2.fold_set(par2.order[at]);
     }
     par2.hashers.restore(kept.hashed);
-    par2.hashers.bind(&par2.sets, &par2.order);
+    par2.hashing_sets = par2.sets.keys().copied().collect();
+    par2.bind_hashers();
     Ok(par2)
 }
 

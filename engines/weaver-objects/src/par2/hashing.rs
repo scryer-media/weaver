@@ -5,10 +5,13 @@
 // against the set's BLAKE3 index.
 //
 // A member a set with an authenticated index binds keeps one positional
-// check, under the first such set in set order. The decoder hashes a fresh
-// article's bytes with the member's layout, away from the object, and the
-// object accepts what came of them right after it is fed those bytes. A
-// slice is ruled the moment its last byte is accepted: intact or damaged.
+// check, under the first such set in set order, made at its first hash. The
+// decoder hashes a fresh article's bytes with the member's layout, away from
+// the object, piece by piece as they were decoded, and the object accepts
+// the pieces in order right after it is fed those bytes. A slice is ruled
+// the moment its last byte is accepted. Only an intact ruling counts: a
+// slice ruled damaged is left to its checksums, and read back where they
+// say nothing.
 //
 // A ruling stands only while the member holds the bytes it was made from.
 // A feed drops the rulings of the slices it touches; bytes fed with no
@@ -16,10 +19,11 @@
 // holds of them is no longer what the member holds. A slice accepted twice
 // is given up by the check itself.
 //
-// While a member's articles each lie inside one slice, the slice checksums
-// prove every slice from the articles' own, and the member's hasher stands
-// off: it hashes nothing until an article straddles a slice again. A slice
-// that passed while it stood off is proven by its checksums or read back.
+// While no checksum a member was fed has crossed a slice boundary, the
+// slice checksums prove every slice from the articles' own: the member's
+// hasher stands off and no check is made. From the first that crosses one
+// it is on for good. A slice that passed while it stood off is proven by
+// its checksums or read back.
 //
 // Each check holds at most `CHECK_MEMORY` for slices it has not ruled, and
 // the object at most `HASHING_MEMORY` across them: past that the check that
@@ -32,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use par2_rs::{Blake3Fed, Blake3FileLayout, Blake3Index, Blake3Pin, Blake3PositionalCheck, FileId};
+use par2_rs::{Blake3Fed, Blake3FileLayout, Blake3Index, Blake3PositionalCheck, FileId};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{ByteRange, Hashed, Hashing, MemberId, Segment, SliceVerdict};
 
@@ -180,21 +184,33 @@ impl RuledFacts {
     }
 }
 
+// A member's positional check, made at the first hash it accepts.
+enum Check {
+    Unmade,
+    Open(Blake3PositionalCheck),
+    // Dropped for memory, or once every slice is ruled.
+    Dropped,
+}
+
 // One bound member's check.
 struct Checked {
     key: [u8; 16],
     file: FileId,
     // The index the check is of. A set read again holds an index of the
     // same pin, and the check goes on.
-    pin: Blake3Pin,
-    // `None` once dropped: for memory, or once every slice is ruled.
-    check: Option<Blake3PositionalCheck>,
+    index: Arc<Blake3Index>,
+    check: Check,
     hasher: Arc<Hasher>,
     // What the check held when last counted.
     held: usize,
     ruled: Ruled,
-    // The bytes the last feed placed, until their hash is accepted.
+    // What of the bytes the last feed placed is still owed its hash: it
+    // shrinks from the front as the hashes of the article's pieces are
+    // accepted in order.
     pending: Option<ByteRange>,
+    // Whether any article of the member was fed with a checksum across a
+    // slice boundary: from then on the member is hashed for good.
+    straddled: bool,
 }
 
 impl Checked {
@@ -213,6 +229,8 @@ impl Checked {
 #[derive(Default)]
 pub(super) struct Hashers {
     members: BTreeMap<MemberId, Checked>,
+    // The checked members by the set they are checked under.
+    by_key: BTreeSet<([u8; 16], MemberId)>,
     // Open checks by what they hold, for dropping the largest.
     by_held: BTreeSet<(usize, MemberId)>,
     held: usize,
@@ -224,6 +242,8 @@ pub(super) struct Hashers {
     ruled: Vec<(usize, bool)>,
     #[cfg(test)]
     pub(super) accepted: usize,
+    #[cfg(test)]
+    pub(super) weighed: usize,
 }
 
 impl Hashers {
@@ -243,6 +263,14 @@ impl Hashers {
             .map(|checked| checked.hasher.clone())
     }
 
+    // Whether the member's check holds any state yet.
+    #[cfg(test)]
+    pub(super) fn made(&self, member: MemberId) -> bool {
+        self.members
+            .get(&member)
+            .is_some_and(|checked| !matches!(checked.check, Check::Unmade))
+    }
+
     // The member's rulings under set `key`, with what is owed a hash
     // already given up (`settle`).
     pub(super) fn ruled(&self, key: &[u8; 16], member: MemberId) -> Option<&Ruled> {
@@ -252,88 +280,119 @@ impl Hashers {
             .map(|checked| &checked.ruled)
     }
 
-    // A check for each member a set with an authenticated index binds, under
-    // the first such set in set order, and none for any other. The version
-    // moves when that changes, never for a member's hasher going off or on.
-    pub(super) fn bind(&mut self, sets: &BTreeMap<[u8; 16], SetState>, order: &[[u8; 16]]) {
-        let mut wanted: BTreeMap<MemberId, ([u8; 16], FileId, &Arc<Blake3Index>)> = BTreeMap::new();
-        for key in order {
-            let Some(state) = sets.get(key) else {
-                continue;
-            };
-            let Some(index) = state.blake3() else {
-                continue;
-            };
-            for (file, member) in state.members() {
-                if index.file_layout(file).is_some() {
-                    wanted.entry(*member).or_insert((*key, *file, index));
-                }
-            }
-        }
-        if wanted.is_empty() && self.members.is_empty() {
+    // Each of `members`, and each member of the sets `changed` binds or is
+    // checked under, checked under the first set in set order that binds
+    // it and whose authenticated index lays its file out, and under none
+    // when no set does. Nothing changed, nothing is done. The version moves
+    // when a member's check is made or goes, never for a member's hasher
+    // going off or on.
+    pub(super) fn bind(
+        &mut self,
+        sets: &BTreeMap<[u8; 16], SetState>,
+        covered: &super::Cover,
+        mut members: BTreeSet<MemberId>,
+        changed: BTreeSet<[u8; 16]>,
+    ) {
+        if members.is_empty() && changed.is_empty() {
             return;
         }
-        let mut changed = false;
-        let gone: Vec<MemberId> = self
-            .members
-            .iter()
-            .filter(|(member, checked)| {
-                wanted.get(member).is_none_or(|(key, file, index)| {
-                    checked.key != *key || checked.file != *file || checked.pin != index.pin()
-                })
-            })
-            .map(|(member, _)| *member)
-            .collect();
-        for member in gone {
-            self.forget(member);
-            changed = true;
-        }
-        for (member, (key, file, index)) in wanted {
-            if self.members.contains_key(&member) {
-                continue;
+        for key in &changed {
+            if let Some(state) = sets.get(key) {
+                members.extend(state.members().values());
             }
-            let (Some(layout), Some(check)) = (
-                index.file_layout(&file),
-                index.positional_check(&file, CHECK_MEMORY),
-            ) else {
-                continue;
-            };
-            let slices = layout.slice_count();
-            let ruled = match self.restored.remove(&(key, member)) {
-                Some((at, ruled)) if at == file && ruled.slices == slices => ruled,
-                _ => Ruled::new(slices),
-            };
-            let done = ruled.all();
-            self.members.insert(
-                member,
-                Checked {
-                    key,
-                    file,
-                    pin: index.pin(),
-                    check: (!done).then_some(check),
-                    hasher: Arc::new(Hasher {
-                        layout,
-                        on: AtomicBool::new(!done),
-                        #[cfg(test)]
-                        calls: Default::default(),
-                    }),
-                    held: 0,
-                    ruled,
-                    pending: None,
-                },
+            members.extend(
+                self.by_key
+                    .range((*key, MemberId(0))..=(*key, MemberId(u32::MAX)))
+                    .map(|(_, member)| *member),
             );
-            changed = true;
+        }
+        let mut moved = false;
+        for member in members {
+            #[cfg(test)]
+            {
+                self.weighed += 1;
+            }
+            let wanted = covered
+                .sets(member)
+                .iter()
+                .filter_map(|key| {
+                    let state = sets.get(key)?;
+                    let index = state.blake3()?;
+                    let file = state.bound(member)?;
+                    index.file_layout(&file)?;
+                    Some((state.first_seen, *key, file, index))
+                })
+                .min_by_key(|(seen, key, ..)| (*seen, *key));
+            match (self.members.get(&member), &wanted) {
+                (None, None) => continue,
+                (Some(checked), Some((_, key, file, index)))
+                    if checked.key == *key
+                        && checked.file == *file
+                        && checked.index.pin() == index.pin() =>
+                {
+                    continue;
+                }
+                _ => {}
+            }
+            moved |= self.forget(member);
+            if let Some((_, key, file, index)) = wanted {
+                moved |= self.check(member, key, file, index);
+            }
         }
         self.restored.clear();
-        self.version += u64::from(changed);
+        self.version += u64::from(moved);
     }
 
-    fn forget(&mut self, member: MemberId) {
-        if let Some(checked) = self.members.remove(&member) {
-            self.by_held.remove(&(checked.held, member));
-            self.held -= checked.held;
-        }
+    // The member checked under set `key`, its file laid out by `index`; its
+    // check itself is made at its first hash.
+    fn check(
+        &mut self,
+        member: MemberId,
+        key: [u8; 16],
+        file: FileId,
+        index: &Arc<Blake3Index>,
+    ) -> bool {
+        let Some(layout) = index.file_layout(&file) else {
+            return false;
+        };
+        let slices = layout.slice_count();
+        let ruled = match self.restored.remove(&(key, member)) {
+            Some((at, ruled)) if at == file && ruled.slices == slices => ruled,
+            _ => Ruled::new(slices),
+        };
+        let done = ruled.all();
+        self.members.insert(
+            member,
+            Checked {
+                key,
+                file,
+                index: Arc::clone(index),
+                check: if done { Check::Dropped } else { Check::Unmade },
+                hasher: Arc::new(Hasher {
+                    layout,
+                    on: AtomicBool::new(!done),
+                    #[cfg(test)]
+                    calls: Default::default(),
+                }),
+                held: 0,
+                ruled,
+                pending: None,
+                straddled: false,
+            },
+        );
+        self.by_key.insert((key, member));
+        true
+    }
+
+    fn forget(&mut self, member: MemberId) -> bool {
+        let Some(checked) = self.members.remove(&member) else {
+            return false;
+        };
+        self.by_key.remove(&(checked.key, member));
+        self.by_held.remove(&(checked.held, member));
+        self.held -= checked.held;
         self.pending.retain(|at| *at != member);
+        true
     }
 
     // Bytes the member was fed and no hash followed: nothing the check
@@ -352,8 +411,8 @@ impl Hashers {
     }
 
     // The member was fed `segments`: the rulings of the slices they touch
-    // go, and the member's hasher stands off while every segment lies
-    // inside one slice.
+    // go. Its hasher stands off while no checksum it was fed has crossed a
+    // slice boundary, and is on for good from the first that does.
     pub(super) fn fed(&mut self, member: MemberId, segments: &[Segment]) {
         self.settle();
         let Some(checked) = self.members.get_mut(&member) else {
@@ -373,16 +432,22 @@ impl Hashers {
         }
         checked.pending = Some(range);
         self.pending.push(member);
-        if checked.check.is_some() {
-            let straddles = segments
+        if !checked.straddled {
+            checked.straddled = segments
                 .iter()
                 .any(|segment| checked.slices(segment.range).len() > 1);
-            checked.hasher.on.store(straddles, Ordering::Relaxed);
+            if !matches!(checked.check, Check::Dropped) {
+                checked
+                    .hasher
+                    .on
+                    .store(checked.straddled, Ordering::Relaxed);
+            }
         }
     }
 
     // What the decoder made of the fresh bytes `range` of the member, right
-    // after they were fed.
+    // after they were fed: taken when it starts where what is still owed a
+    // hash starts, and refused otherwise.
     pub(super) fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: Hashed) {
         let Some(checked) = self.members.get_mut(&member) else {
             return;
@@ -390,15 +455,31 @@ impl Hashers {
         let Some(fed) = hashed.take::<Blake3Fed>() else {
             return;
         };
-        // Only the bytes just fed, as they were placed.
-        if checked.pending != Some(range) {
-            return;
-        }
-        checked.pending = None;
-        self.pending.retain(|at| *at != member);
-        let Some(check) = checked.check.as_mut() else {
+        let Some(owed) = checked.pending else {
             return;
         };
+        if range.start != owed.start || range.end > owed.end || range.is_empty() {
+            return;
+        }
+        // A member whose checksums prove every slice makes no check.
+        if matches!(checked.check, Check::Unmade) {
+            if !checked.straddled {
+                return;
+            }
+            checked.check = match checked.index.positional_check(&checked.file, CHECK_MEMORY) {
+                Some(check) => Check::Open(check),
+                None => Check::Dropped,
+            };
+        }
+        let Check::Open(check) = &mut checked.check else {
+            return;
+        };
+        if range.end == owed.end {
+            checked.pending = None;
+            self.pending.retain(|at| *at != member);
+        } else {
+            checked.pending = Some(ByteRange::new(range.end, owed.end));
+        }
         check.accept(fed);
         #[cfg(test)]
         {
@@ -436,7 +517,7 @@ impl Hashers {
         let Some(checked) = self.members.get_mut(&member) else {
             return;
         };
-        checked.check = None;
+        checked.check = Check::Dropped;
         checked.hasher.on.store(false, Ordering::Relaxed);
         self.by_held.remove(&(checked.held, member));
         self.held -= checked.held;

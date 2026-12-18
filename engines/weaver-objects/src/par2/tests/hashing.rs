@@ -141,8 +141,9 @@ fn a_straddling_download_is_ruled_clean_with_no_member_read() {
 }
 
 // Articles cut at the slices are proven by their checksums: the hasher
-// stands off after the first, comes back for an article that straddles,
-// and the object's hashing version moves for neither.
+// stands off after the first and no check is made. One that straddles
+// turns it on for good, and the object's hashing version moves for
+// neither.
 #[test]
 fn a_tiled_download_stops_hashing_after_its_first_article() {
     let (body, files) = set(42);
@@ -156,13 +157,100 @@ fn a_tiled_download_stops_hashing_after_its_first_article() {
         article(&mut job, member, index * BLOCK as usize, bytes, true, true);
     }
     assert_eq!(hasher.calls.load(Ordering::Relaxed), 1);
+    assert!(!job.object.hashers.made(member));
     assert_eq!(job.object.hashing_version(), version);
-    // One that straddles turns it back on.
+    // One that straddles turns it on, and its check is made at the first
+    // hash after it.
     article(&mut job, member, 300, &body[300..1_000], true, false);
+    assert!(!job.object.hashers.made(member));
     article(&mut job, member, 1_000, &body[1_000..1_700], true, false);
     assert_eq!(hasher.calls.load(Ordering::Relaxed), 2);
+    assert!(job.object.hashers.made(member));
+    // Articles of one slice each are hashed from then on.
+    article(&mut job, member, 2_048, &body[2_048..2_560], true, true);
+    assert_eq!(hasher.calls.load(Ordering::Relaxed), 3);
     assert_eq!(job.object.hashing_version(), version);
     assert_eq!(repair(&mut job, member).0, RepairOutcome::Clean);
+}
+
+// Slices four articles long, the articles offset by half of one: every
+// fourth article straddles a slice. The hasher stands off from the first
+// until the first that straddles, and every article after it is hashed and
+// rules the slices it was fed.
+#[test]
+fn the_first_straddle_turns_hashing_on_for_good() {
+    const SHORT: usize = BLOCK as usize / 4;
+    let (body, files) = set(48);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    let hasher = job.object.hashers.hasher(member).expect("hashed");
+    let mut starts = vec![0];
+    starts.extend((SHORT / 2..LENGTH).step_by(SHORT));
+    let mut straddled = None;
+    for (at, &start) in starts.iter().enumerate() {
+        let end = starts.get(at + 1).copied().unwrap_or(LENGTH);
+        let bytes = &body[start..end];
+        let hashed = job
+            .object
+            .hashing(member)
+            .map(|hashing| hashing.hash(start as u64, bytes));
+        let pieces = segments(start as u64, bytes, u64::MAX, u64::MAX, true);
+        job.object.feed(member, &pieces);
+        if let Some(hashed) = hashed {
+            let range = ByteRange::new(start as u64, end as u64);
+            job.object.hashed(member, range, hashed);
+        }
+        if straddled.is_none() && start as u64 / BLOCK != (end as u64 - 1) / BLOCK {
+            straddled = Some(at);
+        }
+    }
+    // The fifth article, 448..576, straddled first: it was decoded while
+    // the hasher stood off, so slices 0 and 1 stay open.
+    assert_eq!(straddled, Some(4));
+    let after = starts.len() - 5;
+    assert_eq!(hasher.calls.load(Ordering::Relaxed), 1 + after);
+    let slices = LENGTH.div_ceil(BLOCK as usize);
+    assert_eq!(ruled(&mut job, member), intact_but(slices, 0..2));
+}
+
+// An article decoded in several pieces is hashed piece by piece: the
+// pieces taken in order rule its slices, and a piece that does not start
+// where what is owed a hash starts is refused, leaving what it brings
+// open.
+#[test]
+fn an_article_hashed_in_pieces_is_taken_in_order() {
+    let (body, files) = set(49);
+    let pieced = |in_order: bool| {
+        let mut job = job(&files);
+        let member = job.member("member.bin", &body);
+        bind(&mut job);
+        let hashing = job.object.hashing(member).expect("hashed");
+        let bytes = &body[..2_100];
+        let pieces: Vec<(ByteRange, _)> = [0..700, 700..1_400, 1_400..2_100]
+            .into_iter()
+            .map(|range| {
+                let hashed = hashing.hash(range.start as u64, &bytes[range.clone()]);
+                (ByteRange::new(range.start as u64, range.end as u64), hashed)
+            })
+            .collect();
+        let segments = segments(0, bytes, 2_100, u64::MAX, true);
+        job.object.feed(member, &segments);
+        let mut pieces = pieces;
+        if !in_order {
+            pieces.swap(0, 1);
+        }
+        for (range, hashed) in pieces {
+            job.object.hashed(member, range, hashed);
+        }
+        ruled(&mut job, member)
+    };
+    let slices = LENGTH.div_ceil(BLOCK as usize);
+    // Bytes 0..2100: slices 0..=3 ruled, slice 4 (2048..2560) not all fed.
+    assert_eq!(pieced(true), intact_but(slices, 4..slices));
+    // The second piece first: it is refused, the first is taken, and the
+    // third, no longer where what is owed starts, is refused too.
+    assert_eq!(pieced(false), intact_but(slices, 1..slices));
 }
 
 // A damaged article is never hashed: its own slices are left to the
@@ -306,6 +394,10 @@ fn a_set_read_again_keeps_its_checks() {
     bind(&mut job);
     let version = job.object.hashing_version();
     assert_ne!(version, 0);
+    // A bind with nothing changed weighs no member.
+    let weighed = job.object.hashers.weighed;
+    bind(&mut job);
+    assert_eq!(job.object.hashers.weighed, weighed);
     let half = body.len() / ARTICLE / 2 * ARTICLE;
     download(&mut job, member, &body[..half], &[], true);
     let before = ruled(&mut job, member);
@@ -314,6 +406,8 @@ fn a_set_read_again_keeps_its_checks() {
         job.volume(name, bytes, ARTICLE, false);
     }
     bind(&mut job);
+    // The set read again weighs its own member, once a volume.
+    assert!(job.object.hashers.weighed - weighed <= volumes.len());
     assert_eq!(job.object.hashing_version(), version);
     assert_eq!(ruled(&mut job, member), before);
     for (index, bytes) in body[half..].chunks(ARTICLE).enumerate() {

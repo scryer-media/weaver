@@ -190,6 +190,9 @@ pub struct Par2 {
     // The bound members' slices checked against their set's BLAKE3 index
     // as their articles are decoded.
     hashers: hashing::Hashers,
+    // Sets whose authenticated BLAKE3 index came, went or changed since
+    // the hashers last took them.
+    hashing_sets: BTreeSet<[u8; 16]>,
     #[cfg(test)]
     length_lists: usize,
     // How many times a set was put in its place in the order.
@@ -246,6 +249,7 @@ impl Par2 {
             grids: Vec::new(),
             narrow: crate::verify_pool::Narrow::default(),
             hashers: hashing::Hashers::default(),
+            hashing_sets: BTreeSet::new(),
             #[cfg(test)]
             digests: 0,
             #[cfg(test)]
@@ -297,6 +301,14 @@ impl Par2 {
         }
     }
 
+    // The hashers told what changed since they last heard: the members a
+    // set came to bind or stopped binding, and the sets whose index did.
+    fn bind_hashers(&mut self) {
+        let members = std::mem::take(&mut self.covered.hashing);
+        let sets = std::mem::take(&mut self.hashing_sets);
+        self.hashers.bind(&self.sets, &self.covered, members, sets);
+    }
+
     // A set the object did not have, filed by where its first packet was
     // found.
     fn file_set(&mut self, key: [u8; 16], state: SetState) {
@@ -305,6 +317,7 @@ impl Par2 {
             self.catalogue.file(place, index);
         }
         let was = self.sets.insert(key, state);
+        self.hashing_sets.insert(key);
         self.covered.rebound(
             key,
             was.iter().flat_map(|was| was.members().values()),
@@ -1039,6 +1052,7 @@ impl Par2 {
                 self.lengths.clear();
                 self.catalogue.clear();
                 self.covered.clear();
+                self.hashing_sets.clear();
                 self.binding.clear();
                 self.holding.clear();
                 self.holders.clear();
@@ -1089,7 +1103,11 @@ impl Par2 {
             let state = self.sets.get_mut(&set).expect("changed set");
             let place = (state.first_seen, set);
             let was_usable = state.usable().is_some();
+            let was_pinned = state.blake3().map(|index| index.pin());
             let rebuilt = state.rebuild(self.output_limit);
+            if state.blake3().map(|index| index.pin()) != was_pinned {
+                self.hashing_sets.insert(set);
+            }
             // A packet that changes nothing binding reads, as the slice
             // checksums an index carries after its descriptions, leaves
             // the catalogue and every binding as they stand: only its
@@ -1516,7 +1534,7 @@ impl Recovery for Par2 {
             self.newly.extend(name.map(|name| (member, name)));
         }
         self.renamed_from.clear();
-        self.hashers.bind(&self.sets, &self.order);
+        self.bind_hashers();
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1822,7 +1840,7 @@ impl Recovery for Par2 {
             let outcome = self.repair_pass(access, memory_limit, storage);
             if !self.settle_short(self.order.clone()) {
                 // A repair that knew a member by its slices bound it.
-                self.hashers.bind(&self.sets, &self.order);
+                self.bind_hashers();
                 return outcome;
             }
         }
@@ -2526,6 +2544,9 @@ struct Cover {
     // While a bind runs: each member it moved, with whether it was bound
     // as the bind began, kept at the member's first move.
     start: Option<BTreeMap<MemberId, bool>>,
+    // Members a set came to bind or stopped binding since the hashers last
+    // took them.
+    hashing: BTreeSet<MemberId>,
 }
 
 impl Cover {
@@ -2552,6 +2573,7 @@ impl Cover {
         if !self.by.is_empty() {
             self.changes += 1;
         }
+        self.hashing.extend(self.by.keys());
         self.by.clear();
         self.unfed.clear();
         self.touched.clear();
@@ -2580,6 +2602,7 @@ impl Cover {
         for member in left {
             self.keep_start(*member);
             self.touched.insert(*member);
+            self.hashing.insert(*member);
             if let Some(sets) = self.by.get_mut(member) {
                 sets.retain(|set| *set != key);
                 if sets.is_empty() {
@@ -2591,6 +2614,7 @@ impl Cover {
         for member in entered {
             self.keep_start(*member);
             self.touched.insert(*member);
+            self.hashing.insert(*member);
             if !self.by.contains_key(member) {
                 self.changes += 1;
             }
