@@ -39,10 +39,11 @@ struct Piece {
 }
 
 // The three queues charge at most one slot each per BYTES_PER_SLOT.
-// Include the fixed gap bitmap in the metadata reserve even at minimum grant.
+// Include both fixed bitmaps in the metadata reserve even at minimum grant.
 const _: () = {
     let slot = size_of::<Message>() + size_of::<Piece>() + size_of::<Tsn>();
-    assert!(slot * (MIN_GRANT / BYTES_PER_SLOT) + size_of::<Gaps>() <= MIN_GRANT / 2);
+    let maps = size_of::<Gaps>() + size_of::<Retries>();
+    assert!(slot * (MIN_GRANT / BYTES_PER_SLOT) + maps <= MIN_GRANT / 2);
 };
 
 impl Piece {
@@ -136,6 +137,34 @@ impl Path {
     }
 }
 
+// Queued or already retried chunks no longer count missing reports.
+// Use the TSN as a circular index so a cumulative ACK never shifts the
+// bitmap. At most MAX_PIECES consecutive TSNs are outstanding.
+struct Retries([u64; MAX_PIECES / 64]);
+
+impl Retries {
+    fn set(&mut self, tsn: Tsn, retry: bool) {
+        let i = tsn.0 as usize % MAX_PIECES;
+        let mask = 1 << (i % 64);
+        if retry {
+            self.0[i / 64] |= mask;
+        } else {
+            self.0[i / 64] &= !mask;
+        }
+    }
+
+    // Align 64 TSNs with one word of the gap report, including at wrap.
+    fn word(&self, first: Tsn) -> u64 {
+        let i = first.0 as usize % MAX_PIECES;
+        let shift = i % 64;
+        let mut word = self.0[i / 64] >> shift;
+        if shift != 0 {
+            word |= self.0[(i / 64 + 1) % self.0.len()] << (64 - shift);
+        }
+        word
+    }
+}
+
 // Each set bit marks a gap-acknowledged TSN, relative to the latest
 // cumulative acknowledgement. Only the first `end` bits are live.
 struct Gaps {
@@ -204,6 +233,14 @@ pub(super) struct Sender {
     old_path: usize,
     cumulative: Tsn,
     gaps: Gaps,
+    retries: Retries,
+    // One-based start of the sole live gap block if all earlier chunks
+    // are queued for retry or retransmitted. Zero disables prefix reuse.
+    settled_from: u16,
+    #[cfg(test)]
+    hole_visits: usize,
+    #[cfg(test)]
+    word_visits: usize,
     queued: VecDeque<Tsn>,
     held: usize,
     acked_prefix: usize,
@@ -224,7 +261,8 @@ impl Sender {
             self.pending.capacity() * size_of::<Message>()
                 + self.pieces.capacity() * size_of::<Piece>()
                 + self.queued.capacity() * size_of::<Tsn>()
-                + size_of::<Gaps>(),
+                + size_of::<Gaps>()
+                + size_of::<Retries>(),
         )
     }
 
@@ -252,6 +290,12 @@ impl Sender {
                 bits: [0; MAX_PIECES / 64],
                 end: 0,
             },
+            retries: Retries([0; MAX_PIECES / 64]),
+            settled_from: 0,
+            #[cfg(test)]
+            hole_visits: 0,
+            #[cfg(test)]
+            word_visits: 0,
             queued: VecDeque::new(),
             held: 0,
             acked_prefix: 0,
@@ -370,6 +414,9 @@ impl Sender {
             };
             piece.resend = false;
             if self.gaps.contains(index) {
+                // The queued retry was skipped. A later withdrawal may
+                // still require the first retransmission.
+                self.retries.set(tsn, piece.retries != 0);
                 continue;
             }
             if !piece.in_flight {
@@ -489,30 +536,43 @@ impl Sender {
         {
             self.path.size = PacketSize::Large;
         }
+        self.window = ack.window.min(MAX_WINDOW);
+        if count == 0 {
+            // Probes can repeat indefinitely while the receiver advertises no
+            // room. They are not evidence of path failure. On reopening, send
+            // the unconfirmed byte before filling the rest of the window.
+            if self.probe
+                && self.window > 0
+                && let Some(piece) = self.pieces.front_mut()
+            {
+                self.probe = false;
+                piece.retries = 0;
+                if !piece.resend {
+                    piece.resend = true;
+                    self.retries.set(self.cumulative.next(), true);
+                    self.queued.push_front(self.cumulative.next());
+                }
+            }
+            if self.gaps.end == 0 && high == 2 && self.adjacent_gap() {
+                return Ok(());
+            }
+            let covered = high.max(self.gaps.end);
+            if covered != 0 {
+                self.selective(ack.gaps, 0, high, covered);
+            }
+            return Ok(());
+        }
         let before = self.flight;
         let mut acked = 0;
         let mut sample = None;
-        self.window = ack.window.min(MAX_WINDOW);
-        // Probes can repeat indefinitely while the receiver advertises no
-        // room. They are not evidence of path failure. On reopening, send
-        // the unconfirmed byte before filling the rest of the window.
-        if self.probe
-            && self.window > 0
-            && count == 0
-            && let Some(piece) = self.pieces.front_mut()
-        {
-            self.probe = false;
-            piece.retries = 0;
-            if !piece.resend {
-                piece.resend = true;
-                self.queued.push_front(self.cumulative.next());
-            }
-        }
-        for _ in 0..count {
+        for i in 0..count {
             let piece = self
                 .pieces
                 .pop_front()
                 .expect("bounded by outstanding TSNs");
+            if piece.resend || piece.retries != 0 {
+                self.retries.set(self.cumulative.plus(i + 1), false);
+            }
             // Every fragment references the original message allocation.
             // A cumulative ACK releases it only after its final fragment.
             self.acked_prefix += piece.bytes.len();
@@ -532,40 +592,73 @@ impl Sender {
             }
         }
         self.cumulative = ack.cumulative;
-        if count > 0 {
-            self.probe = false;
-            if self
-                .path
-                .recovery
-                .is_some_and(|end| !end.after(self.cumulative))
-            {
-                self.path.recovery = None;
-            }
-            if let Some(rtt) = sample {
-                self.path.sample(rtt);
-            }
-            self.deadline = (!self.pieces.is_empty()).then_some(now + self.path.rto);
+        self.probe = false;
+        if self
+            .path
+            .recovery
+            .is_some_and(|end| !end.after(self.cumulative))
+        {
+            self.path.recovery = None;
         }
+        if let Some(rtt) = sample {
+            self.path.sample(rtt);
+        }
+        self.deadline = (!self.pieces.is_empty()).then_some(now + self.path.rto);
         let covered = high.max(self.gaps.end.saturating_sub(count));
         if covered != 0 {
             acked += self.selective(ack.gaps, count, high, covered);
         } else {
             self.gaps.end = 0;
         }
-        if count > 0 {
-            self.path.delivered(acked, before);
-        }
+        self.path.delivered(acked, before);
         Ok(())
+    }
+
+    // A validated gap ending at offset two acknowledges only the second
+    // chunk. Keep the first miss and bitmap for the next SACK.
+    fn adjacent_gap(&mut self) -> bool {
+        let first = &self.pieces[0];
+        if first.missing == 0 && first.retries == 0 && !first.resend && self.pieces[1].in_flight {
+            self.pieces[0].missing = 1;
+            let second = &mut self.pieces[1];
+            second.in_flight = false;
+            self.flight -= second.bytes.len();
+            self.gaps.bits[0] = 0b10;
+            self.gaps.end = 2;
+            self.settled_from = 0;
+            return true;
+        }
+        false
     }
 
     // Gap blocks are ordered, disjoint and bounded by outstanding TSNs.
     // Build the bitmap one word at a time. Only changed bits and missing
     // chunks below the newest acknowledgement need a descriptor visit.
+    // Inlining specializes the gap-only call for a zero shift.
+    #[inline(always)]
     fn selective(&mut self, ranges: &[u8], count: usize, high: usize, covered: usize) -> usize {
+        // As a single block grows behind a lost burst, its settled prefix
+        // never changes. Rebuild only the word at the edge and the new tail.
+        // Any shift, withdrawal or split requires the full comparison.
+        let single = if ranges.len() == 4 {
+            u16_at(ranges, 0)
+        } else {
+            0
+        };
+        let growing = self.gaps.end != 0
+            && self.settled_from != 0
+            && self.settled_from == single
+            && count == 0
+            && high >= self.gaps.end;
+        let start = if growing { self.gaps.end / 64 } else { 0 };
         let mut ranges = ranges.as_chunks::<4>().0;
         let mut newest = 0;
         let mut acked = 0;
-        for w in 0..covered.div_ceil(64) {
+        for w in start..covered.div_ceil(64) {
+            #[cfg(test)]
+            {
+                self.word_visits += 1;
+            }
             let base = w * 64;
             let bits = Gaps::take_word(base, &mut ranges);
             // Left-to-right replacement reads only current and later words.
@@ -593,23 +686,40 @@ impl Sender {
             }
         }
         self.gaps.end = high;
+        if growing {
+            return acked;
+        }
+        let mut settled = if newest != 0 { single } else { 0 };
         for w in 0..newest.div_ceil(64) {
-            let mut holes = !self.gaps.bits[w] & Gaps::mask(w * 64, 0, newest);
+            #[cfg(test)]
+            {
+                self.word_visits += 1;
+            }
+            let first = self.cumulative.plus(w * 64 + 1);
+            let mut holes =
+                !(self.gaps.bits[w] | self.retries.word(first)) & Gaps::mask(w * 64, 0, newest);
             while holes != 0 {
                 let i = w * 64 + holes.trailing_zeros() as usize;
                 holes &= holes - 1;
-                let piece = &mut self.pieces[i];
-                if piece.resend || piece.retries != 0 {
-                    continue;
+                #[cfg(test)]
+                {
+                    self.hole_visits += 1;
                 }
+                let piece = &mut self.pieces[i];
+                debug_assert!(!piece.resend && piece.retries == 0);
                 piece.missing = piece.missing.saturating_add(1);
                 if piece.missing >= 3 {
                     piece.resend = true;
-                    self.queued.push_back(self.cumulative.plus(i + 1));
+                    let tsn = self.cumulative.plus(i + 1);
+                    self.retries.set(tsn, true);
+                    self.queued.push_back(tsn);
                     self.path.lost(self.last, false);
+                } else {
+                    settled = 0;
                 }
             }
         }
+        self.settled_from = settled;
         acked
     }
 
@@ -634,8 +744,10 @@ impl Sender {
             chunk.in_flight = false;
             chunk.missing = 0;
             chunk.resend = !self.gaps.contains(index);
+            let tsn = self.cumulative.plus(index + 1);
+            self.retries.set(tsn, chunk.resend || chunk.retries != 0);
             if chunk.resend {
-                self.queued.push_back(self.cumulative.plus(index + 1));
+                self.queued.push_back(tsn);
             }
         }
         self.path.rto = (self.path.rto * 2).min(RTO_MAX);
@@ -648,6 +760,152 @@ impl Sender {
 mod tests {
     use super::*;
     use crate::WEBRTC_QUEUE;
+
+    #[test]
+    fn adjacent_reordering_skips_bitmap_walk_and_preserves_loss_evidence() {
+        let now = Instant::now();
+        let mut tx = Sender::new(Tsn(u32::MAX), 0);
+        tx.window = MAX_WINDOW;
+        let mut out = [0; MTU];
+        for _ in 0..6 {
+            assert!(tx.write(Bytes::from_static(b"x")).is_none());
+            tx.fresh(&mut out, now, WEBRTC_QUEUE).unwrap();
+        }
+        let report = |tx: &mut Sender, advance, gaps: &[u8]| {
+            tx.sack(
+                Sack {
+                    cumulative: tx.cumulative.plus(advance),
+                    window: MAX_WINDOW,
+                    gaps,
+                },
+                now,
+            )
+            .unwrap();
+        };
+
+        // Chunk two arrives before one. The next cumulative ACK closes the gap.
+        report(&mut tx, 0, &[0, 2, 0, 2]);
+        assert_eq!(tx.flight, 5);
+        assert!(tx.gaps.contains(1));
+        assert_eq!(tx.pieces[0].missing, 1);
+        report(&mut tx, 2, &[]);
+        assert_eq!(tx.flight, 4);
+        assert_eq!(tx.gaps.end, 0);
+        assert!(tx.queued.is_empty());
+        assert_eq!(tx.word_visits, 0, "an isolated gap walked the bitmap");
+
+        // A duplicate adds no evidence. Two more distinct acknowledgements
+        // turn the same initial gap into a real fast retransmit.
+        for end in [2, 2, 3] {
+            report(&mut tx, 0, &[0, 2, 0, end]);
+            assert!(tx.queued.is_empty());
+        }
+        report(&mut tx, 0, &[0, 2, 0, 4]);
+        assert_eq!(tx.flight, 1);
+        assert_eq!(tx.queued, [tx.cumulative.next()]);
+        assert_eq!(tx.retries.word(tx.cumulative.next()) & 1, 1);
+    }
+
+    #[test]
+    fn withdrawn_adjacent_gap_restores_flight_and_keeps_the_first_miss() {
+        let now = Instant::now();
+        let mut tx = Sender::new(Tsn(7), 0);
+        tx.window = MAX_WINDOW;
+        let mut out = [0; MTU];
+        for bytes in [b"a".as_slice(), b"bc"] {
+            assert!(tx.write(Bytes::from_static(bytes)).is_none());
+            tx.fresh(&mut out, now, WEBRTC_QUEUE).unwrap();
+        }
+        let mut ack = Sack {
+            cumulative: tx.cumulative,
+            window: MAX_WINDOW,
+            gaps: &[0, 2, 0, 2],
+        };
+        tx.sack(ack, now).unwrap();
+        assert_eq!(tx.flight, 1);
+        ack.gaps = &[];
+        tx.sack(ack, now).unwrap();
+        assert_eq!(tx.flight, 3);
+        assert!(tx.pieces[1].in_flight);
+        ack.gaps = &[0, 2, 0, 2];
+        tx.sack(ack, now).unwrap();
+        assert_eq!(tx.flight, 1);
+        assert_eq!(tx.pieces[0].missing, 2);
+        assert!(tx.queued.is_empty());
+    }
+
+    #[test]
+    fn persistent_holes_stop_costing_descriptor_visits_after_fast_retransmit() {
+        let now = Instant::now();
+        let mut tx = Sender::new(Tsn(u32::MAX - 64), 0);
+        tx.window = MAX_WINDOW;
+        let mut out = [0; MTU];
+        for _ in 0..256 {
+            assert!(tx.write(Bytes::from_static(b"x")).is_none());
+            tx.fresh(&mut out, now, WEBRTC_QUEUE).unwrap();
+        }
+        let header = Header {
+            source: 5000,
+            destination: 5000,
+            tag: 1,
+            zero: false,
+        };
+        let report = |tx: &mut Sender, first, end| {
+            let mut gaps = [0; 4];
+            put16(&mut gaps, 0, first);
+            put16(&mut gaps, 2, end);
+            tx.sack(
+                Sack {
+                    cumulative: tx.cumulative,
+                    window: MAX_WINDOW,
+                    gaps: &gaps,
+                },
+                now,
+            )
+            .unwrap();
+        };
+        for end in 129..=256 {
+            report(&mut tx, 129, end);
+            if end == 131 {
+                assert_eq!(tx.queued.len(), 128);
+                for _ in 0..64 {
+                    tx.transmit(&mut out, header, now, MTU, WEBRTC_QUEUE)
+                        .unwrap();
+                }
+            }
+        }
+        assert_eq!(tx.queued.len(), 64);
+        assert_eq!(tx.retransmissions, 64);
+        assert_eq!(tx.hole_visits, 3 * 128);
+        // Three complete comparisons at three words in each direction,
+        // followed by at most one changed word per new acknowledgement.
+        assert!(
+            tx.word_visits <= 3 * 2 * 3 + 125,
+            "visited {} words",
+            tx.word_visits
+        );
+
+        // Skip the remaining queued retries when gap-acked, then withdraw
+        // the report. Only the skipped retries are eligible again.
+        report(&mut tx, 65, 255);
+        assert!(
+            tx.transmit(&mut out, header, now, MTU, WEBRTC_QUEUE)
+                .is_none()
+        );
+        report(&mut tx, 129, 256);
+        assert_eq!(tx.queued.len(), 64);
+        assert_eq!(tx.queued.front(), Some(&tx.first.plus(64)));
+        tx.sack(
+            Sack {
+                cumulative: tx.last,
+                window: MAX_WINDOW,
+                gaps: &[],
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(tx.retries.0, [0; MAX_PIECES / 64]);
+    }
 
     #[test]
     fn gap_reports_match_scalar_sender_across_tsn_wrap() {
@@ -719,6 +977,10 @@ mod tests {
         tx.timeout(tx.deadline.unwrap()).unwrap();
         for (i, piece) in tx.pieces.iter().enumerate() {
             assert_eq!(piece.resend, !previous[i]);
+            assert_eq!(
+                tx.retries.word(tx.cumulative.plus(i + 1)) & 1 != 0,
+                piece.resend
+            );
         }
     }
 
