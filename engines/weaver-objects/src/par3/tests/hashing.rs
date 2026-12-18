@@ -3,8 +3,8 @@
 
 // A member's articles hashed as they are decoded rule its extents: a clean
 // download is ruled with no read of the member, a damaged or lost article
-// costs a read of its own extents only, a lost one none, and bytes said again otherwise void
-// what was ruled.
+// costs a read of its own extents only, a lost one none, and bytes said
+// again otherwise are ruled as they now are.
 
 use weaver_graph::recovery::{RepairOutcome, Segment};
 use weaver_graph::{Budget, ByteRange, MemberId, ObjectId, Recovery};
@@ -140,35 +140,41 @@ fn a_lost_article_names_its_blocks_without_a_read() {
     assert_eq!(read.2 - hashed.2, body.len() as u64 - hole.len());
 }
 
+// Accepted bytes are what the member holds now: an article said again
+// otherwise, and hashed again, sets back what the first one ruled, and the
+// member keeps its verifier and its hasher.
 #[test]
-fn bytes_said_again_otherwise_void_what_was_ruled() {
+fn bytes_said_again_otherwise_are_ruled_as_they_now_are() {
     let (body, files) = set("again", 34);
     let mut job = job(&files);
     let member = job.member("member.bin", &body);
     bind(&mut job);
     download(&mut job, member, &body, &[], true);
     let version = job.object.hashing_version();
-    // The same bytes again keep the rulings.
+    // The same bytes again rule the same.
     download(&mut job, member, &body, &[], true);
-    assert!(job.object.hashers.hashes(member));
     let mut changed = body.clone();
     changed[100] ^= 0x01;
+    job.store.members.insert(member, changed.clone());
+    let article = &changed[..ARTICLE];
+    let range = ByteRange::at(0, ARTICLE as u64);
     job.object.feed(
         member,
         &[Segment {
-            range: ByteRange::at(0, ARTICLE as u64),
-            crc32: crate::grid::crc32(&changed[..ARTICLE]),
+            range,
+            crc32: crate::grid::crc32(article),
             verified: true,
         }],
     );
-    assert!(!job.object.hashers.hashes(member));
-    assert!(job.object.hashing(member).is_none());
-    assert_ne!(job.object.hashing_version(), version);
-    assert_eq!(
-        job.object.repair(&mut job.store, Budget::default()),
-        RepairOutcome::Clean
+    let hashing = job.object.hashing(member).expect("still hashed");
+    job.object.hashed(member, range, hashing.hash(0, article));
+    assert_eq!(job.object.hashing_version(), version);
+    let outcome = job.object.repair(&mut job.store, Budget::default());
+    assert!(
+        matches!(outcome, RepairOutcome::Repaired { .. }),
+        "{outcome:?}"
     );
-    assert!(job.store.reads > 0);
+    assert_eq!(job.store.members[&member], body);
 }
 
 #[test]

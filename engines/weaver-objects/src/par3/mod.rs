@@ -1450,9 +1450,6 @@ impl Recovery for Par3 {
     }
 
     fn feed(&mut self, member: MemberId, segments: &[Segment]) {
-        // Bytes said again otherwise where the member's articles were
-        // already ruled void what they ruled.
-        self.hashers.fed(member, segments);
         if self.covers(member) && !self.input.matches(member, segments) {
             self.last = None;
             self.settled
