@@ -85,6 +85,9 @@ async fn tunneled(pool: &mut Pool, link: &mut Link, inbound: TunnelId) -> Vec<u8
 }
 
 async fn exercise(name: &str, net: Arc<dyn RouterNet>, peer: Verified, measure: bool) {
+    if measure {
+        measure::idle(net.clone()).await;
+    }
     let mut env = Lab;
     let (local, key) = identity(&mut env, None);
     let budget = Budget::new(64).unwrap();
