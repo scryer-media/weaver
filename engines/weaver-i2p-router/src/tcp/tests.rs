@@ -73,8 +73,8 @@ impl Env for Lab {
         SystemTime::now()
     }
     fn fill(&mut self, bytes: &mut [u8]) {
-        use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-        SystemRandom::new().fill(bytes).unwrap()
+        // Match the server's SystemEnv on the tunnel packet hot path.
+        getrandom::fill(bytes).unwrap()
     }
 }
 

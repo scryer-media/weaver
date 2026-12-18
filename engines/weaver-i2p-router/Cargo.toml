@@ -25,4 +25,5 @@ zeroize = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
+getrandom = { workspace = true }
 weaver-tunnel = { path = "../weaver-tunnel", features = ["test-support"] }

@@ -18,6 +18,7 @@ path = "engine.rs"
 required-features = ["test-support"]
 
 [dev-dependencies]
+getrandom = { workspace = true }
 weaver-i2p-router = { path = "../..", features = ["test-support"] }
 weaver-i2p-proto = { path = "../../../weaver-i2p-proto" }
 weaver-tunnel = { path = "../../../weaver-tunnel", features = ["test-support"] }
