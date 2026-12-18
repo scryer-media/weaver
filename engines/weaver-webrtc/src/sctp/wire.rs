@@ -295,7 +295,7 @@ pub(super) enum Chunk<'a> {
     Data(Data<'a>),
     Sack(Sack<'a>),
     Heartbeat(&'a [u8]),
-    Abort,
+    Abort { user_initiated: bool },
     Shutdown(Tsn),
     ShutdownAck,
     ShutdownComplete,
@@ -344,7 +344,22 @@ impl<'a> Chunk<'a> {
                     Self::Ignore
                 }
             }
-            ABORT => Self::Abort,
+            ABORT => {
+                // RFC 9260 §3.3.10.12. Retain only the cause class. The
+                // optional upper-layer reason is arbitrary peer data.
+                let mut causes = b;
+                let mut user_initiated = false;
+                while !causes.is_empty() {
+                    let Some((cause, rest)) = take(causes) else {
+                        return Self::Abort {
+                            user_initiated: false,
+                        };
+                    };
+                    user_initiated |= u16_at(cause, 0) == 12;
+                    causes = rest;
+                }
+                Self::Abort { user_initiated }
+            }
             SHUTDOWN if b.len() == 4 => Self::Shutdown(Tsn(u32_at(b, 0))),
             SHUTDOWN_ACK if b.is_empty() => Self::ShutdownAck,
             SHUTDOWN_COMPLETE if b.is_empty() => Self::ShutdownComplete,

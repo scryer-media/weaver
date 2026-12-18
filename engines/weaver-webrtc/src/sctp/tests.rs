@@ -291,6 +291,30 @@ fn singleton_chunk_bundling_rules() {
 }
 
 #[test]
+fn user_abort_is_distinct_from_an_unspecified_peer_abort() {
+    let now = Instant::now();
+    let reason = |body: &[u8]| {
+        let (a, mut b) = pair(now, true);
+        let mut p = [0; 64];
+        p[16..16 + body.len()].copy_from_slice(body);
+        let n = a.header.finish(&mut p, ABORT, 0, body.len());
+        b.receive(&mut p[..n], now);
+        assert!(next_packet(&mut b, now).is_none());
+        let State::Closed(why) = b.state() else {
+            panic!("abort ignored")
+        };
+        why
+    };
+    assert_eq!(reason(&[]), Reason::PeerAbort);
+    assert_eq!(reason(&[0, 12, 0, 8]), Reason::PeerAbort);
+    let user = reason(&[0, 12, 0, 4]);
+    assert_eq!(user, Reason::PeerUserAbort);
+    assert_eq!(reason(&[0, 13, 0, 4, 0, 12, 0, 4]), user);
+    assert_eq!(reason(&[0, 13, 0, 8, 0, 12, 0, 4]), Reason::PeerAbort);
+    assert_eq!(reason(&[0, 12, 0, 6, 1, 2]), user);
+}
+
+#[test]
 fn reflected_abort_and_shutdown_complete_tags() {
     let now = Instant::now();
     for kind in [ABORT, SHUTDOWN_COMPLETE] {

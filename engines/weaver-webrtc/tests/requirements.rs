@@ -504,6 +504,21 @@ const SCTP: &[Requirement] = &[
     ),
     ("9260 §9", "Stop on peer ABORT", Unit("controls_and_limits")),
     (
+        "9260 §§3.3.10.12, 9.1",
+        "Distinguish a peer application abort without retaining its text",
+        Unit("user_abort_is_distinct_from_an_unspecified_peer_abort"),
+    ),
+    (
+        "9260 §9.2",
+        "Answer crossing DATA immediately with the updated cumulative TSN",
+        Unit("data_crossing_shutdown_gets_an_updated_shutdown_immediately"),
+    ),
+    (
+        "9260 §9.2",
+        "Report gaps separately and resend the updated SHUTDOWN on T2 expiry",
+        Unit("shutdown_retains_the_gap_report_and_retransmits_the_latest_tsn"),
+    ),
+    (
         "9260 §9",
         "Drain before closing and bound shutdown",
         Unit("reset_then_shutdown"),
@@ -1136,6 +1151,16 @@ fn ice_and_consent_references() {
                 "8445 §6.1.2.3",
                 "Calculate full local and remote pair priorities",
                 Unit("pair_priority_changes_with_the_controlling_role"),
+            ),
+            (
+                "8445 §7.3.1.4",
+                "Accept an authenticated reply to a check superseded by a triggered check",
+                Unit("crossed_checks_keep_the_original_signed_success"),
+            ),
+            (
+                "8445 §7.3.1.4",
+                "Preserve the expiry of the original transaction",
+                Unit("superseded_check_expires_from_its_own_send_time"),
             ),
             (
                 "8445 §8.1.1",

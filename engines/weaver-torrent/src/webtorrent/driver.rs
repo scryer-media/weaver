@@ -103,6 +103,7 @@ pub(super) struct Metrics {
     ended: [AtomicU64; ENDS.len()],
     timeouts: [AtomicU64; TIMEOUTS.len()],
     sctp: [AtomicU64; SCTP_ENDS.len()],
+    user_abort: AtomicU64,
     before_open: AtomicU64,
     after_open: AtomicU64,
     dropped: AtomicU64,
@@ -141,6 +142,10 @@ impl Metrics {
                     Sctp::Text => 4,
                     Sctp::Protocol => 5,
                     Sctp::PeerAbort => 6,
+                    Sctp::PeerUserAbort => {
+                        self.user_abort.fetch_add(1, Relaxed);
+                        6
+                    }
                     Sctp::Shutdown => 7,
                 };
                 self.sctp[kind].fetch_add(1, Relaxed);
@@ -487,6 +492,8 @@ impl RtcEndpoint for Endpoint {
                 .into_iter()
                 .zip(m.sctp.each_ref().map(|v| v.load(Relaxed))),
         );
+        // Cause 12 is a subset of peer aborts. Keep both original totals.
+        out.push(("sctp_peer_user_abort", m.user_abort.load(Relaxed)));
         out.push(("sctp_before_open", m.before_open.load(Relaxed)));
         out.push(("sctp_after_open", m.after_open.load(Relaxed)));
         let counts = self
@@ -957,16 +964,18 @@ mod tests {
         metrics.ended(Reason::SetupTimeout, Stage::Ice);
         metrics.ended(Reason::Sctp(Sctp::Channel), Stage::Opening);
         metrics.ended(Reason::Sctp(Sctp::PeerAbort), Stage::Open);
+        metrics.ended(Reason::Sctp(Sctp::PeerUserAbort), Stage::Open);
         let report: HashMap<_, _> = endpoint.metrics().into_iter().collect();
         for (name, count) in [
             ("ended_setup_timeout", 1),
-            ("ended_sctp", 2),
+            ("ended_sctp", 3),
             ("setup_timeout_ice", 1),
             ("setup_timeout_dtls", 0),
             ("sctp_before_open", 1),
-            ("sctp_after_open", 1),
+            ("sctp_after_open", 2),
             ("sctp_channel", 1),
-            ("sctp_peer_abort", 1),
+            ("sctp_peer_abort", 2),
+            ("sctp_peer_user_abort", 1),
             ("sctp_protocol", 0),
         ] {
             assert_eq!(report.get(name), Some(&count), "{name}");

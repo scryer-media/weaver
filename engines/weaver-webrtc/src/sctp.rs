@@ -53,6 +53,7 @@ pub enum Reason {
     Text,
     Protocol,
     PeerAbort,
+    PeerUserAbort,
     Shutdown,
 }
 
@@ -315,7 +316,7 @@ impl Association {
     }
 
     fn fail(&mut self, reason: Reason) {
-        if self.header.tag == 0 || reason == Reason::PeerAbort {
+        if self.header.tag == 0 || matches!(reason, Reason::PeerAbort | Reason::PeerUserAbort) {
             self.state = State::Closed(reason);
         } else {
             self.state = State::Closing;
@@ -392,7 +393,11 @@ impl Association {
                     }
                     self.establish()
                 }
-                Chunk::Abort => Err(Reason::PeerAbort),
+                Chunk::Abort { user_initiated } => Err(if user_initiated {
+                    Reason::PeerUserAbort
+                } else {
+                    Reason::PeerAbort
+                }),
                 _ if !self.established => return,
                 Chunk::Data(data) => self.data(data, now),
                 Chunk::Sack(sack) => self.tx.sack(sack, now),
