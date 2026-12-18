@@ -1314,6 +1314,57 @@ async fn empty_seeding_terms_inherit_the_chain() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("running", 4))))
+        .await
+        .unwrap();
+    let report = |host| {
+        weaver_torrent::analysis::analyze_metainfo(
+            &announcing(&plain("sample", 4), &format!("wss://{host}/announce")),
+            0,
+        )
+        .unwrap()
+    };
+    let matched = report("TRACKER.test");
+    let other = report("other.invalid");
+    assert!(!rig.service.analysis_webrtc(&other));
+    rig.db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "exclude".into(),
+                host_patterns: vec!["*.test".into()],
+                webrtc: Some(false),
+                ..TrackerRule::default()
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let mut previous = session_of(&rig.service, job).await;
+    assert!(previous.webrtc_metrics().is_empty());
+    for (enabled, server) in [(true, ""), (true, "127.0.0.1:3478"), (false, "")] {
+        let mut settings = rig.service.settings();
+        settings.torrent.webrtc = enabled;
+        settings.torrent.stun_server = server.into();
+        rig.service.set_settings(settings).await;
+        rig.service.inner.sessions.settled().await;
+        rig.service.tick().await;
+        let current = session_of(&rig.service, job).await;
+        assert!(!Arc::ptr_eq(&previous, &current));
+        assert_eq!(!current.webrtc_metrics().is_empty(), enabled);
+        assert!(!rig.service.analysis_webrtc(&matched));
+        assert_eq!(rig.service.analysis_webrtc(&other), enabled);
+        previous = current;
+    }
+    rig.service.stop().await;
+}
+
 // The encryption setting reaches the open session when it changes: the
 // next announce says it, and every connection from then on is made under
 // it, with no reopen.

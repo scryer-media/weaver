@@ -716,6 +716,19 @@ impl TrackerRules {
         &self,
         trackers: impl IntoIterator<Item = &'t str>,
     ) -> Option<RuleMatch<'_>> {
+        self.match_normalized(trackers.into_iter().filter_map(tracker_host))
+    }
+
+    /// Support reports retain the host but never a tracker's credentials.
+    pub fn rule_for_hosts<'t>(
+        &self,
+        hosts: impl IntoIterator<Item = &'t str>,
+    ) -> Option<&TrackerRule> {
+        self.match_normalized(hosts.into_iter().filter_map(normalize_tracker_host))
+            .map(|found| found.rule)
+    }
+
+    fn match_normalized(&self, hosts: impl Iterator<Item = String>) -> Option<RuleMatch<'_>> {
         // The closest pattern yet: its closeness, its rule's id and place.
         type Best<'s> = Option<(usize, u32, usize, &'s str)>;
         fn offer<'s>(
@@ -734,7 +747,7 @@ impl TrackerRules {
         }
         let mut best: Best<'_> = None;
         let mut wildcard = String::new();
-        for host in trackers.into_iter().filter_map(tracker_host) {
+        for host in hosts {
             if let Some((pattern, &place)) = self.by_pattern.get_key_value(host.as_str()) {
                 offer(&mut best, usize::MAX, self.list[place].id, place, pattern);
             }
@@ -786,7 +799,11 @@ impl std::ops::Deref for TrackerRules {
 // without a trailing dot. A udp URL's host is otherwise kept as written.
 pub fn tracker_host(url: &str) -> Option<String> {
     let url = url::Url::parse(url.trim()).ok()?;
-    let host = url::Url::parse(&format!("http://{}/", url.host_str()?)).ok()?;
+    normalize_tracker_host(url.host_str()?)
+}
+
+fn normalize_tracker_host(host: &str) -> Option<String> {
+    let host = url::Url::parse(&format!("http://{host}/")).ok()?;
     let host = host.host_str()?.trim_end_matches('.');
     (!host.is_empty()).then(|| host.to_owned())
 }

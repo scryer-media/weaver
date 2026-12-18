@@ -511,6 +511,22 @@ impl TorrentService {
         Ok(())
     }
 
+    /// Apply the same rule precedence as intake to a redacted support report.
+    pub fn analysis_webrtc(&self, report: &weaver_torrent::analysis::TorrentReport) -> bool {
+        let rules = self.rules();
+        let hosts = report
+            .trackers
+            .trackers
+            .iter()
+            .filter_map(|tracker| tracker.host.as_deref());
+        let settings = self
+            .inner
+            .settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        !super::PeerTerms::of(&settings, rules.rule_for_hosts(hosts)).disable_webrtc
+    }
+
     /// The tracker rule of id `id`, as the service holds it in memory.
     pub fn tracker_rule(&self, id: u32) -> Option<crate::settings::model::TrackerRule> {
         self.rules().of(Some(id)).cloned()

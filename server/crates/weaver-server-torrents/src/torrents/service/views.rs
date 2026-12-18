@@ -414,6 +414,7 @@ pub struct RowParts {
 #[derive(Debug, Clone)]
 pub struct TorrentSupport {
     pub view: TorrentView,
+    pub webrtc: bool,
     /// The one copy of its metainfo, once it is in hand.
     pub metainfo: Option<Bytes>,
     /// The ledger as of this reading, with the bytes it wasted.
@@ -1412,6 +1413,8 @@ impl TorrentService {
             let attached = torrent.attached.as_ref();
             let support = TorrentSupport {
                 view: self.view(&settings, torrent, now),
+                webrtc: !torrent.record.i2p
+                    && !super::PeerTerms::of(&settings, torrent.rule(&self.rules())).disable_webrtc,
                 metainfo: torrent.record.metainfo.clone(),
                 counters: reading.counters,
                 peers: reading.peers,

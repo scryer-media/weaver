@@ -95,7 +95,7 @@ pub(super) fn build_job_report(
                 Some(bytes) => analyze_metainfo(bytes, now_epoch_secs).map_err(analysis_error)?,
                 None => analyze_magnet(&held_magnet(held)?, now_epoch_secs),
             };
-            (job, analysis)
+            (job, analysis.with_webrtc(held.webrtc))
         }
         (None, Some(row)) => {
             // A retired torrent keeps no metainfo: the hash it went by is

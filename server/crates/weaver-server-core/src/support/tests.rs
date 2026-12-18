@@ -734,6 +734,7 @@ fn held_torrent(
     };
     TorrentSupport {
         view,
+        webrtc: false,
         metainfo: metainfo.map(Into::into),
         counters: TorrentCounters {
             uploaded_bytes: 512,

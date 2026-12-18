@@ -360,6 +360,8 @@ pub struct MagnetFacts {
 // The trackers and web seeds, and what the private flag leaves on.
 #[derive(Debug, Clone, Serialize)]
 pub struct Trackers {
+    #[serde(skip)]
+    webrtc: bool,
     // None from a magnet: only the metainfo says.
     pub private: Option<bool>,
     pub discovery: Discovery,
@@ -419,6 +421,10 @@ impl Scheme {
     // protocol table's list.
     pub fn announces(self) -> bool {
         crate::tracker::announces_over(self.as_str())
+    }
+
+    fn available(self, webrtc: bool) -> bool {
+        self.announces() || (webrtc && matches!(self, Self::Ws | Self::Wss))
     }
 }
 
@@ -601,6 +607,31 @@ pub enum RedFlag {
 }
 
 impl TorrentReport {
+    /// Standalone analysis defaults to off. A service can supply the
+    /// effective permission after matching the sanitized tracker hosts.
+    pub fn with_webrtc(mut self, enabled: bool) -> Self {
+        let enabled = enabled
+            && !self.about.ssl
+            && !self
+                .trackers
+                .trackers
+                .iter()
+                .any(|t| t.host.as_deref().is_some_and(crate::core::net::is_i2p_name));
+        if self.trackers.webrtc != enabled {
+            self.trackers.webrtc = enabled;
+            self.red_flags.retain(|flag| {
+                !matches!(
+                    flag,
+                    RedFlag::NoTrackers
+                        | RedFlag::PrivateWithoutTrackers
+                        | RedFlag::UnusableTrackers { .. }
+                )
+            });
+            tracker_flags(&self.trackers, &mut self.red_flags);
+        }
+        self
+    }
+
     // Pretty JSON, for the download button and `--json`.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("report types always serialize")
@@ -666,6 +697,7 @@ pub fn analyze_magnet(magnet: &Magnet, _now_epoch_secs: u64) -> TorrentReport {
         .map(|url| Endpoint::of(0, url.as_bytes()))
         .collect();
     let trackers = Trackers {
+        webrtc: false,
         private: None,
         discovery: Discovery::of(None),
         tiers: u32::try_from(trackers.len()).unwrap_or(u32::MAX),
@@ -816,6 +848,7 @@ fn analyze_parsed<B: AsRef<[u8]> + Clone>(
         .map(|seed| Endpoint::of(0, seed.url.as_bytes()))
         .collect();
     let trackers = Trackers {
+        webrtc: false,
         private: Some(private),
         discovery: Discovery::of(Some(private)),
         tiers: u32::try_from(tiers.len()).unwrap_or(u32::MAX),
@@ -1095,20 +1128,11 @@ fn layout<B: AsRef<[u8]>>(info: &TorrentMetaV1Info<B>, files: &[FileSummary]) ->
     }
 }
 
-fn red_flags(
-    shape: Option<&Shape>,
-    layout: Option<&Layout>,
-    trackers: &Trackers,
-    files: &[FileSummary],
-) -> Vec<RedFlag> {
-    let mut flags = Vec::new();
-    if let Some(reason) = shape.and_then(|shape| shape.load_error) {
-        flags.push(RedFlag::DoesNotLoad { reason });
-    }
+fn tracker_flags(trackers: &Trackers, flags: &mut Vec<RedFlag>) {
     let announcing = trackers
         .trackers
         .iter()
-        .filter(|tracker| tracker.scheme.announces())
+        .filter(|tracker| tracker.scheme.available(trackers.webrtc))
         .count();
     match (trackers.private, announcing) {
         (Some(true), 0) => flags.push(RedFlag::PrivateWithoutTrackers),
@@ -1121,6 +1145,19 @@ fn red_flags(
             trackers: u32::try_from(unusable).unwrap_or(u32::MAX),
         });
     }
+}
+
+fn red_flags(
+    shape: Option<&Shape>,
+    layout: Option<&Layout>,
+    trackers: &Trackers,
+    files: &[FileSummary],
+) -> Vec<RedFlag> {
+    let mut flags = Vec::new();
+    if let Some(reason) = shape.and_then(|shape| shape.load_error) {
+        flags.push(RedFlag::DoesNotLoad { reason });
+    }
+    tracker_flags(trackers, &mut flags);
     let local = trackers
         .trackers
         .iter()

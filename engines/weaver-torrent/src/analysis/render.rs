@@ -288,18 +288,18 @@ fn trackers(out: &mut Text, report: &TorrentReport) {
         on_off(trackers.discovery.lsd),
         trackers.tiers,
     ));
-    endpoints(out, "tier", &trackers.trackers, true);
+    endpoints(out, "tier", &trackers.trackers, Some(trackers.webrtc));
     if trackers.web_seeds.is_empty() {
         out.line("  web seeds: none");
     } else {
         out.line(format!("  web seeds ({})", trackers.web_seeds.len()));
-        endpoints(out, "seed", &trackers.web_seeds, false);
+        endpoints(out, "seed", &trackers.web_seeds, None);
     }
 }
 
-fn endpoints(out: &mut Text, label: &str, endpoints: &[Endpoint], tiered: bool) {
+fn endpoints(out: &mut Text, label: &str, endpoints: &[Endpoint], webrtc: Option<bool>) {
     for (index, endpoint) in endpoints.iter().take(MAX_ENDPOINTS).enumerate() {
-        let mut line = if tiered {
+        let mut line = if webrtc.is_some() {
             format!("  {label} {} {}", endpoint.tier, endpoint.scheme.as_str())
         } else {
             format!("  {label} {} {}", index + 1, endpoint.scheme.as_str())
@@ -311,7 +311,7 @@ fn endpoints(out: &mut Text, label: &str, endpoints: &[Endpoint], tiered: bool) 
             let _ = write!(line, ":{port}");
         }
         let _ = write!(line, "  {}", endpoint.host_kind.as_str());
-        if tiered && !endpoint.scheme.announces() {
+        if webrtc.is_some_and(|enabled| !endpoint.scheme.available(enabled)) {
             line.push_str("  not announced to");
         }
         out.line(line);

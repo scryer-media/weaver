@@ -9,8 +9,8 @@ use std::io::Read;
 use async_graphql::{Context, InputObject, Result, SimpleObject, Upload};
 use base64::Engine;
 use weaver_server_core::support::{
-    ReportEnvironment, SupportReportError, analyze_magnet, analyze_nzb_bytes,
-    analyze_torrent_bytes, job_support_report, now_epoch_secs,
+    ReportEnvironment, SupportReportError, analyze_magnet_with_service, analyze_nzb_bytes,
+    analyze_torrent_bytes_with_service, job_support_report, now_epoch_secs,
 };
 use weaver_server_core::torrents::service::TorrentService;
 use weaver_server_core::{Database, SchedulerHandle};
@@ -168,11 +168,15 @@ pub(crate) async fn resolve_analyze_torrent(
         TorrentSourceInput::Magnet(link) => TorrentSource::Magnet(link),
     };
 
+    let torrents = ctx.data_opt::<TorrentService>().cloned();
     tokio::task::spawn_blocking(move || {
+        let torrents = torrents.as_ref();
         let report = match source {
-            TorrentSource::Magnet(link) => analyze_magnet(&link, &environment, now_epoch_secs()),
+            TorrentSource::Magnet(link) => {
+                analyze_magnet_with_service(&link, &environment, now_epoch_secs(), torrents)
+            }
             TorrentSource::Bytes(bytes) => {
-                analyze_torrent_bytes(&bytes, &environment, now_epoch_secs())
+                analyze_torrent_bytes_with_service(&bytes, &environment, now_epoch_secs(), torrents)
             }
             TorrentSource::Upload(upload) => {
                 let mut bytes = Vec::new();
@@ -184,7 +188,7 @@ pub(crate) async fn resolve_analyze_torrent(
                 if bytes.len() as u64 > MAX_TORRENT_BYTES {
                     return Err(graphql_error("INVALID_INPUT", "the torrent is too large"));
                 }
-                analyze_torrent_bytes(&bytes, &environment, now_epoch_secs())
+                analyze_torrent_bytes_with_service(&bytes, &environment, now_epoch_secs(), torrents)
             }
         };
         report.map(SupportReport::from).map_err(report_error)
