@@ -320,7 +320,10 @@ fn checked_a_seed() -> crate::Completion {
 }
 
 pub(super) fn order(list: &TrackerList) -> Vec<SupportedTracker> {
-    list.entries.iter().map(|e| e.tracker.clone()).collect()
+    list.schedule
+        .order()
+        .map(|i| list.entries[i].tracker.clone())
+        .collect()
 }
 
 /// A tracker's answer: re-announce in 30 minutes, no `min interval`.

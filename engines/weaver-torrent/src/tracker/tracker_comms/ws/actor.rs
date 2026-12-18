@@ -78,15 +78,14 @@ impl Actor {
                 && let Some(owner) = row.owner.upgrade()
             {
                 let mut list = owner.list.lock();
-                if let Some(entry) = list
-                    .entries
-                    .iter_mut()
-                    .find(|e| e.tracker.url == self.socket.key.url)
-                    && entry.fails == 0
+                if let Some(&i) = list.positions.get(&self.socket.key.url)
+                    && list.entries[i].fails == 0
                 {
+                    let entry = &mut list.entries[i];
                     entry.next_announce = entry
                         .next_announce
                         .min((row.sent + FLOOR).max(Instant::now() + backoff(1)));
+                    list.changed(i);
                     owner.poke.notify_one();
                 }
             }

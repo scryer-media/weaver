@@ -46,6 +46,7 @@ use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 mod peer;
 mod protocol;
+mod schedule;
 mod ws;
 pub(crate) use peer::TrackerPeer;
 pub(crate) use protocol::{
@@ -327,6 +328,8 @@ struct SupportedTracker {
 
 impl PartialEq for SupportedTracker {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        upkeep_tests::COMPARISONS.update(|n| n + 1);
         self.url == other.url
     }
 }
@@ -637,17 +640,30 @@ impl Entry {
     /// waiting for an answer, its own or an earlier presence's (`held`). A
     /// second of slack takes trackers due together.
     fn can_announce(&self, now: Instant, seed: bool, port: ToldPorts) -> bool {
-        let due = now + Duration::from_secs(1) >= self.next_announce
-            && (now >= self.min_announce || (seed && !self.complete_sent));
+        self.tracker.not_used.is_none()
+            && !self.waits()
+            && self.ready_at(seed, port) <= schedule::Ready::At(now)
+    }
+
+    fn ready_at(&self, seed: bool, port: ToldPorts) -> schedule::Ready {
         // WebSocket announces carry no listen port. A TCP port change
         // must not bypass this tracker's minimum interval or backoff.
-        let changed = self.port != port && self.tracker.protocol.kind() != TrackerKind::WebSocket;
-        self.tracker.not_used.is_none() && (due || changed) && !self.waits()
+        if self.port != port && self.tracker.protocol.kind() != TrackerKind::WebSocket {
+            return schedule::Ready::Immediately;
+        }
+        let at = self.next_announce - Duration::from_secs(1);
+        schedule::Ready::At(if seed && !self.complete_sent {
+            at
+        } else {
+            at.max(self.min_announce)
+        })
     }
 
     /// Waiting for an answer: to its own announce, or to what an earlier
     /// presence still has out to it.
     fn waits(&self) -> bool {
+        #[cfg(test)]
+        upkeep_tests::CHECKS.update(|n| n + 1);
         self.updating || self.held || self.waiting_udp
     }
 }
@@ -660,17 +676,20 @@ impl Entry {
 /// sets it by default, and `announce_to_all_trackers` off). A tracker that
 /// fails backs off and moves to the end of its tier, so the next one in the
 /// tier is tried at once.
-#[derive(Debug)]
 struct TrackerList {
-    /// In tier order.
+    /// Stable slots until replacement. The schedule owns the tier order.
     entries: Vec<Entry>,
+    positions: HashMap<Url, usize>,
+    schedule: schedule::Schedule,
+    replaced: bool,
+    waiting_udp: HashSet<usize>,
     /// Whether a tracker accepted `completed`, the torrent's across its
     /// runs and hashes (libtorrent `torrent::m_complete_sent`).
     completion: crate::Completion,
     /// Trackers forced one at a time, announced to on the next turn when
     /// they may be, whatever the walk would pick (libtorrent
     /// `torrent::announce_tracker_now`).
-    forced: Vec<SupportedTracker>,
+    forced: indexmap::IndexSet<SupportedTracker>,
     /// The run announces until it stops (libtorrent
     /// `torrent::m_announcing`); after that no tracker is due again.
     announcing: bool,
@@ -683,8 +702,10 @@ struct TrackerList {
     /// wrote every row of the table, other than by an answer written
     /// since: the next write writes every row.
     unpublished: bool,
-    /// Some tracker is held (see [`Entry::held`]).
-    holding: bool,
+    /// New holds use an ordered cursor. The last release of an old
+    /// hold queues just its slot, without waking unrelated trackers.
+    holds_seen: u64,
+    released: HashSet<usize>,
 }
 
 impl TrackerList {
@@ -707,14 +728,23 @@ impl TrackerList {
             }
         }
         Self {
+            positions: entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.tracker.url.clone(), i))
+                .collect(),
+            schedule: schedule::Schedule::new(&entries),
+            replaced: false,
+            waiting_udp: HashSet::new(),
             entries,
             completion,
-            forced: Vec::new(),
+            forced: Default::default(),
             announcing: true,
             handed_over: false,
             shape,
             unpublished: false,
-            holding: false,
+            holds_seen: 0,
+            released: HashSet::new(),
         }
     }
 
@@ -743,12 +773,9 @@ impl TrackerList {
     // Each tracker is looked up once in sets built for the pass, so a pass
     // costs the trackers named and kept, not their product.
     fn replace(&mut self, tiers: &[Vec<SupportedTracker>], now: Instant) -> StartedTrackers {
+        let old_order: Vec<_> = self.schedule.order().collect();
         let old = std::mem::take(&mut self.entries);
-        let at: HashMap<SupportedTracker, usize> = old
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.tracker.clone(), i))
-            .collect();
+        let at = std::mem::take(&mut self.positions);
         let mut old: Vec<Option<Entry>> = old.into_iter().map(Some).collect();
         let mut named = HashSet::new();
         for (tier, trackers) in tiers.iter().enumerate() {
@@ -756,7 +783,7 @@ impl TrackerList {
                 if !named.insert(tracker) {
                     continue;
                 }
-                let entry = match at.get(tracker).and_then(|&i| old[i].take()) {
+                let entry = match at.get(&tracker.url).and_then(|&i| old[i].take()) {
                     Some(kept) => Entry {
                         tracker: tracker.clone(),
                         tier,
@@ -768,8 +795,18 @@ impl TrackerList {
             }
         }
         self.forced.retain(|t| named.contains(t));
-        old.into_iter()
-            .flatten()
+        self.reindex();
+        self.replaced = true;
+        self.holds_seen = 0;
+        self.released.clear();
+        for (i, entry) in self.entries.iter().enumerate() {
+            if entry.held {
+                self.released.insert(i);
+            }
+        }
+        old_order
+            .into_iter()
+            .filter_map(|i| old[i].take())
             .filter(|e| e.start_sent.any())
             .map(|e| (e.tracker, e.start_sent))
             .collect()
@@ -791,56 +828,44 @@ impl TrackerList {
         tracker: Option<&SupportedTracker>,
         ignore_min_interval: bool,
     ) -> bool {
+        let range = match tracker {
+            Some(t) => {
+                let Some(i) = self.position(t) else {
+                    return false;
+                };
+                i..i + 1
+            }
+            None => 0..self.entries.len(),
+        };
         let mut found = false;
-        for entry in self
-            .entries
-            .iter_mut()
-            .filter(|e| e.tracker.not_used.is_none() && tracker.is_none_or(|t| &e.tracker == t))
-        {
+        for i in range {
+            let entry = &mut self.entries[i];
+            if entry.tracker.not_used.is_some() {
+                continue;
+            }
             entry.next_announce = if ignore_min_interval {
                 entry.min_announce = at;
                 at
             } else {
                 at.max(entry.min_announce)
             } + Duration::from_secs(1);
+            self.changed(i);
             found = true;
         }
-        if let (true, Some(tracker)) = (found, tracker)
-            && !self.forced.contains(tracker)
-        {
-            self.forced.push(tracker.clone());
+        if found && let Some(t) = tracker {
+            self.forced.insert(t.clone());
         }
         found
     }
 
-    /// [`Self::force`] of each of `trackers` alone, in their order, in one
-    /// pass over the list: what calling it for each in turn does.
     fn force_each(
         &mut self,
         at: Instant,
         trackers: &[SupportedTracker],
         ignore_min_interval: bool,
     ) {
-        let named: HashSet<&SupportedTracker> = trackers.iter().collect();
-        let mut found: HashSet<SupportedTracker> = HashSet::new();
-        for entry in self
-            .entries
-            .iter_mut()
-            .filter(|e| e.tracker.not_used.is_none() && named.contains(&e.tracker))
-        {
-            entry.next_announce = if ignore_min_interval {
-                entry.min_announce = at;
-                at
-            } else {
-                at.max(entry.min_announce)
-            } + Duration::from_secs(1);
-            found.insert(entry.tracker.clone());
-        }
-        let mut forced: HashSet<SupportedTracker> = self.forced.iter().cloned().collect();
-        for tracker in trackers {
-            if found.contains(tracker) && forced.insert(tracker.clone()) {
-                self.forced.push(tracker.clone());
-            }
+        for t in trackers {
+            self.force(at, Some(t), ignore_min_interval);
         }
     }
 
@@ -858,7 +883,8 @@ impl TrackerList {
         let mut picked = Vec::new();
         // The tier whose working tracker the walk has reached.
         let mut settled = None;
-        for (i, entry) in self.entries.iter().enumerate() {
+        for i in self.schedule.order() {
+            let entry = &self.entries[i];
             if !considered(entry) || settled == Some(entry.tier) {
                 continue;
             }
@@ -885,31 +911,19 @@ impl TrackerList {
         // timer reach it (libtorrent `torrent::announce_tracker_now`); one
         // waiting for an answer is not asked twice.
         let forced = std::mem::take(&mut self.forced);
-        let at: HashMap<&SupportedTracker, usize> = if forced.is_empty() {
-            HashMap::new()
-        } else {
-            self.entries
-                .iter()
-                .enumerate()
-                .rev()
-                .map(|(i, e)| (&e.tracker, i))
-                .collect()
-        };
-        let mut picked: Vec<usize> = forced
+        let mut picked: Vec<_> = forced
             .iter()
-            .filter_map(|t| at.get(t).copied())
+            .filter_map(|t| self.position(t))
             .filter(|&i| self.entries[i].can_announce(now, seed, port))
             .collect();
-        drop(at);
-        let mut seen: HashSet<usize> = picked.iter().copied().collect();
-        for i in self.walk(
-            |e| e.tracker.not_used.is_none(),
-            |e| e.can_announce(now, seed, port),
-        ) {
-            if seen.insert(i) {
-                picked.push(i);
-            }
-        }
+        let regular = self
+            .schedule
+            .due(&self.entries, schedule::Context { seed, port }, now);
+        picked.extend(
+            regular
+                .into_iter()
+                .filter(|&i| !forced.contains(&self.entries[i].tracker)),
+        );
         picked
             .into_iter()
             .map(|i| {
@@ -917,7 +931,9 @@ impl TrackerList {
                 let entry = &mut self.entries[i];
                 entry.updating = true;
                 entry.port = port;
-                (entry.tracker.clone(), event)
+                let tracker = entry.tracker.clone();
+                self.changed(i);
+                (tracker, event)
             })
             .collect()
     }
@@ -970,25 +986,36 @@ impl TrackerList {
         if !self.announcing {
             return None;
         }
-        let mut next: Option<Instant> = None;
-        let mut settled = None;
-        for entry in &self.entries {
-            if entry.tracker.not_used.is_some() || settled == Some(entry.tier) {
-                continue;
-            }
-            if !entry.waits() {
-                let due = entry.next_announce.max(entry.min_announce);
-                next = Some(next.map_or(due, |next| next.min(due)));
-            }
-            if entry.waits() || entry.is_working() {
-                settled = Some(entry.tier);
-            }
-        }
-        next
+        self.schedule.next()
     }
 
     fn position(&self, tracker: &SupportedTracker) -> Option<usize> {
-        self.entries.iter().position(|e| &e.tracker == tracker)
+        self.positions.get(&tracker.url).copied()
+    }
+
+    fn reindex(&mut self) {
+        self.positions = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.tracker.url.clone(), i))
+            .collect();
+        self.schedule = schedule::Schedule::new(&self.entries);
+        self.waiting_udp = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.waiting_udp.then_some(i))
+            .collect();
+    }
+
+    fn reschedule(&mut self) {
+        self.schedule
+            .rebuild(&self.entries, schedule::Context::default());
+    }
+
+    fn changed(&mut self, i: usize) {
+        self.schedule.update(&self.entries, i, false);
     }
 
     /// `tracker` accepted an announce, `accepted` over the legs it says
@@ -1013,6 +1040,7 @@ impl TrackerList {
             entry.complete_sent = true;
             self.completion.sent();
         }
+        self.changed(i);
         Some(i)
     }
 
@@ -1026,17 +1054,12 @@ impl TrackerList {
         retry_interval: Duration,
     ) -> Option<usize> {
         let i = self.position(tracker)?;
-        let mut entry = self.entries.remove(i);
+        let entry = &mut self.entries[i];
         entry.updating = false;
         entry.fails = entry.fails.saturating_add(1).min(127);
         entry.next_announce = now + tracker.protocol.retry(entry.fails, retry_interval);
-        let end_of_tier = self
-            .entries
-            .iter()
-            .rposition(|e| e.tier == entry.tier)
-            .map_or(i, |last| last + 1);
-        self.entries.insert(end_of_tier, entry);
-        Some(end_of_tier)
+        self.schedule.update(&self.entries, i, true);
+        Some(i)
     }
 
     /// The torrent became a seed: every tracker not yet told is due at once
@@ -1046,6 +1069,8 @@ impl TrackerList {
             entry.next_announce = now;
             entry.min_announce = now;
         }
+        self.schedule
+            .rebuild(&self.entries, schedule::Context::default());
         self.unpublished = true;
     }
 
@@ -1086,7 +1111,8 @@ impl TrackerList {
         // A shared WebSocket stays open for its other members. Every hash
         // registered on it needs an explicit stop, including one with a
         // periodic request in flight. Its urgent queue takes precedence.
-        for entry in &self.entries {
+        for i in self.schedule.order() {
+            let entry = &self.entries[i];
             if !entry.tracker.protocol.stop_each_registration() {
                 continue;
             }
@@ -1134,6 +1160,47 @@ struct Stopping {
     /// Every tracker an announce of the run, of any kind, still waits on:
     /// a later presence's `started` to it waits for that announce to end.
     out: Vec<SupportedTracker>,
+}
+
+// Owns the announces in flight, so they are dropped, their
+// connections with them, as soon as the session shuts down.
+// Gives back the trackers of `waiting` they leave owed a
+// `stopped`: none unless the shutdown cut them. Each tracker's
+// hold goes as its announce ends, the rest with this.
+async fn finish_announces(
+    mut in_flight: FuturesUnordered<InFlightAnnounce>,
+    mut waiting: StartedTrackers,
+    mut out_holds: HashMap<Url, Hold>,
+    shutting_down: tokio_util::sync::CancellationToken,
+    whole: Duration,
+) -> StartedTrackers {
+    let all = async {
+        while let Some(answered) = in_flight.next().await {
+            if let Ok((tracker, _)) = answered {
+                drop(out_holds.remove(&tracker.url));
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        () = shutting_down.cancelled() => {
+            debug!("the session shut down: the announces in flight are dropped");
+            drop(in_flight);
+            // Only a cut needs this list. The per-URL holds already record
+            // which announces have yet to finish.
+            waiting.retain(|(owed, _)| out_holds.contains_key(&owed.url));
+            return waiting;
+        }
+        finished = tokio::time::timeout(whole, all) => {
+            if finished.is_err() {
+                debug!(
+                    ?whole,
+                    "an announce in flight at the stop did not finish in time"
+                );
+            }
+        }
+    }
+    Vec::new()
 }
 
 /// Whether the torrent may yet become a seed during this run, so its
@@ -1642,6 +1709,8 @@ impl TrackerStatus {
                     entry.waiting_udp = false;
                 }
             }
+            list.waiting_udp.clear();
+            list.reschedule();
             drop(list);
             run.poke.notify_one();
         }
@@ -2196,6 +2265,9 @@ type PeerOf = (Id20, Id20, u32);
 #[derive(Default)]
 struct Outstanding {
     by_peer: HashMap<PeerOf, HashMap<Url, Out>>,
+    // Retain only live registrations, ordered by first hold.
+    serial: u64,
+    active: HashMap<PeerOf, std::collections::BTreeMap<u64, Url>>,
     /// Bumped at each change, and at each turn of a run that holds or
     /// is held, for the tests to wait on.
     #[cfg(test)]
@@ -2210,13 +2282,14 @@ struct Outstanding {
 #[derive(Default)]
 struct Out {
     holds: usize,
-    waiting: Vec<std::sync::Weak<TrackerComms>>,
+    serial: u64,
+    waiting: HashMap<u64, std::sync::Weak<TrackerComms>>,
 }
 
 impl Outstanding {
     /// Whether `tracker` has an announce out for `peer`; if so, `run` is
     /// woken once it has none.
-    fn wait(&mut self, peer: PeerOf, tracker: &Url, run: &std::sync::Weak<TrackerComms>) -> bool {
+    fn wait(&mut self, peer: PeerOf, tracker: &Url, run: &Arc<TrackerComms>) -> bool {
         let Some(out) = self
             .by_peer
             .get_mut(&peer)
@@ -2224,8 +2297,7 @@ impl Outstanding {
         else {
             return false;
         };
-        if !out.waiting.iter().any(|w| w.ptr_eq(run)) {
-            out.waiting.push(run.clone());
+        if out.waiting.insert(run.run, Arc::downgrade(run)).is_none() {
             self.changed();
         }
         true
@@ -2263,15 +2335,30 @@ impl Drop for Hold {
             if out.holds > 0 {
                 return;
             }
-            let woken = by.remove(&self.tracker).map(|out| out.waiting);
+            let Some(out) = by.remove(&self.tracker) else {
+                return;
+            };
+            let woken = out.waiting.into_values();
             if by.is_empty() {
                 outstanding.by_peer.remove(&self.peer);
+            }
+            if let Some(active) = outstanding.active.get_mut(&self.peer) {
+                active.remove(&out.serial);
+                if active.is_empty() {
+                    outstanding.active.remove(&self.peer);
+                }
             }
             outstanding.changed();
             woken
         };
-        for run in woken.into_iter().flatten() {
+        // Never acquire a run lock under the outstanding lock.
+        for run in woken {
             if let Some(run) = run.upgrade() {
+                let mut list = run.list.lock();
+                if let Some(&i) = list.positions.get(&self.tracker) {
+                    list.released.insert(i);
+                }
+                drop(list);
                 run.poke.notify_one();
             }
         }
@@ -2366,13 +2453,23 @@ impl StoppedAnnounces {
     /// One announce out to `tracker` for `peer`, until the hold is dropped.
     fn hold(&self, peer: PeerOf, tracker: &Url) -> Hold {
         let mut outstanding = self.outstanding.lock();
-        outstanding
+        outstanding.serial += 1;
+        let serial = outstanding.serial;
+        let out = outstanding
             .by_peer
             .entry(peer)
             .or_default()
             .entry(tracker.clone())
-            .or_default()
-            .holds += 1;
+            .or_default();
+        out.holds += 1;
+        if out.holds == 1 {
+            out.serial = serial;
+            outstanding
+                .active
+                .entry(peer)
+                .or_default()
+                .insert(serial, tracker.clone());
+        }
         outstanding.changed();
         Hold {
             outstanding: self.outstanding.clone(),
@@ -2720,6 +2817,7 @@ impl TrackerComms {
                 entry.port = now;
             }
         }
+        list.reschedule();
         *shared = port;
         drop((shared, list));
         self.poke.notify_one();
@@ -2762,18 +2860,29 @@ impl TrackerComms {
         let shutting_down = self.stopped.is_shutting_down();
         let mut outstanding = self.stopped.outstanding.lock();
         let peer = self.peer();
-        if !list.holding && !outstanding.by_peer.contains_key(&peer) {
+        if list.released.is_empty() && !outstanding.by_peer.contains_key(&peer) {
             return;
         }
-        let run = Arc::downgrade(self);
-        let mut holding = false;
-        for entry in &mut list.entries {
-            entry.held = !entry.start_sent.any()
-                && ((entry.held && shutting_down)
-                    || outstanding.wait(peer, &entry.tracker.url, &run));
-            holding |= entry.held;
+        let mut changed = std::mem::take(&mut list.released);
+        if let Some(active) = outstanding.active.get(&peer) {
+            use std::ops::Bound::{Excluded, Unbounded};
+            for (_, url) in active.range((Excluded(list.holds_seen), Unbounded)) {
+                if let Some(&i) = list.positions.get(url) {
+                    changed.insert(i);
+                }
+            }
         }
-        list.holding = holding;
+        list.holds_seen = outstanding.serial;
+        for i in changed {
+            let entry = &mut list.entries[i];
+            let held = !entry.start_sent.any()
+                && ((entry.held && shutting_down)
+                    || outstanding.wait(peer, &entry.tracker.url, self));
+            if entry.held != held {
+                entry.held = held;
+                list.changed(i);
+            }
+        }
         #[cfg(test)]
         {
             outstanding.turns += 1;
@@ -2889,13 +2998,13 @@ impl TrackerComms {
     fn send_stopped(
         self: &Arc<Self>,
         stopping: Stopping,
-        mut in_flight: FuturesUnordered<InFlightAnnounce>,
+        in_flight: FuturesUnordered<InFlightAnnounce>,
         running: RunningGuard,
     ) {
         let Stopping {
             pending_starts,
             owed: trackers,
-            mut waiting,
+            waiting,
             out,
         } = stopping;
         let timeout = self.stopped.timeout();
@@ -2913,7 +3022,7 @@ impl TrackerComms {
             .iter()
             .map(|(tracker, _)| (tracker.url.clone(), self.stopped.hold(peer, &tracker.url)))
             .collect();
-        let mut out_holds: HashMap<Url, Hold> = match in_flight.is_empty() {
+        let out_holds: HashMap<Url, Hold> = match in_flight.is_empty() {
             true => HashMap::new(),
             false => out
                 .iter()
@@ -2950,38 +3059,7 @@ impl TrackerComms {
         runtime.spawn(
             async move {
                 let _running = running;
-                // Owns the announces in flight, so they are dropped, their
-                // connections with them, as soon as the session shuts down.
-                // Gives back the trackers of `waiting` they leave owed a
-                // `stopped`: none unless the shutdown cut them. Each tracker's
-                // hold goes as its announce ends, the rest with this.
-                let answers = async move {
-                    let all = async {
-                        while let Some(answered) = in_flight.next().await {
-                            if let Ok((tracker, _)) = answered {
-                                waiting.retain(|(owed, _)| *owed != tracker);
-                                drop(out_holds.remove(&tracker.url));
-                            }
-                        }
-                    };
-                    tokio::select! {
-                        biased;
-                        () = shutting_down.cancelled() => {
-                            debug!("the session shut down: the announces in flight are dropped");
-                            drop(in_flight);
-                            return waiting;
-                        }
-                        finished = tokio::time::timeout(whole, all) => {
-                            if finished.is_err() {
-                                debug!(
-                                    ?whole,
-                                    "an announce in flight at the stop did not finish in time"
-                                );
-                            }
-                        }
-                    }
-                    Vec::new()
-                };
+                let answers = finish_announces(in_flight, waiting, out_holds, shutting_down, whole);
                 let stopped = async {
                     let Some(ended) = ended else {
                         return;
@@ -3075,23 +3153,6 @@ impl TrackerComms {
         // Ends the announce to a tracker that has been removed.
         let mut aborts: HashMap<SupportedTracker, futures::future::AbortHandle> = HashMap::new();
         loop {
-            let listed: HashSet<SupportedTracker> = if aborts.is_empty() {
-                HashSet::new()
-            } else {
-                self.list
-                    .lock()
-                    .entries
-                    .iter()
-                    .map(|e| e.tracker.clone())
-                    .collect()
-            };
-            aborts.retain(|tracker, abort| {
-                let kept = listed.contains(tracker);
-                if !kept {
-                    abort.abort();
-                }
-                kept && !abort.is_aborted()
-            });
             let stats = self.stats.get();
             // Read under the list's lock, which a switch of the port takes
             // too: the list and the port it is due by are one. The announces
@@ -3099,6 +3160,15 @@ impl TrackerComms {
             // first) finds every one the list marks as waiting.
             {
                 let mut list = self.list.lock();
+                if std::mem::take(&mut list.replaced) {
+                    aborts.retain(|tracker, abort| {
+                        let kept = list.position(tracker).is_some();
+                        if !kept {
+                            abort.abort();
+                        }
+                        kept && !abort.is_aborted()
+                    });
+                }
                 let shared = self.announce_port.lock();
                 if !shared.same_channel(&port) {
                     port = shared.clone();
@@ -3134,7 +3204,7 @@ impl TrackerComms {
                     .0
                     .protocols
                     .rtc()
-                    .filter(|_| list.entries.iter().any(|e| e.waiting_udp));
+                    .filter(|_| !list.waiting_udp.is_empty());
                 (list.next_due(), endpoint)
             };
             let next_due = async {
@@ -3158,8 +3228,10 @@ impl TrackerComms {
                         endpoint.wait_for_udp().await;
                     }
                 }, if waiting_udp.is_some() => {
-                    for entry in &mut self.list.lock().entries {
-                        entry.waiting_udp = false;
+                    let mut list = self.list.lock();
+                    for i in std::mem::take(&mut list.waiting_udp) {
+                        list.entries[i].waiting_udp = false;
+                        list.changed(i);
                     }
                 }
                 _ = self.poke.notified() => {}
@@ -3270,6 +3342,8 @@ impl TrackerComms {
                 if let Some(i) = position {
                     list.entries[i].updating = false;
                     list.entries[i].waiting_udp = true;
+                    list.waiting_udp.insert(i);
+                    list.changed(i);
                 }
                 let skipped = AnnounceError {
                     kind: AnnounceErrorKind::Skipped,
