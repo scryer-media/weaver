@@ -160,6 +160,9 @@ struct Sent {
     links: [Links; 2],
     message: Outbound,
     sent: Instant,
+    // Repeated gap reports for the previous flight cannot establish
+    // loss of its repair. Silence is handled by the retransmission timer.
+    fast_from: u32,
     retries: u8,
     nacks: u8,
 }
@@ -245,6 +248,7 @@ impl SendWindow {
             links: [Links::default(); 2],
             message,
             sent: now,
+            fast_from: 0,
             retries: 0,
             nacks: 0,
         }));
@@ -285,6 +289,15 @@ impl SendWindow {
             return Err(Error::Sequence);
         }
         let base = self.base;
+        // The ACK boundary itself can be listed as missing. Find the
+        // highest sequence actually acknowledged, once per report.
+        let mut highest = Some(through);
+        for &gap in packet.nacks.iter().rev() {
+            if highest != Some(gap) {
+                break;
+            }
+            highest = gap.checked_sub(1);
+        }
         let mut gaps = packet
             .nacks
             .iter()
@@ -295,7 +308,9 @@ impl SendWindow {
         for seq in self.base..=through {
             let i = slot(seq);
             if gaps.next_if_eq(&seq).is_some() {
-                if let Some(sent) = &mut self.slots[i] {
+                if let Some(sent) = &mut self.slots[i]
+                    && highest.is_some_and(|n| n >= sent.fast_from)
+                {
                     sent.nacks = sent.nacks.saturating_add(1);
                     if sent.nacks == 2 {
                         self.enqueue(FAST, seq);
@@ -381,6 +396,7 @@ impl SendWindow {
         let sent = self.slots[slot(seq)].as_mut().unwrap();
         sent.retries += 1;
         sent.nacks = 0;
+        sent.fast_from = self.next;
         sent.sent = now;
         Ok(Some(sent.message.clone()))
     }

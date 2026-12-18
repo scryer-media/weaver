@@ -120,6 +120,56 @@ async fn invalid_outbound_packet_retires_only_its_stream() {
 }
 
 #[test]
+fn stale_gap_reports_cannot_exhaust_a_repaired_packet() {
+    let pair = Pair::new();
+    let now = pair.env.now();
+    let message = |n| Outbound {
+        peer: pair.b.local.hash(),
+        data: Bytes::from(vec![n]),
+        _charge: Arc::new(pair.budget.charge(Class::Streams, 1).unwrap()),
+    };
+    let mut tx = SendWindow::new();
+    for n in 0..3 {
+        tx.remember(message(n), now, false);
+    }
+    let mut report = Packet {
+        ack: Some(2),
+        nacks: vec![0],
+        ..Packet::default()
+    };
+    for _ in 0..2 {
+        tx.acknowledge(&report, now).unwrap();
+    }
+    assert_eq!(tx.retransmit(now).unwrap().unwrap().data[0], 0);
+    tx.remember(message(3), now, false);
+    for _ in 0..24 {
+        tx.acknowledge(&report, now).unwrap();
+        assert!(tx.retransmit(now).unwrap().is_none());
+    }
+    // Extending the boundary to include a missing tail proves no progress.
+    report.ack = Some(3);
+    report.nacks.push(3);
+    for _ in 0..2 {
+        tx.acknowledge(&report, now).unwrap();
+    }
+    // The new tail may itself be repaired. The old hole must stay off the fast queue.
+    assert_eq!(tx.retransmit(now).unwrap().unwrap().data[0], 3);
+    assert!(tx.retransmit(now).unwrap().is_none());
+    report.nacks.pop();
+    for _ in 0..2 {
+        tx.acknowledge(&report, now).unwrap();
+    }
+    assert_eq!(tx.retransmit(now).unwrap().unwrap().data[0], 0);
+    // If that repair is lost too, the timer must still make progress.
+    let deadline = tx.deadline(now).unwrap();
+    assert!(deadline > now);
+    assert_eq!(tx.retransmit(deadline).unwrap().unwrap().data[0], 0);
+    report.nacks.clear();
+    tx.acknowledge(&report, deadline).unwrap();
+    assert!(tx.empty());
+}
+
+#[test]
 fn burst_loss_recovers_all_holes_and_backs_off_once() {
     let pair = Pair::new();
     let now = pair.env.now();
