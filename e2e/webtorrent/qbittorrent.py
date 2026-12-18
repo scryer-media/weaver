@@ -170,16 +170,20 @@ async def main(pair=None):
     else:
         reader = pair.weaver.stdout
     cfg = json.loads(await frame(reader))
-    anacrolix = sys.argv[1:2] == ["--anacrolix"]
-    if sys.argv[1:2] == ["--webtorrent"]:
-        command = ["node", "--input-type=module", "-e", sys.argv[2]]
+    anacrolix = pair.client == "anacrolix" if pair else sys.argv[1:2] == ["--anacrolix"]
+    webtorrent = pair.client == "webtorrent" if pair else sys.argv[1:2] == ["--webtorrent"]
+    if webtorrent:
+        script = Path(__file__).with_name("webtorrent.mjs").read_text() if pair else sys.argv[2]
+        command = ["node", "--input-type=module", "-e", script]
     elif anacrolix:
         command = ["/peer"]
     else:
         command = qbittorrent_command(cfg["seed"])
     done = loop.create_future()
     relay = Relay(pair.send) if pair else Relay()
-    await loop.create_datagram_endpoint(lambda: relay, local_addr=(HOST, 0))
+    transport, _ = await loop.create_datagram_endpoint(lambda: relay, local_addr=(HOST, 0))
+    if pair:
+        pair.configure_relay(transport.get_extra_info("socket"))
     discovery = Discovery()
     discovery.wait_for_tracker = anacrolix
     await loop.create_datagram_endpoint(lambda: discovery, local_addr=(HOST, 3478))

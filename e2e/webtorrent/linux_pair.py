@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare the two endpoints of one isolated Linux WebRTC transfer.
 
-Run in a fresh network-disabled container with Python 3.11+, a WebTorrent
-build of qbittorrent-nox and the Linux weaver-torrent lib test executable.
-Pass the executable and one of download, upload or idle. Roles refer to
-Weaver. The Python relay is a third process excluded from the CPU counts.
-Weaver uses the bridge's memory store and stdio, qBittorrent uses files and
-loopback UDP. Shared goodput cannot establish either client's speed alone.
+Run in a fresh network-disabled Linux container with Python 3.11+.
+Pass the weaver-torrent lib test executable and download, upload or idle.
+Roles refer to Weaver. Use --client qbit for WebTorrent-enabled qbittorrent-nox,
+webtorrent for Node with the webtorrent module, or anacrolix for the /peer
+executable built as in peer.py. Keep the same container and CPU limits.
+
+Transfer timing runs from the first incoming DTLS application record to
+downloader completion. Process peak RSS includes fixture setup. Weaver uses
+memory storage and stdio, the reference uses files and loopback UDP. The
+Python relay has its own CPU count. Goodput is shared by the whole path.
 """
 import argparse
 import asyncio
@@ -34,15 +38,27 @@ def counters(pid):
     return cpu, switches
 
 
+def peak_rss_kib(pid):
+    status = (Path("/proc") / str(pid) / "status").read_text()
+    return int(next(line.split()[1] for line in status.splitlines() if line.startswith("VmHWM:")))
+
+
 class Pair:
-    def __init__(self, weaver, mode, size):
+    def __init__(self, weaver, mode, size, client="qbit"):
         self.weaver = weaver
+        self.client = client
         self.mode = mode
         self.size = size
         self.started = None
         self.result = None
         self.responses = set()
         self.application = 0
+
+    def configure_relay(self, sock):
+        # Absorb bursts while the stdio adapter is scheduled. Linux may
+        # clamp the request and includes socket bookkeeping in its reply.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        self.relay_buffer = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
 
     def sample(self):
         return time.monotonic_ns(), counters(self.weaver.pid), counters(self.remote.pid)
@@ -54,10 +70,11 @@ class Pair:
         result = dict(mode=self.mode, seconds=seconds)
         if self.mode != "idle":
             result["MiB_per_s"] = self.size / (1 << 20) / seconds
+            result["relay_cpu_seconds"] = (time.process_time_ns() - self.relay_start) / 1e9
         else:
             result["consent_intervals"] = len(self.responses) - 1
             result["incoming_application_packets"] = self.application
-        for label, (cpu, threads), (initial, old) in zip(("weaver", "qbit"), samples, baseline):
+        for label, (cpu, threads), (initial, old) in zip(("weaver", self.client), samples, baseline):
             row = dict(cpu_seconds=cpu - initial)
             if self.mode == "idle":
                 # Voluntary switches count blocking, not hardware wakeups.
@@ -66,6 +83,9 @@ class Pair:
                 row["voluntary_switches"] = sum(threads[k] - old[k] for k in threads.keys() & old.keys())
             else:
                 row["cpu_seconds_per_GiB"] = (cpu - initial) * (1 << 30) / self.size
+                row["peak_rss_KiB"] = peak_rss_kib(
+                    self.weaver.pid if label == "weaver" else self.remote.pid
+                )
             result[label] = row
         self.result = result
 
@@ -78,6 +98,7 @@ class Pair:
             return
         if self.mode != "idle":
             if self.started is None and data[0] == 23:
+                self.relay_start = time.process_time_ns()
                 self.started = self.sample()
             return
         if data[0] == 23:
@@ -97,19 +118,27 @@ class Pair:
         if self.mode != "idle":
             self.record()
         assert self.result is not None
+        self.result["relay_rcvbuf_bytes"] = self.relay_buffer
         local = f"0100007F:{port:04X}"
         rows = (line.split() for line in Path("/proc/net/udp").read_text().splitlines()[1:])
         self.result["relay_udp_drops"] = int(next(row[-1] for row in rows if row[1] == local))
 
 
-async def run(binary, mode):
+def bridge_env(mode, size, offerer):
+    offer = mode == "download" if offerer is None else offerer == "weaver"
+    env = dict(os.environ, RTC_SIZE=str(size), RTC_SEED=str(int(mode != "download")),
+               RTC_RELAY=str(int(mode == "idle")), RTC_OFFER=str(int(offer)))
+    env.pop("RTC_HOLD_RELAY", None)
+    if mode == "idle":
+        env["RTC_HOLD_RELAY"] = "1"
+    return env
+
+
+async def run(binary, mode, client="qbit", offerer=None):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("requires an isolated loopback-only container")
     size = 262263 if mode == "idle" else 64 << 20
-    env = dict(os.environ, RTC_SIZE=str(size), RTC_SEED=str(int(mode != "download")),
-               RTC_RELAY=str(int(mode == "idle")), RTC_OFFER=str(int(mode == "download")))
-    if mode == "idle":
-        env["RTC_HOLD_RELAY"] = "1"
+    env = bridge_env(mode, size, offerer)
     weaver = await asyncio.create_subprocess_exec(
         binary, "--ignored", "--exact", "rtc::interop::bridge::offline_client",
         "--test-threads=1", "--nocapture", env=env,
@@ -121,13 +150,13 @@ async def run(binary, mode):
                 break
         else:
             raise RuntimeError("bridge did not start")
-        pair = Pair(weaver, mode, size)
+        pair = Pair(weaver, mode, size, client)
         await qbittorrent.main(pair)
         # The bridge exits only after reading VERIFIED. Its pipe can
-        # already be closed by the time qBittorrent finishes teardown.
+        # already be closed by the time the other client finishes teardown.
         if await weaver.wait():
             raise RuntimeError("bridge verification failed")
-        print(json.dumps(dict(pair.result, verified_bytes=size)))
+        print(json.dumps(dict(pair.result, verified_bytes=size, weaver_offer=env["RTC_OFFER"] == "1")))
     finally:
         if weaver.returncode is None:
             weaver.terminate()
@@ -138,5 +167,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("mode", choices=("download", "upload", "idle"))
+    parser.add_argument("--client", choices=("qbit", "webtorrent", "anacrolix"), default="qbit")
+    parser.add_argument("--offerer", choices=("weaver", "peer"), help="defaults to the downloader")
     args = parser.parse_args()
-    asyncio.run(run(args.binary, args.mode))
+    asyncio.run(run(args.binary, args.mode, args.client, args.offerer))

@@ -12,6 +12,16 @@ import qbittorrent
 
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
+    def test_benchmark_reports_the_granted_receive_buffer(self):
+        pair = linux_pair.Pair(None, "download", 64 << 20)
+        sock = MagicMock()
+        sock.getsockopt.return_value = 425984
+        pair.configure_relay(sock)
+        sock.setsockopt.assert_called_once_with(
+            linux_pair.socket.SOL_SOCKET, linux_pair.socket.SO_RCVBUF, 4 << 20
+        )
+        self.assertEqual(pair.relay_buffer, 425984)
+
     def test_go_peer_gathers_its_candidate_only_after_tracker_ready(self):
         discovery = qbittorrent.Discovery()
         discovery.connection_made(MagicMock())
@@ -48,6 +58,40 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_offerer_can_vary_independently_of_transfer_direction(self):
+        for mode in ("upload", "download", "idle"):
+            default = linux_pair.bridge_env(mode, 1024, None)
+            self.assertEqual(default["RTC_OFFER"], "1" if mode == "download" else "0")
+            for offerer in ("weaver", "peer"):
+                env = linux_pair.bridge_env(mode, 1024, offerer)
+                self.assertEqual(env["RTC_SEED"], "0" if mode == "download" else "1")
+                self.assertEqual(env["RTC_OFFER"], "1" if offerer == "weaver" else "0")
+                self.assertEqual("RTC_HOLD_RELAY" in env, mode == "idle")
+
+    def test_transfer_costs_follow_the_selected_peer_and_exclude_the_relay(self):
+        for client in ("qbit", "webtorrent", "anacrolix"):
+            for mode in ("download", "upload"):
+                pair = linux_pair.Pair(MagicMock(pid=11), mode, 64 << 20, client)
+                pair.remote = MagicMock(pid=22)
+                pair.write = MagicMock()
+                pair.sample = MagicMock(side_effect=[
+                    (1_000_000_000, (0.5, {}), (1.0, {})),
+                    (3_000_000_000, (1.0, {}), (2.5, {})),
+                ])
+                with patch("linux_pair.time.process_time_ns", side_effect=[0, 250_000_000]), \
+                        patch("linux_pair.peak_rss_kib", side_effect=lambda pid: pid * 10):
+                    pair.send(b"\x16")
+                    self.assertIsNone(pair.started)
+                    pair.send(b"\x17")
+                    pair.send(b"\x17")
+                    pair.record()
+                self.assertEqual(pair.result["MiB_per_s"], 32)
+                self.assertEqual(pair.result["weaver"]["cpu_seconds_per_GiB"], 8)
+                self.assertEqual(pair.result[client]["cpu_seconds_per_GiB"], 24)
+                self.assertEqual(pair.result["relay_cpu_seconds"], 0.25)
+                self.assertEqual(pair.result["weaver"]["peak_rss_KiB"], 110)
+                self.assertEqual(pair.result[client]["peak_rss_KiB"], 220)
+
     def test_binding_replies_have_a_separate_rolling_peak(self):
         traffic = peer.Traffic()
         header = b"\0\0\x21\x12\xa4\x42" + bytes(12)
