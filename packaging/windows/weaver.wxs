@@ -18,6 +18,55 @@
             <File Id="LicenseFile" Source="$(var.StageDir)\LICENSE" />
             <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
           </Component>
+          <!-- Weaver as a handler for .nzb and .torrent files and magnet links,
+               for every user of the machine. The Weaver.* ProgIds are Weaver's
+               own. On .nzb and .torrent only an OpenWithProgids entry is
+               written, and nothing under magnet itself: the default values,
+               and each user's choice of default app, are left to the user, who
+               can pick Weaver in Default Apps through the RegisteredApplications
+               entry. Every value here is removed on uninstall, and a key is
+               removed only once no other app has a value left in it. -->
+          <Component Id="FileAssociations" Guid="$(var.FileAssociationsComponentGuid)" Bitness="always64">
+            <File Id="DocumentIcon" Source="$(var.StageDir)\document.ico" KeyPath="yes" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.nzb"
+                           Type="string" Value="NZB File" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.nzb\DefaultIcon"
+                           Type="string" Value="[INSTALLFOLDER]document.ico" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.nzb\shell\open\command"
+                           Type="string" Value="&quot;[INSTALLFOLDER]weaver-tray.exe&quot; --open &quot;%1&quot;" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\.nzb\OpenWithProgids" Name="Weaver.nzb"
+                           Type="string" Value="" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.torrent"
+                           Type="string" Value="BitTorrent Document" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.torrent\DefaultIcon"
+                           Type="string" Value="[INSTALLFOLDER]document.ico" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.torrent\shell\open\command"
+                           Type="string" Value="&quot;[INSTALLFOLDER]weaver-tray.exe&quot; --open &quot;%1&quot;" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\.torrent\OpenWithProgids" Name="Weaver.torrent"
+                           Type="string" Value="" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.magnet"
+                           Type="string" Value="URL:Magnet Link" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.magnet" Name="URL Protocol"
+                           Type="string" Value="" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.magnet\DefaultIcon"
+                           Type="string" Value="&quot;[INSTALLFOLDER]weaver-tray.exe&quot;,0" />
+            <RegistryValue Root="HKLM" Key="Software\Classes\Weaver.magnet\shell\open\command"
+                           Type="string" Value="&quot;[INSTALLFOLDER]weaver-tray.exe&quot; --open &quot;%1&quot;" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities" Name="ApplicationName"
+                           Type="string" Value="Weaver" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities" Name="ApplicationDescription"
+                           Type="string" Value="Usenet and torrent downloader" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities" Name="ApplicationIcon"
+                           Type="string" Value="&quot;[INSTALLFOLDER]weaver-tray.exe&quot;,0" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities\FileAssociations" Name=".nzb"
+                           Type="string" Value="Weaver.nzb" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities\FileAssociations" Name=".torrent"
+                           Type="string" Value="Weaver.torrent" />
+            <RegistryValue Root="HKLM" Key="Software\Scryer Media\Weaver\Capabilities\URLAssociations" Name="magnet"
+                           Type="string" Value="Weaver.magnet" />
+            <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="Weaver"
+                           Type="string" Value="Software\Scryer Media\Weaver\Capabilities" />
+          </Component>
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -48,6 +97,7 @@
     <Feature Id="MainFeature" Title="Weaver" Level="1">
       <ComponentRef Id="ApplicationFiles" />
       <ComponentRef Id="StartMenuShortcuts" />
+      <ComponentRef Id="FileAssociations" />
     </Feature>
 
     <!-- Capture the invoking user's preference before the cached old MSI removes
