@@ -216,6 +216,45 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracker_and_endpoint_agree_on_the_sdp_byte_limit() {
+        use weaver_webrtc::sdp::Description;
+
+        let offer = Description::local([1; 24], [2; 32], None, &[]);
+        let answer = Description::local([3; 24], [4; 32], Some(&offer), &[]);
+        for (kind, description) in [("offer", offer), ("answer", answer)] {
+            let mut text = description.encode();
+            text.push_str("a=x-label:é");
+            let padding = 65536 - text.len() - 2;
+            text.extend(std::iter::repeat_n('x', padding));
+            text.push_str("\r\n");
+            let message = |sdp: &str| {
+                serde_json::json!({
+                    "action": "announce",
+                    "info_hash": binary(&[1; 20]),
+                    "offer_id": binary(&[2; 20]),
+                    "peer_id": binary(&[3; 20]),
+                    (kind): { "type": kind, "sdp": sdp }
+                })
+                .to_string()
+            };
+            let Some(Incoming::Signal { answer, sdp, .. }) = decode(&message(&text)) else {
+                panic!("lost {kind} at the SDP limit")
+            };
+            assert_eq!(answer, kind == "answer");
+            assert_eq!(sdp.len(), 65536);
+            let parsed = Description::parse(&sdp, answer).unwrap();
+            assert_eq!(parsed.fingerprint, description.fingerprint);
+            let end = text.len() - 2;
+            text.insert(end, 'x');
+            let over = message(&text);
+            assert!(over.len() < INCOMING);
+            assert!(decode(&over).is_none());
+            assert!(Description::parse(&text, answer).is_err());
+        }
+    }
+
     #[test]
     fn relayed_answers_preserve_every_identifier_octet_and_candidate() {
         use weaver_webrtc::sdp::{Allowed, Description};
