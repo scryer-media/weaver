@@ -81,6 +81,25 @@ fn mixed_delivery_matches_wire_and_checksum() {
 }
 
 #[test]
+fn every_padding_pair_matches_the_wire_mapping() {
+    for word in 0..=u16::MAX {
+        assert_eq!(padding_byte(word.to_le_bytes()), (word % 255) as u8 + 1);
+    }
+}
+
+#[test]
+fn delimiter_matches_linear_search_at_every_offset() {
+    let mut body = [0; 1024];
+    for i in PREFIX..=body.len() {
+        let expected = body[PREFIX..].iter().position(|&b| b == 0);
+        assert_eq!(delimiter(&body), expected.map(|offset| PREFIX + offset));
+        if i < body.len() {
+            body[i] = ((i * 137 + i / 256) % 255) as u8 + 1;
+        }
+    }
+}
+
+#[test]
 fn packing_uses_one_draw_and_preserves_the_chunked_wire_layout() {
     let data = [0x5a; MAX_FRAGMENTS_BYTES - FOLLOW_HEADER];
     for space in [0, 1, 127, 128, 129, 512, data.len() - 1] {

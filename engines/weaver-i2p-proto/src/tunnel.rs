@@ -6,7 +6,8 @@
 //! before any fragment may create reassembly state.
 
 use crate::{RouterHash, cipher::Aes256};
-use aws_lc_rs::digest::{Context, SHA256};
+#[cfg(test)]
+use aws_lc_rs::digest::SHA256;
 
 #[cfg(test)]
 mod tests;
@@ -176,10 +177,7 @@ impl Fragment<'_> {
 }
 
 fn checksum(fragments: &[u8], iv: &[u8]) -> [u8; CHECKSUM] {
-    let mut hash = Context::new(&SHA256);
-    hash.update(fragments);
-    hash.update(iv);
-    *hash.finish().as_ref().first_chunk().unwrap()
+    crate::cipher::checksum_word::<IV>(fragments, iv.try_into().unwrap())
 }
 
 /// Pack in order. Supply a cryptographic random fill for the IV and padding.
@@ -225,7 +223,7 @@ fn pack_inner(
     // Work stays bounded even if the randomness source returns all zeroes.
     let pairs = entropy[IV..end].as_chunks::<2>().0;
     for (byte, pair) in body[PREFIX..PREFIX + space].iter_mut().zip(pairs) {
-        *byte = (u16::from_le_bytes(*pair) % 255) as u8 + 1;
+        *byte = padding_byte(*pair);
     }
     body[PREFIX + space] = 0;
     let start = PREFIX + space + 1;
@@ -238,6 +236,14 @@ fn pack_inner(
     Ok(())
 }
 
+// Equivalent to (u16::from_le_bytes(pair) % 255) + 1 in byte-wide SIMD lanes.
+// Since 256 ≡ 1 (mod 255), add the two bytes and the offset. A wrapped sum
+// is at most lo, so add the carry back. Only 0xffff wraps a second time.
+fn padding_byte([lo, hi]: [u8; 2]) -> u8 {
+    let sum = lo.wrapping_add(hi).wrapping_add(1);
+    sum.wrapping_add(u8::from(sum <= lo)).max(1)
+}
+
 pub struct Fragments<'a>(&'a [u8]);
 
 impl<'a> Iterator for Fragments<'a> {
@@ -248,14 +254,38 @@ impl<'a> Iterator for Fragments<'a> {
     }
 }
 
+fn delimiter(body: &[u8; 1024]) -> Option<usize> {
+    if body[PREFIX] == 0 {
+        return Some(PREFIX);
+    }
+    // Skip two SIMD vectors per minimum reduction. Full frames skip the scan.
+    let mut rest = &body[PREFIX..];
+    while let Some((block, tail)) = rest.split_first_chunk::<32>() {
+        if block.iter().copied().min() == Some(0) {
+            break;
+        }
+        rest = tail;
+    }
+    // Subtracting one per byte sets the high bit of the first zero byte.
+    // Borrow can affect later bytes only, so take the lowest matching bit.
+    let (words, tail) = rest.as_chunks::<8>();
+    for (i, word) in words.iter().enumerate() {
+        let x = u64::from_le_bytes(*word);
+        let zeros = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+        if zeros != 0 {
+            return Some(body.len() - rest.len() + i * 8 + zeros.trailing_zeros() as usize / 8);
+        }
+    }
+    tail.iter()
+        .position(|&b| b == 0)
+        .map(|i| body.len() - tail.len() + i)
+}
+
 /// Check the delimiter, checksum and all instruction boundaries. The checksum
 /// is unkeyed. The enclosed I2NP message still requires its own validation.
 pub fn parse(body: &[u8; 1024]) -> Result<Fragments<'_>, Error> {
-    let marker = body[PREFIX..]
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or(Error::MissingDelimiter)?;
-    let bytes = &body[PREFIX + marker + 1..];
+    let marker = delimiter(body).ok_or(Error::MissingDelimiter)?;
+    let bytes = &body[marker + 1..];
     if checksum(bytes, &body[..IV]) != body[IV..PREFIX] {
         return Err(Error::Checksum);
     }

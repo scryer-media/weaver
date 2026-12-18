@@ -6,8 +6,6 @@
 //! Parsing checks payload framing without following nested messages, inflating
 //! router records or allocating from a peer's counts.
 
-use aws_lc_rs::digest::{SHA256, digest};
-
 /// Latest local acceptance time for a peer's I2NP expiration. Keep the
 /// original wire date when forwarding so another hop cannot extend it.
 pub fn deadline_ms(expiration_ms: u64) -> u64 {
@@ -201,7 +199,7 @@ impl<'a> Message<'a> {
 }
 
 fn checksum(payload: &[u8]) -> u8 {
-    digest(&SHA256, payload).as_ref()[0]
+    crate::cipher::checksum_word(payload, &[])[0]
 }
 
 fn read<const N: usize>(input: &[u8]) -> Result<[u8; N], Error> {
