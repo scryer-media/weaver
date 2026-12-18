@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Offline runner tests. No browser, test executable or container required."""
+import io
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+import peer
+import qbittorrent
+
+
+class RunnerTests(unittest.TestCase):
+    def test_node_uses_the_offline_tracker_container(self):
+        argv = ["peer.py", "binary", "image", "--webtorrent"]
+        rust = MagicMock()
+        rust.__enter__.return_value.stdout = io.BytesIO(b"READY\n")
+        with patch.object(sys, "argv", argv), patch("peer.subprocess.Popen", side_effect=[rust, OSError]) as run:
+            with self.assertRaises(OSError):
+                peer.main()
+            command = run.call_args.args[0]
+            self.assertIn("--network=none", command)
+            self.assertIn("--pull=never", command)
+            self.assertIn("--webtorrent", command)
+            self.assertIn("--entrypoint=python3", command)
+
+    def test_preexisting_seed_cannot_finish_the_download(self):
+        # WebTorrent also announces completion after verifying existing files.
+        self.assertFalse(qbittorrent.download_complete({"event": "completed"}, weaver_seed=False))
+        self.assertFalse(qbittorrent.download_complete({"event": "started"}, weaver_seed=True))
+        self.assertTrue(qbittorrent.download_complete({"event": "completed"}, weaver_seed=True))
+
+    def test_rust_progress_never_shares_the_frame_stream(self):
+        argv = ["peer.py", "binary", "image", "--firefox", "--echo"]
+        with patch.object(sys, "argv", argv), patch("peer.subprocess.Popen", side_effect=OSError) as run:
+            with self.assertRaises(OSError):
+                peer.main()
+            self.assertIn("--test-threads=1", run.call_args.args[0])
+
+    def test_invalid_frame_releases_writer(self):
+        source = io.BytesIO(b"test offline_echo has been running for over 60 seconds\n")
+        target = io.BytesIO()
+        traffic = peer.Traffic()
+        peer.forward(source, target, traffic)
+        self.assertFalse(traffic.verified)
+        self.assertTrue(target.closed)
+        self.assertTrue(source.closed)
+
+    def test_libtest_footer_is_drained(self):
+        source = MagicMock()
+        source.read.side_effect = [b"ok\n\n", b"test result: ok\n", b""]
+        traffic = peer.Traffic()
+        peer.forward(source, io.BytesIO(), traffic)
+        self.assertFalse(traffic.verified)
+        self.assertEqual(source.read.call_count, 3)
+
+    def test_matrix_runs_every_role_once(self):
+        for echo in (False, True):
+            argv = ["peer.py", "binary", "image", "--chrome", "--matrix"]
+            if echo:
+                argv.append("--echo")
+            with patch.object(sys, "argv", argv), patch("peer.transfer") as run:
+                peer.main()
+                roles = [call.args[0] for call in run.call_args_list]
+                self.assertTrue(all(role.browser == "chrome" for role in roles))
+                self.assertCountEqual(
+                    [(role.offer, role.seed, role.relay) for role in roles],
+                    [(offer, seed, relay)
+                     for offer in (True, False)
+                     for seed, relay in ((False, False), (True, False), (True, True))
+                     if not echo or not seed],
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
