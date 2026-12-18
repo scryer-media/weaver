@@ -673,6 +673,7 @@ impl Live {
             &mut out[dtls::HEADROOM..],
             self.now,
             self.datagram_limit - dtls::OVERHEAD,
+            crate::WEBRTC_QUEUE,
         ) else {
             out.clear();
             // During shutdown prioritize the final SCTP packets over queued

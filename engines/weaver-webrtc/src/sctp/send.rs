@@ -4,18 +4,17 @@
 //! One destination, one reliable stream. Keep gap-acked chunks until the
 //! cumulative acknowledgement passes them, since the receiver may renege.
 
-use super::{Duration, Instant, MAX_PIECES, MAX_WINDOW, MIN_GRANT, MTU, PROBE_MTU, Tsn, wire::*};
+use super::{
+    DatagramQueue, Duration, Instant, MAX_PIECES, MAX_WINDOW, MIN_GRANT, MTU, PROBE_MTU, Tsn,
+    wire::*,
+};
 use bytes::Bytes;
 use std::collections::VecDeque;
 
 const MAX_PENDING: usize = 64 * 1024;
 const BYTES_PER_SLOT: usize = MAX_WINDOW / MAX_PIECES;
-const PAYLOAD: usize = MTU - 28;
-// Pion's WebRTC mux queues 1,000,000 bytes including record framing.
-// Budget each DATA chunk as a separate datagram, even when bundled:
-// queue length, DTLS, SCTP common header, DATA header and worst padding.
-const DATAGRAM_QUEUE: usize = 1_000_000;
-const FRAMING: usize = 2 + crate::dtls::OVERHEAD + 12 + 16 + 3;
+const DATA_HEADERS: usize = 12 + 16;
+const PAYLOAD: usize = MTU - DATA_HEADERS;
 const RTO_MIN: Duration = Duration::from_millis(200);
 const RTO_MAX: Duration = Duration::from_secs(10);
 const INITIAL_CWND: usize = 10 * PAYLOAD;
@@ -296,6 +295,7 @@ impl Sender {
         header: Header,
         now: Instant,
         limit: usize,
+        queue: DatagramQueue,
     ) -> Option<usize> {
         while let Some(tsn) = self.queued.pop_front() {
             let index = tsn.offset(self.cumulative.next());
@@ -332,13 +332,13 @@ impl Sender {
         }
 
         let bulk = self.unsent >= 4 * MTU;
-        let mut n = 12 + self.fresh(&mut out[12..MTU.min(limit)], now)?;
+        let mut n = 12 + self.fresh(&mut out[12..MTU.min(limit)], now, queue)?;
         // Probe using two independently recoverable DATA chunks. A
         // cumulative ACK covering the second proves the whole packet arrived.
         // A narrow path can always take each retransmission on its own.
         let probing = matches!(self.path.size, PacketSize::Untried) && bulk && n == MTU;
         if limit >= PROBE_MTU && (probing || matches!(self.path.size, PacketSize::Large)) {
-            n += self.fresh(&mut out[n..PROBE_MTU], now).unwrap_or(0);
+            n += self.fresh(&mut out[n..PROBE_MTU], now, queue).unwrap_or(0);
             if probing && n == PROBE_MTU {
                 self.path.size = PacketSize::Pending(self.last);
             }
@@ -347,7 +347,7 @@ impl Sender {
         Some(n)
     }
 
-    fn fresh(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
+    fn fresh(&mut self, out: &mut [u8], now: Instant, queue: DatagramQueue) -> Option<usize> {
         if self.pieces.len() >= self.slots() || self.flight >= self.path.cwnd {
             return None;
         }
@@ -363,7 +363,9 @@ impl Sender {
         // rwnd and congestion control count payload. Bound a fresh burst
         // separately, without spending the receiver's credit on framing
         // or preventing a retransmission from filling a gap.
-        if len == 0 || self.flight + len + (self.pieces.len() + 1) * FRAMING > DATAGRAM_QUEUE {
+        // Each chunk can travel separately, with up to three padding bytes.
+        let framing = queue.overhead + DATA_HEADERS + 3;
+        if len == 0 || self.flight + len + (self.pieces.len() + 1) * framing > queue.capacity {
             return None;
         }
         self.probe = probe;
@@ -561,6 +563,25 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WEBRTC_QUEUE;
+
+    #[test]
+    fn bulk_flight_accounts_for_the_supplied_transport_overhead() {
+        let now = Instant::now();
+        let mut out = [0; MTU];
+        let mut tx = Sender::new(Tsn(1), 1);
+        tx.window = MAX_WINDOW;
+        assert!(tx.write(Bytes::from_static(b"ab")).is_none());
+        let mut queue = DatagramQueue {
+            capacity: 2 * (DATA_HEADERS + 4 + 8),
+            overhead: 9,
+        };
+        assert!(tx.fresh(&mut out, now, queue).is_some());
+        assert!(tx.fresh(&mut out, now, queue).is_none());
+        queue.overhead = 8;
+        assert!(tx.fresh(&mut out, now, queue).is_some());
+        assert_eq!(tx.flight, 2);
+    }
 
     #[test]
     fn bulk_flight_fits_the_receivers_datagram_queue() {
@@ -571,7 +592,11 @@ mod tests {
             tag: 1,
             zero: false,
         };
-        for limit in [MTU, PROBE_MTU] {
+        // First flights recorded with the original transport budget.
+        for (limit, expected) in [
+            (MTU, (997_128, 939_508, 860)),
+            (PROBE_MTU, (961_497, 906_152, 1333)),
+        ] {
             let mut tx = Sender::new(Tsn(1), 16384);
             tx.grant(MAX_WINDOW);
             tx.path.cwnd = MAX_WINDOW;
@@ -584,16 +609,18 @@ mod tests {
                 let mut queued = 0;
                 loop {
                     rest = rest.and_then(|bytes| tx.write(bytes));
-                    let Some(n) = tx.transmit(&mut out, header, now, limit) else {
+                    let Some(n) = tx.transmit(&mut out, header, now, limit, WEBRTC_QUEUE) else {
                         break;
                     };
-                    // Pion stores a two-byte length and the entire DTLS record.
-                    queued += 2 + crate::dtls::OVERHEAD + n;
+                    queued += WEBRTC_QUEUE.overhead + n;
                 }
-                assert!(queued <= 1_000_000, "{queued} bytes queued before next ACK");
+                assert!(
+                    queued <= WEBRTC_QUEUE.capacity,
+                    "{queued} bytes queued before next ACK"
+                );
                 assert!(tx.flight > 0);
                 if delivered == 0 {
-                    assert!(tx.flight >= 800_000);
+                    assert_eq!((queued, tx.flight, tx.pieces.len()), expected);
                 }
                 delivered += tx.flight;
                 tx.sack(
@@ -620,7 +647,7 @@ mod tests {
         for grant in [MIN_GRANT, 3 * MIN_GRANT, MAX_WINDOW] {
             tx.grant(grant);
             let mut rest = tx.write(Bytes::from(vec![1; grant]));
-            while tx.fresh(&mut out, now).is_some() {
+            while tx.fresh(&mut out, now, WEBRTC_QUEUE).is_some() {
                 rest = rest.and_then(|bytes| tx.write(bytes));
             }
             tx.timeout(tx.deadline.unwrap()).unwrap();
@@ -638,7 +665,7 @@ mod tests {
         let now = Instant::now();
         let mut out = [0; MTU];
         assert!(tx.write(Bytes::from(vec![1; MIN_GRANT])).is_none());
-        tx.fresh(&mut out, now).unwrap();
+        tx.fresh(&mut out, now, WEBRTC_QUEUE).unwrap();
         tx.sack(
             Sack {
                 cumulative: tx.last,

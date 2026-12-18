@@ -32,6 +32,13 @@ const MAX_WINDOW: usize = 1024 * 1024;
 const MAX_PIECES: usize = 4096;
 const MAX_RESETS: usize = 10;
 
+/// Transport queue capacity in bytes and the cost outside each SCTP packet.
+#[derive(Clone, Copy)]
+pub(crate) struct DatagramQueue {
+    pub capacity: usize,
+    pub overhead: usize,
+}
+
 pub struct Config {
     pub offerer: bool,
     pub dtls_client: bool,
@@ -789,7 +796,7 @@ impl Association {
     /// Write one plaintext packet. Drain until None after input, a timeout,
     /// a grant change or an application read/write. Use at least MTU bytes.
     pub fn transmit(&mut self, out: &mut [u8], now: Instant) -> Option<usize> {
-        self.transmit_bounded(out, now, out.len())
+        self.transmit_bounded(out, now, out.len(), crate::WEBRTC_QUEUE)
     }
 
     /// The scratch buffer still fits any control chunk. The route ceiling
@@ -799,6 +806,7 @@ impl Association {
         out: &mut [u8],
         now: Instant,
         limit: usize,
+        queue: DatagramQueue,
     ) -> Option<usize> {
         let limit = limit.min(out.len()) & !3;
         if out.len() < MTU || limit < 32 || matches!(self.state, State::Closed(_)) {
@@ -848,6 +856,6 @@ impl Association {
         if !self.established {
             return None;
         }
-        self.tx.transmit(out, self.header, now, limit)
+        self.tx.transmit(out, self.header, now, limit, queue)
     }
 }
