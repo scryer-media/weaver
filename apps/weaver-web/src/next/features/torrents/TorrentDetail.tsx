@@ -394,13 +394,18 @@ function PeersBlock({
                 <span className="hidden text-center font-wv-mono text-[12px] text-wv-muted sm:block">
                   {`↑ ${formatRate(peer.uploadBps)}`}
                 </span>
-                <SmallAction
-                  tone="danger"
-                  disabled={banState.fetching}
-                  onClick={() => ban(peer.address)}
-                >
-                  {t("next.torrent.ban")}
-                </SmallAction>
+                {/* A ban is of an IP address, and a peer on I2P has none. */}
+                {peer.connection === "I2P" ? (
+                  <span />
+                ) : (
+                  <SmallAction
+                    tone="danger"
+                    disabled={banState.fetching}
+                    onClick={() => ban(peer.address)}
+                  >
+                    {t("next.torrent.ban")}
+                  </SmallAction>
+                )}
               </GridRow>
             ))}
           </div>

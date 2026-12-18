@@ -8325,7 +8325,8 @@ One connection to a peer of a torrent.
 """
 type TorrentPeer {
 	"""
-	The peer's address and port.
+	The peer's address and port; for a peer on I2P, the `.b32.i2p`
+	name of its destination.
 	"""
 	address: String!
 	"""

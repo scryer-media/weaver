@@ -144,9 +144,9 @@ impl PeerHandle {
     }
 
     /// Where the peer is in the swarm: the address a ban, the IP filter and
-    /// the count of connections by host read, and that the torrent's peer
-    /// infos list. None for a web seed, which is reached by URL, and for a
-    /// peer with no host of its own (see [`Standing::has_host`]).
+    /// the count of connections by host read. None for a web seed, which is
+    /// reached by URL, and for a peer with no host of its own (see
+    /// [`Standing::has_host`]).
     pub const fn addr(self) -> Option<SocketAddr> {
         match self {
             Self::Addr(addr) => Some(addr),

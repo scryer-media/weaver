@@ -110,6 +110,32 @@ async fn a_second_link_in_the_direction_of_the_one_held_is_refused() {
     assert!(!asked_to_close(&mut dialled_rx));
 }
 
+// The torrent's peer list names a peer on I2P by its destination, as its
+// `.b32.i2p` name (libtorrent `peer_info::i2p_destination`): it has no
+// address and port, and is listed all the same.
+#[tokio::test]
+async fn a_peer_on_i2p_is_listed_by_its_destination() {
+    use crate::torrent_state::live::peer::info::PeerAddress;
+
+    let net = FakeI2p::default();
+    let h = on_i2p("i2p_links_listed", &net.endpoint(1), false, false).await;
+    let peer = destination(2);
+    let (checked, slot, _link) = h.i2p_incoming(peer);
+    let added = h.live.add_incoming_peer(checked, slot, None).unwrap();
+    assert!(matches!(added, AddIncomingPeerResult::Added));
+
+    let [info] = h.live.peer_infos().try_into().unwrap();
+    assert_eq!(info.addr, PeerAddress::I2p(peer));
+    assert_eq!(info.addr.socket(), None);
+    assert_eq!(info.connection, ConnectionKind::I2p);
+    assert!(!info.outgoing);
+    assert_eq!(
+        PeerAddress::I2p(I2pHash([0; 32])).to_string(),
+        format!("{}.b32.i2p", "a".repeat(52))
+    );
+    assert_eq!(info.addr.i2p_host(), Some(info.addr.to_string()));
+}
+
 // A peer at an address keeps the link it holds, whichever way a second one
 // came.
 #[tokio::test]
