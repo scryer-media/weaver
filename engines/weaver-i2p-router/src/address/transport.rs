@@ -13,15 +13,16 @@ use super::{
 use crate::{
     Env, RouterHash, UnixSeconds,
     directory::Directory,
-    tcp::worker::Workers,
     tunnels::{Incoming, Owner, Packets, Pool, TunnelId},
+    worker::Workers,
 };
+#[cfg(test)]
+use std::future::poll_fn;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
-    future::poll_fn,
     pin::Pin,
     task::{Context, Poll},
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType, expired},
@@ -127,7 +128,7 @@ impl Requests {
             queued: None,
             retries: VecDeque::new(),
             ready: VecDeque::new(),
-            stores_due: 0,
+            prefer_fresh: false,
         })
     }
 }
@@ -245,10 +246,11 @@ pub struct Transport {
     queued: Option<Out>,
     retries: VecDeque<(Instant, Attempt)>,
     ready: VecDeque<Attempt>,
-    stores_due: usize,
+    prefer_fresh: bool,
 }
 
 pub struct Outgoing {
+    receipt: Option<crate::streaming::Receipt>,
     pending: Pending,
     via: TunnelId,
     owner: Owner,
@@ -259,6 +261,18 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
+    pub(crate) fn paced(&self) -> bool {
+        self.receipt.is_some()
+    }
+
+    /// A successful, complete batch on the chosen link is the transmission
+    /// boundary. Dropping the packet earlier returns it for local replanning.
+    pub fn sent(self, at: Instant) {
+        if let Some(receipt) = self.receipt {
+            receipt.sent(at);
+        }
+    }
+
     pub(crate) fn discarded(&self, addr: &Transport) {
         let counter = match self.pending {
             Pending::Stream(_) => &addr.counts.streams,
@@ -276,11 +290,16 @@ impl Outgoing {
     }
 
     pub(crate) fn current(&self, addr: &Transport, now: Instant) -> bool {
-        self.owner == addr.owner() && addr.outstanding(&self.pending, now)
+        self.owner == addr.owner()
+            && addr.outstanding(&self.pending, now)
+            && self
+                .receipt
+                .as_ref()
+                .is_none_or(|d| !d.cancelled() && addr.outbound.contains(&self.via))
     }
 
-    /// Preserve the sticky path when possible. Never move a RouterInfo
-    /// probe, whose request is bound to both of its original tunnel IDs.
+    /// Only unpaced messages can move. Probes refer to specific tunnel
+    /// IDs and stream reservations belong to the selected pair of paths.
     pub(crate) fn route(
         &mut self,
         addr: &Transport,
@@ -291,11 +310,15 @@ impl Outgoing {
         if self.owner != addr.owner() {
             return Err(Error::Unreachable);
         }
+        if self.receipt.is_some() || matches!(self.pending, Pending::Probe(..)) {
+            let (gateway, _, _) = pool
+                .details(self.via, self.owner, false, now)
+                .map_err(|_| Error::Unreachable)?;
+            self.first = gateway.router;
+            return Ok(());
+        }
         let mut fallback = None;
         for id in std::iter::once(self.via).chain(addr.outbound.iter().copied()) {
-            if id != self.via && matches!(self.pending, Pending::Probe(..)) {
-                continue;
-            }
             let Ok((gateway, _, _)) = pool.details(id, self.owner, false, now) else {
                 continue;
             };
@@ -322,13 +345,11 @@ impl Outgoing {
 }
 
 fn seconds(env: &impl Env) -> Result<u32> {
-    env.wall()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Down)?
-        .as_secs()
-        .try_into()
-        .map_err(|_| Error::Down)
+    env.wall_seconds().ok_or(Error::Down)
 }
+
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 fn choose(ids: &[TunnelId], seed: u32, live: impl Fn(TunnelId) -> bool) -> Result<TunnelId> {
     let index = ((u64::from(seed) * ids.len() as u64) >> 32) as usize;
@@ -375,8 +396,22 @@ impl Transport {
         Poll::Ready(())
     }
 
+    #[cfg(test)]
     pub async fn closed(&mut self) {
         poll_fn(|cx| self.poll_pump(cx)).await
+    }
+
+    /// Change only the scheduler's offer. Sealed packets retain their original
+    /// reservations and the actual tunnel set remains valid for control traffic.
+    pub(crate) fn offer_paths(&self, available: impl Fn(TunnelId) -> bool) {
+        let paths = self.outbound.iter().copied().filter(|&id| available(id));
+        self.port.outbound.send_if_modified(|old| {
+            if paths.clone().eq(old.iter().copied()) {
+                return false;
+            }
+            *old = paths.collect();
+            true
+        });
     }
 
     pub fn is_published(&self) -> bool {
@@ -461,20 +496,16 @@ impl Transport {
             self.outbound = outbound.to_vec();
             return Ok(());
         }
-        self.port
-            .input
-            .try_send(Input::Leases(leases))
-            .map_err(admission)?;
+        self.port.renew(leases)?;
         self.paths_until = live_until;
         self.inbound = inbound.to_vec();
         self.port.outbound.send_replace(Arc::from(outbound));
         self.outbound = outbound.to_vec();
         self.published = None;
         self.acknowledged = false;
-        self.stores_due += 1;
-        self.ready.retain(|a| !matches!(a.item, Out::Store(_)));
+        self.ready.retain(|a| !matches!(a.item, Out::Store(..)));
         self.retries
-            .retain(|(_, a)| !matches!(a.item, Out::Store(_)));
+            .retain(|(_, a)| !matches!(a.item, Out::Store(..)));
         self.resolver.retain_paths(&seen);
         for q in self.lookups.values() {
             if !seen.contains(&q.inbound) {
@@ -537,6 +568,7 @@ impl Transport {
         Poll::Ready(())
     }
 
+    #[cfg(test)]
     pub async fn next(
         &mut self,
         pool: &Pool,
@@ -565,6 +597,33 @@ impl Transport {
         }
     }
 
+    // Alternate due retries and fresh output. A pump waiting for space
+    // cannot consume the input slot needed by a failed lookup completion.
+    fn next_attempt(&mut self, now: Instant) -> Result<Option<Attempt>> {
+        if !self.prefer_fresh
+            && let Some(attempt) = self.ready.pop_front()
+        {
+            self.prefer_fresh = true;
+            return Ok(Some(attempt));
+        }
+        let item = match self.queued.take() {
+            Some(item) => item,
+            None => match self.port.out.try_recv() {
+                Ok(item) => item,
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(self.ready.pop_front()),
+                Err(mpsc::error::TryRecvError::Disconnected) => return Err(Error::Down),
+            },
+        };
+        self.prefer_fresh = false;
+        // Discard a signature superseded while waiting on output capacity.
+        if let Out::Store(revision, record) = &item
+            && (*revision != self.port.revision() || record.is_none())
+        {
+            return Ok(None);
+        }
+        Ok(Some(Attempt::new(item, now)))
+    }
+
     pub fn try_next(
         &mut self,
         pool: &Pool,
@@ -586,36 +645,28 @@ impl Transport {
         if let Some(packet) = self.probe(pool, dir, env)? {
             return Ok(Some(packet));
         }
-        let mut attempt = if let Some(a) = self.ready.pop_front() {
-            a
-        } else {
-            let item = match self.queued.take() {
-                Some(item) => item,
-                None => match self.port.out.try_recv() {
-                    Ok(item) => item,
-                    Err(mpsc::error::TryRecvError::Empty) => return Ok(None),
-                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(Error::Down),
-                },
-            };
-            if let Out::Store(record) = &item {
-                self.stores_due = self.stores_due.saturating_sub(1);
-                // A failed signature completes the request but has no wire data.
-                if self.stores_due != 0 || record.is_empty() {
-                    return Ok(None);
-                }
-            }
-            Attempt::new(item, now)
+        let Some(mut attempt) = self.next_attempt(now)? else {
+            return Ok(None);
         };
         let usable = |id| pool.details(id, owner, false, now).is_ok();
         if let Out::Packet(packet, charge) = attempt.item {
-            let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
-            let Some(via) = packet
+            let selected = packet
                 .via
-                .filter(|id| self.outbound.contains(id) && usable(*id))
-                .or_else(|| choose(&self.outbound, seed, usable).ok())
-            else {
-                self.queued = Some(Out::Packet(packet, charge));
-                return Err(Error::Unreachable);
+                .filter(|id| self.outbound.contains(id) && usable(*id));
+            let via = if let Some(receipt) = &packet.receipt {
+                let Some(via) = selected.filter(|_| !receipt.cancelled()) else {
+                    self.counts.streams.discarded(packet.wire.len());
+                    return Ok(None);
+                };
+                via
+            } else {
+                let seed = u32::from_be_bytes(*packet.peer.as_bytes().first_chunk().unwrap());
+                let Some(via) = selected.or_else(|| choose(&self.outbound, seed, usable).ok())
+                else {
+                    self.queued = Some(Out::Packet(packet, charge));
+                    return Err(Error::Unreachable);
+                };
+                via
             };
             let (gateway, _, _) = pool
                 .details(via, owner, false, now)
@@ -630,6 +681,7 @@ impl Transport {
             let wall = crate::tcp::wall(env).unwrap_or(u64::MAX);
             let until = now + Duration::from_millis(expiry.saturating_sub(wall));
             return Ok(Some(Outgoing {
+                receipt: packet.receipt,
                 pending: Pending::Stream(until),
                 via,
                 owner,
@@ -644,13 +696,16 @@ impl Transport {
         if let Out::Lookup(peer) = attempt.item
             && (now >= attempt.until || attempt.tries >= 5)
         {
-            if let Err(error) = self
+            match self
                 .port
                 .input
                 .try_send(Input::Lookup(peer, Err(Error::Unreachable)))
             {
-                self.retries.push_back((now + RETRY, attempt));
-                return Err(admission(error));
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    self.retries.push_back((now + RETRY, attempt));
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(Error::Down),
             }
             return Ok(None);
         }
@@ -658,13 +713,19 @@ impl Transport {
             Ok(packet) => Ok(Some(packet)),
             Err(error) => {
                 self.retries.push_back((now + RETRY, attempt));
-                Err(error)
+                // A retryable attempt owns its timer. Reporting that error
+                // to the driver would also stall every other stream.
+                match error {
+                    Error::Busy | Error::Unreachable => Ok(None),
+                    _ => Err(error),
+                }
             }
         }
     }
 
     /// Dispatch only after the tunnel endpoint has authenticated and
     /// reassembled a message and supplied the actual owner and inbound id.
+    #[cfg(test)]
     pub fn receive(
         &mut self,
         env: &impl Env,
@@ -705,7 +766,7 @@ impl Transport {
         ) {
             self.resolver.receive(
                 &self.workers,
-                (self.port.owner, self.route.generation, id.get()),
+                (self.port.owner, self.route.generation, id),
                 msg,
                 env.now(),
                 u64::from(now) * 1000,
@@ -725,10 +786,7 @@ impl Transport {
             {
                 return Err(Error::Unreachable);
             }
-            self.port
-                .input
-                .try_send(Input::Published)
-                .map_err(admission)?;
+            self.port.published()?;
             self.published = None;
             self.acknowledged = true;
             self.counts

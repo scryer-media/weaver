@@ -210,7 +210,7 @@ impl Transport {
                     pending = Some((tag, key));
                     lease::lookup(*peer, reply, &attempt.tried, draw(env), expiration)
                 }
-                Out::Store(record) => {
+                Out::Store(_, Some(record)) => {
                     let token = draw(env);
                     if tokens.iter().any(|(t, _)| *t == token) {
                         continue;
@@ -262,6 +262,7 @@ impl Transport {
             };
             self.counts.directory.queued(wire.len());
             let packet = Outgoing {
+                receipt: None,
                 pending,
                 via,
                 owner,

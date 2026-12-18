@@ -97,6 +97,21 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    pub(crate) fn permits(&self, generation: Generation, key: Option<RouteKey>) -> bool {
+        self.generation == generation
+            && self
+                .route
+                .is_some_and(|route| key.is_none_or(|k| k == route))
+    }
+
+    pub(crate) fn current(
+        caps: &tokio::sync::watch::Receiver<Self>,
+        generation: Generation,
+        key: Option<RouteKey>,
+    ) -> bool {
+        caps.borrow().permits(generation, key) && caps.has_changed().is_ok()
+    }
+
     pub fn family(&self, family: Family) -> Option<&FamilyCaps> {
         match family {
             Family::V4 => self.ipv4.as_ref(),

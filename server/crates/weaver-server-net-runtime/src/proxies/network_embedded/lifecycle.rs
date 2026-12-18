@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Inspect, update and retire the live router under the registry's edit lock.
+
+use super::super::{I2pMode, NetworkRuntime};
+#[cfg(feature = "test-support")]
+use super::router;
+use super::storage_handle;
+use std::sync::{Arc, Weak, atomic::Ordering};
+#[cfg(feature = "test-support")]
+use tokio::sync::watch;
+use weaver_i2p_router::driver::{Diagnostics, Reason, State};
+use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
+
+impl NetworkRuntime {
+    #[cfg(feature = "test-support")]
+    fn live_i2p_sockets(&self) -> Arc<router::Sockets> {
+        let key = self.i2p_route_key().unwrap();
+        let instance = self.embedded.routes.lock().unwrap()[&key]
+            .upgrade()
+            .unwrap();
+        instance.sockets.lock().unwrap().upgrade().unwrap()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn i2p_capabilities(&self) -> watch::Receiver<weaver_i2p_router::Capabilities> {
+        use weaver_i2p_router::RouterNet;
+        self.live_i2p_sockets().capabilities()
+    }
+
+    /// Simulate loss of the live transport without editing the saved route.
+    #[cfg(feature = "test-support")]
+    pub async fn interrupt_i2p_transport(&self) {
+        self.live_i2p_sockets().revoke();
+        // The exit watcher returns the permit when this generation ends.
+        self.wait_i2p_retired().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn wait_i2p_retired(&self) {
+        drop(self.embedded.gate.acquire().await.unwrap());
+    }
+
+    pub fn i2p_store(&self) -> std::io::Result<Arc<SqlRouterStore>> {
+        storage_handle(&self.embedded.store, &self.db)
+    }
+    pub fn i2p_diagnostics(&self) -> (State, Option<Diagnostics>) {
+        let configured = self
+            .configuration
+            .read()
+            .expect("network configuration")
+            .profiles
+            .values()
+            .any(|p| p.enabled && p.i2p_mode == I2pMode::BuiltIn);
+        let mut state = if configured { State::Idle } else { State::Off };
+        for instance in self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            if let Some(run) = instance.running.lock().expect("router run").as_ref()
+                && let Some(control) = run.control.as_ref()
+            {
+                let snapshot = control.diagnostics().borrow().clone();
+                return (snapshot.state, Some(snapshot));
+            }
+            let observed = *instance.state.lock().expect("router state");
+            if observed != State::Idle {
+                state = observed;
+            }
+        }
+        // The retiring instance may already be absent from the saved graph.
+        // Keep a failed checkpoint visible until the next successful stop.
+        if self.embedded.checkpoint_failed.load(Ordering::Acquire) {
+            state = State::Blocked(Reason::Storage);
+        }
+        (state, None)
+    }
+    async fn stop_i2p(&self) -> tokio::sync::SemaphorePermit<'_> {
+        let permit = self.embedded.drain().await;
+        // A leg reads the epoch for each hop and again for its signature.
+        // Publish a new epoch only after the drain, under the same barrier
+        // used by route compilation and configuration replacement.
+        {
+            let _configuration = self.configuration.write().expect("network configuration");
+            let mut sessions = self.sessions.lock().expect("network sessions");
+            sessions.retain(|key, _| !key.contains(":built-in:"));
+            self.embedded.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        self.embedded.changed();
+        permit
+    }
+    /// A false result asks the caller to use the normal generation cutover.
+    /// A concurrent start must either receive the new rates here or read
+    /// them from the committed settings when it takes the start lock.
+    pub async fn apply_i2p_limits(&self, mut old: Settings, next: Settings) -> bool {
+        // Validation already matched the new id to the live resolver slot.
+        old.dns_profile_id = next.dns_profile_id;
+        if old == next {
+            return true;
+        }
+        if !old.router.can_apply(next.router) {
+            return false;
+        }
+        old.router = next.router;
+        old.inherit_inbound = next.inherit_inbound;
+        old.inherit_outbound = next.inherit_outbound;
+        if old != next {
+            return false;
+        }
+        let _guard = self.embedded.edits.lock().await;
+        let routes: Vec<_> = self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for instance in routes {
+            let _start = instance.starting.lock().await;
+            if instance.update_limits(Some(next)).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Only future lookups use a changed name. The registry gate permits
+    /// one running router and every leg shares its table. Wait for a start
+    /// that may have loaded the table before the transaction committed.
+    pub async fn apply_i2p_names(
+        &self,
+        edits: &[(String, Option<weaver_i2p_router::DestHash>)],
+    ) -> bool {
+        let _guard = self.embedded.edits.lock().await;
+        let routes: Vec<_> = self
+            .embedded
+            .routes
+            .lock()
+            .expect("router routes")
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for instance in routes {
+            let _start = instance.starting.lock().await;
+            let running = instance.running.lock().expect("router run");
+            let Some(run) = running.as_ref() else {
+                continue;
+            };
+            let mut names = run.names.lock().expect("router names");
+            return edits.iter().all(|(key, target)| match target {
+                Some(hash) => names.set(key, *hash).is_ok(),
+                None => names.remove(key).is_ok(),
+            });
+        }
+        true
+    }
+
+    pub async fn restart_i2p(&self) {
+        let _guard = self.embedded.edits.lock().await;
+        drop(self.stop_i2p().await);
+    }
+    pub async fn reset_i2p_identity(&self) -> std::io::Result<()> {
+        let _guard = self.embedded.edits.lock().await;
+        let _permit = self.stop_i2p().await;
+        self.i2p_store()?.reset_identity().await
+    }
+    pub async fn reset_i2p(
+        &self,
+        scope: weaver_i2p_router::recovery::Clear,
+    ) -> std::io::Result<()> {
+        use weaver_i2p_router::recovery::Clear;
+        let _guard = self.embedded.edits.lock().await;
+        let _permit = self.stop_i2p().await;
+        let store = self.i2p_store()?;
+        match scope {
+            Clear::Routers => store.clear_routers().await,
+            Clear::History => store.clear_history().await,
+        }
+    }
+}

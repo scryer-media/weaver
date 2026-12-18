@@ -53,9 +53,12 @@ async fn forward(env: &mut SimEnv, src: &mut Streams, dst: &mut Streams) -> bool
 
 impl Pair {
     fn new() -> Self {
+        Self::with_budget(Budget::new(64).unwrap())
+    }
+
+    fn with_budget(budget: Budget) -> Self {
         let sim = Simulation::new(UNIX_EPOCH);
         let env = sim.env(123);
-        let budget = Budget::new(64).unwrap();
         let workers = Arc::new(Workers::new(budget.clone()).unwrap());
         let (a, _) = endpoint(1, &budget, &workers);
         let (b, remote) = endpoint(2, &budget, &workers);
@@ -249,6 +252,185 @@ async fn one_fresh_segment_probes_a_missing_tail_ack_before_repair() {
     }
 }
 
+impl Pair {
+    async fn routed(&mut self, local: bool, expires: u32) -> Option<(Outbound, Option<Dispatch>)> {
+        let via = [crate::tunnels::TunnelId::fixture(1)];
+        let leases = [weaver_i2p_proto::lease::Lease {
+            gateway: crate::RouterHash::new([3; 32]),
+            tunnel: 9,
+            expires,
+        }];
+        self.a
+            .output_routed(
+                &self.env,
+                |_| {},
+                if local { &via } else { &[] },
+                1,
+                |_| &leases,
+            )
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn missing_paths_park_data_and_retry_one_lookup_per_destination() {
+    let mut pair = Pair::new();
+    let (mut first, _right) = pair.connect().await;
+    let (mut second, _other) = pair.connect().await;
+    let peer = pair.b.local.hash();
+    first.write_all(b"one").await.unwrap();
+    second.write_all(b"two").await.unwrap();
+    assert!(pair.routed(false, 600).await.is_none());
+    assert!(pair.a.take_lookup().is_none());
+    pair.a.paths_changed();
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), Some(peer));
+    assert_eq!(pair.a.take_lookup(), None);
+    let retry = pair.a.next_deadline().unwrap();
+    assert_eq!(retry, pair.env.now() + Duration::from_secs(30));
+    first.write_all(b"more").await.unwrap();
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), None);
+    assert_eq!(pair.a.next_deadline(), Some(retry));
+    pair.sim.advance(retry - pair.env.now());
+    assert!(pair.routed(true, 1).await.is_none());
+    assert_eq!(pair.a.take_lookup(), Some(peer));
+    assert_eq!(pair.a.take_lookup(), None);
+    pair.a.leases_changed(peer);
+    let (_, dispatch) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(dispatch.unwrap().path.lease.expires, 600);
+}
+
+#[tokio::test]
+async fn graceful_shutdown_flushes_pending_data_before_fin() {
+    let mut pair = Pair::new();
+    let (mut left, mut right) = pair.connect().await;
+    left.write_all(b"last").await.unwrap();
+    let (packet, token) = pair.routed(true, 600).await.unwrap();
+    let token = token.unwrap();
+    assert!(once(left.shutdown()).is_pending());
+    assert!(pair.routed(true, 600).await.is_none());
+    assert!(!token.cancelled());
+    token.sent(pair.env.now());
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), packet.data)
+        .await
+        .unwrap();
+    pair.sim.advance(ACK_DELAY);
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    let (fin, dispatch) = pair.routed(true, 600).await.unwrap();
+    assert!(dispatch.is_none());
+    left.shutdown().await.unwrap();
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), fin.data)
+        .await
+        .unwrap();
+    let mut data = Vec::new();
+    right.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, b"last");
+}
+
+#[tokio::test]
+async fn receipt_admission_follows_arrival_even_when_a_waiter_wakes_again() {
+    let mut pair = Pair::new();
+    let (a, _one) = pair.connect().await;
+    let first = *pair.a.flows.keys().next().unwrap();
+    let (b, _two) = pair.connect().await;
+    let second = *pair.a.flows.keys().find(|&&id| id != first).unwrap();
+    let (mut high, mut low) = if first > second { (a, b) } else { (b, a) };
+    let (high_id, low_id) = (first.max(second), first.min(second));
+    let mut held: Vec<_> = std::iter::from_fn(|| pair.a.scheduler.receipts.reserve()).collect();
+    high.write_u8(1).await.unwrap();
+    low.write_u8(2).await.unwrap();
+    assert!(pair.routed(true, 600).await.is_none());
+    // Traffic on the older waiter must neither duplicate it nor move it
+    // to the back. Once served it joins behind the other stream.
+    high.write_u8(3).await.unwrap();
+    assert!(pair.routed(true, 600).await.is_none());
+    drop(held.pop().unwrap());
+    let (_, first) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(pair.a.flows[&high_id].tx.next, 2);
+    assert_eq!(pair.a.flows[&low_id].tx.next, 1);
+    assert!(pair.routed(true, 600).await.is_none());
+    first.unwrap().sent(pair.env.now());
+    pair.a.drain_receipts();
+    assert_eq!(pair.a.scheduler.next(&pair.a.ready), Some(low_id));
+}
+
+#[tokio::test]
+async fn receipt_pressure_parks_before_sequence_assignment_and_fences_retired_ids() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let id = *pair.a.flows.keys().next().unwrap();
+    left.write_all(&[7; MTU * 2]).await.unwrap();
+    let (_, first) = pair.routed(true, 600).await.unwrap();
+    let held: Vec<_> = std::iter::from_fn(|| pair.a.scheduler.receipts.reserve()).collect();
+    assert!(!held.is_empty());
+    let next = pair.a.flows[&id].tx.next;
+    assert!(pair.routed(true, 600).await.is_none());
+    assert_eq!(pair.a.flows[&id].tx.next, next);
+    assert!(pair.a.next_deadline().unwrap() > pair.env.now());
+    first.unwrap().sent(pair.env.now());
+    let (_, second) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(pair.a.flows[&id].tx.next, next + 1);
+    let second = second.unwrap();
+    assert!(!second.cancelled());
+    pair.a.remove(id, None);
+    assert!(second.cancelled());
+    assert!(pair.a.scheduler.pending(id));
+    drop(second);
+    assert!(pair.routed(true, 600).await.is_none());
+    assert!(!pair.a.scheduler.pending(id));
+}
+
+#[tokio::test]
+async fn dispatch_starts_the_timer_and_late_ack_cancels_queued_repair() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    left.write_all(b"once").await.unwrap();
+    let (first, dispatch) = pair.routed(true, 600).await.unwrap();
+    pair.sim.advance(Duration::from_secs(10));
+    assert!(pair.routed(true, 600).await.is_none());
+    assert!(
+        pair.a
+            .flows
+            .values()
+            .next()
+            .unwrap()
+            .tx
+            .deadline(pair.env.now())
+            .is_none()
+    );
+    drop(dispatch.unwrap());
+    let (retry, dispatch) = pair.routed(true, 600).await.unwrap();
+    assert_eq!(retry.data, first.data);
+    dispatch.unwrap().sent(pair.env.now());
+    assert!(pair.routed(true, 600).await.is_none());
+    let due = pair.a.next_deadline().unwrap();
+    assert_eq!(
+        due,
+        pair.env.now() + pair.a.flows.values().next().unwrap().tx.rto
+    );
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), retry.data)
+        .await
+        .unwrap();
+    pair.sim.advance(due - pair.env.now());
+    assert!(pair.routed(true, 1).await.is_none());
+    assert!(pair.a.next_deadline().unwrap() > pair.env.now());
+    pair.a.leases_changed(pair.b.local.hash());
+    let (repair, dispatch) = pair.routed(true, 600).await.unwrap();
+    let dispatch = dispatch.unwrap();
+    assert_eq!(repair.data, first.data);
+    assert!(!dispatch.cancelled());
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(dispatch.cancelled());
+    drop(dispatch);
+    assert!(pair.routed(true, 600).await.is_none());
+    assert!(pair.a.flows.values().next().unwrap().tx.empty());
+}
+
 #[tokio::test]
 async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     let mut pair = Pair::new();
@@ -261,13 +443,15 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     }];
     left.write_all(&[1; MTU * 3]).await.unwrap();
     for _ in 0..3 {
-        let (_, path) = pair
+        let (_, dispatch) = pair
             .a
             .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
-        assert!(path.unwrap().via == via[0]);
+        let dispatch = dispatch.unwrap();
+        assert!(dispatch.path.via == via[0]);
+        dispatch.sent(pair.env.now());
     }
     pair.sim.advance(Duration::from_secs(10));
     let mut repairs = 0;
@@ -278,6 +462,9 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
             .await
             .unwrap();
         assert_eq!(item.is_some(), expected);
+        if let Some((_, dispatch)) = item {
+            dispatch.unwrap().sent(pair.env.now());
+        }
     }
     assert_eq!(repairs, 1);
     let retry = pair.a.next_deadline().unwrap();
@@ -560,6 +747,52 @@ async fn inactive_streams_release_their_peer_slots() {
 }
 
 #[tokio::test]
+async fn admitted_control_packets_progress_when_general_control_memory_is_full() {
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
+    let (mut left, _right) = pair.connect().await;
+    left.write_u8(1).await.unwrap();
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    pair.sim.advance(ACK_DELAY);
+    let (opening, _handle) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 7, 8)
+        .unwrap();
+    let free = pair.budget.limit(Class::Control)
+        - pair.budget.used(Class::Control)
+        - crate::bootstrap::CONTROL_BYTES
+        - crate::budget::WORKER_SCRATCH;
+    let _held = pair.budget.charge(Class::Control, free).unwrap();
+    assert!(pair.budget.charge(Class::Control, 1).is_err());
+
+    // No uncharged packet escapes even if all reserved slots are in use.
+    // The pending ACK survives the failed admission.
+    let mut held = vec![pair.b.transient.clone(); TRANSIENT_SLOTS];
+    assert!(matches!(
+        once(pair.b.output(&pair.env)),
+        Poll::Ready(Err(Error::Budget(_)))
+    ));
+    drop(held.pop().unwrap());
+
+    // Hold the signed reset for a second stream's SYN until the original
+    // stream has sent its FIN. Neither stream can release its reservation.
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    let reset = pair.b.output(&pair.env).await.unwrap().unwrap();
+    assert!(once(left.shutdown()).is_pending());
+    assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+    assert!(matches!(once(left.shutdown()), Poll::Ready(Ok(()))));
+    pair.a
+        .input(&mut pair.env, pair.b.local.hash(), reset.data)
+        .await
+        .unwrap();
+    assert_eq!(pair.a.completed(), Some(opening));
+    assert!(matches!(
+        pair.a.is_established(opening),
+        Err(Error::Unknown)
+    ));
+}
+
+#[tokio::test]
 async fn waiting_for_control_memory_does_not_consume_a_stream_open() {
     let mut pair = Pair::new();
     let (_, _handle) = pair
@@ -720,6 +953,39 @@ async fn slow_reader_stalls_sender_and_releasing_a_slot_wakes_the_driver() {
     assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
     assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
     assert!(matches!(once(left.write(b"y")), Poll::Ready(Ok(1))));
+}
+
+#[tokio::test]
+async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() {
+    for writer_waiting in [false, true] {
+        let mut pair = Pair::new();
+        let (mut left, mut right) = pair.connect().await;
+        left.write_u8(1).await.unwrap();
+        assert!(forward(&mut pair.env, &mut pair.a, &mut pair.b).await);
+        right.write_u8(2).await.unwrap();
+        let reply = pair.b.output(&pair.env).await.unwrap().unwrap();
+        let peer = pair.b.local.hash();
+        let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
+        let pressure = pair.budget.charge(Class::Streams, free).unwrap();
+        if writer_waiting {
+            assert!(once(left.write(b"x")).is_pending());
+        }
+        let result = pair.a.input(&mut pair.env, peer, reply.data.clone()).await;
+        let flow = pair.a.flows.values().next().unwrap();
+        assert!(flow.tx.empty());
+        if writer_waiting {
+            // The queued writer owns the released permit. The reverse
+            // payload remains unacknowledged until its retransmission.
+            assert!(matches!(result, Err(Error::Budget(_))));
+            assert_eq!(flow.rx.ack(false).0, Some(0));
+            assert!(matches!(once(left.write(b"x")), Poll::Ready(Ok(1))));
+            drop(pressure);
+            pair.a.input(&mut pair.env, peer, reply.data).await.unwrap();
+        } else {
+            result.unwrap();
+        }
+        assert!(matches!(once(left.read_u8()), Poll::Ready(Ok(2))));
+    }
 }
 
 #[tokio::test]

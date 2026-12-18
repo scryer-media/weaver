@@ -481,6 +481,8 @@ pub(super) type RunningPools = Arc<Mutex<HashMap<PoolKey, Arc<PoolStage>>>>;
 // and the proxy's id. The slot holds the names of the DNS profile the proxy
 // selects, never a route's.
 const PROXY_NAME_OWNER: &str = "proxy-name:";
+// A shared generation can outlive the first proxy that opened it.
+const I2P_NAME_OWNER: &str = "i2p-bootstrap";
 
 pub fn proxy_name_owner(proxy: u32) -> String {
     format!("{PROXY_NAME_OWNER}{proxy}")
@@ -556,7 +558,7 @@ impl RouteNames {
     }
     // Puts in every slot still held the names `config` gives it, and lets go
     // of what nothing holds. Names that did not change stay as they are.
-    fn refresh(&mut self, config: &Configuration) {
+    fn refresh(&mut self, config: &Configuration, bootstrap_dns: Option<u32>) {
         self.slots.retain(|_, slot| Arc::strong_count(slot) > 1);
         let slots: Vec<_> = self
             .slots
@@ -573,6 +575,11 @@ impl RouteNames {
                     Ok(path) => config.torrent_leg_profile(egress.id, &path),
                     Err(_) => continue,
                 }
+            } else if owner == I2P_NAME_OWNER {
+                let Some(profile) = bootstrap_dns else {
+                    continue;
+                };
+                profile
             } else if let Some(id) = owner.strip_prefix(PROXY_NAME_OWNER) {
                 // A proxy that is gone leaves its slot as it is: nothing
                 // builds a hop on it again.
@@ -1293,16 +1300,16 @@ impl NetworkRuntime {
             .map(|id| (*id, config.profiles.get(id).map(|p| p.revision)))
             .collect();
         let mut key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
+        // Standalone hops also fence the epoch read with session retirement.
+        let mut sessions = self.sessions.lock().expect("network sessions");
         if profile.i2p_mode == I2pMode::BuiltIn {
             key.push_str(&format!(
-                ":built-in:{}:{}",
-                profile.dns_profile_id,
+                ":built-in:{}",
                 self.embedded
                     .epoch
                     .load(std::sync::atomic::Ordering::Acquire)
             ));
         }
-        let mut sessions = self.sessions.lock().expect("network sessions");
         if let Some(stage) = sessions
             .get(&key)
             .or_else(|| self.borrowed_sessions.get(&key))
@@ -1320,7 +1327,11 @@ impl NetworkRuntime {
         // another profile or editing that profile rebuilds nothing.
         let names = self.names_slot(
             config,
-            proxy_name_owner(id),
+            if profile.i2p_mode == I2pMode::BuiltIn {
+                I2P_NAME_OWNER.to_owned()
+            } else {
+                proxy_name_owner(id)
+            },
             profile.dns_profile_id,
             bottom.id(),
         );
@@ -1375,27 +1386,32 @@ impl NetworkRuntime {
                     ProxyKind::I2p if profile.i2p_mode == I2pMode::BuiltIn => {
                         let options =
                             i2p_session_options(profile.i2p_tunnels().unwrap_or_default())?;
-                        let path =
-                            embedded::path_key(config, bottom.id(), prefix, profile.dns_profile_id);
+                        let path = embedded::path_key(config, bottom.id(), prefix);
                         self.embedded.provider(
                             embedded::Route {
                                 db: self.db.clone(),
                                 key: path,
+                                legacy: embedded::legacy_key(
+                                    config,
+                                    bottom.id(),
+                                    prefix,
+                                    profile.dns_profile_id,
+                                ),
                                 session: key.clone(),
                                 inner: inner.clone(),
                                 names: names.clone(),
-                                dns: profile.dns_profile_id,
+                                dns: profile.dns_profile_id.into(),
                                 underlay: router::Underlay::for_path(
                                     &bottom,
                                     prefix,
                                     &config.profiles,
                                     self.router_sockets.clone(),
                                 ),
-                                rates: config
-                                    .egresses
-                                    .get(&bottom.id())
-                                    .map(|e| (e.download_bps, e.upload_bps))
-                                    .unwrap_or_default(),
+                                egress: bottom.id(),
+                                rates: Mutex::new(embedded::Route::egress_rates(
+                                    config,
+                                    bottom.id(),
+                                )),
                             },
                             options,
                             self.probing,
@@ -1953,6 +1969,7 @@ impl NetworkRuntime {
         self.apply_configuration(config)
     }
     pub fn apply_configuration(&self, next: Configuration) -> Result<(), String> {
+        let bootstrap_dns = builtin_dns(&next.profiles).map_err(|e| e.to_string())?;
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
         let mut staging = Self {
@@ -2174,7 +2191,10 @@ impl NetworkRuntime {
         // profile as saved now. A profile, list or route change only swaps
         // the names in the slots; what was answered under a setting that
         // changed goes with the names it was held in.
-        self.route_names.lock().expect("route names").refresh(&next);
+        self.route_names
+            .lock()
+            .expect("route names")
+            .refresh(&next, bootstrap_dns);
         *configuration = next;
         if !self.probing {
             self.embedded.changed();

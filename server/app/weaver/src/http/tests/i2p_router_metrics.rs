@@ -24,6 +24,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         udp_framing_bytes: 83,
         dropped_messages: 8,
         maintenance_wakeups: 9,
+        selection_misses: 17,
         relayed_tunnels: 10,
         relay: RelayCounters {
             accepted: 11,
@@ -239,6 +240,7 @@ message_discarded_bytes_total{purpose="relayed"} 95
 message_queued_bytes_total{purpose="unclassified"} 96
 message_received_bytes_total{purpose="unclassified"} 97
 message_discarded_bytes_total{purpose="unclassified"} 98
+path_selection_misses_total 17
 tunnel_build_attempts_total 150
 tunnel_builds_total{result="success"} 23
 tunnel_builds_total{result="timeout"} 24

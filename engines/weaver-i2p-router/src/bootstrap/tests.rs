@@ -132,9 +132,14 @@ async fn no_source_single_source_and_insufficient_diversity() {
 async fn reseed_survives_full_general_pools_and_waiting_workers() {
     let budget = Budget::configured(64).unwrap();
     let workers = Workers::new(budget.clone()).unwrap();
+    let scratch = crate::budget::WORKER_SCRATCH;
     let control = budget
-        .charge(Class::Control, budget.limit(Class::Control) - CONTROL_BYTES)
+        .charge(
+            Class::Control,
+            budget.limit(Class::Control) - CONTROL_BYTES - scratch,
+        )
         .unwrap();
+    let worker = budget.worker_scratch(scratch).await.unwrap();
     let direct = crate::directory::lookup::DIRECT_BYTES;
     let lookups = budget.direct_lookup(direct).unwrap();
     let directory = budget
@@ -143,9 +148,9 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
             budget.limit(Class::Directory) - DIRECTORY_BYTES - direct,
         )
         .unwrap();
-    // More waiting jobs than both verification queues combined.
+    // More waiting jobs than the shared worker admission limit.
     let mut waiting: Vec<_> = (0..20)
-        .map(|_| Box::pin(workers.run_wait(Generation(1), 1, || Ok(()))))
+        .map(|_| Box::pin(workers.run_wait(Generation(1), 1, || ())))
         .collect();
     for job in &mut waiting {
         assert!(futures::poll!(job).is_pending());
@@ -162,7 +167,7 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
         assert_eq!(usage.high_water, usage.limit);
         assert_eq!(usage.refusals, 0);
     }
-    drop((waiting, control, directory, lookups));
+    drop((waiting, control, worker, directory, lookups));
     assert!(
         budget
             .snapshot()

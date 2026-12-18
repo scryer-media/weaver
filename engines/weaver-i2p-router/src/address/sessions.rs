@@ -77,11 +77,13 @@ pub(super) struct Received {
     pub peer: DestHash,
     pub data: Vec<Bytes>,
     pub reply: bool,
+    pub learned: bool,
 }
 
 pub(super) struct Delivery {
     pub peer: DestHash,
     pub via: Option<crate::tunnels::TunnelId>,
+    pub receipt: Option<crate::streaming::Receipt>,
     pub gateway: Lease,
     pub wire: crate::tunnels::Standard,
 }
@@ -409,6 +411,23 @@ impl Crypto {
         Ok(())
     }
 
+    /// Only symmetric sealing with a current lease belongs on the driver.
+    /// Check the first slot against the cached keys so send() cannot fall
+    /// through to a different session or start a new handshake.
+    pub(super) fn can_seal_inline(&mut self, peer: DestHash, now: u32) -> bool {
+        self.expire(now);
+        let Some(slot) = self.primary(peer) else {
+            return false;
+        };
+        let state = &self.peers[&slot];
+        state.sent == self.revision
+            && matches!(&state.phase, Phase::Active(session) if !session.needs_prepare())
+            && self
+                .cache
+                .get(peer, now)
+                .is_some_and(|p| p.keys.contains(&state.remote))
+    }
+
     pub fn send(
         &mut self,
         env: &mut impl Env,
@@ -567,6 +586,7 @@ impl Crypto {
         Ok(Delivery {
             peer,
             via: None,
+            receipt: None,
             gateway,
             wire,
         })
@@ -713,6 +733,7 @@ impl Crypto {
         if peer == self.keys.hash {
             return Err(Error::Unreachable);
         }
+        let learned = record.is_some();
         if let Some(record) = record {
             let remote = opening
                 .as_ref()
@@ -755,7 +776,12 @@ impl Crypto {
             self.remove(slot);
             reply = false;
         }
-        Ok(Received { peer, data, reply })
+        Ok(Received {
+            peer,
+            data,
+            reply,
+            learned,
+        })
     }
 }
 
@@ -869,11 +895,14 @@ mod tests {
         assert_eq!(got.peer, alice);
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05start");
         assert!(b.receive(parse(&open), NOW).is_err());
+        assert!(!a.can_seal_inline(bob, NOW));
+        assert!(!b.can_seal_inline(alice, NOW));
         let back = b
             .send(&mut env, alice, Some(b"\0\0\0\x05reply"), NOW)
             .unwrap();
         let got = a.receive(parse(&back), NOW).unwrap();
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05reply");
+        assert!(a.can_seal_inline(bob, NOW));
         let x = a.send(&mut env, bob, Some(b"\0\0\0\x03one"), NOW).unwrap();
         let y = a.send(&mut env, bob, Some(b"\0\0\0\x03two"), NOW).unwrap();
         assert_eq!(

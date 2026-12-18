@@ -4680,7 +4680,7 @@ impl TunnelProvider for SizedRecorder {
     }
 }
 
-fn recording_session(provider: Arc<SizedRecorder>) -> SessionHop {
+fn recording_session(provider: Arc<dyn TunnelProvider>) -> SessionHop {
     SessionHop {
         sockets: Default::default(),
         capacity: Default::default(),
@@ -4698,6 +4698,82 @@ fn recording_session(provider: Arc<SizedRecorder>) -> SessionHop {
         forwarding: Default::default(),
         failure: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics() {
+    use crate::i2p::{I2pLeg, I2pTunnelProvider, SamBridge, fixture::SamBridgeDouble};
+
+    struct TypedOnly(I2pTunnelProvider);
+
+    #[async_trait::async_trait]
+    impl TunnelProvider for TypedOnly {
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+            self.0.i2p()
+        }
+        async fn prepare(&self) -> Result<(), TunnelError> {
+            self.0.prepare().await
+        }
+        async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+            panic!("a typed peer must never enter the name dialer")
+        }
+        fn describe(&self) -> String {
+            "test I2P session".into()
+        }
+    }
+
+    let bridge = SamBridgeDouble::new();
+    let provider = || {
+        I2pTunnelProvider::new(
+            SamBridge {
+                host: "127.0.0.1".into(),
+                port: 7656,
+            },
+            Default::default(),
+            bridge.transport(),
+        )
+    };
+    let server = provider();
+    server.prepare().await.unwrap();
+    let peer = server.local_destination().unwrap();
+    let listener = I2pLeg::listen(&server).await.unwrap();
+    let hop = Arc::new(recording_session(Arc::new(TypedOnly(provider()))));
+    let route = Revocable::new(hop.clone());
+    let leg = route.i2p_leg().unwrap();
+    for by_hash in [false, true] {
+        let (mut accepted, mut opened) = connected(listener.accept(), async {
+            bridge
+                .wait_for(|state| state.waiting_accepts(peer.hash()) == 1)
+                .await;
+            if by_hash {
+                leg.connect_hash(peer.hash()).await
+            } else {
+                leg.connect(&peer).await
+            }
+        })
+        .await;
+        assert_eq!(opened.path.proxies, vec![hop.id]);
+        assert!(hop.activity.try_write().is_err());
+        opened.stream.write_all(b"x").await.unwrap();
+        assert_eq!(accepted.stream.read_u8().await.unwrap(), b'x');
+        if by_hash {
+            route.revoke();
+            assert!(matches!(
+                leg.connect_hash(peer.hash()).await,
+                Err(DialError::Skipped(_))
+            ));
+        }
+    }
+    let sent = bridge.state(|state| {
+        state
+            .commands()
+            .iter()
+            .filter(|command| command.starts_with("STREAM CONNECT"))
+            .map(|command| command.rsplit_once("DESTINATION=").unwrap().1.to_owned())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(sent, [peer.as_base64().to_owned(), peer.hash().b32_host()]);
+    server.shutdown().await;
 }
 
 fn aimed(purpose: Purpose) -> Target {

@@ -87,14 +87,14 @@ impl Relay {
         let expires = message.expiration_ms;
         Ok(Box::pin(async move {
             let route = &shared.route;
-            let result = route
-                .guard(workers.run(route.generation, 16384, move || {
+            let request = route
+                .guard_job(workers.run(route.generation, 16384, move || {
                     let message = Message::parse(Header::Short, &bytes, 4352)
                         .map_err(|_| tcp::Error::Signature)?;
-                    Ok(Request::open(&message, local, &secret, ms))
+                    Ok::<_, tcp::Error>(Request::open(&message, local, &secret, ms))
                 }))
-                .await?;
-            let request = route.take(result)?.map_err(|_| Error::Invalid)?;
+                .await??
+                .map_err(|_| Error::Invalid)?;
             if via_tunnel && request.role() != Role::Gateway {
                 return Err(Error::Peer);
             }

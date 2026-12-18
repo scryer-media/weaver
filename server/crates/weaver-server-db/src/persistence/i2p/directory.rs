@@ -297,8 +297,8 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn clear(&self, table: Table) -> io::Result<()> {
-        let _guard = self.writer.lock().await;
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let _guard = self.writer.gate.lock().await;
+        self.writer.generation.fetch_add(1, Ordering::AcqRel);
         while Sql::run_in_transaction(&self.db, "i2p_clear_directory", move |tx| {
             Box::pin(async move {
                 let mut remaining = BATCH;

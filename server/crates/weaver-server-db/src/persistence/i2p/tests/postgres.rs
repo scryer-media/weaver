@@ -83,6 +83,8 @@ where
 async fn identity_durability_rollback_and_invalidation() {
     with_store(async |s| {
         check_identity(&s).await;
+        check_generations(&s).await;
+        s.reset_identity().await.unwrap();
 
         // Require durable writes even when the server pool normally uses off.
         Sql::execute(

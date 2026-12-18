@@ -1959,21 +1959,20 @@ impl SessionHop {
     }
 }
 
+// The typed leg operation is lazy. Only poll it after the session has
+// been admitted and prepared, inside the same deadline as a named dial.
+type I2pOpen<'a> = Pin<Box<dyn Future<Output = Result<Dialed, DialError>> + Send + 'a>>;
+
+enum SessionDial<'a> {
+    Named(&'a Target, &'a [String]),
+    I2p(I2pOpen<'a>),
+}
+
 impl SessionHop {
-    // A dial of a whole destination or a hash through an I2P leg's hop.
-    // Either names only I2P, so it is not checked against the hop's naming
-    // and resolves nowhere: the router is handed it as it is. It is held,
-    // counted and timed as any dial through the hop.
-    pub(super) async fn dial_i2p(&self, host: String) -> Result<Dialed, DialError> {
+    async fn dial_i2p(&self, open: I2pOpen<'_>) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         self.prepare_carrier().await?;
-        let target = Target {
-            host: host.clone(),
-            port: 0,
-            purpose: Purpose::Torrent,
-            addresses: Vec::new(),
-        };
-        self.dial_to(&target, vec![host], started, Duration::ZERO)
+        self.dial_to(SessionDial::I2p(open), started, Duration::ZERO)
             .await
     }
     // `destination` as an error through this hop names it: an I2P leg's
@@ -1984,13 +1983,11 @@ impl SessionHop {
             _ => destination.to_owned(),
         }
     }
-    // Connects `target` at the first of `destinations` that answers, within
-    // what is left of the hop's budget since `started`, `resolved` of which
-    // went on its lookup.
+    // Both kinds of dial use the remaining hop budget, excluding any
+    // lookup time covered by the separate resolution budget.
     async fn dial_to(
         &self,
-        target: &Target,
-        destinations: Vec<String>,
+        dial: SessionDial<'_>,
         started: tokio::time::Instant,
         resolved: Duration,
     ) -> Result<Dialed, DialError> {
@@ -2006,12 +2003,17 @@ impl SessionHop {
                 self.sockets.clone(),
             ),
         };
-        let buffers = socket_buffers(&target.purpose);
+        let target = match &dial {
+            SessionDial::Named(target, _) => Some(*target),
+            SessionDial::I2p(_) => None,
+        };
+        let purpose = target.map_or(&Purpose::Torrent, |target| &target.purpose);
+        let buffers = socket_buffers(purpose);
         // A stream's socket stays in the tunnel after it closes, so the
         // tunnel holds its bytes once it holds the socket and gives them back
         // when it frees it. A dial that fails or is cancelled has its socket
         // discarded before it returns, and these bytes come back after.
-        let class = SocketClass::of(&target.purpose);
+        let class = SocketClass::of(purpose);
         let mut socket =
             StreamSocket::new(self.take_socket(&sockets, class, stream_bytes(buffers))?);
         // The control connection of a proxy's datagram association carries
@@ -2019,7 +2021,7 @@ impl SessionHop {
         // that went without a word, as the host's keepalive does for one
         // dialled from the host.
         if matches!(
-            target.purpose,
+            purpose,
             Purpose::ProxyEndpoint {
                 carrying: Some(SocketClass::TorrentSession),
                 ..
@@ -2032,7 +2034,7 @@ impl SessionHop {
         // kept after it is reclaimed at exactly these bytes. Only a DNS
         // connection is ever kept, so no other dial records one, nor makes
         // the keeper's holders.
-        if matches!(target.purpose, Purpose::Dns)
+        if matches!(purpose, Purpose::Dns)
             && let Some(socket) = socket.reclaimable(class)
         {
             outcome.reserved(Reservation {
@@ -2040,38 +2042,62 @@ impl SessionHop {
                 socket,
             });
         }
-        let mut connected = Err(DialError::Skipped("no destination".into()));
-        let mut tried = target.host.as_str();
-        for (index, destination) in destinations.iter().enumerate() {
-            tried = destination.as_str();
-            // Reserve part of the remaining budget for every other address.
-            let remaining = self
-                .inner
+        let remaining = || {
+            self.inner
                 .budget()
                 .saturating_add(self.timeout)
-                .saturating_sub(started.elapsed().saturating_sub(resolved));
-            connected = tokio::time::timeout(
-                remaining / (destinations.len() - index) as u32,
-                provider.dial_sized(
-                    destination,
-                    target.port,
-                    outcome.clone(),
-                    buffers,
-                    &mut socket,
-                ),
-            )
+                .saturating_sub(started.elapsed().saturating_sub(resolved))
+        };
+        let mut tried = "";
+        let connected = match dial {
+            SessionDial::I2p(open) => tokio::time::timeout(remaining(), async {
+                provider
+                    .prepare()
+                    .await
+                    .map_err(|error| DialError::hop(self.id, error))?;
+                match open.await {
+                    Ok(peer) => Ok(peer.stream.into_tunnel()),
+                    Err(DialError::Egress(error)) => {
+                        let source = error.downcast::<TunnelError>().unwrap_or_else(|_| {
+                            TunnelError::Engine("I2P session unavailable".into())
+                        });
+                        Err(DialError::hop(self.id, source))
+                    }
+                    Err(error) => Err(error),
+                }
+            })
             .await
-            .map_err(|_| self.ran_out())
-            .and_then(|result| result.map_err(|error| DialError::hop(self.id, error)));
-            if connected.is_ok()
-                && let Ok(ip) = destination.parse()
-            {
-                record::connected(&target.host, ip);
+            .unwrap_or_else(|_| Err(self.ran_out())),
+            SessionDial::Named(target, destinations) => {
+                let mut connected = Err(DialError::Skipped("no destination".into()));
+                for (index, destination) in destinations.iter().enumerate() {
+                    tried = destination.as_str();
+                    // Reserve part of the remaining budget for every other address.
+                    connected = tokio::time::timeout(
+                        remaining() / (destinations.len() - index) as u32,
+                        provider.dial_sized(
+                            destination,
+                            target.port,
+                            outcome.clone(),
+                            buffers,
+                            &mut socket,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| self.ran_out())
+                    .and_then(|result| result.map_err(|error| DialError::hop(self.id, error)));
+                    if connected.is_ok()
+                        && let Ok(ip) = destination.parse()
+                    {
+                        record::connected(&target.host, ip);
+                    }
+                    if matches!(connected, Ok(_) | Err(DialError::Fatal(_))) {
+                        break;
+                    }
+                }
+                connected
             }
-            if matches!(connected, Ok(_) | Err(DialError::Fatal(_))) {
-                break;
-            }
-        }
+        };
         if let Some(kind) = self.provider.kind() {
             crate::metrics::record_stream(kind, &connected);
         }
@@ -2085,12 +2111,23 @@ impl SessionHop {
             }
             Err(error) => {
                 let error = if waited {
-                    unanswered(target, &self.shown(tried), self.id)
+                    match target {
+                        Some(target) => unanswered(target, &self.shown(tried), self.id),
+                        None => DialError::Destination(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            format!(
+                                "I2P destination did not answer in time through proxy {}",
+                                self.id
+                            ),
+                        )),
+                    }
                 } else {
                     self.failure.note(&error, self.timeout);
                     error
                 };
-                if unreached(target, &error) {
+                if let Some(target) = target
+                    && unreached(target, &error)
+                {
                     self.naming_now().forget(self, &target.host);
                 }
                 drop(capacity);
@@ -2217,7 +2254,8 @@ impl Dialer for SessionHop {
         let resolving = tokio::time::Instant::now();
         let destinations = hop_destinations(self, target).await?;
         let resolved = resolving.elapsed();
-        self.dial_to(target, destinations, started, resolved).await
+        self.dial_to(SessionDial::Named(target, &destinations), started, resolved)
+            .await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         // A WireGuard tunnel asks its DNS servers from inside the tunnel. It

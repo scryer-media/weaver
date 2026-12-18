@@ -160,7 +160,7 @@ impl Tcp {
                     record::dial(&ri, network, &caps)
                 })
                 .await?;
-            route.take(result)
+            route.take(result)?
         })
         .await
     }
@@ -297,7 +297,7 @@ impl Accepted<'_> {
             let network = tcp.network;
             let result = tcp
                 .workers
-                .run(route.generation, 8192, move || {
+                .run(route.generation, 8192, move || -> Result<_> {
                     let wire = frame::decode_confirmed(&confirmed.payload)?;
                     let ri = record::signed(wire, network, now)?;
                     let hash = record::bind(&ri, &confirmed.peer_static, Some(self.addr.ip()))?;
@@ -306,7 +306,7 @@ impl Accepted<'_> {
                     Ok((hash, signed))
                 })
                 .await?;
-            let (peer, signed) = route.take(result)?;
+            let (peer, signed) = route.take(result)??;
             if peer == tcp.hash {
                 return Err(Error::Identity);
             }

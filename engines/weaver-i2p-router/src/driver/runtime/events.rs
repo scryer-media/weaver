@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Event selection for one generation. Retain pending binds across turns.
+use super::*;
+
+pub(super) struct Inputs {
+    pub requests: Requests,
+    pub caps: watch::Receiver<Capabilities>,
+    pub stop: watch::Receiver<bool>,
+    pub changes: tokio::sync::mpsc::Receiver<Update>,
+    pub hubs: Hubs,
+    pub stopping: bool,
+    pub rebinding: Option<crate::BoxFuture<'static, Arc<dyn crate::Listener>>>,
+}
+
+impl Active<'_> {
+    pub(super) async fn idle_request<E: Env + Clone + Sync>(
+        &mut self,
+        env: &mut E,
+        input: &mut Inputs,
+        save: &mut Option<recovery::Save>,
+    ) -> Result<Option<Address>> {
+        loop {
+            tokio::select! {
+                _=input.caps.changed()=>check(&self.caps, self.generation)?,
+                Some(update)=input.changes.recv()=>self.apply_limits(update, env.now(), None),
+                _=input.stop.changed()=>return Ok(None),
+                _=async {save.as_mut().unwrap().finish(&mut self.run, &mut self.directory).await},if save.is_some()=>*save=None,
+                open=input.requests.next(env.clone())=>match open {
+                    Ok(addr)=>return Ok(Some(addr)),
+                    Err(address::Error::Down)=>return Err(Error::Route),
+                    Err(_)=>{}
+                },
+            }
+        }
+    }
+
+    pub(super) async fn next_event<E: Env + Clone + Sync>(
+        &mut self,
+        env: &mut E,
+        input: &mut Inputs,
+        state: &mut StateLoop,
+        save: &mut Option<recovery::Save>,
+        retry: Option<Instant>,
+    ) -> Result<()> {
+        let stopping = input.stopping;
+        let now = env.now();
+        let mut deadline = self.maintenance_deadline(save.is_none() && !stopping);
+        if !stopping {
+            deadline = deadline
+                .into_iter()
+                .chain(state.path_deadline(self.known(), now))
+                .chain(state.bind_at.into_iter().flatten())
+                .chain(
+                    input
+                        .hubs
+                        .iter()
+                        .flatten()
+                        .filter_map(network::Network::deadline),
+                )
+                .min();
+        }
+        if !stopping {
+            deadline = state.timer(deadline);
+        }
+        let deadline = deadline.into_iter().chain(retry).min();
+        let [v4, v6] = &mut input.hubs;
+        let listener = self.listener.clone();
+        let accept_at = listener.as_ref().map(|_| self.tcp.next_accept(now));
+        tokio::select! {
+            bound=async { input.rebinding.as_mut().unwrap().await },if input.rebinding.is_some() && !stopping=>{
+                input.rebinding = None;
+                self.listener = Some(bound);
+            }
+            Some(update)=input.changes.recv(),if !stopping=>self.apply_limits(update, env.now(), Some(state)),
+            Some((family,net))=state.opening.next(),if !state.opening.is_empty() && !stopping=>{
+                let i=usize::from(family==Family::V6);
+                if net.is_none(){state.bind_at[i]=Some(env.now()+Duration::from_secs(5));}
+                input.hubs[i]=net;
+            }
+            result = async {state.publication.as_mut().unwrap().await}, if state.publication.is_some() && !stopping => {
+                state.publication = None;
+                state.signed = result.ok();
+            }
+            _=async {save.as_mut().unwrap().finish(&mut self.run, &mut self.directory).await},if save.is_some()=>*save=None,
+            _=input.caps.changed()=>{check(&self.caps,self.generation)?;}
+            _=input.stop.changed(),if !stopping=>{
+                input.stopping = true;
+                state.owners.clear();
+                self.retry.at=None;
+                self.begin_stop(env);
+            }
+            result=async{
+                if accept_at.is_some_and(|at| at > now) {wait(now, accept_at).await;}
+                listener.unwrap().accept().await
+            },if self.listener.is_some()&&!stopping&&state.links.inbound<self.tcp.opening_limit=>{
+                match result {
+                    Ok((stream,addr))=>state.links.accept(self.tcp.clone(),stream,addr,env.clone()),
+                    Err(_)=>{
+                        self.listener = None;
+                        input.rebinding = Some(rebind_listener(self.tcp.clone(), tokio::time::sleep));
+                    }
+                }
+            }
+            open=input.requests.next(env.clone()),if !stopping=>match open {
+                Ok(addr)=>{state.owners.insert(addr.owner(),Paths::new(Some(addr),env.now()));}
+                Err(address::Error::Down)=>return Err(Error::Route),
+                Err(_)=>{}
+            },
+            _=poll_fn(|cx|state.owners.poll(cx)),if !stopping && !state.parked(self.known())=>{}
+            Some(event)=state.links.jobs.next(),if !state.links.jobs.is_empty()=>state.event(self,env,event).await?,
+            event=network::next(v4,env.clone())=>network::Network::handle(v4,self,state,env,event).await,
+            event=network::next(v6,env.clone())=>network::Network::handle(v6,self,state,env,event).await,
+            _=wait(now,deadline)=>{
+                state.last_timer = Some(env.now());
+                self.timer_woke();
+            }
+        }
+        Ok(())
+    }
+}

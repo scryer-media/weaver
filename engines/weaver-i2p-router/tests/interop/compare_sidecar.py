@@ -122,6 +122,7 @@ def shared_origin():
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import ExitStack
     import hashlib
+    import select
     import socket
     import time
 
@@ -169,6 +170,10 @@ def shared_origin():
         for _ in range(width):
             require(exact(sys.stdin.buffer, 1) == b"+", "missing receiver accept")
             if role == "weaver":
+                # The controller sends the next byte only after this
+                # connection. On router failure it closes our input.
+                ready, _, _ = select.select([listener, sys.stdin.buffer], [], [])
+                require(listener in ready, "controller closed before router connected")
                 sock, addr = listener.accept()
                 with sock:
                     require(addr[0] == "10.77.190.8", "unexpected private endpoint")

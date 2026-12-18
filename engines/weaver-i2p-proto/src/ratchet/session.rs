@@ -148,6 +148,11 @@ impl Session {
         self.offer.is_some() || !self.acks.is_empty()
     }
 
+    /// Whether the next send requires a key exchange before sealing.
+    pub fn needs_prepare(&self) -> bool {
+        self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none())
+    }
+
     /// Before sending, prepare any outstanding reverse key and initiate a
     /// new outbound DH step if needed. Only key generation draws entropy.
     pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8])) -> Result<()> {
@@ -242,7 +247,7 @@ impl Session {
         payload_len: usize,
         append: impl FnOnce(&mut Vec<u8>) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        if self.offer.is_some() || (self.send.next >= REKEY && self.forward.is_none()) {
+        if self.needs_prepare() {
             return Err(Error::Prepare);
         }
         let (_, number) = self.next_message()?;

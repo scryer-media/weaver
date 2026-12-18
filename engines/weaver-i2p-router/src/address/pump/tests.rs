@@ -61,7 +61,8 @@ impl Fixture {
             .unwrap()
             .publish(&lease(NOW + 600), NOW)
             .unwrap();
-        pump.event(Input::Published).await.unwrap();
+        port.published().unwrap();
+        pump.apply_leases().await.unwrap();
         let _handle = opening.await.unwrap();
         Self {
             pump,
@@ -107,7 +108,10 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     for _ in 0..9 {
         f.port.input.try_send(packet()).unwrap();
     }
-    f.port.input.try_send(Input::Published).unwrap();
+    f.port
+        .input
+        .try_send(Input::Lookup(f.port.owner, Err(Error::Unreachable)))
+        .unwrap();
     f.port.input.try_send(packet()).unwrap();
     f.pump.event(packet()).await.unwrap();
     assert_eq!(f.pump.counts.unclassified.read().discarded, 8 * len as u64);
@@ -117,7 +121,7 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     assert_eq!(f.pump.counts.unclassified.read().discarded, 10 * len as u64);
     assert!(matches!(
         f.pump.buffered.pop_front(),
-        Some(Input::Published)
+        Some(Input::Lookup(..))
     ));
     assert!(matches!(f.pump.input.try_recv(), Ok(Input::Packet(..))));
     assert_eq!(f.budget.used(Class::Reassembly), baseline);
@@ -129,17 +133,61 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
 async fn rejected_renewal_preserves_address_and_accepts_the_next_lease() {
     let mut f = Fixture::new().await;
     let previous = f.pump.crypto.as_ref().unwrap().local.clone();
-    f.pump.event(Input::Leases(Vec::new())).await.unwrap();
-    assert!(matches!(f.port.out.try_recv(), Ok(Out::Store(record)) if record.is_empty()));
+    f.port.renew(Vec::new()).unwrap();
+    f.pump.apply_leases().await.unwrap();
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Store(1, None))));
     assert_eq!(f.pump.crypto.as_ref().unwrap().local, previous);
-    f.pump
-        .event(Input::Leases(lease(NOW + 500).to_vec()))
-        .await
-        .unwrap();
+    f.port.renew(lease(NOW + 500).to_vec()).unwrap();
+    f.pump.apply_leases().await.unwrap();
     assert!(
-        matches!(f.port.out.try_recv(), Ok(Out::Store(record)) if !record.is_empty() && record != previous)
+        matches!(f.port.out.try_recv(), Ok(Out::Store(2, Some(record))) if !record.is_empty() && record != previous)
     );
     assert!(f._handle.local().is_ok());
+}
+
+#[tokio::test]
+async fn publication_burst_retries_only_the_last_set_when_the_clock_catches_up() {
+    let mut f = Fixture::new().await;
+    let leases = |tunnel| {
+        let mut set = lease(NOW + 600);
+        set[0].tunnel = tunnel;
+        set.to_vec()
+    };
+    for tunnel in 1..=17 {
+        f.port.renew(leases(tunnel)).unwrap();
+        f.pump.apply_leases().await.unwrap();
+        if tunnel == 17 {
+            assert!(f.pump.renewal.is_some());
+            assert!(f.port.out.try_recv().is_err());
+            break;
+        }
+        let Out::Store(revision, Some(wire)) = f.port.out.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(revision, u64::from(tunnel));
+        let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        assert_eq!(record.leases().next().unwrap().tunnel, tunnel);
+        assert_eq!(record.published(), NOW + tunnel);
+    }
+    f.port.renew(leases(18)).unwrap();
+    f.port.renew(leases(19)).unwrap();
+    f.sim.advance(Duration::from_secs(1));
+    let out = tokio::select! {
+        _ = f.pump.drive() => panic!("unexpected closure"),
+        out = f.port.out.recv() => out.unwrap(),
+    };
+    let Out::Store(19, Some(wire)) = out else {
+        panic!()
+    };
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+        .unwrap()
+        .verify(NOW + 1)
+        .unwrap();
+    assert_eq!(record.leases().next().unwrap().tunnel, 19);
+    assert_eq!(record.published(), NOW + 17);
 }
 
 #[tokio::test]
@@ -171,7 +219,8 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
 
 #[tokio::test]
 async fn batching_preserves_seeded_packet_order_and_link_charges() {
-    for batch in [true, false] {
+    let mut reference = Vec::new();
+    for batch in [false, true] {
         let mut f = Fixture::new().await;
         let mut dials = Vec::new();
         let mut items = Vec::new();
@@ -192,11 +241,20 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
                 .unwrap();
             dials.push(f.dial(keys.hash).await);
             let item = f.pump.next_stream().await.unwrap().unwrap();
-            expected.push((
-                keys.hash,
-                item.0.data.clone(),
-                Crypto::new(keys, f.budget.clone()).unwrap(),
-            ));
+            let peer = keys.hash;
+            let mut receiver = Crypto::new(keys, f.budget.clone()).unwrap();
+            // Mix established sessions and new handshakes in the same batch.
+            if seed < 313 {
+                receiver.publish(&lease(NOW + 600), NOW).unwrap();
+                let sender = f.pump.crypto.as_mut().unwrap();
+                let env = f.pump.env.as_mut().unwrap();
+                let open = sender.send(env, peer, None, NOW).unwrap();
+                receiver.receive(open.wire.message(), NOW).unwrap();
+                let reply = receiver.send(env, sender.keys.hash, None, NOW).unwrap();
+                sender.receive(reply.wire.message(), NOW).unwrap();
+                assert!(sender.can_seal_inline(peer, NOW));
+            }
+            expected.push((peer, item.0.data.clone(), receiver));
             items.push(item);
         }
         let before = f.budget.used(Class::Links);
@@ -212,6 +270,7 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
         }
         let charged = f.budget.used(Class::Links) - before;
         let mut bytes = 0;
+        let mut packets = Vec::new();
         for (peer, data, mut receiver) in expected {
             let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
                 panic!("missing packet")
@@ -220,7 +279,21 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             assert_eq!(packet.gateway, lease(NOW + 600)[0]);
             bytes += packet.wire.len();
             let message = Message::parse(Header::Standard, &packet.wire, 65535).unwrap();
-            assert_eq!(receiver.receive(message, NOW).unwrap().data, [data]);
+            let received = receiver.receive(message, NOW).unwrap();
+            assert_eq!(received.data, [data]);
+            // Hybrid encapsulation has independent randomness. Compare the
+            // authenticated bytes, selected path and wire size across runs.
+            packets.push((
+                packet.peer,
+                packet.gateway,
+                packet.wire.len(),
+                received.data,
+            ));
+        }
+        if batch {
+            assert_eq!(reference, packets);
+        } else {
+            reference = packets;
         }
         assert_eq!(charged, bytes);
         assert_eq!(f.budget.used(Class::Links), before);
@@ -228,7 +301,7 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
 }
 
 #[tokio::test]
-async fn stream_path_can_only_override_the_gateway_with_a_current_signed_lease() {
+async fn paced_packets_require_the_exact_current_signed_lease() {
     let mut f = Fixture::new().await;
     let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
     let first = lease(NOW + 600)[0];
@@ -241,25 +314,83 @@ async fn stream_path_can_only_override_the_gateway_with_a_current_signed_lease()
     let crypto = f.pump.crypto.as_mut().unwrap();
     crypto.cache.insert(&f.budget, &record, NOW).unwrap();
     let via = crate::tunnels::TunnelId::fixture(123);
-    for requested in [first, second, Lease { tunnel: 4, ..first }] {
+    for requested in [first, second] {
         let path = crate::streaming::Path {
             via,
             lease: requested,
         };
         f.pump
-            .transmit_on(keys.hash, None, Some(path))
+            .transmit_on(keys.hash, None, Some(Dispatch::fixture(path)))
             .await
             .unwrap();
         let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
             panic!("missing garlic packet")
         };
         assert!(packet.via == Some(via));
-        if requested.tunnel == 4 {
-            assert!([first, second].contains(&packet.gateway));
-        } else {
-            assert_eq!(packet.gateway, requested);
-        }
+        assert_eq!(packet.gateway, requested);
+        assert!(packet.receipt.is_some());
     }
+    for requested in [
+        Lease { tunnel: 4, ..first },
+        Lease {
+            expires: NOW + 1,
+            ..first
+        },
+    ] {
+        let path = crate::streaming::Path {
+            via,
+            lease: requested,
+        };
+        f.pump
+            .transmit_on(keys.hash, None, Some(Dispatch::fixture(path)))
+            .await
+            .unwrap();
+        assert!(f.port.out.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn expired_dispatch_coalesces_lookup_without_replaying_the_old_segment() {
+    let mut f = Fixture::new().await;
+    let keys = Keys::generate(&mut f.sim.env(312)).unwrap();
+    let first = lease(NOW + 60);
+    let wire = keys.sign(&first, NOW).unwrap();
+    let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+        .unwrap()
+        .verify(NOW)
+        .unwrap();
+    f.pump
+        .crypto
+        .as_mut()
+        .unwrap()
+        .cache
+        .insert(&f.budget, &record, NOW)
+        .unwrap();
+    let _dial = f.dial(keys.hash).await;
+    let (item, _) = f.pump.next_stream().await.unwrap().unwrap();
+    let token = Dispatch::fixture(crate::streaming::Path {
+        via: crate::tunnels::TunnelId::fixture(123),
+        lease: first[0],
+    });
+    f.sim.advance(Duration::from_secs(60));
+    f.pump.request_refresh(keys.hash).await.unwrap();
+    f.pump
+        .transmit_on(keys.hash, Some(item), Some(token))
+        .await
+        .unwrap();
+    assert_eq!(f.pump.deferred, 0);
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
+    assert!(f.port.out.try_recv().is_err());
+    let now = NOW + 60;
+    let wire = keys.sign(&lease(now + 600), now).unwrap();
+    let charge = f.budget.charge(Class::Directory, 2304).unwrap();
+    let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
+    f.pump
+        .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
+        .await
+        .unwrap();
+    assert!(f.pump.refresh.is_empty());
+    assert!(f.port.out.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -981,6 +981,8 @@ metric_families! {
         "Logical I2P message bytes received by purpose, excluding transport overhead.");
     I2P_MESSAGE_DISCARDED_BYTES = ("weaver_i2p_router_message_discarded_bytes_total", Counter, ["purpose"],
         "Logical I2P message bytes discarded by purpose, excluding transport overhead.");
+    I2P_PATH_SELECTION_MISSES = ("weaver_i2p_router_path_selection_misses_total", Counter, [],
+        "I2P path selections without enough eligible hops.");
     I2P_TUNNEL_BUILD_ATTEMPTS = ("weaver_i2p_router_tunnel_build_attempts_total", Counter, [],
         "I2P tunnel builds attempted.");
     I2P_TUNNEL_BUILDS = ("weaver_i2p_router_tunnel_builds_total", Counter, ["result"],

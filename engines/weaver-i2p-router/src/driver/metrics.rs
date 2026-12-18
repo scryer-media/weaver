@@ -151,6 +151,7 @@ pub(super) struct Progress {
     pub seeds: BootstrapTotals,
     pub issues: Arc<[SourceIssue]>,
     pub wakeups: u64,
+    pub selection_misses: u64,
 }
 
 impl Progress {

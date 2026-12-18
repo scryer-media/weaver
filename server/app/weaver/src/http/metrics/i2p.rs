@@ -98,6 +98,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     }
 
     let builds = &d.builds;
+    out.sample(&f::I2P_PATH_SELECTION_MISSES, &[], d.selection_misses);
     out.sample(&f::I2P_TUNNEL_BUILD_ATTEMPTS, &[], builds.attempted);
     for (result, count) in [
         ("success", builds.success),

@@ -50,7 +50,18 @@ pub fn choose<'a>(
     budget: &Budget,
     profile: impl Fn(RouterHash) -> Option<Profile>,
 ) -> Result<Vec<&'a Verified>> {
-    choose_avoiding(dir, local, count, env, budget, profile, &[])
+    choose_avoiding(
+        dir,
+        local,
+        count,
+        env,
+        budget,
+        profile,
+        Avoid {
+            opposite: &[],
+            cooling: |_| false,
+        },
+    )
 }
 
 /// A single inbound hop is also the return link to a hidden router. Only
@@ -87,6 +98,11 @@ pub(crate) fn one_hop_inbound<'a>(
     choice.map(|peer| vec![peer]).ok_or(Error::Path)
 }
 
+pub(crate) struct Avoid<'a, F> {
+    pub opposite: &'a [RouterHash],
+    pub cooling: F,
+}
+
 /// Try hops on the opposite path only after exhausting other candidates.
 /// Its first hop can never be our first hop, even in a small network.
 pub(crate) fn choose_avoiding<'a>(
@@ -96,7 +112,7 @@ pub(crate) fn choose_avoiding<'a>(
     env: &mut impl Env,
     budget: &Budget,
     profile: impl Fn(RouterHash) -> Option<Profile>,
-    opposite: &[RouterHash],
+    Avoid { opposite, cooling }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > MAX_PEERS {
         return Err(Error::Path);
@@ -118,11 +134,12 @@ pub(crate) fn choose_avoiding<'a>(
             end
         };
         let peer = dir.at(i);
-        if peer.hash() != local {
-            let rank = if opposite.contains(&peer.hash()) {
+        let hash = peer.hash();
+        if hash != local && !cooling(hash) {
+            let rank = if opposite.contains(&hash) {
                 TIERS - 1
             } else {
-                tier(profile(peer.hash()))
+                tier(profile(hash))
             };
             tiers[rank].push(peer);
         }
@@ -337,14 +354,64 @@ mod tests {
         dir.direct(first).unwrap();
         let mut env = env();
         let mut pick = |dir: &Directory, count| {
-            choose_avoiding(dir, LOCAL, count, &mut env, &budget, |_| None, &opposite)
-                .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
+            choose_avoiding(
+                dir,
+                LOCAL,
+                count,
+                &mut env,
+                &budget,
+                |_| None,
+                Avoid {
+                    opposite: &opposite,
+                    cooling: |_| false,
+                },
+            )
+            .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
         };
         assert!(matches!(pick(&dir, 1), Err(Error::Path)));
         dir.direct(peer(2, &["198.51.100.1"], b"", b"XR")).unwrap();
         assert_ne!(pick(&dir, 2).unwrap()[0], opposite[0]);
         dir.direct(peer(3, &["203.0.113.1"], b"", b"XR")).unwrap();
         assert!(!pick(&dir, 2).unwrap().contains(&opposite[0]));
+    }
+
+    #[test]
+    fn cooling_disjoint_peer_cannot_starve_a_three_router_directory() {
+        let budget = Budget::new(64).unwrap();
+        let mut dir = Directory::new(budget.clone()).unwrap();
+        let first = peer(1, &["192.0.2.1"], b"", b"XR");
+        let second = peer(2, &["198.51.100.1"], b"", b"XR");
+        let third = peer(3, &["203.0.113.1"], b"", b"XR");
+        let opposite = [first.hash(), second.hash()];
+        let disjoint = third.hash();
+        for record in [first, second, third] {
+            dir.direct(record).unwrap();
+        }
+        let mut env = env();
+        let mut pick = |blocked: &[RouterHash]| {
+            choose_avoiding(
+                &dir,
+                LOCAL,
+                2,
+                &mut env,
+                &budget,
+                |hash| {
+                    assert!(!blocked.contains(&hash));
+                    None
+                },
+                Avoid {
+                    opposite: &opposite,
+                    cooling: |hash| blocked.contains(&hash),
+                },
+            )
+            .map(|path| [path[0].hash(), path[1].hash()])
+        };
+        // A post-selection check would reject every draw during cooldown.
+        assert!(pick(&[]).unwrap().contains(&disjoint));
+        assert_eq!(pick(&[disjoint]).unwrap(), [opposite[1], opposite[0]]);
+        assert!(matches!(pick(&[disjoint, opposite[1]]), Err(Error::Path)));
+        assert!(pick(&[]).unwrap().contains(&disjoint));
+        assert_eq!(budget.used(Class::Control), 0);
     }
 
     #[test]

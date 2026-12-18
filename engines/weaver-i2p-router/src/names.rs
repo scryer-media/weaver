@@ -14,7 +14,8 @@ use data_encoding::BASE32_NOPAD;
 use std::collections::HashMap;
 use weaver_i2p_proto::record::Destination;
 
-const MAX_NAMES: usize = 1000;
+/// Maximum number of accepted names per router, including persisted entries.
+pub const MAX_NAMES: usize = 1000;
 const MAX_DEST: usize = 391;
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]

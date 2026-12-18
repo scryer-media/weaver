@@ -403,12 +403,16 @@ fn idle_requests_and_listeners_register_no_timers_and_wake_on_revocation() {
 
             // Drive the hidden router to each actual maintenance deadline.
             // The second router supplies only an idle TCP accept future.
-            let mut clock = sim.env(4);
+            let clock = sim.env(4);
+            let mut save = None;
             for turn in 1..=6 {
                 let interval = hidden.next_maintenance().unwrap() - clock.now();
                 assert_eq!(interval, Duration::from_secs(600));
+                assert!(!hidden.service_maintenance(&clock, clock.now(), false, &mut save, |_| {}));
                 sim.advance(interval);
-                hidden.maintain(&mut clock, &[]).await.unwrap();
+                hidden.timer_woke();
+                assert!(hidden.service_maintenance(&clock, clock.now(), false, &mut save, |_| {}));
+                assert!(save.is_none(), "idle maintenance submitted a write");
                 let stats = hidden.diagnostics(Owner::Router);
                 assert_eq!(stats.maintenance_wakeups, turn);
                 assert_eq!((stats.sent_bytes, stats.accepted_bytes), (0, 0));

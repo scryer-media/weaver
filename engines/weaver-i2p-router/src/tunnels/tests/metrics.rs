@@ -148,6 +148,50 @@ fn active_directions_are_scoped_to_one_owner_and_pruned_at_expiry() {
 }
 
 #[test]
+fn starting_a_build_leaves_due_timers_for_owner_notifications() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(83);
+    let mut pool = pool();
+    let (record, mut link) = Peer::fixture();
+    let active = pool
+        .build(&mut env, ADDRESS, &[&record], None, &mut link)
+        .unwrap();
+    pool.finish(&env, &link, None, &msg(&link.reply(0)))
+        .unwrap();
+    sim.advance(LIFETIME - BUILD_LIMIT);
+    let other = Owner::Address(DestHash::new([4; 32]));
+    pool.build(&mut env, other, &[&record], None, &mut link)
+        .unwrap();
+    pool.expire_observed(env.now(), |_| panic!("expired too early"));
+
+    // Both deadlines pass between maintenance and the next build.
+    sim.advance(BUILD_LIMIT);
+    let fresh = pool
+        .build_routed(
+            &mut env,
+            Owner::Router,
+            &[&record],
+            BuildRoute::Bootstrap,
+            &mut link,
+        )
+        .unwrap();
+    assert_eq!(pool.next_expiry(), Some(env.now()));
+    assert!(matches!(
+        pool.gateway(active, ADDRESS, env.now()),
+        Err(Error::Expired)
+    ));
+    let mut changed = Vec::new();
+    pool.expire_observed(env.now(), |owner| changed.push(owner));
+    pool.expire_observed(env.now(), |_| panic!("duplicate expiry"));
+    changed.sort_unstable();
+    assert_eq!(changed, [ADDRESS, other]);
+    assert_eq!(pool.snapshot().timeout, 1);
+    assert_eq!(pool.active_count(), 0);
+    assert!(pool.pending(fresh));
+    assert_eq!(pool.next_expiry(), Some(env.now() + BUILD_LIMIT));
+}
+
+#[test]
 fn immediate_failures_cancel_and_both_expiry_paths_count_once() {
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
     let mut env = sim.env(91);
@@ -253,7 +297,7 @@ fn only_verified_refusals_count_as_rejections() {
         let mut refusal = None;
         let Err(error) =
             pool.finish_observed(&env, &link, None, &msg(&wire), |owner, build, peer| {
-                refusal = Some((owner, build, peer));
+                refusal = peer.map(|peer| (owner, build, peer));
             })
         else {
             panic!("unexpected acceptance");

@@ -56,30 +56,45 @@ pub(super) async fn next(net: &mut Option<Network>, mut env: impl Env) -> Result
 }
 impl Network {
     pub async fn handle<E: Env + Clone + Sync>(
-        &mut self,
+        slot: &mut Option<Self>,
         a: &mut Active<'_>,
         state: &mut StateLoop,
         env: &mut E,
         event: Result<Next>,
     ) {
+        let Some(net) = slot.as_mut() else { return };
         match event {
             Ok(event) => {
-                let _ = self.event(a, state, env, event).await;
+                let _ = net.event(a, state, env, event).await;
+            }
+            Err(Error::Datagram(udp::Error::Socket | udp::Error::Send)) => {
+                // Never carry sessions, queued ciphertext or reachability
+                // evidence across a socket replacement.
+                let family = net.family;
+                net.cancel_introduction(&mut state.links);
+                state.links.retire_family(family);
+                *slot = None;
+                state.bind_at[usize::from(family == Family::V6)] =
+                    Some(env.now() + Duration::from_secs(5));
             }
             Err(_) => {
-                if self.controller.is_none() && self.work.is_none() {
-                    if let Some(peer) = self.introduction.take()
-                        && state.links.connecting.remove(&peer).is_some()
-                    {
-                        state.links.fallback.push_back(peer);
-                    }
-                    self.verified_until = None;
-                    self.disconnected.clear();
-                    self.controller = a.reachability(self.family).ok();
+                if net.controller.is_none() && net.work.is_none() {
+                    net.cancel_introduction(&mut state.links);
+                    net.verified_until = None;
+                    net.disconnected.clear();
+                    net.controller = a.reachability(net.family).ok();
                 }
                 // Only the route watch can retire the whole generation.
-                self.resume = Some(env.now() + Duration::from_secs(1));
+                net.resume = Some(env.now() + Duration::from_secs(1));
             }
+        }
+    }
+
+    fn cancel_introduction(&mut self, links: &mut Links) {
+        if let Some(peer) = self.introduction.take()
+            && links.connecting.remove(&peer).is_some()
+        {
+            links.fallback.push_back(peer);
         }
     }
 
@@ -495,13 +510,12 @@ impl Network {
         let tcp = a.tcp.clone();
         self.work = Some(Box::pin(async move {
             let route = &tcp.shared.route;
-            let done = route
-                .guard(tcp.workers.run_wait(generation, 32768, move || {
+            Ok(route
+                .guard_job(tcp.workers.run_wait(generation, 32768, move || {
                     let reply = op(&mut c, generation);
-                    Ok(Box::new(Completed(c, reply)))
+                    Box::new(Completed(c, reply))
                 }))
-                .await?;
-            Ok(route.take(done)?)
+                .await?)
         }));
     }
 }

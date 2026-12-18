@@ -9,12 +9,11 @@ use crate::address::records::Validated;
 use crate::{
     BoxFuture,
     directory::{
-        AddressDirectory,
+        AddressDirectory, Error as DirectoryError,
         lookup::{Checked, Tunnel, Tunnels},
     },
 };
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::num::NonZeroU32;
 
 const MAX_PROBES: usize = 8;
 const MAX_JOBS: usize = PENDING;
@@ -24,17 +23,21 @@ struct Hint {
     source: RouterHash,
     target: RouterHash,
     expires: Instant,
+    retried: bool,
 }
 
 struct Probe {
     request: Tunnel,
     serial: u64,
     until: Instant,
-    inbound: NonZeroU32,
+    inbound: TunnelId,
+    hint: Hint,
 }
 
+type Verification = std::result::Result<Checked<Tunnel>, DirectoryError>;
+
 pub(super) enum Completion {
-    Router(RouterHash, u64, Option<Checked<Tunnel>>),
+    Router(RouterHash, u64, Verification),
     Lease(
         [u8; 8],
         u64,
@@ -71,6 +74,7 @@ impl Resolver {
                 source,
                 target,
                 expires,
+                retried: false,
             });
         }
     }
@@ -112,11 +116,10 @@ impl Resolver {
     }
 
     pub(super) fn retain_paths(&mut self, live: &HashSet<TunnelId>) {
-        let ids: HashSet<_> = live.iter().map(|id| id.get()).collect();
         let stale: Vec<_> = self
             .pending
             .iter()
-            .filter_map(|(&hash, p)| (!ids.contains(&p.inbound)).then_some(hash))
+            .filter_map(|(&hash, p)| (!live.contains(&p.inbound)).then_some(hash))
             .collect();
         for hash in stale {
             self.cancel(hash);
@@ -170,6 +173,7 @@ impl Resolver {
                 serial: self.serial,
                 inbound: path.inbound,
                 until,
+                hint,
             },
         );
         Ok(wire)
@@ -178,7 +182,7 @@ impl Resolver {
     pub(super) fn receive(
         &mut self,
         workers: &Arc<Workers>,
-        path: (DestHash, Generation, NonZeroU32),
+        path: (DestHash, Generation, TunnelId),
         msg: Message<'_>,
         now: Instant,
         now_ms: u64,
@@ -201,7 +205,7 @@ impl Resolver {
         let serial = probe.serial;
         let workers = workers.clone();
         self.jobs.push(Box::pin(async move {
-            Completion::Router(hash, serial, reply.verify_wait(&workers).await.ok())
+            Completion::Router(hash, serial, reply.verify(&workers).await)
         }));
         Ok(())
     }
@@ -210,7 +214,7 @@ impl Resolver {
         &mut self,
         hash: RouterHash,
         serial: u64,
-        result: Option<Checked<Tunnel>>,
+        result: Verification,
         generation: Generation,
         now: Instant,
         now_ms: u64,
@@ -221,14 +225,26 @@ impl Resolver {
         let pending = self.pending.remove(&hash).unwrap();
         self.deadlines.remove(&(pending.until, hash));
         let records = self.records.as_mut().unwrap();
-        if pending.until > now
-            && let Some(checked) = result
-        {
-            // A negative answer to a RouterInfo probe never recursively
-            // expands the set of hints supplied by the original search.
-            let _ = records.finish_lookup(checked, generation, now_ms);
-        } else {
-            let _ = records.cancel_lookup(&pending.request);
+        match result {
+            Ok(checked) if pending.until > now => {
+                // A negative answer never recursively expands the search.
+                let _ = records.finish_lookup(checked, generation, now_ms);
+            }
+            outcome => {
+                let _ = records.cancel_lookup(&pending.request);
+                // Retry only local admission failures, once, within the
+                // original hint lifetime. Recheck paths before sending.
+                if matches!(outcome, Err(DirectoryError::Worker))
+                    && !pending.hint.retried
+                    && now + RETRY < pending.until
+                {
+                    self.queued.push_back(Hint {
+                        retried: true,
+                        ..pending.hint
+                    });
+                    self.retry.get_or_insert(now + RETRY);
+                }
+            }
         }
     }
 
@@ -256,12 +272,15 @@ impl Resolver {
         let target = query.target;
         let serial = query.serial;
         self.jobs.push(Box::pin(async move {
+            // A paused address may stop polling these jobs. Never retain a
+            // pending scratch or admission permit. A miss follows the same
+            // bounded lookup retry as any other failed sibling.
             let checked = workers
-                .run_wait(generation, 16 * 1024, move || {
+                .run(generation, 16 * 1024, move || {
                     let _scratch = scratch;
-                    Ok(Validated::verify(target, &wire, now, charge)
+                    Validated::verify(target, &wire, now, charge)
                         .ok()
-                        .map(Box::new))
+                        .map(Box::new)
                 })
                 .await;
             let item = match checked {
@@ -326,8 +345,8 @@ impl Transport {
                 let path = Tunnels {
                     owner: self.port.owner,
                     generation: self.route.generation,
-                    outbound: via.get(),
-                    inbound: inbound.get(),
+                    outbound: via,
+                    inbound,
                     gateway: back.router,
                     gateway_tunnel: back.tunnel.get(),
                 };
@@ -340,6 +359,7 @@ impl Transport {
                     .start(&self.budget, path, hint, draw(env), now, now_ms)?;
                 self.counts.directory.queued(wire.len());
                 Ok(Outgoing {
+                    receipt: None,
                     pending: Pending::Probe(hint.target, self.resolver.serial),
                     via,
                     owner,

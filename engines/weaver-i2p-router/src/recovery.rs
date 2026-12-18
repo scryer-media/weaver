@@ -13,7 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -25,7 +25,7 @@ use crate::{
     RouterHash, RouterStore, UnixSeconds,
     budget::{Budget, Charge, Class},
     directory::{self, Directory, MAX_AGE_SECS, Verified},
-    tcp::worker::Workers,
+    worker::Workers,
 };
 
 mod history;
@@ -134,13 +134,11 @@ pub struct Running {
 }
 
 fn wall(env: &impl Env) -> Result<u64> {
-    env.wall()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Clock)?
-        .as_millis()
-        .try_into()
-        .map_err(|_| Error::Clock)
+    env.wall_millis().ok_or(Error::Clock)
 }
+
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result<()> {
     if caps.has_changed().is_err() || caps.borrow().generation != generation {
@@ -150,7 +148,7 @@ fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result
 }
 
 impl Recovery {
-    pub fn new(store: Arc<dyn RouterStore>, budget: Budget, workers: Arc<Workers>) -> Self {
+    pub(crate) fn new(store: Arc<dyn RouterStore>, budget: Budget, workers: Arc<Workers>) -> Self {
         Self(Arc::new(Shared {
             store,
             budget,
@@ -218,7 +216,7 @@ impl Recovery {
             .0
             .workers
             .run(generation, 8192, move || {
-                Ok(identity::sign(&sign, ms, families, Some(&current)))
+                identity::sign(&sign, ms, families, Some(&current))
             })
             .await
             .map_err(|_| Error::Worker)?
@@ -279,10 +277,10 @@ impl Running {
         Ok(Box::pin(async move {
             let result = workers
                 .run(generation, 65536, move || {
-                    let signed = identity::reachable(&id, ms, &caps, tier)
-                        .map_err(|_| crate::tcp::Error::Signature)?;
+                    let signed =
+                        identity::reachable(&id, ms, &caps, tier).map_err(|_| Error::Worker)?;
                     let gzip = weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
-                        .map_err(|_| crate::tcp::Error::Signature)?;
+                        .map_err(|_| Error::Worker)?;
                     Ok(Publication { signed, gzip, caps })
                 })
                 .await
@@ -290,7 +288,7 @@ impl Running {
             if result.generation != generation {
                 return Err(Error::Stale);
             }
-            Ok(result.value)
+            result.value
         }))
     }
 
@@ -397,8 +395,7 @@ impl Running {
                 .shared
                 .workers
                 .run(self.generation, PAGE_BYTES * 2, move || {
-                    Ok(page
-                        .rows
+                    page.rows
                         .into_iter()
                         .map(|row| {
                             let hash = row.hash;
@@ -411,7 +408,7 @@ impl Running {
                                 });
                             (hash, record)
                         })
-                        .collect::<Vec<_>>())
+                        .collect::<Vec<_>>()
                 })
                 .await
                 .map_err(|_| Error::Worker)?;

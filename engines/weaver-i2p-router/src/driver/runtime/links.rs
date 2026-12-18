@@ -32,11 +32,21 @@ pub(super) struct Port {
     pub udp: Option<(Family, u64)>,
     ready: Option<Ready>,
 }
-fn lane(p: Priority) -> usize {
-    match p {
-        Priority::Control => 0,
-        Priority::Own => 1,
-        Priority::Transit => 2,
+impl Priority {
+    fn link_lane(self) -> usize {
+        match self {
+            Self::Control => 0,
+            Self::Own => 1,
+            Self::Transit => 2,
+        }
+    }
+
+    fn link_capacity(self) -> usize {
+        match self {
+            Self::Control => 16,
+            Self::Own => 96,
+            Self::Transit => 32,
+        }
     }
 }
 impl Port {
@@ -83,7 +93,7 @@ impl Port {
     }
     pub(super) fn available(&self, priority: Priority) -> bool {
         self.locked()
-            .is_ok_and(|q| q.lanes[lane(priority)].len() < [16, 96, 32][lane(priority)])
+            .is_ok_and(|q| q.lanes[priority.link_lane()].len() < priority.link_capacity())
     }
     #[cfg(test)]
     pub(super) fn empty(&self) -> bool {
@@ -113,7 +123,7 @@ impl Port {
         };
         // A sealed frame cannot be preempted. Recheck local demand after
         // each transit message, including on a rate-limited socket.
-        let limit = if index == lane(Priority::Transit) {
+        let limit = if index == Priority::Transit.link_lane() {
             1
         } else {
             16
@@ -141,7 +151,7 @@ impl Port {
         for (block, bytes) in blocks.iter_mut().zip(&payloads[..count]) {
             *block = Block::I2np(bytes);
         }
-        let transit = (index == lane(Priority::Transit)).then_some(now);
+        let transit = (index == Priority::Transit.link_lane()).then_some(now);
         link.queue_reserved(&blocks[..count], Some(charge), transit)?;
         self.wake.notify_one();
         Ok(link.writing())
@@ -165,8 +175,8 @@ impl Transport for Port {
     }
     fn enqueue(&mut self, _: &impl Env, wire: Vec<u8>) -> std::result::Result<(), tunnels::Error> {
         let mut q = self.locked().map_err(|_| tunnels::Error::Full)?;
-        let i = lane(self.priority);
-        if q.lanes[i].len() >= [16, 96, 32][i] {
+        let i = self.priority.link_lane();
+        if q.lanes[i].len() >= self.priority.link_capacity() {
             return Err(tunnels::Error::Full);
         }
         let encoded = if self.udp.is_none() {
@@ -347,14 +357,11 @@ impl Links {
             let value = tcp
                 .workers
                 .run_reserved(tcp.shared.route.generation, scratch, move || {
-                    let record = Verified::parse(wire, ms).map_err(|_| tcp::Error::Signature)?;
-                    if record.hash() != peer {
-                        return Err(tcp::Error::Identity);
-                    }
-                    Ok(record)
+                    Verified::parse(wire, ms).ok().filter(|v| v.hash() == peer)
                 })
                 .await;
-            Event::Verified(bytes, value.and_then(|v| tcp.shared.route.take(v)).ok())
+            let verified = value.ok().and_then(|v| tcp.shared.route.take(v).ok()?);
+            Event::Verified(bytes, verified)
         }));
     }
     pub fn install<E: Env + Sync>(
@@ -415,10 +422,11 @@ impl Port {
         packets: &mut tunnels::Packets<'_>,
     ) -> Result<()> {
         let mut port = self.for_class(Priority::Own);
-        let start = port.locked().map_err(|_| Error::Route)?.lanes[1].len();
+        let own = Priority::Own.link_lane();
+        let start = port.locked().map_err(|_| Error::Route)?.lanes[own].len();
         while !packets.is_empty() {
             if let Err(error) = packets.queue_next(env, &mut port) {
-                port.locked().map_err(|_| Error::Route)?.lanes[1].truncate(start);
+                port.locked().map_err(|_| Error::Route)?.lanes[own].truncate(start);
                 return Err(error.into());
             }
         }
@@ -493,6 +501,25 @@ impl Links {
         self.closed(port.peer, Some((family, id)));
         Some(port.peer)
     }
+    pub fn retire_family(&mut self, family: Family) {
+        let index = usize::from(family == Family::V6);
+        while let Some(&id) = self.sessions[index].last() {
+            self.ended(family, id).expect("indexed UDP session");
+        }
+        self.ready
+            .lock()
+            .expect("UDP ready queue")
+            .retain(|&(side, _)| side != family);
+        self.pending.retain(|&(side, _), peer| {
+            if side != family {
+                return true;
+            }
+            if self.connecting.remove(peer).is_some() {
+                self.fallback.push_back(*peer);
+            }
+            false
+        });
+    }
     pub fn drain(
         &self,
         env: &impl Env,
@@ -518,7 +545,7 @@ impl Links {
                 port.locked().ok()?.scheduled = false;
                 continue;
             };
-            let transit = i == lane(Priority::Transit);
+            let transit = i == Priority::Transit.link_lane();
             match link.queue_frame(env, &frame.bytes, transit) {
                 Ok(()) => {}
                 Err(udp::Error::Data(udp::data::Error::Full)) if !transit => {

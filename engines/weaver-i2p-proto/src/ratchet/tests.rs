@@ -308,13 +308,17 @@ fn dh_rotation_survives_lost_requests_and_late_messages() {
                 b.open(&packet).unwrap();
             }
         }
+        assert!(!a.needs_prepare());
         let late = a.seal(&[]).unwrap();
+        assert!(a.needs_prepare());
         assert!(matches!(a.seal(&[]), Err(Error::Prepare)));
         a.prepare(|bytes| bytes.fill(step + 53)).unwrap();
         let _lost = a.seal(&[]).unwrap();
         b.open(&a.seal(&[]).unwrap()).unwrap();
         assert!(b.needs_reply());
+        assert!(b.needs_prepare());
         b.prepare(|bytes| bytes.fill(step + 106)).unwrap();
+        assert!(!b.needs_prepare());
         assert_eq!(b.receive_generation(), u16::from(step));
         let _lost_reverse = b.seal(&[]).unwrap();
         a.open(&b.seal(&[]).unwrap()).unwrap();

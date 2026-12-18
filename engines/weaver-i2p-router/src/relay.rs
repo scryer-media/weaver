@@ -11,9 +11,10 @@ mod tests;
 use crate::{
     Capabilities, Env, Family, RouterHash,
     budget::{Budget, Charge, Class},
-    tcp::{self, Limits, Shared, Tcp, worker::Workers},
+    tcp::{self, Limits, Shared, Tcp},
     tunnels::{Pool, Transport},
     udp::Limit,
+    worker::Workers,
 };
 use bytes::Bytes;
 pub use queue::Priority;
@@ -273,6 +274,13 @@ impl Relay {
     pub fn active(&self) -> usize {
         self.table.len()
     }
+    /// Ignore acknowledgements for the old record while either transport
+    /// is unavailable. A new reachability proof schedules a fresh record.
+    pub(crate) fn set_reachable(&mut self, reachable: bool, now: Instant) {
+        self.pending.fill(None);
+        self.publish = (reachable && !self.draining() && self.policy.is_some()).then_some(now);
+    }
+
     pub fn publication_due(&self, now: Instant) -> bool {
         self.publish.is_some_and(|at| at <= now)
     }
@@ -554,6 +562,7 @@ impl Relay {
 
     /// Floodfills acknowledge nonzero tokens directly to this router.
     /// Never use an address owner or address directory for publication.
+    #[cfg(test)]
     pub(crate) async fn publish(
         &mut self,
         env: &mut impl Env,
@@ -569,13 +578,12 @@ impl Relay {
         }
         let route = &self.shared.route;
         route.check()?;
-        let compressed = route
-            .guard(self.workers.run(route.generation, 65536, move || {
+        let gzip = route
+            .guard_job(self.workers.run(route.generation, 65536, move || {
                 weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
                     .map_err(|_| tcp::Error::Signature)
             }))
-            .await?;
-        let gzip = route.take(compressed)?;
+            .await??;
         self.publish_compressed(env, gzip, targets)
     }
 

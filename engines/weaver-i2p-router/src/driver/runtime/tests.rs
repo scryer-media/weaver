@@ -79,6 +79,14 @@ fn configured_fixture(
     port: Arc<dyn Bootstrap>,
     relay: bool,
 ) -> (Simulation, Clock, SimNet, Configured) {
+    fixture_with_store(port, relay, Arc::new(recovery::tests::Fake::default()))
+}
+
+fn fixture_with_store(
+    port: Arc<dyn Bootstrap>,
+    relay: bool,
+    store: Arc<dyn RouterStore>,
+) -> (Simulation, Clock, SimNet, Configured) {
     let sim = Simulation::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000));
     let clock = Clock(Arc::new(Mutex::new(sim.env(7))));
     let addr = ([192, 0, 2, 2], 14444).into();
@@ -93,7 +101,7 @@ fn configured_fixture(
     let configured = Configured::new(
         Arc::new(net.clone()),
         port,
-        Arc::new(crate::recovery::tests::Fake::default()),
+        store,
         Settings {
             memory_mib: 64,
             relay: relay.then(crate::relay::Options::default),
@@ -102,6 +110,58 @@ fn configured_fixture(
     )
     .unwrap();
     (sim, clock, net, configured)
+}
+
+#[tokio::test]
+async fn cancelled_start_keeps_the_guard_until_clean_stop_or_revocation() {
+    for revoke in [false, true] {
+        let store = Arc::new(recovery::tests::Fake::default());
+        let (_, clock, net, configured) =
+            fixture_with_store(Arc::new(Held::default()), true, store.clone());
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let guard = gate.clone().try_acquire_owned().unwrap();
+        let (started, release) = store.pause_next_commit();
+        tokio::select! {
+            entered = started => entered.unwrap(),
+            _ = configured.serve_guarded(clock, vec![], guard) => panic!("activation escaped commit"),
+        }
+        if revoke {
+            net.change(None);
+        }
+        assert!(gate.try_acquire().is_err());
+        release.send(()).unwrap();
+        let _next = gate.acquire().await.unwrap();
+        let id = store.load_identity().await.unwrap().unwrap();
+        assert_eq!(id.last_shutdown_at.is_none(), revoke);
+        assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
+    }
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_keeps_the_guard_until_the_final_commit() {
+    let store = Arc::new(recovery::tests::Fake::default());
+    let (_, clock, net, configured) = fixture_with_store(
+        Arc::new(crate::acceptance::Empty::default()),
+        false,
+        store.clone(),
+    );
+    let gate = Arc::new(tokio::sync::Semaphore::new(1));
+    let guard = gate.clone().try_acquire_owned().unwrap();
+    let control = configured
+        .serve_guarded(clock, vec![], guard)
+        .await
+        .unwrap();
+    let (started, release) = store.pause_next_commit();
+    tokio::select! {
+        entered = started => entered.unwrap(),
+        _ = control.shutdown() => panic!("shutdown escaped commit"),
+    }
+    assert!(gate.try_acquire().is_err());
+    release.send(()).unwrap();
+    let _next = gate.acquire().await.unwrap();
+    let id = store.load_identity().await.unwrap().unwrap();
+    assert!(id.last_shutdown_at.is_some());
+    assert_eq!(net.bindings().udp + net.bindings().tcp, 0);
 }
 
 #[tokio::test]
@@ -247,6 +307,99 @@ async fn live_limits_preserve_the_generation_and_pending_download() {
     assert!(futures::poll!(Box::pin(port.cancelled.notified())).is_pending());
     control.shutdown().await.unwrap();
     port.cancelled.notified().await;
+}
+
+#[tokio::test]
+async fn losing_a_listener_withdraws_the_record_and_retries_the_saved_port() {
+    let (_, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    let mut occupied = active.listener.take();
+    active.reachable = true;
+    state.publication = Some(Box::pin(pending()));
+    assert!(
+        state
+            .publication_network(&mut active, &mut [None, None], now)
+            .is_none()
+    );
+    assert!(state.publication.is_none());
+    assert!(!active.reachable);
+    assert!(!active.relay.publication_due(now));
+
+    let mut delays = [1, 2, 4, 8, 16, 30, 30].into_iter().peekable();
+    active.listener = Some(
+        rebind_listener(active.tcp.clone(), move |delay| {
+            assert_eq!(delay.as_secs(), delays.next().unwrap());
+            if delays.peek().is_none() {
+                occupied.take();
+            }
+            std::future::ready(())
+        })
+        .await,
+    );
+    assert_eq!(net.bindings().tcp, 1);
+    assert!(!active.diagnostics(Owner::Router).inbound);
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
+}
+
+#[tokio::test]
+async fn terminal_udp_failure_retires_only_the_failed_family_and_schedules_a_fresh_bind() {
+    let (sim, mut clock, net, mut configured) = configured_fixture(Arc::new(Held::default()), true);
+    let mut active = configured
+        .activate(&mut clock, Demand::default(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.bind_at = [None, None];
+    let (_, mut slot) = network::Network::open(&mut active, Family::V4, now)
+        .unwrap()
+        .unwrap()
+        .await;
+    let peer = RouterHash::new([5; 32]);
+    let pending = RouterHash::new([6; 32]);
+    for family in [Family::V4, Family::V6] {
+        state.links.install_udp(&active, family, 7, peer).unwrap();
+    }
+    state.links.connecting.insert(pending, now);
+    state.links.pending.insert((Family::V4, 8), pending);
+    network::Network::handle(
+        &mut slot,
+        &mut active,
+        &mut state,
+        &mut clock,
+        Err(Error::Datagram(udp::Error::Send)),
+    )
+    .await;
+    assert!(slot.is_none());
+    assert_eq!(net.bindings().udp, 0);
+    assert_eq!(net.bindings().tcp, 1);
+    assert_eq!(state.links.ports[&peer].udp, Some((Family::V6, 7)));
+    assert!(state.links.udp_port((Family::V4, 7)).is_none());
+    assert!(state.links.pending.is_empty());
+    assert!(state.links.connecting.is_empty());
+    assert_eq!(state.links.fallback.pop_front(), Some(pending));
+    let delay = Duration::from_secs(5);
+    assert_eq!(state.bind_at, [Some(now + delay), None]);
+    sim.advance(delay);
+    let (_, rebound) = network::Network::open(&mut active, Family::V4, clock.now())
+        .unwrap()
+        .unwrap()
+        .await;
+    assert_eq!(rebound.unwrap().hub.generation(), active.generation);
+    assert!(matches!(
+        active.shutdown(&clock).await.unwrap(),
+        Shutdown::Stopped
+    ));
 }
 
 #[tokio::test]
@@ -450,16 +603,15 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
     state.explore(&mut active, &mut clock, &mut dial).unwrap();
     state
         .owners
-        .get_mut(&Owner::Router)
-        .unwrap()
-        .update(
+        .service(
             &mut active,
-            &state.links,
+            &mut state.links,
             &mut clock,
             &mut dial,
             Some(Duration::ZERO),
-            None,
+            &mut state.turn,
         )
+        .await
         .unwrap();
     assert!(dial.is_empty());
     assert_eq!(state.explore, now + Duration::from_secs(45));
@@ -473,9 +625,15 @@ async fn idle_paths_park_until_a_record_or_demand_arrives() {
     assert_eq!(state.explore, now + Duration::from_secs(3));
     state
         .owners
-        .get_mut(&Owner::Router)
-        .unwrap()
-        .update(&mut active, &state.links, &mut clock, &mut dial, None, None)
+        .service(
+            &mut active,
+            &mut state.links,
+            &mut clock,
+            &mut dial,
+            None,
+            &mut state.turn,
+        )
+        .await
         .unwrap();
     assert_eq!(
         state.path_deadline(1, now),

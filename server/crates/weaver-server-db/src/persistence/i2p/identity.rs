@@ -65,6 +65,45 @@ fn metadata(id: &Identity, published: Option<&[u8]>) -> Vec<u8> {
 }
 
 impl SqlRouterStore {
+    /// Upgrade a matching legacy route at activation. The identity's route
+    /// is authenticated, so it must be verified and re-sealed, never patched
+    /// in SQL. Each step is idempotent if a restart separates the writes.
+    pub async fn upgrade_route(
+        &self,
+        settings: &mut Settings,
+        legacy: RouteKey,
+        current: RouteKey,
+    ) -> Result<(), IdentityError> {
+        let _guard = self.writer.gate.lock().await;
+        let old = Arg::Bytes(legacy.0.to_vec());
+        if let Some(row) = Sql::fetch_optional(
+            self.db.read_exec(),
+            &format!("{SELECT} AND route_key = {{}}"),
+            std::slice::from_ref(&old),
+        )
+        .await
+        .map_err(storage)?
+        {
+            let mut identity = self.decode_identity(row).ok_or(IdentityError::Unreadable)?;
+            identity.route = current;
+            self.write_identity(&identity).await?;
+        }
+        if let Some((key, _)) = &mut settings.public_endpoint
+            && *key == legacy
+        {
+            let changed = Sql::execute(
+                self.db.write_exec(),
+                "UPDATE i2p_router_settings SET public_route = {} WHERE id = 1 AND public_route = {}",
+                &[Arg::Bytes(current.0.to_vec()), old],
+            ).await.map_err(storage)?;
+            if changed != 1 {
+                return Err(invalid().into());
+            }
+            *key = current;
+        }
+        Ok(())
+    }
+
     pub(super) async fn read_identity(&self) -> Result<Option<Identity>, IdentityError> {
         let Some(row) = Sql::fetch_optional(self.db.read_exec(), SELECT, &[])
             .await

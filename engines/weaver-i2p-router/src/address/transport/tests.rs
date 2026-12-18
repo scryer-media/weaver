@@ -14,7 +14,8 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
         .charge(Class::Links, budget.limit(Class::Links))
         .unwrap();
     let (sender, mut rx) = mpsc::channel(1);
-    sender.try_send(Input::Published).unwrap();
+    let lookup = || Input::Lookup(DestHash::new([0; 32]), Err(Error::Unreachable));
+    sender.try_send(lookup()).unwrap();
     let mut backlog = Backlog::default();
     let mut data = vec![42; 2028];
     data[..4].copy_from_slice(&2024u32.to_be_bytes());
@@ -46,16 +47,12 @@ async fn congested_address_retains_joined_frames_across_cancelled_drains() {
             .push(&budget, &sender, Input::Packet(packet, held))
             .unwrap();
     }
-    assert_eq!(
-        backlog.push(&budget, &sender, Input::Published),
-        Err(Error::Busy)
-    );
+    assert_eq!(backlog.push(&budget, &sender, lookup()), Err(Error::Busy));
     for i in 0..PENDING {
         assert!(futures::poll!(std::pin::pin!(backlog.drain())).is_pending());
         match rx.try_recv().unwrap() {
-            Input::Published => assert_eq!(i, 0),
+            Input::Lookup(..) => assert_eq!(i, 0),
             Input::Packet(bytes, _) => assert_eq!(bytes.as_ptr(), wire.as_ptr()),
-            _ => panic!("unexpected control packet"),
         }
     }
     backlog.drain().await;
@@ -131,10 +128,7 @@ async fn cancelling_a_worker_wait_keeps_the_request_and_retrying_a_failed_lookup
     addr.queued = Some(Out::Lookup(peer));
     assert!(addr.poll_ready(&mut cx).is_ready());
     assert!(addr.poll_ready(&mut cx).is_ready());
-    assert!(matches!(
-        addr.try_next(&pool, &mut dir, &mut env),
-        Err(Error::Unreachable)
-    ));
+    assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
     assert_eq!(addr.deadline(), Some(env.now() + RETRY));
     sim.advance(LOOKUP_TIMEOUT);
     addr.expire(env.now()).unwrap();
@@ -142,14 +136,15 @@ async fn cancelling_a_worker_wait_keeps_the_request_and_retrying_a_failed_lookup
     assert!(addr.deadline().is_none());
     assert!(addr.ready.is_empty());
     assert_eq!(addr.port.input.capacity(), PENDING - 1);
-    addr.queued = Some(Out::Store(Bytes::from_static(&[1])));
-    assert!(matches!(
-        addr.try_next(&pool, &mut dir, &mut env),
-        Err(Error::Unreachable)
+    addr.queued = Some(Out::Store(
+        addr.port.revision(),
+        Some(Bytes::from_static(&[1])),
     ));
+    assert!(addr.try_next(&pool, &mut dir, &mut env).unwrap().is_none());
+    assert_eq!(addr.deadline(), Some(env.now() + RETRY));
     sim.advance(RETRY);
     addr.expire(env.now()).unwrap();
-    assert!(matches!(addr.ready.front().unwrap().item, Out::Store(_)));
+    assert!(matches!(addr.ready.front().unwrap().item, Out::Store(..)));
     drop(opening);
     addr.closed().await;
     assert!(addr.is_closed());

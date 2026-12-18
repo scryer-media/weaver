@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, SimpleObject};
+use async_graphql::{ComplexObject, Enum, SimpleObject};
 use weaver_i2p_router::{
     budget::Class,
     driver::{Diagnostics, Reason, State},
@@ -106,6 +106,7 @@ impl I2pRouterStatus {
 }
 
 #[derive(SimpleObject)]
+#[graphql(complex)]
 struct I2pRouterCounters {
     known_routers: u64,
     tcp_links: u64,
@@ -128,6 +129,7 @@ struct I2pRouterCounters {
     directory_received_bytes: u64,
     build_queued_bytes: u64,
     build_received_bytes: u64,
+    path_selection_misses: u64,
     builds_attempted: u64,
     builds_successful: u64,
     builds_timed_out: u64,
@@ -142,7 +144,8 @@ struct I2pRouterCounters {
     source_failures: u64,
     routers_imported: u64,
     single_source_imports: u64,
-    memory: Vec<I2pMemoryUsage>,
+    #[graphql(skip)]
+    snapshot: weaver_i2p_router::budget::Snapshot,
 }
 
 #[derive(SimpleObject)]
@@ -178,6 +181,7 @@ impl From<Diagnostics> for I2pRouterCounters {
             directory_received_bytes: d.address_directory.received,
             build_queued_bytes: d.tunnel_builds.queued,
             build_received_bytes: d.tunnel_builds.received,
+            path_selection_misses: d.selection_misses,
             builds_attempted: d.builds.attempted,
             builds_successful: d.builds.success,
             builds_timed_out: d.builds.timeout,
@@ -192,26 +196,32 @@ impl From<Diagnostics> for I2pRouterCounters {
             source_failures: d.bootstrap.source_failures,
             routers_imported: d.bootstrap.imported,
             single_source_imports: d.bootstrap.single_source,
-            memory: d
-                .memory
-                .classes
-                .into_iter()
-                .map(|usage| I2pMemoryUsage {
-                    class: match usage.class {
-                        Class::Control => "CONTROL",
-                        Class::Links => "LINKS",
-                        Class::Streams => "STREAMS",
-                        Class::Sessions => "SESSIONS",
-                        Class::Reassembly => "REASSEMBLY",
-                        Class::Directory => "DIRECTORY",
-                        Class::Relay => "RELAY",
-                    },
-                    used_bytes: usage.used as u64,
-                    limit_bytes: usage.limit as u64,
-                    high_water_bytes: usage.high_water as u64,
-                    refusals: usage.refusals,
-                })
-                .collect(),
+            snapshot: d.memory,
         }
+    }
+}
+
+#[ComplexObject]
+impl I2pRouterCounters {
+    async fn memory(&self) -> Vec<I2pMemoryUsage> {
+        self.snapshot
+            .classes
+            .into_iter()
+            .map(|usage| I2pMemoryUsage {
+                class: match usage.class {
+                    Class::Control => "CONTROL",
+                    Class::Links => "LINKS",
+                    Class::Streams => "STREAMS",
+                    Class::Sessions => "SESSIONS",
+                    Class::Reassembly => "REASSEMBLY",
+                    Class::Directory => "DIRECTORY",
+                    Class::Relay => "RELAY",
+                },
+                used_bytes: usage.used as u64,
+                limit_bytes: usage.limit as u64,
+                high_water_bytes: usage.high_water as u64,
+                refusals: usage.refusals,
+            })
+            .collect()
     }
 }

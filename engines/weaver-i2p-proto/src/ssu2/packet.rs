@@ -74,7 +74,7 @@ impl Header {
     }
 }
 
-pub fn short_header(dest: u64, number: u32, kind: u8, flags: u8) -> [u8; SHORT] {
+pub(super) fn short_header(dest: u64, number: u32, kind: u8, flags: u8) -> [u8; SHORT] {
     let mut out = [0; SHORT];
     out[..8].copy_from_slice(&dest.to_be_bytes());
     out[8..12].copy_from_slice(&number.to_be_bytes());
@@ -84,7 +84,7 @@ pub fn short_header(dest: u64, number: u32, kind: u8, flags: u8) -> [u8; SHORT] 
 }
 
 /// The caller may select a negotiated hybrid version in byte 13.
-pub fn long_header(
+pub(super) fn long_header(
     dest: u64,
     number: u32,
     kind: u8,

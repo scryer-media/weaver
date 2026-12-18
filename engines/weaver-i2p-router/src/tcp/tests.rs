@@ -175,7 +175,7 @@ async fn check_peer(
             })
             .await
             .unwrap();
-        assert_eq!(tcp.shared.route.take(verified).unwrap(), peer);
+        assert_eq!(tcp.shared.route.take(verified).unwrap().unwrap(), peer);
         eprintln!(
             "{name} authenticated peer record over {} frame(s), {} bytes sent, {} bytes accepted",
             link.received(),

@@ -331,15 +331,10 @@ impl Hub {
         work: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let route = &self.core.shared.route;
-        let result = route
-            .guard(
-                self.local
-                    .workers
-                    .run(route.generation, 32768, move || Ok(work())),
-            )
+        route
+            .guard_job(self.local.workers.run(route.generation, 32768, work))
             .await
-            .map_err(worker_error)?;
-        route.take(result).map_err(worker_error)?
+            .map_err(worker_error)?
     }
 
     pub async fn connect(
@@ -357,7 +352,7 @@ impl Hub {
         peer: &Verified,
         introduced: Option<(SocketAddr, u64)>,
     ) -> Result<u64> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.check_route()?;
         let endpoint = record::endpoint(peer, self.core.limit, introduced.map(|x| x.0))?;
         if self.local.target.hash == endpoint.target.hash || self.id(peer.hash()).is_some() {
             return Err(Error::Address);
@@ -618,11 +613,10 @@ impl Hub {
         let shared = self.core.shared.clone();
         let wait: Waiting = Box::pin(async move {
             let route = &shared.route;
-            let done = route
-                .guard(workers.run_wait(route.generation, 32768, move || Ok(work())))
+            route
+                .guard_job(workers.run_wait(route.generation, 32768, work))
                 .await
-                .map_err(worker_error)?;
-            route.take(done).map_err(worker_error)?
+                .map_err(worker_error)?
         });
         self.jobs.insert(addr, Job(std::sync::Mutex::new(wait)));
         self.core.schedule(addr, f);
@@ -818,7 +812,7 @@ impl Hub {
 }
 
 fn seconds(env: &impl Env) -> Result<u32> {
-    (wall(env)? / 1000).try_into().map_err(|_| Error::Expired)
+    env.wall_seconds().ok_or(Error::Expired)
 }
 
 #[test]

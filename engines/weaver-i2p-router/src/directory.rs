@@ -474,15 +474,10 @@ impl AddressDirectory {
             records: Records::new(budget, ADDRESS_ROUTERS, None)?,
         })
     }
-    pub fn owner(&self) -> DestHash {
-        self.owner
-    }
-    pub fn generation(&self) -> Generation {
-        self.generation
-    }
     pub fn contains(&self, hash: &RouterHash) -> bool {
         self.records.rows.contains_key(hash)
     }
+    #[cfg(test)]
     pub fn source(&self, hash: &RouterHash) -> Option<Source> {
         self.records.rows.get(hash).map(|e| e.source)
     }

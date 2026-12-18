@@ -120,6 +120,7 @@ impl Sockets {
             relayed: self.socks_hops != 0,
             max: usize::from(max),
             carrier,
+            terminal: None,
             recv: None,
             send: None,
             reader: None,
@@ -148,6 +149,7 @@ struct State {
     relayed: bool,
     max: usize,
     carrier: Carrier,
+    terminal: Option<ErrorKind>,
     recv: Option<BoxFuture<'static, io::Result<(Buffer, usize, SocketAddr)>>>,
     send: Option<SendOne>,
     reader: Option<Waker>,
@@ -173,7 +175,29 @@ impl Bound for Binding {
 }
 
 impl State {
+    // The prefix is already on the wire or in the caller's buffers. Report
+    // it once, then fail either direction without touching the socket again.
+    fn failed(&mut self, completed: usize, error: io::Error) -> Poll<io::Result<usize>> {
+        self.terminal = Some(error.kind());
+        self.send = None;
+        self.recv = None;
+        if let Some(waker) = self.reader.take() {
+            waker.wake();
+        }
+        if let Some(waker) = self.writer.take() {
+            waker.wake();
+        }
+        if completed == 0 {
+            Poll::Ready(Err(error))
+        } else {
+            Poll::Ready(Ok(completed))
+        }
+    }
+
     fn check(&self) -> io::Result<()> {
+        if let Some(kind) = self.terminal {
+            return Err(kind.into());
+        }
         match &self.carrier {
             Carrier::Local(_, gate) => gate.check(),
             Carrier::Tunnel(s) if s.is_closed() => Err(down()),
@@ -313,7 +337,7 @@ impl State {
             std::task::ready!(socket.poll_send_ready(cx))?;
             self.check()?;
             match socket.try_io(tokio::io::Interest::WRITABLE, || {
-                weaver_torrent::network::send_datagrams(
+                weaver_tunnel::udp_batch::send_datagrams(
                     socket,
                     batch[..count].iter().map(|d| (d.payload, d.to)),
                 )
@@ -338,14 +362,13 @@ impl State {
             self.check()?;
             std::task::ready!(socket.poll_recv_ready(cx))?;
             match socket.try_io(tokio::io::Interest::READABLE, || {
-                weaver_torrent::network::receive_datagrams(socket, into, &mut packets[..limit])
+                weaver_tunnel::udp_batch::receive_datagrams(socket, into, &mut packets[..limit])
             }) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
                 Err(error) if refused(&error) => break 0,
                 result => break result?,
             }
         };
-        self.check()?;
         let got = collect(self.family, self.max, &packets[..count], into, received);
         if got == 0 {
             cx.waker().wake_by_ref();
@@ -367,6 +390,9 @@ impl Datagrams for Packets {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Carrier::Local(socket, _) = &state.carrier {
             let result = state.local_send(socket, cx, batch);
+            if let Poll::Ready(Err(error)) = result {
+                return state.failed(0, error);
+            }
             if result.is_pending() {
                 state.writer = Some(cx.waker().clone());
             }
@@ -380,11 +406,13 @@ impl Datagrams for Packets {
                     return Poll::Pending;
                 }
                 Poll::Pending => break,
-                Poll::Ready(Err(e)) if !refused(&e) => return Poll::Ready(Err(e)),
+                Poll::Ready(Err(e)) if !refused(&e) => return state.failed(sent, e),
                 Poll::Ready(_) => sent += 1,
             }
         }
-        state.check()?;
+        if let Err(error) = state.check() {
+            return state.failed(sent, error);
+        }
         Poll::Ready(Ok(sent))
     }
 
@@ -404,8 +432,16 @@ impl Datagrams for Packets {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Carrier::Local(socket, _) = &state.carrier {
             let result = state.local_recv(socket, cx, into, received);
-            if result.is_pending() {
-                state.reader = Some(cx.waker().clone());
+            let got = match result {
+                Poll::Ready(Ok(count)) => count,
+                Poll::Ready(Err(error)) => return state.failed(0, error),
+                Poll::Pending => {
+                    state.reader = Some(cx.waker().clone());
+                    0
+                }
+            };
+            if let Err(error) = state.check() {
+                return state.failed(got, error);
             }
             return result;
         }
@@ -417,8 +453,11 @@ impl Datagrams for Packets {
                     return Poll::Pending;
                 }
                 Poll::Pending => break,
-                Poll::Ready(Err(e)) if refused(&e) => continue,
-                Poll::Ready(result) => result?,
+                Poll::Ready(Err(e)) if refused(&e) || e.kind() == ErrorKind::InvalidData => {
+                    continue;
+                }
+                Poll::Ready(Err(e)) => return state.failed(got, e),
+                Poll::Ready(Ok(packet)) => packet,
             };
             if len <= state.max && len <= into[got].len() && admitted(from, state.family) {
                 into[got][..len].copy_from_slice(&bytes[..len]);
@@ -429,7 +468,9 @@ impl Datagrams for Packets {
                 }
             }
         }
-        state.check()?;
+        if let Err(error) = state.check() {
+            return state.failed(got, error);
+        }
         if got == 0 {
             cx.waker().wake_by_ref();
             Poll::Pending
@@ -468,8 +509,8 @@ fn batch_keeps_whole_admitted_datagrams_in_order() {
 async fn local_batch_partial_send_delivery_drops_and_revocation() {
     use std::{future::poll_fn, time::Duration};
     use tokio::io::Interest;
-    use weaver_torrent::network::{receive_datagrams, send_datagrams};
     use weaver_tunnel::test_support::loopback;
+    use weaver_tunnel::udp_batch::{receive_datagrams, send_datagrams};
 
     // Exercise the actual syscall boundary separately. A router must
     // reject loopback peers even on a route held to a loopback interface.

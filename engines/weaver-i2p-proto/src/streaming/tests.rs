@@ -51,6 +51,27 @@ fn signed_initial_syn_accepts_omitted_hash_but_rejects_partial_hashes() {
 }
 
 #[test]
+fn paced_data_size_matches_the_encoder_for_every_payload_length() {
+    let local = local();
+    let seed = Bytes::from((0..MTU).map(|n| (n * 31 + 7) as u8).collect::<Vec<_>>());
+    for len in 0..=MTU {
+        for delay in [None, Some(0), Some(61_000)] {
+            let packet = Packet {
+                send_id: 9,
+                receive_id: 42,
+                seq: 1,
+                ack: Some(3),
+                payload: seed.slice(..len),
+                delay,
+                ..Packet::default()
+            };
+            let encoded = local.encode(&packet, local.hash(), 123, 456, 7).unwrap();
+            assert_eq!(data_size(len, delay.is_some()), encoded.len());
+        }
+    }
+}
+
+#[test]
 fn data_header_and_plain_ack_are_network_order() {
     let local = local();
     let packet = Packet {

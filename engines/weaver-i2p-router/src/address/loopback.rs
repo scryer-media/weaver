@@ -9,7 +9,7 @@ use super::{
     pump::{Input, Out, Port, Pump},
     *,
 };
-use crate::{Env, RouteKey, RouterHash, tcp::worker::Workers};
+use crate::{Env, RouteKey, RouterHash, worker::Workers};
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -65,14 +65,17 @@ impl Control {
             tunnel: id,
             expires: NOW + 600,
         };
-        port.input.send(Input::Leases(vec![lease])).await.unwrap();
+        if port.renew(vec![lease]).is_err() {
+            return;
+        }
         loop {
             let item = tokio::select! {
                 _=end.changed()=>break,
                 value=port.out.recv()=>value,
             };
             match item {
-                Some(Out::Store(record)) => {
+                Some(Out::Store(_, None)) => continue,
+                Some(Out::Store(_, Some(record))) => {
                     self.members.lock().unwrap().insert(
                         hash,
                         Member {
@@ -81,7 +84,7 @@ impl Control {
                             listening: port.listening.clone(),
                         },
                     );
-                    if port.input.send(Input::Published).await.is_err() {
+                    if port.published().is_err() {
                         break;
                     }
                 }
@@ -98,9 +101,10 @@ impl Control {
                         let budget = self.budget.clone();
                         self.workers
                             .run_wait(Generation(1), 16384, move || {
-                                let charge = budget.charge(Class::Directory, 2304)?;
-                                Ok(records::Validated::verify(peer, &wire, NOW, charge)
-                                    .map(Box::new))
+                                let charge = budget
+                                    .charge(Class::Directory, 2304)
+                                    .map_err(|_| Error::Busy)?;
+                                records::Validated::verify(peer, &wire, NOW, charge).map(Box::new)
                             })
                             .await
                             .unwrap()
@@ -172,7 +176,7 @@ impl Network {
                 else {
                     continue;
                 };
-                tokio::spawn(pump.run());
+                tokio::spawn(pump.run_loopback());
                 tokio::spawn(state.clone().forward(port, end, sequence));
             }
         });

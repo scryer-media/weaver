@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 import os
 import subprocess
 import sys
+from threading import Thread
 
 import compare
 import lab
@@ -97,6 +98,14 @@ def native():
         (lab.STATE / "native.id").unlink()
 
 
+def watch_router(router, origin, peer):
+    # Startup can fail while the controller is blocked on a peer barrier.
+    # Both clients observe control EOF even before the first connection.
+    if router.wait() != 0:
+        origin.stdin.close()
+        peer.stdin.close()
+
+
 def transfer(ids, role, shared, waves):
     def ready(child):
         require(exact(child.stdout, 1) == b"+", "missing transfer barrier")
@@ -132,6 +141,7 @@ def transfer(ids, role, shared, waves):
                 '--nocapture',
             ]))
             stack.callback(router.terminate)
+            Thread(target=watch_router, args=(router, origin, peer), daemon=True).start()
         peer.stdin.write((b"SHARED " if shared else b"") + f"{waves + 4}\n".encode())
         for _ in range(width):
             ready(peer)

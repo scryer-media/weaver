@@ -10,10 +10,14 @@ use super::{
     sessions::{Crypto, Delivery},
     *,
 };
-use crate::{Env, streaming::Streams, tcp::worker::Workers};
+use crate::{
+    Env,
+    streaming::{Dispatch, Outbound, Streams},
+    worker::Workers,
+};
 use std::{
     collections::{HashMap, VecDeque},
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use weaver_i2p_proto::lease::Lease;
 
@@ -22,24 +26,70 @@ mod tests;
 
 pub(super) enum Out {
     Lookup(DestHash),
-    Store(Bytes),
+    Store(u64, Option<Bytes>),
     Packet(Delivery, Charge),
 }
 
 pub(super) enum Input {
     Lookup(DestHash, Result<Box<Validated>>),
     Packet(crate::tunnels::Standard, Charge),
-    Leases(Vec<Lease>),
+}
+
+// The transport must install paths even while a full output queue
+// prevents the pump from reading packets. Only the latest set matters.
+#[derive(Clone)]
+enum LeaseState {
+    Idle,
+    Renew(u64, Vec<Lease>),
     Published,
 }
 
 pub(super) struct Port {
     pub owner: DestHash,
     pub outbound: watch::Sender<Arc<[crate::tunnels::TunnelId]>>,
+    leases: watch::Sender<LeaseState>,
+    revision: u64,
     pub input: mpsc::Sender<Input>,
     pub out: mpsc::Receiver<Out>,
     #[cfg(any(test, feature = "test-support"))]
     pub listening: watch::Receiver<bool>,
+}
+
+impl Port {
+    pub(super) fn renew(&mut self, leases: Vec<Lease>) -> Result<()> {
+        let revision = self.revision.checked_add(1).ok_or(Error::Down)?;
+        self.leases
+            .send(LeaseState::Renew(revision, leases))
+            .map_err(|_| Error::Down)?;
+        self.revision = revision;
+        Ok(())
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn published(&self) -> Result<()> {
+        self.leases
+            .send(LeaseState::Published)
+            .map_err(|_| Error::Down)
+    }
+}
+
+type Segment = (Outbound, Option<Dispatch>);
+type Segments = std::vec::IntoIter<Segment>;
+const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
+
+struct Sealed {
+    ready: Vec<Out>,
+    blocked: Option<Delivery>,
+    tail: Segments,
+}
+
+#[derive(Default)]
+struct Refresh {
+    reply: bool,
+    items: Vec<Outbound>,
 }
 
 pub(super) struct Pump<E> {
@@ -51,17 +101,20 @@ pub(super) struct Pump<E> {
     // session indices and key material through the job and reply queues.
     crypto: Option<Box<Crypto>>,
     streams: Streams,
+    #[cfg(any(test, feature = "test-support"))]
+    loopback: bool,
     outbound: watch::Receiver<Arc<[crate::tunnels::TunnelId]>>,
     endpoint: Endpoint,
     incoming: Option<mpsc::Sender<(DestHash, Stream)>>,
     listening: watch::Sender<bool>,
     waiting: HashMap<DestHash, Vec<Dial>>,
-    refresh: HashMap<DestHash, Vec<crate::streaming::Outbound>>,
+    refresh: HashMap<DestHash, Refresh>,
     deferred: usize,
     queued: usize,
     connecting: HashMap<u32, (Stream, Dial)>,
     wake: Option<Instant>,
-    renewal: Option<(Instant, Vec<Lease>)>,
+    leases: watch::Receiver<LeaseState>,
+    renewal: Option<Instant>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
     output: mpsc::Sender<Out>,
     input: mpsc::Receiver<Input>,
@@ -76,13 +129,11 @@ struct Dial {
 }
 
 fn seconds(env: &impl Env) -> Result<u32> {
-    env.wall()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Down)?
-        .as_secs()
-        .try_into()
-        .map_err(|_| Error::Down)
+    env.wall_seconds().ok_or(Error::Down)
 }
+
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 async fn timer(deadline: Option<Instant>, now: Instant) {
     match deadline {
@@ -109,19 +160,17 @@ impl<E: Env + Sync> Pump<E> {
         let work = workers.clone();
         let mut owner = open.endpoint.owner.clone();
         let job = workers.run_wait(generation, 16384, move || {
-            Ok((|| {
-                let keys = Keys::generate(&mut env)?;
-                let streams = Streams::new(
-                    keys.destination.clone(),
-                    keys.signing.clone(),
-                    budget.clone(),
-                    work,
-                    generation,
-                    256,
-                )
-                .map_err(|_| Error::Busy)?;
-                Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams))
-            })())
+            let keys = Keys::generate(&mut env)?;
+            let streams = Streams::new(
+                keys.destination.clone(),
+                keys.signing.clone(),
+                budget.clone(),
+                work,
+                generation,
+                256,
+            )
+            .map_err(|_| Error::Busy)?;
+            Ok::<_, Error>((env, Crypto::new(keys, budget)?, streams))
         });
         let result = tokio::select! {
             _=owner.changed()=>return Err(Error::Unreachable),
@@ -137,6 +186,7 @@ impl<E: Env + Sync> Pump<E> {
         handle.route.check()?;
         let (input, rx) = mpsc::channel(PENDING);
         let (output, out) = mpsc::channel(PENDING);
+        let (leases, updates) = watch::channel(LeaseState::Idle);
         let (paths, outbound) = watch::channel(Arc::from([]));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
@@ -148,6 +198,8 @@ impl<E: Env + Sync> Pump<E> {
                 env: Some(env),
                 crypto: Some(Box::new(crypto)),
                 streams,
+                #[cfg(any(test, feature = "test-support"))]
+                loopback: false,
                 outbound,
                 endpoint: open.endpoint,
                 incoming: None,
@@ -156,6 +208,7 @@ impl<E: Env + Sync> Pump<E> {
                 refresh: HashMap::new(),
                 deferred: 0,
                 wake: None,
+                leases: updates,
                 renewal: None,
                 queued: 0,
                 connecting: HashMap::new(),
@@ -168,6 +221,8 @@ impl<E: Env + Sync> Pump<E> {
             Port {
                 owner,
                 outbound: paths,
+                leases,
+                revision: 0,
                 input,
                 out,
                 #[cfg(any(test, feature = "test-support"))]
@@ -182,12 +237,12 @@ impl<E: Env + Sync> Pump<E> {
     ) -> Result<T> {
         let mut env = self.env.take().ok_or(Error::Down)?;
         let mut crypto = self.crypto.take().ok_or(Error::Down)?;
-        let now = seconds(&env)?;
         let done = self
             .workers
-            .run_wait(self.route.generation, 131072, move || {
-                let result = job(&mut crypto, &mut env, now);
-                Ok((env, crypto, result))
+            .run_wait(self.route.generation, CRYPTO_SCRATCH, move || {
+                // A lease may expire while waiting for a worker.
+                let result = seconds(&env).and_then(|now| job(&mut crypto, &mut env, now));
+                (env, crypto, result)
             })
             .await
             .map_err(|_| Error::Down)?;
@@ -312,12 +367,19 @@ impl<E: Env + Sync> Pump<E> {
         Ok(())
     }
 
-    async fn next_stream(
-        &mut self,
-    ) -> Result<Option<(crate::streaming::Outbound, Option<crate::streaming::Path>)>> {
+    async fn next_stream(&mut self) -> Result<Option<Segment>> {
         let outbound = self.outbound.borrow().clone();
         let cache = &self.crypto.as_ref().unwrap().cache;
         let env = self.env.as_ref().unwrap();
+        #[cfg(any(test, feature = "test-support"))]
+        if self.loopback {
+            return self
+                .streams
+                .output(env)
+                .await
+                .map(|item| item.map(|item| (item, None)))
+                .map_err(|_| Error::Busy);
+        }
         self.streams
             .output_routed(
                 env,
@@ -330,44 +392,53 @@ impl<E: Env + Sync> Pump<E> {
             .map_err(|_| Error::Busy)
     }
 
-    async fn transmit(
-        &mut self,
-        peer: DestHash,
-        data: Option<crate::streaming::Outbound>,
-    ) -> Result<()> {
+    async fn request_refresh(&mut self, peer: DestHash) -> Result<bool> {
+        if self.refresh.contains_key(&peer) {
+            return Ok(true);
+        }
+        if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
+            return Ok(false);
+        }
+        if !self.waiting.contains_key(&peer) {
+            self.output
+                .send(Out::Lookup(peer))
+                .await
+                .map_err(|_| Error::Down)?;
+        }
+        self.refresh.insert(peer, Refresh::default());
+        Ok(true)
+    }
+
+    async fn transmit(&mut self, peer: DestHash, data: Option<Outbound>) -> Result<()> {
         self.transmit_on(peer, data, None).await
     }
 
     async fn transmit_on(
         &mut self,
         peer: DestHash,
-        data: Option<crate::streaming::Outbound>,
-        path: Option<crate::streaming::Path>,
+        data: Option<Outbound>,
+        dispatch: Option<Dispatch>,
     ) -> Result<()> {
         let now = seconds(self.env.as_ref().unwrap())?;
         if self.crypto.as_mut().unwrap().cache.get(peer, now).is_none() {
-            if !self.refresh.contains_key(&peer) {
-                if self.queued + self.connecting.len() + self.refresh.len() >= PENDING {
-                    return Ok(());
-                }
-                if !self.waiting.contains_key(&peer) {
-                    self.output
-                        .send(Out::Lookup(peer))
-                        .await
-                        .map_err(|_| Error::Down)?;
-                }
-                self.refresh.insert(peer, Vec::new());
+            // Dropping a paced dispatch returns it to its stream for a new
+            // path. Only unpaced control traffic can wait here for a lease.
+            if !self.request_refresh(peer).await? || dispatch.is_some() {
+                return Ok(());
             }
-            if let Some(item) = data
-                && self.deferred < PENDING
-            {
-                self.refresh.get_mut(&peer).unwrap().push(item);
-                self.deferred += 1;
+            let refresh = self.refresh.get_mut(&peer).unwrap();
+            match data {
+                Some(item) if self.deferred < PENDING => {
+                    refresh.items.push(item);
+                    self.deferred += 1;
+                }
+                None => refresh.reply = true,
+                _ => {}
             }
             return Ok(());
         }
         let result = self
-            .work(move |crypto, env, now| Self::seal(crypto, env, now, peer, data, path))
+            .work(move |crypto, env, now| Self::seal(crypto, env, now, peer, data, dispatch))
             .await;
         match result {
             Ok(packet) => self.enqueue(packet).await,
@@ -381,16 +452,22 @@ impl<E: Env + Sync> Pump<E> {
         env: &mut E,
         now: u32,
         peer: DestHash,
-        data: Option<crate::streaming::Outbound>,
-        path: Option<crate::streaming::Path>,
+        data: Option<Outbound>,
+        dispatch: Option<Dispatch>,
     ) -> Result<Delivery> {
+        if let Some(token) = &dispatch
+            && (token.cancelled()
+                || token.path.lease.expires <= now
+                || !crypto.cache.leases(peer).contains(&token.path.lease))
+        {
+            return Err(Error::Unreachable);
+        }
         let mut packet =
             crypto.send(env, peer, data.as_ref().map(|item| item.data.as_ref()), now)?;
-        if let Some(path) = path {
-            packet.via = Some(path.via);
-            if path.lease.expires > now && crypto.cache.leases(peer).contains(&path.lease) {
-                packet.gateway = path.lease;
-            }
+        if let Some(token) = dispatch {
+            packet.via = Some(token.path.via);
+            packet.gateway = token.path.lease;
+            packet.receipt = Some(token.receipt);
         }
         Ok(packet)
     }
@@ -437,92 +514,109 @@ impl<E: Env + Sync> Pump<E> {
         Ok(more)
     }
 
-    async fn send_batch(
-        &mut self,
-        items: Vec<(crate::streaming::Outbound, Option<crate::streaming::Path>)>,
-    ) -> Result<()> {
-        let mut rest = items.into_iter();
-        if rest.len() > 1 {
-            let (ready, blocked, tail) = self
-                .work(move |crypto, env, now| {
-                    let mut ready = Vec::with_capacity(rest.len());
-                    let mut blocked = None;
-                    while let Some((item, _)) = rest.as_slice().first() {
-                        if crypto.cache.get(item.peer, now).is_none() {
-                            break;
-                        }
-                        let (item, path) = rest.next().unwrap();
-                        let packet = match Self::seal(crypto, env, now, item.peer, Some(item), path)
-                        {
-                            Ok(packet) => packet,
-                            Err(Error::Down) => return Err(Error::Down),
-                            Err(_) => continue,
-                        };
-                        let Ok(charge) = crypto.budget.charge(Class::Links, packet.wire.len())
-                        else {
-                            blocked = Some(packet);
-                            break;
-                        };
-                        ready.push(Out::Packet(packet, charge));
-                    }
-                    Ok((ready, blocked, rest))
-                })
-                .await?;
-            for out in ready {
-                self.output.send(out).await.map_err(|_| Error::Down)?;
+    fn seal_prefix(
+        crypto: &mut Crypto,
+        env: &mut E,
+        now: u32,
+        mut tail: Segments,
+        inline: bool,
+    ) -> Result<Sealed> {
+        let mut ready = Vec::with_capacity(tail.len());
+        let mut blocked = None;
+        while let Some((item, _)) = tail.as_slice().first() {
+            // Check every segment. Even two adjacent messages to the same
+            // destination may straddle a ratchet boundary.
+            if inline {
+                if !crypto.can_seal_inline(item.peer, now) {
+                    break;
+                }
+            } else if crypto.cache.get(item.peer, now).is_none() {
+                break;
             }
-            // Publish charged packets before waiting for space. A missed
-            // lease takes the normal lookup path, in original send order.
-            if let Some(packet) = blocked {
-                self.enqueue(packet).await?;
-            }
-            rest = tail;
+            let (item, path) = tail.next().unwrap();
+            let packet = match Self::seal(crypto, env, now, item.peer, Some(item), path) {
+                Ok(packet) => packet,
+                Err(Error::Down) => return Err(Error::Down),
+                Err(_) => continue,
+            };
+            let Ok(charge) = crypto.budget.charge(Class::Links, packet.wire.len()) else {
+                blocked = Some(packet);
+                break;
+            };
+            ready.push(Out::Packet(packet, charge));
         }
+        Ok(Sealed {
+            ready,
+            blocked,
+            tail,
+        })
+    }
+
+    async fn publish_batch(&mut self, batch: Sealed) -> Result<Segments> {
+        for out in batch.ready {
+            self.output.send(out).await.map_err(|_| Error::Down)?;
+        }
+        // Publish charged packets before waiting for space.
+        if let Some(packet) = batch.blocked {
+            self.enqueue(packet).await?;
+        }
+        Ok(batch.tail)
+    }
+
+    async fn send_batch(&mut self, items: Vec<Segment>) -> Result<()> {
+        let mut rest = items.into_iter();
+        let crypto = self.crypto.as_mut().unwrap();
+        if let Ok(scratch) = crypto.budget.charge(Class::Control, CRYPTO_SCRATCH) {
+            let env = self.env.as_mut().unwrap();
+            let now = seconds(env)?;
+            let len = rest.len();
+            let batch = Self::seal_prefix(crypto, env, now, rest, true)?;
+            drop(scratch);
+            let advanced = batch.tail.len() < len;
+            rest = self.publish_batch(batch).await?;
+            if advanced {
+                // Return to the owner after at most one bounded pump batch.
+                tokio::task::yield_now().await;
+            }
+        }
+        if rest.len() > 1 {
+            let batch = self
+                .work(move |crypto, env, now| Self::seal_prefix(crypto, env, now, rest, false))
+                .await?;
+            rest = self.publish_batch(batch).await?;
+        }
+        // A missed lease takes the normal lookup path in original order.
         for (item, path) in rest {
             self.transmit_on(item.peer, Some(item), path).await?;
         }
         Ok(())
     }
 
-    async fn event(&mut self, event: Input) -> Result<()> {
-        match event {
-            Input::Leases(leases) => {
-                // Complete superseded requests in order. A burst beyond
-                // the publication clock bound keeps only its newest set.
-                if let Some((_, pending)) = &mut self.renewal {
-                    *pending = leases;
-                    self.output
-                        .send(Out::Store(Bytes::new()))
-                        .await
-                        .map_err(|_| Error::Down)?;
-                    return Ok(());
-                }
+    async fn apply_leases(&mut self) -> Result<()> {
+        let state = self.leases.borrow_and_update().clone();
+        self.renewal = None;
+        match state {
+            LeaseState::Idle => {}
+            LeaseState::Renew(revision, leases) => {
                 let requested = self.env.as_ref().unwrap().now();
                 let result = self
                     .work(move |crypto, _, now| {
-                        // Each lease update owes the transport one completion.
-                        // A rejected renewal leaves the prior signed record and
-                        // active streams intact. Never republish the old bytes.
-                        Ok(match crypto.publish(&leases, now) {
-                            Ok(()) => Ok(crypto.local.clone()),
-                            Err(Error::Busy) => Err(leases),
-                            Err(_) => Ok(Bytes::new()),
-                        })
+                        Ok(crypto.publish(&leases, now).map(|()| crypto.local.clone()))
                     })
                     .await?;
-                match result {
-                    Ok(record) => self
-                        .output
-                        .send(Out::Store(record))
+                if matches!(result, Err(Error::Busy)) {
+                    // Retry the latest watch value when the signing clock
+                    // catches up, even if several sets arrived in the meantime.
+                    self.renewal = Some(requested + Duration::from_secs(1));
+                } else if !self.leases.has_changed().map_err(|_| Error::Down)? {
+                    // Never substitute the previous signed record on failure.
+                    self.output
+                        .send(Out::Store(revision, result.ok()))
                         .await
-                        .map_err(|_| Error::Down)?,
-                    Err(leases) => {
-                        let at = requested + Duration::from_secs(1);
-                        self.renewal = Some((at, leases));
-                    }
+                        .map_err(|_| Error::Down)?;
                 }
             }
-            Input::Published => {
+            LeaseState::Published => {
                 if let Some(reply) = self.reply.take() {
                     let crypto = self.crypto.as_ref().unwrap();
                     if crypto.local.is_empty() {
@@ -533,10 +627,16 @@ impl<E: Env + Sync> Pump<E> {
                         .map_err(|_| Error::Down)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn event(&mut self, event: Input) -> Result<()> {
+        match event {
             Input::Lookup(peer, wire) => {
                 let dials = self.waiting.remove(&peer).unwrap_or_default();
                 let deferred = self.refresh.remove(&peer);
-                self.deferred -= deferred.as_ref().map_or(0, Vec::len);
+                self.deferred -= deferred.as_ref().map_or(0, |r| r.items.len());
                 if dials.is_empty() && deferred.is_none() {
                     return Ok(());
                 };
@@ -552,14 +652,15 @@ impl<E: Env + Sync> Pump<E> {
                 if matches!(result, Err(Error::Down)) {
                     return Err(Error::Down);
                 }
-                if result.is_ok()
-                    && let Some(items) = deferred
-                {
-                    if items.is_empty() {
-                        self.transmit(peer, None).await?;
-                    }
-                    for item in items {
-                        self.transmit(peer, Some(item)).await?;
+                if result.is_ok() {
+                    self.streams.leases_changed(peer);
+                    if let Some(refresh) = deferred {
+                        if refresh.reply && refresh.items.is_empty() {
+                            self.transmit(peer, None).await?;
+                        }
+                        for item in refresh.items {
+                            self.transmit(peer, Some(item)).await?;
+                        }
                     }
                 }
                 for dial in dials {
@@ -642,6 +743,9 @@ impl<E: Env + Sync> Pump<E> {
                         }
                     };
                     self.counts.streams.received(bytes);
+                    if received.learned {
+                        self.streams.leases_changed(received.peer);
+                    }
                     if let Some(frame) = decoded {
                         let _ =
                             self.streams
@@ -675,19 +779,27 @@ impl<E: Env + Sync> Pump<E> {
         let ready = self.streams.ready();
         loop {
             self.route.check()?;
-            self.expire_dials(self.env.as_ref().unwrap().now());
+            let instant = self.env.as_ref().unwrap().now();
+            let renewal_due = match self.renewal {
+                Some(at) => at <= instant,
+                None => self.leases.has_changed().map_err(|_| Error::Down)?,
+            };
+            if renewal_due {
+                self.apply_leases().await?;
+                continue;
+            }
+            self.expire_dials(instant);
             self.finish();
             if self.send_turn().await? {
                 ready.notify_one();
             }
+            // Do this outside the opportunistic, cancellable batch poll.
+            while let Some(peer) = self.streams.take_lookup() {
+                self.request_refresh(peer).await?;
+            }
             let env = self.env.as_ref().unwrap();
             let now = seconds(env)?;
             let instant = env.now();
-            if self.renewal.as_ref().is_some_and(|(at, _)| *at <= instant) {
-                let (_, leases) = self.renewal.take().unwrap();
-                self.event(Input::Leases(leases)).await?;
-                continue;
-            }
             let crypto = self.crypto.as_mut().unwrap();
             crypto.expire(now);
             if let Some(peer) = crypto.due_update(now) {
@@ -701,10 +813,14 @@ impl<E: Env + Sync> Pump<E> {
                 })
                 .into_iter()
                 .chain(self.streams.next_deadline())
-                .chain(self.renewal.as_ref().map(|(at, _)| *at))
+                .chain(self.renewal)
                 .chain(self.wake)
                 .min();
             tokio::select! {
+                changed=self.leases.changed(), if self.renewal.is_none()=>{
+                    changed.map_err(|_| Error::Down)?;
+                    self.apply_leases().await?;
+                },
                 event=async {
                     match self.buffered.pop_front() {
                         Some(event) => Some(event),
@@ -712,6 +828,10 @@ impl<E: Env + Sync> Pump<E> {
                     }
                 }=>self.event(event.ok_or(Error::Down)?).await?,
                 cmd=self.endpoint.commands.recv()=>self.command(cmd.ok_or(Error::Down)?,now).await?,
+                changed=self.outbound.changed()=>{
+                    changed.map_err(|_| Error::Down)?;
+                    self.streams.paths_changed();
+                },
                 _=ready.notified()=>{},
                 _=async {
                     if let Some(tx)=&self.incoming {
@@ -722,6 +842,12 @@ impl<E: Env + Sync> Pump<E> {
                 _=async{if let Some(tx)=&self.incoming{tx.closed().await}else{std::future::pending().await}}=>self.close_listener(),
             }
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) async fn run_loopback(mut self) {
+        self.loopback = true;
+        self.run().await;
     }
 
     pub(super) async fn run(mut self) {

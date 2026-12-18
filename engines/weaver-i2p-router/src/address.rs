@@ -14,7 +14,7 @@ use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
-const PENDING: usize = 32;
+pub(crate) const PENDING: usize = 32;
 const ACCEPT: usize = 16;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
@@ -22,7 +22,7 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(90);
 mod pump;
 mod records;
 mod sessions;
-pub mod transport;
+pub(crate) mod transport;
 
 #[cfg(feature = "test-support")]
 pub mod bridge;
@@ -91,14 +91,11 @@ struct Route {
 
 impl Route {
     fn check(&self) -> Result<()> {
-        let caps = self.caps.borrow();
         if self
             .running
             .as_ref()
             .is_some_and(|s| s.has_changed().is_err())
-            || self.caps.has_changed().is_err()
-            || caps.route.is_none()
-            || caps.generation != self.generation
+            || !Capabilities::current(&self.caps, self.generation, None)
         {
             return Err(Error::Down);
         }
@@ -107,7 +104,7 @@ impl Route {
     async fn revoked(&self) {
         let mut caps = self.caps.clone();
         tokio::select! {
-            _=caps.wait_for(|current| current.generation != self.generation || current.route.is_none())=>{},
+            _=caps.wait_for(|current| !current.permits(self.generation, None))=>{},
             _=async{match self.running.clone(){Some(mut s)=>{let _=s.changed().await;},None=>std::future::pending().await}}=>{},
         }
     }

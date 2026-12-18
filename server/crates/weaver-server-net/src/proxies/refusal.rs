@@ -674,6 +674,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::DnsProfileBuiltIn => "the System DNS profile cannot be changed or deleted",
             Self::DnsProfileInUse { routes, proxies } => {
                 let mut users: Vec<String> = Vec::new();
+                if routes.is_empty() && proxies.is_empty() {
+                    users.push("the built-in I2P router".to_owned());
+                }
                 if !routes.is_empty() {
                     users.push(StoredRouteHolders(routes).to_string());
                 }

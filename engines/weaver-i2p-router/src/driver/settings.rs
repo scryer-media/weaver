@@ -109,7 +109,7 @@ impl Configured {
 
     /// Staying idle opens no sockets, fetches no source and performs no
     /// database writes. Resets are explicit even with no active torrents.
-    pub async fn activate(
+    pub(crate) async fn activate(
         &mut self,
         env: &mut impl Env,
         demand: Demand,

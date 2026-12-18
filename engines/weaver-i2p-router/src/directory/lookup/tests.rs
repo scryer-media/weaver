@@ -56,8 +56,8 @@ fn path(id: u8) -> Tunnels {
     Tunnels {
         owner: DestHash::new([id; 32]),
         generation: GEN,
-        outbound: NonZeroU32::new(99).unwrap(),
-        inbound: NonZeroU32::new(100).unwrap(),
+        outbound: TunnelId::fixture(99),
+        inbound: TunnelId::fixture(100),
         gateway: RouterHash::new([33; 32]),
         gateway_tunnel: NonZeroU32::new(101).unwrap(),
     }

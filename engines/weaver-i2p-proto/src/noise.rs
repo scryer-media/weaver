@@ -8,7 +8,8 @@ use aws_lc_rs::{aead, agreement, digest, hkdf};
 use zeroize::{Zeroize, Zeroizing};
 
 mod mlkem;
-pub use mlkem::{MlKem, MlKemKey};
+pub use mlkem::MlKem;
+pub(crate) use mlkem::MlKemKey;
 
 #[cfg(test)]
 mod tests;
@@ -50,7 +51,7 @@ impl X25519 {
     }
 
     /// The provider refuses an all-zero shared secret.
-    pub fn agree(&self, peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    pub(crate) fn agree(&self, peer: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
         let public = agreement::UnparsedPublicKey::new(&agreement::X25519, peer);
         agreement::agree(&self.0, public, CryptoError, |bytes| {
             let mut secret = Zeroizing::new([0; 32]);
@@ -149,7 +150,7 @@ fn hash(prefix: &[u8], data: &[u8]) -> [u8; 32] {
 
 /// The chaining key, handshake hash and current keyed cipher. Cleartext
 /// fields use mix_hash directly. Sealing and opening require a prior MixKey.
-pub struct SymmetricState {
+pub(crate) struct SymmetricState {
     chain: Zeroizing<[u8; 32]>,
     hash: [u8; 32],
     key: Option<ChaChaPoly>,

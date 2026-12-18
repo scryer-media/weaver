@@ -39,7 +39,7 @@ pub(super) struct Ready {
 }
 
 #[derive(Default)]
-struct Order {
+pub(super) struct Order {
     first: Option<u32>,
     last: Option<u32>,
     by_id: HashMap<u32, Neighbors>,
@@ -53,7 +53,7 @@ struct Neighbors {
 }
 
 impl Order {
-    fn remove(&mut self, id: u32) {
+    pub(super) fn remove(&mut self, id: u32) {
         let Some(Neighbors { prev, next }) = self.by_id.remove(&id) else {
             return;
         };
@@ -68,30 +68,41 @@ impl Order {
             self.last = prev;
         }
     }
+
+    pub(super) fn push(&mut self, id: u32) -> bool {
+        if self.by_id.contains_key(&id) {
+            return false;
+        }
+        let prev = self.last.replace(id);
+        if let Some(last) = prev {
+            self.by_id.get_mut(&last).unwrap().next = Some(id);
+        } else {
+            self.first = Some(id);
+        }
+        self.by_id.insert(id, Neighbors { prev, next: None });
+        true
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.first.is_none()
+    }
+
+    pub(super) fn pop(&mut self) -> Option<u32> {
+        let id = self.first?;
+        self.remove(id);
+        Some(id)
+    }
 }
 
 impl Ready {
     pub fn push(&self, id: u32) {
-        let mut order = self.ordered.lock().unwrap();
-        if order.by_id.contains_key(&id) {
-            return;
+        if self.ordered.lock().unwrap().push(id) {
+            self.notify.notify_one();
         }
-        let prev = order.last.replace(id);
-        if let Some(last) = prev {
-            order.by_id.get_mut(&last).unwrap().next = Some(id);
-        } else {
-            order.first = Some(id);
-        }
-        order.by_id.insert(id, Neighbors { prev, next: None });
-        drop(order);
-        self.notify.notify_one();
     }
 
     pub fn pop(&self) -> Option<u32> {
-        let mut order = self.ordered.lock().unwrap();
-        let id = order.first?;
-        order.remove(id);
-        Some(id)
+        self.ordered.lock().unwrap().pop()
     }
 
     pub fn remove(&self, id: u32) {

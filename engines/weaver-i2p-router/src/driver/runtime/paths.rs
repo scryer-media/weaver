@@ -4,6 +4,7 @@
 use super::*;
 use address::transport::Outgoing;
 use std::task::{Context, Poll};
+mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
@@ -27,7 +28,7 @@ pub(super) struct Paths {
     selected: Option<Selection>,
     due: Instant,
     dirty: bool,
-    queued: Option<Outgoing>,
+    deferred: deferred::Deferred<Outgoing>,
     retry: Option<Instant>,
     probes: probes::Probes,
 }
@@ -42,7 +43,7 @@ impl Paths {
             selected: None,
             due: now,
             dirty: false,
-            queued: None,
+            deferred: Default::default(),
             retry: None,
             probes: probes::Probes::new(now),
         }
@@ -88,7 +89,7 @@ impl Paths {
             return Poll::Pending;
         };
         if self.dirty
-            || self.queued.is_some()
+            || self.deferred.full()
             || self.live.iter().any(Vec::is_empty)
             || self.retry.is_some()
         {
@@ -102,8 +103,15 @@ impl Paths {
             .and_then(Address::deadline)
             .into_iter()
             .chain(self.retry)
-            .chain(self.queued.as_ref().and_then(Outgoing::deadline))
+            .chain(if self.dirty || self.live.iter().any(Vec::is_empty) {
+                self.deferred.expiry(Outgoing::deadline)
+            } else {
+                self.deferred.deadline()
+            })
             .fold(self.due.min(self.probes.deadline()), Instant::min)
+    }
+    pub fn can_reduce(&self) -> bool {
+        self.live.iter().any(|paths| paths.len() > 1)
     }
     pub fn needs_update(
         &self,
@@ -112,11 +120,15 @@ impl Paths {
         idle_for: Option<Duration>,
     ) -> bool {
         self.due <= now
-            || (idle_for >= Some(REDUCE_PATHS) && self.live.iter().any(|paths| paths.len() > 1))
+            || (idle_for >= Some(REDUCE_PATHS) && self.can_reduce())
             || self.probes.deadline() <= now
             || self.builds.iter().any(|build| !pool.pending(build.id))
     }
-    pub fn wake(&mut self, now: Instant) {
+    pub fn waiting(&self) -> impl Iterator<Item = RouterHash> + '_ {
+        self.deferred.peers()
+    }
+    pub fn wake(&mut self, peer: RouterHash, now: Instant) {
+        self.deferred.connected(peer, now);
         if self.selected.is_some() {
             self.due = now
         }
@@ -314,15 +326,16 @@ impl Paths {
                     env,
                     &a.owner.budget,
                     |h| a.run.profile(&h, seconds),
-                    opposite,
+                    tunnels::select::Avoid {
+                        opposite,
+                        cooling: |h| links.banned(h, now),
+                    },
                 )
             };
             let Ok(peers) = candidates else {
+                a.progress.selection_misses = a.progress.selection_misses.saturating_add(1);
                 return Ok(());
             };
-            if peers.iter().any(|p| links.banned(p.hash(), now)) {
-                return Ok(());
-            }
             self.selected = Some(Selection {
                 hops: peers.iter().map(|p| p.hash()).collect(),
                 inbound,
@@ -378,35 +391,53 @@ impl Paths {
         env: &mut impl Env,
         requests: &mut Vec<RouterHash>,
     ) {
+        let was_blocked = self.deferred.peers().any(|h| self.deferred.blocked(h));
+        self.dispatch(a, links, env, requests);
+        if (was_blocked || self.deferred.peers().any(|h| self.deferred.blocked(h)))
+            && let Some(addr) = self.address.as_ref()
+        {
+            let now = env.now();
+            addr.offer_paths(|id| {
+                a.tunnels
+                    .details(id, self.owner, false, now)
+                    .is_ok_and(|(first, ..)| !self.deferred.blocked(first.router))
+            });
+        }
+    }
+
+    fn dispatch(
+        &mut self,
+        a: &mut Active<'_>,
+        links: &Links,
+        env: &mut impl Env,
+        requests: &mut Vec<RouterHash>,
+    ) {
         let Some(addr) = self.address.as_mut() else {
             return;
         };
         let now = env.now();
         let _ = addr.expire(now);
-        if let Some(packet) = &self.queued
-            && !packet.current(addr, now)
-        {
-            packet.discarded(addr);
-            a.tunnels.discard_output();
-            self.queued = None;
-            self.retry = None;
-        }
         if self.dirty || self.live.iter().any(Vec::is_empty) {
-            // Keep the charged message until a replacement path is attached
-            // or the message expires. Path maintenance supplies the wakeup.
+            self.deferred.retain(|packet| {
+                if packet.current(addr, now) {
+                    return true;
+                }
+                packet.discarded(addr);
+                a.tunnels.discard_output();
+                false
+            });
             self.retry = None;
             return;
         }
-        if self.retry.is_some_and(|at| at > now) {
-            return;
+        if self.retry.is_some_and(|at| at <= now) {
+            self.retry = None;
         }
-        self.retry = None;
-        // poll_ready keeps the next item on the address after this turn.
         for _ in 0..4 {
-            let mut packet = match self.queued.take() {
-                Some(p) => p,
+            let (prior, mut packet) = match self.deferred.next(now) {
+                Some((peer, p)) => (Some(peer), p),
+                None if self.retry.is_some() || self.deferred.full() => return,
                 None => match addr.try_next(&a.tunnels, &mut a.directory, env) {
-                    Ok(Some(p)) => p,
+                    Ok(Some(p)) => (None, p),
                     Ok(None) => return,
                     Err(_) => {
                         self.retry = Some(now + Duration::from_millis(250));
@@ -429,11 +460,25 @@ impl Paths {
                 continue;
             }
             let first = packet.first_hop();
+            if prior != Some(first) {
+                // The pump can already have a batch sealed when a lane
+                // fills. Return its excess reservations for local replanning
+                // without starting a wire timer or displacing another hop.
+                if packet.paced() && self.deferred.blocked(first) {
+                    packet.discarded(addr);
+                    a.tunnels.discard_output();
+                    continue;
+                }
+                let Some(next) = self.deferred.append(first, packet) else {
+                    continue;
+                };
+                packet = next;
+            }
             let Some(link) = links.ports.get(&first) else {
                 requests.push(first);
-                self.queued = Some(packet);
-                self.retry = Some(now + Duration::from_secs(1));
-                return;
+                self.deferred
+                    .retry(first, packet, now + Duration::from_secs(1));
+                continue;
             };
             let Ok(mut packets) = packet.packets(&a.tunnels, now) else {
                 packet.discarded(addr);
@@ -441,11 +486,12 @@ impl Paths {
                 continue;
             };
             if link.batch(env, &mut packets).is_err() {
-                self.queued = Some(packet);
-                self.retry = Some(now + Duration::from_millis(50));
-                return;
+                self.deferred
+                    .retry(first, packet, now + Duration::from_millis(50));
+                continue;
             }
             self.probes.flow(packet.via());
+            packet.sent(env.now());
         }
     }
 }

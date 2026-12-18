@@ -20,15 +20,21 @@ use zeroize::Zeroizing;
 use crate::{
     DestHash, Env, Generation, Stream,
     budget::{Budget, Charge, Class},
-    tcp::worker::Workers,
+    worker::Workers,
 };
 
+mod dispatch;
+mod flow;
+mod output;
 mod pacing;
 mod pipe;
+mod scheduler;
 #[cfg(test)]
 mod tests;
 mod window;
 
+pub(crate) use dispatch::{Dispatch, Receipt};
+use flow::{Kind, Prepared};
 pub(crate) use pacing::Path;
 use pipe::{Mail, Ready};
 use window::{Receive, SendWindow, WINDOW};
@@ -36,6 +42,10 @@ use window::{Receive, SendWindow, WINDOW};
 const ACK_DELAY: Duration = Duration::from_millis(50);
 const BACKLOG_AGE: Duration = Duration::from_secs(10);
 const MAX_REJECTIONS: usize = 16;
+// One bounded set of deferred packets plus one pump output batch.
+const TRANSIENT_SLOTS: usize = crate::address::PENDING + 8;
+const ACK_BYTES: usize = 1280;
+const SIGNED_BYTES: usize = 1024;
 const PER_PEER: usize = 32;
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
@@ -105,6 +115,7 @@ struct Flow {
     to: u16,
     verifier: Verifier,
     mail: Arc<Mail>,
+    retired: Arc<std::sync::atomic::AtomicBool>,
     tx: SendWindow,
     lane: pacing::Lane,
     rx: Receive,
@@ -115,6 +126,10 @@ struct Flow {
     backlog: Option<(Instant, u32)>,
     linger: Option<Instant>,
     idle: Instant,
+    // The only distinct signed packets are the SYN (at most 540 bytes
+    // with our 391-byte destination) and FIN (115). Reserve both in case
+    // a queued SYN retransmission outlives its ACK. Retries share bytes.
+    signed: Arc<Charge>,
     _charge: Charge,
 }
 
@@ -141,8 +156,10 @@ pub struct Streams {
     timers: crate::timers::Timers<Instant, u32>,
     ready: Arc<Ready>,
     rejects: VecDeque<Reply>,
+    scheduler: scheduler::Scheduler,
     pacing: pacing::Pacing,
     meter_charge: Option<Charge>,
+    transient: Arc<Charge>,
     revoked: bool,
     _charge: Charge,
 }
@@ -165,6 +182,7 @@ impl Streams {
             .and_then(|n| n.checked_add(8192 + wire::MAX_PACKET * 2))
             .ok_or(Error::Full)?;
         let charge = budget.charge(Class::Control, bytes)?;
+        let transient = Arc::new(budget.charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?);
         Ok(Self {
             local: Arc::new(Local::new(local, &signing_seed)?),
             budget,
@@ -181,8 +199,10 @@ impl Streams {
             timers: crate::timers::Timers::new(limit),
             ready: Arc::default(),
             rejects: VecDeque::new(),
+            scheduler: scheduler::Scheduler::new(),
             pacing: pacing::Pacing::default(),
             meter_charge: None,
+            transient,
             revoked: false,
             _charge: charge,
         })
@@ -294,8 +314,11 @@ impl Streams {
                 let mut bytes = [0; 4];
                 env.fill(&mut bytes);
                 let id = u32::from_be_bytes(bytes);
-                (id != 0 && !self.flows.contains_key(&id) && !self.unreported.contains(&id))
-                    .then_some(id)
+                (id != 0
+                    && !self.flows.contains_key(&id)
+                    && !self.unreported.contains(&id)
+                    && !self.scheduler.pending(id))
+                .then_some(id)
             })
             .ok_or(Error::Full)?;
         let charge = self
@@ -310,6 +333,7 @@ impl Streams {
             to,
             verifier,
             mail,
+            retired: Arc::default(),
             tx: SendWindow::new(),
             lane: pacing::Lane::default(),
             rx: Receive::new(),
@@ -320,6 +344,7 @@ impl Streams {
             linger: None,
             idle: env.now() + IDLE,
             choked: false,
+            signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             _charge: charge,
         })
     }
@@ -336,7 +361,7 @@ impl Streams {
         // One frame of decoding scratch is charged at construction.
         let frame = self
             .workers
-            .run_wait(self.generation, 96 * 1024, move || Ok(wire::decode(&data)))
+            .run_wait(self.generation, 96 * 1024, move || wire::decode(&data))
             .await
             .map_err(|_| Error::Worker)?
             .value?;
@@ -353,7 +378,7 @@ impl Streams {
         let received = self
             .workers
             .run_wait(self.generation, 16384, move || {
-                Ok(frame.verify(peer, local, known.as_ref(), seconds))
+                frame.verify(peer, local, known.as_ref(), seconds)
             })
             .await
             .map_err(|_| Error::Worker)?
@@ -393,6 +418,7 @@ impl Streams {
         decoded: Decoded,
     ) -> Result<()> {
         self.active()?;
+        self.drain_receipts();
         let Decoded { received, from, to } = decoded;
         let packet = received.packet;
         let remote = packet.receive_id;
@@ -415,14 +441,19 @@ impl Streams {
                 flow.verifier = received.signer.ok_or(Error::Peer)?;
             }
             let before = flow.tx.delivered;
-            flow.input(packet, now, &self.budget)?;
-            self.pacing
-                .ack(&mut flow.lane, now, flow.tx.delivered - before);
+            let received = flow.input(packet, now, &self.budget);
+            // An established stream can process the peer's ACK even if
+            // another waiter claims the freed bytes before rx does.
+            if received.is_ok() || (!opening && matches!(received, Err(Error::Budget(_)))) {
+                self.pacing
+                    .ack(&mut flow.lane, now, flow.tx.delivered - before);
+                self.ready.push(id);
+            }
+            received?;
             flow.idle = now + IDLE;
             if opening {
                 self.completed.push_back(id);
             }
-            self.ready.push(id);
         } else {
             if !packet.syn {
                 return Err(Error::Unknown);
@@ -475,6 +506,7 @@ impl Streams {
 
     fn remove(&mut self, id: u32, error: Option<ErrorKind>) {
         if let Some(mut flow) = self.flows.remove(&id) {
+            self.scheduler.remove(id, flow.peer);
             self.pacing.release(&mut flow.lane);
             if self.flows.is_empty() {
                 self.pacing = pacing::Pacing::default();
@@ -500,210 +532,6 @@ impl Streams {
         }
     }
 
-    /// Drain until None before waiting for ready() or next_deadline().
-    pub async fn output(&mut self, env: &impl Env) -> Result<Option<Outbound>> {
-        self.output_observed(env, |_| {}).await
-    }
-
-    pub(crate) async fn output_observed(
-        &mut self,
-        env: &impl Env,
-        on_resend: impl FnOnce(usize),
-    ) -> Result<Option<Outbound>> {
-        Ok(self
-            .output_routed(env, on_resend, &[], 0, |_| &[])
-            .await?
-            .map(|(item, _)| item))
-    }
-
-    pub(crate) async fn output_routed<'a>(
-        &mut self,
-        env: &impl Env,
-        on_resend: impl FnOnce(usize),
-        outbound: &[crate::tunnels::TunnelId],
-        wall: u32,
-        leases: impl Fn(DestHash) -> &'a [weaver_i2p_proto::lease::Lease],
-    ) -> Result<Option<(Outbound, Option<Path>)>> {
-        self.active()?;
-        let now = env.now();
-        while let Some(id) = self.timers.fire(now) {
-            self.ready.push(id);
-        }
-        while let Some(id) = self.ready.pop() {
-            let Some(flow) = self.flows.get_mut(&id) else {
-                continue;
-            };
-            if flow.backlog.is_some_and(|(at, _)| now >= at + BACKLOG_AGE) {
-                self.reject(id);
-                continue;
-            }
-            if flow.linger.is_some_and(|at| now >= at) {
-                self.remove(id, None);
-                continue;
-            }
-            if now >= flow.idle {
-                self.remove(id, Some(ErrorKind::TimedOut));
-                continue;
-            }
-            if flow.mail.lock().dropped && flow.remote == 0 {
-                self.remove(id, Some(ErrorKind::ConnectionAborted));
-                continue;
-            }
-            let mut repair = flow.tx.repair(now);
-            let mut probe = false;
-            if matches!(repair, Some((_, _, false)))
-                && flow.lane.coalesce_until.is_some_and(|at| now < at)
-                && flow.tx.can_probe(now)
-                && !flow.rx.has_gaps()
-                && flow.queued_data_size().is_some()
-            {
-                probe = true;
-                repair = None;
-            }
-            let size = repair.map(|(bytes, ..)| bytes).or_else(|| {
-                if flow.remote == 0 || !flow.tx.room(now) {
-                    return None;
-                }
-                flow.queued_data_size()
-            });
-            let admitted = if let Some(bytes) = size {
-                let old = flow.lane.path;
-                self.pacing
-                    .select(&mut flow.lane, outbound, leases(flow.peer), wall, id, now);
-                if old.map(|p| (p.via, p.lease.gateway, p.lease.tunnel))
-                    != flow
-                        .lane
-                        .path
-                        .map(|p| (p.via, p.lease.gateway, p.lease.tunnel))
-                {
-                    flow.tx.path_start = flow.tx.next;
-                }
-                self.pacing.admit(
-                    &mut flow.lane,
-                    now,
-                    bytes,
-                    repair.map(|(_, sent, gap)| (sent, gap)),
-                )
-            } else {
-                flow.lane.reserved = None;
-                true
-            };
-            let path = flow.lane.path;
-            let resend = if admitted && !probe {
-                flow.tx.retransmit(now)
-            } else {
-                Ok(None)
-            };
-            match resend {
-                Err(Error::Timeout) => {
-                    self.remove(id, Some(ErrorKind::TimedOut));
-                    self.ready.notify.notify_one();
-                    continue;
-                }
-                Ok(Some(message)) => {
-                    flow.lane.reserved = None;
-                    on_resend(message.data.len());
-                    self.ready.push(id);
-                    return Ok(Some((message, path)));
-                }
-                Err(error) => return Err(error),
-                Ok(None) => {}
-            }
-            let Ok(out) = flow.prepare(now, admitted && size.is_some()) else {
-                self.remove(id, Some(ErrorKind::InvalidData));
-                continue;
-            };
-            let Some(out) = out else {
-                self.timers.cancel(flow.timer);
-                if let Some(at) = flow.due(now) {
-                    self.timers.set(&mut flow.timer, at, id);
-                }
-                continue;
-            };
-            // Reschedule before awaiting signatures. If cancelled, the
-            // original data and sequence number still belong to the stream.
-            self.ready.push(id);
-            let signed = out.packet.syn || out.packet.close;
-            let close = out.packet.close;
-            let kind = out.kind;
-            if matches!(kind, Kind::Data) {
-                if probe {
-                    flow.tx.probed(now);
-                }
-                flow.lane.reserved = None;
-            }
-            let peer = flow.peer;
-            let (from, to) = (flow.from, flow.to);
-            let rto = flow.tx.rto.as_secs() as u8;
-            let message = if signed {
-                self.signed(peer, from, to, out.packet, rto).await
-            } else {
-                let charge = match out.charge {
-                    Some(charge) => charge,
-                    None => Arc::new(self.budget.wait(Class::Control, 1280).await?),
-                };
-                self.local
-                    .encode(&out.packet, peer, from, to, rto)
-                    .map(|data| Outbound {
-                        peer,
-                        data,
-                        _charge: charge,
-                    })
-                    .map_err(Error::Packet)
-            };
-            let Ok(message) = message else {
-                self.remove(id, Some(ErrorKind::InvalidData));
-                continue;
-            };
-            self.flows
-                .get_mut(&id)
-                .unwrap()
-                .commit(kind, message.clone(), now, close);
-            return Ok(Some((message, path)));
-        }
-        while let Some(reply) = self.rejects.front() {
-            let packet = Packet {
-                send_id: reply.remote,
-                reset: true,
-                ack: Some(0),
-                ..Packet::default()
-            };
-            let message = self
-                .signed(reply.peer, reply.from, reply.to, packet, 0)
-                .await;
-            self.rejects.pop_front();
-            if let Ok(message) = message {
-                return Ok(Some((message, None)));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn signed(
-        &self,
-        peer: DestHash,
-        from: u16,
-        to: u16,
-        packet: Packet,
-        rto: u8,
-    ) -> Result<Outbound> {
-        let local = self.local.clone();
-        let data = self
-            .workers
-            .run_wait(self.generation, 8192, move || {
-                Ok(local.encode(&packet, peer, from, to, rto))
-            })
-            .await
-            .map_err(|_| Error::Worker)?
-            .value?;
-        let charge = Arc::new(self.budget.wait(Class::Control, 1024).await?);
-        Ok(Outbound {
-            peer,
-            data,
-            _charge: charge,
-        })
-    }
-
     /// Called by the owning address before its route generation changes.
     pub fn revoke(&mut self) {
         self.revoked = true;
@@ -712,6 +540,7 @@ impl Streams {
         self.pacing = pacing::Pacing::default();
         self.meter_charge = None;
         for (_, flow) in self.flows.drain() {
+            self.scheduler.remove(flow.id, flow.peer);
             self.timers.release(flow.timer);
             if flow.remote == 0 {
                 self.completed.push_back(flow.id);
@@ -728,170 +557,5 @@ impl Streams {
 impl Drop for Streams {
     fn drop(&mut self) {
         self.revoke();
-    }
-}
-
-enum Kind {
-    Control,
-    Data,
-    Ack,
-}
-
-struct Prepared {
-    packet: Packet,
-    kind: Kind,
-    charge: Option<Arc<Charge>>,
-}
-
-impl Flow {
-    fn queued_data_size(&self) -> Option<usize> {
-        // Match the encoded size used for repairs and ACK credit without
-        // building a packet before admission. Data uses a stored block
-        // (27 bytes including the length prefix), a 22-byte Streaming
-        // header and at most one two-byte delay option. NACKs go alone.
-        let payload = self.mail.lock().outgoing.front()?.bytes.len();
-        let delay = if self.rx.blocked || self.choked { 2 } else { 0 };
-        Some(payload + 27 + 22 + delay)
-    }
-
-    fn input(&mut self, packet: Packet, now: Instant, budget: &Budget) -> Result<()> {
-        if packet.ack.is_some_and(|through| through >= self.tx.next) {
-            return Err(Error::Sequence);
-        }
-        if packet.seq == 0 && !packet.syn {
-            return self.tx.acknowledge(&packet, now);
-        }
-        let new = self.remote == 0;
-        let remote = packet.receive_id;
-        let mtu = usize::from(packet.mtu.unwrap_or(1730)).min(MTU);
-        let requested = packet.delay == Some(0);
-        // Retain the reply before releasing the SYN it acknowledges.
-        let immediate = self.rx.insert(&packet, budget)?;
-        self.tx.acknowledge(&packet, now)?;
-        if new {
-            self.remote = remote;
-            let mut app = self.mail.lock();
-            app.mtu = mtu;
-            let writer = app.writer.take();
-            drop(app);
-            if let Some(waker) = writer {
-                waker.wake();
-            }
-        }
-        self.rx.deliver(&self.mail);
-        // A standalone ACK uses a whole cell on the same path as data.
-        // During recovery, combine in-order ACKs within the original
-        // delay bound. Never postpone the first deadline or a gap report.
-        self.unacked = self.unacked.saturating_add(1);
-        let (batch, delay) = if self.lane.coalesce_until.is_some_and(|until| now < until) {
-            (4, self.tx.ack_delay())
-        } else {
-            (2, ACK_DELAY)
-        };
-        self.ack = Some(
-            if requested || immediate || self.unacked >= batch || self.rx.blocked {
-                now
-            } else {
-                self.ack.unwrap_or(now + delay)
-            },
-        );
-        Ok(())
-    }
-
-    fn prepare(&mut self, now: Instant, admitted: bool) -> Result<Option<Prepared>> {
-        if self.rx.deliver(&self.mail) {
-            self.ack = Some(now);
-        }
-        let app = self.mail.lock();
-        if (self.rx.closed || app.dropped)
-            && self.tx.finished
-            && self.tx.empty()
-            && self.linger.is_none()
-        {
-            self.linger = Some(now + self.tx.rto * 2);
-        }
-        let mut packet = Packet {
-            send_id: self.remote,
-            receive_id: self.id,
-            seq: self.tx.next,
-            ..Packet::default()
-        };
-        let (kind, charge) = if self.tx.next == 0 {
-            packet.syn = true;
-            packet.mtu = Some(MTU as u16);
-            (Kind::Control, None)
-        } else if self.rx.has_gaps() && self.ack.is_some_and(|at| at <= now) {
-            // A full reverse-direction packet would omit the selective ACK.
-            packet.seq = 0;
-            (Kind::Ack, None)
-        } else if admitted && self.remote != 0 && self.tx.room(now) && !app.outgoing.is_empty() {
-            let chunk = app.outgoing.front().unwrap();
-            packet.payload = chunk.bytes.clone();
-            (Kind::Data, Some(chunk.charge.clone()))
-        } else if self.remote != 0
-            && self.tx.room(now)
-            && self.tx.empty()
-            && app.outgoing.is_empty()
-            && (app.shutdown || app.dropped)
-        {
-            packet.close = true;
-            (Kind::Control, None)
-        } else if self.ack.is_some_and(|at| at <= now) {
-            packet.seq = 0;
-            (Kind::Ack, None)
-        } else {
-            return Ok(None);
-        };
-        if packet.seq == u32::MAX {
-            return Err(Error::Sequence);
-        }
-        let selective = matches!(kind, Kind::Ack);
-        (packet.ack, packet.nacks) = self.rx.ack(selective);
-        if self.rx.blocked {
-            packet.delay = Some(61_000);
-        } else if self.choked {
-            packet.delay = Some(0);
-        }
-        Ok(Some(Prepared {
-            packet,
-            kind,
-            charge,
-        }))
-    }
-
-    fn commit(&mut self, kind: Kind, message: Outbound, now: Instant, close: bool) {
-        self.ack = None;
-        self.unacked = 0;
-        self.choked = self.rx.blocked;
-        if matches!(kind, Kind::Ack) {
-            return;
-        }
-        self.idle = now + IDLE;
-        self.tx.remember(message, now, close);
-        let mut app = self.mail.lock();
-        if matches!(kind, Kind::Data) {
-            app.outgoing.pop_front();
-        }
-        if close {
-            app.fin_sent = true;
-        }
-        let writer = app.writer.take();
-        drop(app);
-        if let Some(writer) = writer {
-            writer.wake();
-        }
-    }
-
-    fn due(&self, now: Instant) -> Option<Instant> {
-        [
-            self.lane.reserved.or_else(|| self.tx.deadline(now)),
-            self.ack,
-            self.backlog.map(|(at, _)| at + BACKLOG_AGE),
-            self.linger,
-            Some(self.idle),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
     }
 }

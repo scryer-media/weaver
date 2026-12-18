@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{record::Endpoint, *};
-use crate::{RouterHash, directory::Verified, tcp::worker::Workers};
+use crate::{RouterHash, directory::Verified, worker::Workers};
 use bytes::Bytes;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -23,7 +23,7 @@ use crate::timers;
 const IDLE: Duration = Duration::from_secs(165);
 
 fn wall(env: &impl Env) -> Result<u64> {
-    tcp::wall(env).map_err(|_| Error::Expired)
+    env.wall_millis().ok_or(Error::Expired)
 }
 fn random<const N: usize>(env: &mut impl Env) -> [u8; N] {
     let mut v = [0; N];
@@ -339,7 +339,8 @@ impl Hub {
         self.socket.generation()
     }
     pub(super) fn check_route(&self) -> Result<()> {
-        self.core.shared.route.check().map_err(|_| Error::Route)
+        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.socket.socket.as_ref().map(|_| ()).ok_or(Error::Socket)
     }
     pub fn discarded_bytes(&self) -> u64 {
         self.socket.discarded_bytes()
@@ -391,7 +392,7 @@ impl Hub {
         self.core.peers.get(&peer).copied()
     }
     pub fn link(&self, id: u64) -> Result<&Link> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.check_route()?;
         self.core
             .links
             .get(&id)
@@ -399,7 +400,7 @@ impl Hub {
             .ok_or(Error::Handshake)
     }
     pub fn writable(&mut self, id: u64) -> Result<&mut Link> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.check_route()?;
         let link = self.core.links.get_mut(&id).ok_or(Error::Handshake)?;
         self.core.ready.insert(&mut link.ready, id);
         Ok(link)
@@ -415,6 +416,7 @@ impl Hub {
         Ok(())
     }
     pub fn probe(&mut self, to: SocketAddr, wire: Bytes) -> Result<()> {
+        self.check_route()?;
         if self.core.out.len() >= BATCH {
             return Err(Error::Full);
         }
@@ -429,7 +431,7 @@ impl Hub {
     }
 
     pub async fn flush(&mut self, env: &impl Env) -> Result<()> {
-        self.core.shared.route.check().map_err(|_| Error::Route)?;
+        self.check_route()?;
         loop {
             self.core.drain(env.now(), wall(env)?)?;
             self.jobs
@@ -518,11 +520,11 @@ impl Hub {
                     continue;
                 }
                 io = self.socket.drive(env, &batch, read), if read || !batch.is_empty() => match io {
-                    Err(Error::Send) => {
-                        if let Some((_, packet)) = self.core.out.pop_front() {
+                    Err(error @ (Error::Send | Error::Socket)) => {
+                        while let Some((_, packet)) = self.core.out.pop_front() {
                             self.discard(packet.len());
                         }
-                        return Err(Error::Send);
+                        return Err(error);
                     }
                     other => other?,
                 },

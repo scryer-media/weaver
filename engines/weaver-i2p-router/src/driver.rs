@@ -9,18 +9,21 @@ mod settings;
 pub use settings::{Configured, Settings};
 mod status;
 use crate::{
-    Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore, SourceId,
-    bootstrap::{self, Failure, Signer},
+    Bootstrap, Capabilities, Env, Generation, RouterHash, RouterNet, RouterStore,
+    bootstrap::{self, Signer},
     budget::{self, Budget},
     directory::{self, Directory},
     recovery::{self, Recovery, Running},
-    tcp::{self, Entropy, Limits, Link, Tcp, worker::Workers},
+    tcp::{self, Entropy, Limits, Link, Tcp},
+    worker::Workers,
 };
 pub use metrics::{BootstrapTotals, MessageBytes, Reason, SourceIssue};
 pub use status::{Demand, Diagnostics, State};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 use std::{
     sync::Arc,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -57,8 +60,9 @@ pub enum Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+type SeedResult = std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>;
 
-pub struct Router {
+pub(crate) struct Router {
     settings: Option<Settings>,
     net: Arc<dyn RouterNet>,
     port: Arc<dyn Bootstrap>,
@@ -67,7 +71,7 @@ pub struct Router {
     budget: Budget,
 }
 
-pub struct Active<'a> {
+pub(crate) struct Active<'a> {
     owner: &'a mut Router,
     caps: watch::Receiver<Capabilities>,
     generation: Generation,
@@ -102,20 +106,16 @@ impl Retry {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub enum Seed {
     Ready,
     Waiting(Instant),
-    Imported {
-        added: usize,
-        single_source: bool,
-        failures: Vec<(SourceId, Failure)>,
-    },
+    Imported { added: usize, single_source: bool },
 }
 
 fn check(caps: &watch::Receiver<Capabilities>, generation: Generation) -> Result<()> {
-    let current = caps.borrow();
-    if current.route.is_none() || current.generation != generation || caps.has_changed().is_err() {
+    if !Capabilities::current(caps, generation, None) {
         return Err(Error::Route);
     }
     Ok(())
@@ -128,7 +128,7 @@ impl Router {
         store: Arc<dyn RouterStore>,
         budget: Budget,
     ) -> Result<Self> {
-        let workers = Arc::new(Workers::new(budget.clone())?);
+        let workers = Arc::new(Workers::new(budget.clone()).map_err(tcp::Error::from)?);
         let recovery = Recovery::new(store, budget.clone(), workers.clone());
         Ok(Self {
             settings: None,
@@ -142,6 +142,7 @@ impl Router {
 
     /// Start hidden. No listener or bootstrap fetch happens implicitly.
     /// A second start, including a reset, needs the prior run to end.
+    #[cfg(test)]
     pub async fn start(
         &mut self,
         env: &mut impl Env,
@@ -249,12 +250,13 @@ impl Router {
 }
 
 #[must_use = "continue driving a draining router until shutdown completes"]
-pub enum Shutdown<'a> {
+pub(crate) enum Shutdown<'a> {
     Stopped,
     Draining(Box<Active<'a>>),
 }
 
 impl<'a> Active<'a> {
+    #[cfg(test)]
     pub fn relay(
         &mut self,
     ) -> Result<(
@@ -269,11 +271,13 @@ impl<'a> Active<'a> {
             self.incoming_udp.as_mut(),
         ))
     }
+    #[cfg(test)]
     pub async fn accept(&self, env: &impl Env) -> Result<tcp::Accepted<'_>> {
         let listener = self.listener.as_deref().ok_or(Error::Route)?;
         Ok(self.tcp.accept_on(env, listener).await?)
     }
-    pub async fn publish_due(&mut self, env: &mut impl Env) -> Result<usize> {
+    #[cfg(test)]
+    pub(crate) async fn publish_due(&mut self, env: &mut impl Env) -> Result<usize> {
         check(&self.caps, self.generation)?;
         let Some(tier) = self.tier else { return Ok(0) };
         if !self.reachable {
@@ -320,6 +324,7 @@ impl<'a> Active<'a> {
 
     /// Transfer ownership for a bounded signature operation. A result
     /// cannot be returned to a driver on a replacement route.
+    #[cfg(test)]
     pub async fn udp_control<T: Send + 'static>(
         &self,
         mut controller: crate::udp::reachability::Controller,
@@ -327,15 +332,15 @@ impl<'a> Active<'a> {
     ) -> Result<(crate::udp::reachability::Controller, T)> {
         let route = &self.tcp.shared.route;
         let generation = self.generation;
-        let done = route
-            .guard(self.owner.workers.run(generation, 32768, move || {
+        Ok(route
+            .guard_job(self.owner.workers.run(generation, 32768, move || {
                 let result = op(&mut controller, generation);
-                Ok((controller, result))
+                (controller, result)
             }))
-            .await?;
-        Ok(route.take(done)?)
+            .await?)
     }
 
+    #[cfg(test)]
     pub async fn udp(&self, family: crate::Family, links: u16) -> Result<Option<crate::udp::Hub>> {
         check(&self.caps, self.generation)?;
         if self.owner.settings.is_some_and(|s| links > s.udp_links) {
@@ -370,14 +375,12 @@ impl<'a> Active<'a> {
             return Err(crate::address::Error::Busy);
         }
         let (running, rx) = watch::channel(());
-        let address_workers =
-            Workers::new(self.owner.budget.clone()).map_err(|_| crate::address::Error::Down)?;
         let mut pair = crate::address::transport::Requests::bind(
             self.owner.budget.clone(),
             self.caps.clone(),
             self.generation,
             limit,
-            Arc::new(address_workers),
+            self.owner.workers.clone(),
             rx,
         )?;
         pair.1.counts = self.counts.clone();
@@ -393,18 +396,16 @@ impl<'a> Active<'a> {
     fn needs_seed(&self) -> bool {
         self.known() < MIN_KNOWN || !self.directory.has_direct_floodfill()
     }
+    #[cfg(test)]
     pub fn generation(&self) -> Generation {
         self.generation
     }
+    #[cfg(test)]
     pub fn directory(&mut self) -> &mut Directory {
         &mut self.directory
     }
 
-    pub fn paths(&mut self) -> Result<(&mut Directory, &mut crate::tunnels::Pool)> {
-        check(&self.caps, self.generation)?;
-        Ok((&mut self.directory, &mut self.tunnels))
-    }
-
+    #[cfg(test)]
     pub async fn clear(&mut self, scope: recovery::Clear) -> Result<()> {
         check(&self.caps, self.generation)?;
         self.run.clear(&mut self.directory, scope).await?;
@@ -415,46 +416,60 @@ impl<'a> Active<'a> {
         Ok(())
     }
 
-    pub async fn seed(&mut self, env: &impl Env, signers: &[Signer]) -> Result<Seed> {
-        check(&self.caps, self.generation)?;
-        let now_ms = env
-            .wall()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Clock)?
-            .as_millis()
-            .try_into()
-            .map_err(|_| Error::Clock)?;
-        self.directory.expire(now_ms);
-        if !self.needs_seed() {
+    fn seed_due(&mut self, now: Instant, stalled: bool) -> bool {
+        if !stalled && !self.needs_seed() {
             self.retry.at = None;
             self.progress.blocked = None;
-            return Ok(Seed::Ready);
+            return false;
         }
-        if let Some(at) = self.retry.at
-            && at > env.now()
-        {
-            if self.retry.complete && self.directory.has_direct_floodfill() {
-                return Ok(Seed::Ready);
-            }
-            return Ok(Seed::Waiting(at));
-        }
-        let fetched = bootstrap::fetch(
-            self.owner.net.as_ref(),
-            self.owner.port.as_ref(),
-            signers,
-            &self.owner.workers,
-            &self.owner.budget,
-            now_ms,
-        )
-        .await;
-        self.import_seed(env, fetched)
+        self.retry.at.is_none_or(|at| at <= now)
     }
 
-    fn import_seed(
+    fn fetch_seed(
         &mut self,
-        env: &impl Env,
-        fetched: std::result::Result<crate::Routed<bootstrap::Batch>, bootstrap::Error>,
-    ) -> Result<Seed> {
+        now_ms: u64,
+        signers: Arc<Vec<Signer>>,
+    ) -> impl Future<Output = SeedResult> + use<> {
+        self.retry.at = None;
+        let net = self.owner.net.clone();
+        let port = self.owner.port.clone();
+        let workers = self.owner.workers.clone();
+        let budget = self.owner.budget.clone();
+        async move {
+            bootstrap::fetch(
+                net.as_ref(),
+                port.as_ref(),
+                &signers,
+                &workers,
+                &budget,
+                now_ms,
+            )
+            .await
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn seed(&mut self, env: &impl Env, signers: &[Signer]) -> Result<Seed> {
+        check(&self.caps, self.generation)?;
+        let now_ms = tcp::wall(env)?;
+        self.directory.expire(now_ms);
+        if !self.seed_due(env.now(), false) {
+            return Ok(match self.retry.at {
+                Some(at) if !self.retry.complete || !self.directory.has_direct_floodfill() => {
+                    Seed::Waiting(at)
+                }
+                _ => Seed::Ready,
+            });
+        }
+        let fetched = self.fetch_seed(now_ms, Arc::new(signers.to_vec())).await;
+        let (added, single_source) = self.import_seed(env, fetched)?;
+        Ok(Seed::Imported {
+            added,
+            single_source,
+        })
+    }
+
+    fn import_seed(&mut self, env: &impl Env, fetched: SeedResult) -> Result<(usize, bool)> {
         check(&self.caps, self.generation)?;
         let mut batch = match fetched {
             Ok(batch) if batch.generation == self.generation => batch.value,
@@ -489,13 +504,10 @@ impl<'a> Active<'a> {
         };
         self.progress
             .imported(added, &failures, single_source, self.owner.port.sources());
-        Ok(Seed::Imported {
-            added,
-            single_source,
-            failures,
-        })
+        Ok((added, single_source))
     }
 
+    #[cfg(test)]
     pub async fn connect(
         &self,
         env: &impl Env,
@@ -507,9 +519,14 @@ impl<'a> Active<'a> {
         Ok(self.tcp.connect_verified(env, target, entropy).await?)
     }
 
-    pub async fn save_due(&mut self, env: &impl Env) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) async fn save_due(&mut self, env: &impl Env) -> Result<()> {
         check(&self.caps, self.generation)?;
-        self.run.save_due(&mut self.directory, env).await?;
+        let mut save = None;
+        self.service_maintenance(env, env.now(), false, &mut save, |_| {});
+        if let Some(mut batch) = save {
+            batch.finish(&mut self.run, &mut self.directory).await;
+        }
         Ok(())
     }
 

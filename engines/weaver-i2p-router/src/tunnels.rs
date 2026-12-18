@@ -21,7 +21,7 @@ use crate::{
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     num::NonZeroU32,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use weaver_i2p_proto::{
     build::{self, Direction, Hop, Request},
@@ -133,7 +133,7 @@ impl TunnelId {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Owner {
     Router,
     Address(DestHash),
@@ -237,13 +237,11 @@ pub struct Pool {
 }
 
 fn wall(env: &impl Env) -> Result<u64> {
-    env.wall()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Clock)?
-        .as_millis()
-        .try_into()
-        .map_err(|_| Error::Clock)
+    env.wall_millis().ok_or(Error::Clock)
 }
+
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 fn random(env: &mut impl Env, free: impl Fn(u32) -> bool) -> Result<NonZeroU32> {
     for _ in 0..16 {
@@ -350,10 +348,21 @@ impl Pool {
             .min()
     }
     pub fn expire(&mut self, now: Instant) {
+        self.expire_observed(now, |_| {});
+    }
+
+    pub(crate) fn expire_observed(&mut self, now: Instant, mut changed: impl FnMut(Owner)) {
         self.fragments.expire(now);
         while let Some(&(when, id)) = self.timers.first() {
             if when > now {
                 break;
+            }
+            if let Some(path) = self
+                .active
+                .get(&id)
+                .or_else(|| self.pending.get(&id).map(|p| &p.path))
+            {
+                changed(path.owner);
             }
             self.retire(id, true);
         }
@@ -486,7 +495,8 @@ impl Pool {
         link: &mut impl Transport,
     ) -> Result<TunnelId> {
         let now = env.now();
-        self.expire(now);
+        // Only driver maintenance can notify every affected owner. Leave
+        // timers that came due during this turn armed for its next pass.
         if self.generation != link.generation() {
             return Err(Error::Scope);
         }
@@ -506,6 +516,9 @@ impl Pool {
             }
             BuildRoute::Inbound(id) => {
                 let path = self.active.get(&id).ok_or(Error::Unknown)?;
+                if path.until <= now {
+                    return Err(Error::Expired);
+                }
                 if path.owner != owner && path.owner != Owner::Router || path.inbound {
                     return Err(Error::Scope);
                 }
@@ -661,7 +674,7 @@ impl Pool {
         link: &impl Transport,
         via: Option<TunnelId>,
         reply: &Message<'_>,
-        refused: impl FnOnce(Owner, TunnelId, RouterHash),
+        finished: impl FnOnce(Owner, TunnelId, Option<RouterHash>),
     ) -> Result<TunnelId> {
         if link.generation() != self.generation {
             return Err(Error::Scope);
@@ -703,15 +716,17 @@ impl Pool {
             Header::Short
         };
         self.upkeep.received(header.size() + reply.payload.len());
-        let path = pending
-            .authenticate(env, now, reply, |owner, peer| refused(owner, id, peer))
-            .inspect_err(|error| {
-                self.stats.failed(error);
-                // An authenticated refusal is a valid response.
-                if !matches!(error, Error::Build(build::Error::Rejected { .. })) {
-                    self.upkeep.discarded(header.size() + reply.payload.len());
-                }
-            })?;
+        let owner = pending.path.owner;
+        let mut refused = None;
+        let result = pending.authenticate(env, now, reply, |_, peer| refused = Some(peer));
+        finished(owner, id, refused);
+        let path = result.inspect_err(|error| {
+            self.stats.failed(error);
+            // An authenticated refusal is a valid response.
+            if !matches!(error, Error::Build(build::Error::Rejected { .. })) {
+                self.upkeep.discarded(header.size() + reply.payload.len());
+            }
+        })?;
         self.install(id, path);
         self.stats.success = self.stats.success.saturating_add(1);
         self.stats.consecutive_failures = 0;

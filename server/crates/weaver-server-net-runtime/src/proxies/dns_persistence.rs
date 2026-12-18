@@ -913,7 +913,10 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
                         .iter()
                         .map(|row| u32::try_from(row.i64("id")?).map_err(error))
                         .collect::<Result<_, _>>()?;
-                    if !routes.is_empty() || !proxies.is_empty() {
+                    if !routes.is_empty() || !proxies.is_empty() || tx.fetch_optional(
+                        "SELECT 1 FROM i2p_router_settings WHERE id = 1 AND dns_profile_id = {}",
+                        &[SqlArg::I64(i64::from(id))],
+                    ).await?.is_some() {
                         return Err(NetworkRefusal::DnsProfileInUse { routes, proxies }.into());
                     }
                     tx.execute(

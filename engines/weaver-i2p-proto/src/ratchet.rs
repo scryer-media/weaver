@@ -21,14 +21,13 @@ use zeroize::Zeroizing;
 mod tests;
 
 /// The I2NP payload length includes the four-byte garlic length.
-pub const MAX_WIRE: usize = u16::MAX as usize - 4;
-pub const REPLY_TAGS: usize = 12;
+const MAX_WIRE: usize = u16::MAX as usize - 4;
+const REPLY_TAGS: usize = 12;
 /// Two overlapping receive generations with 160 ahead and 80 behind.
 pub const MAX_TAGS: usize = 480;
 /// Conservative charges for retained state. Indexes outside the session,
 /// wire buffers, decoded payloads and temporary crypto work are separate.
 pub const SESSION_BYTES: usize = 65536;
-pub const HANDSHAKE_BYTES: usize = 16384;
 
 type Key = Zeroizing<[u8; 32]>;
 type Tag = [u8; 8];
@@ -97,11 +96,11 @@ impl Suite {
         }
     }
 
-    pub fn new_overhead(self) -> usize {
+    fn new_overhead(self) -> usize {
         96 + self.kem().map_or(0, |(_, public, _)| public + 16)
     }
 
-    pub fn reply_overhead(self) -> usize {
+    fn reply_overhead(self) -> usize {
         72 + self.kem().map_or(0, |(_, _, ct)| ct + 16)
     }
 }
@@ -353,7 +352,7 @@ impl Responder {
 
     /// Additional replies must use fresh ephemeral material. Retain each
     /// candidate session only until the initiator confirms one with an ES.
-    pub fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+    fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         let tag = self.tags.get(self.next).ok_or(Error::Exhausted)?;
         let overhead = self.suite.reply_overhead();
         if payload.len() > MAX_WIRE - overhead {

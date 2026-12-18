@@ -27,6 +27,7 @@ struct Wire {
     refuse_udp: bool,
     forwarding: Option<PortForwarding>,
     bound: Mutex<Vec<u16>>,
+    udp_results: Mutex<VecDeque<io::Result<()>>>,
     rx: Mutex<VecDeque<(SocketAddr, Vec<u8>)>>,
     tx: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
     tcp: Mutex<Vec<(String, Vec<IpAddr>)>>,
@@ -48,10 +49,16 @@ fn connected(peer: SocketAddr, stream: tokio::io::DuplexStream) -> Dialed {
 #[async_trait::async_trait]
 impl DatagramSocket for Wire {
     async fn send_to(&self, bytes: &[u8], to: SocketAddr) -> io::Result<()> {
+        if let Some(result) = self.udp_results.lock().unwrap().pop_front() {
+            result?;
+        }
         self.tx.lock().unwrap().push((to, bytes.to_vec()));
         Ok(())
     }
     async fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        if let Some(result) = self.udp_results.lock().unwrap().pop_front() {
+            result?;
+        }
         let next = self.rx.lock().unwrap().pop_front();
         if let Some((from, bytes)) = next {
             let len = bytes.len().min(buf.len());
@@ -545,6 +552,75 @@ async fn ipv6_only_admits_public_unscoped_unicast_on_both_transports() {
     assert_eq!(received, [1]);
     assert_eq!(wire.rx.lock().unwrap().len(), 1);
     assert_eq!(sockets.account.held(), 0);
+}
+
+#[tokio::test]
+async fn udp_send_preserves_the_prefix_and_stops_both_directions() {
+    let (sockets, wire) = fixture(1332);
+    let udp = sockets.udp(Family::V4).await.unwrap().unwrap().value;
+    let peer = SocketAddr::from(REMOTE);
+    let batch = [b"one", b"two", b"end"].map(|payload| Outgoing { to: peer, payload });
+    let waiter = Arc::<Signal>::default();
+    let waker = Waker::from(waiter.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut meta = [Received { len: 0, from: peer }];
+    let mut buf = [0; 3];
+    assert!(
+        udp.poll_recv(&mut cx, &mut [&mut buf], &mut meta)
+            .is_pending()
+    );
+    wire.udp_results.lock().unwrap().extend([
+        Ok(()),
+        Err(ErrorKind::ConnectionRefused.into()),
+        Err(ErrorKind::BrokenPipe.into()),
+    ]);
+    assert!(matches!(udp.poll_send(&mut cx, &batch), Poll::Ready(Ok(2))));
+    assert!(waiter.awake());
+    assert!(
+        matches!(udp.poll_send(&mut cx,&batch[2..]),Poll::Ready(Err(e)) if e.kind()==ErrorKind::BrokenPipe)
+    );
+    assert!(
+        matches!(udp.poll_recv(&mut cx,&mut [&mut buf],&mut meta),Poll::Ready(Err(e)) if e.kind()==ErrorKind::BrokenPipe)
+    );
+    assert_eq!(*wire.tx.lock().unwrap(), [(peer, b"one".to_vec())]);
+}
+
+#[tokio::test]
+async fn udp_receive_yields_after_refusals_and_preserves_the_prefix() {
+    let (sockets, wire) = fixture(1332);
+    let udp = sockets.udp(Family::V4).await.unwrap().unwrap().value;
+    let peer = SocketAddr::from(REMOTE);
+    wire.rx
+        .lock()
+        .unwrap()
+        .extend([(peer, vec![1, 2]), (peer, vec![3, 4])]);
+    wire.udp_results.lock().unwrap().extend(
+        (0..64)
+            .map(|_| Err(ErrorKind::ConnectionRefused.into()))
+            .chain([
+                Ok(()),
+                Err(ErrorKind::InvalidData.into()),
+                Err(ErrorKind::NetworkDown.into()),
+            ]),
+    );
+    let mut meta = [Received { len: 0, from: peer }; 2];
+    let mut bytes = [[0; 2]; 2];
+    let mut into = bytes.each_mut().map(|b| b.as_mut_slice());
+    let waiter = Arc::<Signal>::default();
+    let waker = Waker::from(waiter.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(udp.poll_recv(&mut cx, &mut into, &mut meta).is_pending());
+    assert!(waiter.awake());
+    assert!(matches!(
+        udp.poll_recv(&mut cx, &mut into, &mut meta),
+        Poll::Ready(Ok(1))
+    ));
+    assert_eq!(meta[0], Received { len: 2, from: peer });
+    assert_eq!(into[0], [1, 2]);
+    assert!(
+        matches!(udp.poll_recv(&mut cx,&mut into,&mut meta),Poll::Ready(Err(e)) if e.kind()==ErrorKind::NetworkDown)
+    );
+    assert_eq!(wire.rx.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

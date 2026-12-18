@@ -94,6 +94,20 @@ pub fn validate_instance_budget(
     Ok(())
 }
 
+/// Bootstrap uses one resolver even if several profiles share the router.
+/// No configured route is needed yet when saving a proxy or router settings.
+pub fn builtin_dns(profiles: &HashMap<u32, ProxyProfile>) -> Result<Option<u32>, NetworkRefusal> {
+    let mut ids = profiles
+        .values()
+        .filter(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+        .map(|p| p.dns_profile_id);
+    let first = ids.next();
+    if ids.any(|id| Some(id) != first) {
+        return Err(NetworkRefusal::BuiltInRouterPathConflict);
+    }
+    Ok(first)
+}
+
 // The identity is unique to this installation. Even two distinct proxies
 // may only share it if all links and bootstrap requests take the same path.
 pub fn validate_builtin_paths(
@@ -101,6 +115,7 @@ pub fn validate_builtin_paths(
     profiles: &HashMap<u32, ProxyProfile>,
     pools: &HashMap<u32, ProxyPool>,
 ) -> Result<(), NetworkRefusal> {
+    builtin_dns(profiles)?;
     let dns = |id: &u32| {
         profiles
             .get(id)

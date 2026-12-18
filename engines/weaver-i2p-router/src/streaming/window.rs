@@ -5,7 +5,10 @@
 //! sequence, even if every packet after the hole was selectively ACKed.
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -143,6 +146,15 @@ impl Receive {
 // of second NACK. Selective ACKs unlink arbitrary slots in constant time.
 const SENT: usize = 0;
 const FAST: usize = 1;
+// A locally refused packet is never in SENT, so the two orders share links.
+const LOCAL: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Pending,
+    Retry,
+    InFlight,
+}
 
 #[derive(Default, Clone, Copy)]
 struct Order {
@@ -159,12 +171,25 @@ struct Links {
 struct Sent {
     links: [Links; 2],
     message: Outbound,
-    sent: Instant,
+    // Keep the previous transmission while a repair waits for its link.
+    sent: Option<Instant>,
+    phase: Phase,
+    cancel: Option<Arc<AtomicBool>>,
     // Repeated gap reports for the previous flight cannot establish
     // loss of its repair. Silence is handled by the retransmission timer.
     fast_from: u32,
     retries: u8,
     nacks: u8,
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        // The original packet was ACKed while its repair was still queued,
+        // or the whole stream was retired.
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
 }
 
 pub(super) struct SendWindow {
@@ -180,7 +205,8 @@ pub(super) struct SendWindow {
     smoothed: Option<Duration>,
     variance: Duration,
     pub rto: Duration,
-    order: [Order; 2],
+    order: [Order; 3],
+    fast_count: usize,
     recovery: Option<(Instant, Duration)>,
     probe: Option<(u32, Instant)>,
     fast_recovery: bool,
@@ -203,7 +229,8 @@ impl SendWindow {
             smoothed: None,
             variance: Duration::ZERO,
             rto: Duration::from_secs(9),
-            order: [Order::default(); 2],
+            order: [Order::default(); 3],
+            fast_count: 0,
             recovery: None,
             probe: None,
             fast_recovery: false,
@@ -225,6 +252,7 @@ impl SendWindow {
 
     fn enqueue(&mut self, queue: usize, seq: u32) {
         let order = &mut self.order[queue];
+        let queue = if queue == LOCAL { SENT } else { queue };
         let prev = order.tail.replace(seq);
         if let Some(last) = prev {
             self.slots[slot(last)].as_mut().unwrap().links[queue].next = Some(seq);
@@ -236,6 +264,7 @@ impl SendWindow {
 
     fn unlink(&mut self, queue: usize, seq: u32) {
         let order = &mut self.order[queue];
+        let queue = if queue == LOCAL { SENT } else { queue };
         let Links { prev, next } = self.slots[slot(seq)].as_ref().unwrap().links[queue];
         if let Some(left) = prev {
             self.slots[slot(left)].as_mut().unwrap().links[queue].next = next;
@@ -250,18 +279,26 @@ impl SendWindow {
     }
 
     pub fn remember(&mut self, message: Outbound, now: Instant, close: bool) {
-        self.slots[slot(self.next)] = Some(Box::new(Sent {
+        let seq = self.remember_pending(message, close);
+        self.complete(seq, Some(now));
+    }
+
+    pub fn remember_pending(&mut self, message: Outbound, close: bool) -> u32 {
+        let seq = self.next;
+        self.slots[slot(seq)] = Some(Box::new(Sent {
             links: [Links::default(); 2],
             message,
-            sent: now,
+            sent: None,
+            phase: Phase::Pending,
+            cancel: None,
             fast_from: 0,
             retries: 0,
             nacks: 0,
         }));
-        self.enqueue(SENT, self.next);
         self.next += 1;
         self.count += 1;
         self.finished = close;
+        seq
     }
 
     fn sample(&mut self, sample: Duration) {
@@ -312,13 +349,13 @@ impl SendWindow {
         let base = self.base;
         // The ACK boundary itself can be listed as missing. Find the
         // highest sequence actually acknowledged, once per report.
-        let mut highest = Some(through);
-        for &gap in packet.nacks.iter().rev() {
-            if highest != Some(gap) {
-                break;
-            }
-            highest = gap.checked_sub(1);
-        }
+        let mut missing = packet.nacks.iter().copied().rev().peekable();
+        let highest = (base..=through).rev().find(|&seq| {
+            missing.next_if_eq(&seq).is_none()
+                && self.slots[slot(seq)]
+                    .as_ref()
+                    .is_none_or(|s| s.sent.is_some())
+        });
         let mut gaps = packet
             .nacks
             .iter()
@@ -330,10 +367,12 @@ impl SendWindow {
             let i = slot(seq);
             if gaps.next_if_eq(&seq).is_some() {
                 if let Some(sent) = &mut self.slots[i]
+                    && sent.phase == Phase::InFlight
                     && highest.is_some_and(|n| n >= sent.fast_from)
                 {
                     sent.nacks = sent.nacks.saturating_add(1);
                     if sent.nacks == 2 {
+                        self.fast_count += 1;
                         self.enqueue(FAST, seq);
                     }
                 }
@@ -342,11 +381,23 @@ impl SendWindow {
             let Some(sent) = &self.slots[i] else {
                 continue;
             };
+            let Some(stamp) = sent.sent else {
+                // Local queue admission is not evidence of transmission.
+                continue;
+            };
+            let phase = sent.phase;
             if sent.nacks >= 2 {
-                self.unlink(FAST, seq);
-                self.fast_recovery &= self.order[FAST].head.is_some();
+                self.fast_count -= 1;
+                if phase == Phase::InFlight {
+                    self.unlink(FAST, seq);
+                }
+                self.fast_recovery &= self.fast_count != 0;
             }
-            self.unlink(SENT, seq);
+            match phase {
+                Phase::InFlight => self.unlink(SENT, seq),
+                Phase::Retry => self.unlink(LOCAL, seq),
+                Phase::Pending => {}
+            }
             let sent = self.slots[i].take().unwrap();
             // Late ACKs still free their slots. They must not inflate
             // the rate learned by a replacement path.
@@ -354,7 +405,7 @@ impl SendWindow {
                 self.delivered += super::pacing::cost(sent.message.data.len());
             }
             if sent.retries == 0 {
-                sample = Some(now.saturating_duration_since(sent.sent));
+                sample = Some(now.saturating_duration_since(stamp));
             }
             self.count -= 1;
             self.credits += 1;
@@ -383,24 +434,23 @@ impl SendWindow {
 
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let pause = self.pause.filter(|&until| until > now);
-        if self.empty() {
-            return pause;
+        if self.order[LOCAL].head.is_some() || self.order[FAST].head.is_some() {
+            return Some(pause.unwrap_or(now));
         }
-        let due = if self.order[FAST].head.is_none() {
-            let seq = self.order[SENT].head.unwrap();
-            let packet = self.slots[slot(seq)].as_ref().unwrap();
-            let sent = packet.sent;
-            let delay = self
-                .recovery
-                .filter(|&(at, _)| sent < at)
-                .map_or(self.rto, |(_, rto)| rto);
-            let due = sent + delay;
-            self.probe
-                .filter(|&(tail, _)| tail == seq && packet.nacks == 0)
-                .map_or(due, |(_, until)| due.max(until))
-        } else {
-            now
+        let Some(seq) = self.order[SENT].head else {
+            return pause;
         };
+        let packet = self.slots[slot(seq)].as_ref().unwrap();
+        let sent = packet.sent.expect("in flight");
+        let delay = self
+            .recovery
+            .filter(|&(at, _)| sent < at)
+            .map_or(self.rto, |(_, rto)| rto);
+        let due = sent + delay;
+        let due = self
+            .probe
+            .filter(|&(tail, _)| tail == seq && packet.nacks == 0)
+            .map_or(due, |(_, until)| due.max(until));
         Some(pause.map_or(due, |until| until.max(due)))
     }
 
@@ -416,7 +466,7 @@ impl SendWindow {
             && (self.base..self.next).all(|seq| {
                 self.slots[slot(seq)]
                     .as_ref()
-                    .is_some_and(|s| s.retries == 0 && s.nacks == 0)
+                    .is_some_and(|s| s.phase == Phase::InFlight && s.retries == 0 && s.nacks == 0)
             })
     }
 
@@ -424,30 +474,111 @@ impl SendWindow {
         self.probe = Some((self.base, now + self.rto));
     }
 
-    pub fn repair(&self, now: Instant) -> Option<(usize, Instant, bool)> {
-        let seq = self.order[FAST].head.or(self.order[SENT].head)?;
+    fn due_repair(&self, now: Instant) -> Option<u32> {
+        let seq = self.order[LOCAL]
+            .head
+            .or(self.order[FAST].head)
+            .or(self.order[SENT].head)?;
         let sent = self.slots[slot(seq)].as_ref().unwrap();
-        (seq != 0 && self.deadline(now)? <= now).then_some((
-            sent.message.data.len(),
-            sent.sent,
-            self.order[FAST].head.is_some(),
-        ))
+        (sent.sent.is_some() && self.deadline(now)? <= now).then_some(seq)
     }
 
+    pub fn repair(&self, now: Instant) -> Option<(usize, Instant, bool)> {
+        let seq = self.due_repair(now)?;
+        let sent = self.slots[slot(seq)].as_ref().unwrap();
+        (seq != 0).then_some((sent.message.data.len(), sent.sent?, sent.nacks >= 2))
+    }
+
+    #[cfg(test)]
     pub fn retransmit(&mut self, now: Instant) -> Result<Option<Outbound>> {
-        if self.empty() || self.deadline(now).is_none_or(|when| when > now) {
+        Ok(self.retransmit_pending(now)?.map(|(seq, message)| {
+            self.complete(seq, Some(now));
+            message
+        }))
+    }
+
+    /// A first transmission refused locally still owns its sequence and bytes.
+    /// Peek until the caller has a live path and a dispatch permit.
+    pub fn retry_pending(&self, now: Instant) -> Option<(u32, Outbound)> {
+        let seq = self.order[LOCAL].head?;
+        let packet = self.slots[slot(seq)].as_ref().unwrap();
+        (packet.sent.is_none() && self.pause.is_none_or(|until| until <= now))
+            .then(|| (seq, packet.message.clone()))
+    }
+
+    pub fn requeue(&mut self, seq: u32) {
+        debug_assert_eq!(self.order[LOCAL].head, Some(seq));
+        self.unlink(LOCAL, seq);
+        self.slots[slot(seq)].as_mut().unwrap().phase = Phase::Pending;
+    }
+
+    pub fn retransmit_pending(&mut self, now: Instant) -> Result<Option<(u32, Outbound)>> {
+        let Some(seq) = self.due_repair(now) else {
             return Ok(None);
-        }
-        let fast = self.order[FAST].head;
-        let seq = fast.or(self.order[SENT].head).unwrap();
+        };
         let sent = self.slots[slot(seq)].as_ref().unwrap();
         if sent.retries == 10 {
             return Err(Error::Timeout);
         }
+        if sent.phase == Phase::Retry {
+            self.requeue(seq);
+        } else {
+            if sent.nacks >= 2 {
+                self.unlink(FAST, seq);
+            }
+            self.unlink(SENT, seq);
+            self.slots[slot(seq)].as_mut().unwrap().phase = Phase::Pending;
+        }
+        Ok(Some((
+            seq,
+            self.slots[slot(seq)].as_ref().unwrap().message.clone(),
+        )))
+    }
+
+    pub fn cancel_flag(&mut self, seq: u32) -> Arc<AtomicBool> {
+        let packet = self.slots[slot(seq)].as_mut().unwrap();
+        debug_assert!(packet.phase == Phase::Pending && packet.sent.is_some());
+        packet
+            .cancel
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone()
+    }
+
+    /// Completions are ordered per link. A late ACK can have freed the
+    /// pending repair and even allowed its ring slot to be reused.
+    pub fn complete(&mut self, seq: u32, sent: Option<Instant>) -> bool {
+        if seq < self.base || seq >= self.next {
+            return false;
+        }
+        let Some(packet) = self.slots[slot(seq)].as_mut() else {
+            return false;
+        };
+        if packet.phase != Phase::Pending {
+            return false;
+        }
+        packet.cancel = None;
+        let Some(now) = sent else {
+            packet.phase = Phase::Retry;
+            self.enqueue(LOCAL, seq);
+            return true;
+        };
+        packet.phase = Phase::InFlight;
+        if let Some(previous) = packet.sent.replace(now) {
+            let fast = packet.nacks >= 2;
+            packet.retries += 1;
+            packet.nacks = 0;
+            packet.fast_from = self.next;
+            self.repaired(now, previous, fast);
+        }
+        self.enqueue(SENT, seq);
+        true
+    }
+
+    fn repaired(&mut self, now: Instant, previous: Instant, fast: bool) {
         // Keep the old deadlines for the rest of this flight. Back off
         // once for its loss, even when packets were sent slightly apart.
-        let timeout = fast.is_none() && self.recovery.is_none_or(|(at, _)| sent.sent >= at);
-        if timeout || fast.is_some() && !self.fast_recovery {
+        let timeout = !fast && self.recovery.is_none_or(|(at, _)| previous >= at);
+        if timeout || fast && !self.fast_recovery {
             self.threshold = (self.window / 2).max(3);
             self.window = if timeout { 3 } else { self.threshold };
             self.credits = 0;
@@ -456,17 +587,140 @@ impl SendWindow {
             self.recovery = Some((now, self.rto));
             self.rto = (self.rto * 2).min(Duration::from_secs(45));
         }
-        if fast.is_some() {
-            self.unlink(FAST, seq);
+        if fast {
+            self.fast_count -= 1;
+            self.fast_recovery = self.fast_count != 0;
         }
-        self.fast_recovery = self.order[FAST].head.is_some();
-        self.unlink(SENT, seq);
-        self.enqueue(SENT, seq);
-        let sent = self.slots[slot(seq)].as_mut().unwrap();
-        sent.retries += 1;
-        sent.nacks = 0;
-        sent.fast_from = self.next;
-        sent.sent = now;
-        Ok(Some(sent.message.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message() -> Outbound {
+        Outbound {
+            peer: crate::DestHash::new([1; 32]),
+            data: bytes::Bytes::from_static(b"payload"),
+            _charge: Arc::new(
+                Budget::new(64)
+                    .unwrap()
+                    .charge(Class::Streams, 4096)
+                    .unwrap(),
+            ),
+        }
+    }
+
+    fn ack(seq: u32) -> Packet {
+        Packet {
+            ack: Some(seq),
+            ..Packet::default()
+        }
+    }
+
+    #[test]
+    fn queued_data_cannot_be_acked_or_expire_before_dispatch() {
+        let mut tx = SendWindow::new();
+        let start = Instant::now();
+        let sent = start + tx.rto * 3;
+        let seq = tx.remember_pending(message(), false);
+        tx.acknowledge(&ack(seq), sent).unwrap();
+        assert!(!tx.empty());
+        assert_eq!(tx.deadline(sent), None);
+        assert!(tx.retransmit_pending(sent).unwrap().is_none());
+        assert!(tx.complete(seq, Some(sent)));
+        assert_eq!(tx.deadline(sent), Some(sent + tx.rto));
+        let rtt = Duration::from_millis(32);
+        tx.acknowledge(&ack(seq), sent + rtt).unwrap();
+        assert_eq!(tx.smoothed, Some(rtt));
+        assert!(tx.empty());
+    }
+
+    #[test]
+    fn a_local_retry_preserves_sequence_and_waits_for_resume() {
+        let mut tx = SendWindow::new();
+        let now = Instant::now();
+        let original = message();
+        let seq = tx.remember_pending(original.clone(), false);
+        assert!(tx.complete(seq, None));
+        tx.acknowledge(
+            &Packet {
+                delay: Some(60_000),
+                ..Packet::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(tx.retry_pending(now).is_none());
+        let at = now + Duration::from_secs(60);
+        assert_eq!(tx.deadline(now), Some(at));
+        assert!(tx.retransmit_pending(at).unwrap().is_none());
+        let (retry, item) = tx.retry_pending(at).unwrap();
+        assert_eq!(retry, seq);
+        assert!(Arc::ptr_eq(&original._charge, &item._charge));
+        tx.requeue(seq);
+        assert_eq!(tx.deadline(at), None);
+        assert!(tx.complete(seq, Some(at)));
+        assert_eq!(tx.slots[slot(seq)].as_ref().unwrap().retries, 0);
+    }
+
+    #[test]
+    fn refused_repairs_cost_no_backoff_and_late_acks_cancel_pending_repairs() {
+        let mut tx = SendWindow::new();
+        let initial = tx.rto;
+        let now = Instant::now();
+        tx.remember(message(), now, false);
+        let due = now + initial;
+        for _ in 0..12 {
+            let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
+            assert_eq!(tx.deadline(due), None);
+            assert!(tx.complete(seq, None));
+            assert_eq!(tx.window, 10);
+            assert_eq!(tx.rto, initial);
+        }
+        let (seq, _) = tx.retransmit_pending(due).unwrap().unwrap();
+        let cancelled = tx.cancel_flag(seq);
+        tx.acknowledge(&ack(seq), due).unwrap();
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(!tx.complete(seq, Some(due)));
+        assert!(tx.empty());
+        let item = message();
+        for n in 1..WINDOW as u32 {
+            tx.remember(item.clone(), due, false);
+            tx.acknowledge(&ack(n), due).unwrap();
+        }
+        let next = tx.remember_pending(item, false);
+        assert_eq!(slot(next), slot(seq));
+        assert!(!tx.complete(seq, None));
+        assert!(tx.complete(next, Some(due)));
+    }
+
+    #[test]
+    fn queued_fast_repairs_share_one_cut_and_ignore_repeated_nacks() {
+        let mut tx = SendWindow::new();
+        let now = Instant::now();
+        for _ in 0..3 {
+            tx.remember(message(), now, false);
+        }
+        let report = Packet {
+            nacks: vec![0, 1],
+            ..ack(2)
+        };
+        tx.acknowledge(&report, now).unwrap();
+        tx.acknowledge(&report, now).unwrap();
+        let window = tx.window;
+        for seq in 0..2 {
+            assert_eq!(tx.retransmit_pending(now).unwrap().unwrap().0, seq);
+        }
+        tx.acknowledge(&report, now).unwrap();
+        assert_eq!(tx.deadline(now), None);
+        assert_eq!(tx.window, window);
+        assert!(tx.complete(0, None));
+        assert!(tx.complete(1, Some(now)));
+        assert_eq!(tx.retransmit_pending(now).unwrap().unwrap().0, 0);
+        assert!(tx.complete(0, Some(now)));
+        assert_eq!(tx.window, window / 2);
+        assert_eq!(tx.fast_count, 0);
+        assert_eq!(tx.deadline(now), Some(now + tx.rto));
     }
 }

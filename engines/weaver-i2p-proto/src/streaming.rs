@@ -23,6 +23,15 @@ pub const MAX_PACKET: usize = 4096;
 pub const MAX_DATA: usize = MAX_PACKET + 128;
 pub const MTU: usize = 1812;
 const HEADER: usize = 22;
+// Gzip header, one stored DEFLATE block header, CRC and original length.
+const GZIP_OVERHEAD: usize = 10 + 5 + 8;
+
+/// Encoded I2NP Data payload length for an ordinary Streaming segment,
+/// including the length prefix. Only the optional delay accompanies data.
+pub fn data_size(payload: usize, delay: bool) -> usize {
+    payload + HEADER + usize::from(delay) * size_of::<u16>() + GZIP_OVERHEAD + size_of::<u32>()
+}
+
 const SYN: u16 = 1;
 const CLOSE: u16 = 2;
 const RESET: u16 = 4;
@@ -408,8 +417,9 @@ impl Local {
         let mut crc = Crc::new();
         crc.update(&packet);
         let n = packet.len() as u16;
-        let mut data = Vec::with_capacity(27 + packet.len());
-        data.extend((u32::from(n) + 23).to_be_bytes());
+        let gzip_len = GZIP_OVERHEAD + packet.len();
+        let mut data = Vec::with_capacity(size_of::<u32>() + gzip_len);
+        data.extend((gzip_len as u32).to_be_bytes());
         data.extend([31, 139, 8, 0]);
         data.extend(from.to_be_bytes());
         data.extend(to.to_be_bytes());

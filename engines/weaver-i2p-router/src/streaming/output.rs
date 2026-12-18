@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Drain ready streams, encode admitted packets and service rejected opens.
+use super::*;
+use flow::Expiry;
+use scheduler::Decision;
+
+impl Streams {
+    /// Route-less loopback acknowledges local dispatch synchronously.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn output(&mut self, env: &impl Env) -> Result<Option<Outbound>> {
+        self.output_observed(env, |_| {}).await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn output_observed(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+    ) -> Result<Option<Outbound>> {
+        Ok(self
+            .output_inner(env, on_resend, |_| None)
+            .await?
+            .map(|(item, _)| item))
+    }
+
+    pub(crate) async fn output_routed<'a>(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+        outbound: &[crate::tunnels::TunnelId],
+        wall: u32,
+        leases: impl Fn(DestHash) -> &'a [weaver_i2p_proto::lease::Lease],
+    ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
+        self.output_inner(env, on_resend, |peer| {
+            Some(scheduler::Routes {
+                local: outbound,
+                remote: leases(peer),
+                wall,
+            })
+        })
+        .await
+    }
+
+    /// Drain until None before waiting for ready() or next_deadline().
+    async fn output_inner<'a>(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+        routes: impl Fn(DestHash) -> Option<scheduler::Routes<'a>>,
+    ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
+        self.active()?;
+        self.drain_receipts();
+        let now = env.now();
+        while let Some(id) = self.timers.fire(now) {
+            self.ready.push(id);
+        }
+
+        while let Some(id) = self.scheduler.next(&self.ready) {
+            let Some(flow) = self.flows.get_mut(&id) else {
+                continue;
+            };
+            if let Some(expiry) = flow.expiry(now) {
+                match expiry {
+                    Expiry::Reject => self.reject(id),
+                    Expiry::Remove(error) => self.remove(id, error),
+                }
+                continue;
+            }
+            let decision = self
+                .scheduler
+                .decide(flow, &mut self.pacing, &routes, now, &self.ready);
+            match decision {
+                Ok(Decision::Wait(at)) => {
+                    self.timers.cancel(flow.timer);
+                    if let Some(at) = at {
+                        self.timers.set(&mut flow.timer, at, id);
+                    }
+                }
+                Ok(Decision::Repeat(message, dispatch, repair)) => {
+                    if repair {
+                        on_resend(message.data.len());
+                    }
+                    self.ready.push(id);
+                    return Ok(Some((message, dispatch)));
+                }
+                Ok(Decision::Fresh(out, dispatch)) => {
+                    if let Some(message) = self.finish(id, out, now, dispatch.is_some()).await? {
+                        return Ok(Some((message, dispatch)));
+                    }
+                }
+                Err(Error::Timeout) => {
+                    self.remove(id, Some(ErrorKind::TimedOut));
+                    self.ready.notify.notify_one();
+                }
+                Err(_) => self.remove(id, Some(ErrorKind::InvalidData)),
+            }
+        }
+        Ok(self.next_reset().await.map(|message| (message, None)))
+    }
+
+    // Only the address owner creates packets. Clones share the same wire
+    // bytes and can only make the slot count conservative. Never wait here
+    // for memory that processing an incoming ACK would release.
+    fn transient_charge(&self) -> Result<Arc<Charge>> {
+        if Arc::strong_count(&self.transient) <= TRANSIENT_SLOTS {
+            return Ok(self.transient.clone());
+        }
+        Ok(Arc::new(self.budget.charge(Class::Control, ACK_BYTES)?))
+    }
+
+    async fn finish(
+        &mut self,
+        id: u32,
+        out: Prepared,
+        now: Instant,
+        pending: bool,
+    ) -> Result<Option<Outbound>> {
+        let flow = &self.flows[&id];
+        // Reschedule before awaiting signatures. If cancelled, the
+        // original data and sequence number still belong to the stream.
+        self.ready.push(id);
+        let signed = out.packet.syn || out.packet.close;
+        let close = out.packet.close;
+        let kind = out.kind;
+        let peer = flow.peer;
+        let (from, to) = (flow.from, flow.to);
+        let rto = flow.tx.rto.as_secs() as u8;
+        let message = if signed {
+            self.signed(peer, from, to, out.packet, rto, flow.signed.clone())
+                .await
+        } else {
+            let charge = match out.charge {
+                Some(charge) => charge,
+                None => self.transient_charge()?,
+            };
+            self.local
+                .encode(&out.packet, peer, from, to, rto)
+                .map(|data| Outbound {
+                    peer,
+                    data,
+                    _charge: charge,
+                })
+                .map_err(Error::Packet)
+        };
+        let Ok(message) = message else {
+            self.remove(id, Some(ErrorKind::InvalidData));
+            return Ok(None);
+        };
+        self.flows
+            .get_mut(&id)
+            .unwrap()
+            .commit(kind, message.clone(), now, close, pending);
+        Ok(Some(message))
+    }
+
+    async fn next_reset(&mut self) -> Option<Outbound> {
+        while let Some(reply) = self.rejects.front() {
+            let packet = Packet {
+                send_id: reply.remote,
+                reset: true,
+                ack: Some(0),
+                ..Packet::default()
+            };
+            let charge = self.transient_charge().ok()?;
+            let message = self
+                .signed(reply.peer, reply.from, reply.to, packet, 0, charge)
+                .await;
+            self.rejects.pop_front();
+            if let Ok(message) = message {
+                return Some(message);
+            }
+        }
+        None
+    }
+
+    async fn signed(
+        &self,
+        peer: DestHash,
+        from: u16,
+        to: u16,
+        packet: Packet,
+        rto: u8,
+        charge: Arc<Charge>,
+    ) -> Result<Outbound> {
+        let local = self.local.clone();
+        let data = self
+            .workers
+            .run_wait(self.generation, 8192, move || {
+                local.encode(&packet, peer, from, to, rto)
+            })
+            .await
+            .map_err(|_| Error::Worker)?
+            .value?;
+        Ok(Outbound {
+            peer,
+            data,
+            _charge: charge,
+        })
+    }
+}

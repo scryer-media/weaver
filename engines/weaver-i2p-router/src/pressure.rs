@@ -14,8 +14,9 @@ use crate::{
     recovery::tests::Fake,
     sim::{SimNet, Simulation},
     streaming::Streams,
-    tcp::{Limits, worker::Workers},
+    tcp::Limits,
     udp::data::{self, Data},
+    worker::Workers,
 };
 use bytes::Bytes;
 use std::{

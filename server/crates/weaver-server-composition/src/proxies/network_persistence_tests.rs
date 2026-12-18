@@ -940,6 +940,18 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     assert_eq!((stored.host.as_str(), stored.port), ("127.0.0.1", 7656));
 
     let archive = source.export_logical_backup().unwrap();
+    for name in [
+        "i2p_router_settings",
+        "i2p_bootstrap_source",
+        "i2p_bootstrap_file",
+        "i2p_bootstrap_signer",
+        "i2p_name",
+    ] {
+        assert!(archive.tables.contains_key(name), "{name}");
+    }
+    for name in ["i2p_router", "i2p_router_info", "i2p_router_history"] {
+        assert!(!archive.tables.contains_key(name), "{name}");
+    }
     let mut target = Database::open_in_memory().unwrap();
     target.set_encryption_key(source.encryption_key().unwrap().clone());
     target

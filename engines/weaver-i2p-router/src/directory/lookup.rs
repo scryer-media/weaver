@@ -10,7 +10,7 @@ use super::{
     AddressDirectory, Budget, Charge, Class, DestHash, Directory, Error, Generation,
     ROUTER_INFO_MAX, Result, RouterHash, Source, Verified,
 };
-use crate::tcp::{Link, worker::Workers};
+use crate::{tunnels::TunnelId, worker::Workers};
 use std::{
     collections::HashMap,
     marker::PhantomData,
@@ -18,7 +18,6 @@ use std::{
     sync::{Arc, Weak},
 };
 use weaver_i2p_proto::{
-    frame::Block,
     i2np::{Header, Message, MessageType},
     router_store,
     routing::MAX_RESULTS,
@@ -162,23 +161,14 @@ pub struct Peer {
     pub(crate) generation: Generation,
 }
 
-impl From<&Link> for Peer {
-    fn from(link: &Link) -> Self {
-        Self {
-            hash: link.peer(),
-            generation: link.generation(),
-        }
-    }
-}
-
 /// The outbound tunnel and replying gateway belong to this destination.
 /// The local inbound id may differ from the id the gateway sees.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Tunnels {
     pub owner: DestHash,
     pub generation: Generation,
-    pub outbound: NonZeroU32,
-    pub inbound: NonZeroU32,
+    pub outbound: TunnelId,
+    pub inbound: TunnelId,
     pub gateway: RouterHash,
     pub gateway_tunnel: NonZeroU32,
 }
@@ -206,23 +196,8 @@ enum Answer {
 }
 
 impl Directory {
-    /// Queue on the selected authenticated floodfill. The caller flushes the
-    /// link normally. A queue failure leaves no pending entry.
-    pub fn queue_lookup(
-        &mut self,
-        link: &mut Link,
-        local: RouterHash,
-        target: RouterHash,
-        id: u32,
-        now_ms: u64,
-    ) -> Result<Direct> {
-        let peer = Peer::from(&*link);
-        self.queue_on(peer, local, target, id, now_ms, |wire| {
-            link.queue(&[Block::I2np(&wire)])?;
-            Ok(())
-        })
-    }
-
+    /// Reserve the lookup before queueing it on the authenticated peer.
+    /// A queue failure leaves no pending entry.
     pub(crate) fn queue_on(
         &mut self,
         peer: Peer,
@@ -334,6 +309,7 @@ impl AddressDirectory {
         self.records.lookup.remove(&request.handle.token)
     }
 
+    #[cfg(test)]
     pub fn expire_lookups(&mut self, now_ms: u64) {
         self.records.lookup.expire(now_ms);
     }
@@ -382,7 +358,7 @@ impl Tunnel {
         &mut self,
         owner: DestHash,
         generation: Generation,
-        inbound: NonZeroU32,
+        inbound: TunnelId,
         wire: &[u8],
         now_ms: u64,
     ) -> Result<Reply<Self>> {

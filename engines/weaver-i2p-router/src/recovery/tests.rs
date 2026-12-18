@@ -14,6 +14,7 @@ use crate::{
     RouterNet, StoredHistory, StoredRouter,
     sim::{SimEnv, SimNet, Simulation},
 };
+use tokio::sync::oneshot;
 
 const NOW: u64 = 1_700_000_000;
 
@@ -22,6 +23,7 @@ struct Rows {
     id: Option<Identity>,
     unreadable: bool,
     fail_commit: bool,
+    pause_commit: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     fail_save: bool,
     commits: usize,
     saves: usize,
@@ -33,6 +35,16 @@ struct Rows {
 
 #[derive(Default)]
 pub(crate) struct Fake(Lock<Rows>);
+
+impl Fake {
+    pub(crate) fn pause_next_commit(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, started) = oneshot::channel();
+        let (release, wait) = oneshot::channel();
+        let mut rows = self.0.lock().unwrap();
+        assert!(rows.pause_commit.replace((entered, wait)).is_none());
+        (started, release)
+    }
+}
 
 fn page<T: Clone>(
     rows: &BTreeMap<RouterHash, T>,
@@ -65,6 +77,11 @@ impl RouterStore for Fake {
 
     fn commit_identity<'a>(&'a self, id: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
         Box::pin(async {
+            let pause = self.0.lock().unwrap().pause_commit.take();
+            if let Some((entered, wait)) = pause {
+                entered.send(()).unwrap();
+                wait.await.unwrap();
+            }
             let mut db = self.0.lock().unwrap();
             if db.fail_commit {
                 return Err(io::ErrorKind::StorageFull.into());

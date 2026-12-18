@@ -127,10 +127,7 @@ enum Ready {
 }
 
 pub struct Socket {
-    _slot: tokio::sync::OwnedSemaphorePermit,
-    socket: Option<Box<dyn Datagrams>>,
-    net: Arc<dyn crate::RouterNet>,
-    failures: u8,
+    socket: Option<(Box<dyn Datagrams>, tokio::sync::OwnedSemaphorePermit)>,
     shared: Arc<Shared>,
     limit: Limit,
     buffers: Box<[[u8; MAX]]>,
@@ -165,10 +162,7 @@ impl Socket {
         let Some(item) = bound else { return Ok(None) };
         let socket = route.take(item).map_err(|_| Error::Route)?;
         Ok(Some(Self {
-            _slot: slot,
-            socket: Some(socket),
-            net: tcp.net.clone(),
-            failures: 0,
+            socket: Some((socket, slot)),
             shared,
             limit,
             buffers: vec![[0; MAX]; BATCH].into_boxed_slice(),
@@ -248,17 +242,7 @@ impl Socket {
         batch: &[Outgoing<'_>],
         receive: bool,
     ) -> Result<Ready> {
-        if self.socket.is_none() {
-            let route = &self.shared.route;
-            route.check().map_err(|_| Error::Route)?;
-            let bound = route
-                .guard(async { Ok(self.net.udp(self.limit.family).await?) })
-                .await
-                .map_err(|_| Error::Socket)?
-                .ok_or(Error::Socket)?;
-            self.socket = Some(route.take(bound).map_err(|_| Error::Route)?);
-        }
-        let socket = self.socket.as_ref().ok_or(Error::Socket)?;
+        let (socket, _) = self.socket.as_ref().ok_or(Error::Socket)?;
         if (batch.is_empty() && !receive)
             || batch.len() > BATCH
             || batch.iter().any(|d| {
@@ -322,21 +306,15 @@ impl Socket {
                 }
             })
             .await;
-        if result.is_ok() {
-            self.failures = 0;
-        }
         result.map_err(|error| {
+            // The provider consumes destination refusals. An I/O error is
+            // final for this binding, including its family permit.
+            self.socket = None;
             if self.shared.route.check().is_err() {
-                self.socket = None;
                 Error::Route
             } else if matches!(error, tcp::Error::Address) {
                 Error::Send
             } else {
-                self.failures += 1;
-                if self.failures >= 3 {
-                    self.socket = None;
-                    self.failures = 0;
-                }
                 Error::Socket
             }
         })

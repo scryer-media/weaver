@@ -13,7 +13,9 @@ mod sources;
 mod tests;
 
 pub use settings::{Reachability, Settings};
-pub use sources::{Bootstrap, Name, Signer, SignerFields, SignerView, Source, SourceKind};
+pub use sources::{
+    Bootstrap, ListChange, Name, NameTarget, Signer, SignerFields, SignerView, Source, SourceKind,
+};
 
 use super::{
     StateError,
@@ -35,9 +37,17 @@ use weaver_i2p_router::{
 
 pub struct SqlRouterStore {
     db: StoreDatastore,
-    key: EncryptionKey,
-    writer: Mutex<()>,
+    key: Arc<EncryptionKey>,
+    writer: Arc<Writer>,
+    bound_generation: Option<u64>,
+}
+
+#[derive(Default)]
+struct Writer {
+    gate: Mutex<()>,
     generation: AtomicU64,
+    // An in-run directory clear cancels queued deltas without retiring the router.
+    revision: AtomicU64,
 }
 
 fn invalid() -> io::Error {
@@ -69,15 +79,35 @@ impl SqlRouterStore {
         }
         Ok(Self {
             db: datastore,
-            key: key.clone(),
-            writer: Mutex::new(()),
-            generation: AtomicU64::new(0),
+            key: Arc::new(key.clone()),
+            writer: Arc::new(Writer::default()),
+            bound_generation: None,
         })
     }
 
+    /// Bind once at router startup. A stopped router may create its final
+    /// checkpoint future after a reset has already completed.
+    pub fn for_generation(&self) -> Arc<dyn RouterStore> {
+        Arc::new(Self {
+            db: self.db.clone(),
+            key: self.key.clone(),
+            writer: self.writer.clone(),
+            bound_generation: Some(self.generation()),
+        })
+    }
+
+    fn generation(&self) -> u64 {
+        self.bound_generation
+            .unwrap_or_else(|| self.writer.generation.load(Ordering::Acquire))
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        generation == self.writer.generation.load(Ordering::Acquire)
+    }
+
     pub async fn reset_identity(&self) -> io::Result<()> {
-        let _guard = self.writer.lock().await;
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let _guard = self.writer.gate.lock().await;
+        self.writer.generation.fetch_add(1, Ordering::AcqRel);
         self.durable_identity_write("DELETE FROM i2p_router WHERE router_id = 1", Vec::new())
             .await
     }
@@ -93,14 +123,22 @@ impl SqlRouterStore {
 
 impl RouterStore for SqlRouterStore {
     fn load_identity(&self) -> BoxFuture<'_, Result<Option<Identity>, IdentityError>> {
-        Box::pin(self.read_identity())
+        let generation = self.generation();
+        Box::pin(async move {
+            // A view created during reset must wait for the durable delete.
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
+                return Err(io::Error::other("I2P identity was reset").into());
+            }
+            self.read_identity().await
+        })
     }
 
     fn commit_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, io::Result<()>> {
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = self.generation();
         Box::pin(async move {
-            let _guard = self.writer.lock().await;
-            if generation != self.generation.load(Ordering::Acquire) {
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
                 return Err(io::Error::other("I2P identity was reset"));
             }
             self.write_identity(identity).await
@@ -126,13 +164,15 @@ impl RouterStore for SqlRouterStore {
     fn save(&self, delta: Delta) -> BoxFuture<'_, io::Result<()>> {
         // Capture before polling: even a future queued behind a reset
         // must not reintroduce the state that was just cleared.
-        let generation = self.generation.load(Ordering::Acquire);
+        let generation = self.generation();
+        let revision = self.writer.revision.load(Ordering::Acquire);
         Box::pin(async move {
             if delta.is_empty() {
                 return Ok(());
             }
-            let _guard = self.writer.lock().await;
-            if generation != self.generation.load(Ordering::Acquire) {
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) || revision != self.writer.revision.load(Ordering::Acquire)
+            {
                 return Ok(());
             }
             self.save_delta(delta).await
@@ -140,10 +180,14 @@ impl RouterStore for SqlRouterStore {
     }
 
     fn prune(&self, prune: Prune) -> BoxFuture<'_, io::Result<bool>> {
+        let generation = self.generation();
         Box::pin(async move {
-            let _guard = self.writer.lock().await;
+            let _guard = self.writer.gate.lock().await;
+            if !self.current(generation) {
+                return Ok(false);
+            }
             if prune.routers_kept == 0 || prune.history_kept == 0 {
-                self.generation.fetch_add(1, Ordering::AcqRel);
+                self.writer.revision.fetch_add(1, Ordering::AcqRel);
             }
             self.prune_batch(prune).await
         })

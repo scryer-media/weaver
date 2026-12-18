@@ -19,17 +19,18 @@
 pub mod address;
 pub mod bootstrap;
 pub mod budget;
-pub mod directory;
+pub(crate) mod directory;
 pub mod driver;
 pub mod names;
-pub mod ports;
+pub(crate) mod ports;
 pub mod recovery;
 pub mod relay;
-pub mod streaming;
+pub(crate) mod streaming;
 pub mod tcp;
 pub(crate) mod timers;
 pub mod tunnels;
 pub mod udp;
+pub(crate) mod worker;
 
 #[cfg(not(test))]
 const NETWORK: u8 = 2;

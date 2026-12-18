@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Authenticated link input, nested tunnel messages and worker completions.
+use super::*;
+
+impl StateLoop {
+    fn build(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &impl Env,
+        port: &Port,
+        msg: &Message<'_>,
+        gateway: bool,
+    ) {
+        let bytes = msg.payload.len() + Header::Short.size();
+        let encrypted = msg.kind == MessageType::Garlic;
+        if self.links.builds < 16
+            && let Ok(job) = a.relay.prepare(env, &mut a.tunnels, port, msg, gateway)
+        {
+            self.links.builds += 1;
+            let tcp = a.tcp.clone();
+            self.links.jobs.push(Box::pin(async move {
+                let checked = job.await.ok();
+                let metrics = &tcp.shared.metrics;
+                if checked.is_some() {
+                    metrics.transit.received(bytes);
+                } else if encrypted {
+                    metrics.unclassified.discarded(bytes);
+                } else {
+                    metrics.transit.discarded(bytes);
+                }
+                Event::Build(checked)
+            }));
+        } else {
+            let metrics = &a.tcp.shared.metrics;
+            if encrypted {
+                metrics.unclassified.discarded(bytes);
+            } else {
+                metrics.transit.discarded(bytes);
+            }
+            a.tcp.shared.metrics.discard(msg.payload.len());
+        }
+    }
+
+    fn forward(&mut self, a: &mut Active<'_>, env: &mut impl Env, port: &Port, msg: &Message<'_>) {
+        if let Ok(builds) = a.relay.forward_data(env, port, msg) {
+            for wire in builds {
+                if let Ok(nested) = Message::parse(Header::Short, &wire, 4352) {
+                    self.build(a, env, port, &nested, true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut impl Env,
+        port: &Port,
+        wire: &[u8],
+        mut backlog: Option<&mut address::transport::Backlog>,
+    ) -> Result<()> {
+        let metrics = &a.tcp.shared.metrics;
+        let bytes = wire.len();
+        let Ok(msg) = Message::parse(Header::Short, wire, 65535) else {
+            metrics.unclassified.discarded(bytes);
+            return Ok(());
+        };
+        let ms = tcp::wall(env)?;
+        if weaver_i2p_proto::i2np::expired(msg.expiration_ms, ms) {
+            match msg.kind {
+                MessageType::DatabaseLookup
+                | MessageType::DatabaseStore
+                | MessageType::DatabaseSearchReply => metrics.direct_directory.discarded(bytes),
+                MessageType::VariableTunnelBuild
+                | MessageType::TunnelBuild
+                | MessageType::ShortTunnelBuild => a.tunnels.upkeep.discarded(bytes),
+                _ => metrics.unclassified.discarded(bytes),
+            }
+            return Ok(());
+        }
+        match msg.kind {
+            // Plan 190 §4.7. Directory contents, even a negative answer,
+            // must never be observable through a peer's lookup.
+            MessageType::DatabaseLookup => metrics.direct_directory.discarded(bytes),
+            MessageType::DatabaseStore | MessageType::DatabaseSearchReply => {
+                metrics.direct_directory.received(bytes);
+                let Some(key) = msg.payload.first_chunk::<32>() else {
+                    metrics.direct_directory.discarded(bytes);
+                    return Ok(());
+                };
+                let target = RouterHash::new(*key);
+                let peer = lookup::Peer {
+                    hash: port.peer(),
+                    generation: a.generation,
+                };
+                if let Some((request, _)) = self.lookups.get_mut(&target)
+                    && let Ok(reply) = request.reply(peer, a.hash(), wire, ms)
+                {
+                    let workers = a.owner.workers.clone();
+                    self.links.jobs.push(Box::pin(async move {
+                        Event::Lookup(target, bytes, reply.verify(&workers).await.ok())
+                    }));
+                } else {
+                    metrics.direct_directory.discarded(bytes);
+                }
+            }
+            MessageType::Garlic => self.build(a, env, port, &msg, true),
+            MessageType::VariableTunnelBuild | MessageType::TunnelBuild => {
+                self.build(a, env, port, &msg, false);
+            }
+            MessageType::ShortTunnelBuild => {
+                if matches!(
+                    a.tunnels
+                        .finish_observed(env, port, None, &msg, |owner, id, peer| {
+                            self.owners.changed(owner);
+                            if let Some(peer) = peer
+                                && let Some(paths) = self.owners.get_mut(&owner)
+                            {
+                                paths.refused(id, peer);
+                            }
+                        }),
+                    Err(tunnels::Error::Unknown)
+                ) {
+                    self.build(a, env, port, &msg, false);
+                }
+            }
+            MessageType::TunnelData => {
+                let Ok(mut body) = <[u8; 1028]>::try_from(msg.payload) else {
+                    metrics.unclassified.discarded(bytes);
+                    return Ok(());
+                };
+                let received =
+                    a.tunnels
+                        .receive_with(env, port, &mut body, |pool, owner, id, item, raw| {
+                            if let Some(paths) = self.owners.get_mut(&owner)
+                                && paths.received(id, &item, env.now())
+                            {
+                                pool.maintenance
+                                    .received(Header::Standard.size() + item.payload.len());
+                                return;
+                            }
+                            if matches!(
+                                pool.finish_observed(
+                                    env,
+                                    port,
+                                    Some(id),
+                                    &item,
+                                    |owner, build, peer| {
+                                        self.owners.changed(owner);
+                                        if let Some(peer) = peer
+                                            && let Some(paths) = self.owners.get_mut(&owner)
+                                        {
+                                            paths.refused(build, peer);
+                                        }
+                                    }
+                                ),
+                                Err(tunnels::Error::Unknown)
+                            ) && let Some(addr) =
+                                self.owners.get_mut(&owner).and_then(|s| s.address.as_mut())
+                            {
+                                let size = item.payload.len() + Header::Standard.size();
+                                let directory = matches!(
+                                    item.kind,
+                                    MessageType::DatabaseSearchReply
+                                        | MessageType::DatabaseStore
+                                        | MessageType::DeliveryStatus
+                                );
+                                if let Err(error) = addr.receive_packet(
+                                    env,
+                                    owner,
+                                    id,
+                                    item,
+                                    Some(raw),
+                                    backlog.as_deref_mut(),
+                                ) {
+                                    if directory {
+                                        a.counts.directory.discarded(size);
+                                    } else {
+                                        metrics.unclassified.discarded(size);
+                                    }
+                                    if matches!(error, address::Error::Busy) {
+                                        metrics.discard(size);
+                                    }
+                                }
+                            }
+                        });
+                if matches!(received, Err(tunnels::Error::Unknown)) {
+                    self.forward(a, env, port, &msg);
+                } else if received.is_err() {
+                    metrics.unclassified.discarded(bytes);
+                }
+            }
+            MessageType::TunnelGateway => {
+                self.forward(a, env, port, &msg);
+            }
+            MessageType::DeliveryStatus => {
+                if !matches!(a.relay.acknowledge(env, port, &msg), Ok(true)) {
+                    metrics.unclassified.discarded(bytes);
+                }
+            }
+            _ => metrics.unclassified.discarded(bytes),
+        }
+        Ok(())
+    }
+
+    pub(super) async fn event<E: Env + Clone + Sync>(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut E,
+        event: Event,
+    ) -> Result<()> {
+        let ms = tcp::wall(env)?;
+        match event {
+            Event::Open(target, result) => {
+                if target.is_none() {
+                    self.links.inbound -= 1
+                }
+                match *result {
+                    Ok(link) => {
+                        self.connected(a, link.peer(), env)?;
+                        let _ = self.links.install(a, link, env.clone());
+                    }
+                    Err(err) => {
+                        if let Some(peer) = target {
+                            self.links.connecting.remove(&peer);
+                            if !matches!(
+                                err,
+                                tcp::Error::Busy | tcp::Error::Budget(_) | tcp::Error::Worker
+                            ) {
+                                self.links.failed(peer, env.now());
+                                a.run
+                                    .observe(&a.directory, peer, UnixSeconds(ms / 1000), None)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Event::Closed(hash) => {
+                self.links.closed(hash, None);
+            }
+            Event::Read(peer, mut socket, input) => {
+                if let Some(port) = self.links.ports.get(&peer).cloned() {
+                    if let Some((frame, _credit)) = input {
+                        for block in frame.blocks() {
+                            self.turn.spend(env, 1).await;
+                            check(&a.caps, a.generation)?;
+                            match block {
+                                Block::I2np(wire) => {
+                                    self.receive(a, env, &port, wire, Some(&mut socket.backlog))?
+                                }
+                                Block::RouterInfo { record, .. } => {
+                                    self.links.verify(a, peer, record, ms)
+                                }
+                                _ => continue,
+                            }
+                            socket.last = env.now();
+                        }
+                    }
+                    self.links.resume(socket, env.clone());
+                }
+            }
+            Event::Build(checked) => {
+                self.links.builds -= 1;
+                if let Some(checked) = checked {
+                    let _ = a.relay.finish(env, &mut a.tunnels, *checked);
+                }
+            }
+            Event::Verified(bytes, ri) => {
+                self.links.checks -= 1;
+                if ri.is_none_or(|record| a.directory.direct(record).is_err()) {
+                    a.tcp.shared.metrics.direct_directory.discarded(bytes);
+                }
+            }
+            Event::Lookup(target, bytes, result) => {
+                let Some((request, _)) = self.lookups.remove(&target) else {
+                    a.tcp.shared.metrics.direct_directory.discarded(bytes);
+                    return Ok(());
+                };
+                let outcome = result
+                    .and_then(|reply| a.directory.finish_lookup(reply, a.generation, ms).ok());
+                if outcome.is_some() {
+                    self.unanswered_since = None;
+                }
+                match outcome {
+                    Some(lookup::Outcome::Referrals(peers)) => {
+                        for hash in peers {
+                            if hash != a.hash() && !a.directory.contains(&hash) {
+                                self.want(hash)
+                            }
+                        }
+                    }
+                    None => {
+                        a.tcp.shared.metrics.direct_directory.discarded(bytes);
+                        let _ = a.directory.cancel_lookup(&request);
+                    }
+                    _ => {}
+                }
+            }
+            Event::Seed(result) => {
+                self.seeding = false;
+                if a.import_seed(env, result).is_err() {
+                    check(&a.caps, a.generation)?;
+                    if a.retry.at.is_none() {
+                        a.retry.failed(env.now())
+                    }
+                } else if self.directory_stalled(env.now()) {
+                    // A valid import may contain only the same offline peers.
+                    a.retry.at = Some(env.now() + Duration::from_secs(300));
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -108,20 +108,10 @@ impl Handle {
     }
 }
 
-impl Reply<Tunnel> {
-    pub(crate) async fn verify_wait(self, workers: &Workers) -> Result<Checked<Tunnel>> {
-        self.verify_inner(workers, true).await
-    }
-}
-
 impl<H> Reply<H> {
     /// No directory borrow is held across this await. Cancellation of the
     /// request, route or address invalidates even an already computed result.
     pub async fn verify(self, workers: &Workers) -> Result<Checked<H>> {
-        self.verify_inner(workers, false).await
-    }
-
-    async fn verify_inner(self, workers: &Workers, wait: bool) -> Result<Checked<H>> {
         if self.token.upgrade().is_none() {
             return Err(Error::Unsolicited);
         }
@@ -140,14 +130,12 @@ impl<H> Reply<H> {
                         .and_then(|ri| ri.verify().map_err(|_| router_store::Error::InvalidRecord))
                         .map_err(|_| Error::Record)
                         .and_then(|ri| Verified::from_checked(ri, self.now_ms));
-                    Ok(verified.map(|record| (Answer::Record(record), self.charge)))
+                    verified.map(|record| (Answer::Record(record), self.charge))
                 };
-                let checked = if wait {
-                    workers.run_wait(self.generation, 256 * 1024, job).await
-                } else {
-                    workers.run(self.generation, 256 * 1024, job).await
-                }
-                .map_err(|_| Error::Worker)?;
+                let checked = workers
+                    .run(self.generation, 256 * 1024, job)
+                    .await
+                    .map_err(|_| Error::Worker)?;
                 if checked.generation != self.generation {
                     return Err(Error::Route);
                 }

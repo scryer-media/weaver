@@ -103,54 +103,11 @@ pub struct Diagnostics {
     pub bootstrap: BootstrapTotals,
     pub source_issues: Arc<[SourceIssue]>,
     pub maintenance_wakeups: u64,
+    /// Path selections that could not supply a complete set of eligible hops.
+    pub selection_misses: u64,
 }
 
 impl Active<'_> {
-    /// The owner waits on this deadline alongside sockets, address queues
-    /// and the capability watch. There is no short polling interval.
-    pub fn next_maintenance(&self) -> Option<Instant> {
-        self.maintenance_deadline(true)
-    }
-    pub(super) fn maintenance_deadline(&self, include_save: bool) -> Option<Instant> {
-        if check(&self.caps, self.generation).is_err() || self.relay.stopped() {
-            return None;
-        }
-        [
-            self.tunnels.next_expiry(),
-            self.relay.next_deadline(),
-            (!self.relay.draining()).then_some(self.retry.at).flatten(),
-            include_save.then(|| self.run.next_save()),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-
-    /// Called on a due timer. A failed source is retried by seed() only
-    /// after the backoff, using the caller's trusted signer list.
-    pub async fn maintain(&mut self, env: &mut impl Env, signers: &[Signer]) -> Result<()> {
-        check(&self.caps, self.generation)?;
-        let now = env.now();
-        if self.next_maintenance().is_none_or(|t| t > now) {
-            return Ok(());
-        }
-        self.progress.wakeups = self.progress.wakeups.saturating_add(1);
-        self.tunnels.expire(now);
-        self.relay.tick(&mut self.tunnels, now);
-        self.save_due(env).await?;
-        if self.relay.draining() {
-            return Ok(());
-        }
-        if self.retry.at.is_some_and(|at| at <= now) {
-            self.retry.at = None;
-            self.seed(env, signers).await?;
-        }
-        if self.relay.publication_due(now) {
-            self.publish_due(env).await?;
-        }
-        Ok(())
-    }
-
     /// Call after servicing due timers. A different address's tunnels
     /// cannot make this owner ready.
     pub fn diagnostics(&self, owner: Owner) -> Diagnostics {
@@ -212,6 +169,7 @@ impl Active<'_> {
             bootstrap: self.progress.seeds,
             source_issues: self.progress.issues.clone(),
             maintenance_wakeups: self.progress.wakeups,
+            selection_misses: self.progress.selection_misses,
         }
     }
 }

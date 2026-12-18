@@ -281,6 +281,7 @@ async fn network(
                     cursor.queue_next(&mut env,&mut link).unwrap();
                     link.flush().await;
                 }
+                out.sent(env.now());
             }
             batch=link.next(MessageType::TunnelData)=>{
                 for packet in batch{

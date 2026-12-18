@@ -30,6 +30,7 @@ pub mod socks5;
 #[path = "shared_ssh.rs"]
 mod ssh;
 pub mod transport;
+pub mod udp_batch;
 #[path = "shared_wireguard.rs"]
 pub mod wireguard;
 

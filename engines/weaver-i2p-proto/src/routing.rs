@@ -61,7 +61,7 @@ fn utc_date(seconds: u64) -> Result<[u8; 8], Error> {
 }
 
 /// SHA-256 of the original lookup hash followed by ASCII yyyyMMdd in UTC.
-pub fn routing_key(target: &[u8; 32], unix_seconds: u64) -> Result<[u8; 32], Error> {
+fn routing_key(target: &[u8; 32], unix_seconds: u64) -> Result<[u8; 32], Error> {
     let mut input = [0; 40];
     input[..32].copy_from_slice(target);
     input[32..].copy_from_slice(&utc_date(unix_seconds)?);

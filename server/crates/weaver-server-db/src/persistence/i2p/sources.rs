@@ -2,12 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use url::Url;
-use weaver_i2p_router::{SourceId, bootstrap, names};
+use weaver_i2p_router::{DestHash, SourceId, bootstrap, names};
 
 const MAX_ENTRIES: usize = 32;
-const MAX_NAMES: i64 = 1000;
 
 #[derive(Clone, Default)]
 pub struct Bootstrap {
@@ -53,7 +55,27 @@ pub struct Name {
     pub address: Vec<u8>,
 }
 
+/// A canonical key and the hash obtained when validating its destination.
+pub struct NameTarget {
+    pub name: String,
+    pub hash: DestHash,
+}
+
+/// A committed mutation. A bootstrap change reloads names on restart.
+pub enum ListChange {
+    Unchanged,
+    Bootstrap,
+    Names(Vec<(String, Option<DestHash>)>),
+}
+
 impl Source {
+    fn stored_kind(&self) -> &'static str {
+        match self.kind {
+            SourceKind::Https => "https",
+            SourceKind::File | SourceKind::Upload => "file",
+        }
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         let raw = self.location.as_str();
         if !(1..=2048).contains(&raw.len())
@@ -115,6 +137,70 @@ fn upload_digest(raw: &str) -> bool {
 }
 
 impl Bootstrap {
+    // Source order determines priority. Signers form a set and their
+    // acceptance timestamps must survive resubmission of the same keys.
+    async fn matches_saved(&self, tx: &mut SqlTx<'_>) -> SqlResult<bool> {
+        if self.sources.is_empty() && self.signers.is_empty() {
+            return Ok(tx
+                .fetch_optional(
+                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM i2p_bootstrap_source)
+                        OR EXISTS (SELECT 1 FROM i2p_bootstrap_signer)",
+                    &[],
+                )
+                .await?
+                .is_none());
+        }
+        let cap = [Arg::I64((MAX_ENTRIES + 1) as i64)];
+        let sources = tx.fetch_all(
+            "SELECT source_id, kind, location FROM i2p_bootstrap_source ORDER BY position LIMIT {}",
+            &cap,
+        ).await?;
+        if sources.len() != self.sources.len() {
+            return Ok(false);
+        }
+        for (row, source) in sources.iter().zip(&self.sources) {
+            if row.i64("source_id")? != i64::from(source.id.0)
+                || row.text("kind")? != source.stored_kind()
+                || row.text("location")? != source.location
+            {
+                return Ok(false);
+            }
+        }
+        if self.sources.iter().any(|s| s.kind == SourceKind::Upload)
+            && tx
+                .fetch_optional(
+                    "SELECT 1 FROM i2p_bootstrap_file WHERE source_id = 0 AND format_version = 1",
+                    &[],
+                )
+                .await?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        let signers = tx
+            .fetch_all(
+                "SELECT signer_id, certificate FROM i2p_bootstrap_signer LIMIT {}",
+                &cap,
+            )
+            .await?;
+        if signers.len() != self.signers.len() {
+            return Ok(false);
+        }
+        let keys: HashMap<_, _> = self
+            .signers
+            .iter()
+            .map(|key| (key.name.as_str(), key.modulus.as_slice()))
+            .collect();
+        for row in signers {
+            if keys.get(row.text("signer_id")?.as_str()).copied()
+                != Some(row.bytes("certificate")?.as_slice())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if self.sources.len() > MAX_ENTRIES || self.signers.len() > MAX_ENTRIES {
             return Err(invalid());
@@ -353,7 +439,9 @@ impl SqlRouterStore {
     /// Accept the new source list and listed name changes in one transaction.
     /// Existing names outside the list remain as the operator configured them.
     pub async fn accept_list(&self, accepted: &Bootstrap, entries: Vec<Name>) -> io::Result<()> {
-        self.accept_with_upload(accepted, entries, None).await
+        self.accept_with_upload(accepted, entries, None)
+            .await
+            .map(drop)
     }
 
     pub async fn accept_with_upload(
@@ -361,7 +449,7 @@ impl SqlRouterStore {
         accepted: &Bootstrap,
         entries: Vec<Name>,
         upload: Option<Vec<u8>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<ListChange> {
         accepted.validate()?;
         let file = match upload {
             Some(bytes) => {
@@ -395,24 +483,24 @@ impl SqlRouterStore {
             }
             None => None,
         };
-        if entries.len() > MAX_NAMES as usize {
+        if entries.len() > names::MAX_NAMES {
             return Err(invalid());
         }
-        let names = if entries.is_empty() {
-            Vec::new()
+        let (names, targets) = if entries.is_empty() {
+            (Vec::new(), HashMap::new())
         } else {
             tokio::task::spawn_blocking(move || {
-                let mut keys = HashSet::with_capacity(entries.len());
+                let mut keys = HashMap::with_capacity(entries.len());
                 let mut args = Vec::with_capacity(entries.len() * 2);
                 for entry in entries {
                     let name = names::normalize(&entry.name).map_err(|_| invalid())?;
-                    names::destination(&entry.address).map_err(|_| invalid())?;
-                    if !keys.insert(name.clone()) {
+                    let target = names::destination(&entry.address).map_err(|_| invalid())?;
+                    if keys.insert(name.clone(), target).is_some() {
                         return Err(invalid());
                     }
                     args.extend([Arg::Text(name), Arg::Bytes(entry.address)]);
                 }
-                Ok(args)
+                Ok((args, keys))
             })
             .await
             .map_err(|_| io::Error::other("I2P list validation failed"))??
@@ -420,14 +508,10 @@ impl SqlRouterStore {
         // At most 128 and 96 binds. Validate and encode before taking the writer gate.
         let mut sources = Vec::new();
         for (position, source) in accepted.sources.iter().enumerate() {
-            let kind = match source.kind {
-                SourceKind::Https => "https",
-                SourceKind::File | SourceKind::Upload => "file",
-            };
             sources.extend([
                 Arg::I64(source.id.0.into()),
                 Arg::I64(position as i64),
-                Arg::Text(kind.to_owned()),
+                Arg::Text(source.stored_kind().to_owned()),
                 Arg::Text(source.location.clone()),
             ]);
         }
@@ -439,7 +523,7 @@ impl SqlRouterStore {
                 Arg::I64(seconds(signer.added_at)?),
             ]);
         }
-        let data = Arc::new((sources, signers, names, file));
+        let data = Arc::new((sources, signers, names, targets, file, accepted.clone()));
         Sql::run_in_transaction(&self.db, "i2p_replace_bootstrap", move |tx| {
             let data = data.clone();
             Box::pin(async move {
@@ -452,11 +536,14 @@ impl SqlRouterStore {
                     )
                     .await?;
                 }
-                tx.execute("DELETE FROM i2p_bootstrap_file", &[]).await?;
-                tx.execute("DELETE FROM i2p_bootstrap_source", &[]).await?;
-                tx.execute("DELETE FROM i2p_bootstrap_signer", &[]).await?;
-                let (sources, signers, names, file) = data.as_ref();
-                if !sources.is_empty() {
+                let (sources, signers, names, targets, file, accepted) = data.as_ref();
+                let restart = !accepted.matches_saved(tx).await?;
+                if restart {
+                    tx.execute("DELETE FROM i2p_bootstrap_file", &[]).await?;
+                    tx.execute("DELETE FROM i2p_bootstrap_source", &[]).await?;
+                    tx.execute("DELETE FROM i2p_bootstrap_signer", &[]).await?;
+                }
+                if restart && !sources.is_empty() {
                     let values = std::iter::repeat_n("({}, {}, {}, {})", sources.len() / 4)
                         .collect::<Vec<_>>()
                         .join(",");
@@ -466,13 +553,13 @@ impl SqlRouterStore {
                     );
                     tx.execute(&sql, sources).await?;
                 }
-                if let Some(args) = file {
+                if restart && let Some(args) = file {
                     tx.execute(
                         "INSERT INTO i2p_bootstrap_file (source_id, format_version, su3) VALUES (0, 1, {})",
                         args,
                     ).await?;
                 }
-                if !signers.is_empty() {
+                if restart && !signers.is_empty() {
                     let values = std::iter::repeat_n("({}, {}, {})", signers.len() / 3)
                         .collect::<Vec<_>>()
                         .join(",");
@@ -482,6 +569,7 @@ impl SqlRouterStore {
                     );
                     tx.execute(&sql, signers).await?;
                 }
+                let mut edits = Vec::new();
                 if !names.is_empty() {
                     use crate::persistence::sql_runtime::max_rows_for_tx;
                     if matches!(tx, SqlTx::Postgres(_)) {
@@ -494,20 +582,38 @@ impl SqlRouterStore {
                             .join(",");
                         let sql = format!(
                             "INSERT INTO i2p_name (name, address) VALUES {values}
-                             ON CONFLICT (name) DO UPDATE SET address = excluded.address"
+                             ON CONFLICT (name) DO UPDATE SET address = excluded.address
+                             WHERE i2p_name.address <> excluded.address"
                         );
-                        tx.execute(&sql, batch).await?;
+                        if restart {
+                            tx.execute(&sql, batch).await?;
+                        } else {
+                            for row in tx.fetch_all(&format!("{sql} RETURNING name"), batch).await? {
+                                let name = row.text("name")?;
+                                let target = *targets.get(&name).ok_or_else(invalid)?;
+                                edits.push((name, Some(target)));
+                            }
+                        }
+                    }
+                    if !restart && edits.is_empty() {
+                        return Ok(ListChange::Unchanged);
                     }
                     let held = tx
                         .fetch_optional("SELECT COUNT(*) AS held FROM i2p_name", &[])
                         .await?
                         .ok_or_else(invalid)?
                         .i64("held")?;
-                    if held > MAX_NAMES {
+                    if held > names::MAX_NAMES as i64 {
                         return Err(invalid().into());
                     }
                 }
-                Ok(())
+                Ok(if restart {
+                    ListChange::Bootstrap
+                } else if edits.is_empty() {
+                    ListChange::Unchanged
+                } else {
+                    ListChange::Names(edits)
+                })
             })
         })
         .await
@@ -571,6 +677,27 @@ impl SqlRouterStore {
     }
 
     pub async fn names(&self, after: Option<&str>, limit: usize) -> io::Result<Page<Name>> {
+        self.name_page(after, limit, |entry, _| entry).await
+    }
+
+    pub async fn name_targets(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> io::Result<Page<NameTarget>> {
+        self.name_page(after, limit, |entry, hash| NameTarget {
+            name: entry.name,
+            hash,
+        })
+        .await
+    }
+
+    async fn name_page<T: Send + 'static>(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+        project: fn(Name, DestHash) -> T,
+    ) -> io::Result<Page<T>> {
         let limit = page_size(limit)?;
         let cursor = Self::name_cursor(after)?;
         let rows = Sql::fetch_all(
@@ -581,30 +708,40 @@ impl SqlRouterStore {
         .await
         .map_err(storage)?;
         let more = rows.len() > limit;
-        let rows = rows
-            .into_iter()
-            .take(limit)
-            .map(|row| {
-                let name = row.text("name").map_err(storage)?;
-                let address = row.bytes("address").map_err(storage)?;
-                if names::normalize(&name).map_err(|_| invalid())? != name {
-                    return Err(invalid());
-                }
-                names::destination(&address).map_err(|_| invalid())?;
-                Ok(Name { name, address })
-            })
-            .collect::<io::Result<_>>()?;
-        Ok(Page { rows, more })
+        if rows.is_empty() {
+            return Ok(Page {
+                rows: Vec::new(),
+                more,
+            });
+        }
+        tokio::task::spawn_blocking(move || {
+            let rows = rows
+                .into_iter()
+                .take(limit)
+                .map(|row| {
+                    let name = row.text("name").map_err(storage)?;
+                    let address = row.bytes("address").map_err(storage)?;
+                    if names::normalize(&name).map_err(|_| invalid())? != name {
+                        return Err(invalid());
+                    }
+                    let hash = names::destination(&address).map_err(|_| invalid())?;
+                    Ok(project(Name { name, address }, hash))
+                })
+                .collect::<io::Result<_>>()?;
+            Ok(Page { rows, more })
+        })
+        .await
+        .map_err(|_| io::Error::other("I2P name validation failed"))?
     }
 
-    pub async fn set_name(&self, entry: &Name) -> io::Result<()> {
+    pub async fn set_name(&self, entry: &Name) -> io::Result<ListChange> {
         let name = names::normalize(&entry.name).map_err(|_| invalid())?;
-        names::destination(&entry.address).map_err(|_| invalid())?;
+        let target = names::destination(&entry.address).map_err(|_| invalid())?;
         let args = Arc::new([
             Arg::Text(name.clone()),
             Arg::Bytes(entry.address.clone()),
-            Arg::Text(name),
-            Arg::I64(MAX_NAMES),
+            Arg::Text(name.clone()),
+            Arg::I64(names::MAX_NAMES as i64),
         ]);
         let affected = Sql::run_in_transaction(&self.db, "i2p_set_name", move |tx| {
             let args = args.clone();
@@ -612,6 +749,16 @@ impl SqlRouterStore {
                 if matches!(tx, SqlTx::Postgres(_)) {
                     tx.execute("LOCK TABLE i2p_name IN SHARE ROW EXCLUSIVE MODE", &[])
                         .await?;
+                }
+                if tx
+                    .fetch_optional(
+                        "SELECT 1 FROM i2p_name WHERE name = {} AND address = {}",
+                        &args[..2],
+                    )
+                    .await?
+                    .is_some()
+                {
+                    return Ok(None);
                 }
                 tx.execute(
                     "INSERT INTO i2p_name (name, address)
@@ -621,25 +768,31 @@ impl SqlRouterStore {
                     args.as_slice(),
                 )
                 .await
+                .map(Some)
             })
         })
         .await
         .map_err(storage)?;
-        if affected == 0 {
-            return Err(io::Error::other("I2P name table full"));
+        match affected {
+            None => Ok(ListChange::Unchanged),
+            Some(0) => Err(io::Error::other("I2P name table full")),
+            Some(_) => Ok(ListChange::Names(vec![(name, Some(target))])),
         }
-        Ok(())
     }
 
-    pub async fn remove_name(&self, name: &str) -> io::Result<()> {
+    pub async fn remove_name(&self, name: &str) -> io::Result<ListChange> {
         let key = names::normalize(name).map_err(|_| invalid())?;
-        Sql::execute(
+        let deleted = Sql::execute(
             self.db.write_exec(),
             "DELETE FROM i2p_name WHERE name = {}",
-            &[Arg::Text(key)],
+            &[Arg::Text(key.clone())],
         )
         .await
         .map_err(storage)?;
-        Ok(())
+        Ok(if deleted == 0 {
+            ListChange::Unchanged
+        } else {
+            ListChange::Names(vec![(key, None)])
+        })
     }
 }

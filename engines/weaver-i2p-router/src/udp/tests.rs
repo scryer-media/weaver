@@ -408,7 +408,7 @@ async fn introduced_hidden_peer_uses_smaller_suite_and_revoke_fences_queued_traf
 }
 
 #[tokio::test]
-async fn transient_datagram_errors_keep_the_route_and_repeated_failures_rebind_on_it() {
+async fn terminal_datagram_errors_release_the_binding_and_require_a_new_socket() {
     let sim = world();
     let a = Node::new(&sim, 1, 1280, false).await;
     let b = Node::new(&sim, 2, 1280, false).await;
@@ -421,14 +421,21 @@ async fn transient_datagram_errors_keep_the_route_and_repeated_failures_rebind_o
     a.net.fault.fail_send.store(true, Ordering::Relaxed);
     assert!(matches!(tx.send(&a.env, &[packet]).await, Err(Error::Send)));
     assert_eq!(a.tcp.sent_bytes(), 0);
-    for index in 1..=3 {
-        b.net.fault.fail_recv.store(true, Ordering::Relaxed);
-        assert!(matches!(
-            rx.receive(&b.env, |_, _| true).await,
-            Err(Error::Socket)
-        ));
-        assert_eq!(rx.socket.is_some(), index < 3);
-    }
+    assert!(matches!(
+        tx.send(&a.env, &[packet]).await,
+        Err(Error::Socket)
+    ));
+    b.net.fault.fail_recv.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        rx.receive(&b.env, |_, _| true).await,
+        Err(Error::Socket)
+    ));
+    assert_eq!(a.net.net.bindings().udp, 0);
+    assert_eq!(b.net.net.bindings().udp, 0);
+    let generation = tx.generation();
+    let mut tx = Socket::open(&a.tcp, Family::V4).await.unwrap().unwrap();
+    let mut rx = Socket::open(&b.tcp, Family::V4).await.unwrap().unwrap();
+    assert_eq!(tx.generation(), generation);
     let (read, write) = tokio::join!(biased; rx.receive(&b.env,|from,bytes|from==address(1) && bytes==packet.payload),tx.send(&a.env,std::slice::from_ref(&packet)));
     assert_eq!(write.unwrap(), 1);
     assert_eq!(read.unwrap(), 1);

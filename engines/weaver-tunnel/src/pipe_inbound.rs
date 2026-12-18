@@ -154,10 +154,10 @@ impl crate::i2p::I2pLeg for HopI2p {
         self.leg.session_state()
     }
     async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(destination.as_base64().to_owned()).await
+        self.hop.dial_i2p(self.leg.connect(destination)).await
     }
     async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(hash.b32_host()).await
+        self.hop.dial_i2p(self.leg.connect_hash(hash)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.hop.prepare().await.map_err(|error| match error {

@@ -34,6 +34,9 @@ impl Class {
 
 const SHARES: [usize; Class::ALL.len()] = [10, 25, 30, 10, 5, 10, 10];
 
+/// Enough to seal one address batch even if its packets hold all general control bytes.
+pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
+
 /// Byte counts for issued permits, excluding queued waiters. A refusal
 /// counts an unsuccessful request, including one retried after eviction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +64,8 @@ struct Pool {
     general: usize,
     permits: Arc<Semaphore>,
     reseed: Option<Arc<Semaphore>>,
-    lookups: Option<Arc<Semaphore>>,
+    // Control reserves worker scratch. Directory reserves direct lookups.
+    progress: Option<Arc<Semaphore>>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
@@ -147,13 +151,17 @@ impl Budget {
             SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
         // At maximum settings, recovery, TCP, two UDP hubs and controllers,
         // tunnel indices and the hidden build filter need just under 9 MiB.
-        // Leave 5 MiB for pending addresses and a save. Directory indices
+        // Leave 6 MiB for pending addresses, reserved stream control
+        // packets and a save. Directory indices
         // and imported wire records must still fit during a reseed.
         let mut extra = 0;
-        for (class, floor) in [(Class::Control, 14), (Class::Directory, 6)] {
+        for (class, floor) in [
+            (Class::Control, 15 * 1024 * 1024 + WORKER_SCRATCH),
+            (Class::Directory, 6 * 1024 * 1024),
+        ] {
             let i = class as usize;
             if reserve[i] != 0 {
-                let needed = (floor * 1024 * 1024 + reserve[i]).saturating_sub(limits[i]);
+                let needed = (floor + reserve[i]).saturating_sub(limits[i]);
                 limits[i] += needed;
                 extra += needed;
             }
@@ -167,18 +175,18 @@ impl Budget {
         Ok(Self {
             pools: std::array::from_fn(|i| {
                 let limit = limits[i];
-                let lookups = if reserve[i] != 0 && i == Class::Directory as usize {
-                    crate::directory::lookup::DIRECT_BYTES
-                } else {
-                    0
+                let progress = match Class::ALL[i] {
+                    Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
+                    Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
+                    _ => 0,
                 };
-                let general = limit - reserve[i] - lookups;
+                let general = limit - reserve[i] - progress;
                 Arc::new(Pool {
                     limit,
                     general,
                     permits: Arc::new(Semaphore::new(general)),
                     reseed: (reserve[i] != 0).then(|| Arc::new(Semaphore::new(reserve[i]))),
-                    lookups: (lookups != 0).then(|| Arc::new(Semaphore::new(lookups))),
+                    progress: (progress != 0).then(|| Arc::new(Semaphore::new(progress))),
                     issued: AtomicUsize::new(0),
                     high_water: AtomicUsize::new(0),
                     refusals: AtomicU64::new(0),
@@ -193,7 +201,7 @@ impl Budget {
         pool.limit
             - pool.permits.available_permits()
             - pool.reseed.as_ref().map_or(0, |p| p.available_permits())
-            - pool.lookups.as_ref().map_or(0, |p| p.available_permits())
+            - pool.progress.as_ref().map_or(0, |p| p.available_permits())
     }
 
     /// Total class capacity, including any private reservations.
@@ -238,9 +246,29 @@ impl Budget {
         self.pools[Class::Directory as usize].reseed.is_some()
     }
 
+    /// Prefer general bytes. When both pools are busy, join both FIFO
+    /// queues and release the unused reservation as soon as either wins.
+    pub(crate) async fn worker_scratch(&self, bytes: usize) -> Result<Charge, Error> {
+        let class = Class::Control;
+        let pool = &self.pools[class as usize];
+        if bytes <= WORKER_SCRATCH
+            && let Some(progress) = &pool.progress
+        {
+            tokio::select! {
+                biased;
+                charge = self.wait(class, bytes) => charge,
+                permit = progress.clone().acquire_many_owned(bytes as u32) => {
+                    permit.map(|p| pool.issued(p)).map_err(|_| pool.refused(class))
+                }
+            }
+        } else {
+            self.wait(class, bytes).await
+        }
+    }
+
     pub(crate) fn direct_lookup(&self, bytes: usize) -> Result<Charge, Error> {
         let pool = &self.pools[Class::Directory as usize];
-        if let Some(permits) = &pool.lookups
+        if let Some(permits) = &pool.progress
             && let Ok(count) = u32::try_from(bytes)
             && let Ok(permit) = permits.clone().try_acquire_many_owned(count)
         {

@@ -56,6 +56,8 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
                         .unwrap(),
                 );
                 assert!(budget.direct_lookup(1).is_err());
+            } else {
+                reserved.push(budget.worker_scratch(WORKER_SCRATCH).await.unwrap());
             }
             assert!(futures::poll!(&mut waiting).is_pending());
         }
@@ -77,6 +79,30 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
                 .all(|usage| usage.used == 0)
         );
     }
+}
+
+#[tokio::test]
+async fn scratch_prefers_general_and_wakes_on_either_pool_in_fifo_order() {
+    let budget = Budget::configured(64).unwrap();
+    let class = Class::Control;
+    let pool = &budget.pools[class as usize];
+    let general = budget.worker_scratch(WORKER_SCRATCH).await.unwrap();
+    assert!(Arc::ptr_eq(general.permit.semaphore(), &pool.permits));
+    let held = budget.charge(class, pool.general - WORKER_SCRATCH).unwrap();
+    let protected = budget.worker_scratch(WORKER_SCRATCH).await.unwrap();
+    let mut first = Box::pin(budget.worker_scratch(WORKER_SCRATCH));
+    let mut second = Box::pin(budget.worker_scratch(1));
+    assert!(futures::poll!(&mut first).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+    drop(protected);
+    assert!(futures::poll!(&mut second).is_pending());
+    let next = first.await.unwrap();
+    drop(general);
+    let last = second.await.unwrap();
+    assert!(Arc::ptr_eq(last.permit.semaphore(), &pool.permits));
+    drop((held, next, last));
+    assert_eq!(budget.used(class), 0);
+    assert_eq!(budget.snapshot().get(class).refusals, 0);
 }
 
 #[test]

@@ -24,12 +24,12 @@ impl MlKem {
         }
     }
 
-    pub fn generate(self) -> Result<MlKemKey, CryptoError> {
+    pub(crate) fn generate(self) -> Result<MlKemKey, CryptoError> {
         Ok(MlKemKey(kem::DecapsulationKey::generate(self.algorithm())?))
     }
 
     /// The provider checks the exact public key length before importing it.
-    pub fn encapsulate(
+    pub(crate) fn encapsulate(
         self,
         peer: &[u8],
     ) -> Result<(kem::Ciphertext<'static>, kem::SharedSecret), CryptoError> {
@@ -39,7 +39,7 @@ impl MlKem {
 }
 
 /// The private key and shared secrets stay in the provider's own containers.
-pub struct MlKemKey(kem::DecapsulationKey);
+pub(crate) struct MlKemKey(kem::DecapsulationKey);
 
 impl MlKemKey {
     pub fn public_key(&self) -> Result<kem::EncapsulationKeyBytes<'static>, CryptoError> {

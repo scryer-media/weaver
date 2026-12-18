@@ -17,6 +17,21 @@ pub trait Env: Send + 'static {
     /// The date, for what the protocol dates.
     fn wall(&self) -> SystemTime;
 
+    /// Unix milliseconds for I2NP and signed router records.
+    fn wall_millis(&self) -> Option<u64> {
+        self.wall()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()
+    }
+
+    /// Whole Unix seconds for leases and SSU2. NTCP2 rounds to nearest.
+    fn wall_seconds(&self) -> Option<u32> {
+        (self.wall_millis()? / 1000).try_into().ok()
+    }
+
     /// Fills `bytes` with randomness fit for keys.
     fn fill(&mut self, bytes: &mut [u8]);
 }

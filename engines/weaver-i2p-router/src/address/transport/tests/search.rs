@@ -330,10 +330,8 @@ async fn referrals_require_the_selected_source_tunnel_and_owner_and_stay_private
     assert!(f.next().is_none());
 }
 
-#[tokio::test]
-async fn invalid_signature_does_not_cancel_a_valid_sibling() {
-    let mut f = Fixture::new().await;
-    let keys = Keys::generate(&mut f.env).unwrap();
+fn signed_lease(env: &mut SimEnv) -> (DestHash, Vec<u8>) {
+    let keys = Keys::generate(env).unwrap();
     let lease = keys
         .sign(
             &[Lease {
@@ -345,18 +343,88 @@ async fn invalid_signature_does_not_cancel_a_valid_sibling() {
         )
         .unwrap();
     let wire = lease::store(&lease, None, 90, MS + 60_000).unwrap();
+    (keys.hash, wire)
+}
+
+#[tokio::test]
+async fn invalid_signature_does_not_cancel_a_valid_sibling() {
+    let mut f = Fixture::new().await;
+    let (target, wire) = signed_lease(&mut f.env);
     let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
-    let tags = f.launch(keys.hash);
+    let tags = f.launch(target);
     let mut invalid = store.payload.to_vec();
     *invalid.last_mut().unwrap() ^= 1;
     f.answer(tags[0], message(MessageType::DatabaseStore, &invalid))
         .unwrap();
     f.verified().await;
-    assert_eq!(f.addr.batches[&keys.hash].tags.len(), 2);
+    assert_eq!(f.addr.batches[&target].tags.len(), 2);
     f.answer(tags[1], store).unwrap();
     f.verified().await;
     assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
     assert!(f.addr.lookup_deadlines.is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_probe_retries_once_without_holding_worker_capacity() {
+    for recover in [true, false] {
+        let mut f = Fixture::new().await;
+        let source = f.dir.iter().next().unwrap().hash();
+        let peer = Hop::new(68);
+        let hash = peer.record.hash();
+        let body = peer.store();
+        let answer = message(MessageType::DatabaseStore, &body);
+        f.addr.resolver.suggest(source, hash, f.env.now() + ATTEMPT);
+        let class = Class::Control;
+        let budget = &f.addr.budget;
+        let mut pressure = Some(
+            budget
+                .charge(class, budget.limit(class) - budget.used(class))
+                .unwrap(),
+        );
+        for attempt in 0..2 {
+            let packet = f.next().unwrap();
+            assert!(matches!(packet.delivery, Delivery::Router(h) if h == source));
+            f.addr
+                .receive(&f.env, f.addr.owner(), f.inbound, answer)
+                .unwrap();
+            f.verified().await;
+            assert!(!packet.current(&f.addr, f.env.now()));
+            assert!(f.next().is_none());
+            if attempt == 0 {
+                assert_eq!(f.addr.resolver.deadline(), Some(f.env.now() + RETRY));
+                if recover {
+                    drop(pressure.take());
+                }
+                f.sim.advance(RETRY);
+                f.addr.expire(f.env.now()).unwrap();
+            }
+        }
+        assert!(f.addr.resolver.deadline().is_none());
+        assert_eq!(f.addr.resolver.key(&f.dir, hash, MS).is_some(), recover);
+        assert!(!f.dir.contains(&hash));
+    }
+}
+
+#[tokio::test]
+async fn lease_validation_releases_its_slot_under_control_pressure() {
+    let mut f = Fixture::new().await;
+    let (target, wire) = signed_lease(&mut f.env);
+    let store = Message::parse(Header::Standard, &wire, 8192).unwrap();
+    let tags = f.launch(target);
+    let budget = &f.addr.budget;
+    let class = Class::Control;
+    let pressure = budget
+        .charge(class, budget.limit(class) - budget.used(class))
+        .unwrap();
+    let before = budget.used(Class::Directory);
+    f.answer(tags[0], store).unwrap();
+    f.verified().await;
+    assert_eq!(f.addr.budget.used(Class::Directory), before);
+    assert_eq!(f.addr.batches[&target].tags, tags[1..]);
+    drop(pressure);
+    f.answer(tags[1], store).unwrap();
+    f.verified().await;
+    assert!(f.addr.lookups.is_empty() && f.addr.batches.is_empty());
 }
 
 #[tokio::test]
@@ -395,39 +463,86 @@ async fn probes_are_bounded_and_late_verification_cannot_install_a_record() {
 }
 
 #[tokio::test]
-async fn publication_burst_retries_only_the_last_set_when_the_clock_catches_up() {
+async fn full_packet_queues_allow_replacement_and_only_the_latest_publication() {
     let mut f = Fixture::new().await;
-    let send = |tunnel| {
-        Input::Leases(vec![Lease {
-            gateway: RouterHash::new([7; 32]),
-            tunnel,
-            expires: NOW + 600,
-        }])
-    };
-    for tunnel in 1..=18 {
-        f.addr.port.input.try_send(send(tunnel)).ok().unwrap();
-    }
-    for tunnel in 1..=18 {
-        if tunnel == 18 {
-            f.sim.advance(Duration::from_secs(1));
-            // Wake the pump after advancing the simulated clock.
-            f.addr.port.input.try_send(Input::Published).ok().unwrap();
-        }
-        poll_fn(|cx| f.addr.poll_ready(cx)).await;
-        let Some(Out::Store(wire)) = f.addr.queued.take() else {
-            panic!()
-        };
-        if tunnel == 17 {
-            assert!(wire.is_empty());
-            continue;
-        }
-        let record = lease::LeaseSet::parse(&wire)
-            .unwrap()
-            .verify(NOW + 1)
+    let owner = f.addr.owner();
+    let first = Hop::new(33).establish(&mut f.pool, &mut f.env, owner, None);
+    let last = Hop::new(34).establish(&mut f.pool, &mut f.env, owner, None);
+    f.addr
+        .attach(&f.pool, &f.env, &[first], &[f.outbound])
+        .unwrap();
+    poll_fn(|cx| f.addr.poll_ready(cx)).await;
+    assert!(matches!(f.addr.queued, Some(Out::Store(_, Some(_)))));
+
+    // Hold the signed result in the transport and fill both packet queues.
+    let mut pending = Vec::new();
+    for i in 0..PENDING {
+        let (reply, rx) = oneshot::channel();
+        f._address
+            .tx
+            .try_send(Command::Connect {
+                peer: DestHash::new([i as u8; 32]),
+                port: 1,
+                reply,
+            })
             .unwrap();
-        assert_eq!(record.leases().next().unwrap().tunnel, tunnel);
-        assert_eq!(record.published(), NOW + tunnel.min(17));
+        pending.push(rx);
     }
+    poll_fn(|cx| {
+        assert!(f.addr.poll_pump(cx).is_pending());
+        if f.addr.port.out.len() == PENDING {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    let fill = |port: &Port| {
+        while port.input.capacity() > 0 {
+            port.input
+                .try_send(Input::Lookup(port.owner, Err(Error::Unreachable)))
+                .unwrap();
+        }
+    };
+    fill(&f.addr.port);
+    // Paths cannot drain output until attach succeeds.
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[f.outbound])
+        .unwrap();
+    f.addr
+        .attach(&f.pool, &f.env, &[last], &[f.outbound])
+        .unwrap();
+    assert!(!f.addr.is_published());
+    assert!(f.next().is_none());
+    assert!(f.addr.published.is_none());
+    for _ in 0..PENDING {
+        assert!(matches!(f.addr.port.out.try_recv(), Ok(Out::Lookup(_))));
+    }
+    drop(pending);
+    f.addr.next(&f.pool, &mut f.dir, &mut f.env).await.unwrap();
+    let publication = f.addr.published.as_ref().unwrap();
+    let Out::Store(revision, Some(wire)) = &publication.attempt.item else {
+        panic!()
+    };
+    assert_eq!(*revision, f.addr.port.revision());
+    let record = lease::LeaseSet::parse(wire).unwrap().verify(NOW).unwrap();
+    let gateway = f.pool.gateway(last, owner, f.env.now()).unwrap();
+    assert_eq!(
+        record.leases().next().unwrap().tunnel,
+        gateway.tunnel.get().get()
+    );
+    let mut ack = [0; 12];
+    ack[..4].copy_from_slice(&publication.tokens[0].0.to_be_bytes());
+    fill(&f.addr.port);
+    f.addr
+        .receive(
+            &f.env,
+            owner,
+            last,
+            message(MessageType::DeliveryStatus, &ack),
+        )
+        .unwrap();
+    assert!(f.addr.is_published());
 }
 
 #[tokio::test]
@@ -547,6 +662,65 @@ async fn retries_use_fresh_credentials_and_skip_the_return_gateway() {
     assert_eq!(f.addr.port.input.capacity(), PENDING - 1);
 }
 
+fn packet(budget: &Budget, id: u32) -> Out {
+    let mut msg = message(MessageType::DeliveryStatus, &[0; 12]);
+    msg.id = id;
+    let packet = crate::address::sessions::Delivery {
+        receipt: None,
+        via: None,
+        peer: DestHash::new([0; 32]),
+        gateway: Lease {
+            gateway: RouterHash::new([45; 32]),
+            tunnel: 77,
+            expires: NOW + 30,
+        },
+        wire: crate::tunnels::Standard::encode(msg).unwrap(),
+    };
+    let charge = budget.charge(Class::Links, packet.wire.len()).unwrap();
+    Out::Packet(packet, charge)
+}
+
+#[tokio::test]
+async fn blocked_lookup_completions_share_turns_with_fresh_output() {
+    let mut f = Fixture::new().await;
+    let (output, rx) = mpsc::channel(4);
+    let (tx, mut input) = mpsc::channel(4);
+    let _pump_output = std::mem::replace(&mut f.addr.port.out, rx);
+    let _pump_input = std::mem::replace(&mut f.addr.port.input, tx);
+    let peers = [1, 2, 3, 4].map(|id| DestHash::new([id; 32]));
+    for (i, peer) in peers.iter().enumerate() {
+        output.try_send(packet(&f.addr.budget, i as u32)).unwrap();
+        f.addr
+            .port
+            .input
+            .try_send(Input::Lookup(f.addr.port.owner, Err(Error::Unreachable)))
+            .unwrap();
+        let mut attempt = Attempt::new(Out::Lookup(*peer), f.env.now());
+        attempt.until = f.env.now();
+        f.addr.ready.push_back(attempt);
+    }
+    // Failure to deliver one completion cannot park the whole address.
+    for id in 0..4 {
+        assert!(f.next().is_none());
+        assert_eq!(f.next().unwrap().wire.message().id, id);
+    }
+    assert!(f.addr.ready.is_empty());
+    assert_eq!(f.addr.retries.len(), 4);
+    assert_eq!(f.addr.deadline(), Some(f.env.now() + RETRY));
+    for _ in 0..4 {
+        input.try_recv().unwrap();
+    }
+    f.sim.advance(RETRY);
+    f.addr.expire(f.env.now()).unwrap();
+    for peer in peers {
+        assert!(f.next().is_none());
+        assert!(
+            matches!(input.try_recv(), Ok(Input::Lookup(target, Err(Error::Unreachable))) if target == peer)
+        );
+    }
+    assert!(f.addr.ready.is_empty() && f.addr.retries.is_empty());
+}
+
 #[tokio::test]
 async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
     let mut f = Fixture::new().await;
@@ -554,24 +728,7 @@ async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
     let _pump_output = std::mem::replace(&mut f.addr.port.out, rx);
     let baseline = f.addr.budget.used(Class::Links);
     for id in 1..=5 {
-        let mut msg = message(MessageType::DeliveryStatus, &[0; 12]);
-        msg.id = id;
-        let packet = crate::address::sessions::Delivery {
-            via: None,
-            peer: DestHash::new([0; 32]),
-            gateway: Lease {
-                gateway: RouterHash::new([45; 32]),
-                tunnel: 77,
-                expires: NOW + 30,
-            },
-            wire: crate::tunnels::Standard::encode(msg).unwrap(),
-        };
-        let charge = f
-            .addr
-            .budget
-            .charge(Class::Links, packet.wire.len())
-            .unwrap();
-        tx.try_send(Out::Packet(packet, charge)).unwrap();
+        tx.try_send(packet(&f.addr.budget, id)).unwrap();
     }
     for id in 1..=4 {
         let sent = f.next().unwrap();
@@ -627,6 +784,62 @@ async fn a_burst_spans_turns_and_retains_charges_across_a_path_gap() {
 }
 
 #[tokio::test]
+async fn paced_packets_do_not_move_to_an_uncharged_alternative() {
+    let mut f = Fixture::new().await;
+    let owner = f.addr.owner();
+    let other = Hop::new(32).establish(&mut f.pool, &mut f.env, owner, Some(f.inbound));
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[f.outbound, other])
+        .unwrap();
+    let path = crate::streaming::Path {
+        via: f.outbound,
+        lease: Lease {
+            gateway: RouterHash::new([45; 32]),
+            tunnel: 77,
+            expires: NOW + 600,
+        },
+    };
+    let packet = || crate::address::sessions::Delivery {
+        receipt: Some(crate::streaming::Dispatch::fixture(path).receipt),
+        via: Some(path.via),
+        peer: DestHash::new([0; 32]),
+        gateway: path.lease,
+        wire: crate::tunnels::Standard::encode(message(MessageType::DeliveryStatus, &[0; 12]))
+            .unwrap(),
+    };
+    f.addr.queued = Some(Out::Packet(
+        packet(),
+        f.addr.budget.charge(Class::Links, 1).unwrap(),
+    ));
+    let mut queued = f.next().unwrap();
+    queued
+        .route(&f.addr, &f.pool, f.env.now(), |_| false)
+        .unwrap();
+    assert!(queued.via == path.via);
+    f.addr.offer_paths(|id| id == other);
+    assert!(&**f.addr.port.outbound.borrow() == &[other]);
+    assert!(queued.current(&f.addr, f.env.now()));
+    f.addr.offer_paths(|_| true);
+    assert!(&**f.addr.port.outbound.borrow() == &[f.outbound, other]);
+    f.pool.remove(path.via);
+    f.addr
+        .attach(&f.pool, &f.env, &[f.inbound], &[other])
+        .unwrap();
+    assert!(!queued.current(&f.addr, f.env.now()));
+    assert!(
+        queued
+            .route(&f.addr, &f.pool, f.env.now(), |_| true)
+            .is_err()
+    );
+    f.addr.queued = Some(Out::Packet(
+        packet(),
+        f.addr.budget.charge(Class::Links, 1).unwrap(),
+    ));
+    assert!(f.next().is_none());
+    assert!(f.addr.queued.is_none());
+}
+
+#[tokio::test]
 async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
     let mut f = Fixture::new().await;
     let fallback = Hop::new(32).establish(&mut f.pool, &mut f.env, f.addr.owner(), Some(f.inbound));
@@ -646,6 +859,7 @@ async fn sticky_outbound_fails_over_and_address_expires_with_its_paths() {
             f.pool.remove(f.outbound);
         }
         let packet = crate::address::sessions::Delivery {
+            receipt: None,
             via,
             peer: DestHash::new([0; 32]),
             gateway: Lease {

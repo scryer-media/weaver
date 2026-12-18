@@ -12,7 +12,6 @@ pub(crate) mod record;
 #[cfg(test)]
 pub(crate) mod tests;
 mod traffic;
-pub mod worker;
 
 pub use handshake::{Accepted, Entropy, Incoming};
 pub use link::Link;
@@ -21,13 +20,14 @@ use crate::{
     Capabilities, Env, Generation, ROUTER_INFO_MAX, RouteKey, Routed, RouterHash, RouterNet,
     Stream,
     budget::{Budget, Charge, Class},
+    worker,
 };
 use bytes::Bytes;
 use std::{
     collections::{HashSet, VecDeque},
     future::Future,
     sync::{Arc, Mutex, atomic::Ordering},
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use traffic::Meter;
@@ -73,6 +73,16 @@ pub enum Error {
     Frame(#[from] frame::Error),
 }
 
+impl From<worker::Error> for Error {
+    fn from(error: worker::Error) -> Self {
+        match error {
+            worker::Error::Busy => Self::Busy,
+            worker::Error::Closed => Self::Worker,
+            worker::Error::Budget(error) => Self::Budget(error),
+        }
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e.kind())
@@ -109,11 +119,8 @@ impl Route {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        let caps = self.caps.borrow();
         if *self.retired.borrow()
-            || caps.generation != self.generation
-            || caps.route != Some(self.key)
-            || self.caps.has_changed().is_err()
+            || !Capabilities::current(&self.caps, self.generation, Some(self.key))
         {
             return Err(Error::Route);
         }
@@ -128,6 +135,14 @@ impl Route {
         Ok(item.value)
     }
 
+    pub(crate) async fn guard_job<T>(
+        &self,
+        job: impl Future<Output = std::result::Result<Routed<T>, worker::Error>>,
+    ) -> Result<T> {
+        let done = self.guard(async { Ok(job.await?) }).await?;
+        self.take(done)
+    }
+
     pub(crate) async fn guard<T>(&self, op: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let mut watch = self.caps.clone();
@@ -135,7 +150,7 @@ impl Route {
         tokio::select! {
             biased;
             _ = retired.wait_for(|closed| *closed) => Err(Error::Route),
-            _ = watch.wait_for(|c| c.generation != self.generation || c.route != Some(self.key)) => Err(Error::Route),
+            _ = watch.wait_for(|c| !c.permits(self.generation, Some(self.key))) => Err(Error::Route),
             result = op => {self.check()?; result}
         }
     }
@@ -241,13 +256,11 @@ impl Admission {
 }
 
 pub(crate) fn wall(env: &impl Env) -> Result<u64> {
-    env.wall()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Date)?
-        .as_millis()
-        .try_into()
-        .map_err(|_| Error::Date)
+    env.wall_millis().ok_or(Error::Date)
 }
+
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 fn seconds(env: &impl Env) -> Result<u32> {
     (wall(env)?.saturating_add(500) / 1000)
@@ -300,15 +313,14 @@ impl Tcp {
         let now = wall(env)?;
         let public = key.public_key().map_err(|_| Error::Identity)?;
         let wire = local.clone();
-        let result = route
-            .guard(workers.run(route.generation, 8192, move || {
+        let (hash, incoming) = route
+            .guard_job(workers.run(route.generation, 8192, move || -> Result<_> {
                 let ri = record::signed(&wire, network, now)?;
                 let hash = record::bind(&ri, &public, None)?;
                 let incoming = record::local(&ri, network, &snapshot)?;
                 Ok((hash, incoming))
             }))
-            .await?;
-        let (hash, incoming) = route.take(result)?;
+            .await??;
         let shared = Arc::new(Shared {
             udp_slots: Arc::new(Semaphore::new(4000)),
             udp_inbound: Arc::new(Semaphore::new(2000)),

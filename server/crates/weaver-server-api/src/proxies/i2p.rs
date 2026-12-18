@@ -50,6 +50,21 @@ async fn restart(ctx: &Context<'_>, runtime: &ProxyRuntime) -> Result<bool> {
     Ok(true)
 }
 
+async fn apply_list_change(
+    ctx: &Context<'_>,
+    runtime: &ProxyRuntime,
+    change: store::ListChange,
+) -> Result<bool> {
+    match change {
+        store::ListChange::Unchanged => Ok(true),
+        store::ListChange::Names(edits) if runtime.network.apply_i2p_names(&edits).await => {
+            Ok(true)
+        }
+        // A table inconsistent with durable storage must be rebuilt.
+        store::ListChange::Names(_) | store::ListChange::Bootstrap => restart(ctx, runtime).await,
+    }
+}
+
 async fn save_list(
     ctx: &Context<'_>,
     accepted: store::Bootstrap,
@@ -75,7 +90,8 @@ async fn save_list(
             .validate_i2p_settings(&settings)
             .map_err(rejected)?;
     }
-    db.accept_with_upload(&accepted, names, upload)
+    let change = db
+        .accept_with_upload(&accepted, names, upload)
         .await
         .map_err(|error| {
             if error.kind() == io::ErrorKind::InvalidData {
@@ -84,7 +100,7 @@ async fn save_list(
                 unavailable(error)
             }
         })?;
-    restart(ctx, &runtime).await
+    apply_list_change(ctx, &runtime, change).await
 }
 
 #[derive(Default)]
@@ -251,8 +267,8 @@ impl I2pMutation {
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = runtime.network.i2p_store().map_err(unavailable)?;
-        db.set_name(&entry).await.map_err(unavailable)?;
-        restart(ctx, &runtime).await
+        let change = db.set_name(&entry).await.map_err(unavailable)?;
+        apply_list_change(ctx, &runtime, change).await
     }
 
     #[graphql(name = "removeI2pName", guard = "AdminGuard")]
@@ -261,8 +277,8 @@ impl I2pMutation {
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = runtime.network.i2p_store().map_err(unavailable)?;
-        db.remove_name(&name).await.map_err(unavailable)?;
-        restart(ctx, &runtime).await
+        let change = db.remove_name(&name).await.map_err(unavailable)?;
+        apply_list_change(ctx, &runtime, change).await
     }
 
     #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]

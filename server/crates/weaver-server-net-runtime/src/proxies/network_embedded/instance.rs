@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! Start one generation on demand and retain the writer permit until shutdown.
+
+use super::{Instance, Running, router, storage_handle, unavailable};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::sync::watch;
+use weaver_i2p_router::{
+    Generation,
+    driver::{Configured, Reason, State},
+    names,
+};
+use weaver_server_db::persistence::i2p::{NameTarget, Settings};
+use weaver_tunnel::TunnelError;
+
+// A cancelled consumer may disappear while activation is inside the store.
+// Revoke the leg immediately. The driver retains the generation permit until
+// its in-flight work has ended, even if nobody receives its Control.
+struct Activation<'a>(Option<&'a router::Sockets>);
+
+impl Drop for Activation<'_> {
+    fn drop(&mut self) {
+        if let Some(sockets) = self.0.take() {
+            sockets.revoke();
+        }
+    }
+}
+
+impl Instance {
+    pub(super) async fn shutdown(&self) {
+        let _start = self.starting.lock().await;
+        let run = self.running.lock().expect("router run").take();
+        if let Some(mut run) = run
+            && let Some(control) = run.control.take()
+        {
+            match control.shutdown().await {
+                Ok(()) => self.checkpoint_failed.store(false, Ordering::Release),
+                Err(error) => {
+                    let state = State::failure(&error);
+                    *self.state.lock().expect("router state") = state;
+                    if state == State::RouteDown {
+                        tracing::debug!("I2P route revoked, retaining the last durable checkpoint");
+                    } else {
+                        self.checkpoint_failed.store(true, Ordering::Release);
+                        tracing::warn!("I2P router stopped without a final checkpoint");
+                    }
+                }
+            }
+        }
+    }
+
+    // Both the next demand and the exit watcher can notice a dead run.
+    // Inspect and remove it together so a late watcher cannot retire a
+    // healthy replacement. Dropping Running revokes its sockets and permit.
+    pub(super) fn live(&self) -> bool {
+        let mut slot = self.running.lock().expect("router run");
+        let Some(control) = slot.as_ref().and_then(|r| r.control.as_ref()) else {
+            return false;
+        };
+        if !control.is_finished() {
+            return true;
+        }
+        let state = control.diagnostics().borrow().state;
+        *self.state.lock().expect("router state") = match state {
+            State::Blocked(_) | State::RouteDown => state,
+            _ => State::Degraded,
+        };
+        if let Some(run) = slot.take()
+            && run.relay
+            && !self.stopped.load(Ordering::Acquire)
+        {
+            if let Some(endpoint) = run.sockets.next_endpoint() {
+                *self.observed.lock().expect("router endpoint") = Some(endpoint);
+            }
+            drop(run);
+            self.retry.notify_one();
+        }
+        false
+    }
+
+    pub(super) async fn ensure(self: &Arc<Self>, probing: bool) -> Result<(), TunnelError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        if self.live() {
+            return Ok(());
+        }
+        if probing {
+            return Err(unavailable());
+        }
+        let _start = self.starting.lock().await;
+        if self.live() {
+            return Ok(());
+        }
+        let run = self.start().await?;
+        let mut status = run.control.as_ref().expect("new router").diagnostics();
+        *self.running.lock().expect("router run") = Some(run);
+        let instance = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while status.changed().await.is_ok() {}
+            if let Some(instance) = instance.upgrade() {
+                instance.live();
+            }
+        });
+        Ok(())
+    }
+
+    pub(super) fn blocked(&self, reason: Reason) -> TunnelError {
+        *self.state.lock().expect("router state") = State::Blocked(reason);
+        unavailable()
+    }
+
+    async fn start(&self) -> Result<Running, TunnelError> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        static GENERATION: AtomicU64 = AtomicU64::new(1);
+        let permit = self
+            .gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| unavailable())?;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let permit = Arc::new(permit);
+        let r = &self.route;
+        *self.state.lock().expect("router state") = State::Connecting;
+        let storage = |_| self.blocked(Reason::Storage);
+        let store = storage_handle(&self.store, &r.db).map_err(storage)?;
+        let generation_store = store.for_generation();
+        let mut settings = store.settings().await.map_err(storage)?;
+        if settings
+            .dns_profile_id
+            .is_some_and(|id| id != i64::from(r.dns.load(Ordering::Acquire)))
+        {
+            return Err(self.blocked(Reason::InvalidSources));
+        }
+        store
+            .upgrade_route(&mut settings, r.legacy, r.key)
+            .await
+            .map_err(|err| match err {
+                weaver_i2p_router::IdentityError::Unreadable => {
+                    self.blocked(Reason::UnreadableIdentity)
+                }
+                weaver_i2p_router::IdentityError::Store(_) => self.blocked(Reason::Storage),
+            })?;
+        let mut config = self.effective_limits(settings).await?;
+        let observed = *self.observed.lock().expect("router endpoint");
+        let sockets = router::Sockets::with_observation(
+            r.inner.clone(),
+            r.key,
+            Generation(GENERATION.fetch_add(1, Ordering::Relaxed)),
+            &r.underlay,
+            &settings,
+            observed,
+        )
+        .await
+        .map_err(|_| self.blocked(Reason::NoTransport))?;
+        if sockets.discovering() {
+            config.relay = None;
+        }
+        let accepted = store.bootstrap().await.map_err(storage)?;
+        if settings.dns_profile_id.is_none()
+            && accepted
+                .sources
+                .iter()
+                .any(|s| s.kind == weaver_server_db::persistence::i2p::SourceKind::Https)
+        {
+            return Err(self.blocked(Reason::InvalidSources));
+        }
+        let signers = accepted
+            .signers
+            .iter()
+            .map(|s| s.trusted())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| self.blocked(Reason::InvalidSources))?;
+        let bootstrap = sockets
+            .bootstrap_from(r.names.clone(), accepted.sources, Some(store.clone()))
+            .map_err(|_| self.blocked(Reason::InvalidSources))?;
+        let configured = Configured::new(sockets.clone(), bootstrap, generation_store, config)
+            .map_err(|e| {
+                *self.state.lock().expect("router state") = State::failure(&e);
+                unavailable()
+            })?;
+        let mut entries = Vec::<NameTarget>::new();
+        loop {
+            let cursor = entries.last().map(|row| row.name.as_str());
+            let page = store.name_targets(cursor, 64).await.map_err(storage)?;
+            if entries.len() + page.rows.len() > names::MAX_NAMES {
+                return Err(self.blocked(Reason::Storage));
+            }
+            entries.extend(page.rows);
+            if !page.more {
+                break;
+            }
+        }
+        *self.sockets.lock().expect("router sockets") = Arc::downgrade(&sockets);
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let mut activation = Activation(Some(&sockets));
+        let control = configured
+            .serve_guarded(router::SystemEnv, signers, permit.clone())
+            .await
+            .map_err(|e| {
+                *self.state.lock().expect("router state") = State::failure(&e);
+                TunnelError::Engine(e.to_string())
+            })?;
+        let mut names = control
+            .handle()
+            .names()
+            .map_err(|_| self.blocked(Reason::Storage))?;
+        for entry in entries {
+            names
+                .set(&entry.name, entry.hash)
+                .map_err(|_| self.blocked(Reason::Storage))?;
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        activation.0 = None;
+        drop(activation);
+        Ok(Running {
+            effective: Settings {
+                router: config,
+                ..settings
+            },
+            #[cfg(feature = "test-support")]
+            applied: watch::Sender::new((config.limits.inbound_kib, config.limits.outbound_kib)),
+            control: Some(control),
+            relay: settings.router.relay.is_some(),
+            lifetime: watch::Sender::new(()),
+            names: Arc::new(Mutex::new(names)),
+            sockets,
+            _permit: permit,
+        })
+    }
+}

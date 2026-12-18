@@ -33,8 +33,6 @@ pub use crate::core::net::{
     RecordsDeparture, Resolved, Resolver, TorrentNaming,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub use crate::udp_options::{receive_datagrams, send_datagrams};
 pub use crate::vectored_traits::{
     AsyncReadToVectoredCompat, AsyncReadVectored, AsyncReadVectoredIntoCompat,
 };

@@ -234,14 +234,15 @@ fn observe_routes<F: Future<Output = ()>>(
                 while rx.changed().await.is_ok() {
                     let s = rx.borrow_and_update();
                     eprintln!(
-                        "{:?} TCP {} UDP {} built {} of {} rejected {} expired {}",
+                        "{:?} TCP {} UDP {} built {} of {} rejected {} expired {} known {} selection_misses {} pending {} inbound {} outbound {}",
                         s.state,
                         s.tcp_links,
                         s.udp_links,
                         s.builds.success,
                         s.builds.attempted,
                         s.builds.rejected,
-                        s.builds.timeout
+                        s.builds.timeout, s.known_routers, s.selection_misses, s.builds.pending,
+                        s.builds.inbound, s.builds.outbound
                     );
                 }
             };

@@ -19,7 +19,7 @@ use crate::{DestHash, RouterHash};
 
 /// i2pd's maximum serialized LeaseSet size.
 pub const MAX_BYTES: usize = 4096;
-pub const MAX_LEASES: usize = 16;
+const MAX_LEASES: usize = 16;
 const MAX_KEYS: u8 = 8;
 const LEASE_BYTES: usize = 40;
 const TYPE: u8 = 3;

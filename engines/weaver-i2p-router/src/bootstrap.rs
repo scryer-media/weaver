@@ -14,7 +14,7 @@ use crate::{
     Bootstrap, BootstrapError, Routed, RouterHash, RouterNet, SourceId,
     budget::{Budget, Charge, Class},
     directory::Verified,
-    tcp::{self, worker::Workers},
+    worker::{self, Workers},
 };
 use std::collections::{HashMap, HashSet};
 use weaver_i2p_proto::su3::{self, MAX_RESEED_BYTES};
@@ -86,7 +86,7 @@ pub enum Error {
     #[error(transparent)]
     Budget(#[from] crate::budget::Error),
     #[error(transparent)]
-    Worker(#[from] tcp::Error),
+    Worker(#[from] worker::Error),
 }
 
 pub struct Batch {
@@ -119,7 +119,7 @@ impl Batch {
 /// Use one trusted signer set across all accepted sources. A route change
 /// cancels the current fetch or verification wait and discards the whole pass.
 /// Check the returned generation again before importing into the directory.
-pub async fn fetch(
+pub(crate) async fn fetch(
     net: &dyn RouterNet,
     port: &dyn Bootstrap,
     signers: &[Signer],
@@ -188,7 +188,7 @@ pub async fn fetch(
             let result = workers
                 .run_reserved(generation, scratch, move || {
                     let _download = download;
-                    Ok(archive::verify(&file, &trusted, now_ms).map(|rows| (rows, staging)))
+                    archive::verify(&file, &trusted, now_ms).map(|rows| (rows, staging))
                 })
                 .await?;
             Ok(result.value)
