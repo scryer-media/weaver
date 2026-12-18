@@ -679,7 +679,7 @@ pub struct TorrentFileGql {
 }
 
 /// One tracker of a torrent, with how announcing to it went.
-#[derive(Clone, Debug, SimpleObject)]
+#[derive(Clone, SimpleObject)]
 #[graphql(name = "TorrentTracker", complex)]
 pub struct TorrentTrackerGql {
     /// Its tier: trackers of a lower tier are tried first.
@@ -712,6 +712,12 @@ pub struct TorrentTrackerGql {
     pub min_announce_at: Option<DateTime<Utc>>,
     /// Who resolves its host; none for an address.
     pub resolved_by: Option<ResolvedBy>,
+}
+
+impl std::fmt::Debug for TorrentTrackerGql {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 impl From<TorrentTracker> for TorrentTrackerGql {
@@ -769,13 +775,19 @@ impl From<NamedBy> for TrackerSourceGql {
 }
 
 /// A tracker in a torrent's list, by tier.
-#[derive(Clone, Debug, InputObject)]
+#[derive(Clone, InputObject)]
 #[graphql(name = "TorrentTrackerInput")]
 pub struct TorrentTrackerInput {
     /// Its tier: trackers of a lower tier are tried first.
     pub tier: u32,
     /// Its announce URL.
     pub url: String,
+}
+
+impl std::fmt::Debug for TorrentTrackerInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 /// How a torrent's unpacking came out.
@@ -1658,6 +1670,35 @@ pub struct SubmitTorrentResultGql {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracker_privacy_debug_omits_graphql_secrets() {
+        let input = TorrentTrackerInput {
+            tier: 1,
+            url: "wss://tracker.example/private?key=token".into(),
+        };
+        let row = TorrentTrackerGql::from(TorrentTracker {
+            tier: input.tier,
+            url: input.url.clone(),
+            named_by: NamedBy::Torrent,
+            status: TrackerStatus::TrackerError,
+            updating: false,
+            last_announce_ms: None,
+            next_announce_ms: None,
+            min_announce_ms: None,
+            message: Some("private refusal".into()),
+            seeders: None,
+            leechers: None,
+            downloaded: None,
+            peers: None,
+            fails: 1,
+            resolved_by: None,
+        });
+        for shown in [format!("{input:?}"), format!("{row:#?}")] {
+            assert!(shown.contains("wss://tracker.example:443/…"));
+            assert!(!shown.contains("private") && !shown.contains("token"));
+        }
+    }
 
     // A torrent held for its files missing reads as FILES_MISSING.
     #[test]

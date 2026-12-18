@@ -341,6 +341,23 @@ mod tests {
     use weaver_server_settings::settings::model::{SeedTimeCounting, SeedingAction};
     use weaver_torrent::{AnnounceError, AnnounceOk, LastAnnounce};
 
+    #[test]
+    fn tracker_privacy_debug_omits_url_secrets_and_message() {
+        let mut row = announce(false, None);
+        row.url = "wss://tracker.example/private?key=token".into();
+        let mut tracker = tracker_view(1, &row);
+        tracker.message = Some("private refusal".into());
+        let entry = TrackerEntry {
+            url: row.url,
+            tier: 1,
+            named_by: NamedBy::Torrent,
+        };
+        for shown in [format!("{entry:?}"), format!("{tracker:#?}")] {
+            assert!(shown.contains("wss://tracker.example:443/…"));
+            assert!(!shown.contains("private") && !shown.contains("token"));
+        }
+    }
+
     // The seconds active and the average over them come from one
     // quantity: the bytes over the seconds is the average, a second begun
     // counts whole, and the first second's bytes are its rate.

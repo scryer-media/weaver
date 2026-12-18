@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_settings::settings::SeedingPolicy;
 pub use weaver_torrent::FilePriority;
-use weaver_torrent::NamedBy;
+use weaver_torrent::{NamedBy, tracker::redacted_tracker_url};
 use weaver_tunnel::resolution::record::ResolvedBy;
 
 // A hash a torrent is known by. A hybrid torrent has both, and a torrent
@@ -622,11 +622,17 @@ pub enum TrackerStatus {
 
 /// A tracker the torrent names, its place in the announce list, and who
 /// named it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TrackerEntry {
     pub tier: u32,
     pub url: String,
     pub named_by: NamedBy,
+}
+
+impl std::fmt::Debug for TrackerEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 /// A web seed a magnet holds before its metainfo is known, and who named
@@ -665,7 +671,7 @@ pub fn parse_named_by(value: &str) -> Option<NamedBy> {
 }
 
 /// A tracker and how announcing to it is going.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TorrentTracker {
     pub tier: u32,
     pub url: String,
@@ -690,6 +696,12 @@ pub struct TorrentTracker {
     pub fails: u32,
     /// Who resolves its host: none for an address, else the route's naming.
     pub resolved_by: Option<ResolvedBy>,
+}
+
+impl std::fmt::Debug for TorrentTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 pub use weaver_server_settings::torrents::TorrentCounters;

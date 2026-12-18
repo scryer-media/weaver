@@ -245,6 +245,34 @@ async fn refusal_preserves_bounded_redacted_reason() {
 }
 
 #[test]
+fn tracker_privacy_classifies_refusals_without_copying_text() {
+    for (raw, public) in [
+        (
+            "account 1234, invalid PassKey s3cret",
+            "Tracker authorization failed",
+        ),
+        ("unregistered torrent /s3cret", "Torrent not registered"),
+        (
+            "too many requests from 192.0.2.1",
+            "Tracker rate limit reached",
+        ),
+        ("s3cret\n/announce?key=private", "Tracker rejected announce"),
+        ("", "Tracker rejected announce"),
+    ] {
+        let message = serde_json::json!({
+            "action":"announce", "failure reason":raw, "info_hash":"abcdefghijklmnopqrst",
+            "interval":120, "min interval":360,
+        });
+        let Some(wire::Incoming::Reply(_, Err(error))) = wire::decode(&message.to_string()) else {
+            panic!("missing correlated refusal")
+        };
+        assert_eq!(error.to_string(), public);
+        assert!(error.failure);
+        assert_eq!(error.retry_interval, Duration::from_secs(360));
+    }
+}
+
+#[test]
 fn refusal_without_action_is_a_tracker_response() {
     assert!(matches!(
         wire::decode(r#"{"failure reason":"invalid request"}"#),
@@ -422,7 +450,7 @@ async fn move_tracker(case: Move) {
         }
         let refusal = serde_json::json!({
             "action": "announce", "info_hash": sent["info_hash"],
-            "failure reason": format!("retry wss://tracker.example/private?key=secret {}", "x".repeat(4096))
+            "failure reason": format!("invalid passkey s3cret wss://tracker.example/private?key=secret {}", "x".repeat(4096))
         });
         first
             .send(Message::Text(refusal.to_string().into()))
@@ -431,8 +459,7 @@ async fn move_tracker(case: Move) {
         table_once(&old.status, &mut old.peers, |r| {
             let Some(last) = &r[0].last else { return false };
             let reason = &last.result.as_ref().unwrap_err().message;
-            assert!(reason.contains("retry") && reason.contains("tracker.example"));
-            assert!(!reason.contains("secret") && reason.len() <= 1024);
+            assert_eq!(reason, "Tracker authorization failed");
             true
         })
         .await;

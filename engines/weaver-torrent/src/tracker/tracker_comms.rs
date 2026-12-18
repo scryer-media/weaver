@@ -1557,7 +1557,7 @@ pub struct LastAnnounce {
 }
 
 /// One tracker of a torrent and how announcing to it is going.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct TrackerAnnounce {
     /// Why this tracker is listed but not used by this run. No request or
     /// failed announce is recorded merely because a transport is disabled.
@@ -1575,6 +1575,12 @@ pub struct TrackerAnnounce {
     /// forced (libtorrent `announce_infohash::next_announce`); None again
     /// once the run has stopped announcing.
     pub next_announce: Option<SystemTime>,
+}
+
+impl std::fmt::Debug for TrackerAnnounce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&redacted_tracker_url(&self.url))
+    }
 }
 
 struct StatusShared {

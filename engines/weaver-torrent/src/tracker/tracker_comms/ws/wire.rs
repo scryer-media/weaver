@@ -147,6 +147,29 @@ pub(super) enum Incoming {
     },
     Unassigned,
 }
+
+// A refusal may echo an account or a bare passkey. Only fixed labels
+// can reach tracker status, logs and read-only callers.
+fn public_refusal(mut reason: String) -> &'static str {
+    reason.truncate(reason.floor_char_boundary(1024));
+    reason.make_ascii_lowercase();
+    let mentions = |terms: &[&str]| terms.iter().any(|term| reason.contains(term));
+    if mentions(&["passkey", "auth", "login", "credential"]) {
+        "Tracker authorization failed"
+    } else if mentions(&[
+        "unregistered",
+        "not registered",
+        "torrent not found",
+        "unknown torrent",
+    ]) {
+        "Torrent not registered"
+    } else if mentions(&["too many", "rate limit", "slow down", "interval"]) {
+        "Tracker rate limit reached"
+    } else {
+        "Tracker rejected announce"
+    }
+}
+
 pub(super) fn decode(text: &str) -> Option<Incoming> {
     if text.len() > INCOMING {
         return None;
@@ -175,15 +198,10 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
                     .max(e.minimum.unwrap_or_default());
                 let retry =
                     Duration::from_secs(wait.into()).clamp(FLOOR, tracker_comms_http::MAX_INTERVAL);
-                // Redact before truncating so the cut cannot expose part
-                // of a tracker URL. Bound the retained status in UTF-8 bytes.
-                let mut reason = redacted_tracker_text(&reason);
-                reason.truncate(reason.floor_char_boundary(1024));
-                reason.retain(|c| !c.is_control());
                 return Some(Incoming::Reply(
                     hash,
                     Err(Refused {
-                        reason,
+                        reason: public_refusal(reason).into(),
                         retry_interval: retry,
                         failure: true,
                     }),

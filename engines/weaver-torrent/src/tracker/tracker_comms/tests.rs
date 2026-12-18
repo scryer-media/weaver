@@ -116,6 +116,26 @@ fn leaks(text: &str, url: &Url) -> bool {
 }
 
 #[test]
+fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
+    let url = Url::parse(&PRIVATE.replace("https:", "wss:")).unwrap();
+    let tracker = Tracker::operator(url.clone());
+    let protocols =
+        TrackerProtocols::from_rows(vec![("wss", Arc::new(Inert(TrackerKind::WebSocket)))]);
+    let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
+    let status = super::TrackerStatus::new([&supported], protocols, Default::default());
+    let mut row = status.announces().remove(0);
+    row.not_used = Some("s3cret".into());
+    for shown in [
+        format!("{tracker:?}"),
+        format!("{row:#?}"),
+        format!("{status:?}"),
+    ] {
+        assert!(!leaks(&shown, &url));
+        assert!(shown.contains("wss://tracker.example:8443/…"));
+    }
+}
+
+#[test]
 fn a_tracker_shows_only_its_scheme_host_and_port() {
     let url = Url::parse(PRIVATE).unwrap();
     let shown = format!(
