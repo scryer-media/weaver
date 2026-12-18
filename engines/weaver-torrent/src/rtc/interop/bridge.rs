@@ -100,7 +100,7 @@ async fn offline_client() {
         handle.wait_until_completed().await.unwrap()
     }
     let hash = handle.info_hash();
-    let local = session.identity().peer_id;
+    let local = crate::core::peer_id::rtc_peer_id(handle.shared().peer_id);
     let endpoint = session.rtc.as_ref().unwrap();
     endpoint.prepare(hash, local).await.unwrap();
     let url = "wss://tracker.invalid/".parse().unwrap();

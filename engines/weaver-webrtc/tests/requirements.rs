@@ -5,7 +5,7 @@
 //! Exercise runs a wire assertion here. Unit and Explicit check references to
 //! ordinary and opt-in unit tests respectively. Run those separately for results.
 //! Outside explains an inapplicable scenario. ProfileLimit names a deliberate
-//! deviation and the test for the narrower behavior. Gap marks missing evidence.
+//! deviation and the test for the narrower behavior.
 //! A passing reference check does not establish full RFC conformance.
 
 use std::{
@@ -26,7 +26,6 @@ use weaver_webrtc::{
 enum Evidence {
     Exercise(fn()),
     Unit(&'static str),
-    Gap(&'static str),
     ProfileLimit(&'static str, &'static str),
     Explicit(&'static str),
     Outside(&'static str),
@@ -1047,19 +1046,22 @@ const RECORD: &[Requirement] = &[
 ];
 
 // The private unit-test modules cannot be imported from an integration test.
-// Index only functions annotated with #[test], keeping ignored tests separate.
+// Index synchronous and runtime tests, keeping ignored tests separate.
 fn test_names(source: &str) -> BTreeMap<&str, bool> {
     let mut names = BTreeMap::new();
     let mut ignored = None;
     for line in source.lines().map(str::trim) {
-        if line == "#[test]" {
+        if line == "#[test]" || line.starts_with("#[tokio::test") {
             ignored = Some(false);
         } else if line.starts_with("#[ignore") && ignored.is_some() {
             ignored = Some(true);
         } else if !line.is_empty()
             && !line.starts_with("#[")
             && let Some(explicit) = ignored.take()
-            && let Some((name, _)) = line.strip_prefix("fn ").and_then(|s| s.split_once('('))
+            && let Some((name, _)) = line
+                .trim_start_matches("async ")
+                .strip_prefix("fn ")
+                .and_then(|s| s.split_once('('))
         {
             names.insert(name, explicit);
         }
@@ -1088,7 +1090,7 @@ fn check(rows: &[Requirement], source: &str) {
                     "{reference} {rule} needs {name}"
                 );
             }
-            Gap(reason) | Outside(reason) => {
+            Outside(reason) => {
                 assert!(
                     !reason.trim().is_empty(),
                     "{reference} {rule} has no explanation"
@@ -1184,14 +1186,35 @@ fn ice_and_consent_references() {
             ),
             (
                 "7675 §6",
-                "Keep consent and data traffic in the same Diffserv class",
-                Gap("Packet scheduling tests do not observe socket traffic classes"),
+                "Hand consent refreshes and channel data to the same path without class overrides",
+                Unit("consent_and_channel_data_share_the_selected_transmit_path"),
+            ),
+            (
+                "7675 §6",
+                "Use one datagram socket and its default Diffserv class for STUN and DTLS",
+                Unit("peer_reflexive_offer_behind_nat_skips_the_blocked_first_candidate"),
+            ),
+            (
+                "7675 §6",
+                "Observe the default Diffserv class on ICE, DTLS and encrypted application datagrams at the receiver",
+                Explicit("kernel_reports_one_default_class_for_ice_handshake_and_data"),
+            ),
+            (
+                "Plan 191 §9",
+                "An idle open channel schedules consent without an SCTP heartbeat",
+                Unit("idle_channel_wakes_only_for_consent"),
             ),
         ],
         concat!(
             include_str!("../src/sdp.rs"),
             "\n",
-            include_str!("../src/ice/tests.rs")
+            include_str!("../src/ice/tests.rs"),
+            "\n",
+            include_str!("../src/connection/tests.rs"),
+            "\n",
+            include_str!("../../weaver-torrent/src/rtc/interop.rs"),
+            "\n",
+            include_str!("../../weaver-torrent/src/rtc/interop/routed/traffic.rs")
         ),
     );
     check(
