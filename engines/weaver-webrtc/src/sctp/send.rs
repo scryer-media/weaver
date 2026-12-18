@@ -11,6 +11,11 @@ use std::collections::VecDeque;
 const MAX_PENDING: usize = 64 * 1024;
 const BYTES_PER_SLOT: usize = MAX_WINDOW / MAX_PIECES;
 const PAYLOAD: usize = MTU - 28;
+// Pion's WebRTC mux queues 1,000,000 bytes including record framing.
+// Budget each DATA chunk as a separate datagram, even when bundled:
+// queue length, DTLS, SCTP common header, DATA header and worst padding.
+const DATAGRAM_QUEUE: usize = 1_000_000;
+const FRAMING: usize = 2 + crate::dtls::OVERHEAD + 12 + 16 + 3;
 const RTO_MIN: Duration = Duration::from_millis(200);
 const RTO_MAX: Duration = Duration::from_secs(10);
 const INITIAL_CWND: usize = 10 * PAYLOAD;
@@ -355,7 +360,10 @@ impl Sender {
             self.window.saturating_sub(self.flight)
         };
         let len = msg.bytes.len().min(PAYLOAD).min(room).min(out.len() - 16);
-        if len == 0 {
+        // rwnd and congestion control count payload. Bound a fresh burst
+        // separately, without spending the receiver's credit on framing
+        // or preventing a retransmission from filling a gap.
+        if len == 0 || self.flight + len + (self.pieces.len() + 1) * FRAMING > DATAGRAM_QUEUE {
             return None;
         }
         self.probe = probe;
@@ -553,6 +561,55 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_flight_fits_the_receivers_datagram_queue() {
+        let now = Instant::now();
+        let header = Header {
+            source: 5000,
+            destination: 5000,
+            tag: 1,
+            zero: false,
+        };
+        for limit in [MTU, PROBE_MTU] {
+            let mut tx = Sender::new(Tsn(1), 16384);
+            tx.grant(MAX_WINDOW);
+            tx.path.cwnd = MAX_WINDOW;
+            tx.path.size = PacketSize::Large;
+            tx.window = MAX_WINDOW;
+            let mut out = [0; PROBE_MTU];
+            let mut rest = Some(Bytes::from(vec![1; MAX_WINDOW]));
+            let mut delivered = 0;
+            while delivered < MAX_WINDOW {
+                let mut queued = 0;
+                loop {
+                    rest = rest.and_then(|bytes| tx.write(bytes));
+                    let Some(n) = tx.transmit(&mut out, header, now, limit) else {
+                        break;
+                    };
+                    // Pion stores a two-byte length and the entire DTLS record.
+                    queued += 2 + crate::dtls::OVERHEAD + n;
+                }
+                assert!(queued <= 1_000_000, "{queued} bytes queued before next ACK");
+                assert!(tx.flight > 0);
+                if delivered == 0 {
+                    assert!(tx.flight >= 800_000);
+                }
+                delivered += tx.flight;
+                tx.sack(
+                    Sack {
+                        cumulative: tx.last,
+                        window: MAX_WINDOW,
+                        gaps: &[],
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            assert_eq!(delivered, MAX_WINDOW);
+            assert!(tx.empty());
+        }
+    }
 
     #[test]
     fn tiny_messages_cannot_pin_unbounded_descriptor_storage() {
