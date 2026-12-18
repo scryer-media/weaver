@@ -18,6 +18,7 @@ import {
   openAndroidDevice,
   subscribeAndroidOpen,
 } from "@/lib/android-bridge";
+import { announceDesktopReady } from "@/lib/desktop-bridge";
 import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
@@ -99,7 +100,11 @@ export function NextShell(props: NextShellProps) {
   return touch ? <PhoneShell {...props} /> : <WideShell {...props} />;
 }
 
-/** Links and files the Android app hands over open in Downloads' Add dialog. */
+/**
+ * Links and files the Android or desktop app hands over open in Downloads'
+ * Add dialog. The desktop app holds what it was asked to open until the shell
+ * is up, so nothing is handed to a sign-in screen.
+ */
 function useAndroidOpenRedirect() {
   const openPending = useSyncExternalStore(
     subscribeAndroidOpen,
@@ -111,6 +116,9 @@ function useAndroidOpenRedirect() {
   useEffect(() => {
     if (openPending > 0 && pathname !== "/") void navigate("/");
   }, [navigate, openPending, pathname]);
+  useEffect(() => {
+    announceDesktopReady();
+  }, []);
 }
 
 export interface NextShellProps {

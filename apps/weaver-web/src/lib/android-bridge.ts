@@ -213,13 +213,23 @@ function readAppearance() {
   }
 }
 
-/* Open items wait here until Downloads can show them in its Add dialog. */
+/*
+ * Open items wait here until Downloads can show them in its Add dialog. The
+ * desktop apps' bridge hands its items here too.
+ */
 
 let pending: OpenItem[] = [];
 const pendingListeners = new Set<() => void>();
 
 function notifyPending() {
   for (const listener of pendingListeners) listener();
+}
+
+/** Adds handed-over items to what waits for the Add dialog. */
+export function queueOpenItems(items: readonly OpenItem[]) {
+  if (items.length === 0) return;
+  pending = [...pending, ...items];
+  notifyPending();
 }
 
 export function subscribeAndroidOpen(listener: () => void): () => void {
@@ -397,9 +407,7 @@ export function startAndroidBridge(
       return;
     }
     const items = parseOpenMessage(event.data);
-    if (items === null) return;
-    pending = [...pending, ...items];
-    notifyPending();
+    if (items !== null) queueOpenItems(items);
   };
   if (typeof object.addEventListener === "function")
     object.addEventListener("message", receive);
