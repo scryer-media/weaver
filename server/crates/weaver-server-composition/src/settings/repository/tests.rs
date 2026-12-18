@@ -912,8 +912,31 @@ fn failed_torrent_save_rolls_back_webrtc_and_stun() {
 fn webrtc_settings_and_bound_rule_survive_reopening() {
     let storage = tempfile::tempdir().unwrap();
     let path = storage.path().join("settings.db");
+    verify_webrtc_reopen(|| Database::open(&path).unwrap());
+}
+
+#[tokio::test]
+async fn postgres_webrtc_settings_and_bound_rule_survive_reopening() {
+    use crate::persistence::{
+        connection::test_schema::{create_postgres_test_schema, execute_schema_ddl},
+        database_target::DatabaseTarget,
+    };
+    let Some((pool, schema, url)) = create_postgres_test_schema("webrtc").await else {
+        return;
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        verify_webrtc_reopen(|| {
+            Database::open_target(DatabaseTarget::PostgresUrl(url.clone())).unwrap()
+        });
+    })
+    .await;
+    execute_schema_ddl(&pool, format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
+    result.unwrap();
+}
+
+fn verify_webrtc_reopen(open: impl Fn() -> Database) {
     let written = {
-        let db = Database::open(&path).unwrap();
+        let db = open();
         let mut torrent = db.load_config().unwrap().torrent;
         assert!(!torrent.webrtc);
         assert_eq!(torrent.stun_server, "stun.l.google.com:19302");
@@ -923,7 +946,7 @@ fn webrtc_settings_and_bound_rule_survive_reopening() {
         let file = tracker_file("revision = \"1\"\n[required]\nwebrtc = false", None);
         db.apply_tracker_file(&file, 1).unwrap()
     };
-    let db = Database::open(&path).unwrap();
+    let db = open();
     let torrent = db.load_config().unwrap().torrent;
     assert!(torrent.webrtc);
     assert!(torrent.stun_server.is_empty());
