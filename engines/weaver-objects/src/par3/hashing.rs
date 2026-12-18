@@ -62,6 +62,7 @@ pub(super) struct RuledFacts {
     file: u32,
     member: MemberId,
     extents: u32,
+    #[serde(with = "crate::byte_value")]
     bits: Vec<u8>,
 }
 
@@ -480,5 +481,48 @@ impl Hashers {
     // it again. A record that does not read is dropped.
     pub(super) fn restore(&mut self, facts: Vec<RuledFacts>) {
         self.restored = facts.into_iter().filter_map(RuledFacts::read).collect();
+    }
+}
+
+#[cfg(test)]
+mod ruled_tests {
+    use super::*;
+
+    // Rulings written to a checkpoint read back the same, the bits as one
+    // MessagePack binary value, and a record of another format, past the
+    // extent bound or of the wrong size reads as none.
+    #[test]
+    fn rulings_read_back_as_written_and_bad_records_read_as_none() {
+        // Extents 0 and 5 intact, 4 damaged, 2 unprotected.
+        let bits = vec![0b0000_0001, 0b0000_0110, 0];
+        let facts = |format, extents, bits: Vec<u8>| RuledFacts {
+            format,
+            set: "set".to_owned(),
+            file: 2,
+            member: MemberId(3),
+            extents,
+            bits,
+        };
+        let mut unprotected = bits.clone();
+        unprotected[0] |= 3 << 4;
+        let written = rmp_serde::to_vec(&facts(RULED_FORMAT, 9, unprotected.clone())).unwrap();
+        let mut bin = vec![0xc4, 3];
+        bin.extend_from_slice(&unprotected);
+        assert!(written.ends_with(&bin));
+        let read_back: RuledFacts = rmp_serde::from_slice(&written).unwrap();
+        assert_eq!(read_back, facts(RULED_FORMAT, 9, unprotected));
+        let ((set, member), (file, read)) = read_back.read().unwrap();
+        assert_eq!((set.as_str(), member, file), ("set", MemberId(3), 2));
+        let ruled: Vec<_> = read.iter().collect();
+        let mut expected = vec![ExtentVerdict::Unknown; 9];
+        expected[0] = ExtentVerdict::Intact;
+        expected[5] = ExtentVerdict::Intact;
+        expected[4] = ExtentVerdict::Damaged;
+        assert_eq!(ruled, expected);
+        assert!(facts(2, 9, bits.clone()).read().is_none());
+        assert!(facts(RULED_FORMAT, 13, bits).read().is_none());
+        let past = MAX_EXTENTS as u32 + 1;
+        let bits = vec![0; (past as usize).div_ceil(4)];
+        assert!(facts(RULED_FORMAT, past, bits).read().is_none());
     }
 }

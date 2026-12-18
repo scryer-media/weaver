@@ -154,6 +154,7 @@ pub(super) struct RuledFacts {
     file: [u8; 16],
     member: MemberId,
     slices: u32,
+    #[serde(with = "crate::byte_value")]
     bits: Vec<u8>,
 }
 
@@ -585,7 +586,14 @@ mod ruled_tests {
             slices,
             bits,
         };
-        let (_, (_, read)) = facts(RULED_FORMAT, 9, ruled.bits.clone()).read().unwrap();
+        // The bits are written as one MessagePack binary value, at the end
+        // of the record, and read back from it.
+        let written = rmp_serde::to_vec(&facts(RULED_FORMAT, 9, ruled.bits.clone())).unwrap();
+        let mut bin = vec![0xc4, ruled.bits.len() as u8];
+        bin.extend_from_slice(&ruled.bits);
+        assert!(written.ends_with(&bin));
+        let read_back: RuledFacts = rmp_serde::from_slice(&written).unwrap();
+        let (_, (_, read)) = read_back.read().unwrap();
         let mut expected = ruled.clone();
         expected.set(5, UNKNOWN);
         assert_eq!(read, expected);
