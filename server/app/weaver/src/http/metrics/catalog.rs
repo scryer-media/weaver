@@ -938,6 +938,68 @@ metric_families! {
     TUNNEL_SESSION_RETIREMENTS = ("weaver_tunnel_session_retirements_total", Counter, ["kind"],
         "Idle proxy sessions retired, by proxy kind.");
 
+    // ---- built-in I2P router (counters reset on router restart) -----------------
+    I2P_STATE = ("weaver_i2p_router_state", Gauge, ["state"],
+        "Current built-in I2P router state (1 for the current state, 0 otherwise).");
+    I2P_BLOCKED_REASON = ("weaver_i2p_router_blocked_reason", Gauge, ["reason"],
+        "Reason the built-in I2P router is blocked (all zero when unblocked).");
+    I2P_KNOWN_ROUTERS = ("weaver_i2p_router_known_routers", Gauge, [],
+        "Routers known to the built-in I2P router.");
+    I2P_LINKS = ("weaver_i2p_router_links", Gauge, ["transport"],
+        "Established I2P links by transport.");
+    I2P_SENT_BYTES = ("weaver_i2p_router_sent_bytes_total", Counter, [],
+        "Bytes sent on I2P transports.");
+    I2P_ACCEPTED_BYTES = ("weaver_i2p_router_accepted_bytes_total", Counter, [],
+        "Bytes accepted on I2P transports.");
+    I2P_DISCARDED_BYTES = ("weaver_i2p_router_discarded_bytes_total", Counter, [],
+        "Bytes discarded on I2P transports.");
+    I2P_UDP_RESENDS = ("weaver_i2p_router_udp_resends_total", Counter, [],
+        "UDP retransmissions prepared for I2P output, including handshakes.");
+    I2P_DROPPED_MESSAGES = ("weaver_i2p_router_dropped_messages_total", Counter, [],
+        "I2P messages dropped by the router.");
+    I2P_MAINTENANCE_WAKEUPS = ("weaver_i2p_router_maintenance_wakeups_total", Counter, [],
+        "Wakeups for due I2P router maintenance.");
+    I2P_RELAYED_TUNNELS = ("weaver_i2p_router_relayed_tunnels", Gauge, [],
+        "Active I2P tunnels relayed for other routers.");
+    I2P_RELAY_REQUESTS = ("weaver_i2p_router_relay_requests_total", Counter, ["result"],
+        "I2P relay requests by admission result.");
+    I2P_RELAY_DROPS = ("weaver_i2p_router_relay_drops_total", Counter, [],
+        "Drops while relaying I2P traffic.");
+    I2P_RELAY_RECEIVED_BYTES = ("weaver_i2p_router_relay_received_bytes_total", Counter, [],
+        "Logical I2P transit bytes received before link framing.");
+    I2P_RELAY_SENT_BYTES = ("weaver_i2p_router_relay_sent_bytes_total", Counter, [],
+        "Logical I2P transit bytes sent before link framing.");
+    I2P_MESSAGE_QUEUED_BYTES = ("weaver_i2p_router_message_queued_bytes_total", Counter, ["purpose"],
+        "Logical I2NP message bytes queued by purpose, excluding transport overhead.");
+    I2P_MESSAGE_RECEIVED_BYTES = ("weaver_i2p_router_message_received_bytes_total", Counter, ["purpose"],
+        "Logical I2NP message bytes received by purpose, excluding transport overhead.");
+    I2P_TUNNEL_BUILD_ATTEMPTS = ("weaver_i2p_router_tunnel_build_attempts_total", Counter, [],
+        "I2P tunnel builds attempted.");
+    I2P_TUNNEL_BUILDS = ("weaver_i2p_router_tunnel_builds_total", Counter, ["result"],
+        "I2P tunnel builds by outcome.");
+    I2P_CONSECUTIVE_BUILD_FAILURES = ("weaver_i2p_router_consecutive_build_failures", Gauge, [],
+        "I2P tunnel build timeouts and rejections since the last success.");
+    I2P_PENDING_BUILDS = ("weaver_i2p_router_pending_builds", Gauge, [],
+        "Pending I2P tunnel builds.");
+    I2P_TUNNELS = ("weaver_i2p_router_tunnels", Gauge, ["direction"],
+        "Local I2P tunnels by direction.");
+    I2P_BOOTSTRAP_ATTEMPTS = ("weaver_i2p_router_bootstrap_attempts_total", Counter, ["result"],
+        "Completed I2P bootstrap attempts by outcome.");
+    I2P_BOOTSTRAP_SOURCE_FAILURES = ("weaver_i2p_router_bootstrap_source_failures_total", Counter, [],
+        "Individual source failures across I2P bootstrap attempts.");
+    I2P_ROUTERS_IMPORTED = ("weaver_i2p_router_routers_imported_total", Counter, [],
+        "Router records imported through I2P bootstrap.");
+    I2P_SINGLE_SOURCE_IMPORTS = ("weaver_i2p_router_single_source_imports_total", Counter, [],
+        "Successful I2P bootstrap imports from a single source.");
+    I2P_MEMORY_BYTES = ("weaver_i2p_router_memory_bytes", Gauge, ["class"],
+        "I2P memory budget currently in use by class, in bytes.");
+    I2P_MEMORY_LIMIT_BYTES = ("weaver_i2p_router_memory_limit_bytes", Gauge, ["class"],
+        "I2P memory budget limit by class, in bytes.");
+    I2P_MEMORY_HIGH_WATER_BYTES = ("weaver_i2p_router_memory_high_water_bytes", Gauge, ["class"],
+        "Peak I2P memory budget usage by class, in bytes.");
+    I2P_MEMORY_REFUSALS = ("weaver_i2p_router_memory_refusals_total", Counter, ["class"],
+        "I2P memory reservations refused by budget class.");
+
     // ---- per-server article outcomes ---------------------------------------------
     SERVER_ARTICLE_ATTEMPTS = ("weaver_server_article_attempts_total", Counter,
         ["server_id", "server", "outcome", "recovery"],

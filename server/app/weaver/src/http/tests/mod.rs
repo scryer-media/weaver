@@ -2054,6 +2054,7 @@ fn fully_populated_render() -> String {
     let script_runs = sample_script_runs();
     let schedules = sample_schedules();
     let network = sample_network();
+    let i2p = i2p_router_metrics::sample_i2p();
     let tunnel = sample_tunnel();
     let dns = sample_dns();
     let speed_tests = sample_speed_tests();
@@ -2072,6 +2073,7 @@ fn fully_populated_render() -> String {
     input.script_runs = Some(&script_runs);
     input.schedules = Some(&schedules);
     input.network = Some(&network);
+    input.i2p = Some(&i2p);
     input.tunnel = Some(&tunnel);
     input.dns = Some(&dns);
     input.speed_tests = Some(&speed_tests);
@@ -2111,6 +2113,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 
 mod graphql_handler_tests;
 mod graphql_socket_tests;
+mod i2p_router_metrics;
 mod nzbget_history_ended_rows;
 mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;

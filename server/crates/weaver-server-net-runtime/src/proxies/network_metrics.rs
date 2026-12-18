@@ -21,6 +21,18 @@ use weaver_server_net::proxies::network_metrics::egress_counters;
 // so the exporter reads them without depending on the engine itself.
 pub use weaver_tunnel::metrics as tunnel;
 
+/// Only the router's redacted, per-generation aggregates reach the exporter.
+pub mod i2p {
+    pub use weaver_i2p_router::{
+        budget::{Class, Snapshot as Memory, Usage},
+        driver::{BootstrapTotals, Diagnostics, MessageBytes, Reason, State},
+        relay::Counters as RelayCounters,
+        tunnels::Snapshot as Builds,
+    };
+
+    pub type Snapshot = (State, Option<Diagnostics>);
+}
+
 use super::{EgressHealth, LegHealthState, NetworkRuntime, ProxyKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

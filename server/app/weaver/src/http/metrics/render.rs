@@ -25,6 +25,7 @@ use weaver_server_core::post_processing::executor::PostProcessingMetricsSnapshot
 use weaver_server_core::post_processing::run_metrics::{
     RunStatus, ScriptMetrics, ScriptRunMetricsSnapshot,
 };
+use weaver_server_core::proxies::network_metrics::i2p::Snapshot as I2pSnapshot;
 use weaver_server_core::proxies::network_metrics::tunnel::{
     DnsMetricsSnapshot, TunnelMetricsSnapshot,
 };
@@ -89,6 +90,7 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) script_runs: Option<&'a ScriptRunMetricsSnapshot>,
     pub(crate) schedules: Option<&'a ScheduleMetricsSnapshot>,
     pub(crate) network: Option<&'a NetworkMetricsSnapshot>,
+    pub(crate) i2p: Option<&'a I2pSnapshot>,
     pub(crate) tunnel: Option<&'a TunnelMetricsSnapshot>,
     pub(crate) dns: Option<&'a DnsMetricsSnapshot>,
     pub(crate) speed_tests: Option<&'a weaver_server_core::speed_test::SpeedTestMetricsSnapshot>,
@@ -140,6 +142,7 @@ impl<'a> PrometheusRenderInput<'a> {
             script_runs: None,
             schedules: None,
             network: None,
+            i2p: None,
             tunnel: None,
             dns: None,
             speed_tests: None,
@@ -209,6 +212,7 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
         script_runs,
         schedules,
         network,
+        i2p,
         tunnel,
         dns,
         speed_tests,
@@ -328,6 +332,9 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     }
     if let Some(metrics) = network {
         render_network(&mut out, metrics, server_health);
+    }
+    if let Some(snapshot) = i2p {
+        super::i2p::render(&mut out, snapshot);
     }
     if let Some(metrics) = tunnel {
         render_tunnel(&mut out, metrics);

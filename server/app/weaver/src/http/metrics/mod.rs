@@ -18,6 +18,7 @@
 
 pub(super) mod catalog;
 pub(super) mod encode;
+mod i2p;
 mod render;
 mod torrent_services;
 mod torrent_swarm;
@@ -262,9 +263,16 @@ impl PrometheusMetricsExporter {
             }
             None => weaver_server_core::bandwidth::schedule_metrics::counters_snapshot(),
         };
-        let network = self.handle.proxy_runtime().map(|runtime| {
-            weaver_server_core::proxies::network_metrics::snapshot(&runtime.network)
-        });
+        let (network, i2p) = self
+            .handle
+            .proxy_runtime()
+            .map(|runtime| {
+                (
+                    weaver_server_core::proxies::network_metrics::snapshot(&runtime.network),
+                    runtime.network.i2p_diagnostics(),
+                )
+            })
+            .unzip();
         let tunnel = weaver_server_core::proxies::network_metrics::tunnel::snapshot();
         let dns = weaver_server_core::proxies::network_metrics::tunnel::dns_snapshot();
         let speed_tests = weaver_server_core::speed_test::speed_test_metrics_snapshot();
@@ -312,6 +320,7 @@ impl PrometheusMetricsExporter {
         input.script_runs = Some(&script_runs);
         input.schedules = Some(&schedules);
         input.network = network.as_ref();
+        input.i2p = i2p.as_ref();
         input.tunnel = Some(&tunnel);
         input.dns = Some(&dns);
         input.speed_tests = Some(&speed_tests);
