@@ -27,9 +27,14 @@ impl Run {
             .collect();
         let port = tokio::select! {
             biased;
-            _=torrent.stop.cancelled()=>return self.metrics.exit(Exit::Revoked),
-            _=torrent.finish.cancelled()=>return self.metrics.ended(Reason::Shutdown, Stage::NoCandidate),
-            p=self.port(hash,torrent.id,peer,ours,&addresses)=> match p{Some(p)=>p,None=>return self.metrics.exit(Exit::PortUnavailable)},
+            _ = torrent.stop.cancelled() => return self.metrics.exit(Exit::Revoked),
+            _ = torrent.finish.cancelled() => {
+                return self.metrics.ended(Reason::Shutdown, Stage::NoCandidate);
+            }
+            port = self.port(hash, torrent.id, peer, ours, &addresses) => match port {
+                Some(port) => port,
+                None => return self.metrics.exit(Exit::PortUnavailable),
+            },
         };
         // Port acquisition can suspend. Charge identity work when the port
         // is ready so concurrent binds cannot spend an earlier turn's quota.
@@ -142,9 +147,9 @@ impl Run {
         let drive = measure_polls(tap, drive);
         tokio::select! {
             biased;
-            _=stopped=>{},
-            _=self.stop.cancelled()=>{},
-            _=drive=>{},
+            _ = stopped => {},
+            _ = self.stop.cancelled() => {},
+            _ = drive => {},
         }
     }
 }
@@ -398,37 +403,51 @@ impl Peer {
                 continue;
             }
             let deadline = self.channel.core.lock().deadline();
+            let timer = async {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(d.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
-                _=self.port.closed()=>break,
-                _=finish.cancelled(),if !closing=>{},
-                _=self.channel.shutdown.cancelled(),if !closing=>{},
-                _=self.channel.changed.notified()=>{},
-                _=async {match deadline{Some(d)=>tokio::time::sleep_until(d.into()).await,None=>std::future::pending().await}}=>{
-                    self.channel.core.lock().timeout(Instant::now());
-                },
-                Some(mut packet)=rx.recv()=>{
-                    if let Some(addr)=Allowed::check(packet.from,|a|permitted(a, self.marked)){
-                        // Charge every potential DTLS handshake record before
-                        // parsing it, including malformed or replayed ones.
-                        if self.slots.is_some() && matches!(packet.bytes[0], 20..=26) {
-                            run.handshakes.take().await;
-                        }
-                        // Input means a datagram reached this setup. It does
-                        // not imply authentication or a successful ICE check.
-                        if matches!(self.stage, Stage::Ice) {
-                            self.stage = Stage::IceWithInput;
-                        }
-                        #[cfg(test)]
-                        if packet.bytes[0] == 23 {
-                            RECEIVED.set(RECEIVED.get() + 1);
-                        }
-                        self.channel.core.lock().receive(&mut packet.bytes,addr,Instant::now());
-                    }else{self.metrics.drop_packet()}
+                _ = self.port.closed() => break,
+                _ = finish.cancelled(), if !closing => {},
+                _ = self.channel.shutdown.cancelled(), if !closing => {},
+                _ = self.channel.changed.notified() => {},
+                _ = timer => self.channel.core.lock().timeout(Instant::now()),
+                Some(packet) = rx.recv() => {
+                    if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
+                        self.receive(run, packet, addr).await;
+                    } else {
+                        self.metrics.drop_packet();
+                    }
                 }
             }
         }
     }
+
+    async fn receive(&mut self, run: &Run, mut packet: Packet, addr: Allowed) {
+        // Charge every potential DTLS handshake record before parsing it,
+        // including malformed or replayed ones.
+        if self.slots.is_some() && matches!(packet.bytes[0], 20..=26) {
+            run.handshakes.take().await;
+        }
+        // Input only records arrival. Authentication and ICE success have
+        // their own counters.
+        if matches!(self.stage, Stage::Ice) {
+            self.stage = Stage::IceWithInput;
+        }
+        #[cfg(test)]
+        if packet.bytes[0] == 23 {
+            RECEIVED.set(RECEIVED.get() + 1);
+        }
+        self.channel
+            .core
+            .lock()
+            .receive(&mut packet.bytes, addr, Instant::now());
+    }
 }
+
 impl Drop for Peer {
     fn drop(&mut self) {
         self.account();
