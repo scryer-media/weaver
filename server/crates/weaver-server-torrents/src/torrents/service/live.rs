@@ -266,8 +266,10 @@ pub struct Live {
     // never cross: a torrent removed is never put in a session after, and
     // one put in a session is removed from it.
     pub gate: Arc<tokio::sync::Mutex<()>>,
+    // An engine mark applies immediately and stays pending until durable.
+    pub(super) i2p_pending: bool,
     // Held while a step writes for it with the list unlocked (its metadata
-    // taken in `prepare`, a batch pause or resume), from the read of what
+    // taken in `prepare`, an intent or a move), from the read of what
     // it writes to the setting of what was written: an edit of the torrent
     // waits for it, in the order the edits came.
     pub(super) unlocked: UnlockedClaim,
@@ -448,6 +450,7 @@ impl Live {
             stamps_at_boot: None,
             verified_at_boot: None,
             gate: Arc::default(),
+            i2p_pending: false,
             unlocked: UnlockedClaim::default(),
         }
     }

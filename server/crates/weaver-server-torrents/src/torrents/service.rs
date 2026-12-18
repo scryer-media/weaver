@@ -1959,6 +1959,8 @@ pub struct Holds {
     pub took: Hold,
     // A batch pause or resume, its torrents claimed, before its write.
     pub intents: Hold,
+    // A change of pool membership, immediately before persistence.
+    pub route_pins: Hold,
     // A move of placed files that will check the torrent again, once the
     // move is over and before any piece is forgotten.
     pub move_check: Hold,

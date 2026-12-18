@@ -602,18 +602,34 @@ impl TorrentService {
         let running = self.inner.sessions.running().await;
         let mut reattach = Vec::new();
         let mut down = BTreeMap::new();
+        let mut cancelled_fetches = Vec::new();
         let mut unresolved = Vec::new();
         // Torrents left on their session whose scope changed: they name as
         // their new scope from here.
         let mut renamed = Vec::new();
         // One plan per scope a pass: the torrents of a scope share it.
         let mut plans: HashMap<TorrentScope, RoutePlan> = HashMap::new();
-        {
+        let mut pins = Vec::new();
+        let mut i2p = Vec::new();
+        let mut leaving = Vec::new();
+        let mut checkpoints = Vec::new();
+        let mut claims = Vec::new();
+        let saves = {
             let mut live = self.inner.live.lock().await;
             // A torrent placed on a pool member this pass counts there for
             // the next one placed.
             let mut load = load_of(live.values());
             for torrent in live.values_mut() {
+                // An intent in flight delays a move, but a magnet must
+                // still release its hash before we retire the session.
+                // Its replacement waits for the intent in `pinned`.
+                let busy = torrent.unlocked.before_an_edit().is_some();
+                if (busy && torrent.layout.is_some())
+                    || matches!(torrent.resolving, Some(Resolving::Adding))
+                {
+                    continue;
+                }
+                let job_id = torrent.record.job_id;
                 let rule = torrent.rule(&rules);
                 let scope = settings.scope(torrent.record.category_id, rule);
                 let (plan, pin) = plans
@@ -622,26 +638,40 @@ impl TorrentService {
                     .place(torrent.route.key(), torrent.record.pool_member, |key| {
                         load.get(key).copied().unwrap_or(0)
                     });
-                self.pin(torrent, pin).await;
+                if !busy {
+                    if torrent.record.pool_member != pin {
+                        pins.push((job_id, pin));
+                    }
+                    // Keep the engine's I2P decision even on a failed
+                    // transaction, a route outage or a cancelled pass.
+                    if !torrent.record.i2p
+                        && torrent.attached.as_ref().is_some_and(|a| a.handle.is_i2p())
+                    {
+                        torrent.record.i2p = true;
+                        torrent.i2p_pending = true;
+                    }
+                    if torrent.i2p_pending {
+                        i2p.push(job_id);
+                    }
+                }
                 if torrent.route.key() != Some(&plan.key) {
                     if let Some(count) = torrent.route.key().and_then(|key| load.get_mut(key)) {
                         *count = count.saturating_sub(1);
                     }
                     *load.entry(plan.key.clone()).or_default() += 1;
                 }
-                // A magnet whose add has its metadata is that add's until it
-                // ends: the add judges its route itself, and a move after
-                // that moves its run.
-                if matches!(torrent.resolving, Some(Resolving::Adding)) {
-                    continue;
-                }
                 if torrent.layout.is_none() {
-                    let moved = matches!(torrent.resolving, Some(Resolving::Fetching(_)))
-                        && (plan.down.is_some()
-                            || torrent.route.key() != Some(&plan.key)
-                            || outdated.contains(&plan.key));
+                    let moved = matches!(
+                        &torrent.resolving,
+                        Some(Resolving::Fetching(fetch))
+                            if plan.down.is_some()
+                                || torrent.route.key() != Some(&plan.key)
+                                || outdated.contains(&plan.key)
+                                || fetch.terms != PeerTerms::of(&settings, rule)
+                    );
                     if moved && let Some(Resolving::Fetching(fetch)) = torrent.resolving.take() {
                         fetch.abort();
+                        cancelled_fetches.push(fetch.done);
                         self.inner.counters.fetch(FetchOutcome::Cancelled);
                         torrent.fetching = None;
                     }
@@ -684,11 +714,24 @@ impl TorrentService {
                         .attached
                         .as_ref()
                         .is_some_and(|attached| attached.terms.client != terms.client);
-                    if new_client {
-                        self.detach(torrent).await;
-                    } else {
-                        self.move_out(torrent).await;
+                    if self.inner.signal.take_unsaved_one(job_id)
+                        && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
+                    {
+                        checkpoints.push(taken);
                     }
+                    torrent.settle(now);
+                    if torrent.attached.is_some()
+                        && let Some(resume) = torrent.take_resume(now, true)
+                    {
+                        checkpoints
+                            .push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
+                    }
+                    if let Some(attached) = torrent.attached.take() {
+                        leaving.push((attached, !new_client));
+                    }
+                    torrent.engine = Engine::Absent;
+                    torrent.run_error = None;
+                    self.end_disk_room(torrent);
                     // A torrent placed on another route reads as that route
                     // from here, opening, while the torrents before it take
                     // their turn. One whose route's session could not be
@@ -711,6 +754,33 @@ impl TorrentService {
                     renamed.push((torrent.record.job_id, plan, Arc::clone(&attached.session)));
                 }
             }
+            // Take the turns after the last ledger snapshot. A job may
+            // be both moving and changing its pin.
+            for id in reattach
+                .iter()
+                .chain(&i2p)
+                .chain(pins.iter().map(|(id, _)| id))
+            {
+                if let Some(torrent) = live.get_mut(id)
+                    && !torrent.unlocked.held()
+                {
+                    claims.push(torrent.unlocked.begin());
+                }
+            }
+            self.queue_taken_checkpoints(checkpoints)
+        };
+        for (attached, moving) in leaving {
+            attached.leave(moving).await;
+        }
+        self.save_route_pins(pins, i2p).await;
+        for save in saves {
+            self.checkpoint_landed(save).await;
+        }
+        drop(claims);
+        // Cancellation is asynchronous. Let each old fetch release its hash
+        // outside the live lock before a new fetch uses the same session.
+        for done in cancelled_fetches {
+            let _ = done.await;
         }
         for (job_id, plan, session) in renamed {
             let naming = self.inner.sessions.scope_naming(&plan, &session).await;

@@ -298,13 +298,25 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
 // pausing the torrent, or moving it to another route, aborts a running
 // fetch, which lets its trackers go with one `stopped`.
 pub enum Resolving {
-    Fetching(tokio::task::AbortHandle),
+    Fetching(MagnetFetch),
     Paused,
     // Its metadata is in, and the same add goes on to put it in its
     // session (`TorrentService::metadata_in`). Nothing aborts it, and
     // nothing else joins the torrent to a session meanwhile: a pause, a
     // move or a removal ends the add from within.
     Adding,
+}
+
+pub struct MagnetFetch {
+    task: tokio::task::AbortHandle,
+    pub(super) terms: PeerTerms,
+    pub(super) done: oneshot::Receiver<()>,
+}
+
+impl MagnetFetch {
+    pub fn abort(&self) {
+        self.task.abort();
+    }
 }
 
 // Where a magnet's add stands once its metadata is in, for the step after
@@ -1273,7 +1285,10 @@ impl TorrentService {
             }
             _ => {}
         }
+        let (lifetime, done) = oneshot::channel();
         let task = tokio::spawn(async move {
+            // Dropping the task releases the hash before a replacement fetch starts.
+            let _lifetime = lifetime;
             service
                 .resolve_on(job_id, plan, uri, tracker_tiers, identity, terms)
                 .await;
@@ -1281,7 +1296,11 @@ impl TorrentService {
             // which reads the same table, or the add lets its trackers go.
             service.fetching(job_id, None).await;
         });
-        torrent.resolving = Some(Resolving::Fetching(task.abort_handle()));
+        torrent.resolving = Some(Resolving::Fetching(MagnetFetch {
+            task: task.abort_handle(),
+            terms,
+            done,
+        }));
         drop(live);
         self.keep(task);
     }

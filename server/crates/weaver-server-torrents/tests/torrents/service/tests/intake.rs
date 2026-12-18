@@ -1058,6 +1058,140 @@ async fn a_magnet_removed_before_its_metainfo_leaves_no_directory() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_rule_edit_restarts_only_a_changed_fetch_on_the_same_route() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let job = fetching_from(
+        &rig.service,
+        &"fb".repeat(20),
+        listener.local_addr().unwrap().port(),
+    )
+    .await;
+    let mut updates = rig.service.updates(job);
+    started_and_answered(&listener, &mut updates).await;
+    let attempts = || {
+        crate::torrents::service::locked(&rig.service.inner.holds.seams.resolve_tiers)
+            .iter()
+            .filter(|(id, _)| *id == job)
+            .count()
+    };
+    let mut rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "local".into(),
+                host_patterns: vec!["127.0.0.1".into()],
+                webrtc: Some(false),
+                ..Default::default()
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    for value in [Some(false), None] {
+        rule.webrtc = value;
+        rig.db.update_tracker_rule(&rule, EPOCH_MS).unwrap();
+        let before = attempts();
+        rig.service.reload_tracker_rules().await.unwrap();
+        rig.service.follow_routes().await;
+        assert_eq!(attempts(), before + 1);
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            let (stream, event) = heard_event(&listener).await;
+            events.push(event.unwrap());
+            answer_no_peers(stream).await;
+        }
+        events.sort();
+        assert_eq!(events, ["started", "stopped"]);
+        while !updates.next().await.torrents[0]
+            .trackers
+            .iter()
+            .any(|t| t.status == TrackerStatus::Working && !t.updating)
+        {}
+        rig.service.follow_routes().await;
+        assert_eq!(attempts(), before + 1);
+    }
+    drop(listener);
+    rig.service.stop().await;
+}
+
+// A batch edit may hold a magnet's turn when a settings change retires
+// its session. The fetch must be cancelled before the session goes away,
+// or the end of the session fails a still-wanted magnet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outdated_session_never_strands_a_fetch_under_an_intent_write() {
+    use super::magnet_metadata::{edits_waiting, waits_so_far};
+    use crate::torrents::metrics::FetchOutcome;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let job = fetching_from(&rig.service, &"ab".repeat(20), port).await;
+    let mut updates = rig.service.updates(job);
+    started_and_answered(&listener, &mut updates).await;
+
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let key = rig.routes.plan(TorrentScope::Default).key;
+    assert!(rig.service.inner.sessions.outdated().await.contains(&key));
+
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.intents.set(reached, released);
+    let service = rig.service.clone();
+    let pause = tokio::spawn(async move { service.pause(job).await });
+    at.await.unwrap();
+    let waits = waits_so_far(&rig.service);
+    let pass = rig.service.follow_routes();
+    tokio::pin!(pass);
+    let finished = tokio::select! {
+        () = &mut pass => true,
+        () = edits_waiting(&rig.service, waits + 1) => false,
+    };
+    assert!(
+        rig.service
+            .inner
+            .sessions
+            .running()
+            .await
+            .contains_key(&key)
+            || rig
+                .service
+                .metrics()
+                .fetches
+                .contains(&(FetchOutcome::Cancelled, 1)),
+        "a settings change closed the session under an active magnet"
+    );
+    go_on.send(()).unwrap();
+    pause.await.unwrap().unwrap();
+    if !finished {
+        pass.await;
+    }
+
+    let (stream, event) = heard_event(&listener).await;
+    assert_eq!(event.as_deref(), Some("stopped"));
+    answer_no_peers(stream).await;
+    rig.service.follow_routes().await;
+    rig.service.resume(job).await.unwrap();
+    started_and_answered(&listener, &mut updates).await;
+    drop(listener);
+    rig.service.stop().await;
+}
+
 // A magnet whose route changes while its metainfo is fetched ends that
 // fetch, which its old session lets go with `stopped`, and fetches again on
 // the new route's session.
