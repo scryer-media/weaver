@@ -861,16 +861,13 @@ impl NamespaceWriter {
         {
             return;
         }
-        let mut at = 0;
-        while at < hashed.hashes.results.len() {
-            let (to, ..) = &hashed.hashes.results[at];
-            if *to == set {
-                let (_, member_hashed, range, made) = hashed.hashes.results.swap_remove(at);
-                if member_hashed == arrival.member {
-                    tree.hashed(set, member_hashed, range, made);
-                }
-            } else {
-                at += 1;
+        // In the order they were hashed: an article decoded in several
+        // pieces is taken piece after piece.
+        for (_, member_hashed, range, made) in
+            hashed.hashes.results.extract_if(.., |(to, ..)| *to == set)
+        {
+            if member_hashed == arrival.member {
+                tree.hashed(set, member_hashed, range, made);
             }
         }
     }

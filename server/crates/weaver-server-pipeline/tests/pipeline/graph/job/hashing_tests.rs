@@ -4,7 +4,8 @@
 // The job keeps its root sets' hashers by posted file, and asks a set
 // again only where it visits that set: a set whose answer moves has its own
 // entries made again and no other set's, and a restored job has its
-// hashers before any article.
+// hashers before any article. An article decoded in several pieces is
+// handed to its set piece after piece.
 
 use std::sync::Arc;
 
@@ -74,12 +75,16 @@ fn two() -> Two {
 }
 
 fn with(par2: bool) -> Two {
+    made(par2.then_some(ARTICLE as u64))
+}
+
+// `with`, `a.bin`'s set a PAR2 one of slices `slice` long when given.
+fn made(par2: Option<u64>) -> Two {
     let a = payload(3 * ARTICLE, 61);
     let b = payload(3 * ARTICLE, 62);
-    let a_set = if par2 {
-        par2_set_indexed("a", &[("a.bin", &a)], ARTICLE as u64, 1)
-    } else {
-        par3_set("a", &[("a.bin", &a)], 1)
+    let a_set = match par2 {
+        Some(slice) => par2_set_indexed("a", &[("a.bin", &a)], slice, 1),
+        None => par3_set("a", &[("a.bin", &a)], 1),
     };
     let b_set = par3_set("b", &[("b.bin", &b)], 1);
     let [a_index, ..] = <[Post; 2]>::try_from(a_set).ok().unwrap();
@@ -193,4 +198,85 @@ async fn a_restored_job_has_its_hashers_before_any_article() {
         restored.run_said(said, &mut slots, 1).unwrap();
     }
     assert_eq!(set_of(&restored, A), set_of(&restored, B));
+}
+
+// An article decoded in several batches is hashed batch by batch where it
+// is decoded, and its set takes the batches in the order they were hashed:
+// three such articles over slices that straddle them rule every slice, and
+// the set's hasher stands down. Handed in another order, the set refuses
+// what does not start where it is owed, and its slices stay open.
+#[test]
+fn an_article_decoded_in_batches_rules_its_slices() {
+    use crate::pipeline::{
+        DecodeResult, DecodedChunk, HashingSnapshot, SegmentEncoding, YencLayoutAssertions,
+        hash_decoded,
+    };
+    use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+
+    const SLICE: u64 = 48;
+    let a = payload(3 * ARTICLE, 61);
+    let ruled = |in_order: bool| {
+        let Two {
+            mut job, indexes, ..
+        } = made(Some(SLICE));
+        intake(&mut job, A_INDEX, &indexes[0]);
+        let entries = job.hashers_of(A).expect("the PAR2 set hashes a.bin");
+        let hashing = entries[0].2.clone();
+        for (ordinal, bytes) in a.chunks(ARTICLE).enumerate() {
+            let offset = (ordinal * ARTICLE) as u64;
+            let mut snapshot = HashingSnapshot::default();
+            snapshot.insert(A, job.hashers_of(A).expect("hashed"));
+            let (front, back) = bytes.split_at(20);
+            let data = DecodedChunk::from(vec![Box::<[u8]>::from(front), Box::<[u8]>::from(back)]);
+            assert!(matches!(data, DecodedChunk::Batches { .. }));
+            let mut result = DecodeResult {
+                segment_id: SegmentId {
+                    file_id: NzbFileId {
+                        job_id: JobId(1),
+                        file_index: A,
+                    },
+                    segment_number: ordinal as u32,
+                },
+                raw_size: bytes.len() as u64,
+                encoding: SegmentEncoding::Yenc,
+                yenc_layout: YencLayoutAssertions {
+                    file_size: a.len() as u64,
+                    part: Some(ordinal as u32 + 1),
+                    total: Some(3),
+                    begin: Some(offset + 1),
+                    end: Some(offset + bytes.len() as u64),
+                },
+                crc_valid: true,
+                truncation_suspected: false,
+                part_crc_verified: true,
+                part_crc: 0,
+                expected_file_crc: None,
+                data,
+                yenc_name: String::new(),
+                checkpoint_plan: weaver_yenc::CheckpointPlan::None,
+                segments: Vec::new(),
+                hashed: Default::default(),
+            };
+            hash_decoded(&snapshot, &mut result);
+            let mut hashed = result.hashed;
+            assert_eq!(hashed.results.len(), 2);
+            if !in_order {
+                hashed.results.reverse();
+            }
+            // The decoder's checksum of the whole article, as it makes one
+            // before it knows the set's slices.
+            let mut article = decoded(A, ordinal as u32, offset, bytes, Some(a.len() as u64));
+            article.segments = vec![weaver_graph::Segment {
+                range: weaver_graph::ByteRange::at(offset, bytes.len() as u64),
+                crc32: par2_rs::checksum::crc32(bytes),
+                verified: true,
+            }];
+            job.intake_hashed(article, hashed, &mut RepairSlots::default(), 0)
+                .unwrap();
+        }
+        // A member whose every slice is ruled hashes nothing more.
+        hashing.hash(0, &a[..8]).is_empty()
+    };
+    assert!(ruled(true));
+    assert!(!ruled(false));
 }
