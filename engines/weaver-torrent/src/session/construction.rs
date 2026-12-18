@@ -22,7 +22,7 @@ use crate::core::net::{HttpClients, NoClients, NoNames, Resolver};
 use crate::dht::{DhtBuilder, DhtConfig, Id20, PersistentDht, dht_listen_addr};
 use crate::lsd::{LocalServiceDiscovery, LocalServiceDiscoveryOptions};
 use crate::torrent_state::live::{RateTick, choker::Choker};
-use crate::tracker::{HttpAnnounces, StoppedAnnounces, UdpTrackerClient};
+use crate::tracker::{HttpAnnounces, StoppedAnnounces, TrackerTimeouts, UdpTrackerClient};
 use crate::{
     bitv_factory::{BitVFactory, NonPersistentBitVFactory},
     connection_slots::ConnectionSlots,
@@ -483,6 +483,15 @@ impl Session {
                     opts.tracker_stopped_timeout
                         .unwrap_or(StoppedAnnounces::DEFAULT_TIMEOUT),
                 ),
+                tracker_timeouts: {
+                    let default = TrackerTimeouts::default();
+                    TrackerTimeouts {
+                        receive: opts.tracker_receive_timeout.unwrap_or(default.receive),
+                        completion: opts
+                            .tracker_completion_timeout
+                            .unwrap_or(default.completion),
+                    }
+                },
                 peer_limit: opts.peer_limit,
                 choker: Arc::new(Choker::new(opts.unchoke_slots_limit)),
                 rate_tick: Arc::new(RateTick::default()),

@@ -32,7 +32,9 @@ use super::{
     read_answer, retry_delay,
 };
 use super::{AnnounceEvent, TrackerKind, TrackerResult};
-use super::{Announced, HttpAnnounces, TrackerNet, TrackerProtocols, TrackerSetup};
+use super::{
+    Announced, HttpAnnounces, TrackerNet, TrackerProtocols, TrackerSetup, TrackerTimeouts,
+};
 use crate::Identity;
 use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
@@ -53,6 +55,25 @@ pub(super) fn protocols(
     http_announces: HttpAnnounces,
     allow_idna: bool,
 ) -> TrackerProtocols {
+    timed_protocols(
+        clients,
+        reachable,
+        udp_client,
+        http_announces,
+        allow_idna,
+        TrackerTimeouts::default(),
+    )
+}
+
+/// [`protocols`] whose announces may take as long as `timeouts` says.
+pub(super) fn timed_protocols(
+    clients: Arc<dyn HttpClients>,
+    reachable: Reachable,
+    udp_client: UdpTrackerClient,
+    http_announces: HttpAnnounces,
+    allow_idna: bool,
+    timeouts: TrackerTimeouts,
+) -> TrackerProtocols {
     TrackerProtocols::new(TrackerNet {
         http_clients: clients,
         reachable,
@@ -60,6 +81,7 @@ pub(super) fn protocols(
         http_announces,
         allow_idna,
         contributions: Default::default(),
+        timeouts,
     })
 }
 
@@ -900,18 +922,21 @@ async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
 }
 
 // A tracker on I2P is given four times as long (libtorrent 2.0.15
-// src/http_connection.cpp:298-300); any other the timeout as it is.
+// src/http_connection.cpp:298-300); any other the timeout as it is. The
+// rule holds for a configured timeout as for the default.
 #[test]
 fn a_tracker_on_i2p_is_given_four_times_the_completion_timeout() {
     let url = |s: &str| Url::parse(s).unwrap();
-    assert_eq!(
-        super::completion_timeout(&url("http://tracker.i2p/a")),
-        super::COMPLETION_TIMEOUT * 4
-    );
-    assert_eq!(
-        super::completion_timeout(&url("http://tracker.example.org/a")),
-        super::COMPLETION_TIMEOUT
-    );
+    for completion in [super::COMPLETION_TIMEOUT, Duration::from_secs(7)] {
+        assert_eq!(
+            super::completion_timeout(&url("http://tracker.i2p/a"), completion),
+            completion * 4
+        );
+        assert_eq!(
+            super::completion_timeout(&url("http://tracker.example.org/a"), completion),
+            completion
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -937,6 +962,93 @@ async fn a_silent_http_tracker_fails_the_announce() {
     drop(peers);
     stopped.wait_idle().await;
     token.cancel();
+}
+
+/// The tracker at `url`, which hears an announce from `timeouts`' task and
+/// never answers it: the announce fails once the clock reaches `bound`
+/// from when it went out, and not before, with an error that says
+/// `failed_with`. The tracker sees the request given up: its connection
+/// closed. Only the test moves the clock.
+async fn a_silent_tracker_is_given_up_at(
+    timeouts: TrackerTimeouts,
+    bound: Duration,
+    failed_with: &str,
+) {
+    let (mut tracker, url) = super::hold_tests::StillTracker::start();
+    let stopped = StoppedAnnounces::default();
+    let (mut task, token) = start_timed(vec![vec![url.clone()]], &stopped, timeouts).await;
+    let (conn, q) = tracker.next(&mut task).await;
+    assert_eq!(query_param(&q, "event"), Some("started"));
+    let TrackerTask { mut peers, status } = task;
+
+    // The clock stands still but for these moves: whatever the run does,
+    // it does by `bound` from the request.
+    tokio::time::advance(bound - Duration::from_millis(1)).await;
+    assert!(status.announces()[0].in_flight);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let mut rx = status.subscribe();
+    tokio::select! {
+        p = peers.next() => panic!("the run yielded {p:?}"),
+        r = rx.wait_for(|a| !a[0].in_flight && a[0].last.is_some()) => { r.unwrap(); }
+    };
+    let error = status.announces()[0]
+        .last
+        .clone()
+        .unwrap()
+        .result
+        .unwrap_err();
+    assert!(error.message.contains(failed_with), "{error}");
+    assert_eq!(error.kind, AnnounceErrorKind::Failed);
+
+    // What the tracker sees: the request's connection closed, unanswered.
+    let closed = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut conn = conn;
+        let mut rest = Vec::new();
+        conn.read_to_end(&mut rest).map(|_| rest)
+    })
+    .await
+    .unwrap();
+    assert!(closed.is_err() || closed.unwrap().is_empty());
+    drop(peers);
+    stopped.wait_idle().await;
+    token.cancel();
+}
+
+// The session's receive timeout bounds how long a tracker may send
+// nothing: set short, it fails the announce at its own length, where the
+// default would still wait.
+#[tokio::test(start_paused = true)]
+async fn a_configured_receive_timeout_gives_up_a_silent_tracker() {
+    const RECEIVE: Duration = Duration::from_secs(2);
+    assert!(RECEIVE < TrackerTimeouts::default().receive);
+    a_silent_tracker_is_given_up_at(
+        TrackerTimeouts {
+            receive: RECEIVE,
+            completion: Duration::from_secs(86_400),
+        },
+        RECEIVE,
+        "sent nothing",
+    )
+    .await;
+}
+
+// The session's completion timeout bounds how long an announce may take:
+// set short, it fails the announce at its own length, where the default
+// would still wait.
+#[tokio::test(start_paused = true)]
+async fn a_configured_completion_timeout_gives_up_a_silent_tracker() {
+    const COMPLETION: Duration = Duration::from_secs(3);
+    assert!(COMPLETION < TrackerTimeouts::default().completion);
+    a_silent_tracker_is_given_up_at(
+        TrackerTimeouts {
+            receive: Duration::from_secs(86_400),
+            completion: COMPLETION,
+        },
+        COMPLETION,
+        "did not answer",
+    )
+    .await;
 }
 
 /// Takes no tracker's vote.
@@ -2405,7 +2517,23 @@ pub(super) async fn start(
     tiers: Vec<Vec<Url>>,
     stopped: &StoppedAnnounces,
 ) -> (TrackerTask, CancellationToken) {
-    start_over(tiers, stopped, crate::test_support::loopback(), None).await
+    start_timed(tiers, stopped, TrackerTimeouts::default()).await
+}
+
+/// [`start`] whose announces may take as long as `timeouts` says.
+async fn start_timed(
+    tiers: Vec<Vec<Url>>,
+    stopped: &StoppedAnnounces,
+    timeouts: TrackerTimeouts,
+) -> (TrackerTask, CancellationToken) {
+    start_over(
+        tiers,
+        stopped,
+        crate::test_support::loopback(),
+        None,
+        timeouts,
+    )
+    .await
 }
 
 /// The tracker task for `tiers` named by [`off_loopback`], each reached
@@ -2418,7 +2546,14 @@ async fn start_off_loopback(
     let resolver = Arc::new(FixedResolver {
         at: Ipv4Addr::new(192, 0, 2, 1).into(),
     });
-    start_over(tiers, stopped, Wired::new(&listener), Some(resolver)).await
+    start_over(
+        tiers,
+        stopped,
+        Wired::new(&listener),
+        Some(resolver),
+        TrackerTimeouts::default(),
+    )
+    .await
 }
 
 async fn start_over(
@@ -2426,6 +2561,7 @@ async fn start_over(
     stopped: &StoppedAnnounces,
     clients: Arc<dyn HttpClients>,
     resolver: Option<Arc<dyn Resolver>>,
+    timeouts: TrackerTimeouts,
 ) -> (TrackerTask, CancellationToken) {
     let token = CancellationToken::new();
     let udp_sock = crate::test_support::loopback_udp().await;
@@ -2438,7 +2574,14 @@ async fn start_over(
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
         vote: no_vote(),
-        protocols: protocols(clients, reach_all(), udp_client, Default::default(), false),
+        protocols: timed_protocols(
+            clients,
+            reach_all(),
+            udp_client,
+            Default::default(),
+            false,
+            timeouts,
+        ),
         stopped: stopped.clone(),
         counts: Default::default(),
     });

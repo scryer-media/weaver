@@ -124,16 +124,30 @@ pub(crate) fn tracker_session_opts() -> anyhow::Result<SessionOptions> {
     })
 }
 
-/// [`tracker_session_opts`] with no real-time bound on a `stopped`
-/// announce: a session's stop, and its `stopped` announces going idle,
-/// then mean its trackers answered every `stopped` it sent, so a tracker
-/// that notes each announce before it answers has noted them all. A
-/// `stopped` a test holds unanswered is not given up while the test works,
-/// so the presence that waits for it is not let go early.
+/// A bound no test reaches.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// [`tracker_session_opts`] with no real-time bound on an announce's
+/// answer: one a test holds unanswered stays out, neither given up by its
+/// receive nor its completion timeout, until the test answers or drops it.
+fn held_answer_session_opts() -> anyhow::Result<SessionOptions> {
+    Ok(SessionOptions {
+        tracker_receive_timeout: Some(DAY),
+        tracker_completion_timeout: Some(DAY),
+        ..tracker_session_opts()?
+    })
+}
+
+/// [`held_answer_session_opts`] with no real-time bound on a `stopped`
+/// announce either: a session's stop, and its `stopped` announces going
+/// idle, then mean its trackers answered every `stopped` it sent, so a
+/// tracker that notes each announce before it answers has noted them all.
+/// A `stopped` a test holds unanswered is not given up while the test
+/// works, so the presence that waits for it is not let go early.
 fn answered_stop_session_opts() -> anyhow::Result<SessionOptions> {
     Ok(SessionOptions {
-        tracker_stopped_timeout: Some(Duration::from_secs(24 * 60 * 60)),
-        ..tracker_session_opts()?
+        tracker_stopped_timeout: Some(DAY),
+        ..held_answer_session_opts()?
     })
 }
 
@@ -4509,7 +4523,7 @@ async fn run_to_completed(name: &str, out: &TempDir) -> anyhow::Result<Completin
     for p in 0..4 {
         have.set(p, true);
     }
-    let session = Session::new_with_opts(out.path().into(), tracker_session_opts()?).await?;
+    let session = Session::new_with_opts(out.path().into(), held_answer_session_opts()?).await?;
     let handle = session
         .add_torrent(
             AddTorrent::from_bytes(t.torrent.clone()),

@@ -120,6 +120,7 @@ async fn start(
             http_announces: HttpAnnounces::default(),
             allow_idna: false,
             contributions,
+            timeouts: Default::default(),
         }),
         stopped: stopped.clone(),
         counts: Default::default(),
@@ -607,6 +608,7 @@ async fn a_redirect_on_or_off_i2p_is_refused() {
         "Test/1.0",
         &crate::tracker::AnnounceShape::WEAVER,
         false,
+        crate::tracker::tracker_comms_http::RECEIVE_TIMEOUT,
     );
     let serve = async {
         let (conn, _) = read_announce(&listener).await;

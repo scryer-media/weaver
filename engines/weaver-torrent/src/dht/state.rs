@@ -1620,6 +1620,11 @@ pub struct DhtState {
     // How each info hash's peer searches have ended, for a test to wait on.
     #[cfg(test)]
     search_ends: tokio::sync::watch::Sender<std::collections::HashMap<Id20, SearchEnds>>,
+
+    // How many datagrams the socket has taken for each address, for a test
+    // to wait on.
+    #[cfg(test)]
+    sent_to: tokio::sync::watch::Sender<std::collections::HashMap<SocketAddr, usize>>,
 }
 
 /// How the peer searches for one info hash have ended, as a test reads
@@ -1653,6 +1658,15 @@ impl DhtState {
     fn search_ended(&self, info_hash: Id20, end: impl FnOnce(&mut SearchEnds)) {
         self.search_ends
             .send_modify(|ends| end(ends.entry(info_hash).or_default()));
+    }
+
+    /// How many datagrams the socket has taken for each address so far,
+    /// and as it takes them.
+    #[cfg(test)]
+    pub(crate) fn sent_to(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::HashMap<SocketAddr, usize>> {
+        self.sent_to.subscribe()
     }
 
     /// How each info hash's peer searches have ended so far, and as they
@@ -1708,6 +1722,8 @@ impl DhtState {
             counts: DhtCounts::default(),
             #[cfg(test)]
             search_ends: tokio::sync::watch::Sender::default(),
+            #[cfg(test)]
+            sent_to: tokio::sync::watch::Sender::default(),
         }
     }
 
@@ -2846,11 +2862,20 @@ impl DhtWorker {
                 )
                 .unwrap();
                 self.dht.send_quota.lock().spend(buf.len());
-                if let Err(e) = socket.send_to(&buf, addr).await {
-                    debug!("error sending to {addr}: {e:#}");
-                    if let Some(tid) = our_tid {
-                        self.on_send_error(tid, addr, Error::Send(e));
+                match socket.send_to(&buf, addr).await {
+                    Err(e) => {
+                        debug!("error sending to {addr}: {e:#}");
+                        if let Some(tid) = our_tid {
+                            self.on_send_error(tid, addr, Error::Send(e));
+                        }
                     }
+                    #[cfg(test)]
+                    Ok(_) => self
+                        .dht
+                        .sent_to
+                        .send_modify(|sent| *sent.entry(addr).or_default() += 1),
+                    #[cfg(not(test))]
+                    Ok(_) => {}
                 }
             }
             Err(Error::DhtDead)

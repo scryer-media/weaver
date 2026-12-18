@@ -2715,7 +2715,7 @@ impl BlockingNntpConnection {
             let waited = self.charge_active_body(payload_delta as usize);
             throttle_wait = throttle_wait.saturating_add(waited);
             if let Some(budget) = budget.as_deref_mut() {
-                budget.progress_at(Instant::now());
+                budget.progress_at(budget.now());
             }
             match decoded {
                 Err(error) => {

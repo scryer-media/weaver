@@ -1689,27 +1689,31 @@ fn blocking_rustls_delayed_initial_consumes_active_budget() {
     let _ = std::fs::remove_file(ca_path);
 }
 
+// The budget and the rate wait read one clock that moves only across rate
+// waits: the waits add up to far more than the budget, and the I/O between
+// them counts for nothing, so only the rate wait could spend the budget.
 #[test]
 fn blocking_rustls_rate_wait_is_excluded_from_active_budget() {
     const BODY_LEN: usize = 2_000;
-    const ACTIVE_BUDGET: Duration = Duration::from_millis(500);
+    const ACTIVE_BUDGET: Duration = Duration::from_secs(60);
+    let clock = crate::transfer::TransferClock::WAITS_ONLY;
 
     let (config, handle, ca_path) = spawn_tls_nntp_server(vec![(
         "<rate-wait@test>",
         TestArticle::Body(vec![b'A'; BODY_LEN]),
     )]);
     let mut conn = connect_with_backend(&config, NntpTlsBackend::ManualRustls);
-    let control = crate::transfer::ServerTransferRegistry::new().configure(
+    let control = crate::transfer::ServerTransferRegistry::with_clock(clock).configure(
         StableServerId(104),
         crate::transfer::ServerTransferConfig {
             closed: false,
-            rate_bytes_per_sec: 1_000,
+            rate_bytes_per_sec: 1,
             quota: None,
         },
     );
     conn.set_transfer_control(Some(control));
     conn.select_group("alt.test").unwrap();
-    let mut budget = ActiveTransferBudget::new(ACTIVE_BUDGET);
+    let mut budget = ActiveTransferBudget::with_clock(clock, ACTIVE_BUDGET);
 
     let article = conn
         .stream_yenc_article_with_active_budget("<rate-wait@test>", 0, &mut budget)
