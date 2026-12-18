@@ -521,6 +521,16 @@ impl Association {
             self.deliver(data, now)?;
             self.drain(now)?;
         }
+        // RFC 9260 §9.2: DATA may already be in flight when we send
+        // SHUTDOWN. Refresh its cumulative TSN and restart T2 on transmit.
+        // The receiver still sends a separate SACK for gaps or duplicates.
+        if let Some(flight) = &mut self.flight
+            && flight.control.kind == SHUTDOWN
+        {
+            put32(&mut flight.control.body, 0, self.rx.cumulative.0);
+            flight.tries = 0;
+            flight.deadline = None;
+        }
         Ok(())
     }
 

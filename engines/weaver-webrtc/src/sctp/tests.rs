@@ -1318,6 +1318,52 @@ fn reset_then_shutdown() {
 }
 
 #[test]
+fn data_crossing_shutdown_gets_an_updated_shutdown_immediately() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    a.resets = false;
+    b.write(Bytes::from_static(b"last"));
+    let mut data = packet(&mut b, now);
+    a.close(now);
+    assert_eq!(transfer(&mut a, &mut b, now)[12], SHUTDOWN);
+    assert!(next_packet(&mut b, now).is_none());
+    a.receive(&mut data, now);
+    assert_eq!(a.read().unwrap(), "last");
+    let updated = transfer(&mut a, &mut b, now);
+    assert_eq!(updated[12], SHUTDOWN);
+    assert_eq!(u32_at(&updated, 16), b.tx.last.0);
+    assert_eq!(transfer(&mut b, &mut a, now)[12], SHUTDOWN_ACK);
+    assert_eq!(transfer(&mut a, &mut b, now)[12], SHUTDOWN_COMPLETE);
+    assert_eq!(a.state(), State::Closed(Reason::Shutdown));
+    assert_eq!(b.state(), State::Closed(Reason::Shutdown));
+}
+
+#[test]
+fn shutdown_retains_the_gap_report_and_retransmits_the_latest_tsn() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, false);
+    a.resets = false;
+    b.write(Bytes::from_static(b"first"));
+    let mut first = packet(&mut b, now);
+    b.write(Bytes::from_static(b"next"));
+    let mut next = packet(&mut b, now);
+    a.close(now);
+    let old = packet(&mut a, now);
+    a.receive(&mut next, now);
+    assert_eq!(packet(&mut a, now), old);
+    let gaps = packet(&mut a, now);
+    assert_eq!(gaps[12], SACK);
+    assert_eq!(u16_at(&gaps, 24), 1);
+    a.receive(&mut first, now);
+    let updated = packet(&mut a, now);
+    assert_eq!(updated[12], SHUTDOWN);
+    assert_eq!(u32_at(&updated, 16), b.tx.last.0);
+    let retry = a.flight.as_ref().unwrap().deadline.unwrap();
+    a.timeout(retry);
+    assert_eq!(packet(&mut a, retry), updated);
+}
+
+#[test]
 fn simultaneous_shutdown_tolerates_one_lost_ack() {
     let now = Instant::now();
     for lose_left in [true, false] {
