@@ -159,10 +159,14 @@ pub(super) struct RuledFacts {
 
 const RULED_FORMAT: u8 = 1;
 
+// A kept record as read: the set and member it is of, with the file and
+// its rulings.
+type Restored = (([u8; 16], MemberId), (FileId, Ruled));
+
 impl RuledFacts {
     // The rulings, or `None` for a record this build cannot read or that
     // does not hold together: its member is then read back.
-    fn read(self) -> Option<(([u8; 16], MemberId), (FileId, Ruled))> {
+    fn read(self) -> Option<Restored> {
         let slices = self.slices as usize;
         if self.format != RULED_FORMAT
             || slices > MAX_SLICES
