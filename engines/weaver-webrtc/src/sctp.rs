@@ -269,6 +269,10 @@ impl Association {
         (self.rx.full(), self.tx.full())
     }
 
+    pub(crate) fn write_room(&self) -> usize {
+        self.tx.write_room()
+    }
+
     /// The return value is the suffix that could not be queued.
     pub fn write(&mut self, bytes: Bytes) -> Option<Bytes> {
         if self.state != State::Open {

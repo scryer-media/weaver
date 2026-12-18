@@ -155,9 +155,40 @@ fn superseded_check_expires_from_its_own_send_time() {
 }
 
 #[test]
+fn early_addresses_charge_signalling_until_offer_release() {
+    use crate::budget::Class;
+    let now = Instant::now();
+    let (a, mut b) = pair(now);
+    let budget = a.budget.session();
+    let mut offer = SentOffer::new(a.local);
+    let mut check = Vec::new();
+    b.check(&mut check, now).unwrap();
+    let cap = Class::Signalling.maximum();
+    let full = budget.reserve(Class::Signalling, cap).unwrap();
+    assert!(!offer.early(&check, candidate(1), &mut vec![], &a.budget, now));
+    assert_eq!(offer.early.capacity(), 0);
+    drop(full);
+    for i in 1..=16 {
+        assert!(offer.early(&check, candidate(i), &mut vec![], &a.budget, now));
+    }
+    let used = offer.early.capacity() * size_of::<(Allowed, String, u32)>()
+        + offer
+            .early
+            .iter()
+            .map(|(_, name, _)| name.capacity())
+            .sum::<usize>();
+    assert!(budget.reserve(Class::Signalling, cap - used + 1).is_none());
+    let _remaining = budget.reserve(Class::Signalling, cap - used).unwrap();
+    assert!(offer.early(&check, candidate(1), &mut vec![], &a.budget, now));
+    drop(_remaining);
+    drop(offer);
+    assert!(budget.reserve(Class::Signalling, cap).is_some());
+}
+
+#[test]
 fn request_limits_apply_before_signature_checks() {
     let now = Instant::now();
-    let session = Budget::default();
+    let session = Arc::new(Budget::default());
     let (mut request, mut out) = (vec![], vec![]);
     crate::budget::work::take();
     for source in 1..=21 {

@@ -15,10 +15,28 @@ pub struct Budget {
     replies: Mutex<Window>,
     revocations: Mutex<Window>,
 }
-#[derive(Default)]
 struct Shared {
+    limits: [usize; 6],
     charged: [AtomicUsize; 6],
     checks: Mutex<Checks>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            limits: [
+                Class::Packet,
+                Class::Receive,
+                Class::Send,
+                Class::Handshake,
+                Class::Signalling,
+                Class::Offer,
+            ]
+            .map(Class::maximum),
+            charged: Default::default(),
+            checks: Default::default(),
+        }
+    }
 }
 
 const INTERVAL: Duration = Duration::from_millis(5);
@@ -84,10 +102,19 @@ impl Grant {
     }
 
     pub fn grow(&mut self, target: usize) -> bool {
+        self.grow_with_headroom(target, 0)
+    }
+
+    pub(crate) fn available(&self) -> usize {
+        self.budget.maximum(self.class)
+            - self.budget.shared.charged[self.class as usize].load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn grow_with_headroom(&mut self, target: usize, spare: usize) -> bool {
         let Some(delta) = target.checked_sub(self.amount) else {
             return false;
         };
-        if !self.budget.charge(self.class, delta, 0) {
+        if !self.budget.charge(self.class, delta, spare) {
             return false;
         }
         self.amount = target;
@@ -109,6 +136,31 @@ impl Drop for Grant {
 }
 
 impl Budget {
+    /// One fitted process budget, in bytes. Both window directions have
+    /// their own allowance. A profile cannot raise platform ceilings.
+    pub fn with_limits(packet: usize, window: usize, handshake: usize, signalling: usize) -> Self {
+        let mut shared = Shared::default();
+        for (class, limit) in [
+            (Class::Packet, packet),
+            (Class::Receive, window),
+            (Class::Send, window),
+            (Class::Handshake, handshake),
+            (Class::Signalling, signalling),
+        ] {
+            shared.limits[class as usize] = limit.min(class.maximum());
+        }
+        Self {
+            shared: Arc::new(shared),
+            requests: Default::default(),
+            replies: Default::default(),
+            revocations: Default::default(),
+        }
+    }
+
+    pub fn maximum(&self, class: Class) -> usize {
+        self.shared.limits[class as usize]
+    }
+
     pub fn session(&self) -> Arc<Self> {
         Arc::new(Self {
             shared: self.shared.clone(),
@@ -135,7 +187,7 @@ impl Budget {
             .allow(peer, now)
     }
     fn charge(&self, class: Class, amount: usize, spare: usize) -> bool {
-        let Some(limit) = class.maximum().checked_sub(spare) else {
+        let Some(limit) = self.maximum(class).checked_sub(spare) else {
             return false;
         };
         self.shared.charged[class as usize]
@@ -323,6 +375,25 @@ pub(crate) mod work {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fitted_limits_are_shared_and_cannot_raise_platform_ceilings() {
+        let pool = Budget::with_limits(usize::MAX, 4 << 20, 1 << 20, 2 << 20);
+        let a = pool.session();
+        let b = pool.session();
+        for (class, limit) in [
+            (Class::Packet, 8 << 20),
+            (Class::Receive, 4 << 20),
+            (Class::Send, 4 << 20),
+            (Class::Handshake, 1 << 20),
+            (Class::Signalling, 2 << 20),
+            (Class::Offer, 16_384),
+        ] {
+            assert_eq!(a.maximum(class), limit);
+            let _held = a.reserve(class, limit).unwrap();
+            assert!(b.reserve(class, 1).is_none());
+        }
+    }
+
     #[test]
     fn signature_limits_share_a_prefix_and_isolate_sessions() {
         let now = Instant::now();

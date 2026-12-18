@@ -39,6 +39,11 @@ struct Piece {
     resend: bool,
 }
 
+// The server memory plan sets aside half the send grant for these
+// three descriptor queues. Each has at most one slot per BYTES_PER_SLOT.
+const _: () =
+    assert!(size_of::<Message>() + size_of::<Piece>() + size_of::<Tsn>() <= BYTES_PER_SLOT / 2);
+
 impl Piece {
     fn encode(&self, out: &mut [u8], tsn: Tsn) -> usize {
         let len = 16 + self.bytes.len();
@@ -245,8 +250,14 @@ impl Sender {
         self.held >= self.grant || self.pending.len() >= self.slots()
     }
 
+    pub fn write_room(&self) -> usize {
+        (self.grant - self.held)
+            .min(MAX_PENDING - self.unsent)
+            .min(self.slots().saturating_sub(self.pending.len()) * self.max_message)
+    }
+
     pub fn write(&mut self, mut bytes: Bytes) -> Option<Bytes> {
-        let mut room = (self.grant - self.held).min(MAX_PENDING - self.unsent);
+        let mut room = self.write_room();
         let mut split = false;
         while !bytes.is_empty() && room > 0 && self.pending.len() < self.slots() {
             let len = bytes.len().min(room).min(self.max_message);

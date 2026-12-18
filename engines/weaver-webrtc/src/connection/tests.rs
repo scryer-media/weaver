@@ -290,9 +290,10 @@ fn platform_grants_cover_live_peers_and_concurrent_setups() {
 #[ignore = "explicit, 500 live endpoints and one complete turnover in each layout"]
 fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
     const PAIRS: usize = 250;
-    const CAP: usize = Class::Receive.maximum();
+    let ceiling = Class::Receive.maximum();
     for count in [1, 8] {
         let pool = Arc::new(Budget::default());
+        let live_budget = ceiling - Grants::headroom(&pool);
         let sessions: Vec<_> = (0..count).map(|_| pool.session()).collect();
         let mut now = Instant::now();
         let mut open = |i: usize| {
@@ -308,7 +309,7 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
             now = pair.now;
             // Distribute all complete grant pairs, preserving each pair's
             // size through turnover on both mobile and desktop.
-            let units = CAP / (2 * MIN_GRANT);
+            let units = live_budget / (2 * MIN_GRANT);
             let size = (units / PAIRS + usize::from(i % PAIRS < units % PAIRS)) * MIN_GRANT;
             for peer in [&mut pair.a, &mut pair.b] {
                 assert_eq!(peer.grant(size, size), (size, size));
@@ -316,8 +317,11 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
             pair
         };
         let full = || {
+            let setups: Vec<_> = (0..256).map(|_| Grants::new(&pool).unwrap()).collect();
             assert!(pool.reserve(Class::Receive, 1).is_none());
             assert!(pool.reserve(Class::Send, 1).is_none());
+            assert!(pool.reserve(Class::Handshake, 1).is_none());
+            drop(setups);
             assert!(pool.reserve(Class::Handshake, 16 << 20).is_some());
         };
         let mut live: VecDeque<_> = (0..PAIRS).map(&mut open).collect();
@@ -352,8 +356,8 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
                 send += tx;
                 metadata += descriptors;
             }
-            assert!(receive <= CAP && send <= CAP);
-            assert!(receive >= CAP / 2 && send >= PAIRS * 2 * MIN_GRANT);
+            assert!(receive <= live_budget && send <= live_budget);
+            assert!(receive >= live_budget / 2 && send >= PAIRS * 2 * MIN_GRANT);
             eprintln!(
                 "{count} sessions, 500 peers: receive {receive}, send {send}, send descriptors {metadata}"
             );
@@ -383,7 +387,7 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
         measure(&live);
         drop(live);
         for class in [Class::Receive, Class::Send] {
-            assert!(pool.reserve(class, CAP).is_some());
+            assert!(pool.reserve(class, ceiling).is_some());
         }
     }
 }
@@ -1061,6 +1065,49 @@ fn receive_shrink_does_not_block_sender_growth() {
     assert_eq!(peer.grants.receive.amount(), 2 * MIN_GRANT);
     assert_eq!(peer.grants.send.amount(), 2 * MIN_GRANT);
     assert_eq!(peer.grants.targets, (MIN_GRANT, 2 * MIN_GRANT));
+}
+
+#[test]
+fn pressure_in_another_session_reclaims_drained_windows() {
+    let mut net = Network::new(false);
+    net.open();
+    let Peer::Live(a) = &net.a.0 else { panic!() };
+    let pool = a.budget.session();
+    assert_eq!(
+        net.a.grant(2 * MIN_GRANT, 2 * MIN_GRANT),
+        (2 * MIN_GRANT, 2 * MIN_GRANT)
+    );
+    while Network::send(&mut net.a, &mut net.b, net.from_a, net.from_b, net.now) {}
+    let held = [Class::Receive, Class::Send].map(|class| {
+        pool.reserve(class, class.maximum() - 3 * MIN_GRANT)
+            .unwrap()
+    });
+    assert!(Grants::new(&pool).is_err());
+    // A previously advertised receive window remains spendable until consumed.
+    assert!(net.b.write(Bytes::from(vec![1; MIN_GRANT])).is_none());
+    let mut read = 0;
+    while read < MIN_GRANT {
+        net.step();
+        assert_eq!(net.a.state(), State::Open);
+        while let Some(bytes) = net.a.read() {
+            read += bytes.len();
+        }
+    }
+    assert!(Grants::new(&pool).is_ok());
+    drop(held);
+}
+
+#[test]
+fn adaptive_growth_leaves_room_for_another_setup() {
+    let mut net = Network::new(false);
+    net.open();
+    let Peer::Live(a) = &net.a.0 else { panic!() };
+    let pool = a.budget.session();
+    let _held = pool
+        .reserve(Class::Send, Class::Send.maximum() - 3 * MIN_GRANT)
+        .unwrap();
+    assert!(net.a.write(Bytes::from(vec![1; MIN_GRANT])).is_none());
+    assert!(Grants::new(&pool).is_ok());
 }
 
 #[test]

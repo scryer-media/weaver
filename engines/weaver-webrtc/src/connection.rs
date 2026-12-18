@@ -81,9 +81,18 @@ struct Grants {
     send: Grant,
     handshake: Option<Grant>,
     targets: (usize, usize),
+    headroom: usize,
 }
 
 impl Grants {
+    // Leave room for an entire wave of concurrent setups. Each handshake
+    // needs the same 64 KiB minimum from both window classes.
+    fn headroom(budget: &Budget) -> usize {
+        budget
+            .maximum(Class::Handshake)
+            .min(budget.maximum(Class::Receive).saturating_sub(MIN_GRANT))
+    }
+
     fn new(budget: &Arc<Budget>) -> Result<Self, Reason> {
         let reserve = |class| budget.reserve(class, MIN_GRANT).ok_or(Reason::Budget);
         Ok(Self {
@@ -91,6 +100,7 @@ impl Grants {
             send: reserve(Class::Send)?,
             handshake: Some(reserve(Class::Handshake)?),
             targets: (MIN_GRANT, MIN_GRANT),
+            headroom: Self::headroom(budget),
         })
     }
 
@@ -100,13 +110,13 @@ impl Grants {
         receive: usize,
         send: usize,
     ) -> (usize, usize) {
-        fn request(grant: &mut Grant, target: usize) -> usize {
-            if target > grant.amount() && !grant.grow(target) {
+        let request = |grant: &mut Grant, target: usize| {
+            if target > grant.amount() && !grant.grow_with_headroom(target, self.headroom) {
                 grant.amount()
             } else {
                 target
             }
-        }
+        };
         self.targets = (
             request(&mut self.receive, receive.clamp(MIN_GRANT, MAX_RECEIVE)),
             request(&mut self.send, send.clamp(MIN_GRANT, MAX_SEND)),
@@ -124,6 +134,14 @@ impl Grants {
 
     fn adjust(&mut self, association: &mut Association) {
         let (rx, tx) = association.window_pressure();
+        // New setups can spend the reserved headroom. Stop replenishing
+        // optional credit on the affected side until the reserve recovers.
+        if self.targets.0 > MIN_GRANT && self.receive.available() < self.headroom {
+            self.targets.0 = MIN_GRANT;
+        }
+        if self.targets.1 > MIN_GRANT && self.send.available() < self.headroom {
+            self.targets.1 = MIN_GRANT;
+        }
         let (receive, send) = self.targets;
         // An idle peer can hold a receive promise indefinitely. Waiting for
         // that promise to drain must not stall growth in the other direction.
@@ -356,6 +374,14 @@ impl Connection {
         }
     }
 
+    /// Bytes that a single stream write can enqueue immediately.
+    pub fn write_room(&self) -> usize {
+        match &self.0 {
+            Peer::Live(peer) if peer.state() == State::Open => peer.association.write_room(),
+            _ => 0,
+        }
+    }
+
     /// Whether a pending read can return stream data or EOF.
     pub fn read_ready(&self) -> bool {
         match &self.0 {
@@ -501,6 +527,7 @@ impl Connection {
         self.drive(now, |peer| {
             if peer.dtls.is_connected() {
                 peer.association.timeout(now);
+                peer.grants.adjust(&mut peer.association);
             } else if peer.path.is_some() {
                 peer.dtls.timeout(now).map_err(Reason::Dtls)?;
             }

@@ -2,7 +2,7 @@
 //! Single-component full ICE with regular nomination and RFC 7675 consent.
 //! A pair here is relative to the one local socket owning this instance.
 use crate::{
-    budget::Budget,
+    budget::{Budget, Class, Grant},
     sdp::{Allowed, Description},
     stun::{self, Tx},
 };
@@ -23,20 +23,31 @@ mod tests;
 pub struct SentOffer {
     pub description: Description,
     early: Vec<(Allowed, String, u32)>,
+    early_space: Option<Grant>,
+    headroom: usize,
 }
 impl SentOffer {
     pub fn new(description: Description) -> Self {
         Self {
             description,
             early: vec![],
+            early_space: None,
+            headroom: 0,
         }
     }
+
+    /// Keep higher priority signalling available while retaining early checks.
+    pub fn with_headroom(mut self, bytes: usize) -> Self {
+        self.headroom = bytes;
+        self
+    }
+
     pub fn early(
         &mut self,
         data: &[u8],
         from: Allowed,
         out: &mut Vec<u8>,
-        budget: &Budget,
+        budget: &Arc<Budget>,
         now: Instant,
     ) -> bool {
         let Some(tx) = stun::transaction(data) else {
@@ -72,6 +83,22 @@ impl SentOffer {
         if !self.early.iter().any(|(a, _, _)| *a == from) {
             if self.early.len() >= MAX_PAIRS {
                 return false;
+            }
+            // Reserve the bounded address table once and each owned username
+            // before allocating. Duplicate checks consume no additional bytes.
+            if let Some(grant) = &mut self.early_space {
+                if !grant.grow_with_headroom(grant.amount() + their.len(), self.headroom) {
+                    return false;
+                }
+            } else {
+                let bytes = MAX_PAIRS * size_of::<(Allowed, String, u32)>() + their.len();
+                let Some(grant) =
+                    budget.reserve_with_headroom(Class::Signalling, bytes, self.headroom)
+                else {
+                    return false;
+                };
+                self.early_space = Some(grant);
+                self.early = Vec::with_capacity(MAX_PAIRS);
             }
             self.early.push((from, their.into(), priority));
         }
@@ -161,6 +188,8 @@ impl Ice {
         let SentOffer {
             description: local,
             early,
+            early_space: _space,
+            ..
         } = local;
         let mut this = Self {
             username: format!("{}:{}", remote.ufrag, local.ufrag),
