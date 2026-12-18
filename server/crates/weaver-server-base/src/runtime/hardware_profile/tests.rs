@@ -5,6 +5,21 @@ use crate::runtime::system_profile::*;
 
 use super::*;
 
+#[test]
+fn android_only_allows_efficient_even_on_large_devices() {
+    let probe = machine(16, 64);
+    assert_eq!(
+        HardwareProfile::available_on(&probe, true),
+        [HardwareProfile::Efficient]
+    );
+    for profile in HardwareProfile::ALL {
+        assert_eq!(
+            profile.requirement_on(&probe, true).is_none(),
+            profile == HardwareProfile::Efficient
+        );
+    }
+}
+
 // A machine with `cores` physical cores and `memory_gib` of RAM. Disk plays no
 // part in the profile decision, so it stays fixed.
 fn machine(cores: usize, memory_gib: u64) -> SystemProfile {
