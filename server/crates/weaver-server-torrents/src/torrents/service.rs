@@ -97,7 +97,7 @@ pub(in crate::torrents) use retire::{delete_written, deletion, listed_files};
 pub use settings::{
     Categories, DHT, ENCRYPTION, Field, INACTIVE_GOAL, LSD, PEX, Presence, RATIO_GOAL, SCOPE,
     SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, ScheduleSeeding, SeedingLevels,
-    TorrentSettings, UNPACK, UPLOAD_CAP, WindDown,
+    TorrentSettings, UNPACK, UPLOAD_CAP, WEBRTC, WindDown,
 };
 pub use tick::TorrentRoute;
 pub use views::{
@@ -161,6 +161,7 @@ pub const CHECKPOINT_PIECES: u32 = 16;
 struct PeerTerms {
     client: Client,
     disable_dht: bool,
+    disable_webrtc: bool,
     disable_pex: bool,
     disable_lsd: bool,
     encryption: Option<TorrentEncryption>,
@@ -179,6 +180,7 @@ impl PeerTerms {
         Self {
             client: rule.and_then(|rule| rule.client).unwrap_or_default(),
             disable_dht: off(&DHT),
+            disable_webrtc: off(&WEBRTC),
             disable_pex: off(&PEX),
             disable_lsd: off(&LSD),
             encryption: settings.levels(&ENCRYPTION, None, None, rule).resolve(),
@@ -196,6 +198,7 @@ impl PeerTerms {
     // `options` under these terms.
     fn apply(self, options: &mut AddTorrentOptions) {
         options.disable_dht = self.disable_dht;
+        options.disable_webrtc = self.disable_webrtc;
         options.disable_pex = self.disable_pex;
         options.disable_lsd = self.disable_lsd;
         options.peer_opts = (self.encryption.is_some() || self.dial_orders.is_some()).then(|| {

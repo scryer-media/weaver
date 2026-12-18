@@ -87,6 +87,7 @@ impl std::fmt::Debug for TrackerFile {
 #[serde(default)]
 pub struct Terms {
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     pub encryption: Option<TorrentEncryption>,
@@ -117,6 +118,7 @@ pub struct SeedingTerms {
 // The fields of a rule a tracker file can lock or recommend, by the names a
 // binding records and a refusal gives.
 pub const FIELD_DHT: &str = "dht";
+pub const FIELD_WEBRTC: &str = "webrtc";
 pub const FIELD_PEX: &str = "pex";
 pub const FIELD_LSD: &str = "lsd";
 pub const FIELD_ENCRYPTION: &str = "encryption";
@@ -131,6 +133,7 @@ impl Terms {
     pub fn fields(&self) -> Vec<&'static str> {
         [
             (FIELD_DHT, self.dht.is_some()),
+            (FIELD_WEBRTC, self.webrtc.is_some()),
             (FIELD_PEX, self.pex.is_some()),
             (FIELD_LSD, self.lsd.is_some()),
             (FIELD_ENCRYPTION, self.encryption.is_some()),
@@ -197,6 +200,12 @@ impl TrackerFile {
             *value = required.or(recommend(*value, recommended, before).or(*value));
         };
         take(&mut applied.dht, required.dht, recommended.dht, before.dht);
+        take(
+            &mut applied.webrtc,
+            required.webrtc,
+            recommended.webrtc,
+            before.webrtc,
+        );
         take(&mut applied.pex, required.pex, recommended.pex, before.pex);
         take(&mut applied.lsd, required.lsd, recommended.lsd, before.lsd);
         let encryption = recommend(
@@ -372,6 +381,7 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Stri
     }
     let differs = |field: &str| match field {
         FIELD_DHT => rule.dht != changed.dht,
+        FIELD_WEBRTC => rule.webrtc != changed.webrtc,
         FIELD_PEX => rule.pex != changed.pex,
         FIELD_LSD => rule.lsd != changed.lsd,
         FIELD_ENCRYPTION => rule.encryption != changed.encryption,
@@ -447,6 +457,13 @@ impl TrackerFile {
                 recommended.dht,
                 old.dht,
                 applied.dht,
+            ),
+            (
+                FIELD_WEBRTC,
+                required.webrtc,
+                recommended.webrtc,
+                old.webrtc,
+                applied.webrtc,
             ),
             (
                 FIELD_PEX,
@@ -1227,6 +1244,7 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
         };
         match key.as_str() {
             FIELD_DHT => terms.dht = switch()?,
+            FIELD_WEBRTC => terms.webrtc = switch()?,
             FIELD_PEX => terms.pex = switch()?,
             FIELD_LSD => terms.lsd = switch()?,
             FIELD_ENCRYPTION => {

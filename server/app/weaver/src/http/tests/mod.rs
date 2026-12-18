@@ -1933,6 +1933,11 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
+        webrtc: vec![
+            ("offers_sent", 4),
+            ("connections_open", 2),
+            ("address_stun", 1),
+        ],
         incoming: sample_incoming(),
         unchoke_slots_held: 87,
         network: sample_torrent_network(),

@@ -4071,6 +4071,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
             _ => 0,
         },
         "dht_bootstrap_nodes": torrent.dht_bootstrap_nodes,
+        "webtorrent_stun_server": torrent.stun_server,
         "ip_filter_enabled": torrent.blocklist_enabled,
         "ip_filter_path": torrent.blocklist.as_deref().unwrap_or_default(),
         "ip_filter_trackers": torrent.filter_trackers,
@@ -4200,6 +4201,12 @@ fn torrent_preferences(
     }
     if let Some(lsd) = flag("lsd") {
         torrent.lsd = lsd;
+    }
+    if let Some(server) = changes.get("webtorrent_stun_server") {
+        server
+            .as_str()
+            .ok_or_else(|| out_of_range("webtorrent_stun_server"))?
+            .clone_into(&mut torrent.stun_server);
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
         nodes.clone_into(&mut torrent.dht_bootstrap_nodes);

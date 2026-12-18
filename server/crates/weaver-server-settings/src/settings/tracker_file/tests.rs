@@ -197,6 +197,7 @@ fn a_plain_tracker_file_reads() {
         r#"
 [required]
 dht = false
+webrtc = false
 pex = false
 lsd = false
 encryption = "require"
@@ -221,6 +222,7 @@ values = ["first", " inner space ", "first", "   ", ""]
         file.required,
         Terms {
             dht: Some(false),
+            webrtc: Some(false),
             pex: Some(false),
             lsd: Some(false),
             encryption: Some(TorrentEncryption::Require),

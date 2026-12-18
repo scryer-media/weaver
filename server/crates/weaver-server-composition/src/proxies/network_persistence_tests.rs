@@ -874,6 +874,7 @@ fn a_tracker_rule_with_its_own_route_is_a_consumer() {
         client: None,
         torrent_route,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,

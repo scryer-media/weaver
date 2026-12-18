@@ -490,6 +490,8 @@ pub struct SessionSeries {
     /// What its DHT node has counted since it started; all zero while it
     /// runs none.
     pub dht_counts: dht::DhtSnapshot,
+    /// Fixed engine labels and counts only. No signalling data or addresses.
+    pub webrtc: Vec<(&'static str, u64)>,
     /// How the connections peers opened to it ended their way in, counted
     /// since it opened.
     pub incoming: incoming::IncomingSnapshot,
@@ -611,6 +613,7 @@ impl SessionSeries {
             lsd: stats.lsd,
             limiter: stats.limiter,
             unchoke_slots_held: stats.unchoke_slots_held as u64,
+            webrtc: session.webrtc_metrics(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
         }
     }

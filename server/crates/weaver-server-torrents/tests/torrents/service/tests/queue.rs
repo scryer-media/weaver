@@ -600,6 +600,7 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,

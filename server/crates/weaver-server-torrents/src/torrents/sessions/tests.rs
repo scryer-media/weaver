@@ -1838,6 +1838,8 @@ fn the_built_session_options_carry_the_configured_values() {
         unchoke_slots_limit: count(12),
         connection_speed: speed(55),
         allow_multiple_connections_per_ip: true,
+        webrtc: true,
+        stun_server: "stun.example:3478".to_owned(),
         dht_bootstrap_nodes: " router.example:6881, 192.0.2.9:25401 ,".to_owned(),
         stop_tracker_timeout_secs: 0,
         ..TorrentConfig::default()
@@ -1856,6 +1858,8 @@ fn the_built_session_options_carry_the_configured_values() {
         filter.clone(),
         &IDENTITY.identity(),
     );
+    assert!(options.webrtc);
+    assert_eq!(options.stun_server, "stun.example:3478");
     assert_eq!(options.connections_limit, 450);
     assert_eq!(options.unchoke_slots_limit, 12);
     assert_eq!(options.connection_speed.get(), 55);
@@ -1884,6 +1888,21 @@ fn the_built_session_options_carry_the_configured_values() {
         IpFilter::default(),
         &IDENTITY.identity(),
     );
+    assert!(!defaults.webrtc);
+    // Changing the STUN endpoint only requires reopening an enabled session.
+    let env = env(dir.path());
+    let shape = leg(LegKind::System).shape;
+    let opening = |config: &TorrentConfig| Opening::of(&env, config, shape);
+    let mut changed = torrent.clone();
+    changed.stun_server.clear();
+    assert_ne!(opening(&torrent), opening(&changed));
+    let without_stun = opening(&changed);
+    changed.webrtc = false;
+    assert_ne!(without_stun, opening(&changed));
+    let disabled = opening(&changed);
+    changed.stun_server.clone_from(&torrent.stun_server);
+    assert_eq!(disabled, opening(&changed));
+
     assert_eq!(defaults.connections_limit, 200);
     assert_eq!(defaults.unchoke_slots_limit, 8);
     assert_eq!(defaults.connection_speed.get(), 30);

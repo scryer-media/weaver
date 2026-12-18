@@ -1801,6 +1801,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -3125,6 +3126,8 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         before["dht_bootstrap_nodes"],
         "dht.transmissionbt.com:6881,dht.libtorrent.org:25401"
     );
+    assert_eq!(before["webtorrent_stun_server"], "stun.l.google.com:19302");
+    assert!(before.get("webrtc").is_none());
     assert_eq!(before["ip_filter_enabled"], false);
     assert_eq!(before["ip_filter_path"], "");
     assert_eq!(before["stop_tracker_timeout"], 5);
@@ -3146,7 +3149,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3169,6 +3172,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
+    assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);
     assert_eq!(after["ip_filter_path"], "/var/lib/weaver/level1.p2p");
     let saved = rig.config.read().await.torrent.clone();
@@ -3229,6 +3233,21 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     let saved = rig.config.read().await.torrent.clone();
     assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
     assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+
+    for invalid in [
+        r#"{"webtorrent_stun_server":42}"#,
+        r#"{"webtorrent_stun_server":"stun://host:3478"}"#,
+    ] {
+        assert_eq!(rig.set_preferences(invalid).await, StatusCode::BAD_REQUEST);
+        assert_eq!(rig.config.read().await.torrent, saved);
+    }
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert!(rig.config.read().await.torrent.stun_server.is_empty());
+    let saved = rig.config.read().await.torrent.clone();
 
     // Every other count is one at least, and a request with one that is not
     // takes nothing.

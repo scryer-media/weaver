@@ -7,6 +7,7 @@ use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -363,32 +364,23 @@ impl SettingsServiceQueries for SqlDatabase {
     }
 
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError> {
-        self.set_setting("torrent.enabled", &torrent.enabled.to_string())?;
-        // A pinned port is the environment's, not the operator's: the stored
-        // one stays as it is.
-        if !torrent.base_port_pinned {
-            self.set_setting(BASE_PORT_KEY, &torrent.base_port.to_string())?;
-        }
-        match torrent.announce_port {
-            Some(port) => self.set_setting("torrent.announce_port", &port.to_string())?,
-            None => self.delete_setting("torrent.announce_port")?,
-        }
-        self.set_setting("torrent.upnp", &torrent.upnp.to_string())?;
-        self.set_setting("torrent.encryption", torrent.encryption.as_str())?;
-        self.set_setting(
-            "torrent.max_active_downloads",
-            &torrent.max_active_downloads.to_string(),
-        )?;
-        self.set_setting(
-            "torrent.max_peers_total",
-            &torrent.max_peers_total.to_string(),
-        )?;
-        match torrent.session_dir.as_deref().and_then(|dir| dir.to_str()) {
-            Some(dir) => self.set_setting("torrent.session_dir", dir)?,
-            None => self.delete_setting("torrent.session_dir")?,
-        }
-        self.set_setting("torrent.unpack", &torrent.unpack.to_string())?;
+        // Commit the switches and their endpoints together. The key set is
+        // fixed, so both statements stay below either engine's bind limit.
+        let transports = torrent.transports;
+        let mut values = Vec::new();
         for (key, value) in [
+            ("torrent.enabled", torrent.enabled.to_string()),
+            ("torrent.upnp", torrent.upnp.to_string()),
+            ("torrent.encryption", torrent.encryption.as_str().to_owned()),
+            (
+                "torrent.max_active_downloads",
+                torrent.max_active_downloads.to_string(),
+            ),
+            (
+                "torrent.max_peers_total",
+                torrent.max_peers_total.to_string(),
+            ),
+            ("torrent.unpack", torrent.unpack.to_string()),
             (
                 "torrent.connections_limit",
                 torrent.connections_limit.to_string(),
@@ -420,38 +412,86 @@ impl SettingsServiceQueries for SqlDatabase {
             ("torrent.dht", torrent.dht.to_string()),
             ("torrent.lsd", torrent.lsd.to_string()),
             ("torrent.pex", torrent.pex.to_string()),
+            ("torrent.webrtc", torrent.webrtc.to_string()),
+            ("torrent.stun_server", torrent.stun_server.clone()),
+            (
+                "torrent.allow_multiple_connections_per_ip",
+                torrent.allow_multiple_connections_per_ip.to_string(),
+            ),
+            ("torrent.peer_tcp", transports.tcp.to_string()),
+            ("torrent.peer_utp", transports.utp.to_string()),
+            (
+                "torrent.prefer_downloading",
+                transports.prefer_downloading.as_str().to_owned(),
+            ),
+            (
+                "torrent.prefer_seeding",
+                transports.prefer_seeding.as_str().to_owned(),
+            ),
+            ("torrent.ssl_enabled", torrent.ssl_enabled.to_string()),
+            (
+                "torrent.dht_bootstrap_nodes",
+                torrent.dht_bootstrap_nodes.clone(),
+            ),
         ] {
-            self.set_setting(key, &value)?;
+            values.extend([SqlArg::Text(key.to_owned()), SqlArg::Text(value)]);
         }
-        self.set_setting(
-            "torrent.allow_multiple_connections_per_ip",
-            &torrent.allow_multiple_connections_per_ip.to_string(),
-        )?;
-        let transports = torrent.transports;
-        self.set_setting("torrent.peer_tcp", &transports.tcp.to_string())?;
-        self.set_setting("torrent.peer_utp", &transports.utp.to_string())?;
-        self.set_setting(
-            "torrent.prefer_downloading",
-            transports.prefer_downloading.as_str(),
-        )?;
-        self.set_setting("torrent.prefer_seeding", transports.prefer_seeding.as_str())?;
-        self.set_setting("torrent.ssl_enabled", &torrent.ssl_enabled.to_string())?;
-        match torrent.ssl_port {
-            Some(port) => self.set_setting("torrent.ssl_port", &port.to_string())?,
-            None => self.delete_setting("torrent.ssl_port")?,
+        // A pinned port belongs to the environment. Preserve the saved port.
+        if !torrent.base_port_pinned {
+            values.extend([
+                SqlArg::Text(BASE_PORT_KEY.to_owned()),
+                SqlArg::Text(torrent.base_port.to_string()),
+            ]);
         }
-        self.set_setting("torrent.dht_bootstrap_nodes", &torrent.dht_bootstrap_nodes)?;
-        match torrent.blocklist.as_deref() {
-            Some(blocklist) => self.set_setting("torrent.blocklist", blocklist)?,
-            None => self.delete_setting("torrent.blocklist")?,
+        let mut remove = Vec::new();
+        for (key, value) in [
+            (
+                "torrent.announce_port",
+                torrent.announce_port.map(|port| port.to_string()),
+            ),
+            (
+                "torrent.session_dir",
+                torrent
+                    .session_dir
+                    .as_deref()
+                    .and_then(|dir| dir.to_str())
+                    .map(str::to_owned),
+            ),
+            (
+                "torrent.ssl_port",
+                torrent.ssl_port.map(|port| port.to_string()),
+            ),
+            ("torrent.blocklist", torrent.blocklist.clone()),
+            (
+                "torrent.banned_ips",
+                (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
+            ),
+        ] {
+            let key = SqlArg::Text(key.to_owned());
+            match value {
+                Some(value) => values.extend([key, SqlArg::Text(value)]),
+                None => remove.push(key),
+            }
         }
-        // One entry a line, as qBittorrent keeps `BannedIPs`.
-        if torrent.banned_ips.is_empty() {
-            self.delete_setting("torrent.banned_ips")?;
-        } else {
-            self.set_setting("torrent.banned_ips", &torrent.banned_ips.join("\n"))?;
-        }
-        Ok(())
+        let datastore = self.datastore();
+        self.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "save_torrent_config", |tx| {
+                let values = values.clone();
+                let remove = remove.clone();
+                Box::pin(async move {
+                    let rows = vec!["({}, {})"; values.len() / 2].join(", ");
+                    tx.execute(
+                        &format!("INSERT INTO settings (key, value) VALUES {rows} ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
+                        &values,
+                    ).await?;
+                    if !remove.is_empty() {
+                        let keys = vec!["{}"; remove.len()].join(", ");
+                        tx.execute(&format!("DELETE FROM settings WHERE key IN ({keys})"), &remove).await?;
+                    }
+                    Ok(())
+                })
+            }).await
+        })
     }
 
     // Save a full `Config` to the settings and servers tables.
@@ -714,7 +754,12 @@ fn torrent_config_from_settings(
             .get("torrent.dht_bootstrap_nodes")
             .cloned()
             .unwrap_or(defaults.dht_bootstrap_nodes),
-        // A database from before the switches has none of the keys: all on.
+        webrtc: parsed_setting(settings, "torrent.webrtc").unwrap_or(defaults.webrtc),
+        stun_server: settings
+            .get("torrent.stun_server")
+            .cloned()
+            .unwrap_or(defaults.stun_server),
+        // DHT, local discovery and peer exchange default to on.
         dht: parsed_setting(settings, "torrent.dht").unwrap_or(defaults.dht),
         lsd: parsed_setting(settings, "torrent.lsd").unwrap_or(defaults.lsd),
         pex: parsed_setting(settings, "torrent.pex").unwrap_or(defaults.pex),

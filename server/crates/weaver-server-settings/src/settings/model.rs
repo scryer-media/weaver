@@ -349,6 +349,8 @@ pub struct TrackerRule {
     // say. All three `Some(false)` holds the torrents to their trackers as
     // a private torrent is held.
     pub dht: Option<bool>,
+    // A rule may exclude WebSocket trackers but cannot enable them globally.
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     // The encryption its torrents' connections are made under, over the
@@ -856,6 +858,9 @@ pub struct TorrentConfig {
     // The DHT's bootstrap nodes, `host:port` separated by commas, as
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
+    pub webrtc: bool,
+    // Empty disables STUN, even when WebRTC is enabled.
+    pub stun_server: String,
     // Whether the sessions run a DHT node, local service discovery and
     // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
     // `PeXEnabled`). Off, no session runs it and no tracker rule turns it
@@ -952,6 +957,9 @@ impl TorrentConfig {
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
+        if !self.stun_server.is_empty() && !valid_stun_server(&self.stun_server) {
+            errors.push("torrent.stun_server must be empty or one host:port".to_owned());
+        }
         for node in self.dht_bootstrap_nodes() {
             let port = node
                 .rsplit_once(':')
@@ -978,6 +986,29 @@ impl TorrentConfig {
     }
 }
 
+// Validate without resolving the host or accepting a URL, user info or path.
+fn valid_stun_server(server: &str) -> bool {
+    let Some((host, port)) = server.rsplit_once(':') else {
+        return false;
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+        return false;
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl Default for TorrentConfig {
     fn default() -> Self {
         Self {
@@ -998,6 +1029,8 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
+            webrtc: false,
+            stun_server: "stun.l.google.com:19302".to_owned(),
             dht: true,
             lsd: true,
             pex: true,

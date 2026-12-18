@@ -494,6 +494,7 @@ async fn rules_reloaded_during_a_magnets_metadata_step_are_kept() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,

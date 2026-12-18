@@ -969,6 +969,7 @@ pub struct SessionFigures {
     pub connects: Vec<(&'static str, &'static str, [u64; 6])>,
     // Nodes in the v4 and v6 tables, and requests awaiting an answer.
     pub dht: Option<(usize, usize, usize)>,
+    pub webrtc: Vec<(&'static str, u64)>,
 }
 
 impl MetricsSection {
@@ -1155,6 +1156,7 @@ impl SessionFigures {
             peers: session.peers.clone(),
             connects: session.connects.clone(),
             dht: session.dht,
+            webrtc: session.webrtc.clone(),
         }
     }
 
@@ -1198,6 +1200,9 @@ impl SessionFigures {
             );
         }
         let _ = writeln!(text, "{}", clip(&line));
+        for (name, count) in &self.webrtc {
+            let _ = writeln!(text, "    webrtc {name} {count}");
+        }
         if let Some((v4, v6, waiting)) = self.dht {
             let _ = writeln!(text, "    dht nodes v4 {v4} v6 {v6}  waiting {waiting}");
         }

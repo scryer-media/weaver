@@ -97,6 +97,7 @@ impl std::ops::Deref for Categories {
 /// | upload cap               | no (1)  | yes  | yes      | yes             |
 /// | unpack                   | yes     | yes  | yes      | yes             |
 /// | DHT, PEX, LSD (4)        | no      | off  | no       | yes             |
+/// | WebRTC (4)               | no      | off  | no       | yes             |
 /// | encryption               | no      | yes  | no       | the session's   |
 /// | transports (dials) (2)   | no      | yes  | no       | yes             |
 /// | route scope              | no      | yes  | yes      | the default     |
@@ -113,8 +114,8 @@ impl std::ops::Deref for Categories {
 ///
 /// (4) The global switch is the session's, as libtorrent's: off, no session
 /// runs the source. A rule can only turn a source off for its torrents, not
-/// on where the global switch has it off. A private torrent runs none of
-/// the three whatever is set.
+/// on where the global switch has it off. Private torrents never use DHT,
+/// PEX or LSD. They can use WebRTC through their own trackers.
 ///
 /// A tracker rule alone names a client, an SSL identity, whether its
 /// torrents start forced, and whether the schedule may pause them; those
@@ -168,6 +169,36 @@ pub const DHT: Field<bool> = Field {
     category: None,
     global: |settings| Leaf::Set(settings.torrent.dht),
 };
+pub const WEBRTC: Field<bool> = Field {
+    torrent: None,
+    rule: Some(|rule| Leaf::of(rule.webrtc)),
+    category: None,
+    global: |settings| Leaf::Set(settings.torrent.webrtc),
+};
+
+#[test]
+fn a_tracker_rule_can_only_turn_webrtc_off() {
+    let mut settings = TorrentSettings {
+        complete_dir: PathBuf::new(),
+        categories: Categories::default(),
+        seeding: None,
+        upload_cap: None,
+        torrent: TorrentConfig::default(),
+    };
+    for global in [false, true] {
+        settings.torrent.webrtc = global;
+        for webrtc in [None, Some(false), Some(true)] {
+            let rule = TrackerRule {
+                webrtc,
+                ..TrackerRule::default()
+            };
+            let mut options = weaver_torrent::AddTorrentOptions::default();
+            super::PeerTerms::of(&settings, Some(&rule)).apply(&mut options);
+            assert_eq!(options.disable_webrtc, !global || webrtc == Some(false));
+        }
+    }
+}
+
 pub const PEX: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.pex)),

@@ -1456,6 +1456,9 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!(
             r#"weaver_torrent_session_connect_results_total{{{ROUTE},transport="utp",family="v4",result="failed"}} 5"#
         ),
+        format!(r#"weaver_torrent_webrtc_events_total{{{ROUTE},event="offers_sent"}} 4"#),
+        format!(r#"weaver_torrent_webrtc_connections{{{ROUTE},state="open"}} 2"#),
+        format!(r#"weaver_torrent_webrtc_candidates{{{ROUTE},source="stun"}} 1"#),
         format!(r#"weaver_torrent_dht_nodes{{{ROUTE},family="v4"}} 150"#),
         format!(r#"weaver_torrent_dht_nodes{{{ROUTE},family="v6"}} 20"#),
         format!("weaver_torrent_dht_outstanding_requests{{{ROUTE}}} 6"),

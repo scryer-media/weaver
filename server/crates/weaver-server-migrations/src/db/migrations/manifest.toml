@@ -2547,3 +2547,20 @@ kind = "sql"
 file = "migrations/0164_torrent_i2p/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 165
+description = "WebRTC permission per tracker rule"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0165_tracker_rule_webrtc/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0165_tracker_rule_webrtc/postgres.sql"
+engine = "postgres"
+scope = "all"

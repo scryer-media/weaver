@@ -178,6 +178,7 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
                 client: None,
                 torrent_route: false,
                 dht: Some(false),
+                webrtc: None,
                 pex: Some(false),
                 lsd: Some(false),
                 encryption: Some(TorrentEncryption::Preferred),
@@ -239,6 +240,7 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
         .update_tracker_rule(
             &TrackerRule {
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: Some(TorrentEncryption::Require),
@@ -305,6 +307,7 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
                 name: "*.example-tracker.test".into(),
                 host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(false),
+                webrtc: None,
                 pex: Some(false),
                 lsd: None,
                 ..TrackerRule::default()
@@ -340,6 +343,7 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         .update_tracker_rule(
             &TrackerRule {
                 dht: None,
+                webrtc: None,
                 pex: Some(true),
                 lsd: Some(false),
                 ..rule
@@ -382,6 +386,7 @@ async fn a_global_peer_source_switch_holds_over_every_tracker_rule() {
                 name: "*.example-tracker.test".into(),
                 host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(true),
+                webrtc: None,
                 pex: None,
                 lsd: Some(false),
                 ..TrackerRule::default()

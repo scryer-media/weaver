@@ -1912,6 +1912,7 @@ fn password_rule(host: &str, passwords: &[&str]) -> TrackerRule {
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,

@@ -14,7 +14,7 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, Sql
 
 use weaver_server_net::proxies::{Consumer, TorrentScope};
 
-const TRACKER_RULE_COLUMNS: &str = "id, name, seeding, never_pause, unpack, client, torrent_route, dht, pex, lsd, encryption, upload_cap, forced, ssl_certificate, ssl_private_key, bound, archive_passwords, peer_tcp, peer_utp, prefer_downloading, prefer_seeding";
+const TRACKER_RULE_COLUMNS: &str = "id, name, seeding, never_pause, unpack, client, torrent_route, dht, webrtc, pex, lsd, encryption, upload_cap, forced, ssl_certificate, ssl_private_key, bound, archive_passwords, peer_tcp, peer_utp, prefer_downloading, prefer_seeding";
 
 fn prefer_of(row: &SqlRow, column: &str) -> Result<Option<PeerTransport>, StateError> {
     row.opt_text(column)?
@@ -58,6 +58,7 @@ fn tracker_rule_from_row(
             .transpose()?,
         torrent_route: row.bool("torrent_route")?,
         dht: row.opt_bool("dht")?,
+        webrtc: row.opt_bool("webrtc")?,
         pex: row.opt_bool("pex")?,
         lsd: row.opt_bool("lsd")?,
         encryption: row
@@ -184,6 +185,7 @@ fn tracker_rule_args(
         SqlArg::OptText(rule.client.map(|client| client.as_str().to_owned())),
         SqlArg::Bool(rule.torrent_route),
         SqlArg::OptBool(rule.dht),
+        SqlArg::OptBool(rule.webrtc),
         SqlArg::OptBool(rule.pex),
         SqlArg::OptBool(rule.lsd),
         SqlArg::OptText(
@@ -393,7 +395,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
                     tx.execute(
                         &format!(
                             "INSERT INTO tracker_rules ({TRACKER_RULE_COLUMNS}, created_at_ms, updated_at_ms)
-                             VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
+                             VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
                         ),
                         &values,
                     )
@@ -421,7 +423,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
             let changed = tx.execute(
                 "UPDATE tracker_rules
                     SET name = {}, seeding = {}, never_pause = {}, unpack = {}, client = {}, torrent_route = {},
-                        dht = {}, pex = {}, lsd = {}, encryption = {}, upload_cap = {}, forced = {},
+                        dht = {}, webrtc = {}, pex = {}, lsd = {}, encryption = {}, upload_cap = {}, forced = {},
                         ssl_certificate = {}, ssl_private_key = {}, bound = {}, archive_passwords = {},
                         peer_tcp = {}, peer_utp = {}, prefer_downloading = {}, prefer_seeding = {},
                         updated_at_ms = {}

@@ -66,6 +66,18 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
             );
         }
     }
+    for session in open() {
+        for &(name, count) in &session.webrtc {
+            let (family, label) = if let Some(state) = name.strip_prefix("connections_") {
+                (&f::TORRENT_WEBRTC_CONNECTIONS, ("state", state))
+            } else if let Some(source) = name.strip_prefix("address_") {
+                (&f::TORRENT_WEBRTC_CANDIDATES, ("source", source))
+            } else {
+                (&f::TORRENT_WEBRTC_EVENTS, ("event", name))
+            };
+            out.sample(family, &[("route", session.route.as_str()), label], count);
+        }
+    }
     dht(out, routes);
     incoming(out, routes);
     web_seeds(out, routes);

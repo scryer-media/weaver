@@ -847,6 +847,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
                 peers: vec![("established", 3), ("connecting", 2)],
                 connects: vec![("tcp", "v4", [7, 3, 1, 1, 2, 0])],
                 dht: None,
+                webrtc: vec![("offers_sent", 3)],
                 ..SessionSeries::default()
             }],
         }),
@@ -910,6 +911,11 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(metrics["torrent"]["trackers"][0]["interval_secs"], 1800);
     assert_eq!(metrics["session"]["listening"], true);
     assert_eq!(metrics["session"]["connects"][0][2][1], 3);
+    assert_eq!(
+        metrics["session"]["webrtc"][0],
+        serde_json::json!(["offers_sent", 3])
+    );
+    assert!(report.text.contains("webrtc offers_sent 3"));
     assert_eq!(metrics["events"][0][0], "added");
     assert_eq!(metrics["events"][0][1], 2);
     assert!(

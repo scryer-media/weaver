@@ -668,6 +668,7 @@ fn is_boolean_column(table: &str, column: &str) -> bool {
             | ("rss_feeds", "enabled")
             | ("rss_rules", "enabled")
             | ("categories", "torrent_route")
+            | ("tracker_rules", "webrtc")
             | ("torrents", "private")
             | ("torrents", "forced")
             | ("torrents", "sequential")

@@ -699,6 +699,8 @@ struct Opening {
     // node, local service discovery and peer exchange, each as the leg can
     // carry it.
     dht: bool,
+    // None while WebRTC is off. An empty value enables WebRTC without STUN.
+    webrtc_stun: Option<String>,
     lsd: bool,
     pex: bool,
 }
@@ -723,6 +725,7 @@ impl Opening {
             announce_port: torrent.announce_port.filter(|_| shape.listen),
             upnp: shape.listen && shape.upnp && torrent.upnp,
             dht: runs_dht(torrent, shape),
+            webrtc_stun: torrent.webrtc.then(|| torrent.stun_server.clone()),
             lsd: torrent.lsd && runs_local_discovery(shape),
             pex: torrent.pex,
         }
@@ -809,6 +812,8 @@ pub fn session_options(
     let (mode, _, _) = transports(torrent, shape);
     let limits = session_limits(torrent);
     let mut options = SessionOptions {
+        webrtc: torrent.webrtc,
+        stun_server: torrent.stun_server.clone(),
         dht: runs_dht(torrent, shape).then(|| DhtSessionConfig {
             bootstrap_addrs: Some(torrent.dht_bootstrap_nodes()),
             port: Some(port),

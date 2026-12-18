@@ -827,6 +827,7 @@ async fn an_ssl_magnet_completes_from_the_peers_saved_at_its_add() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,

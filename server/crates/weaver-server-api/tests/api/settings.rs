@@ -1432,7 +1432,7 @@ async fn the_peer_source_switches_read_on_then_save_and_read_back() {
 #[tokio::test]
 async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse_out_of_range() {
     let h = TestHarness::new().await;
-    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
+    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding webrtc stunServer dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
     let defaults = h
         .execute(&format!("{{ settings {{ torrent {{ {FIELDS} }} }} }}"))
         .await;
@@ -1444,6 +1444,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], false);
     assert_eq!(torrent["peerTcp"], true);
     assert_eq!(torrent["peerUtp"], true);
+    assert_eq!(torrent["webrtc"], false);
+    assert_eq!(torrent["stunServer"], "stun.l.google.com:19302");
     assert_eq!(torrent["preferDownloading"], "TCP");
     assert_eq!(torrent["preferSeeding"], "UTP");
     assert_eq!(
@@ -1459,6 +1461,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
             r#"mutation {{ updateSettings(input: {{ torrent: {{
                 connectionsLimit: null, unchokeSlotsLimit: 16, connectionSpeed: 60,
                 allowMultipleConnectionsPerIp: true, preferDownloading: UTP,
+                webrtc: true, stunServer: "",
                 dhtBootstrapNodes: " router.example:6881 ,, 192.0.2.9:25401", blocklistEnabled: true,
                 blocklist: " C:\\lists\\level1.p2p ", stopTrackerTimeoutSecs: 0
             }} }}) {{ torrent {{ {FIELDS} }} }} }}"#
@@ -1469,6 +1472,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert!(torrent["connectionsLimit"].is_null(), "no limit");
     assert_eq!(torrent["unchokeSlotsLimit"], 16);
     assert_eq!(torrent["connectionSpeed"], 60);
+    assert_eq!(torrent["webrtc"], true);
+    assert_eq!(torrent["stunServer"], "");
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], true);
     assert_eq!(torrent["preferDownloading"], "UTP");
     assert_eq!(torrent["preferSeeding"], "UTP");
@@ -1499,6 +1504,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
         "unchokeSlotsLimit: 0",
         "connectionSpeed: 0",
         r#"dhtBootstrapNodes: "router.example""#,
+        r#"stunServer: "user@host:3478""#,
         // TCP and uTP cannot both be off.
         "peerTcp: false, peerUtp: false",
     ] {
