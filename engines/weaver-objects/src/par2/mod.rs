@@ -13,6 +13,7 @@ mod bind;
 mod catalogue;
 mod evidence;
 pub(crate) mod facts;
+mod hashing;
 mod repair;
 mod sets;
 mod walker;
@@ -46,7 +47,7 @@ thread_local! {
 use self::bind::{Bindings, Claims, Fronts, Pass};
 use self::catalogue::Catalogue;
 use self::evidence::Evidence;
-use self::repair::{SetRepair, repair_set};
+use self::repair::{Decoded, SetRepair, repair_set};
 use self::sets::{Length, Location, SetState, Volume};
 use self::walker::{Found, Meter};
 use crate::grid::{Grid, WHOLE};
@@ -186,6 +187,9 @@ pub struct Par2 {
     // The job's pool for checks narrower than the pool its repairs run
     // inside, built when a check first needs one.
     narrow: crate::verify_pool::Narrow,
+    // The bound members' slices checked against their set's BLAKE3 index
+    // as their articles are decoded.
+    hashers: hashing::Hashers,
     #[cfg(test)]
     length_lists: usize,
     // How many times a set was put in its place in the order.
@@ -241,6 +245,7 @@ impl Par2 {
             given_up: BTreeSet::new(),
             grids: Vec::new(),
             narrow: crate::verify_pool::Narrow::default(),
+            hashers: hashing::Hashers::default(),
             #[cfg(test)]
             digests: 0,
             #[cfg(test)]
@@ -1511,6 +1516,7 @@ impl Recovery for Par2 {
             self.newly.extend(name.map(|name| (member, name)));
         }
         self.renamed_from.clear();
+        self.hashers.bind(&self.sets, &self.order);
     }
 
     fn take_newly(&mut self, out: &mut Vec<(MemberId, String)>) {
@@ -1592,6 +1598,7 @@ impl Recovery for Par2 {
     }
 
     fn feed(&mut self, member: MemberId, segments: &[Segment]) {
+        self.hashers.fed(member, segments);
         let grids = self.list_grids(member);
         if !grids
             .iter()
@@ -1622,6 +1629,7 @@ impl Recovery for Par2 {
     }
 
     fn feed_proven(&mut self, member: MemberId, segments: &[Segment]) {
+        self.hashers.fed(member, segments);
         let grids = self.list_grids(member);
         self.offer(member, segments, &grids);
         self.grids = grids;
@@ -1809,9 +1817,12 @@ impl Recovery for Par2 {
         // are ruled again by the sets they moved to, in a further pass. Each
         // move passes a set that gave the member up, or returns it to the
         // first once every set has, so the passes end.
+        self.hashers.settle();
         loop {
             let outcome = self.repair_pass(access, memory_limit, storage);
             if !self.settle_short(self.order.clone()) {
+                // A repair that knew a member by its slices bound it.
+                self.hashers.bind(&self.sets, &self.order);
                 return outcome;
             }
         }
@@ -1863,6 +1874,18 @@ impl Recovery for Par2 {
     // another set disagree on a member, the PAR2 set's bytes are kept.
     fn precedence(&self) -> u8 {
         1
+    }
+
+    fn hashing(&self, member: MemberId) -> Option<std::sync::Arc<dyn weaver_graph::Hashing>> {
+        self.hashers.hashing(member)
+    }
+
+    fn hashing_version(&self) -> u64 {
+        self.hashers.version()
+    }
+
+    fn hashed(&mut self, member: MemberId, range: ByteRange, hashed: weaver_graph::Hashed) {
+        self.hashers.hashed(member, range, hashed);
     }
 
     fn sets(&self, out: &mut Vec<SetRuling>) {
@@ -1946,7 +1969,7 @@ impl Par2 {
                 None => {
                     let before = (!state.unnamed().is_empty()).then(|| state.members().clone());
                     let result = repair_set(
-                        state,
+                        (state, Some(Decoded::of(&self.hashers, key))),
                         &self.grid,
                         coming,
                         memory_limit,

@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// A member's articles hashed as they are decoded rule its slices against
+// the set's BLAKE3 index: articles that straddle the slices are ruled with
+// no read of the member, articles that each lie inside one slice stop the
+// hashing, a damaged article leaves its own slices to the checksums, a
+// restart reads back only what was not ruled, and bytes fed again
+// otherwise lose what was ruled of them.
+
+use std::sync::atomic::Ordering;
+
+use weaver_graph::recovery::RepairOutcome;
+use weaver_graph::{Budget, ByteRange, MemberId, Object, ObjectId, Recovery};
+
+use super::super::Par2;
+use super::super::facts::par2;
+use crate::testing::{Job, par2_set_indexed, payload, segments};
+
+const OWN: ObjectId = ObjectId(13);
+const BLOCK: u64 = 512;
+// Articles that straddle the set's slices.
+const ARTICLE: usize = 700;
+const LENGTH: usize = 9_000;
+
+fn job(files: &[(String, Vec<u8>)]) -> Job<Par2> {
+    let mut job = Job::new(Par2::new(OWN), OWN);
+    for (name, bytes) in files {
+        job.volume(name, bytes, ARTICLE, false);
+    }
+    job
+}
+
+fn bind(job: &mut Job<Par2>) {
+    let mut renamed = Vec::new();
+    job.object.bind(&mut job.namespace, &mut renamed);
+}
+
+fn set(seed: u64) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let body = payload(seed, LENGTH);
+    let files = par2_set_indexed("set", &[("member.bin", &body)], BLOCK, 4, 1);
+    (body, files)
+}
+
+// One article fed as the pipeline feeds it: hashed where it is decoded,
+// then fed, its checksums cut at the slices when `cut`, then its hash
+// handed over when it passed its CRC.
+fn article(
+    job: &mut Job<Par2>,
+    member: MemberId,
+    offset: usize,
+    bytes: &[u8],
+    verified: bool,
+    cut: bool,
+) {
+    let hashed = job
+        .object
+        .hashing(member)
+        .map(|hashing| hashing.hash(offset as u64, bytes));
+    let block = if cut { BLOCK } else { u64::MAX };
+    let pieces = segments(offset as u64, bytes, ARTICLE as u64, block, verified);
+    job.object.feed(member, &pieces);
+    if verified && let Some(hashed) = hashed {
+        let range = ByteRange::at(offset as u64, bytes.len() as u64);
+        job.object.hashed(member, range, hashed);
+    }
+}
+
+// Each article of `body`, verified but those `damaged` names, none cut at
+// the slices; hashed only when `hash`.
+fn download(job: &mut Job<Par2>, member: MemberId, body: &[u8], damaged: &[usize], hash: bool) {
+    for (index, bytes) in body.chunks(ARTICLE).enumerate() {
+        let verified = !damaged.contains(&index);
+        if hash {
+            article(job, member, index * ARTICLE, bytes, verified, false);
+        } else {
+            let pieces = segments(
+                (index * ARTICLE) as u64,
+                bytes,
+                ARTICLE as u64,
+                u64::MAX,
+                verified,
+            );
+            job.object.feed(member, &pieces);
+        }
+    }
+}
+
+// What the member's hashes ruled of each slice, with what is owed a hash
+// given up, as a repair sees it.
+fn ruled(job: &mut Job<Par2>, member: MemberId) -> Vec<Option<bool>> {
+    job.object.hashers.settle();
+    let key = *job.object.sets.keys().next().expect("one set");
+    let ruled = job.object.hashers.ruled(&key, member).expect("ruled");
+    (0..ruled.slices())
+        .map(|slice| ruled.verdict(slice))
+        .collect()
+}
+
+// Every slice but `open` ruled intact.
+fn intact_but(slices: usize, open: std::ops::Range<usize>) -> Vec<Option<bool>> {
+    (0..slices)
+        .map(|slice| (!open.contains(&slice)).then_some(true))
+        .collect()
+}
+
+// What a repair came to: the outcome, the damage it found, the member as
+// left and the member bytes it read.
+type Repaired = (RepairOutcome, Vec<(MemberId, ByteRange)>, Vec<u8>, u64);
+
+fn repair(job: &mut Job<Par2>, member: MemberId) -> Repaired {
+    let outcome = job.object.repair(&mut job.store, Budget::default());
+    (
+        outcome,
+        job.store.found.clone(),
+        job.store.members[&member].clone(),
+        job.store.read_bytes,
+    )
+}
+
+#[test]
+fn a_straddling_download_is_ruled_clean_with_no_member_read() {
+    let (body, files) = set(41);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    assert_ne!(job.object.hashing_version(), 0);
+    download(&mut job, member, &body, &[], true);
+    let repaired = repair(&mut job, member);
+    assert_eq!(repaired.0, RepairOutcome::Clean);
+    assert_eq!(repaired.3, 0);
+    assert_eq!(job.store.reads, 0);
+    // Without the hashes the same download is read back.
+    let mut read = self::job(&files);
+    let member = read.member("member.bin", &body);
+    bind(&mut read);
+    download(&mut read, member, &body, &[], false);
+    let readback = repair(&mut read, member);
+    assert_eq!(readback.0, RepairOutcome::Clean);
+    assert!(readback.3 > 0);
+}
+
+// Articles cut at the slices are proven by their checksums: the hasher
+// stands off after the first, comes back for an article that straddles,
+// and the object's hashing version moves for neither.
+#[test]
+fn a_tiled_download_stops_hashing_after_its_first_article() {
+    let (body, files) = set(42);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    let version = job.object.hashing_version();
+    let hasher = job.object.hashers.hasher(member).expect("hashed");
+    // Articles of one slice each.
+    for (index, bytes) in body.chunks(BLOCK as usize).enumerate() {
+        article(&mut job, member, index * BLOCK as usize, bytes, true, true);
+    }
+    assert_eq!(hasher.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(job.object.hashing_version(), version);
+    // One that straddles turns it back on.
+    article(&mut job, member, 300, &body[300..1_000], true, false);
+    article(&mut job, member, 1_000, &body[1_000..1_700], true, false);
+    assert_eq!(hasher.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(job.object.hashing_version(), version);
+    assert_eq!(repair(&mut job, member).0, RepairOutcome::Clean);
+}
+
+// A damaged article is never hashed: its own slices are left to the
+// checksums and every other slice is ruled intact, and the repair finds
+// and mends what a readback does.
+#[test]
+fn a_damaged_article_leaves_exactly_its_slices_open() {
+    let (body, files) = set(43);
+    let mut held = body.clone();
+    // The fifth article, bytes 2800..3500, failed its CRC: slices 5 and 6.
+    held[3_000] ^= 0x5a;
+    let repaired = |hash: bool| {
+        let mut job = job(&files);
+        let member = job.member("member.bin", &held);
+        bind(&mut job);
+        download(&mut job, member, &held, &[4], hash);
+        let slices = hash.then(|| ruled(&mut job, member));
+        let repaired = repair(&mut job, member);
+        (slices, repaired.0, repaired.1, repaired.2)
+    };
+    let hashed = repaired(true);
+    let read = repaired(false);
+    let slices = LENGTH.div_ceil(BLOCK as usize);
+    assert_eq!(hashed.0, Some(intact_but(slices, 5..7)));
+    assert!(
+        matches!(hashed.1, RepairOutcome::Repaired { .. }),
+        "{:?}",
+        hashed.1
+    );
+    assert_eq!(
+        (&hashed.1, &hashed.2, &hashed.3),
+        (&read.1, &read.2, &read.3)
+    );
+    assert_eq!(hashed.3, body);
+}
+
+// A checkpoint keeps what was ruled: the restored object reads back only
+// the slices no hash ruled.
+#[test]
+fn a_restart_reads_back_only_the_open_slices() {
+    let (body, files) = set(44);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    let articles: Vec<&[u8]> = body.chunks(ARTICLE).collect();
+    for (index, bytes) in articles.iter().enumerate() {
+        // The ninth article, bytes 5600..6300, passed its CRC but was never
+        // hashed: slices 10..=12 stay open.
+        let hash = index != 8;
+        if hash {
+            article(&mut job, member, index * ARTICLE, bytes, true, false);
+        } else {
+            let pieces = segments(
+                (index * ARTICLE) as u64,
+                bytes,
+                ARTICLE as u64,
+                u64::MAX,
+                true,
+            );
+            job.object.feed(member, &pieces);
+        }
+    }
+    let facts = job.object.facts();
+    let mut restored = self::job(&files);
+    let member_again = restored.member("member.bin", &body);
+    assert_eq!(member_again, member);
+    restored.object = par2(&facts).expect("restores");
+    let repaired = repair(&mut restored, member);
+    assert_eq!(repaired.0, RepairOutcome::Clean);
+    // Slices 10, 11 and 12, at 5120..6656.
+    assert_eq!(repaired.3, 3 * BLOCK);
+    // The restored object writes the same rulings.
+    let again = par2(&facts).expect("restores");
+    assert_eq!(again.facts(), facts);
+}
+
+// Bytes fed again otherwise, with no hash after them, lose what was ruled
+// of their slices, which a repair then reads back; the version does not
+// move.
+#[test]
+fn bytes_fed_again_otherwise_lose_their_rulings() {
+    let (body, files) = set(45);
+    let mut job = job(&files);
+    let member = job.member("member.bin", &body);
+    bind(&mut job);
+    download(&mut job, member, &body, &[], true);
+    let slices = LENGTH.div_ceil(BLOCK as usize);
+    assert_eq!(ruled(&mut job, member), intact_but(slices, 0..0));
+    let version = job.object.hashing_version();
+    let mut changed = body.clone();
+    changed[100] ^= 0x01;
+    job.store.members.insert(member, changed.clone());
+    // The first article again, verified, its hash never handed over.
+    let pieces = segments(0, &changed[..ARTICLE], ARTICLE as u64, u64::MAX, true);
+    job.object.feed(member, &pieces);
+    assert_eq!(job.object.hashing_version(), version);
+    assert_eq!(ruled(&mut job, member), intact_but(slices, 0..2));
+    let repaired = repair(&mut job, member);
+    assert_eq!(repaired.0, RepairOutcome::Repaired { slices: 1 });
+    assert_eq!(repaired.2, body);
+}
+
+#[test]
+fn hashed_rulings_match_the_readback() {
+    let (body, files) = set(46);
+    let mut held = body.clone();
+    held[6_500] ^= 0x10;
+    let ruled = |hash: bool| {
+        let mut job = job(&files);
+        let member = job.member("member.bin", &held);
+        bind(&mut job);
+        download(&mut job, member, &held, &[], hash);
+        let repaired = repair(&mut job, member);
+        (repaired.0, repaired.1, repaired.2)
+    };
+    let hashed = ruled(true);
+    let read = ruled(false);
+    assert_eq!(hashed, read);
+    assert_eq!(hashed.2, body);
+}

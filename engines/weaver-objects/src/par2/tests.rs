@@ -9,6 +9,7 @@ mod countless_names;
 mod cross_sets;
 mod early_refusals;
 mod facts;
+mod hashing;
 #[cfg(unix)]
 mod measure;
 mod past_hole;
