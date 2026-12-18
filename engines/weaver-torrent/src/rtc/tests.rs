@@ -270,6 +270,39 @@ async fn rtc_ordinary_pause_requests_a_graceful_finish() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
+    trade_over_rtc().await;
+}
+
+// Capture all spawned tasks on the same thread as the scoped subscriber.
+#[tokio::test]
+async fn rtc_transfer_logs_keep_peer_and_content_identifiers_private() {
+    let logs = crate::tests::test_util::LogLines::default();
+    // Synthetic fixture creation itself prints its temporary directory.
+    let _capture = logs
+        .capture_at("weaver_torrent=trace,weaver_torrent::tests=off,weaver_torrent::create=off");
+    let hashes = trade_over_rtc().await;
+    let text = logs.text();
+    assert!(text.contains("added torrent"));
+    let mut sensitive = vec![
+        "192.0.2.",
+        "rtc_magnet",
+        "rtc_file",
+        "0.data",
+        "peer_id:",
+        "Handshake {",
+        "UtMetadata(",
+    ];
+    sensitive.extend(hashes.iter().map(String::as_str));
+    let leaked: Vec<_> = text
+        .lines()
+        .filter(|line| sensitive.iter().any(|s| line.contains(s)))
+        .collect();
+    assert!(leaked.is_empty(), "{}", leaked.join("\n"));
+    assert!(text.contains("received handshake"));
+}
+
+async fn trade_over_rtc() -> Vec<String> {
+    let mut hashes = Vec::new();
     let (seed_dir, fetch_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let (seed, a) = session(&seed_dir, 1).await;
     let (fetch, b) = session(&fetch_dir, 2).await;
@@ -285,6 +318,7 @@ async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
         let seeding = add(&seed, &torrent, &held).await;
         seeding.wait_until_completed().await.unwrap();
         let hash = seeding.info_hash();
+        hashes.push(hash.as_string());
         let join = || {
             let (left, right) = tokio::io::duplex(1 << 16);
             a.push(left, ([192, 0, 2, 2], 5002).into(), hash, !magnet);
@@ -321,6 +355,7 @@ async fn two_sessions_trade_a_torrent_and_a_magnet_over_rtc() {
     assert_eq!(metrics.get("bt_handshake_failed"), Some(&0));
     fetch.stop().await;
     seed.stop().await;
+    hashes
 }
 
 #[tokio::test]

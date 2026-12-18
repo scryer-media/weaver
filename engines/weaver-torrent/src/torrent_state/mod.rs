@@ -1103,7 +1103,6 @@ impl ManagedTorrent {
                 if let Err(err) = live.pause() {
                     warn!(
                         id = self.shared.id,
-                        info_hash = ?self.shared.info_hash,
                         "error pausing live torrent during fatal error handling: {err:#}",
                     );
                 }
@@ -1112,14 +1111,12 @@ impl ManagedTorrent {
             ManagedTorrentState::Error(e) => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent already was in error state when trying to stop it. Previous error was: {e:#}",
                 );
             }
             ManagedTorrentState::None => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent encountered in None state during fatal error handling"
                 )
             }
@@ -2062,7 +2059,6 @@ fn spawn_fatal_errors_receiver(
 ) {
     let span = state.shared.span.clone();
     let id = state.shared.id;
-    let info_hash = state.shared.info_hash;
     let state = Arc::downgrade(state);
     spawn_with_cancel::<&'static str>(
         debug_span!(parent: span, "fatal_errors_receiver"),
@@ -2078,7 +2074,6 @@ fn spawn_fatal_errors_receiver(
             } else {
                 warn!(
                     ?id,
-                    ?info_hash,
                     "tried to stop the torrent with error, but couldn't upgrade the arc"
                 );
             }

@@ -875,7 +875,6 @@ fn write_failed(
     }
     error!(
         id = state.shared.id,
-        info_hash = ?state.shared.info_hash,
         "FATAL: error writing chunk to disk: {e:#}"
     );
     state.on_fatal_error(e).map(|()| None)
@@ -955,9 +954,9 @@ pub(super) fn settle_landed_piece(
         Verdict::Failed => {
             warn!(
                 id = state.shared.id,
-                info_hash = ?state.shared.info_hash,
                 ?addr,
-                "checksum for piece={} did not validate", index
+                "checksum for piece={} did not validate",
+                index
             );
             // Ruled by the operator, 2026-12-15: the whole piece counts
             // as corrupt, its padding that was never asked for included,
@@ -1070,7 +1069,6 @@ pub(super) fn piece_stored(
     if let Err(e) = written {
         warn!(
             id = state.shared.id,
-            info_hash = ?state.shared.info_hash,
             "the storage refused piece={index}: {e:#}"
         );
         state.handle_disk_error(&e, epoch);

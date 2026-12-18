@@ -78,6 +78,7 @@ mod peer_finder;
 mod peer_sources;
 mod ports;
 mod turnover;
+pub(crate) use add::selected_files;
 pub use options::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
@@ -107,7 +108,6 @@ fn torrent_from_bytes(bytes: Bytes) -> anyhow::Result<ParsedTorrentFile> {
         bytes = bytes.len(),
         info_bytes = parsed.info.raw_bytes.0.len(),
         keys = ?metainfo_keys(&bytes),
-        info_hash = ?parsed.info_hash,
         "torrent read"
     );
     Ok(ParsedTorrentFile {
@@ -1233,7 +1233,7 @@ impl Session {
     /// listeners, DHT and local discovery are gone, and its torrents' peers
     /// dropped, before the trackers hear stopped, when they may.
     pub async fn stop(&self) {
-        let listen = self.listen_addr();
+        let listen = self.listen_addr().is_some();
         info!(
             ?listen,
             "stopping the session: closing its listeners, DHT and local discovery"

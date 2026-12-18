@@ -251,7 +251,6 @@ impl DiskJob for HashJob {
             Err(e) => {
                 error!(
                     id = state.shared.id,
-                    info_hash = ?state.shared.info_hash,
                     "FATAL: error checking a piece written: {e:#}"
                 );
                 chunk_failed(&self.tx, self.addr, &self.chunk, anyhow::anyhow!("{e:#}"));

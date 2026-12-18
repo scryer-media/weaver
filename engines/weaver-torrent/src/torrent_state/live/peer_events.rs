@@ -148,10 +148,7 @@ impl PeerHandler {
         };
         let supported = self.live(|live| live.supports_holepunch).unwrap_or(false);
         if !supported {
-            debug!(
-                ?msg,
-                "holepunch message from a peer that did not advertise it, ignoring"
-            );
+            debug!("holepunch message from a peer that did not advertise it, ignoring");
             self.count_holepunch(HolepunchEvent::Unoffered);
             return;
         }
@@ -177,9 +174,9 @@ impl PeerHandler {
                     self.count_holepunch(HolepunchEvent::ConnectIgnored);
                 }
             }
-            UtHolepunch::Error(addr, code) => {
+            UtHolepunch::Error(_, code) => {
                 self.count_holepunch(HolepunchEvent::Failed);
-                debug!(?addr, code, "the peer could not introduce us");
+                debug!(code, "the peer could not introduce us");
             }
         }
     }
@@ -217,7 +214,7 @@ impl PeerHandler {
         }
         if is_local(target.ip()) != is_local(me.ip()) {
             self.count_holepunch(HolepunchEvent::Refused);
-            debug!(?target, "not introducing a local peer to one that is not");
+            debug!("not introducing a local peer to one that is not");
             return;
         }
         if let Some((_, target_tx)) = found {
@@ -234,7 +231,6 @@ impl PeerHandler {
             None => {
                 warn!(
                     id = self.state.shared.id,
-                    info_hash = ?self.state.shared.info_hash,
                     addr=?handle,
                     "bug: peer not found in table. Forgetting it forever"
                 );
@@ -335,7 +331,6 @@ impl PeerHandler {
             s @ (PeerState::Queued | PeerState::Dead | PeerState::NotNeeded) => {
                 warn!(
                     id = self.state.shared.id,
-                    info_hash = ?self.state.shared.info_hash,
                     addr = ?handle,
                     "bug: peer was in a wrong state {s:?}, ignoring it forever"
                 );

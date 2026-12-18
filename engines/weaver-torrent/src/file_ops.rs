@@ -281,8 +281,10 @@ impl<'o, 'a> PieceReader<'o, 'a> {
                 .context("broken torrent metadata")?;
             if let Err(err) = self.ops.read_span(&span, share, self.ends[span.file]) {
                 debug!(
-                    "error reading from file {} ({:?}) at {}: {err:#}",
-                    span.file, span.info.relative_filename, span.at
+                    file = span.file,
+                    offset = span.at,
+                    kind = ?err.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
+                    "error reading from file"
                 );
                 // Files shut to reads say nothing of the piece: the check
                 // ends here, and finds no piece missing on a read it was

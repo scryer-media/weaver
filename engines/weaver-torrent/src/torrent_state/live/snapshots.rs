@@ -152,7 +152,7 @@ impl TorrentStateLive {
                 .states
                 .iter()
                 .filter(|e| filter.state.matches(e.value().get_state()))
-                .map(|e| (e.key().to_string(), e.value().into()))
+                .map(|e| (e.key().snapshot_key(), e.value().into()))
                 .collect(),
         }
     }

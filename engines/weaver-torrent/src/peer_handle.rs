@@ -229,6 +229,16 @@ impl PeerHandle {
     pub const fn is_redialable(self) -> bool {
         self.standing().redialable
     }
+
+    /// Address-keyed peer statistics are an explicit API. Never use this
+    /// key for task names, traces or error messages.
+    pub(crate) fn snapshot_key(self) -> String {
+        match self {
+            Self::Addr(addr) => addr.to_string(),
+            Self::Rtc(addr) => format!("rtc peer {}", addr.socket()),
+            Self::WebSeed(_) | Self::I2p(_) => self.to_string(),
+        }
+    }
 }
 
 impl From<SocketAddr> for PeerHandle {
@@ -237,16 +247,19 @@ impl From<SocketAddr> for PeerHandle {
     }
 }
 
-// A swarm peer at an address reads as its address, as logs wrote it before
-// the handle was its own type; every other kind as what it is, by its index
-// alone, so nothing it is reached at is written.
+// A handle often labels a task or span. Keep address-based labels stable
+// within the process without recording endpoints or retaining a peer map.
 impl std::fmt::Display for PeerHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::LazyLock;
+
+        static LABELS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
         match self {
-            Self::Addr(addr) => addr.fmt(f),
+            Self::Addr(_) => write!(f, "peer {:016x}", LABELS.hash_one(self)),
             Self::WebSeed(id) => write!(f, "web seed {id}"),
             Self::I2p(key) => write!(f, "i2p peer {}.{}", key.index, key.generation),
-            Self::Rtc(addr) => write!(f, "rtc peer {}", addr.socket()),
+            Self::Rtc(_) => write!(f, "rtc peer {:016x}", LABELS.hash_one(self)),
         }
     }
 }
@@ -407,22 +420,30 @@ mod tests {
         assert_eq!(PeerHandle::WebSeed(0).ip(), None);
     }
 
-    // A swarm peer reads as its address, as logs wrote it; a web seed as
-    // one, not as an address.
     #[test]
     fn a_handle_reads_as_what_it_is() {
         let addr: SocketAddr = "1.2.3.4:6881".parse().unwrap();
-        assert_eq!(PeerHandle::from(addr).to_string(), addr.to_string());
-        assert_eq!(format!("{:?}", PeerHandle::from(addr)), format!("{addr:?}"));
+        assert_eq!(PeerHandle::from(addr).snapshot_key(), addr.to_string());
+        assert_eq!(
+            PeerHandle::Rtc(addr.into()).snapshot_key(),
+            format!("rtc peer {addr}")
+        );
+        for peer in [PeerHandle::from(addr), PeerHandle::Rtc(addr.into())] {
+            let label = peer.to_string();
+            assert!(!label.contains("1.2.3.4"));
+            assert_eq!(format!("{peer:?}"), label);
+            assert_eq!(peer.addr(), Some(addr));
+        }
         assert_eq!(PeerHandle::WebSeed(2).to_string(), "web seed 2");
         assert_eq!(format!("{:?}", PeerHandle::WebSeed(2)), "web seed 2");
         assert_eq!(
             PeerHandle::I2p(BookKey::new(5, 0)).to_string(),
             "i2p peer 5.0"
         );
-        assert_eq!(
-            format!("{:?}", PeerHandle::Rtc(addr.into())),
-            "rtc peer 1.2.3.4:6881"
+        assert!(
+            PeerHandle::Rtc(addr.into())
+                .to_string()
+                .starts_with("rtc peer ")
         );
     }
 }

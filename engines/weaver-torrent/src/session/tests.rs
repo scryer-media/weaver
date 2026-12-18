@@ -1334,7 +1334,7 @@ fn a_read_torrent_logs_no_passkey() {
         "{text}"
     );
     assert!(
-        text.contains(&format!("{:?}", parsed.meta.info_hash)),
+        !text.contains(&format!("{:?}", parsed.meta.info_hash)),
         "{text}"
     );
     assert!(!text.contains("s3cret"), "{text}");

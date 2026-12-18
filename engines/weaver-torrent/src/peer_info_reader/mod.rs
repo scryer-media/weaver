@@ -1552,7 +1552,7 @@ impl PeerConnectionHandler for Handler {
     }
 
     async fn on_received_message(&self, msg: Message<'_>) -> anyhow::Result<()> {
-        trace!("{}: received message: {:?}", self.addr, msg);
+        trace!(peer = %self.addr, kind = ?MessageKind::of(&msg), "received message");
         // There are no file trees to exchange hashes over before the
         // metadata is in (libtorrent `bt_peer_connection::on_hash_request`:
         // `!t->valid_metadata()`).

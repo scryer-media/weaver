@@ -185,7 +185,7 @@ impl TorrentStateLocked {
             .as_mut()
             .map(|pt| pt.flush_have_pieces(flush_async))
         {
-            warn!(id=?shared.id, info_hash = ?shared.info_hash, "error flushing bitfield: {e:#}");
+            warn!(id=?shared.id, "error flushing bitfield: {e:#}");
         } else {
             trace!("flushed bitfield");
             self.unflushed_bitv_bytes = 0;

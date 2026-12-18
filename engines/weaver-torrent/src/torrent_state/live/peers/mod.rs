@@ -1457,7 +1457,7 @@ impl PeerStates {
         if !self.banned.write().insert(ban) {
             return;
         }
-        warn!(%ban, "banning the peer");
+        warn!("banning the peer");
         let ip = ban.ip();
         for mut peer in self.states.iter_mut() {
             if peer.key().ip() == Some(ip)

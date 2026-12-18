@@ -715,7 +715,7 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         let mt = match self.torrent() {
             Some(mt) => mt,
             None => {
-                trace!(info_hashes=?self.info_hashes, "can't find torrent in the session, using default stats");
+                trace!("can't find torrent in the session, using default stats");
                 return Default::default();
             }
         };

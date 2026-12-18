@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::core::net::{HttpClients, NoClients, NoNames, Resolver};
-use crate::dht::{DhtBuilder, DhtConfig, Id20, PersistentDht, dht_listen_addr};
+use crate::dht::{DhtBuilder, DhtConfig, PersistentDht, dht_listen_addr};
 use crate::lsd::{LocalServiceDiscovery, LocalServiceDiscoveryOptions};
 use crate::torrent_state::live::{RateTick, choker::Choker};
 use crate::tracker::{HttpAnnounces, StoppedAnnounces, UdpTrackerClient};
@@ -381,7 +381,7 @@ impl Session {
             stream_connector.set_dial_orders(opts.dial_orders);
 
             let allowlist = if let Some(allowlist_url) = opts.allowlist_url {
-                info!(url = allowlist_url, "loading p2p allowlist");
+                info!("loading p2p allowlist");
                 let al = IpRanges::load_from_url(&*http_clients, &allowlist_url)
                     .await
                     .with_context(|| format!("error reading allowlist from {allowlist_url}"))?;
@@ -607,17 +607,13 @@ impl Session {
             }
 
             if let Some(persistence) = session.persistence.as_ref() {
-                info!("will use {persistence:?} for session persistence");
+                info!("restoring persisted session");
 
                 let mut ps = persistence.stream_all().await?;
                 let mut added_all = false;
                 let mut futs = FuturesUnordered::new();
 
                 while !added_all || !futs.is_empty() {
-                    // NOTE: this closure exists purely to workaround rustfmt screwing up when inlining it.
-                    let add_torrent_span = |info_hash: &Id20| -> tracing::Span {
-                        debug_span!(parent: session.rs(), "add_torrent", info_hash=?info_hash)
-                    };
                     tokio::select! {
                         Some(res) = futs.next(), if !futs.is_empty() => {
                             if let Err(e) = res {
@@ -628,7 +624,7 @@ impl Session {
                             match st {
                                 Some(st) => {
                                     let (id, st) = st?;
-                                    let span = add_torrent_span(st.info_hash());
+                                    let span = debug_span!(parent: session.rs(), "add_torrent", id);
                                     let (add_torrent, mut opts) = st.into_add_torrent()?;
                                     opts.preferred_id = Some(id);
                                     let fut = session.add_torrent(add_torrent, Some(opts));

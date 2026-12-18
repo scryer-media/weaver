@@ -179,13 +179,13 @@ impl Session {
             } else {
                 refused(IncomingEnd::Family);
             }
-            bail!("incoming connection refused: {} is {why}", addr.ip());
+            bail!("incoming connection refused: peer is {why}");
         }
         // No peer on a privileged port is kept, whichever way it connects
         // (libtorrent `torrent::privileged_port_updated` disconnects one).
         if self.refuses_port(addr.port()) {
             refused(IncomingEnd::PrivilegedPort);
-            bail!("incoming connection refused: {addr} is on a privileged port");
+            bail!("incoming connection refused: peer is on a privileged port");
         }
         Ok(())
     }
@@ -395,13 +395,13 @@ impl Session {
             greeting.await
         }
         .inspect_err(|_| refused(IncomingEnd::Handshake))?;
-        trace!("received handshake from {peer}: {:?}", h);
+        trace!(%peer, ?kind, "received handshake");
 
         let target = self
             .db
             .read()
             .target_of(h.info_hash)
-            .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))
+            .context("didn't find a matching torrent")
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
         let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
             opened_by_peer,

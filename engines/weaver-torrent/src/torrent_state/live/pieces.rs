@@ -325,7 +325,7 @@ impl TorrentStateLive {
             && locked.get_chunks()?.is_finished()
             && !locked.finished
         {
-            info!(id=self.shared.id, info_hash=?self.shared.info_hash, "torrent finished downloading");
+            info!(id = self.shared.id, "torrent finished downloading");
         }
         self.settle_finish(g)?;
         Ok(whole)

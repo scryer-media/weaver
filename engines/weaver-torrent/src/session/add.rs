@@ -124,14 +124,8 @@ fn compute_only_files(
         }
         (None, Some(filename_re)) => {
             let only_files = compute_only_files_regex(info, &filename_re)?;
-            let selected = selected_files(&only_files, info.iter_file_lengths().count());
-            for (idx, fd) in info.iter_file_details().enumerate() {
-                if !selected[idx] {
-                    continue;
-                }
-                if !list_only {
-                    info!(filename=?fd.filename, "will download");
-                }
+            if !list_only {
+                info!(files = only_files.len(), "selected files to download");
             }
             Ok(Some(only_files))
         }
@@ -142,7 +136,7 @@ fn compute_only_files(
 // Whether each of a torrent's `files` files is one `only_files` names, one
 // flag a file, built in one pass so a pass over the files does not search
 // the list for each. An index past the files names none.
-fn selected_files(only_files: &[usize], files: usize) -> Vec<bool> {
+pub(crate) fn selected_files(only_files: &[usize], files: usize) -> Vec<bool> {
     let mut selected = vec![false; files];
     for &index in only_files {
         if let Some(flag) = selected.get_mut(index) {
@@ -857,7 +851,6 @@ impl Session {
             };
         }
 
-        trace!("Torrent metadata: {:#?}", &metadata.info.info());
         // A magnet link names some of the hashes; the metadata has them all.
         let info_hashes = metadata.info_hashes;
         let info_hash = info_hashes.best();
@@ -1182,9 +1175,7 @@ impl Session {
             .start(opts.paused)
             .context("error starting torrent")?;
 
-        if let Some(name) = metadata.info.name() {
-            info!(?name, "added torrent");
-        }
+        info!(id, "added torrent");
 
         Ok(AddTorrentResponse::Added(id, managed_torrent))
     }
@@ -1289,7 +1280,7 @@ impl Session {
                 opening_at,
                 incoming,
             } => {
-                trace!(?info, "received result from DHT");
+                trace!("received torrent metadata");
                 let info = info.validate()?;
                 let metadata = TorrentMetadata::new(
                     info,
@@ -1302,13 +1293,7 @@ impl Session {
                     metadata,
                     peer_rx: rx,
                     peers,
-                    seen_peers: {
-                        let seen = seen.into_iter().collect::<Vec<_>>();
-                        for peer in &seen {
-                            trace!(?peer, "seen")
-                        }
-                        seen
-                    },
+                    seen_peers: seen.into_iter().collect(),
                     kept,
                     opening,
                     opening_at,

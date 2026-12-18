@@ -14,7 +14,6 @@ use crate::buffers::{ByteBuf, ByteBufOwned};
 use crate::core::{
     hash_id::{Id20, InfoHashes},
     lengths::ChunkInfo,
-    peer_id::try_decode_peer_id,
 };
 use crate::peer_protocol::{
     Handshake, HashRequest, Hashes, Message, PIECE_MESSAGE_DEFAULT_LEN, PIECE_MESSAGE_PREAMBLE_LEN,
@@ -1083,10 +1082,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             return Err(Error::ConnectingToOurselves);
         }
 
-        trace!(
-            "incoming connection: id={:?}",
-            try_decode_peer_id(incoming.handshake.peer_id)
-        );
+        trace!(kind = ?incoming.kind, "incoming connection");
 
         let mut write_buf = self.frame_buf();
         if resumed.is_none() && incoming.kind != ConnectionKind::Rtc {
@@ -1265,11 +1261,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 .await?;
             let handshake_supports_extended = h.supports_extended();
             let supports_fast = h.supports_fast();
-            trace!(
-                peer_id=?h.peer_id,
-                decoded_id=?try_decode_peer_id(h.peer_id),
-                "connected",
-            );
+            trace!(supports_fast, handshake_supports_extended, "connected");
             if !self.info_hashes.accepts_answer(greeting, h.info_hash) {
                 return Err(Error::WrongInfoHash);
             }
@@ -1450,7 +1442,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 my_extended.m = my_extended.m.withdrawing(&earlier);
             }
             let my_extended = Message::Extended(ExtendedMessage::Handshake(my_extended));
-            trace!("sending extended handshake: {:?}", &my_extended);
+            trace!("sending extended handshake");
             let esz = my_extended.serialize(&mut write_buf, &Default::default)?;
             send(
                 &mut up,
@@ -1603,7 +1595,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let mut handing = false;
                 let mut next = Some(first);
                 while let Some(req) = next.take() {
-                    trace!("about to send: {:?}", &req);
+                    trace!(kind = ?req.frame_kind(), "about to send");
                     let needs = match &req {
                         WriterRequest::ReadChunkRequest(chunk) => {
                             PIECE_MESSAGE_PREAMBLE_LEN + chunk.size as usize
@@ -1982,7 +1974,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let message = match next? {
                     Incoming::Message(message) => message,
                     Incoming::Block(block) => {
-                        trace!("received: {:?}", &block);
+                        trace!(bytes = block.len(), "received block");
                         let payload = block.len() as u64;
                         self.handler
                             .on_wire_messages(Direction::In, MessageKind::Piece, 1);
@@ -1998,7 +1990,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         continue;
                     }
                 };
-                trace!("received: {:?}", &message);
+                trace!(kind = ?MessageKind::of(&message), "received message");
                 if !replaying {
                     self.handler
                         .on_wire_messages(Direction::In, MessageKind::of(&message), 1);

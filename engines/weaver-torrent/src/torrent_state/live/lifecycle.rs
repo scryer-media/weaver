@@ -602,7 +602,10 @@ impl TorrentStateLive {
             .context("fatal_errors_tx already taken")?;
         let res = anyhow::anyhow!("fatal error: {:?}", e);
         if tx.send(e).is_err() {
-            warn!(id=self.shared.id, info_hash=?self.shared.info_hash, "there's nowhere to send fatal error, receiver is dead");
+            warn!(
+                id = self.shared.id,
+                "there's nowhere to send fatal error, receiver is dead"
+            );
         }
         Err(res)
     }
@@ -616,7 +619,6 @@ impl TorrentStateLive {
         if refused {
             warn!(
                 id = self.shared.id,
-                info_hash = ?self.shared.info_hash,
                 "a write found no room, only uploading: {error:#}"
             );
             // An owner that wakes the torrent decides every refused write:
